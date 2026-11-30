@@ -279,6 +279,8 @@ interface PresetPreview {
   /** Whether core's fixed preset path writes exactly these stages. */
   fixed: boolean;
   blockers: string[];
+  /** The planning agent is not chosen: its row says so instead of promising the preset's own agent. */
+  unchosen?: boolean;
 }
 
 function eligible(agent: AgentOptionDto | undefined): boolean {
@@ -325,7 +327,7 @@ function previewOf(view: WorkflowDto, preset: PresetDto, chosen: AgentId | null,
         : t("{name} is not installed. Install it, then check the agents again on the Agents page.", { name }),
     );
   }
-  return { stages, fixed: false, blockers };
+  return { stages, fixed: false, blockers, unchosen: planning === null };
 }
 
 /**
@@ -424,7 +426,9 @@ function RolePresets({
               return (
                 <li key={stage.section} data-stage={stage.section}>
                   <strong>{loose(section?.label ?? stage.section)}</strong>{" "}
-                  {from === stage.agent
+                  {openPreview.unchosen && stage.section === PLANNING_SECTION
+                    ? t("{from} → {to}", { from: agentName(from), to: t("Not chosen yet") })
+                    : from === stage.agent
                     ? t("{agent} (no change)", { agent: agentName(from) })
                     : t("{from} → {to}", { from: agentName(from), to: agentName(stage.agent) })}
                 </li>

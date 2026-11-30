@@ -123,6 +123,7 @@ export const ko = {
   "{from} → {to}": "{from} → {to}",
   "Only the roles this project has are changed.": "이 프로젝트에 있는 역할만 바뀝니다.",
   "Apply {name}": "{name} 적용",
+  "Not chosen yet": "아직 고르지 않음",
   "Choose a planning agent to continue.": "계속하려면 계획 에이전트를 고르세요.",
   "No installed agent can plan. Install one, then check the agents again on the Agents page.": "계획을 맡을 수 있는 설치된 에이전트가 없습니다. 하나를 설치한 뒤 에이전트 화면에서 다시 확인하세요.",
   "{name} has not been checked yet. Check the agents on the Agents page first.": "{name}은(는) 아직 확인하지 않았습니다. 먼저 에이전트 화면에서 에이전트를 확인하세요.",

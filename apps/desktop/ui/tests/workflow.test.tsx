@@ -472,8 +472,13 @@ describe("role presets: preview first, then apply exactly what was previewed", (
     expect(planner().value).toBe("");
     await click(preset("research-build"));
     expect(blockers()).toEqual(["Choose a planning agent to continue."]);
+    // The plan row does not promise Gemini; the other roles still preview.
+    const rows = previewRows();
+    expect(rows.some((row) => row!.includes("Not chosen yet") && !row!.includes("→ Gemini"))).toBe(true);
+    expect(rows.length).toBeGreaterThan(1);
     expect(applyButton().disabled).toBe(true);
     await chooseRolePlanner("claude");
+    expect(previewRows().some((row) => row!.includes("Not chosen yet"))).toBe(false);
     expect(blockers()).toEqual([]);
     expect(applyButton().disabled).toBe(false);
     noWrites(t);
