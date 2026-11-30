@@ -19,8 +19,8 @@ then run `oah init` for a new project or `oah rules sync` in an initialized proj
 Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
 `python -m oah design --help` from the Python environment where you installed the source CLI.
 
-Start or resume the interview with the source CLI. A reviewed external interview skill such as `grilling`
-is optional. You can review GitHub skill folders in **Explore**. Use an installed copy or point the
+You can use a reviewed external interview skill such as `grilling`. Review GitHub skill folders in
+**Explore**, then use an installed copy or point the
 agent to a reviewed local `SKILL.md`. To install the published pack for Codex, point
 `OAH_KIT_DIR` to the source directory for your OAH release. For Claude Code, use `--target claude`.
 
@@ -42,9 +42,9 @@ oah design new field-team equipment-booking --title "Equipment booking" --file d
 Give the agent your project and design IDs, such as `field-team` and `equipment-booking`. If the agent has
 already loaded the project's guided design instructions, “Let's design `equipment-booking` in `field-team`”
 also starts the conversation.
-The agent uses the selected interview skill, reads the saved design and asks one open question with
-a recommendation. Choose reviewed references for the topics you need, such as PostgreSQL or role- and
-attribute-based access rules. The coverage record ties decisions to the checks they answer.
+The agent reads the saved design and asks one open question with a recommendation. It follows the
+reviewed interview skill if you chose one. You can consult reviewed references for PostgreSQL or
+role- and attribute-based access rules. The coverage record ties decisions to the checks they answer.
 You can say you do not know or ask to defer a decision. Record a reason and when to revisit a deferral.
 Use “not applicable” with a reason for a stage whose applicability is optional.
 

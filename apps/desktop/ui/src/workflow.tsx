@@ -1198,7 +1198,7 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
     <section className="workflow-level project-design" data-level="project-design" aria-labelledby={headingId}>
       <h2 id={headingId}>{t("1. Project guided design")}</h2>
       <p className="muted">
-        {rich(t("Decide the whole project first, one question at a time: scope, roles and access rules ({access}), data and database, language and stack, and the external skills to use. Each decision is saved."), {
+        {rich(t("Set the project's scope, access rules ({access}), data, database, languages and stack one question at a time. The agent records each decision. A reviewed external skill is optional."), {
           access: <span translate="no">RBAC/ABAC</span>,
         })}
       </p>

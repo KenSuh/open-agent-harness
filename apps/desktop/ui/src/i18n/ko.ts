@@ -118,7 +118,7 @@ export const ko = {
   "A shortcut fills in the stage assignments above. Preview it first: nothing is saved until you apply it.": "빠른 배정은 위의 단계 배정을 한 번에 채웁니다. 먼저 미리 보세요. 적용하기 전에는 아무것도 저장되지 않습니다.",
   "Feature design agent to apply": "적용할 기능 설계 에이전트",
   "1. Project guided design": "1. 프로젝트 문답형 설계",
-  "Decide the whole project first, one question at a time: scope, roles and access rules ({access}), data and database, language and stack, and the external skills to use. Each decision is saved.": "기능보다 먼저 프로젝트 전체를 한 번에 한 질문씩 정합니다. 범위, 역할과 접근 규칙({access}), 데이터와 데이터베이스, 언어와 기술 스택, 쓸 외부 스킬까지 정하고 결정마다 저장합니다.",
+  "Set the project's scope, access rules ({access}), data, database, languages and stack one question at a time. The agent records each decision. A reviewed external skill is optional.": "프로젝트 범위, 접근 규칙({access}), 데이터, DB, 언어와 기술 스택을 한 번에 한 질문씩 정합니다. 에이전트가 결정을 기록합니다. 원하면 검토한 외부 스킬을 쓸 수 있습니다.",
   "Agent for this design session": "이번 설계 세션의 에이전트",
   "Any agent (general request)": "어떤 에이전트든 (일반 요청)",
   "Open the project folder in the agent you use, then paste the request into its chat.": "쓰는 에이전트에서 프로젝트 폴더를 연 뒤 요청을 채팅에 붙여 넣으세요.",
