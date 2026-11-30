@@ -30,7 +30,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
-  <img src="docs/assets/desktop-start-light.svg" alt="Check the available agents in Agents, then use + Open… to choose a Git worktree. In Team Workflow, you choose an agent for each stage and sync the rules. When you need them, manage skills in Explore and Installed, or set up Project Wiki, Impact Map and optional Jev in Team Workflow → Project Tools. Coding happens in each agent’s own tool; optional guided design uses Claude Code on macOS with the Python source CLI." width="540">
+  <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills." width="540">
 </picture>
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.4.0 screenshots.
@@ -63,7 +63,7 @@ v1.2.0, use the current installer.
 Have [Git 2.31 or later](https://git-scm.com/downloads) on your PATH and a local checkout of a Git repository.
 Run `git --version` in a terminal to check your installation.
 
-Choose English or Korean in **Settings** if you want to change the display language. OAH remembers your choice.
+Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
 
 1. **Check the agents.** Open **Agents** to see each tool's installation and sign-in status. Select an agent
    for setup instructions and the checks OAH supports. Choose **Rescan agents** after installing or signing in.
@@ -76,7 +76,8 @@ Choose English or Korean in **Settings** if you want to change the display langu
    and the default model when available. The check may start OpenCode’s background service.
    Choose **View installed skills** to open its skills in **Installed**.
 
-2. **Open a repository and assign roles.** Use **+ Open…** to choose a Git worktree, then open **Team Workflow**.
+2. **Open a repository and assign roles.** Use **Open Project…** to choose a Git worktree, then open **Team Workflow**.
+   The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
    Pick an available **Agent** on each card. **Ready** means the assignments passed the app's checks.
    If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
    or choose another available agent. Presets fill in the roles and you can change any assignment.
@@ -133,7 +134,7 @@ Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card s
    a GitHub folder containing `SKILL.md`. In **Explore**, paste `dietrichgebert/ponytail/skills/ponytail` into
    **GitHub skill folder** to try Ponytail (MIT). Use `owner/repo/folder`, with the full folder path within the repository.
 2. **Review and install.** Select **Review** to see the source pinned to a commit, the license and the review decision.
-   To install an eligible skill, open the destination project with **+ Open…**. Choose an installed, compatible
+   To install an eligible skill, open or switch to the destination project. Choose an installed, compatible
    agent and check the destination. Claude Code uses `.claude/skills/` and Codex uses `.agents/skills/` in the project.
    Acknowledge any warnings, then select **Confirm install**.
 

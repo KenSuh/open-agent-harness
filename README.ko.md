@@ -30,7 +30,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-ko-dark.svg">
-  <img src="docs/assets/desktop-start-ko-light.svg" alt="Agents에서 쓸 수 있는 에이전트를 확인하고 + Open…으로 Git 작업 폴더를 고른다. Team Workflow에서 단계마다 에이전트를 직접 고르고 규칙을 동기화한다. 필요할 때 Explore와 Installed에서 스킬을 관리하거나 Team Workflow → Project Tools에서 Project Wiki, Impact Map, 선택 기능인 Jev를 설정한다. 코딩은 각 에이전트의 도구에서 하며, 선택 사항인 안내형 설계는 macOS의 Claude Code와 Python 소스 CLI를 쓴다." width="540">
+  <img src="docs/assets/desktop-start-ko-light.svg" alt="OAH 데스크톱에서 시작한다. 에이전트 화면에서 설치와 로그인 상태를 확인하고 프로젝트 열기로 Git 작업 폴더를 고른다. 팀 워크플로에서 역할을 배정하고 규칙을 동기화한다. 프로젝트 도구에서 위키를 검색하거나 현재 작업 폴더의 영향 지도를 만든다. 탐색과 설치됨에서 스킬을 관리한다." width="540">
 </picture>
 
 [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.4.0 화면과 함께 따라 합니다.
@@ -60,7 +60,7 @@ OAH를 사용 중이면 왼쪽 아래의 **Check for app updates**를 누른다.
 [Git 2.31 이상](https://git-scm.com/downloads)을 설치해 PATH에 등록하고, 내 컴퓨터에 Git 작업 폴더를 준비한다.
 터미널에서 `git --version`을 실행해 설치를 확인할 수 있다.
 
-**설정**에서 한국어 또는 영어를 고를 수 있다. 앱을 다시 열어도 선택한 언어가 유지된다.
+**설정 → 앱 언어**에서 한국어, 영어 또는 시스템 언어에 맞춤을 고른다. 앱을 다시 열어도 선택이 유지된다.
 
 1. **에이전트를 확인한다.** 에이전트 화면에서 도구마다 설치 여부와 로그인 상태를 본다.
    에이전트를 선택하면 연결 안내와 OAH가 확인할 수 있는 항목이 표시된다. 설치하거나 로그인한 뒤 다시 검색한다.
@@ -73,7 +73,8 @@ OAH를 사용 중이면 왼쪽 아래의 **Check for app updates**를 누른다.
    OpenCode가 기본 모델을 제공하면 표시하며, 이 조회는 OpenCode 백그라운드 서비스를 시작할 수 있다.
    **View installed skills**를 누르면 **Installed**에서 OpenCode 스킬을 볼 수 있다.
 
-2. **저장소를 열고 역할을 배정한다.** **+ Open…**으로 Git 작업 폴더를 고른 뒤 **Team Workflow**를 연다.
+2. **저장소를 열고 역할을 배정한다.** **프로젝트 열기…**로 Git 작업 폴더를 고른 뒤 **팀 워크플로**를 연다.
+   상단에서 현재 프로젝트를 확인하고, 다른 작업 폴더를 고르려면 **프로젝트 전환…**을 누른다.
    카드마다 사용할 수 있는 **Agent**를 고른다. 배정이 앱의 검사를 통과하면 **Ready**가 표시된다.
    로그인 상태를 알 수 없으면 해당 에이전트의 도구에서 직접 확인한다. 필요한 에이전트가 목록에 없으면
    설치한 뒤 다시 확인하거나 다른 에이전트를 고른다. 프리셋으로 역할을 채운 뒤 원하는 배정으로 바꿀 수 있다.
@@ -129,7 +130,7 @@ Git 작업 폴더를 연 뒤 **Team Workflow → Project Tools**로 이동한다
    `SKILL.md`가 들어 있는 폴더를 찾는다. Ponytail(MIT)을 써 보려면 **Explore**의 **GitHub skill folder**에
    `dietrichgebert/ponytail/skills/ponytail`을 붙여 넣는다. `owner/repo/folder` 형식에서 `folder`는 저장소 안의 전체 폴더 경로다.
 2. **검토하고 설치한다.** **Review**를 누르면 출처와 고정된 커밋, 라이선스, 검토 결과를 볼 수 있다. 설치 가능한
-   스킬이면 **+ Open…**으로 설치할 프로젝트를 열고, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
+   스킬이면 설치할 프로젝트를 열거나 전환한 뒤, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
    Claude Code는 `.claude/skills/`, Codex는 `.agents/skills/`를 쓴다. 경고가 있으면 읽고 확인한 뒤 **Confirm install**을 누른다.
 
    [![macOS용 OAH v1.4.0의 Explore 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토를 통과했고 MIT 라이선스는 사용할 수 있으며 커밋이 고정돼 있다. Install in this project의 설치 대상은 프로젝트의 .agents/skills/ 폴더를 쓰는 Codex이고 Confirm install을 누를 수 있다.](docs/assets/readme-v1/explore-1.4.0.png)](docs/assets/readme-v1/explore-1.4.0.png)
