@@ -133,14 +133,14 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
    스킬이면 설치할 프로젝트를 열거나 전환한 뒤, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
    Claude Code는 `.claude/skills/`, Codex는 `.agents/skills/`를 쓴다. 경고가 있으면 읽고 확인한 뒤 **Confirm install**을 누른다.
 
-   [![macOS용 OAH v1.5.0의 Explore 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토 통과 여부, MIT 라이선스, 고정된 커밋이 보인다.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
+   [![macOS용 OAH v1.5.0의 탐색 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토 통과 여부, MIT 라이선스, 고정된 커밋이 보인다.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **설치된 스킬과 갱신 여부를 확인한다.** **설치됨**에는 열어 둔 프로젝트와 사용자 폴더의 스킬이 각각 에이전트,
    범위, 경로와 함께 표시된다. 에이전트를 고르면 해당 에이전트의 스킬과 공유 스킬을 함께 볼 수 있다.
    **Refresh inventory**는 폴더를 다시 읽는다. 갱신할 수 있는 OAH 관리 프로젝트 사본에서
    **Check for update**를 누르면 원본의 최신 버전을 검토한다. 호환되는 새 버전이 검토를 통과하면 결과를 살피고
    경고가 있으면 확인한 뒤 **Apply update**를 눌러 갱신을 확정한다.
 
-   [![OAH v1.5.0의 Installed 화면에서 예제 목록을 Codex로 거른 모습. Ponytail 프로젝트 스킬의 경로와 업데이트 확인 및 관리 버튼이 보인다.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
+   [![OAH v1.5.0의 설치됨 화면에서 예제 목록을 Codex로 거른 모습. Ponytail 프로젝트 스킬의 경로와 업데이트 확인 및 관리 버튼이 보인다.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
 
    *설치됨 화면에 예제 스킬 목록을 표시한 모습.*
 
@@ -149,7 +149,7 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
    **Check for update**로 갱신을 확인할 수 있다. **Remove…**에서는 대상 폴더와 사용하는 에이전트를 확인한 뒤
    폴더를 복구 위치로 옮길 수 있다.
 
-**Installed**의 **Manage skills with the source CLI**를 펼치면 같은 일을 하는 Python 소스 CLI 명령이 나온다.
+**설치됨**의 **Manage skills with the source CLI**를 펼치면 같은 일을 하는 Python 소스 CLI 명령이 나온다.
 동봉된 네이티브 CLI에서는 `oah skills list`로 로컬 스킬 폴더를 확인할 수 있다. `--json`을 붙이면 해당 위치를 공유하는
 에이전트가 있을 때 `compatible_agents`도 나타난다. [기존 스킬 관리 안내](docs/ko/skills-and-capabilities.md#이미-설치한-스킬-관리)
 
@@ -233,7 +233,7 @@ v1.5.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 
 ### 역할마다 에이전트 고르기
 
-**Team Workflow**에서 설계, 구현, 리뷰, 수정을 맡을 에이전트를 정한다. OAH가 배정을 `.oah/config.toml`에
+**팀 워크플로**에서 설계, 구현, 리뷰, 수정을 맡을 에이전트를 정한다. OAH가 배정을 `.oah/config.toml`에
 저장하고 `AGENTS.md`의 관리 규칙을 동기화한다. 배정된 단계는 각 에이전트의 도구에서 진행한다.
 
 <a id="어떤-ai-구성에도-맞춰-쓴다"></a>
@@ -241,7 +241,7 @@ v1.5.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 ### 지원 에이전트와 명령
 
 데스크톱 앱에서는 **Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Antigravity**를
-단계에 배정할 수 있다. **Agents**에는 스킬과 규칙에 쓸 수 있는 Cursor도 표시된다. 내 컴퓨터에서 쓸 수 있는
+단계에 배정할 수 있다. **에이전트**에는 스킬과 규칙에 쓸 수 있는 Cursor도 표시된다. 내 컴퓨터에서 쓸 수 있는
 도구 중에서 고른다.
 
 데스크톱 동봉 도구는 `doctor`, `sections show`, `rules check`, `rules sync`를 제공한다. Python 소스 CLI는
