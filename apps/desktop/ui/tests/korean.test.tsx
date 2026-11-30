@@ -149,6 +149,8 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await page("team-workflow");
     expect(one(".role-presets h2").textContent).toBe("역할 프리셋");
     expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+    expect(one('[data-preset-card="research-build"] label').textContent).toContain("이 프리셋의 설계 에이전트 (적용할 때 사용)");
+    expect(Array.from(document.querySelectorAll("h2")).map((h) => h.textContent)).toContain("현재 단계 배정");
     await click(one('[data-preset="research-build"]'));
     expect(one("[data-preview] h3").textContent).toBe("조사와 구현 적용 시 바뀌는 내용");
     expect(one("[data-preset-apply]").textContent).toBe("조사와 구현 적용");
