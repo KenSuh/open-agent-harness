@@ -218,12 +218,12 @@ function headline(outcome: Outcome, t: Translate): string {
   return t("{label} stopped.", { label });
 }
 
-/** What searching by meaning needs, in the order a person can settle it. Each line names who does that part. */
+/** What searching by meaning needs, as the order a person follows. OAH installs, starts and downloads none of the tools. */
 const SEMANTIC_NEEDS: readonly MessageId[] = [
-  "The wiki setting “Ask for a local index of this wiki” turned on, with an embedding model chosen.",
-  "The notes committed to Git. The index reads only committed notes.",
-  "Ollama running on this computer with that model pulled. OAH does not start Ollama or download models.",
-  "gbrain installed on this computer. OAH does not install it.",
+  "Commit your notes to Git. The index reads only committed notes.",
+  "gbrain and Ollama ready on this computer, with the bge-m3 model (or the model your project configures) pulled. OAH installs, starts and downloads none of these.",
+  "Different tool path or port? Set it in Local Tools Setup.",
+  "Choose Check Tools, then Build Index.",
 ];
 
 /**
