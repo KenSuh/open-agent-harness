@@ -1120,7 +1120,8 @@ function exploreInstalls(agent: AgentId): agent is ProjectSkillEngine {
 }
 
 /** Steps shared by both requests, written once. */
-const STEP_SKILL: MessageId = "Read the interview skill installed for you, such as grilling, and follow it. If none is installed, stop and tell me.";
+const STEP_SKILL: MessageId = "Use the interview skill I choose, such as grilling: an installed, reviewed skill or a reviewed local SKILL.md I point you to. Read it and follow it. If I have not chosen one, ask me for it and wait.";
+const STEP_CLI: MessageId = "Check `oah design --help`. If the oah command has no design command (the Desktop copy does not), try `python -m oah design --help` in the Python source CLI environment and use that prefix for every oah command in this session. If neither works, tell me how to get the source CLI and wait.";
 const STEP_REFERENCES: MessageId = "List the installed or reviewed skills and references that could help, and let me choose which ones to use.";
 const STEP_ONE_AT_A_TIME: MessageId = "Ask me one decision at a time and wait for my answer before the next.";
 const STEP_APPROVAL: MessageId = "Record approval with `oah design accept` only when I ask for it.";
@@ -1129,11 +1130,11 @@ const STEP_APPROVAL: MessageId = "Record approval with `oah design accept` only 
 const START_REQUEST: readonly MessageId[] = [
   "Let's design this whole project before any feature work, one question at a time.",
   STEP_SKILL,
-  "Run `oah design status` here. If the oah command does not answer, stop and tell me.",
+  STEP_CLI,
   STEP_REFERENCES,
   STEP_ONE_AT_A_TIME,
   "Cover scope and goals, roles and access rules (RBAC/ABAC), data and database, language and stack, and the external skills to use.",
-  "Save the decisions with oah: `oah design project add` and `oah design new` to start, then `oah design save` for each change. See `oah design --help`. Never invent a project or design ID: ask me.",
+  "Save the decisions with oah: `oah design project add` and `oah design new` to start, then `oah design save` for each change. Never invent a project or design ID: ask me.",
   "After each saved revision, show me the revision and `oah design coverage <project> <design> --next`.",
   STEP_APPROVAL,
 ];
@@ -1142,6 +1143,7 @@ const START_REQUEST: readonly MessageId[] = [
 const RESUME_REQUEST: readonly MessageId[] = [
   "Let's continue this project's guided design, one question at a time.",
   STEP_SKILL,
+  STEP_CLI,
   "Run `oah design status` to list the saved designs, and ask me which one to continue. Never guess an ID.",
   "Read it with `oah design show <project> <design>` and find the next stage with `oah design coverage <project> <design> --next`.",
   STEP_REFERENCES,
@@ -1228,13 +1230,14 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
         <p>{t("The agent needs:")}</p>
         <ul>
           <li>
-            {rich(t("The {command} command from the Python source, reachable from the agent's terminal. {check} should answer."), {
+            {rich(t("The design command from the Python source CLI. {check} should answer. The Desktop copy of {command} does not include it, so the agent may use {fallback} in the source environment."), {
               command: <code translate="no">oah</code>,
-              check: <code translate="no">oah design status</code>,
+              check: <code translate="no">oah design --help</code>,
+              fallback: <code translate="no">python -m oah design --help</code>,
             })}
           </li>
           <li>
-            {rich(t("An interview skill such as {skill}, reviewed and installed for that agent."), {
+            {rich(t("An interview skill such as {skill}: installed and reviewed for that agent, or a reviewed local SKILL.md you point it to."), {
               skill: <code translate="no">grilling</code>,
             })}
           </li>

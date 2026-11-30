@@ -696,8 +696,8 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const start = copied[0]!;
     expect(start.split("\n")[0]).toBe("Let's design this whole project before any feature work, one question at a time.");
     for (const part of [
-      "1. Read the interview skill installed for you, such as grilling, and follow it. If none is installed, stop and tell me.",
-      "2. Run `oah design status` here.",
+      "1. Use the interview skill I choose, such as grilling: an installed, reviewed skill or a reviewed local SKILL.md I point you to. Read it and follow it. If I have not chosen one, ask me for it and wait.",
+      "2. Check `oah design --help`. If the oah command has no design command (the Desktop copy does not), try `python -m oah design --help` in the Python source CLI environment and use that prefix for every oah command in this session. If neither works, tell me how to get the source CLI and wait.",
       "let me choose which ones to use",
       "Ask me one decision at a time and wait for my answer before the next.",
       "roles and access rules (RBAC/ABAC)",
@@ -749,7 +749,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     expect(text("[data-design-skills]")).toContain("For another agent, add the reviewed skill through its own install path");
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
     expect(copied).toHaveLength(1);
-    expect(copied[0]).toContain("`oah design status`");
+    expect(copied[0]).toContain("`python -m oah design --help`");
   });
 
   it("shows the requests to copy by hand when the clipboard is not available", async () => {
@@ -760,7 +760,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
     expect(text("[data-design-status]")).toBe("Copying is not available here. The requests are shown below: select one and copy it.");
     expect(details.open).toBe(true);
-    expect(text('[data-design-request="start"]')).toContain("`oah design status`");
+    expect(text('[data-design-request="start"]')).toContain("`oah design --help`");
     expect(text('[data-design-request="resume"]')).toContain("`oah design coverage <project> <design> --next`");
 
     // A clipboard that refuses is said the same way.
