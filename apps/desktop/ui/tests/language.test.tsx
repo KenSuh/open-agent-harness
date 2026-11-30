@@ -3,8 +3,8 @@ import { StrictMode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ErrorDto, SettingsDto } from "../src/contract";
-import { CoreText, I18nProvider, resolveLocale } from "../src/i18n";
-import { ko } from "../src/i18n/ko";
+import { CoreText, I18nProvider, i18nFor, resolveLocale } from "../src/i18n";
+import { ko, koAround } from "../src/i18n/ko";
 import { click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleSettings, type Deferred, type FakeTransport } from "./support/fakeTransport";
 
@@ -286,5 +286,50 @@ describe("the Korean dictionary", () => {
       </p>,
     );
     expect(english.querySelector("#plain")?.textContent).toBe(known);
+  });
+
+  it("translates a sentence core writes around a value, keeps the value as it came, and rewrites no look-alike", async () => {
+    const host = await mount(
+      <I18nProvider locale="ko">
+        <p id="folder">
+          <CoreText text="The project settings point to the wiki folder docs/wiki.v2." lead="This project has a wiki folder." />
+        </p>
+        <p id="names">
+          <CoreText text="Not in this folder: wiki-guide.md, templates. A wiki works without them; the OAH app can add them and leaves what is there." />
+        </p>
+        <p id="alike">
+          <CoreText text="The settings file could not be read." lead="Next step:" />
+        </p>
+        <p id="bare">
+          <CoreText text="The project settings point to the wiki folder." />
+        </p>
+      </I18nProvider>,
+    );
+    // The sentence is Korean, the folder is exactly what core sent, and it is marked so that it is not translated.
+    expect(host.querySelector("#folder")?.textContent).toBe("프로젝트 설정이 가리키는 위키 폴더는 docs/wiki.v2입니다.");
+    expect(host.querySelector('#folder [translate="no"]')?.textContent).toBe("docs/wiki.v2");
+    expect(host.querySelector("#folder [lang]")).toBeNull();
+    expect(host.querySelector('#names [translate="no"]')?.textContent).toBe("wiki-guide.md, templates");
+    expect(host.querySelector("#names")?.textContent).toMatch(/^이 폴더에 없는 항목: wiki-guide\.md, templates\. /);
+    // A sentence that only resembles one of them is shown as core wrote it, marked as English.
+    expect(host.querySelector('#alike [lang="en"]')?.textContent).toBe("The settings file could not be read.");
+    expect(host.querySelector('#bare [lang="en"]')?.textContent).toBe("The project settings point to the wiki folder.");
+    await unmount();
+
+    // As plain text (a status that is read aloud), and never in English.
+    expect(i18nFor("ko").loose("Found 3 possible wiki folders. None is selected."))
+      .toBe("위키 폴더로 쓸 수 있는 폴더를 3개 찾았습니다. 선택된 것은 없습니다.");
+    expect(i18nFor("en").loose("Found 3 possible wiki folders. None is selected."))
+      .toBe("Found 3 possible wiki folders. None is selected.");
+  });
+
+  it("keeps the table of sentences around a value to sentences their own words identify", () => {
+    for (const [english, korean] of Object.entries(koAround)) {
+      expect(names(english).length, english).toBeGreaterThan(0);
+      expect(names(korean), english).toEqual(names(english));
+      // Mostly a value ("{dir} could not be read.") would also match other sentences of that shape.
+      const own = english.replace(/\{\w+\}/g, " ").split(/\s+/).filter((word) => /[A-Za-z]/.test(word));
+      expect(own.length, english).toBeGreaterThanOrEqual(english.startsWith("{") ? 8 : 4);
+    }
   });
 });

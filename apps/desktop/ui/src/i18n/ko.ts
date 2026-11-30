@@ -710,4 +710,69 @@ export const ko = {
   "Run gemini; it asks you to sign in on first run": "gemini를 실행하세요. 처음 실행하면 로그인하라고 안내합니다.",
   "Open opencode and run /connect": "opencode를 열고 /connect를 실행하세요.",
   "Open agy and sign in in the browser": "agy를 열고 브라우저에서 로그인하세요.",
+  // Core's card sentences for the less common states (exact sentences)
+  "Replace the link with the folder itself, or correct dir under [wiki] in .oah/config.toml. Then check again.": "링크를 실제 폴더로 바꾸거나 .oah/config.toml의 [wiki] 아래 dir 값을 바로잡은 뒤 다시 확인하세요.",
+  "Replace the link with the folder itself, or set dir under [wiki] in .oah/config.toml to the real folder. Then check again.": "링크를 실제 폴더로 바꾸거나 .oah/config.toml의 [wiki] 아래 dir을 실제 폴더로 설정한 뒤 다시 확인하세요.",
+  "Move it aside, or correct dir under [wiki] in .oah/config.toml. Then check again.": "그 항목을 다른 곳으로 옮기거나 .oah/config.toml의 [wiki] 아래 dir 값을 바로잡은 뒤 다시 확인하세요.",
+  "Move it aside, or set dir under [wiki] in .oah/config.toml to the real folder. Then check again.": "그 항목을 다른 곳으로 옮기거나 .oah/config.toml의 [wiki] 아래 dir을 실제 폴더로 설정한 뒤 다시 확인하세요.",
+  "Allow your user account to read the folder, then check again.": "사용자 계정이 이 폴더를 읽을 수 있게 허용한 뒤 다시 확인하세요.",
+  "Check that the folder is available, then check again.": "폴더에 접근할 수 있는지 살펴본 뒤 다시 확인하세요.",
+  "Set dir under [wiki] in .oah/config.toml to a folder inside the project, such as docs/wiki. Then check again.": ".oah/config.toml의 [wiki] 아래 dir을 프로젝트 안의 폴더(예: docs/wiki)로 설정한 뒤 다시 확인하세요.",
+  "Create the folder, or correct dir under [wiki] in .oah/config.toml. Then check again. OAH does not create it for you.": "폴더를 만들거나 .oah/config.toml의 [wiki] 아래 dir 값을 바로잡은 뒤 다시 확인하세요. OAH는 폴더를 대신 만들지 않습니다.",
+  "Standard location": "표준 위치",
+  "Obsidian vault": "Obsidian 보관소",
+  "To start one, create the folder docs/wiki in the project. To use another folder in the project, set dir under [wiki] in .oah/config.toml. Then check again.": "위키를 시작하려면 프로젝트에 docs/wiki 폴더를 만드세요. 프로젝트의 다른 폴더를 쓰려면 .oah/config.toml의 [wiki] 아래 dir을 설정하세요. 그런 뒤 다시 확인하세요.",
+  "Choose one and set dir under [wiki] in .oah/config.toml to its path. Then check again. OAH changes nothing until you choose.": "하나를 골라 .oah/config.toml의 [wiki] 아래 dir을 그 경로로 설정한 뒤 다시 확인하세요. 고르기 전에는 OAH가 아무것도 바꾸지 않습니다.",
+  "Without a setting, the source CLI uses docs/wiki.": "설정이 없으면 소스 CLI는 docs/wiki를 사용합니다.",
+  "Only the first 256 entries of the project folder were checked for Obsidian vaults.": "프로젝트 폴더의 처음 256개 항목에서만 Obsidian 보관소를 찾아보았습니다.",
+  "dir under [wiki] is not text.": "[wiki] 아래 dir 값이 문자열이 아닙니다.",
+  "Make wiki a table in .oah/config.toml: a [wiki] line with dir below it. Then check again.": ".oah/config.toml에서 wiki를 테이블로 만드세요. [wiki] 줄을 쓰고 그 아래에 dir을 둡니다. 그런 뒤 다시 확인하세요.",
+  "wiki is not a table.": "wiki가 테이블이 아닙니다.",
+  "Git's HEAD file could not be read.": "Git의 HEAD 파일을 읽을 수 없습니다.",
+  "Git's HEAD names something OAH does not read directly.": "Git의 HEAD가 OAH가 직접 읽지 않는 대상을 가리킵니다.",
+  "This repository stores its branches in a format OAH does not read directly.": "이 저장소는 OAH가 직접 읽지 않는 형식으로 브랜치를 저장합니다.",
+  "This repository's branch list is too long for OAH to read directly.": "이 저장소의 브랜치 목록이 너무 길어 OAH가 직접 읽을 수 없습니다.",
+  "This folder is empty and is not a Git repository.": "이 폴더는 비어 있으며 Git 저장소가 아닙니다.",
+  "An Impact Map needs a Git repository with at least one commit. Add your files, run git init here and make the first commit. Then check again. OAH does not run Git for you.": "영향 지도에는 커밋이 하나 이상 있는 Git 저장소가 필요합니다. 파일을 추가하고 여기서 git init을 실행해 첫 커밋을 만든 뒤 다시 확인하세요. OAH는 Git을 대신 실행하지 않습니다.",
+  "Git's list of tracked files could not be read directly.": "Git이 추적하는 파일 목록을 직접 읽을 수 없습니다.",
+  "graphify-out/graph.json exists. OAH has not verified it and does not use it for this status.": "graphify-out/graph.json 파일이 있습니다. OAH는 이 파일을 검증하지 않았으며 이 상태를 판단하는 데 쓰지 않습니다.",
+  "Fix .oah/config.toml, then check again.": ".oah/config.toml 파일을 고친 뒤 다시 확인하세요.",
+  "Under [rerank] in .oah/config.toml, set enabled to true or false and provider to \"typesafe\". Then check again.": ".oah/config.toml의 [rerank] 아래에서 enabled를 true 또는 false로, provider를 \"typesafe\"로 설정한 뒤 다시 확인하세요.",
+  "enabled under [rerank] is not true or false.": "[rerank] 아래 enabled 값이 true 또는 false가 아닙니다.",
+  "rerank is not a table.": "rerank가 테이블이 아닙니다.",
+  "provider under [rerank] is not text.": "[rerank] 아래 provider 값이 문자열이 아닙니다.",
+  "Under [rerank] in .oah/config.toml, set provider = \"typesafe\", or set enabled = false. Then check again.": ".oah/config.toml의 [rerank] 아래에서 provider = \"typesafe\"로 설정하거나 enabled = false로 설정한 뒤 다시 확인하세요.",
+  "Re-ordering Impact Map results is switched on (rerank under [impact]).": "영향 지도 결과 순서 바꾸기가 켜져 있습니다([impact] 아래 rerank).",
+  "The rerank setting under [impact] could not be read.": "[impact] 아래 rerank 설정을 읽을 수 없습니다.",
+  // Rules drift lines that are little more than the file's name
+  "{file} is missing": "{file} 파일이 없습니다.",
+  "{file} differs from the OAH rule": "{file} 파일이 OAH 규칙과 다릅니다.",
+  "{file} has no {line} line": "{file} 파일에 {line} 줄이 없습니다.",
+} as const satisfies Record<string, string>;
+
+/**
+ * Sentences another program writes around a value (a folder, a list of names, a count, a code). `{name}` marks the
+ * place of a value: it is shown as it came, and only the sentence around it is Korean. These are sentences of core's
+ * Project Wiki and Jev cards (crates/oah-core/src/workflow/tools), its workflow banner and its rules check.
+ *
+ * A sentence belongs here only when its own words are enough to recognise it. One that is mostly a value, such as
+ * "{dir} could not be read.", would also match other sentences of that shape, so it stays with the card's Korean
+ * lead followed by core's own sentence.
+ */
+export const koAround = {
+  "{dir} is a link. OAH reads only real folders inside the project.": "{dir} 항목은 링크입니다. OAH는 프로젝트 안의 실제 폴더만 읽습니다.",
+  "The project settings point to the wiki folder {dir}.": "프로젝트 설정이 가리키는 위키 폴더는 {dir}입니다.",
+  "Wiki found at {dir}, the default location.": "기본 위치인 {dir}에서 위키를 찾았습니다.",
+  "Not in this folder: {names}. A wiki works without them; the OAH app can add them and leaves what is there.": "이 폴더에 없는 항목: {names}. 없어도 위키는 동작합니다. OAH 앱이 추가할 수 있으며 이미 있는 것은 그대로 둡니다.",
+  "dir is set to \"{value}\", which is not a path inside the project.": "dir 설정값은 \"{value}\"입니다. 프로젝트 안의 경로가 아닙니다.",
+  "The project settings point to {dir}, but that folder does not exist.": "프로젝트 설정이 가리키는 {dir} 폴더가 없습니다.",
+  "Possible wiki folder found: {dir}. It is not selected yet.": "위키 폴더로 쓸 수 있는 {dir} 폴더를 찾았습니다. 아직 선택되지 않았습니다.",
+  "To select it, open Wiki Setup & Search in the OAH app, or set dir = \"{dir}\" under [wiki] in .oah/config.toml. Then check again.": "OAH 앱에서 ‘위키 준비 및 검색’을 열어 선택하거나 .oah/config.toml의 [wiki] 아래에 dir = \"{dir}\" 줄을 넣은 뒤 다시 확인하세요.",
+  "Found {count} possible wiki folders. None is selected.": "위키 폴더로 쓸 수 있는 폴더를 {count}개 찾았습니다. 선택된 것은 없습니다.",
+  ".oah/config.toml could not be read ({code}).": ".oah/config.toml 파일을 읽을 수 없습니다({code}).",
+  "provider is set to \"{value}\".": "provider 설정값은 \"{value}\"입니다.",
+  "OAH cannot check sign-in for {names}.": "OAH가 로그인 여부를 확인할 수 없는 에이전트: {names}.",
+  "Not installed on this machine: {sections}.": "이 컴퓨터에 설치되지 않은 에이전트가 맡은 단계: {sections}.",
+  "Not installed on this machine: {sections}. Use {agent} instead?": "이 컴퓨터에 설치되지 않은 에이전트가 맡은 단계: {sections}. 대신 {agent} 에이전트를 쓸까요?",
+  "the managed block in AGENTS.md is missing or differs from the {lang} template plus .oah/rules.local.md": "AGENTS.md의 관리 블록이 없거나, {lang} 템플릿에 .oah/rules.local.md를 더한 내용과 다릅니다.",
 } as const satisfies Record<string, string>;
