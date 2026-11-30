@@ -64,6 +64,16 @@ body {
   line-height: 1.45;
 }
 
+/*
+ * Korean breaks a line between words. A browser's default may end a line after any Hangul syllable, which folds a
+ * two-syllable button label in half and splits words at the edge of a card. Text with nowhere else to break still
+ * wraps instead of spilling: by a rule's own overflow-wrap where one is set, and by this one everywhere else.
+ */
+:root:lang(ko) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
 button,
 select {
   font: inherit;
