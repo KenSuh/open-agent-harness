@@ -1,3 +1,4 @@
+// 프로젝트별 Jev 전송 범위를 표시하고 이 기기의 승인과 해제를 처리한다.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ErrorDto } from "./contract";
 import {

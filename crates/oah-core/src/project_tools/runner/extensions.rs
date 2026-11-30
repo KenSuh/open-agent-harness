@@ -61,7 +61,7 @@ impl ProjectTools {
         let bytes = match request {
             JevInput::StoreKey { key } => {
                 if key.is_empty()
-                    || key.len() > 4096
+                    || key.len() > 1024
                     || !key.bytes().all(|byte| byte.is_ascii_graphic())
                 {
                     return Err(RunnerError::Request);

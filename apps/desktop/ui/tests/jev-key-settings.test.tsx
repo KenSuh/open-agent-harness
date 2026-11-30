@@ -72,6 +72,15 @@ describe("Jev API key in app Settings", () => {
     expect(field()?.value).toBe("");
   });
 
+  it("rejects an oversized key before handing it to the device store", async () => {
+    const t = await settings();
+    const input = await enterKey("a".repeat(1025));
+    await click(button("Save API key"));
+    expect(t.deviceJevRequests.map((request) => request.kind)).toEqual(["key-state"]);
+    expect(input.value).toBe("");
+    expect(feedback()).toContain("1,024");
+  });
+
   it("sends one connection check only after confirmation and never enables a project", async () => {
     const t = await settings();
     await enterKey(fixture);

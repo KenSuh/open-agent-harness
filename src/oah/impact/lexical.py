@@ -1,6 +1,7 @@
 # 어휘 참조 — 경로·파일 이름·stem 바늘을 만들고, git grep 결과 줄에서 바늘을 경계 맞춰 찾으며, 명령 줄이 경로를 고정(pin)하는지 실행(exec)하는지 판정한다.
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
@@ -147,7 +148,9 @@ def grep(root: pathlib.Path, rev: str | None, needles: Sequence[str], *, paths: 
         argv.append("-i")
     argv += ["--untracked"] if rev is None else [rev]
     argv += ["--", *(paths or [])]
-    result = run_command(argv, timeout=timeout, stdin_text=patterns)
+    # The ERE contains only literals. Byte matching also finds them in legacy-encoded lines.
+    env = dict(os.environ, LC_ALL="C") if mode == "-E" else None
+    result = run_command(argv, timeout=timeout, stdin_text=patterns, env=env)
     if result.timed_out:
         raise ImpactError("OAH_IMPACT_GIT_TIMEOUT", f"git grep took longer than {timeout:g}s in {root}; "
                           "raise [impact] git_timeout or narrow the repository")

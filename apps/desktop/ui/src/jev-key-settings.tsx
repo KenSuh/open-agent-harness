@@ -1,6 +1,9 @@
+// Jev API 키를 기기 저장소에 등록하고 연결 결과를 확인하는 앱 설정 화면.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { parseJevDeviceReply, type JevDeviceInput, type JevDeviceKey, type JevDeviceReply } from "./jevContract";
 import type { Transport } from "./transport/types";
+
+const KEY_MAX_LENGTH = 1024;
 
 const KEY_STATUS: Record<JevDeviceKey, string> = {
   present: "API key saved on this device",
@@ -12,7 +15,7 @@ const KEY_STATUS: Record<JevDeviceKey, string> = {
 };
 
 const ACTION_ERRORS: Record<string, string> = {
-  invalid: "Check that you copied the entire API key, then paste it again.",
+  invalid: "Paste a TypeSafe API key of up to 1,024 visible ASCII characters with no spaces. The macOS key store also rejects quotes and backslashes.",
   locked: "Unlock the device key store, then try again.",
   denied: "Allow OAH to access the device key store, then try again.",
   unsupported: "This device has no key store OAH can use.",
@@ -116,7 +119,7 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
     const value = input.current.value.trim();
     input.current.value = "";
     setHasInput(false);
-    if (!/^[!-~]{1,4096}$/.test(value)) {
+    if (value.length > KEY_MAX_LENGTH || !/^[!-~]+$/.test(value)) {
       setView((previous) => ({ ...previous, tone: "error", message: ACTION_ERRORS.invalid! }));
       return;
     }
@@ -157,7 +160,7 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
         <form className="tool-field" onSubmit={submit}>
           <label htmlFor="jev-api-key">{view.editing ? "New API key" : "API key"}</label>
           <input id="jev-api-key" ref={input} type="password" autoComplete="off" spellCheck={false}
-            autoCapitalize="none" placeholder="Paste your Jev API key" maxLength={4096}
+            autoCapitalize="none" placeholder="Paste your Jev API key"
             aria-describedby="jev-key-help" disabled={busy} onInput={(event) => setHasInput(event.currentTarget.value.trim().length > 0)} />
           <div className="tool-actions">
             <button type="submit" className="tool-save" disabled={busy || !hasInput}>Save API key</button>
