@@ -3,51 +3,17 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../src/App";
 import "../../src/styles.css";
-import type { AgentStatusDto, Theme } from "../../src/contract";
-import { createFakeTransport, sampleSettings, type FakeTransport } from "../support/fakeTransport";
-import {
-  syntheticAgentList,
-  syntheticOpenCodeChecked,
-  syntheticProjects,
-  syntheticTools,
-  syntheticWikiIndexStatus,
-  syntheticWikiOverview,
-  syntheticWikiSearch,
-  syntheticWorkflow,
-} from "../support/synthetic";
+import type { Theme } from "../../src/contract";
+import type { LanguageChoice } from "../../src/i18n";
+import { createSyntheticTransport, type SyntheticMap } from "../support/syntheticTransport";
 
 const params = new URLSearchParams(window.location.search);
 const scenarioName = params.get("case") ?? "unopened";
 const theme = (params.get("theme") ?? "light") as Theme;
-const language = params.get("lang") ?? "auto";
+const requested = params.get("lang");
+const language: LanguageChoice = requested === "en" || requested === "ko" ? requested : "auto";
 
-type MapCard = keyof typeof syntheticTools;
-
-function transportFor(opened: boolean, map: MapCard): FakeTransport {
-  const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
-  let agents: AgentStatusDto[] = syntheticAgentList;
-  t.agents = agents;
-  const ui = { theme, quick_start_dismissed: opened, language };
-  t.override.settingsGet = async () => ({ ...sampleSettings, ui });
-  t.override.startAgentsProbe = async (req, onEvent) => {
-    if (req.opencode_details) agents = agents.map((agent) => (agent.id === "opencode" ? syntheticOpenCodeChecked : agent));
-    t.agents = agents;
-    queueMicrotask(() => onEvent({ event: "done", data: agents }));
-    return "probe";
-  };
-  t.override.sectionsShow = async () => syntheticWorkflow;
-  t.override.workflowStatus = async () => syntheticWorkflow.banner;
-  t.override.rulesCheck = async () => syntheticWorkflow.rules;
-  t.override.projectToolsStatus = async (req) => ({ ...syntheticTools[map], project_id: req.project_id });
-  t.override.projectWikiOverview = async (req) => ({ ...syntheticWikiOverview, project_id: req.project_id });
-  t.override.projectWikiSearch = async (req) => ({ ...syntheticWikiSearch, project_id: req.project_id });
-  t.override.startWikiIndex = async (req, onEvent) => {
-    const data = { ...syntheticWikiIndexStatus, project_id: req.project_id, action: req.input.action };
-    queueMicrotask(() => onEvent({ event: "done", data }));
-    return "wiki-index";
-  };
-  return t;
-}
+type MapCard = SyntheticMap;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -89,13 +55,17 @@ const fill = (selector: string, value: string): Step => async () => {
   await sleep(60);
 };
 
-const rail = (label: RegExp) => press(label, ".rail-item");
-const toTools: Step[] = [rail(/Team Workflow/), shown(".project-tools .tool-card")];
-const agent = (name: RegExp): Step[] => [press(name, ".roster-item"), shown(".agent-card")];
+// Stable hooks, not visible words: the same steps drive the English and the Korean screen.
+const rail = (page: string) => press(`.rail-item[data-page="${page}"]`);
+const toTools: Step[] = [rail("project-tools"), shown(".project-tools .tool-card")];
+const agent = (id: string): Step[] => [press(`.roster-item[data-agent="${id}"]`), shown(".agent-card")];
+const mapAction = press(".impact-map-actions .tool-save");
 
 interface Scenario {
   opened: boolean;
   map?: MapCard;
+  /** Keeps an Impact Map run going instead of answering it. */
+  holdMap?: boolean;
   steps: Step[];
   /** What the capture should start at. */
   focus?: string;
@@ -103,8 +73,9 @@ interface Scenario {
 
 const SCENARIOS: Record<string, Scenario> = {
   unopened: { opened: false, steps: [] },
-  "unopened-workflow": { opened: false, steps: [rail(/Team Workflow/)] },
-  workflow: { opened: true, steps: [rail(/Team Workflow/), shown(".section-cards")] },
+  "unopened-workflow": { opened: false, steps: [rail("team-workflow")] },
+  "unopened-tools": { opened: false, steps: [rail("project-tools"), shown(".empty-state")] },
+  workflow: { opened: true, steps: [rail("team-workflow"), shown(".section-cards")] },
   tools: { opened: true, steps: toTools, focus: ".project-tools" },
   "wiki-search": {
     opened: true,
@@ -116,19 +87,38 @@ const SCENARIOS: Record<string, Scenario> = {
     steps: [...toTools, press(".wiki-index-toggle"), shown(".wiki-index-state")],
     focus: ".wiki-index",
   },
-  "map-build": { opened: true, map: "noMap", steps: [...toTools, press(/Build Impact Map/)], focus: ".project-tools" },
-  "map-graphify": { opened: true, map: "mapFound", steps: [...toTools, press(/Check Graphify/)], focus: ".project-tools" },
+  "map-build": { opened: true, map: "noMap", steps: [...toTools, mapAction], focus: ".project-tools" },
+  "map-refreshed": {
+    opened: true,
+    steps: [...toTools, mapAction, shown(".tool-status[data-checked]")],
+    focus: ".project-tools",
+  },
+  "map-graphify": {
+    opened: true,
+    steps: [...toTools, press(".impact-map-actions .tool-optional button"), shown(".tool-optional-result")],
+    focus: ".project-tools",
+  },
   "tool-editor": {
     opened: true,
     steps: [...toTools, press("#project-tool-edit-impact-map"), shown(".tool-settings .tool-fields")],
     focus: ".project-tools",
   },
-  agents: { opened: true, steps: [...agent(/Claude Code/), press(/All agents/, ".link-button")] },
-  "agent-claude": { opened: true, steps: agent(/Claude Code/) },
-  "agent-gemini": { opened: true, steps: agent(/Gemini CLI/) },
-  "agent-opencode": { opened: true, steps: agent(/OpenCode/) },
-  "agent-opencode-checked": { opened: true, steps: [...agent(/OpenCode/), press(/Check OpenCode details/)] },
-  settings: { opened: true, steps: [rail(/Settings/)] },
+  switched: { opened: true, steps: [...toTools, press("#project-open"), shown(".project-tools .tool-card")] },
+  "other-project-run": {
+    opened: true,
+    map: "noMap",
+    holdMap: true,
+    steps: [...toTools, mapAction, press("#project-open"), shown("[data-other-project-tasks]")],
+  },
+  agents: { opened: true, steps: [...agent("claude"), press("[data-all-agents]")] },
+  "agent-claude": { opened: true, steps: agent("claude") },
+  "agent-gemini": { opened: true, steps: agent("gemini") },
+  "agent-opencode": { opened: true, steps: agent("opencode") },
+  "agent-opencode-checked": {
+    opened: true,
+    steps: [...agent("opencode"), press(".agent-check button"), shown('[data-capability="sign_in"] .capability-evidence')],
+  },
+  settings: { opened: true, steps: [rail("settings")] },
 };
 
 async function run(): Promise<void> {
@@ -142,7 +132,15 @@ async function run(): Promise<void> {
   if (!root) throw new Error("root element missing");
   createRoot(root).render(
     <StrictMode>
-      <App transport={transportFor(scenario.opened, scenario.map ?? "mapFound")} />
+      <App
+        transport={createSyntheticTransport({
+          opened: scenario.opened,
+          map: scenario.map,
+          holdMap: scenario.holdMap,
+          theme,
+          language,
+        })}
+      />
     </StrictMode>,
   );
   await until(() => one(".roster-item") ?? one(".roster-note"), "the agent roster");

@@ -14,6 +14,15 @@ import type {
   Theme,
 } from "./contract";
 import { successText } from "./confirmation";
+import {
+  i18nFor,
+  languageChoiceOf,
+  resolveLocale,
+  systemLanguages,
+  type LanguageChoice,
+  type MessageId,
+  type MessageParams,
+} from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 import { useAgents } from "./useAgents";
 import { useSkillConfirmations, type CompletedOperation } from "./useApply";
@@ -58,6 +67,12 @@ export function useController(transport: Transport) {
   const [eventNotices, setEventNotices] = useState<NoticeDto[]>([]);
   const [refresh, setRefresh] = useState<RefreshTask | null>(null);
   const [toasts, setToasts] = useState<StoredToast[]>([]);
+  /** A language choice the settings store did not keep: it is used until the app closes, with the reason. */
+  const [sessionLanguage, setSessionLanguage] = useState<{ choice: LanguageChoice; error: ErrorDto } | null>(null);
+  /** The newest language choice while its save is on the way; it is what the screen shows until that save answers. */
+  const [pendingLanguage, setPendingLanguage] = useState<LanguageChoice | null>(null);
+  const languageSave = useRef(0);
+  const settingsWrites = useRef<Promise<void>>(Promise.resolve());
   const toastKey = useRef(0);
   const refreshRunning = useRef(false);
   const refreshRun = useRef(0);
@@ -65,6 +80,19 @@ export function useController(transport: Transport) {
   const selectionRef = useRef(0);
   const [selectionGeneration, setSelectionGeneration] = useState(0);
   const projectReads = useRef(0);
+  /** Counts settings reads and answered settings saves: a read is used only while it is still the newest of them. */
+  const settingsReads = useRef(0);
+
+  const language: LanguageChoice =
+    pendingLanguage
+    ?? sessionLanguage?.choice
+    ?? (settings.status === "ready" ? languageChoiceOf(settings.value.ui.language) : "auto");
+  const locale = resolveLocale(language, systemLanguages());
+  // Messages made in callbacks use the language on screen when they are made.
+  const say = useRef(i18nFor(locale).t);
+  useEffect(() => {
+    say.current = i18nFor(locale).t;
+  }, [locale]);
 
   const pushToast = useCallback((toast: Omit<StoredToast, "key">) => {
     const key = ++toastKey.current;
@@ -102,7 +130,10 @@ export function useController(transport: Transport) {
   );
 
   const agentNotify = useMemo(
-    () => ({ info: (text: string) => pushToast({ level: "info", text }), error: toastError }),
+    () => ({
+      info: (id: MessageId, params?: MessageParams) => pushToast({ level: "info", text: say.current(id, params) }),
+      error: toastError,
+    }),
     [pushToast, toastError],
   );
   const agents = useAgents(transport, agentNotify);
@@ -156,7 +187,10 @@ export function useController(transport: Transport) {
             if (finish("done")) {
               pushToast({
                 level: "info",
-                text: `Refreshed: ${event.data.projects} project(s), ${event.data.notices} notice(s).`,
+                text: say.current("Refreshed: {projects} project(s), {notices} notice(s).", {
+                  projects: event.data.projects,
+                  notices: event.data.notices,
+                }),
               });
             }
             break;
@@ -164,7 +198,7 @@ export function useController(transport: Transport) {
             if (finish("failed")) toastError(event.data);
             break;
           case "cancelled":
-            if (finish("cancelled")) pushToast({ level: "info", text: "Refresh cancelled." });
+            if (finish("cancelled")) pushToast({ level: "info", text: say.current("Refresh cancelled.") });
             break;
         }
       };
@@ -192,10 +226,17 @@ export function useController(transport: Transport) {
   }, [transport]);
 
   const loadSettings = useCallback(() => {
+    // The window can read twice at startup. A read that answers after a newer read, or after a save, holds an
+    // older snapshot: used, it would put a saved choice back on screen while the settings file is right.
+    const read = ++settingsReads.current;
     setSettings({ status: "loading" });
     transport.settingsGet().then(
-      (value) => setSettings({ status: "ready", value }),
-      (error) => setSettings({ status: "error", error: toErrorDto(error) }),
+      (value) => {
+        if (read === settingsReads.current) setSettings({ status: "ready", value });
+      },
+      (error) => {
+        if (read === settingsReads.current) setSettings({ status: "error", error: toErrorDto(error) });
+      },
     );
   }, [transport]);
 
@@ -257,7 +298,7 @@ export function useController(transport: Transport) {
   const startRefresh = useCallback(async () => {
     if (refreshRunning.current) return; // one running refresh at a time
     if (!projectRef.current) {
-      pushToast({ level: "info", text: "Open a project folder first." });
+      pushToast({ level: "info", text: say.current("Open a project folder first.") });
       return;
     }
     await followRefresh({ id: null, state: "running", progress: null });
@@ -274,22 +315,70 @@ export function useController(transport: Transport) {
     [transport, toastError],
   );
 
-  const saveSettings = useCallback(
-    async (edits: SettingsEdit[]) => {
-      try {
-        const next = await transport.settingsSet(edits);
-        setSettings({ status: "ready", value: next });
-      } catch (error) {
-        toastError(toErrorDto(error));
-      }
+  /**
+   * Every settings write of this window goes to core one at a time, in the order it was asked for. Each answer is
+   * the whole settings file, so an answer that overtook a later write would put an old value back on screen; in
+   * a queue no answer can overtake another.
+   */
+  const writeSettings = useCallback(
+    (edits: SettingsEdit[], settled: (result: { next: SettingsDto } | { error: ErrorDto }) => void): Promise<void> => {
+      const write = async () => {
+        try {
+          const next = await transport.settingsSet(edits);
+          // The answer is the whole file after this save, so a read that began before it is older.
+          settingsReads.current += 1;
+          setSettings({ status: "ready", value: next });
+          settled({ next });
+        } catch (error) {
+          settled({ error: toErrorDto(error) });
+        }
+      };
+      settingsWrites.current = settingsWrites.current.then(write, write);
+      return settingsWrites.current;
     },
-    [transport, toastError],
+    [transport],
+  );
+
+  const saveSettings = useCallback(
+    (edits: SettingsEdit[]) =>
+      writeSettings(edits, (result) => {
+        if ("error" in result) toastError(result.error);
+      }),
+    [writeSettings, toastError],
   );
 
   const setTheme = useCallback((theme: Theme) => saveSettings([{ key: "ui.theme", value: theme }]), [saveSettings]);
   const dismissQuickStart = useCallback(
     () => saveSettings([{ key: "ui.quick_start_dismissed", value: true }]),
     [saveSettings],
+  );
+
+  /**
+   * Saves the language like the theme, through settings_set. The choice shows at once. A core that does not keep
+   * the key refuses it or answers without it: the choice is then used for this session and the Settings page says
+   * it was not saved.
+   */
+  const setLanguage = useCallback(
+    (choice: LanguageChoice) => {
+      // Only the newest choice reports a result: an earlier save that answers later says nothing about it.
+      const save = ++languageSave.current;
+      setPendingLanguage(choice);
+      return writeSettings([{ key: "ui.language", value: choice }], (result) => {
+        if (save !== languageSave.current) return;
+        setPendingLanguage(null);
+        if ("error" in result) {
+          setSessionLanguage({ choice, error: result.error });
+        } else if (result.next.ui.language === choice) {
+          setSessionLanguage(null);
+        } else {
+          setSessionLanguage({
+            choice,
+            error: { code: "UI_LANGUAGE_NOT_KEPT", message: "The settings store did not keep the language.", hint: null },
+          });
+        }
+      });
+    },
+    [writeSettings],
   );
 
   // Startup notices from app_info stay visible across project reads; ids keep one entry each.
@@ -311,6 +400,10 @@ export function useController(transport: Transport) {
     startRefresh,
     cancelRefresh,
     setTheme,
+    language,
+    locale,
+    languageUnsaved: sessionLanguage?.error ?? null,
+    setLanguage,
     dismissQuickStart,
     dismissToast,
     confirmations,

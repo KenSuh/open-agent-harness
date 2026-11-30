@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { JevReply } from "../src/jevContract";
-import { button, byText, click, emit, mount, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleJevReply, sampleProject } from "./support/fakeTransport";
 
 afterEach(async () => {
@@ -13,7 +13,7 @@ const secondProject = { ...sampleProject, id: "second-project", root: "/example/
 
 async function openPage(t = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Team Workflow"));
+  await click(button("Project Tools"));
   return t;
 }
 async function manage(t = createFakeTransport({ project: sampleProject })) {
@@ -127,7 +127,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     t.override.projectJevAction = (req) => (req.input.kind === "status" ? late.promise : Promise.resolve(sampleJevReply(req.project_id, req.input.kind)));
     await manage(t);
     expect(feedback()?.getAttribute("data-state")).toBe("loading");
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(panel()).toBeNull();
     await emit(() => late.resolve(sampleJevReply(sampleProject.id, "status")));
     expect(panel()).toBeNull();

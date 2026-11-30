@@ -3,7 +3,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ApplyProjectSkillDto, InstalledSkillDto, LinkedSkillSourceDto, ProjectDto, RegisterSkillSourceReq, ReviewResultDto } from "../src/contract";
-import { button, byText, click, emit, flush, mount, unmount } from "./support/dom";
+import { button, byText, click, emit, flush, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAgents, sampleProject, type FakeTransport } from "./support/fakeTransport";
 
 afterEach(unmount);
@@ -200,7 +200,7 @@ describe("Explore install", () => {
     await review(t, pass);
     await click(button("Confirm install"));
     t.override.projectOpenDialog = async () => otherProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
     expect(document.body.textContent).not.toContain("Installed tidy");
     expect(document.querySelector(".toast")).toBeNull();
@@ -412,12 +412,12 @@ describe("C2 guards: write lock above the views (G31)", () => {
     await review(t, pass);
     await click(button("Confirm install"));
     t.override.projectOpenDialog = async () => otherProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
     expect(document.querySelector(".toast")).toBeNull();
     expect(document.body.textContent).not.toContain("Installed tidy");
     t.override.projectOpenDialog = async () => sampleProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(t.applyRequests).toHaveLength(1);
     await review(t, pass);
     // The write finished under an earlier selection: its outcome stays with that confirmation and the fresh one starts idle.
@@ -433,9 +433,9 @@ describe("C2 guards: write lock above the views (G31)", () => {
     await review(t, pass);
     await click(button("Confirm install"));
     t.override.projectOpenDialog = async () => otherProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     t.override.projectOpenDialog = async () => sampleProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     await review(t, pass);
     expect(button(/Installing/).disabled).toBe(true);
     await act(async () => button(/Installing/).click());
@@ -689,7 +689,7 @@ describe("C3 guard: a visible confirmation never retargets another project (G36)
     await review(t, pass);
     const stale = button("Confirm install");
     const open = controlledOpen(t);
-    await click(button("+ Open…"));
+    await click(projectButton());
     await clickDuringSwitch(open, otherProject, stale);
     expect(t.applyRequests).toHaveLength(0);
   });
@@ -713,7 +713,7 @@ describe("C3 guard: a visible confirmation never retargets another project (G36)
     await check(t, pass);
     const stale = button("Apply update");
     const open = controlledOpen(t);
-    await click(button("+ Open…"));
+    await click(projectButton());
     await clickDuringSwitch(open, otherProject, stale);
     expect(t.applyRequests).toHaveLength(0);
   });
@@ -736,7 +736,7 @@ describe("C3 guard: a visible confirmation never retargets another project (G36)
     const t = await exploreApp();
     await review(t, pass);
     const open = controlledOpen(t);
-    await click(button("+ Open…"));
+    await click(projectButton());
     await act(async () => open({ ...sampleProject }));
     await review(t, pass);
     await click(button("Confirm install"));
@@ -752,7 +752,7 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     const opening = deferred<ProjectDto>();
     t.override.projectOpenDialog = () => opening.promise;
     await review(t, pass);
-    await click(button("+ Open…"));
+    await click(projectButton());
 
     await act(async () => {
       opening.resolve(otherProject);
@@ -769,7 +769,7 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     const opening = deferred<ProjectDto>();
     t.override.projectOpenDialog = () => opening.promise;
     await check(t, pass);
-    await click(button("+ Open…"));
+    await click(projectButton());
 
     await act(async () => {
       opening.resolve(otherProject);
@@ -869,14 +869,14 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     await review(t, pass);
     await click(button("Confirm install"));
     t.override.projectOpenDialog = async () => otherProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     t.override.skillsInstalled = async () => [bRow];
     await click(button("Installed"));
     expect(document.querySelector('[data-skill="b-only"]')).not.toBeNull();
 
     t.override.projectOpenDialog = async () => sampleProject;
     t.override.skillsInstalled = () => stale.promise;
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(document.querySelector('[data-skill="b-only"]')).toBeNull();
     t.override.skillsInstalled = async () => [updatedRow];
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
@@ -1148,7 +1148,7 @@ describe("Confirmation identity invariant: both entry points (G38)", () => {
     const t = await opened(entry);
     for (const next of [otherProject, sampleProject]) {
       t.override.projectOpenDialog = async () => next;
-      await click(button("+ Open…"));
+      await click(projectButton());
     }
     await entries[entry].review(t, warn);
     expect(ackBox().checked).toBe(false);
@@ -1235,7 +1235,7 @@ describe("Confirmation identity invariant: both entry points (G38)", () => {
     await click(button("Apply update"));
     for (const next of [otherProject, sampleProject]) {
       t.override.projectOpenDialog = async () => next;
-      await click(button("+ Open…"));
+      await click(projectButton());
     }
     const status = () => document.querySelector('.managed-update [role="status"]')?.textContent ?? null;
     // The earlier write still locks the folder in the fresh view of A.

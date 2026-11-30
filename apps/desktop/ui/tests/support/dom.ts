@@ -22,6 +22,7 @@ export async function unmount(): Promise<void> {
   host.remove();
   mounted = null;
   delete document.documentElement.dataset.theme;
+  document.documentElement.removeAttribute("lang");
 }
 
 export async function flush(): Promise<void> {
@@ -39,6 +40,13 @@ export function byText(selector: string, text: string | RegExp): HTMLElement | n
 export function button(text: string | RegExp): HTMLButtonElement {
   const found = byText("button", text);
   if (!found) throw new Error(`button not found: ${String(text)}`);
+  return found as HTMLButtonElement;
+}
+
+/** The titlebar button that opens the folder picker: "Open Project…" with no project open, "Switch Project…" with one. */
+export function projectButton(): HTMLButtonElement {
+  const found = document.getElementById("project-open");
+  if (!found) throw new Error("the project button was not found");
   return found as HTMLButtonElement;
 }
 

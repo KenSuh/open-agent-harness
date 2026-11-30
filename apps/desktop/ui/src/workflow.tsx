@@ -1,11 +1,12 @@
-// 한국어: 팀 작업 흐름 화면 — 섹션 카드·에이전트 선택·단일 배너·프리셋·업그레이드 확인·규칙 동기 상태·고급 보기와 프로젝트 도구(위키·영향 지도·Jev) 상태 카드·설정 편집 진입. 판단은 모두 core 응답을 그대로 쓴다.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+// 한국어: 팀 작업 흐름 화면(섹션 카드·에이전트 선택·단일 배너·프리셋·업그레이드 확인·규칙 동기 상태·고급 보기)과 프로젝트 도구 화면(위키·영향 지도·Jev 상태 카드·설정 편집 진입). 판단은 모두 core 응답을 그대로 쓴다.
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
   AgentId,
   AgentOptionDto,
   BannerDto,
   ErrorDto,
   PresetApplyReq,
+  PresetDto,
   ProjectToolDto,
   ProjectToolId,
   ProjectToolsDto,
@@ -16,11 +17,12 @@ import type {
   ToolPathBase,
   WorkflowDto,
 } from "./contract";
+import { CoreText, rich, useI18n, useT, type MessageId, type Translate } from "./i18n";
 import { JevControls } from "./jev-controls";
 import { ProjectWikiIndex } from "./project-wiki-index";
 import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project-tools-settings";
-import { ProjectWikiPanel } from "./project-wiki";
-import { ImpactMapActions } from "./project-impact-map";
+import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
+import { ImpactMapActions, useMapRun, type MapRuns } from "./project-impact-map";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type PageLoad = { status: "loading" } | { status: "ready"; value: WorkflowDto } | { status: "error"; error: ErrorDto };
@@ -31,24 +33,41 @@ type Pending = { kind: "stages"; req: StagesSetReq } | { kind: "preset"; req: Pr
 /** A short line under the banner after an action; errors keep their code and hint. */
 type Status = { level: "info" | "error"; text: string; hint?: string | null } | null;
 
-function optionLabel(option: AgentOptionDto): string {
-  if (option.installed === false) return `${option.name} (not installed)`;
-  if (option.sign_in === "signed-out") return `${option.name} (signed out)`;
+function optionLabel(option: AgentOptionDto, t: Translate): string {
+  if (option.installed === false) return t("{name} (not installed)", { name: option.name });
+  if (option.sign_in === "signed-out") return t("{name} (signed out)", { name: option.name });
   return option.name;
 }
 
+/** What each banner kind means, for a language core's own sentence is not written in. */
+const BANNER_LEAD: Record<BannerDto["kind"], MessageId> = {
+  "not-installed": "An agent that is not installed has a section.",
+  "not-signed-in": "An agent with a section is not signed in.",
+  "sign-in-unknown": "OAH could not confirm the sign-in of an agent with a section.",
+  "not-independent": "Sections that must use different agents share one.",
+  ready: "Every section has an agent that is ready.",
+};
+
 function WorkflowBanner({ banner }: { banner: BannerDto }) {
+  const { locale, t } = useI18n();
   return (
-    <div className={`workflow-banner banner-${banner.kind}`} role="status" aria-label="Workflow status" data-kind={banner.kind}>
-      <p>{banner.message}</p>
+    <div className={`workflow-banner banner-${banner.kind}`} role="status" aria-label={t("Workflow status")} data-kind={banner.kind}>
+      {locale === "en" ? (
+        <p>{banner.message}</p>
+      ) : (
+        <>
+          <p>{t(BANNER_LEAD[banner.kind])}</p>
+          <p className="muted" lang="en">{banner.message}</p>
+        </>
+      )}
       {banner.kind === "not-signed-in" ? (
         <ul>
           {banner.agents.map((agent) => (
             <li key={agent.id}>
-              {agent.name}: <code>{agent.login_hint.text}</code>
+              <span translate="no">{agent.name}</span>: <code translate="no">{agent.login_hint.text}</code>
               {agent.login_hint.is_command ? (
                 <button type="button" onClick={() => void navigator.clipboard?.writeText(agent.login_hint.text)}>
-                  Copy
+                  {t("Copy")}
                 </button>
               ) : null}
             </li>
@@ -59,33 +78,50 @@ function WorkflowBanner({ banner }: { banner: BannerDto }) {
   );
 }
 
+const GEMINI_RULES_FILE = "GEMINI.md";
+
 function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () => void; busy: boolean }) {
+  const t = useT();
   if (rules.synced) {
     return (
-      <section className="rules-tile rules-synced" aria-label="Rules">
-        <span>Rules: in sync</span>
+      <section className="rules-tile rules-synced" aria-label={t("Rules")}>
+        <span>{t("Rules: in sync")}</span>
       </section>
     );
   }
+  // Core says which files a sync would write: a first Gemini CLI install shows up here as GEMINI.md to create.
+  const createsGeminiRules = rules.writes.some((write) => write.path === GEMINI_RULES_FILE && write.action === "create");
   return (
-    <section className="rules-tile rules-not-synced" aria-label="Rules" role="alert">
-      <strong>Rules: not synced</strong>
+    <section className="rules-tile rules-not-synced" aria-label={t("Rules")} role="alert">
+      <strong>{t("Rules: not synced")}</strong>
       {rules.error ? (
         <p>
-          {rules.error.code}: {rules.error.message}
-          {rules.error.hint ? <span className="muted"> {rules.error.hint}</span> : null}
+          <span translate="no">{rules.error.code}</span>: <CoreText text={rules.error.message} />
+          {rules.error.hint ? (
+            <span className="muted">
+              {" "}
+              <CoreText text={rules.error.hint} />
+            </span>
+          ) : null}
         </p>
       ) : (
         <ul>
           {rules.drift.map((line) => (
             <li key={`${line.path}:${line.message}`}>
-              {line.code}: {line.message}
+              <span translate="no">{line.code}</span>: <CoreText text={line.message} />
             </li>
           ))}
         </ul>
       )}
+      {createsGeminiRules ? (
+        <p className="muted" data-rules-help="gemini">
+          {rich(t("Gemini CLI reads its rules from {file}. Sync now creates it."), {
+            file: <code translate="no">{GEMINI_RULES_FILE}</code>,
+          })}
+        </p>
+      ) : null}
       <button type="button" onClick={onSync} disabled={busy}>
-        Sync now
+        {t("Sync now")}
       </button>
     </section>
   );
@@ -106,13 +142,14 @@ function SectionCard({
   onAssign: (section: string, agent: AgentId) => void;
   onIndependence: (section: string, of: string[]) => void;
 }) {
+  const { t, loose } = useI18n();
   const others = sections.filter((other) => other.id !== section.id);
   const known = section.agent === null || agents.some((option) => option.id === section.agent);
   return (
-    <article className="section-card" aria-label={section.label} data-section={section.id}>
-      <h2>{section.label}</h2>
+    <article className="section-card" aria-label={loose(section.label)} data-section={section.id}>
+      <h2>{loose(section.label)}</h2>
       <label>
-        <span>Agent</span>
+        <span>{t("Agent")}</span>
         <select
           value={section.agent ?? ""}
           disabled={busy}
@@ -120,21 +157,23 @@ function SectionCard({
         >
           {section.agent === null ? (
             <option value="" disabled>
-              Not assigned
+              {t("Not assigned")}
             </option>
           ) : null}
           {known ? null : <option value={section.agent ?? ""}>{section.agent}</option>}
           {agents.map((option) => (
             <option key={option.id} value={option.id} disabled={option.disabled_reason !== null && option.id !== section.agent}>
-              {optionLabel(option)}
+              {optionLabel(option, t)}
             </option>
           ))}
         </select>
       </label>
-      <p className="muted">From: {section.source}</p>
+      <p className="muted">
+        {rich(t("From: {source}"), { source: <span translate="no">{section.source}</span> })}
+      </p>
       {others.length > 0 ? (
         <fieldset className="independence">
-          <legend>Use a different agent than</legend>
+          <legend>{t("Use a different agent than")}</legend>
           {others.map((other) => {
             const checked = section.independent_of.includes(other.id);
             return (
@@ -152,7 +191,7 @@ function SectionCard({
                     )
                   }
                 />
-                {other.label}
+                {loose(other.label)}
               </label>
             );
           })}
@@ -163,22 +202,78 @@ function SectionCard({
 }
 
 function UpgradePrompt({ text, onAccept, onCancel }: { text: string; onAccept: () => void; onCancel: () => void }) {
+  const { locale, t } = useI18n();
   return (
-    <div className="upgrade-prompt" role="dialog" aria-modal="true" aria-label="Upgrade the project settings">
-      <p>{text}</p>
+    <div className="upgrade-prompt" role="dialog" aria-modal="true" aria-label={t("Upgrade the project settings")}>
+      <p lang={locale === "en" ? undefined : "en"}>{text}</p>
       <div className="upgrade-actions">
         <button type="button" onClick={onAccept}>
-          Upgrade and save
+          {t("Upgrade and save")}
         </button>
         <button type="button" onClick={onCancel}>
-          Cancel
+          {t("Cancel")}
         </button>
       </div>
     </div>
   );
 }
 
+/**
+ * The presets, and beside them what a person needs when Gemini CLI is installed but OAH cannot confirm its sign-in.
+ * A preset core offers stays usable: the note explains how to check, it does not block the choice.
+ */
+function Presets({
+  presets,
+  agents,
+  busy,
+  onApply,
+}: {
+  presets: readonly PresetDto[];
+  agents: readonly AgentOptionDto[];
+  busy: boolean;
+  onApply: (preset: string) => void;
+}) {
+  const { t, loose } = useI18n();
+  const helpId = useId();
+  const geminiUnconfirmed = agents.some(
+    (agent) => agent.id === "gemini" && agent.installed === true && agent.sign_in !== "signed-in",
+  );
+  const usesGemini = (preset: PresetDto) => preset.stages.some((stage) => stage.agent === "gemini");
+  const needsHelp = (preset: PresetDto) => geminiUnconfirmed && preset.disabled_reason === null && usesGemini(preset);
+  const antigravity = agents.find((agent) => agent.id === "antigravity" && agent.installed === true && agent.disabled_reason === null);
+  return (
+    <>
+      <section className="presets" aria-label={t("Presets")}>
+        {presets.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            data-preset={preset.id}
+            disabled={busy || preset.disabled_reason !== null}
+            title={preset.disabled_reason ? loose(preset.disabled_reason) : undefined}
+            aria-describedby={needsHelp(preset) ? helpId : undefined}
+            onClick={() => onApply(preset.id)}
+          >
+            {loose(preset.label)}
+            {preset.disabled_reason ? <span className="muted"> ({loose(preset.disabled_reason)})</span> : null}
+          </button>
+        ))}
+      </section>
+      {presets.some(needsHelp) ? (
+        <p className="muted preset-help" id={helpId} data-help="gemini-sign-in">
+          {rich(
+            t("Gemini CLI is installed, but OAH cannot confirm that it is signed in. Run {command} in a terminal to check. If Google sign-in works and the CLI then reports a Gemini Code Assist license or permission error, ask the administrator of the selected Google Cloud project to check your access to it: the Code Assist license and the IAM access. Other permission errors can have other causes."),
+            { command: <code translate="no">gemini</code> },
+          )}
+          {antigravity ? " " + t("{name} is installed too and can be assigned to a section below.", { name: antigravity.name }) : null}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function Assignments({ transport, projectId }: { transport: Transport; projectId: string }) {
+  const t = useT();
   const [page, setPage] = useState<PageLoad>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -206,16 +301,18 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
   const settle = useCallback((result: StagesSetDto) => {
     setPage({ status: "ready", value: result.workflow });
     if (result.synced) {
-      setStatus({ level: "info", text: result.upgraded ? "Upgraded the settings and saved." : "Saved." });
+      setStatus({ level: "info", text: result.upgraded ? t("Upgraded the settings and saved.") : t("Saved.") });
     } else {
       const reason = result.sync_error;
       setStatus({
         level: "error",
-        text: `Saved, but AGENTS.md is not synced${reason ? `: ${reason.code}: ${reason.message}` : "."}`,
+        text: reason
+          ? t("Saved, but AGENTS.md is not synced: {reason}", { reason: `${reason.code}: ${reason.message}` })
+          : t("Saved, but AGENTS.md is not synced."),
         hint: reason?.hint ?? null,
       });
     }
-  }, []);
+  }, [t]);
 
   const run = useCallback(
     async (next: Pending, approveUpgrade?: string) => {
@@ -243,10 +340,10 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
           if (current?.upgrade_warning && current.config_sha256) {
             setPending(next);
           } else if (current) {
-            setStatus({ level: "error", text: "The settings changed on disk. Repeat the change." });
+            setStatus({ level: "error", text: t("The settings changed on disk. Repeat the change.") });
           }
         } else if (error.code === "OAH_CONFIG_CHANGED") {
-          setStatus({ level: "error", text: "The settings changed on disk. Repeat the change." });
+          setStatus({ level: "error", text: t("The settings changed on disk. Repeat the change.") });
           await load();
         } else {
           setStatus({ level: "error", text: `${error.code}: ${error.message}`, hint: error.hint });
@@ -255,7 +352,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
         setBusy(false);
       }
     },
-    [transport, projectId, settle, load],
+    [transport, projectId, settle, load, t],
   );
 
   const syncNow = useCallback(async () => {
@@ -264,8 +361,11 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
       const result = await transport.rulesSync({ project_id: projectId, input: {} });
       setStatus(
         result.synced
-          ? { level: "info", text: "Rules synced." }
-          : { level: "error", text: `Rules not synced: ${result.error?.code ?? ""} ${result.error?.message ?? ""}`.trim() },
+          ? { level: "info", text: t("Rules synced.") }
+          : {
+              level: "error",
+              text: t("Rules not synced: {reason}", { reason: `${result.error?.code ?? ""} ${result.error?.message ?? ""}`.trim() }),
+            },
       );
     } catch (raw) {
       const error = toErrorDto(raw);
@@ -274,17 +374,23 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
       await load();
       setBusy(false);
     }
-  }, [transport, projectId, load]);
+  }, [transport, projectId, load, t]);
 
-  if (page.status === "loading") return <p className="muted">Loading the team workflow…</p>;
+  if (page.status === "loading") return <p className="muted">{t("Loading the team workflow…")}</p>;
   if (page.status === "error") {
     return (
       <div className="error-box" role="alert">
-        <strong>{page.error.code}</strong>
-        <p>{page.error.message}</p>
-        {page.error.hint ? <p className="muted">{page.error.hint}</p> : null}
+        <strong translate="no">{page.error.code}</strong>
+        <p>
+          <CoreText text={page.error.message} />
+        </p>
+        {page.error.hint ? (
+          <p className="muted">
+            <CoreText text={page.error.hint} />
+          </p>
+        ) : null}
         <button type="button" onClick={() => void load()}>
-          Retry
+          {t("Retry")}
         </button>
       </div>
     );
@@ -313,11 +419,16 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
       ) : null}
       <RulesTile rules={view.rules} onSync={() => void syncNow()} busy={controlsDisabled} />
       {view.notices.length > 0 ? (
-        <ul className="notices" aria-label="Workflow notices">
+        <ul className="notices" aria-label={t("Workflow notices")}>
           {view.notices.map((notice) => (
             <li key={notice.id} className={`notice notice-${notice.level}`}>
-              <strong>{notice.code}</strong> {notice.message}
-              {notice.hint ? <span className="muted"> {notice.hint}</span> : null}
+              <strong translate="no">{notice.code}</strong> <CoreText text={notice.message} />
+              {notice.hint ? (
+                <span className="muted">
+                  {" "}
+                  <CoreText text={notice.hint} />
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -325,24 +436,18 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
       {view.notes.length > 0 ? (
         <ul className="workflow-notes">
           {view.notes.map((note) => (
-            <li key={note}>{note}</li>
+            <li key={note}>
+              <CoreText text={note} />
+            </li>
           ))}
         </ul>
       ) : null}
-      <section className="presets" aria-label="Presets">
-        {view.presets.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            disabled={controlsDisabled || preset.disabled_reason !== null}
-            title={preset.disabled_reason ?? undefined}
-            onClick={() => void run({ kind: "preset", req: { preset: preset.id } })}
-          >
-            {preset.label}
-            {preset.disabled_reason ? <span className="muted"> ({preset.disabled_reason})</span> : null}
-          </button>
-        ))}
-      </section>
+      <Presets
+        presets={view.presets}
+        agents={view.agents}
+        busy={controlsDisabled}
+        onApply={(preset) => void run({ kind: "preset", req: { preset } })}
+      />
       <div className="section-cards">
         {view.sections.map((section) => (
           <SectionCard
@@ -357,11 +462,11 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
         ))}
       </div>
       <details className="advanced">
-        <summary>Advanced</summary>
-        <h3>.oah/config.toml</h3>
-        <pre aria-label="Config tables">{view.advanced.config_tables || "(no [sections] or [stages] table yet)"}</pre>
-        <h3>AGENTS.md block</h3>
-        <pre aria-label="Rules block">{view.advanced.block ?? "(no managed block yet)"}</pre>
+        <summary>{t("Advanced")}</summary>
+        <h3 translate="no">.oah/config.toml</h3>
+        <pre aria-label={t("Config tables")}>{view.advanced.config_tables ? <span translate="no">{view.advanced.config_tables}</span> : t("(no [sections] or [stages] table yet)")}</pre>
+        <h3>{t("AGENTS.md block")}</h3>
+        <pre aria-label={t("Rules block")}>{view.advanced.block !== null && view.advanced.block !== undefined ? <span translate="no">{view.advanced.block}</span> : t("(no managed block yet)")}</pre>
       </details>
     </div>
   );
@@ -372,34 +477,69 @@ type ToolsLoad = { value: ProjectToolsDto | null; checking: boolean; error: Erro
 
 const WIKI_OPEN_ID = "project-wiki-open";
 
-const TOOL_PATH_BASE: Record<ToolPathBase, string> = {
+const TOOL_PATH_BASE: Record<ToolPathBase, MessageId> = {
   project: "in the project",
   "git-common-dir": "in the Git folder",
   "state-dir": "in the OAH state folder",
 };
 
+/** What each state of each tool means, for a language core's own sentence is not written in. */
+const TOOL_STATE_LEAD: Partial<Record<string, MessageId>> = {
+  "wiki:found": "This project has a wiki folder.",
+  "wiki:detected": "A folder that looks like a wiki was found. It is not selected yet.",
+  "wiki:ambiguous": "Several folders look like a wiki. None is selected.",
+  "wiki:none": "No wiki folder was found in this project.",
+  "wiki:configured-missing": "The settings point to a wiki folder that does not exist.",
+  "wiki:invalid": "The wiki folder setting cannot be used.",
+  "wiki:link": "The wiki folder is a link. OAH reads only real folders inside the project.",
+  "wiki:not-folder": "The wiki path exists but is not a folder.",
+  "wiki:permission-denied": "OAH is not allowed to read the wiki folder.",
+  "wiki:unreadable": "The wiki folder could not be read.",
+  "wiki:settings-unreadable": "The project settings cannot be read, so the wiki folder is unknown.",
+  "impact-map:no-git": "This folder is not a Git repository.",
+  "impact-map:no-commit": "This Git repository has no commits yet.",
+  "impact-map:no-tracked-files": "Git tracks no files here right now.",
+  "impact-map:ready": "No Impact Map has been built for this checkout yet.",
+  "impact-map:map-found": "An Impact Map file exists. OAH has not checked whether it is current.",
+  "impact-map:unknown": "OAH could not tell this repository's state from its files.",
+  "jev:off": "Jev is off for this project.",
+  "jev:on": "Jev is turned on in this project's settings.",
+  "jev:no-provider": "Jev is switched on, but no provider is set, so it does not run.",
+  "jev:unknown-provider": "Jev is switched on with a provider OAH does not know, so it does not run.",
+  "jev:invalid": "The Jev setting cannot be used.",
+  "jev:settings-unreadable": "The project settings cannot be read, so the Jev setting is unknown.",
+};
+
 /**
- * One card, top to bottom: the tool's name, what was found, why when it is a problem, the next step, then its
- * settings. Only one card's settings are open at a time, and an open card takes the full row. The Project Wiki
- * card also opens the wiki panel; while that is open no settings are, and the other way round.
+ * One card, top to bottom: the tool's name, what was found, why when it is a problem, the next step, the card's own
+ * action, then its files and settings. Only one card's settings are open at a time, and an open card takes the full
+ * row. The Project Wiki card also opens the wiki panel; while that is open no settings are, and the other way round.
  */
 function ToolCard({
   tool,
   settings,
   saved,
   wiki,
-  actions,
+  checked,
+  primary,
+  children,
 }: {
   tool: ProjectToolDto;
   settings: ToolSettings;
   saved: string | null;
   /** Whether the wiki panel is open, how to open it, and the panel itself on the Project Wiki card. */
   wiki: { open: boolean; show: () => void; panel: ReactNode };
-  actions?: ReactNode;
+  /** What a finished run found, shown in place of the status and next step of a read that checks nothing. */
+  checked?: string | null;
+  /** The card's own action, placed before its files and settings. */
+  primary?: ReactNode;
+  children?: ReactNode;
 }) {
+  const { t, loose } = useI18n();
   const titleId = `project-tool-${tool.id}`;
   const open = settings.editor?.tool === tool.id;
   const wikiHere = tool.id === "wiki" && wiki.open;
+  const name = loose(tool.name);
   return (
     <article
       className="tool-card"
@@ -408,19 +548,31 @@ function ToolCard({
       data-state={tool.state}
       data-editing={open || wikiHere ? "" : undefined}
     >
-      <h3 id={titleId}>{tool.name}</h3>
-      <p className="tool-status">{tool.status}</p>
-      {tool.reason ? <p className="tool-reason">{tool.reason}</p> : null}
-      {(!actions || tool.state !== "ready") ? (
-        <p className="tool-next">
-          <strong>Next step:</strong> {tool.next_step}
+      <h3 id={titleId}>{name}</h3>
+      <p className="tool-status" data-checked={checked ? "" : undefined}>
+        {checked ?? <CoreText text={tool.status} lead={TOOL_STATE_LEAD[`${tool.id}:${tool.state}`]} />}
+      </p>
+      {tool.reason ? (
+        <p className="tool-reason">
+          <CoreText text={tool.reason} />
         </p>
       ) : null}
+      {checked ? (
+        // A finished run is the newest thing known: the advice of the earlier read (to refresh) no longer applies.
+        <p className="tool-next" data-after-run>
+          {t("Nothing more is needed now. Refresh the map again after this checkout changes.")}
+        </p>
+      ) : primary && tool.state === "ready" ? null : (
+        <p className="tool-next">
+          <strong>{t("Next step:")}</strong> <CoreText text={tool.next_step} />
+        </p>
+      )}
+      {primary}
       {tool.paths.length > 0 ? (
         <ul className="tool-paths">
           {tool.paths.map((path) => (
             <li key={`${path.base}:${path.path}`}>
-              {path.label}: <code translate="no">{path.path}</code> <span className="muted">({TOOL_PATH_BASE[path.base]})</span>
+              {loose(path.label)}: <code translate="no">{path.path}</code> <span className="muted">({t(TOOL_PATH_BASE[path.base])})</span>
             </li>
           ))}
         </ul>
@@ -428,54 +580,103 @@ function ToolCard({
       {tool.notes.length > 0 ? (
         <ul className="tool-notes">
           {tool.notes.map((note) => (
-            <li key={note}>{note}</li>
+            <li key={note}>
+              <CoreText text={note} />
+            </li>
           ))}
         </ul>
       ) : null}
       {saved ? <p className="tool-saved">{saved}</p> : null}
       {open ? (
-        <ToolSettingsPanel name={tool.name} settings={settings} />
+        <ToolSettingsPanel name={name} settings={settings} />
       ) : wikiHere ? (
         wiki.panel
       ) : settings.editor ? (
-        <p className="muted tool-settings-wait">Close the open settings to edit these.</p>
+        <p className="muted tool-settings-wait">{t("Close the open settings to edit these.")}</p>
       ) : wiki.open ? (
-        <p className="muted tool-settings-wait">Close the wiki panel to edit these.</p>
+        <p className="muted tool-settings-wait">{t("Close the wiki panel to edit these.")}</p>
       ) : (
         <div className="tool-actions">
           {tool.id === "wiki" ? (
-            <button type="button" id={WIKI_OPEN_ID} onClick={wiki.show}>
-              Wiki Setup & Search
+            <button type="button" className="tool-save" id={WIKI_OPEN_ID} onClick={wiki.show}>
+              {t("Wiki Setup & Search")}
             </button>
           ) : null}
           <button type="button" className="tool-edit" id={`project-tool-edit-${tool.id}`} onClick={() => settings.open(tool.id)}>
-            Edit {tool.name} Settings
+            {t("Edit {name} Settings", { name })}
           </button>
         </div>
       )}
-      {actions}
+      {children}
     </article>
   );
 }
 
 /**
- * The Project Wiki, Impact Map and Jev cards. Reading them changes and starts nothing. A card's settings are read
- * only after its Edit button is pressed, and saved only after a preview of the exact changes is confirmed; a step
- * this app cannot do yet is described in the card's text and has no button. The wiki's folders are read only after
- * its Wiki Setup & Search button is pressed.
+ * The one place that says an editor or the wiki panel is open, wherever the page is scrolled to. It goes back to the
+ * open work or closes it. Closing asks the open work itself, so its own rules hold: a save or a write in progress
+ * is not interrupted.
  */
-function ProjectTools({ transport, projectId, onOpenSettings }: {
-  transport: Transport; projectId: string; onOpenSettings: () => void;
+function OpenWork({
+  text,
+  showLabel,
+  closeLabel,
+  closeDisabled,
+  onShow,
+  onClose,
+}: {
+  text: string;
+  showLabel: string;
+  closeLabel: string;
+  closeDisabled: boolean;
+  onShow: () => void;
+  onClose: () => void;
 }) {
+  return (
+    <div className="open-work" data-open-work>
+      <span>{text}</span>
+      <div className="open-work-actions">
+        <button type="button" data-open-work-show onClick={onShow}>
+          {showLabel}
+        </button>
+        <button type="button" data-open-work-close aria-disabled={closeDisabled} onClick={onClose}>
+          {closeLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** What the hidden status line says: the result of Check Again, or the text of a save. */
+type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { kind: "text"; text: string } | null;
+
+/**
+ * The Project Tools page of one project: the Project Wiki, Impact Map and Jev cards. Reading them changes and starts
+ * nothing. A card's settings are read only after its Edit button is pressed, and saved only after a preview of the
+ * exact changes is confirmed; a step this app cannot do yet is described in the card's text and has no button. The
+ * wiki's folders are read only after its Wiki Setup & Search button is pressed, and a map is built only on request.
+ */
+export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpenSettings }: {
+  transport: Transport;
+  projectId: string;
+  projectName: string;
+  /** Every project's Impact Map run; this page shows and changes only this project's. */
+  mapRuns: MapRuns;
+  onOpenSettings: () => void;
+}) {
+  const { locale, t, loose } = useI18n();
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useState<Announcement>(null);
   const [saved, setSaved] = useState<{ projectId: string; tool: ProjectToolId; text: string } | null>(null);
   const reads = useRef(0);
+  const root = useRef<HTMLElement>(null);
   const returnFocus = useRef<{ projectId: string; tool: ProjectToolId } | null>(null);
   /** The project whose wiki panel is open; a panel opened under another project is not shown. */
   const [wikiFor, setWikiFor] = useState<string | null>(null);
   const wikiReturn = useRef<string | null>(null);
+  const wikiPanel = useRef<WikiPanelHandle>(null);
   const wikiOpen = wikiFor === projectId;
+  const mapRun = useMapRun(mapRuns, projectId);
 
   const check = useCallback(
     async (announce: boolean) => {
@@ -499,15 +700,21 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
         }
         setTools({ value, checking: false, error: null });
         if (announce) {
-          setAnnouncement(`Checked again. ${value.tools.map((tool) => `${tool.name}: ${tool.status}`).join(" ")}`);
+          setAnnouncement({ kind: "checked", tools: value.tools });
+          // Check Again is now the newest thing known about the map: the cards say what this read found, and a
+          // finished run's result no longer stands in for it. A run still in progress keeps its progress line.
+          const run = mapRuns.snapshot().get(projectId);
+          if (run && run.action === null && (run.result || run.message)) {
+            mapRuns.patch(projectId, { result: null, message: null });
+          }
         }
       } catch (raw) {
         if (read !== reads.current) return;
         setTools({ value: null, checking: false, error: toErrorDto(raw) });
-        setAnnouncement("");
+        setAnnouncement(null);
       }
     },
-    [transport, projectId],
+    [transport, projectId, mapRuns],
   );
 
   useEffect(() => {
@@ -520,10 +727,11 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
 
   const settings = useToolSettings(transport, projectId, (tool, text) => {
     setSaved({ projectId, tool, text });
-    setAnnouncement(text);
+    setAnnouncement({ kind: "text", text });
     void check(false);
   });
-  const editing = settings.editor?.tool ?? null;
+  const editor = settings.editor;
+  const editing = editor?.tool ?? null;
   useEffect(() => {
     if (editing) {
       returnFocus.current = { projectId, tool: editing };
@@ -557,6 +765,7 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
     show: () => setWikiFor(projectId),
     panel: wikiOpen ? (
       <ProjectWikiPanel
+        ref={wikiPanel}
         transport={transport}
         projectId={projectId}
         onChanged={() => void check(false)}
@@ -565,10 +774,32 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
     ) : null,
   };
 
+  /** Brings the open editor or wiki panel into view and moves keyboard focus into it. */
+  const showOpenWork = () => {
+    const panel = root.current?.querySelector<HTMLElement>(".tool-card[data-editing] .tool-settings");
+    if (!panel) return;
+    panel.scrollIntoView?.({ block: "start" });
+    panel.focus({ preventScroll: true });
+  };
+
+  const toolName = (id: ProjectToolId) => loose(tools.value?.tools.find((tool) => tool.id === id)?.name ?? id);
+  const announced = !announcement
+    ? ""
+    : announcement.kind === "text"
+      ? announcement.text
+      : `${t("Checked again.")} ${announcement.tools.map((tool) => `${loose(tool.name)}: ${loose(tool.status)}`).join(" ")}`;
+  const mapChecked = mapRun.result
+    ? t(mapRun.result.changed
+        ? "The Impact Map was built for this checkout at {time}."
+        : "The Impact Map was checked at {time}. It was already current for this checkout.", {
+        time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(mapRun.result.at),
+      })
+    : null;
+
   return (
-    <section className="project-tools" aria-labelledby="project-tools-title">
+    <section className="project-tools" ref={root} aria-labelledby="project-tools-title">
       <div className="project-tools-head">
-        <h2 id="project-tools-title">Project Tools</h2>
+        <h2 id="project-tools-title">{t("This project's tools")}</h2>
         {/* aria-disabled keeps keyboard focus on the button while a check runs. */}
         <button
           type="button"
@@ -577,22 +808,43 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
             if (!tools.checking) void check(true);
           }}
         >
-          Check Again
+          {t("Check Again")}
         </button>
       </div>
       <p className="muted">
-        What this project has for its wiki, impact map and Jev. Checking only reads the project: it changes nothing
-        and starts nothing. Settings and wiki files are written only after you review the exact changes.
+        {t("What this project has for its wiki, impact map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings and wiki files are written only after you review the exact changes.")}
       </p>
       <p className="visually-hidden" role="status">
-        {announcement}
+        {announced}
       </p>
+      {editor ? (
+        <OpenWork
+          text={t("{name} settings are open. The other cards wait until they are closed.", { name: toolName(editor.tool) })}
+          showLabel={t("Go to the Open Settings")}
+          closeLabel={editor.review || editor.form ? t("Cancel the Edit") : t("Close the Settings")}
+          closeDisabled={editor.busy === "save"}
+          onShow={showOpenWork}
+          onClose={settings.cancel}
+        />
+      ) : wikiOpen ? (
+        <OpenWork
+          text={t("The wiki panel is open. The settings wait until it is closed.")}
+          showLabel={t("Go to the Wiki Panel")}
+          closeLabel={t("Close the Wiki Panel")}
+          closeDisabled={false}
+          onShow={showOpenWork}
+          onClose={() => {
+            // The panel refuses while it writes files; then the person is taken to it instead.
+            if (!wikiPanel.current?.close()) showOpenWork();
+          }}
+        />
+      ) : null}
       {tools.error ? (
         <div className="error-box" role="alert">
-          <strong>The project tools could not be checked.</strong>
+          <strong>{t("The project tools could not be checked.")}</strong>
           <p>
-            {tools.error.code}: {tools.error.message}
-            {tools.error.hint ? <span> {tools.error.hint}</span> : null}
+            <span translate="no">{tools.error.code}</span>: {loose(tools.error.message)}
+            {tools.error.hint ? <span> {loose(tools.error.hint)}</span> : null}
           </p>
         </div>
       ) : null}
@@ -605,41 +857,46 @@ function ProjectTools({ transport, projectId, onOpenSettings }: {
               settings={settings}
               saved={saved?.projectId === projectId && saved.tool === tool.id ? saved.text : null}
               wiki={wiki}
-              actions={tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state)
-                ? <ImpactMapActions
+              checked={tool.id === "impact-map" && tool.state === "map-found" ? mapChecked : null}
+              primary={tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state) ? (
+                <ImpactMapActions
+                  transport={transport}
+                  projectId={projectId}
+                  projectName={projectName}
+                  runs={mapRuns}
+                  hasMap={tool.state === "map-found"}
+                  onSettled={() => void check(false)}
+                />
+              ) : undefined}
+            >
+              {tool.id === "jev" ? (
+                <JevControls transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
+              ) : tool.id === "wiki" && !wiki.open ? (
+                <>
+                  {tool.state === "found" ? (
+                    <p className="muted tool-hint" data-hint="text-search">
+                      {t("Text search needs only the wiki folder. It reads the notes as they are now, committed or not.")}
+                    </p>
+                  ) : null}
+                  <ProjectWikiIndex
                     key={projectId}
                     transport={transport}
                     projectId={projectId}
-                    hasMap={tool.state === "map-found"}
-                    onSettled={() => void check(false)}
+                    onUseWikiSearch={settings.editor ? undefined : wiki.show}
                   />
-                : tool.id === "jev" ? <JevControls transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
-                  : tool.id === "wiki" && !wiki.open ? (
-                      <ProjectWikiIndex
-                        key={projectId}
-                        transport={transport}
-                        projectId={projectId}
-                        onUseWikiSearch={settings.editor ? undefined : wiki.show}
-                      />
-                    ) : null}
-            />
+                </>
+              ) : null}
+            </ToolCard>
           ))}
         </div>
       ) : tools.checking ? (
-        <p className="muted">Checking the project tools…</p>
+        <p className="muted">{t("Checking the project tools…")}</p>
       ) : null}
     </section>
   );
 }
 
-/** The Team Workflow page of one project: who does which section, then what the project has for its tools. */
-export function TeamWorkflow({ transport, projectId, onOpenSettings }: {
-  transport: Transport; projectId: string; onOpenSettings: () => void;
-}) {
-  return (
-    <>
-      <Assignments transport={transport} projectId={projectId} />
-      <ProjectTools transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
-    </>
-  );
+/** The Team Workflow page of one project: which agent does each section, and whether the rules files agree. */
+export function TeamWorkflow({ transport, projectId }: { transport: Transport; projectId: string }) {
+  return <Assignments transport={transport} projectId={projectId} />;
 }

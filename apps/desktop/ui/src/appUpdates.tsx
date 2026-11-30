@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type State =
@@ -9,6 +10,7 @@ type State =
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export function AppUpdates({ transport }: { transport: Transport }) {
+  const t = useT();
   const [state, setState] = useState<State>({ phase: "idle" });
   const busy = useRef(false);
   const offered = useRef(false);
@@ -53,19 +55,19 @@ export function AppUpdates({ transport }: { transport: Transport }) {
 
   const available = state.phase === "available" || state.phase === "installing";
   return (
-    <section className="app-updates" aria-label="App updates">
+    <section className="app-updates" aria-label={t("App updates")}>
       <div role="status">
-        {state.phase === "available" ? <strong>OAH v{state.version} is available</strong> : null}
-        {state.phase === "installing" ? <>Installing OAH v{state.version}…</> : null}
-        {state.phase === "current" ? <>OAH is up to date.</> : null}
+        {state.phase === "available" ? <strong>{t("OAH v{version} is available", { version: state.version })}</strong> : null}
+        {state.phase === "installing" ? t("Installing OAH v{version}…", { version: state.version }) : null}
+        {state.phase === "current" ? t("OAH is up to date.") : null}
         {state.phase === "error" ? <span className="app-update-error">{state.message}</span> : null}
       </div>
       {available ? (
         <button className="install-app-update" type="button" disabled={state.phase === "installing"}
-          onClick={() => void install(state.version)}>Install and restart</button>
+          onClick={() => void install(state.version)}>{t("Install and restart")}</button>
       ) : (
         <button type="button" disabled={state.phase === "checking"} onClick={() => void check(true)}>
-          {state.phase === "checking" ? "Checking…" : "Check for app updates"}
+          {state.phase === "checking" ? t("Checking…") : t("Check for app updates")}
         </button>
       )}
     </section>

@@ -321,6 +321,7 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       for (const edit of edits) {
         if (edit.key === "ui.theme") ui.theme = edit.value as typeof ui.theme;
         if (edit.key === "ui.quick_start_dismissed") ui.quick_start_dismissed = edit.value as boolean;
+        if (edit.key === "ui.language") ui.language = edit.value as typeof ui.language;
       }
       current = { ...current, ui };
       return current;

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ProjectToolsApplyDto, ProjectToolsPlanDto } from "../src/contract";
-import { button, byText, click, emit, mount, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, samplePlan } from "./support/fakeTransport";
 
 afterEach(async () => {
@@ -11,7 +11,7 @@ afterEach(async () => {
 
 async function openPage(t = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Team Workflow"));
+  await click(button("Project Tools"));
   return t;
 }
 
@@ -128,7 +128,7 @@ describe("Project tool settings (standalone test transport, nothing is written)"
     const late = deferred<ProjectToolsPlanDto>();
     t.override.projectToolsPlan = () => late.promise;
     await click(button("Preview Changes"));
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(panel()).toBeNull();
     await emit(() => late.resolve(samplePlan(sampleProject.id, wikiEdit)));
     expect(panel()).toBeNull();
@@ -288,5 +288,51 @@ describe("Project tool settings (standalone test transport, nothing is written)"
       { kind: "wiki-index-managed", value: true },
       { kind: "wiki-index-exclude", value: ["drafts/**", "private/**"] },
     ]);
+  });
+});
+
+describe("the strip that names the open settings editor", () => {
+  const strip = () => document.querySelector<HTMLElement>("[data-open-work]");
+  const stripButtons = () => Array.from(strip()?.querySelectorAll("button") ?? []).map((node) => node.textContent);
+  const stripClose = () => strip()!.querySelector<HTMLElement>("[data-open-work-close]")!;
+
+  it("goes back to the editor or closes it from anywhere on the page, and returns focus to the button that opened it", async () => {
+    const t = await openPage();
+    expect(strip()).toBeNull();
+    await click(button("Edit Impact Map Settings"));
+    expect(document.querySelectorAll("[data-open-work]")).toHaveLength(1);
+    expect(strip()?.querySelector("span")?.textContent).toBe("Impact Map settings are open. The other cards wait until they are closed.");
+    expect(stripButtons()).toEqual(["Go to the Open Settings", "Cancel the Edit"]);
+
+    // From elsewhere on the page, the strip takes keyboard focus back into the editor.
+    button("Check Again").focus();
+    await click(button("Go to the Open Settings"));
+    expect(document.activeElement).toBe(panel());
+    expect(panel()?.closest("[data-tool]")?.getAttribute("data-tool")).toBe("impact-map");
+
+    await click(stripClose());
+    expect(panel()).toBeNull();
+    expect(strip()).toBeNull();
+    expect(document.activeElement).toBe(button("Edit Impact Map Settings"));
+    expect(count(t, "project_tools_apply")).toBe(0);
+  });
+
+  it("does not interrupt a save that already left", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    const save = deferred<ProjectToolsApplyDto>();
+    t.override.projectToolsApply = () => save.promise;
+    await previewWikiFolder(await openPage(t));
+    await click(button("Save Changes"));
+    expect(stripClose().getAttribute("aria-disabled")).toBe("true");
+    await click(stripClose());
+    expect(panel()).not.toBeNull();
+    expect(feedback()).toBe("Saving…");
+
+    const plan_id = samplePlan(sampleProject.id, wikiEdit).plan_id;
+    await emit(() => save.resolve({ project_id: sampleProject.id, plan_id, saved: true, upgraded: false, backup: null }));
+    expect(panel()).toBeNull();
+    expect(strip()).toBeNull();
+    expect(document.querySelector('[data-tool="wiki"] .tool-saved')?.textContent).toBe("Saved to .oah/config.toml.");
+    expect(count(t, "project_tools_apply")).toBe(1);
   });
 });
