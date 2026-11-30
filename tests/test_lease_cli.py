@@ -185,6 +185,57 @@ class LeaseCliTest(unittest.TestCase):
         self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
         self.assertIn("docs/vendor", result.stderr)
 
+    def test_finish_compares_an_empty_deinitialized_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "submodule", "deinit", "--force", "--", "docs/vendor"],
+                       check=True, capture_output=True)
+        vendor = self.repo / "docs" / "vendor"
+        self.assertEqual(list(vendor.iterdir()), [])
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (vendor / "draft.txt").write_text("new work\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+    def test_finish_compares_older_changes_inside_an_initialized_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the submodule")
+        vendor = self.repo / "docs" / "vendor"
+        (vendor / "module.py").write_text("a = 2\n", encoding="utf-8")
+        draft = vendor / "draft.txt"
+        draft.write_text("older draft\n", encoding="utf-8")
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        draft.write_text("later draft\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
     def test_finish_detects_changes_to_the_initially_dirty_paths_after_renew(self):
         doc = self.repo / "docs" / "readme.md"
         doc.write_text("earlier\n", encoding="utf-8")
