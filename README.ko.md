@@ -85,7 +85,7 @@ OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이�
    기능별 담당을 바꾸면 OAH가 `.oah/config.toml`에 저장한다. 구현과 리뷰를 다른 에이전트에 맡기려면
    **리뷰** 카드의 **선택한 단계와 다른 에이전트 사용**에서 **구현** 체크를 유지한다.
 
-   [![macOS용 OAH v1.6.0 팀 워크플로에서 균형, 조사와 구현, 적용될 역할 배정을 확인하는 모습.](docs/assets/readme-v1/team-workflow-ko-1.6.0.png)](docs/assets/readme-v1/team-workflow-ko-1.6.0.png)
+   [![macOS용 OAH v1.6.0 팀 워크플로. 위에서 프로젝트 문답형 설계, 아래에서 기능 설계·패킷, 구현, 리뷰, 수정 담당을 확인한다.](docs/assets/readme-v1/team-workflow-ko-1.6.0.png)](docs/assets/readme-v1/team-workflow-ko-1.6.0.png)
 
 3. **프로젝트 규칙을 확인한다.** **규칙**에 동기화가 필요하다고 나오면 **지금 동기화**를 눌러 `AGENTS.md`의
    관리 대상 규칙을 갱신한다. **동기화됨**을 확인하고 작업 폴더의 변경 사항을 살핀 뒤 커밋한다.

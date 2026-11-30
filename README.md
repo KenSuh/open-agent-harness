@@ -90,7 +90,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    when you change them. To require a separate reviewer, keep **Write Code** checked under
    **Use a different agent than** on the **Code Review** card.
 
-   [![OAH v1.6.0 Team Workflow showing Balanced, Research and build, and a preview of the proposed role assignments.](docs/assets/readme-v1/team-workflow-1.6.0.png)](docs/assets/readme-v1/team-workflow-1.6.0.png)
+   [![OAH v1.6.0 Team Workflow showing project guided design above feature design and packet, implementation, review and fixes.](docs/assets/readme-v1/team-workflow-1.6.0.png)](docs/assets/readme-v1/team-workflow-1.6.0.png)
 
 3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
    `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
