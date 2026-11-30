@@ -139,6 +139,52 @@ class LeaseCliTest(unittest.TestCase):
         result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_finish_compares_large_preexisting_file_contents(self):
+        binary = self.repo / "docs" / "draft.bin"
+        with binary.open("wb") as handle:
+            handle.truncate((64 << 20) + 1)
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        previous = binary.stat()
+        with binary.open("r+b") as handle:
+            handle.seek(-1, os.SEEK_END)
+            handle.write(b"1")
+        os.utime(binary, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/draft.bin", result.stderr)
+
+    def test_finish_distinguishes_staged_submodule_from_later_worktree_changes(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        subprocess.run(["git", "-C", str(self.repo), "config", "diff.ignoreSubmodules", "all"], check=True)
+        (self.repo / "docs" / "vendor" / "module.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
     def test_finish_detects_changes_to_the_initially_dirty_paths_after_renew(self):
         doc = self.repo / "docs" / "readme.md"
         doc.write_text("earlier\n", encoding="utf-8")

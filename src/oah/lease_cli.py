@@ -327,7 +327,8 @@ def _design_readout(lease: Lease, notes: dict, as_json: bool) -> tuple[list[str]
 
 
 def _capture_dirty(info: RepoInfo) -> dict[str, str]:
-    baseline = fingerprints(info.root, dirty_paths(info.root))
+    dirty, unstaged = dirty_paths(info.root)
+    baseline = fingerprints(info.root, dirty, unstaged=unstaged)
     if repo_info(info.root).head != info.head:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", "HEAD moved while starting the lease; retry oah start")
     return baseline
@@ -487,9 +488,9 @@ def _changed_files(lease: Lease, info: RepoInfo) -> list[str]:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", f"{worktree}: HEAD disappeared since lease start; "
                                                     "restore the recorded worktree history before finishing")
     changed = dict.fromkeys(name for name in committed.split("\0") if name)
-    dirty = dirty_paths(worktree)
+    dirty, unstaged = dirty_paths(worktree)
     baseline = lease.dirty_at_start or {}
-    current_dirty = fingerprints(worktree, baseline)
+    current_dirty = fingerprints(worktree, baseline, unstaged=unstaged)
     for name in dict.fromkeys([*dirty, *baseline]):
         if name not in baseline or current_dirty.get(name) != baseline[name]:
             changed[name] = None
