@@ -13,6 +13,7 @@ from oah.paths import git_argv
 MIN_NEEDLE = 3
 GIT_TIMEOUT = 300.0
 _ERE_LITERAL = re.compile(r"[\\.^$*+?{[()|]")
+_ERE_LINE_BYTES = 16 * 1024
 
 _TOKEN = re.compile(r"[\w.\-/\\+@~]+")
 _IDENT = re.compile(r"[^\W\d]\w*")
@@ -103,14 +104,32 @@ def classify_command(text: str, needle: str) -> str | None:
 
 def grep_patterns(needles: Iterable[str], *, ignore_case: bool) -> tuple[str, str]:
     """Build the Git matcher and its stdin without changing the literal search."""
-    patterns = sorted({needle for needle in needles if needle and "\n" not in needle})
+    patterns = {needle for needle in needles if needle and "\n" not in needle}
     if sys.platform == "darwin" and not ignore_case and len(patterns) >= 128:
         # Apple Git can run a separate PCRE match for every fixed pattern on every line.
-        # One escaped ERE compiles the alternatives together. Keep the expression bounded.
-        if sum(len(pattern.encode("utf-8")) + 1 for pattern in patterns) <= 128 * 1024:
-            combined = "|".join(_ERE_LITERAL.sub(r"\\\g<0>", pattern) for pattern in patterns)
-            return "-E", combined + "\n"
-    return "-F", "\n".join(patterns) + "\n" if patterns else ""
+        # Group literals into small expressions to stay below its regex compiler's limit.
+        lines: list[str] = []
+        group: list[str] = []
+        size = 0
+        for pattern in sorted(patterns):
+            name = pattern.rsplit("/", 1)[-1]
+            stem = name.partition(".")[0]
+            if (name != pattern and name in patterns) or (stem != pattern and stem in patterns):
+                continue
+            escaped = _ERE_LITERAL.sub(r"\\\g<0>", pattern)
+            width = len(escaped.encode("utf-8")) + 1
+            if width > _ERE_LINE_BYTES or "\r" in pattern:
+                break
+            if size + width > _ERE_LINE_BYTES:
+                lines.append("|".join(group))
+                group = []
+                size = 0
+            group.append(escaped)
+            size += width
+        else:
+            lines.append("|".join(group))
+            return "-E", "\n".join(lines) + "\n"
+    return "-F", "\n".join(sorted(patterns)) + "\n" if patterns else ""
 
 
 def grep(root: pathlib.Path, rev: str | None, needles: Sequence[str], *, paths: Sequence[str] | None = None,

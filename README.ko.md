@@ -108,8 +108,9 @@ Git 작업 폴더를 연 뒤 **Team Workflow → Project Tools**로 이동한다
   이 컴퓨터에서 만든다. **Check Graphify**는 기존 Graphify 파일이 현재 체크아웃과 맞는지 확인한다. Graphify
   그래프는 선택 사항이며 Graphify에서 직접 만든다. 영향을 받는 파일과 검사는 Python 소스 CLI의 `oah impact`로 조회한다.
 - **Jev.** **Settings → Jev API key**에서 키를 한 번만 저장한다. 앱은 macOS 키체인이나 Windows 자격 증명 관리자에서
-  저장 상태를 확인한다. **Check connection**으로 TypeSafe가 키를 받아들이는지 확인할 수 있다. 프로젝트마다
-  **Edit Jev Settings**에서 기능을 켜고 **Manage Jev on this device**에서 전송 내용을 검토해 승인한다.
+  저장 상태를 확인한다. **Check connection**으로 TypeSafe가 키를 받아들이는지 확인할 수 있다.
+  프로젝트의 **Edit Jev Settings**에서 **Use Jev in this project**와 **Re-order Impact Map results with Jev**를 켠다.
+  **Manage Jev on this device**에서 전송 내용을 검토해 승인한다.
   [키와 승인 설정](docs/ko/keys.md)
 
 ### 데스크톱에서 스킬 찾기, 설치, 갱신

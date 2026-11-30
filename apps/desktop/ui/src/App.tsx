@@ -124,7 +124,8 @@ export function App({ transport }: { transport: Transport }) {
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
-  const quickStartVisible = c.settings.status === "ready" && !c.settings.value.ui.quick_start_dismissed;
+  const quickStartVisible = page !== "settings" && c.settings.status === "ready"
+    && !c.settings.value.ui.quick_start_dismissed;
 
   return (
     <div className="app">

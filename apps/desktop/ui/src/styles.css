@@ -770,8 +770,19 @@ select:disabled {
   max-width: 448px;
 }
 
+.jev-key-settings .tool-review {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
 .jev-key-settings .tool-review p {
   margin-top: 0;
+}
+
+.jev-key-feedback:empty {
+  min-height: 0;
+  margin: 0;
 }
 
 .jev-key-state[data-key-state="present"],

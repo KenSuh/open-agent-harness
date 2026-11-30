@@ -112,8 +112,9 @@ Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card s
   graph is optional and is made with Graphify itself. To query affected files and checks, use `oah impact` in
   the Python source CLI.
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
-  Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. For each project, turn
-  Jev on in **Edit Jev Settings** and review what it sends under **Manage Jev on this device**.
+  Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. In **Edit Jev Settings**,
+  turn on **Use Jev in this project** and **Re-order Impact Map results with Jev**. Then review and approve what
+  the project sends under **Manage Jev on this device**.
   [Key and approval settings](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
 
 ### Find, install and update skills in Desktop
