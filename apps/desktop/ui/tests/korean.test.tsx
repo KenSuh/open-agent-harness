@@ -1,6 +1,7 @@
 // 한국어: 한국어 화면 점검 — 합성 사례로 다루는 흐름(셸·팀 워크플로·프로젝트 도구·에이전트·설정)을 한국어로 띄우고, 보이는 글자와 접근성 이름에 번역되지 않은 영어 문장이 남지 않았는지 훑는다.
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
+import type { BannerDto } from "../src/contract";
 import { click, emit, flush, mount, unmount } from "./support/dom";
 import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
 
@@ -133,6 +134,61 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(document.querySelectorAll("[data-section]").length).toBeGreaterThan(0);
     expect(one('[data-help="gemini-sign-in"]').textContent).toContain("Code Assist 라이선스");
     expect(leftInEnglish(content())).toEqual([]);
+    // The banner and the rules lines say core's facts in Korean, from the fields core sends with its sentence.
+    expect(one(".workflow-banner p").textContent).toBe("단계를 맡은 에이전트가 로그인되어 있지 않습니다.");
+    expect(one(".workflow-banner li code").textContent).toBe("codex login");
+    expect(Array.from(document.querySelectorAll(".rules-tile li")).map((node) => node.textContent)).toEqual([
+      "OAH_RULES_DRIFT: AGENTS.md 파일이 없습니다.",
+      "OAH_RULES_DRIFT: CLAUDE.md 파일이 없습니다.",
+    ]);
+    expect(document.querySelectorAll('.team-workflow [lang="en"]')).toHaveLength(0);
+  });
+
+  it("the workflow banner of each kind core sends", async () => {
+    const gemini = { id: "gemini" as const, name: "Gemini CLI", login_hint: { text: "Run gemini; it asks you to sign in on first run", is_command: false } };
+    // Each banner as core words it, its Korean text, and what is still shown in core's own English.
+    const banners: [BannerDto, string, string | null][] = [
+      [{ kind: "ready", message: "Ready" }, "모든 단계에 준비된 에이전트가 배정되어 있습니다.", null],
+      [
+        { kind: "sign-in-unknown", message: "OAH cannot check sign-in for Gemini CLI.", agents: [gemini] },
+        "OAH가 로그인 여부를 확인할 수 없는 에이전트: Gemini CLI.",
+        null,
+      ],
+      [
+        {
+          kind: "not-installed",
+          message: "Not installed on this machine: Plan & Clarify (Gemini CLI). Use Claude Code instead?",
+          sections: [{ id: "plan", label: "Plan & Clarify", agent: "gemini" }],
+          suggestion: "claude",
+        },
+        "이 컴퓨터에 설치되지 않은 에이전트가 맡은 단계: Plan & Clarify (Gemini CLI). 대신 Claude Code 에이전트를 쓸까요?",
+        null,
+      ],
+      // A sentence the dictionary does not have: what the kind means, then core's own sentence marked as English.
+      [
+        {
+          kind: "not-independent",
+          message: "Code Review is done by the same agent as Write Code (Claude Code).",
+          pairs: [{ section: "review", other: "build", agent: "claude" }],
+        },
+        "서로 다른 에이전트를 써야 하는 단계가 같은 에이전트를 쓰고 있습니다.",
+        "Code Review is done by the same agent as Write Code (Claude Code).",
+      ],
+    ];
+    for (const [banner, korean, english] of banners) {
+      const t = createSyntheticTransport({ opened: true, language: "ko" });
+      const show = t.override.sectionsShow!;
+      t.override.sectionsShow = async (req) => ({ ...(await show(req)), banner });
+      t.override.workflowStatus = async () => banner;
+      await mount(<App transport={t} />);
+      await flush();
+      await page("team-workflow");
+      expect(one(".workflow-banner").getAttribute("data-kind")).toBe(banner.kind);
+      expect(one(".workflow-banner p").textContent, banner.kind).toBe(korean);
+      expect(document.querySelector('.workflow-banner [lang="en"]')?.textContent ?? null, banner.kind).toBe(english);
+      expect(leftInEnglish(document.querySelector(".workflow-banner")), banner.kind).toEqual([]);
+      await unmount();
+    }
   });
 
   it("Project Tools: the cards, the wiki panel and its search, the local index, each settings editor, the map and Jev", async () => {
@@ -142,6 +198,11 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(Array.from(document.querySelectorAll(".tool-card h3")).map((node) => node.textContent))
       .toEqual(["프로젝트 위키", "영향 지도", "Jev"]);
     expect(leftInEnglish(content()), "cards").toEqual([]);
+    // Core's card sentences are Korean too, including the ones written around a folder or a list of names: none
+    // of them falls back to English here.
+    expect(one('[data-tool="wiki"] .tool-status').textContent).toBe("프로젝트 설정이 가리키는 위키 폴더는 docs/wiki입니다.");
+    expect(one('[data-tool="wiki"] .tool-notes').textContent).toContain("이 폴더에 없는 항목: wiki-guide.md, templates.");
+    expect(document.querySelectorAll('.tool-card [lang="en"]')).toHaveLength(0);
 
     // The wiki panel: its title, its search and its close action.
     await press("#project-wiki-open");

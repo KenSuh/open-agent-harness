@@ -1,6 +1,7 @@
 // 한국어: 팀 작업 흐름 화면(섹션 카드·에이전트 선택·단일 배너·프리셋·업그레이드 확인·규칙 동기 상태·고급 보기)과 프로젝트 도구 화면(위키·영향 지도·Jev 상태 카드·설정 편집 진입). 판단은 모두 core 응답을 그대로 쓴다.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
+  DriftDto,
   AgentId,
   AgentOptionDto,
   BannerDto,
@@ -49,22 +50,38 @@ const BANNER_LEAD: Record<BannerDto["kind"], MessageId> = {
 };
 
 function WorkflowBanner({ banner }: { banner: BannerDto }) {
-  const { locale, t } = useI18n();
+  const { locale, t, loose } = useI18n();
+  // English shows core's sentence. Another language shows it when the dictionary knows it. Otherwise it says what
+  // the kind means, and adds core's own sentence only when nothing else on the banner carries its facts: "Ready"
+  // has none, and the agents that are not signed in are listed below with how to sign in.
+  const known = locale === "en" || loose(banner.message) !== banner.message;
+  const saidBelow = banner.kind === "not-signed-in" || banner.kind === "ready";
   return (
     <div className={`workflow-banner banner-${banner.kind}`} role="status" aria-label={t("Workflow status")} data-kind={banner.kind}>
-      {locale === "en" ? (
-        <p>{banner.message}</p>
+      {known ? (
+        <p>
+          <CoreText text={banner.message} />
+        </p>
       ) : (
         <>
           <p>{t(BANNER_LEAD[banner.kind])}</p>
-          <p className="muted" lang="en">{banner.message}</p>
+          {saidBelow ? null : (
+            <p className="muted" lang="en">
+              {banner.message}
+            </p>
+          )}
         </>
       )}
       {banner.kind === "not-signed-in" ? (
         <ul>
           {banner.agents.map((agent) => (
             <li key={agent.id}>
-              <span translate="no">{agent.name}</span>: <code translate="no">{agent.login_hint.text}</code>
+              <span translate="no">{agent.name}</span>:{" "}
+              {agent.login_hint.is_command || locale === "en" ? (
+                <code translate="no">{agent.login_hint.text}</code>
+              ) : (
+                <CoreText text={agent.login_hint.text} />
+              )}
               {agent.login_hint.is_command ? (
                 <button type="button" onClick={() => void navigator.clipboard?.writeText(agent.login_hint.text)}>
                   {t("Copy")}
@@ -79,6 +96,34 @@ function WorkflowBanner({ banner }: { banner: BannerDto }) {
 }
 
 const GEMINI_RULES_FILE = "GEMINI.md";
+
+/** What core's drift line says after the name of its file, for the lines that are little more than that name. */
+const DRIFT_ABOUT_FILE: readonly (readonly [RegExp, MessageId])[] = [
+  [/^ is missing$/, "{file} is missing"],
+  [/^ differs from the OAH rule$/, "{file} differs from the OAH rule"],
+  [/^ has no (\S+) line$/, "{file} has no {line} line"],
+];
+
+/**
+ * One drift line's sentence. English shows core's. Another language tells the line's shape by the file the line
+ * itself names, so that "AGENTS.md is missing" is not mistaken for any other sentence that ends the same way.
+ */
+function DriftMessage({ line }: { line: DriftDto }) {
+  const { locale, t } = useI18n();
+  if (locale !== "en" && line.message.startsWith(line.path)) {
+    const rest = line.message.slice(line.path.length);
+    for (const [shape, id] of DRIFT_ABOUT_FILE) {
+      const found = shape.exec(rest);
+      if (found) {
+        return rich(t(id), {
+          file: <span translate="no">{line.path}</span>,
+          line: <code translate="no">{found[1]}</code>,
+        });
+      }
+    }
+  }
+  return <CoreText text={line.message} />;
+}
 
 function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () => void; busy: boolean }) {
   const t = useT();
@@ -108,7 +153,7 @@ function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () =
         <ul>
           {rules.drift.map((line) => (
             <li key={`${line.path}:${line.message}`}>
-              <span translate="no">{line.code}</span>: <CoreText text={line.message} />
+              <span translate="no">{line.code}</span>: <DriftMessage line={line} />
             </li>
           ))}
         </ul>
