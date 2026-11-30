@@ -107,17 +107,17 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 
 ### 프로젝트 도구 설정하기
 
-Git 작업 폴더를 연 뒤 **Team Workflow → Project Tools**로 이동한다. 카드마다 도구의 상태와 다음 단계가 표시된다.
-**Check Again**은 프로젝트를 읽기만 한다. 설정과 위키 파일은 바뀔 내용을 확인한 뒤에만 기록된다.
+Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고른다. 상단에 도구가 적용되는 현재 프로젝트가 표시된다.
+**다시 확인**은 프로젝트 상태를 읽는다. 설정과 위키 파일은 바뀔 내용을 확인한 뒤에만 기록된다.
 
 [![macOS용 OAH v1.4.0의 Project Tools 화면. field-notes 프로젝트에서 Project Wiki가 docs/wiki를 찾았고, Impact Map은 Graphify 파일 없이 만들어졌으며, Jev는 꺼져 있다.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
 
-- **Project Wiki.** 앱에서 **Wiki Setup & Search**로 새 위키를 만들거나 기존 Markdown 노트 폴더를 지정하고
-  텍스트로 검색한다. **Local Wiki Index**는 선택 기능으로, 직접 설치하고 실행한 gbrain과 Ollama로 커밋된 노트의
+- **프로젝트 위키.** **위키 설정 및 검색**에서 새 위키를 만들거나 기존 Markdown 노트 폴더를 지정해
+  텍스트로 검색한다. **로컬 위키 인덱스**는 선택 기능으로, 직접 설치하고 실행한 gbrain과 Ollama로 커밋된 노트의
   의미 검색 인덱스를 만든다. OAH는 이 도구를 설치하거나 시작하거나 내려받지 않는다.
-- **Impact Map.** 앱에서 **Build Impact Map** 또는 **Refresh Impact Map**으로 선택한 작업 폴더의 영향 지도를
-  이 컴퓨터에서 만든다. **Check Graphify**는 기존 Graphify 파일이 현재 체크아웃과 맞는지 확인한다. Graphify
-  그래프는 선택 사항이며 Graphify에서 직접 만든다. 영향을 받는 파일과 검사는 Python 소스 CLI의 `oah impact`로 조회한다.
+- **영향 지도.** **영향 지도 만들기** 또는 **영향 지도 새로 고침**으로 현재 작업 폴더의 영향 지도를 이 컴퓨터에서 만든다.
+  Graphify를 별도로 사용한다면 **Graphify 확인**으로 기존 파일이 현재 체크아웃과 맞는지 확인할 수 있다.
+  영향을 받는 파일과 검사는 Python 소스 CLI의 `oah impact`로 조회한다.
 - **Jev.** **Settings → Jev API key**에서 키를 한 번만 저장한다. 앱은 macOS 키체인이나 Windows 자격 증명 관리자에서
   저장 상태를 확인한다. **Check connection**으로 TypeSafe가 키를 받아들이는지 확인할 수 있다.
   프로젝트의 **Edit Jev Settings**에서 **Use Jev in this project**와 **Re-order Impact Map results with Jev**를 켠다.

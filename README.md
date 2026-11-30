@@ -110,7 +110,7 @@ and places its helper in `bin/`. These bundled commands work with the desktop co
 
 ### Configure project tools
 
-Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card shows the tool's state and its next step.
+Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar shows which project the cards describe.
 **Check Again** only reads the project. Settings and wiki files are written only after you review the exact changes.
 
 [![OAH v1.4.0 Project Tools on macOS for the field-notes project. Project Wiki found docs/wiki, an Impact Map was built with no Graphify file attached, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
@@ -119,8 +119,8 @@ Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card s
   notes and searches their text. **Local Wiki Index** is optional: it builds a semantic index of committed notes
   with gbrain and Ollama, which you install and run yourself. OAH does not install, start or download them.
 - **Impact Map.** In the app, **Build Impact Map** or **Refresh Impact Map** builds a map of the selected worktree
-  on this computer. **Check Graphify** checks whether an existing Graphify file matches the checkout. A Graphify
-  graph is optional and is made with Graphify itself. To query affected files and checks, use `oah impact` in
+  on this computer. If you already use Graphify, **Check Graphify** checks whether its file matches the checkout.
+  The Impact Map works on its own. To query affected files and checks, use `oah impact` in
   the Python source CLI.
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
   Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. In **Edit Jev Settings**,
