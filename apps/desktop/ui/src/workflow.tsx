@@ -394,13 +394,16 @@ function RolePresets({
                 </label>
               ) : null}
               {unconfirmed ? (
-                <p className="muted preset-help" id={helpId} data-help="gemini-sign-in">
+                <details className="preset-help" data-help="gemini-sign-in">
+                  <summary id={helpId}>{t("Gemini CLI sign-in help")}</summary>
+                  <p className="muted">
                   {rich(
                     t("Gemini CLI is installed, but OAH cannot confirm that it is signed in. Run {command} in a terminal to check. If Google sign-in works and the CLI then reports a Gemini Code Assist license or permission error, ask the administrator of the selected Google Cloud project to check your access to it: the Code Assist license and the IAM access. Other permission errors can have other causes."),
                     { command: <code translate="no">gemini</code> },
                   )}
                   {antigravity ? " " + t("{name} is installed too and can be assigned to a section below.", { name: antigravity.name }) : null}
-                </p>
+                  </p>
+                </details>
               ) : null}
               <button
                 type="button"

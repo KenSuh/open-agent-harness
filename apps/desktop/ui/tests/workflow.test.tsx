@@ -317,7 +317,12 @@ describe("Gemini sign-in guidance beside the presets", () => {
     expect(text).toContain("the Code Assist license and the IAM access");
     expect(text).toContain("Other permission errors can have other causes.");
     // The note is tied to the preset that uses Gemini CLI, and to no other.
-    expect(research.getAttribute("aria-describedby")).toBe(help?.id);
+    // Collapsed by default so the cards stay short; the summary is reachable by keyboard and holds the full help once.
+    expect(help?.tagName).toBe("DETAILS");
+    expect((help as HTMLDetailsElement).open).toBe(false);
+    expect(help?.querySelector("summary")?.textContent).toBe("Gemini CLI sign-in help");
+    expect(document.querySelectorAll('[data-help="gemini-sign-in"]')).toHaveLength(1);
+    expect(research.getAttribute("aria-describedby")).toBe(help?.querySelector("summary")?.id);
     expect(preset("balanced").hasAttribute("aria-describedby")).toBe(false);
     // Choosing only previews: nothing is sent until Apply, and Apply uses core's fixed preset.
     await click(research);
