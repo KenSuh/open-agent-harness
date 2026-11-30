@@ -766,7 +766,69 @@ strong.project-name {
   min-width: 0;
 }
 
-.presets {
+.role-presets {
+  display: grid;
+  gap: 8px;
+}
+
+.role-presets h2,
+.role-presets h3 {
+  margin: 0;
+}
+
+.preset-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+}
+
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border, #8884);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.preset-card p,
+.preset-preview p {
+  margin: 0;
+}
+
+.preset-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.preset-card select {
+  min-width: 0;
+}
+
+.preset-card button {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+.preset-preview {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border, #8884);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.preset-preview ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.preset-blockers {
+  color: var(--danger);
+}
+
+.preset-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
