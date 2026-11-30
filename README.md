@@ -65,15 +65,16 @@ Run `git --version` in a terminal to check your installation.
 
 Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
 
-1. **Check the agents.** Open **Agents** to see each tool's installation and sign-in status. Select an agent
-   for setup instructions and the checks OAH supports. Choose **Rescan agents** after installing or signing in.
+1. **Check the agents.** Open **Agents** to see which tools are installed and what OAH knows about their sign-in.
+   Select an agent for setup instructions and a breakdown of all eight capabilities. Each row shows the support level
+   and any result from this computer. Choose **Rescan agents** after installing or signing in.
 
    [![OAH v1.4.0 Agents detail for OpenCode on macOS. OpenCode was found, its sign-in is unknown and it can take a section. View installed skills and Check OpenCode details are available.](docs/assets/readme-v1/agents-1.4.0.png)](docs/assets/readme-v1/agents-1.4.0.png)
 
-   *Open an agent card to find its sign-in instructions and check whether it can take a section.*
+   *Open an agent card for sign-in instructions and step assignment eligibility.*
 
    Select **Check OpenCode details** on the **OpenCode** card to see saved provider connections
-   and the default model when available. The check may start OpenCode’s background service.
+   and the default model when available. A saved connection records local configuration. The check may start OpenCode’s background service.
    Choose **View installed skills** to open its skills in **Installed**.
 
 2. **Open a repository and assign roles.** Use **Open Project…** to choose a Git worktree, then open **Team Workflow**.
@@ -115,13 +116,12 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 
 [![OAH v1.4.0 Project Tools on macOS for the field-notes project. Project Wiki found docs/wiki, an Impact Map was built with no Graphify file attached, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
 
-- **Project Wiki.** In the app, **Wiki Setup & Search** sets up a new wiki or points OAH to existing Markdown
-  notes and searches their text. **Local Wiki Index** is optional: it builds a semantic index of committed notes
-  with gbrain and Ollama, which you install and run yourself. OAH does not install, start or download them.
-- **Impact Map.** In the app, **Build Impact Map** or **Refresh Impact Map** builds a map of the selected worktree
-  on this computer. If you already use Graphify, **Check Graphify** checks whether its file matches the checkout.
-  The Impact Map works on its own. To query affected files and checks, use `oah impact` in
-  the Python source CLI.
+- **Project Wiki.** Open **Wiki Setup & Search** to select an existing Markdown folder or create a wiki. Use the
+  text search in that panel to find notes. For optional search by meaning, enable indexing in the wiki settings,
+  install gbrain, and choose an embedding model from your running Ollama. **Local Wiki Index** uses notes committed to Git.
+- **Impact Map.** Use **Build Impact Map** after the worktree has its first commit. When the checkout changes,
+  use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
+  whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
   Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. In **Edit Jev Settings**,
   turn on **Use Jev in this project** and **Re-order Impact Map results with Jev**. Then review and approve what

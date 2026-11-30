@@ -857,9 +857,12 @@ class BannerTest(unittest.TestCase):
 
     def test_desktop_start_names_the_first_session_ui_and_matches_its_source(self) -> None:
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
-        ui = ("Agents", "+ Open…", "Team Workflow", "Plan & Clarify", "Write Code", "Code Review", "Fix Issues",
-              "Rules", "Sync now", "Explore ·", "Installed", "Team Workflow →", "Project Tools", "Project Wiki",
-              "Impact Map", "Jev", "Claude Code", "Python")
+        ui = {
+            "": ("Agents", "Open Project…", "Team Workflow", "planning, coding, review and fixes", "Rules",
+                 "Sync now", "Explore · Installed", "Project Tools", "Project Wiki", "Impact Map", "Jev"),
+            "-ko": ("에이전트", "프로젝트 열기…", "팀 워크플로", "설계·구현·리뷰·수정", "규칙", "지금 동기화",
+                    "탐색 · 설치됨", "프로젝트 도구", "위키", "영향 지도", "Jev"),
+        }
         for language in ("", "-ko"):
             for theme in ("light", "dark"):
                 name = f"desktop-start{language}-{theme}"
@@ -876,10 +879,10 @@ class BannerTest(unittest.TestCase):
                                              ("rules", "tools", True)})
                     lines = [" ".join("".join(t.itertext()).split()) for t in export.findall(f".//{SVG}text")]
                     visible = " ".join(lines)
-                    for label in ui:
+                    for label in ui[language]:
                         self.assertIn(label, visible)
                     # Narrow enough that 16px names and 12px detail stay readable near 390 CSS px.
-                    self.assertLessEqual(float(export.get("viewBox").split()[2]), 560)
+                    self.assertLessEqual(float(export.attrib["viewBox"].split()[2]), 560)
                     source = read(ASSETS / "diagrams" / f"{name}.html")
                     match = re.search(r"<svg\b.*?</svg>", source, re.DOTALL)
                     if match is None:
