@@ -9,6 +9,7 @@ import stat
 import time
 from collections.abc import Collection, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass
 
 from oah.paths import GIT_TIMEOUT, GitMissing, run_git
 from oah.scope import outside
@@ -22,20 +23,23 @@ _DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_
 DIFF_PATHS = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--name-only", "-z")
 
 
-def paths_output(root: pathlib.Path, *command: str, deadline: float | None = None) -> str:
-    timeout = GIT_TIMEOUT if deadline is None else min(GIT_TIMEOUT, deadline - time.monotonic())
-    if timeout <= 0:
-        raise GitMissing(f"{GitMissing.code}: git inspection timed out in {root}")
-    result = run_git(root, *command, timeout=timeout)
+@dataclass
+class _SnapshotBudget:
+    content_seconds: float
+    path_slots: int
+
+
+def paths_output(root: pathlib.Path, *command: str) -> str:
+    result = run_git(root, *command)
     if result.returncode != 0:
         raise GitMissing(f"{GitMissing.code}: git failed while listing changes in {root}: {result.stderr.strip()}")
     return result.stdout
 
 
-def dirty_paths(root: pathlib.Path, *, deadline: float | None = None) -> list[str]:
+def dirty_paths(root: pathlib.Path) -> list[str]:
     commands = ((*DIFF_PATHS, "--cached", "--"), (*DIFF_PATHS, "--"),
                 ("ls-files", "--others", "--exclude-standard", "-z"))
-    reported = (paths_output(root, *args, deadline=deadline) for args in commands)
+    reported = (paths_output(root, *args) for args in commands)
     return list(dict.fromkeys(path for output in reported for path in output.split("\0") if path))
 
 
@@ -45,10 +49,12 @@ def baseline_fits(paths: Collection[str]) -> bool:
 
 
 def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, *,
-                   scope: Sequence[str] = (), deadline: float | None = None,
+                   scope: Sequence[str] = (), budget: _SnapshotBudget | None = None,
                    gitlink_depth: int = _MAX_GITLINK_DEPTH) -> tuple[list[str], dict[str, str]]:
-    dirty = dirty_paths(root, deadline=deadline)
-    stage = paths_output(root, "ls-files", "-v", "--stage", "-z", deadline=deadline).split("\0")
+    if budget is None:
+        budget = _SnapshotBudget(_HASH_WINDOW_SECONDS, MAX_BASELINE_PATHS)
+    dirty = dirty_paths(root)
+    stage = paths_output(root, "ls-files", "-v", "--stage", "-z").split("\0")
     gitlinks: dict[str, bool] = {}
     for entry in stage:
         flag, _, record = entry.partition(" ")
@@ -58,8 +64,9 @@ def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, 
     candidates = list(dict.fromkeys([*dirty, *gitlinks]))
 
     requested = candidates if baseline is None else baseline
-    if not baseline_fits(requested):
+    if not baseline_fits(requested) or len(requested) > budget.path_slots:
         return candidates, {}
+    budget.path_slots -= len(requested)
     selected = {path for path in requested if "\ufffd" not in path
                 and not any(0xd800 <= ord(char) <= 0xdfff for char in path)}
     if not selected:
@@ -69,20 +76,16 @@ def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, 
         tagged_meta, _, name = entry.partition("\t")
         if name in selected:
             index.setdefault(name, []).append(tagged_meta.partition(" ")[2])
-    # Start holds the lease lock. Keep hashing bounded by time and use a fixed buffer for regular files.
-    if deadline is None:
-        deadline = time.monotonic() + _HASH_WINDOW_SECONDS
     result: dict[str, str] = {}
     beyond = set(outside(scope, selected))
     for partition in (beyond, selected - beyond):
-        ordered = sorted(partition, key=lambda name: (_file_size_hint(root, name, deadline), name))
+        hint_deadline = time.monotonic() + GIT_TIMEOUT
+        ordered = sorted(partition, key=lambda name: (_file_size_hint(root, name, hint_deadline), name))
         for name in ordered:
-            if time.monotonic() >= deadline:
-                return candidates, result
             digest = hashlib.sha256(("\0".join(index.get(name, ())) + "\0").encode("ascii"))
             try:
                 depth = gitlink_depth if gitlinks.get(name) else 0
-                identity = _worktree_state(root, name, deadline, gitlink_depth=depth)
+                identity = _worktree_state(root, name, budget, gitlink_depth=depth)
             except (OSError, GitMissing):
                 continue
             if identity is not None:
@@ -138,7 +141,7 @@ def _file_size_hint(root: pathlib.Path, name: str, deadline: float) -> int | flo
     return info.st_size if stat.S_ISREG(info.st_mode) else 0
 
 
-def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_depth: int) -> bytes | None:
+def _worktree_state(root: pathlib.Path, name: str, budget: _SnapshotBudget, *, gitlink_depth: int) -> bytes | None:
     with ExitStack() as stack:
         try:
             location = _worktree_target(root, name, stack)
@@ -162,9 +165,9 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_d
                 stack.callback(os.close, handle)
                 if _identity(os.fstat(handle)) != _identity(before):
                     return None
-            state = _gitlink_state(checkout, handle, deadline, gitlink_depth)
+            state = _gitlink_state(checkout, handle, budget, gitlink_depth)
             return state if _identity(checkout.lstat()) == _identity(before) else None
-        if not stat.S_ISREG(before.st_mode):
+        if not stat.S_ISREG(before.st_mode) or (before.st_size and budget.content_seconds <= 0):
             return None
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(target, flags, dir_fd=directory)
@@ -173,12 +176,16 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_d
             return None
         content = hashlib.sha256()
         remaining = before.st_size
-        while remaining and time.monotonic() < deadline:
-            chunk = os.read(fd, min(remaining, 1024 * 1024))
-            if not chunk:
-                break
-            content.update(chunk)
-            remaining -= len(chunk)
+        deadline = time.monotonic() + budget.content_seconds
+        try:
+            while remaining and time.monotonic() < deadline:
+                chunk = os.read(fd, min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                content.update(chunk)
+                remaining -= len(chunk)
+        finally:
+            budget.content_seconds = max(0.0, deadline - time.monotonic())
         after = (root / name).lstat()
         if remaining or _identity(os.fstat(fd)) != _identity(before) or _identity(after) != _identity(before):
             return None
@@ -186,7 +193,7 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_d
         return b"file\0" + mode + b"\0" + content.digest()
 
 
-def _gitlink_state(checkout: pathlib.Path, handle: int | None, deadline: float, depth: int) -> bytes | None:
+def _gitlink_state(checkout: pathlib.Path, handle: int | None, budget: _SnapshotBudget, depth: int) -> bytes | None:
     target = checkout / ".git" if handle is None else ".git"
     try:
         marker = os.stat(target, dir_fd=handle, follow_symlinks=False)
@@ -197,12 +204,12 @@ def _gitlink_state(checkout: pathlib.Path, handle: int | None, deadline: float, 
     if _reparse(marker) or not (stat.S_ISREG(marker.st_mode) or stat.S_ISDIR(marker.st_mode)):
         return None
     revision_command = ("rev-parse", "--show-toplevel", "--verify", "HEAD")
-    revision = paths_output(checkout, *revision_command, deadline=deadline)
+    revision = paths_output(checkout, *revision_command)
     root, _, head = revision.rstrip("\n").rpartition("\n")
     if not root or not os.path.samefile(root, checkout):
         return None
-    candidates, paths = snapshot_paths(checkout, deadline=deadline, gitlink_depth=depth - 1)
-    if len(paths) != len(candidates) or revision != paths_output(checkout, *revision_command, deadline=deadline):
+    candidates, paths = snapshot_paths(checkout, budget=budget, gitlink_depth=depth - 1)
+    if len(paths) != len(candidates) or revision != paths_output(checkout, *revision_command):
         return None
     if _identity(marker) != _identity(os.stat(target, dir_fd=handle, follow_symlinks=False)):
         return None

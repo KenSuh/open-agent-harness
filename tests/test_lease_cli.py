@@ -215,6 +215,35 @@ class LeaseCliTest(unittest.TestCase):
         result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_finish_preserves_clean_submodules_after_slow_git_discovery(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        for number in range(3):
+            subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                            "--quiet", str(module), f"docs/vendor-{number}"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the submodules")
+        run_git = lease_changes.run_git
+        now = 0.0
+
+        def probe(cwd, *args, **options):
+            nonlocal now
+            result = run_git(cwd, *args, **options)
+            if cwd.name.startswith("vendor-"):
+                now += 3.0
+            return result
+
+        args = build_parser().parse_args(["start", "--task", "t1", "--agent", "claude", "--scope", "src"])
+        stderr = io.StringIO()
+        with patch.object(lease_changes, "time") as clock, patch.object(lease_changes, "run_git", probe), \
+                contextlib.chdir(self.repo), contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(lease_cli.run(args), 0, stderr.getvalue())
+
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
     def test_finish_refuses_deleting_a_preexisting_unreadable_file(self):
         locked = self.repo / "docs" / "locked.txt"

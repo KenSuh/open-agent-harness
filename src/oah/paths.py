@@ -44,8 +44,8 @@ def git_argv() -> tuple[str, ...]:
     return _git.argv
 
 
-def run_git(cwd: pathlib.Path, *args: str, timeout: float = GIT_TIMEOUT) -> RunResult:
-    return run_command(git_argv() + ("-C", str(cwd), *args), timeout=timeout)
+def run_git(cwd: pathlib.Path, *args: str) -> RunResult:
+    return run_command(git_argv() + ("-C", str(cwd), *args), timeout=GIT_TIMEOUT)
 
 
 def _output(result: RunResult) -> str | None:
