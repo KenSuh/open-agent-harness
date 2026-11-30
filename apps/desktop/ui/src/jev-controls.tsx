@@ -1,11 +1,12 @@
-// 한국어: Jev 기기 제어 — 관리 열기 때만 상태를 읽고, 동의 미리보기→확인, 기기 끄기, 키 저장·교체·삭제, 고정 연결 점검(별도 미리보기·승인)을 한 호출(project_jev_action)로 수행한다. 낡은 응답은 버리고 키는 저장 호출 밖으로 나가지 않는다.
+// 프로젝트별 Jev 전송 범위를 표시하고 이 기기의 승인과 해제를 처리한다.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ErrorDto } from "./contract";
 import {
+  parseJevDeviceReply,
   parseJevReply,
-  type JevAction,
+  type JevDeviceReply,
   type JevEnvelope,
-  type JevInput,
+  type JevProjectInput,
   type JevReply,
 } from "./jevContract";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -22,13 +23,9 @@ type Outcome =
 interface View {
   readonly projectId: string;
   readonly status: JevEnvelope<"status"> | null;
-  readonly keys: JevEnvelope<"key-state"> | null;
+  readonly keys: JevDeviceReply | null;
   readonly consentPreview: JevEnvelope<"prepare"> | null;
-  readonly testPreview: JevEnvelope<"prepare-test"> | null;
-  readonly testResult: JevEnvelope<"test"> | null;
-  readonly busy: JevAction | "open" | null;
-  readonly keyForm: boolean;
-  readonly confirmDelete: boolean;
+  readonly busy: JevProjectInput["kind"] | "open" | null;
   readonly outcome: Outcome | null;
 }
 
@@ -89,7 +86,7 @@ interface Controls {
   readonly view: View | null;
   open(): void;
   close(): void;
-  run(input: JevInput, after?: (reply: JevReply) => Partial<View>): void;
+  run(input: JevProjectInput, after?: (reply: JevReply) => Partial<View>): void;
   patch(change: Partial<View>): void;
 }
 
@@ -109,7 +106,7 @@ function useJev(transport: Transport, projectId: string): Controls {
   );
   const view = state?.projectId === projectId ? state : null;
 
-  const call = async (input: JevInput): Promise<JevReply> => {
+  const call = async (input: JevProjectInput): Promise<JevReply> => {
     const raw = await transport.projectJevAction({ project_id: projectId, input });
     const reply = parseJevReply(raw);
     if (reply === null) throw { code: "UI_JEV_BAD_REPLY", message: "The answer was not in the expected form, so it is not used.", hint: null };
@@ -121,17 +118,16 @@ function useJev(transport: Transport, projectId: string): Controls {
 
   const open = async () => {
     const ticket = ++step.current;
-    const base: View = {
-      projectId, status: null, keys: null, consentPreview: null, testPreview: null, testResult: null,
-      busy: "open", keyForm: false, confirmDelete: false, outcome: { state: "loading", text: "Reading what this device holds for Jev…" },
-    };
-    setState(base);
+    setState({
+      projectId, status: null, keys: null, consentPreview: null, busy: "open",
+      outcome: { state: "loading", text: "Reading Jev settings for this project…" },
+    });
     try {
-      const [status, keys] = await Promise.all([call({ kind: "status" }), call({ kind: "key-state" })]);
+      const [status, keys] = await Promise.all([call({ kind: "status" }), transport.deviceJevAction({ kind: "key-state" }).then(parseJevDeviceReply).catch(() => null)]);
       if (ticket !== step.current) return;
-      if (status.action !== "status" || keys.action !== "key-state") return;
+      if (status.action !== "status") return;
       setState((now) =>
-        now ? { ...now, status, keys, busy: null, outcome: status.ok ? null : { state: "refusal", text: wordText(status), word: status.status } } : now,
+        now ? { ...now, status, keys: keys?.action === "key-state" && keys.ok ? keys : null, busy: null, outcome: status.ok ? null : { state: "refusal", text: wordText(status), word: status.status } } : now,
       );
     } catch (raw) {
       if (ticket !== step.current) return;
@@ -139,18 +135,15 @@ function useJev(transport: Transport, projectId: string): Controls {
     }
   };
 
-  const run = async (input: JevInput, after?: (reply: JevReply) => Partial<View>) => {
+  const run = async (input: JevProjectInput, after?: (reply: JevReply) => Partial<View>) => {
     if (!view || view.busy) return;
     const ticket = ++step.current;
     setState({ ...view, busy: input.kind, outcome: { state: "loading", text: "Working…" } });
     try {
       const reply = await call(input);
       if (ticket !== step.current) return;
-      setState((now) => {
-        if (!now) return now;
-        const change = after ? after(reply) : {};
-        return { ...now, busy: null, ...change };
-      });
+      const change = after?.(reply) ?? {};
+      setState((now) => (now ? { ...now, busy: null, ...change } : now));
     } catch (raw) {
       if (ticket !== step.current) return;
       setState((now) => (now ? { ...now, busy: null, outcome: unavailable(raw) } : now));
@@ -194,13 +187,13 @@ function Preview({ title, children, onApprove, approveLabel, onCancel, busy, reg
 }
 
 /** The Jev card's device controls. Rendering this reads nothing: the Manage button is the only way in. */
-export function JevControls({ transport, projectId }: { transport: Transport; projectId: string }) {
+export function JevControls({ transport, projectId, onOpenSettings }: {
+  transport: Transport; projectId: string; onOpenSettings: () => void;
+}) {
   const jev = useJev(transport, projectId);
   const { view } = jev;
   const panel = useRef<HTMLDivElement>(null);
   const consentRegion = useRef<HTMLElement>(null);
-  const testRegion = useRef<HTMLElement>(null);
-  const keyInput = useRef<HTMLInputElement>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   const manage = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -212,22 +205,12 @@ export function JevControls({ transport, projectId }: { transport: Transport; pr
     wasOpen.current = open;
   }, [open]);
   const hasConsentPreview = view?.consentPreview != null;
-  const hasTestPreview = view?.testPreview != null;
-  const hasKeyForm = view?.keyForm === true;
   useEffect(() => { if (hasConsentPreview) consentRegion.current?.focus(); }, [hasConsentPreview]);
-  useEffect(() => { if (hasTestPreview) testRegion.current?.focus(); }, [hasTestPreview]);
-  useEffect(() => { if (hasKeyForm) keyInput.current?.focus(); }, [hasKeyForm]);
   const outcomeKey = view?.outcome ? view.outcome.state + view.outcome.text : "";
   useEffect(() => {
     // A finished step (saved, disabled, refused) moves focus to its message so it is read and Escape-free to leave.
     if (outcomeKey && view?.outcome && view.outcome.state !== "loading" && view.outcome.state !== "ready") feedback.current?.focus();
   }, [outcomeKey]);
-
-  // The temporary key field is emptied whenever it goes away, whatever the reason.
-  useEffect(() => {
-    const field = keyInput.current;
-    return () => { if (field) field.value = ""; };
-  }, [hasKeyForm, projectId]);
 
   if (!view) {
     return (
@@ -245,28 +228,6 @@ export function JevControls({ transport, projectId }: { transport: Transport; pr
   const custom = dest?.kind === "custom";
   const refused = dest !== undefined && dest.kind === "refused";
   const deviceKey = keys?.key_state?.device;
-  const hasKey = deviceKey === "present";
-
-  const submitKey = () => {
-    const field = keyInput.current;
-    const value = field?.value ?? "";
-    if (field) field.value = "";
-    if (value === "") {
-      jev.patch({ outcome: { state: "refusal", text: "Type the key first.", word: "empty" } });
-      return;
-    }
-    const replacing = hasKey;
-    jev.run({ kind: "store-key", key: value }, (reply) =>
-      reply.ok && (reply.status === "added" || reply.status === "updated")
-        ? { keyForm: false, keys: { ...(keys as JevEnvelope<"key-state">), key_state: { environment: keys?.key_state?.environment ?? false, device: "present" as const } }, outcome: { state: "saved", text: reply.status === "updated" ? "The key on this device was replaced." : "The key was saved on this device." } }
-        : { keyForm: replacing, outcome: refusal(reply) },
-    );
-  };
-  const dismissKey = () => {
-    if (keyInput.current) keyInput.current.value = "";
-    jev.patch({ keyForm: false, outcome: null });
-  };
-
   return (
     <div className="tool-jev tool-settings" id="project-tool-jev-controls" data-phase={view.busy ?? "idle"} ref={panel} tabIndex={-1} role="group" aria-label="Jev on this device" aria-busy={busy}>
       <h4>Jev on this device</h4>
@@ -379,96 +340,8 @@ export function JevControls({ transport, projectId }: { transport: Transport; pr
         }}>Disable on this device</button>
       ) : null}
 
-      {keys ? (
-        <div className="tool-field">
-          <h4>Device key</h4>
-          {view.keyForm ? (
-            <form onSubmit={(event) => { event.preventDefault(); if (!busy) submitKey(); }} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); dismissKey(); } }}>
-              <label htmlFor="jev-key-input">{hasKey ? "New key to replace the stored one" : "Jev key"}</label>
-              <input id="jev-key-input" ref={keyInput} type="password" autoComplete="off" spellCheck={false} autoCapitalize="off" translate="no" aria-describedby="jev-key-help" />
-              <span id="jev-key-help" className="muted">Goes only to this device's key store. It is cleared as soon as you save or cancel.</span>
-              <div className="tool-actions">
-                <button type="submit" aria-disabled={busy}>Save Key on This Device</button>
-                <button type="button" onClick={dismissKey}>Cancel</button>
-              </div>
-            </form>
-          ) : view.confirmDelete ? (
-            <div role="group" aria-label="Delete the device key?">
-              <p>Delete the key stored on this device? Jev stops working until you save one again.</p>
-              <div className="tool-actions">
-                <button type="button" aria-disabled={busy} onClick={() => {
-                  if (busy) return;
-                  jev.run({ kind: "delete-key" }, (reply) =>
-                    reply.ok && (reply.status === "removed" || reply.status === "missing")
-                      ? {
-                          confirmDelete: false,
-                          keys: { ...(keys as JevEnvelope<"key-state">), key_state: { environment: keys.key_state?.environment ?? false, device: "missing" } },
-                          outcome: { state: "saved", text: reply.status === "removed" ? "The key was deleted from this device." : "There was no key on this device." },
-                        }
-                      : { confirmDelete: false, outcome: refusal(reply) },
-                  );
-                }}>Delete Key</button>
-                <button type="button" onClick={() => jev.patch({ confirmDelete: false, outcome: null })}>Keep Key</button>
-              </div>
-            </div>
-          ) : (
-            <div className="tool-actions">
-              {!custom && !refused ? (
-                <button type="button" id="jev-key-open" onClick={() => jev.patch({ keyForm: true, outcome: null })}>{hasKey ? "Replace Key" : "Save Key"}</button>
-              ) : null}
-              {hasKey ? <button type="button" onClick={() => jev.patch({ confirmDelete: true, outcome: null })}>Delete Key…</button> : null}
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      {status && !custom && !refused && !view.testPreview ? (
-        <div className="tool-field">
-          <h4>Test connection</h4>
-          <p className="muted">One fixed test request with no project data. It does not turn anything on.</p>
-          <button type="button" aria-disabled={busy} onClick={() => {
-            if (busy) return;
-            jev.run({ kind: "prepare-test" }, (reply) =>
-              reply.action === "prepare-test" && reply.ok && reply.status === "ready" && reply.token
-                ? { testPreview: reply, testResult: null, outcome: { state: "ready", text: "Review the test. Nothing is sent yet." } }
-                : { outcome: refusal(reply) },
-            );
-          }}>Review Connection Test</button>
-        </div>
-      ) : null}
-
-      {view.testPreview ? (
-        <Preview
-          title="Send one test request"
-          regionRef={testRegion}
-          busy={busy}
-          approveLabel="Send Test Request"
-          onCancel={() => jev.patch({ testPreview: null, outcome: null })}
-          onApprove={() => {
-            const token = view.testPreview?.token;
-            if (!token) return;
-            jev.run({ kind: "test", token }, (reply) =>
-              reply.ok && reply.status === "ok"
-                ? {
-                    testPreview: null,
-                    testResult: reply as JevEnvelope<"test">,
-                    outcome: { state: "saved", text: "The connection works" + (reply.source ? " (key from " + (reply.source === "device" ? "this device" : "the environment") + ")" : "") + ". Nothing was turned on." },
-                  }
-                : { testPreview: null, outcome: refusal(reply) },
-            );
-          }}
-        >
-          <p>
-            Sends one fixed synthetic request to <code translate="no">{view.testPreview.destination?.url ?? "the official TypeSafe address"}</code>
-            {view.testPreview.destination ? <> (model <code translate="no">{view.testPreview.destination.model}</code>)</> : null}.
-            It holds no project data.
-            {view.testPreview.timeout_seconds ? ` Network timeout is ${view.testPreview.timeout_seconds} seconds.` : ""}
-          </p>
-          <p className="muted">The provider may charge for it. This does not approve or turn on Jev.</p>
-        </Preview>
-      ) : null}
-
       <div className="tool-actions">
+        <button type="button" onClick={onOpenSettings}>Manage Jev API key in Settings</button>
         <button type="button" onClick={jev.close}>Close Jev Controls</button>
       </div>
     </div>

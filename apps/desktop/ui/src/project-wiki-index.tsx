@@ -357,9 +357,9 @@ export function ProjectWikiIndex({
       {open ? (
         <div id={bodyId} className="wiki-index-body">
           <p className="muted">
-            An optional semantic index of the committed wiki notes. It uses the gbrain installed on this computer and an
-            Ollama that is already running here. OAH does not install, start or download anything. Turn on “Ask OAH to
-            index this wiki” and choose the model in this wiki's settings.
+            This optional index searches Markdown notes committed to Git. Use text search for uncommitted notes.
+            Turn on “Ask OAH to index this wiki” in the wiki settings and choose a model from your running Ollama.
+            Building the index also requires a local gbrain installation.
           </p>
           {index ? (
             <p className="wiki-index-state">

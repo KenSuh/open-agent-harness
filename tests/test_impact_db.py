@@ -637,6 +637,21 @@ class DbQueryTest(RemoteTestCase):
                 self.assertEqual(info['sql_unparsed'][0]['file'], 'db/001.sql')
                 self.assertEqual(info['sql_unparsed'][0]['line'], 2)
 
+    def test_human_output_groups_repeated_sql_advice_but_json_lists_each_region(self):
+        repo = make_git_repo(self)
+        git_commit(repo, {"db/001.sql": "CREATE TABLE users (id int);\nCREATE TABLE accounts (id int);\n",
+                          "app.py": "x = 1\n"})
+        human = run_impact(repo, "app.py")
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn("2 regions", human.stderr)
+        self.assertEqual((human.stdout + human.stderr).count('sql_dialect = "mysql"'), 1)
+        self.assertIn("--json", human.stderr)
+        machine = run_impact(repo, "app.py", "--json")
+        self.assertEqual(machine.returncode, 0, machine.stderr)
+        regions = json.loads(machine.stdout)["map"]["sql_unparsed"]
+        self.assertEqual([(region["file"], region["line"]) for region in regions],
+                         [("db/001.sql", 1), ("db/001.sql", 2)])
+
     def test_index_only_migration_returns_table_code_references(self):
         repo = make_git_repo(self)
         git_commit(repo, {"db/001.sql": "CREATE TABLE users (id int);\n",

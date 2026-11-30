@@ -392,7 +392,7 @@ class StatusTest(IndexCase):
         self.assertEqual(self.status(selection={"wiki_dir": "docs/other"})["source"]["files"], 1)
         missing = self.status(selection={"wiki_dir": "docs/absent"})
         self.assertEqual((missing["state"], missing["source"]["error"]["code"]),
-                         ("not_built", wiki_index.CODE_SELECTION))
+                         ("not_built", wiki_index.CODE_NO_NOTES))
         git_commit(self.repo, {".oah/config.toml": b'[wiki]\ndir = "docs/other"\n'}, "wiki setting")
         self.assertEqual(self.status()["source"]["wiki_dir"], "docs/other", "the project's [wiki] dir is the default")
 
@@ -414,6 +414,16 @@ class StatusTest(IndexCase):
         self.assertEqual((answer["mode"], answer["fallback"]["code"], answer["results"][0]["path"]),
                          ("text", wiki_index.CODE_NOT_BUILT, "docs/wiki/draft.md"))
         self.assertEqual((self.calls(), self.state_root.exists()), ([], False))
+
+    def test_uncommitted_wiki_can_be_searched_without_an_index(self):
+        folder = self.repo / "docs" / "new-wiki"
+        folder.mkdir()
+        (folder / "draft.md").write_text("# Draft\n\nA searchable uncommitted note.\n", encoding="utf-8")
+        selection = {"wiki_dir": "docs/new-wiki"}
+        self.assertEqual(self.build(selection=selection)["code"], wiki_index.CODE_NO_NOTES)
+        answer = self.search("searchable", selection=selection)
+        self.assertEqual((answer["mode"], answer["results"][0]["path"]), ("text", "docs/new-wiki/draft.md"))
+        self.assertEqual(self.calls(), [])
 
     def test_a_folder_outside_git_is_refused(self):
         folder = make_tmp_dir(self)

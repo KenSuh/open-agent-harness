@@ -34,7 +34,7 @@ import type {
   WikiIndexReply,
   WorkflowDto,
 } from "../contract";
-import type { JevReply } from "../jevContract";
+import type { JevDeviceReply, JevReply } from "../jevContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
 
 /** Every command takes exactly one argument named `req` (CONTRACTS C3). */
@@ -103,6 +103,7 @@ export function createTauriTransport(): Transport {
     },
     projectWikiSearch: (req) => call<WikiSearchDto>("project_wiki_search", req),
     projectJevAction: (req) => call<JevReply>("project_jev_action", req),
+    deviceJevAction: (input) => call<JevDeviceReply>("device_jev_action", input),
     startWikiIndex(req, onEvent) {
       const channel = new Channel<TaskEvent<WikiIndexReply>>();
       channel.onmessage = onEvent;

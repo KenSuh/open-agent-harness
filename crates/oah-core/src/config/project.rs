@@ -244,6 +244,7 @@ pub struct ModelsConfig {
 /// `[skills]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillsConfig {
+    pub auto_update: bool,
     pub update_interval_days: i64,
     /// Empty: the 1.0 default list.
     pub license_allow: Vec<String>,
@@ -942,6 +943,7 @@ pub fn skills_defaults() -> Table {
     let mut review = Table::new();
     review.insert("license_allow", Value::Array(Vec::new()));
     let mut table = Table::new();
+    table.insert("auto_update", Value::from(true));
     table.insert("update_interval_days", Value::from(1i64));
     table.insert("review", Value::Table(review));
     table
@@ -962,6 +964,10 @@ fn read_skills(
         "license ids",
     )?;
     Ok(SkillsConfig {
+        auto_update: merged
+            .get("auto_update")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
         update_interval_days: merged
             .get("update_interval_days")
             .and_then(Value::as_integer)

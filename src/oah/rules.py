@@ -11,7 +11,9 @@ import pathlib
 import re
 from dataclasses import dataclass
 
+from oah import rules_workflow
 from oah.atomic import write_text_atomic
+from oah.config import ConfigError
 from oah.wiki.base import read_bytes
 from oah.wiki.markdown import eol_of, split_lines, strip_eol
 from oah.wiki.notes import packaged
@@ -47,12 +49,14 @@ class Plan:
     block_bytes: int
 
 
-def render_block(lang: str, local: str, eol: str) -> str:
+def render_block(lang: str, local: str, eol: str, *, body: str | None = None) -> str:
     """The managed block, markers included, without a trailing line ending."""
     if lang not in LANGS:
         raise RulesError("OAH_RULES_LANG", f"unknown language {lang!r}; use one of {', '.join(LANGS)}")
+    if body is None:
+        body = packaged("rules", f"block.{lang}.md")
     lines = [BEGIN, f"<!-- oah rules lang={lang}; managed by `oah rules sync`. Put project rules in "
-             f"{LOCAL_RULES}, not here. -->", *packaged("rules", f"block.{lang}.md").rstrip("\n").split("\n")]
+             f"{LOCAL_RULES}, not here. -->", *body.rstrip("\n").split("\n")]
     local = local.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if any(line.rstrip().startswith("<!-- OAH:RULES:") for line in local.split("\n")):
         raise RulesError("OAH_RULES_MARKER_BROKEN", f"{LOCAL_RULES} contains a reserved rules marker line. "
@@ -138,7 +142,13 @@ def plan(root: pathlib.Path, *, lang: str | None = None) -> Plan:
             lang = lang or (found.group(1) if found and found.group(1) in LANGS else "en")
             eol = "\r\n" if lines[begin].endswith("\r\n") else "\n" if lines[begin].endswith("\n") \
                 else eol_of(agents).decode("ascii")
-            block = render_block(lang, local, eol)
+            body = None
+            if lang in LANGS and begin + 2 < end and strip_eol(lines[begin + 2]) in rules_workflow.HEADINGS.values():
+                try:
+                    body = rules_workflow.render_body(root, lang)
+                except ConfigError as exc:
+                    raise RulesError(exc.code, str(exc).removeprefix(f"{exc.code}: ")) from exc
+            block = render_block(lang, local, eol, body=body)
             tail = lines[end][len(strip_eol(lines[end])):]
             after = ("".join(lines[:begin]) + block + tail + "".join(lines[end + 1:])).encode("utf-8")
     find_block(_decode(after, "AGENTS.md"))

@@ -11,10 +11,15 @@ export type JevInput =
   | { kind: JevTokenKind; token: string }
   | { kind: "store-key"; key: string };
 
+export type JevProjectInput = { kind: "status" | "prepare" | "disable" } | { kind: "enable"; token: string };
+export type JevDeviceInput = { kind: "key-state" | "delete-key" | "prepare-test" }
+  | { kind: "test"; token: string }
+  | { kind: "store-key"; key: string };
+
 /** The one argument `req` of the command `project_jev_action`. */
 export interface JevActionReq {
   readonly project_id: string;
-  readonly input: JevInput;
+  readonly input: JevProjectInput;
 }
 
 /** Where a request would go. Text only: it is never a link or an address the UI can open. */
@@ -57,21 +62,25 @@ export interface JevFields {
 }
 
 /** One answer: the project and the action it answers, whether it succeeded, a status word and the safe fields. */
-export interface JevEnvelope<A extends JevAction = JevAction> extends JevFields {
-  readonly project_id: string;
+interface JevResult<A extends JevAction> extends JevFields {
   readonly action: A;
   readonly ok: boolean;
   /** A fixed word such as "ready", "enabled", "no-consent", "added" or "timeout"; core defines the set. */
   readonly status: string;
 }
 
+export interface JevEnvelope<A extends JevAction = JevAction> extends JevResult<A> {
+  readonly project_id: string;
+}
+
 export type JevReply = { [A in JevAction]: JevEnvelope<A> }[JevAction];
+export type JevDeviceReply = JevResult<JevDeviceInput["kind"]>;
 
 const ACTIONS: readonly JevAction[] = [
   "status", "prepare", "disable", "key-state", "delete-key", "prepare-test", "enable", "test", "store-key",
 ];
 const FIELD_NAMES = [
-  "project_id", "action", "ok", "status", "message", "destination", "consent", "scopes", "token", "key_state",
+  "action", "ok", "status", "message", "destination", "consent", "scopes", "token", "key_state",
   "source", "requests", "timeout_seconds",
 ];
 const CONSENTS = ["none", "enabled", "disabled", "consent-stale", "device-state"];
@@ -105,13 +114,13 @@ function scopeOf(value: unknown): JevScope | null {
  * The only way an answer reaches the screen: a record of known field names with the right types, else `null`.
  * A field this contract does not name (a key, for one) makes the whole answer unusable, so it is never kept.
  */
-export function parseJevReply(raw: unknown): JevReply | null {
+function parseResult(raw: unknown): JevResult<JevAction> | null {
   if (!isRecord(raw)) return null;
   if (Object.keys(raw).some((name) => !FIELD_NAMES.includes(name))) return null;
-  if (!isText(raw.project_id) || !ACTIONS.includes(raw.action as JevAction)) return null;
+  if (!ACTIONS.includes(raw.action as JevAction)) return null;
   if (typeof raw.ok !== "boolean" || !isText(raw.status)) return null;
-  const out: { -readonly [K in keyof JevFields]: JevFields[K] } & { project_id: string; action: JevAction; ok: boolean; status: string } = {
-    project_id: raw.project_id, action: raw.action as JevAction, ok: raw.ok, status: raw.status,
+  const out: { -readonly [K in keyof JevFields]: JevFields[K] } & { action: JevAction; ok: boolean; status: string } = {
+    action: raw.action as JevAction, ok: raw.ok, status: raw.status,
   };
   if (raw.message !== undefined) { if (!isText(raw.message)) return null; out.message = raw.message; }
   if (raw.destination !== undefined) {
@@ -144,5 +153,19 @@ export function parseJevReply(raw: unknown): JevReply | null {
     const n = raw[name];
     if (n !== undefined) { if (typeof n !== "number" || !Number.isFinite(n)) return null; out[name] = n; }
   }
-  return out as JevReply;
+  return out;
+}
+
+export function parseJevReply(raw: unknown): JevReply | null {
+  if (!isRecord(raw) || !isText(raw.project_id)) return null;
+  const { project_id, ...fields } = raw;
+  const reply = parseResult(fields);
+  return reply ? { ...reply, project_id } as JevReply : null;
+}
+
+export function parseJevDeviceReply(raw: unknown): JevDeviceReply | null {
+  const reply = parseResult(raw);
+  if (!reply || reply.action === "status" || reply.action === "prepare"
+    || reply.action === "enable" || reply.action === "disable") return null;
+  return { ...reply, action: reply.action };
 }

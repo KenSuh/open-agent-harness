@@ -35,7 +35,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
-import type { JevAction, JevActionReq, JevReply } from "../../src/jevContract";
+import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
@@ -220,6 +220,7 @@ export interface FakeTransport extends Transport {
   toolsApplyRequests: WorkflowProjectReq<ProjectToolsApplyReq>[];
   /** Every `project_jev_action` request, in order (a store-key request holds the fake key the test typed). */
   jevRequests: JevActionReq[];
+  deviceJevRequests: JevDeviceInput[];
   wikiIndexRequests: WorkflowProjectReq<WikiIndexInput>[];
   /** Sends one event to the n-th (default: latest) local wiki index task channel. */
   emitWikiIndex(event: TaskEvent<WikiIndexReply>, index?: number): void;
@@ -422,6 +423,13 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     toolsPlanRequests: [],
     toolsApplyRequests: [],
     jevRequests: [],
+    deviceJevRequests: [],
+    async deviceJevAction(input) {
+      fake.deviceJevRequests.push(input);
+      if (fake.override.deviceJevAction) return fake.override.deviceJevAction(input);
+      const { project_id: _project, ...reply } = sampleJevReply("", input.kind);
+      return { ...reply, action: input.kind } satisfies JevDeviceReply;
+    },
     async projectJevAction(req) {
       fake.calls.push("project_jev_action:" + req.input.kind);
       fake.jevRequests.push(req);

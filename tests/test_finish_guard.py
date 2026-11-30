@@ -362,8 +362,8 @@ class FinishGuardTest(unittest.TestCase):
         self.summary.unlink()
         other = self.repo / ".oah" / "tasks" / "t2" / "GATES.summary.md"
         other.parent.mkdir(parents=True)
-        other.write_text("x\n", encoding="utf-8")
         self.start()
+        other.write_text("x\n", encoding="utf-8")
         refused = self.finish()
         self.assertTrue(refused.stderr.startswith("OAH_SCOPE_EXCEEDED"), refused.stderr)
         self.assertIn(".oah/tasks/t2/GATES.summary.md", refused.stderr)

@@ -496,10 +496,10 @@ describe("agents-changed subscription lifetime", () => {
 });
 
 describe("existing pages keep working beside the roster", () => {
-  it("keeps the three section buttons and their pages", async () => {
+  it("keeps the section buttons and their pages", async () => {
     await loaded();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow"]);
+    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Settings"]);
     await click(button("Installed"));
     expect(document.querySelector("h1")?.textContent).toBe("Installed");
     expect(byText("p", /No skills installed in your user folders/)).not.toBeNull();

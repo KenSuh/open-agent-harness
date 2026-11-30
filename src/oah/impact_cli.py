@@ -66,7 +66,7 @@ def _action(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int
     action = args.targets[0]
     if action == "status":
         info, reason = mapstore.status(root, settings=settings)
-        warnings = info.warnings() if info else []
+        warnings = info.warnings(summarize_sql=not args.json) if info else []
         for warning in warnings:
             print(warning, file=sys.stderr)
         if args.json:
@@ -81,7 +81,7 @@ def _action(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int
             print(f"map: fresh {_identity(info)}")
         return EXIT_OK
     info = mapstore.build(root, settings=settings) if action == "build" else mapstore.ensure_fresh(root, settings=settings)
-    for warning in info.warnings():
+    for warning in info.warnings(summarize_sql=not args.json):
         print(warning, file=sys.stderr)
     if args.json:
         print(json.dumps(info.to_json(), indent=2))
@@ -230,7 +230,8 @@ def _query(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int:
     else:
         info, data = mapstore.fresh_map(root, refresh=not args.no_refresh, settings=settings)
     targets: list[str] = []
-    warnings: list[str] = info.warnings()
+    warnings: list[str] = info.warnings(summarize_sql=not args.json)
+    map_warning_count = len(warnings)
     for warning in warnings:
         print(warning, file=sys.stderr)
 
@@ -260,7 +261,8 @@ def _query(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int:
         if branch.warning():
             warnings.append(branch.warning())
         if branch.info:
-            warnings += [f"{warning} [default-branch map commit={branch.commit}]" for warning in branch.info.warnings()]
+            warnings += [f"{warning} [default-branch map commit={branch.commit}]"
+                         for warning in branch.info.warnings(summarize_sql=not args.json)]
         graph, graph_state, graph_reason = query.read_graph(root, settings, info.commit)
         rows, found = _both_maps(root, data, branch, targets, gates, settings, graph=graph, warnings=warnings)
         skipped = _ambiguous([data] + ([branch.data] if branch.data else []), targets, settings)
@@ -288,7 +290,7 @@ def _query(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int:
     fallback = impact_scope.fallback(gates, targets, strong=query.rerun_plan(rows), checks=checks) if incomplete else []
     changed_fallback = (impact_scope.fallback(gates, changed, strong=plan, checks=checks)
                         if incomplete and since else [])
-    for warning in warnings[len(info.warnings()):]:
+    for warning in warnings[map_warning_count:]:
         print(warning, file=sys.stderr)
     first = f"{'ref' if args.ref else 'worktree'}={info.commit}"
     if args.json:

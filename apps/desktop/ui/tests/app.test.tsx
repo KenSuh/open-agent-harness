@@ -17,7 +17,7 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow"]);
+    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Settings"]);
     expect(document.querySelector("h1")?.textContent).toBe("Explore");
     expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
     await click(button("Installed"));

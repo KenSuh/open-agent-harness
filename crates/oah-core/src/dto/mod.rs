@@ -203,5 +203,5 @@ mod tests {
 }
 mod optional_tools;
 pub use optional_tools::{
-    JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
+    JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
 };

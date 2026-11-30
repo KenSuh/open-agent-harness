@@ -464,7 +464,9 @@ function ToolCard({
  * this app cannot do yet is described in the card's text and has no button. The wiki's folders are read only after
  * its Wiki Setup & Search button is pressed.
  */
-function ProjectTools({ transport, projectId }: { transport: Transport; projectId: string }) {
+function ProjectTools({ transport, projectId, onOpenSettings }: {
+  transport: Transport; projectId: string; onOpenSettings: () => void;
+}) {
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
   const [announcement, setAnnouncement] = useState("");
   const [saved, setSaved] = useState<{ projectId: string; tool: ProjectToolId; text: string } | null>(null);
@@ -611,7 +613,7 @@ function ProjectTools({ transport, projectId }: { transport: Transport; projectI
                     hasMap={tool.state === "map-found"}
                     onSettled={() => void check(false)}
                   />
-                : tool.id === "jev" ? <JevControls transport={transport} projectId={projectId} />
+                : tool.id === "jev" ? <JevControls transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
                   : tool.id === "wiki" && !wiki.open ? (
                       <ProjectWikiIndex
                         key={projectId}
@@ -631,11 +633,13 @@ function ProjectTools({ transport, projectId }: { transport: Transport; projectI
 }
 
 /** The Team Workflow page of one project: who does which section, then what the project has for its tools. */
-export function TeamWorkflow({ transport, projectId }: { transport: Transport; projectId: string }) {
+export function TeamWorkflow({ transport, projectId, onOpenSettings }: {
+  transport: Transport; projectId: string; onOpenSettings: () => void;
+}) {
   return (
     <>
       <Assignments transport={transport} projectId={projectId} />
-      <ProjectTools transport={transport} projectId={projectId} />
+      <ProjectTools transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
     </>
   );
 }

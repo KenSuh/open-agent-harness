@@ -14,7 +14,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from oah import lease_cli
+from oah import lease_changes, lease_cli
 from oah.cli import build_parser
 from tests.helpers import ToolUpdateTestCase, directory_alias, git_commit, make_git_repo, make_tmp_dir
 
@@ -125,6 +125,292 @@ class LeaseCliTest(unittest.TestCase):
                       "--allow-out-of-scope")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assertIn("out_of_scope=docs/new.md", allowed.stdout)
+
+    def test_finish_ignores_older_staged_unstaged_and_untracked_changes(self):
+        git_commit(self.repo, {".gitignore": "*.tmp\n", "CLAUDE.md": "@AGENTS.md\n"})
+        (self.repo / ".gitignore").write_text("*.bak\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", ".gitignore"], check=True)
+        (self.repo / "CLAUDE.md").write_text("My existing edit\n", encoding="utf-8")
+        draft = self.repo / ".claude" / "notes.md"
+        draft.parent.mkdir()
+        draft.write_text("An existing draft\n", encoding="utf-8")
+        self.assertEqual(self.start().returncode, 0)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_finish_compares_large_preexisting_file_contents(self):
+        binary = self.repo / "docs" / "draft.bin"
+        with binary.open("wb") as handle:
+            handle.truncate((64 << 20) + 1)
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        previous = binary.stat()
+        with binary.open("r+b") as handle:
+            handle.seek(-1, os.SEEK_END)
+            handle.write(b"1")
+        os.utime(binary, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/draft.bin", result.stderr)
+
+    def test_snapshot_checks_a_small_file_before_a_slow_large_file(self):
+        large = self.repo / "a-large.bin"
+        with large.open("wb") as handle:
+            handle.truncate(2 << 20)
+        (self.repo / "docs" / "draft.txt").write_text("earlier draft\n", encoding="utf-8")
+        read_file = os.read
+        now = 0.0
+
+        def read(fd: int, count: int) -> bytes:
+            nonlocal now
+            if os.fstat(fd).st_size == (2 << 20):
+                now = 10.0
+            return read_file(fd, count)
+
+        with patch.object(lease_changes, "time") as clock, patch.object(os, "read", read):
+            clock.monotonic.side_effect = lambda: now
+            candidates, fingerprints = lease_changes.snapshot_paths(self.repo)
+        self.assertIn("a-large.bin", candidates)
+        self.assertIn("docs/draft.txt", fingerprints)
+        self.assertNotIn("a-large.bin", fingerprints)
+
+    def test_finish_checks_outside_scope_before_a_slow_allowed_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "assets"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the assets submodule")
+        with (self.repo / "assets" / "wide.bin").open("wb") as handle:
+            handle.truncate(2 << 20)
+        (self.repo / "docs" / "draft.txt").write_text("earlier draft\n", encoding="utf-8")
+        read_file = os.read
+        now = 0.0
+
+        def read(fd: int, count: int) -> bytes:
+            nonlocal now
+            if os.fstat(fd).st_size == (2 << 20):
+                now = 10.0
+            return read_file(fd, count)
+
+        args = build_parser().parse_args(["start", "--task", "t1", "--agent", "claude",
+                                          "--scope", "src", "--scope", "assets"])
+        stderr = io.StringIO()
+        with patch.object(lease_changes, "time") as clock, patch.object(os, "read", read), \
+                contextlib.chdir(self.repo), contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(lease_cli.run(args), 0, stderr.getvalue())
+
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_finish_preserves_clean_submodules_after_slow_git_discovery(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        for number in range(3):
+            subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                            "--quiet", str(module), f"docs/vendor-{number}"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the submodules")
+        run_git = lease_changes.run_git
+        now = 0.0
+
+        def probe(cwd, *args, **options):
+            nonlocal now
+            result = run_git(cwd, *args, **options)
+            if cwd.name.startswith("vendor-"):
+                now += 3.0
+            return result
+
+        args = build_parser().parse_args(["start", "--task", "t1", "--agent", "claude", "--scope", "src"])
+        stderr = io.StringIO()
+        with patch.object(lease_changes, "time") as clock, patch.object(lease_changes, "run_git", probe), \
+                contextlib.chdir(self.repo), contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(lease_cli.run(args), 0, stderr.getvalue())
+
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
+    def test_finish_refuses_deleting_a_preexisting_unreadable_file(self):
+        locked = self.repo / "docs" / "locked.txt"
+        locked.write_text("earlier work\n", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            locked.read_bytes()
+        except PermissionError:
+            pass
+        else:
+            self.skipTest("test runner may read files with no permissions")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        locked.unlink()
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/locked.txt", result.stderr)
+
+    def test_start_refuses_an_inventory_it_cannot_record_completely(self):
+        folder = self.repo / "drafts"
+        folder.mkdir()
+        for number in range(lease_changes.MAX_BASELINE_PATHS + 1):
+            (folder / f"{number:04}.txt").touch()
+
+        refused = self.start()
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertTrue(refused.stderr.startswith("OAH_LEASE_BASELINE_LIMIT"), refused.stderr)
+        status = oah(self.repo, "status", "--json")
+        self.assertEqual(json.loads(status.stdout)["leases"], [])
+
+    def test_finish_distinguishes_staged_submodule_from_later_worktree_changes(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        subprocess.run(["git", "-C", str(self.repo), "config", "diff.ignoreSubmodules", "all"], check=True)
+        (self.repo / "docs" / "vendor" / "module.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+        vendor = self.repo / "docs" / "vendor"
+        subprocess.run(["git", "-C", str(vendor), "restore", "--", "module.py"], check=True)
+        subprocess.run(["git", "-C", str(vendor), "config", "status.showUntrackedFiles", "no"], check=True)
+        (vendor / "draft.txt").write_text("new work\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+    def test_finish_compares_an_empty_deinitialized_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), "submodule", "deinit", "--force", "--", "docs/vendor"],
+                       check=True, capture_output=True)
+        vendor = self.repo / "docs" / "vendor"
+        self.assertEqual(list(vendor.iterdir()), [])
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (vendor / "draft.txt").write_text("new work\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+    def test_finish_compares_older_changes_inside_an_initialized_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the submodule")
+        vendor = self.repo / "docs" / "vendor"
+        (vendor / "module.py").write_text("a = 2\n", encoding="utf-8")
+        draft = vendor / "draft.txt"
+        draft.write_text("older draft\n", encoding="utf-8")
+        args = ("finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        draft.write_text("later draft\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+    def test_finish_checks_committed_deinitialized_submodule_directories(self):
+        leaf = make_git_repo(self)
+        git_commit(leaf, {"module.py": "a = 1\n"})
+        middle = make_git_repo(self)
+        subprocess.run(["git", "-C", str(middle), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(leaf), "child"], check=True, capture_output=True)
+        git_commit(middle, {}, "Commit the nested submodule")
+
+        for module, parent, name in ((leaf, ".", "docs/vendor"), (middle, "docs/vendor", "child")):
+            with self.subTest(name=name):
+                repo = make_git_repo(self)
+                git_commit(repo, {"src/a.py": "a = 1\n", "docs/readme.md": "hi\n"})
+                subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                                "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+                git_commit(repo, {}, "Commit the submodule")
+                subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "update",
+                                "--init", "--recursive"], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(repo / parent), "submodule", "deinit", "--force", "--", name],
+                               check=True, capture_output=True)
+                folder = repo / parent / name
+                self.assertEqual(list(folder.iterdir()), [])
+                opts = ("--task", "t1", "--agent", "claude")
+                start = (*opts, "--scope", "src")
+                finish = (*opts, "--summary", "done")
+
+                started = oah(repo, "start", *start)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+                result = oah(repo, "finish", *finish)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                started = oah(repo, "start", *start)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                (folder / "draft.txt").write_text("new work\n", encoding="utf-8")
+                result = oah(repo, "finish", *finish)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+                self.assertIn("docs/vendor", result.stderr)
+
+    def test_finish_detects_changes_to_the_initially_dirty_paths_after_renew(self):
+        doc = self.repo / "docs" / "readme.md"
+        doc.write_text("earlier\n", encoding="utf-8")
+        draft = self.repo / "docs" / "draft.md"
+        draft.write_text("draft 1\n", encoding="utf-8")
+        self.assertEqual(self.start().returncode, 0)
+        subprocess.run(["git", "-C", str(self.repo), "add", "docs/readme.md"], check=True)
+        draft.unlink()
+        self.assertEqual(oah(self.repo, "renew", "--task", "t1", "--agent", "claude").returncode, 0)
+        refused = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("OAH_SCOPE_EXCEEDED", refused.stderr)
+        self.assertIn("docs/readme.md", refused.stderr)
+        self.assertIn("docs/draft.md", refused.stderr)
 
     def test_finish_keeps_acquired_scope_when_directory_is_retargeted(self):
         self.assertEqual(self.start("t1", "claude", "src").returncode, 0)
