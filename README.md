@@ -117,8 +117,9 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 [![OAH v1.5.0 Project Tools for field-notes. Project Wiki found docs/wiki, the local Impact Map was built, the optional Graphify file is absent, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.5.0.png)](docs/assets/readme-v1/project-tools-1.5.0.png)
 
 - **Project Wiki.** Open **Wiki Setup & Search** to select an existing Markdown folder or create a wiki. Use the
-  text search in that panel to find notes. For optional search by meaning, enable indexing in the wiki settings,
-  install gbrain, and choose an embedding model from your running Ollama. **Local Wiki Index** uses notes committed to Git.
+  text search in that panel to find notes. To search by meaning, commit your notes to Git and install gbrain.
+  Run Ollama and download `bge-m3` or the model configured for your project. In **Local Wiki Index**, select
+  **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
 - **Impact Map.** Use **Build Impact Map** after the worktree has its first commit. When the checkout changes,
   use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
@@ -146,6 +147,8 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
    revision passes review, read the result, acknowledge any warnings and select **Apply update** to confirm.
 
    [![OAH v1.5.0 Installed using a sample inventory, filtered to Codex. The ponytail project skill shows its path, Check for update and Manage.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
+
+   *Installed with a sample inventory.*
 
 4. **Register or remove an existing skill.** In **Installed**, open **Manage…** next to the skill. Use **Register Git source**
    to review a GitHub folder or `SKILL.md` link. A Claude Code or Codex project copy that matches the reviewed files
