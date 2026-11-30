@@ -16,7 +16,8 @@
 사용할 수 있게 한다. 설계를 보관할 브랜치를 열고, 새 프로젝트에서는 `oah init`을 실행한다.
 이미 초기화한 프로젝트에서는 `oah rules sync`를 실행한다.
 세션에서 `oah design --help`로 명령을 확인한다. 데스크톱 CLI가 먼저 실행된다면 소스 CLI를 설치한
-Python 환경에서 `python -m oah design --help`로 확인한다.
+Python 환경에서 `python -m oah design --help`로 확인한다. 아래 단계의 명령에도 같은
+`python -m oah`를 사용한다.
 
 원하면 `grilling`처럼 검토한 외부 문답 스킬을 사용할 수 있다.
 **탐색**에서 GitHub 스킬 폴더를 검토한다. 설치된 스킬을 쓰거나 검토한 로컬 `SKILL.md`를

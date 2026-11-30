@@ -498,7 +498,8 @@ describe("role presets: preview first, then apply exactly what was previewed", (
     // The plan row does not promise Gemini; the other roles still preview.
     const rows = previewRows();
     expect(rows.some((row) => row!.includes("Not chosen yet") && !row!.includes("→ Gemini"))).toBe(true);
-    expect(rows.length).toBeGreaterThan(1);
+    const stages = Array.from(document.querySelectorAll("[data-preview] [data-stage]"), (row) => row.getAttribute("data-stage"));
+    expect(stages).toEqual(["plan", "build", "review", "fix"]);
     expect(applyButton().disabled).toBe(true);
     await chooseRolePlanner("claude");
     expect(previewRows().some((row) => row!.includes("Not chosen yet"))).toBe(false);
@@ -642,8 +643,9 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const levels = Array.from(document.querySelectorAll<HTMLElement>("[data-level]"));
     expect(levels.map((level) => level.dataset.level)).toEqual(["project-design", "feature-workflow"]);
     expect(levels.map((level) => level.querySelector("h2")?.textContent)).toEqual(["1. Project guided design", "2. Feature workflow"]);
-    expect(levels[0]?.textContent).toContain("RBAC/ABAC");
-    expect(levels[0]?.textContent).toContain("one question at a time");
+    const overview = levels[0]?.querySelector(":scope > p")?.textContent;
+    expect(overview).toContain("RBAC/ABAC");
+    expect(overview).toContain("one question at a time");
     // The stage cards, the shortcuts and the rules all belong to the feature level.
     for (const selector of ["[data-section]", ".role-presets", '[aria-label="Rules"]']) {
       expect(levels[1]?.querySelector(selector), selector).not.toBeNull();

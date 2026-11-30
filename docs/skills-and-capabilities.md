@@ -17,7 +17,8 @@ Give the agent access to the Git worktree and the Python source CLI
 ([macOS](install-macos.md), [Windows](install-windows.md)). Open the branch that will keep the design,
 then run `oah init` for a new project or `oah rules sync` in an initialized project.
 Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
-`python -m oah design --help` from the Python environment where you installed the source CLI.
+`python -m oah design --help` from the Python environment where you installed the source CLI. In the steps
+below, use that same `python -m oah` prefix for each command.
 
 You can use a reviewed external interview skill such as `grilling`. Review GitHub skill folders in
 **Explore**, then use an installed copy or point the

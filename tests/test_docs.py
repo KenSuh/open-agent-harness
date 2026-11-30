@@ -12,6 +12,7 @@ from typing import Final
 from unittest.mock import patch
 
 from tests.helpers import make_tmp_dir
+from oah import __version__
 from oah.toolkit import update
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -362,6 +363,22 @@ class AccuracyTest(unittest.TestCase):
 
 
 class ReadmeLanguageTest(unittest.TestCase):
+    def test_download_badges_target_the_current_desktop_installers(self) -> None:
+        installer = read(REPO / "install/install.sh")
+        repository, = re.findall(r"(?m)^REPOSITORY='([^']+)'$", installer)
+        downloads = f"{repository}/releases/download/v{__version__}"
+        expected = [
+            (f"{downloads}/OAH_{__version__}_aarch64.dmg", "macos"),
+            (f"{downloads}/OAH_{__version__}_x64-setup.exe", "windows"),
+        ]
+        for name in READMES:
+            with self.subTest(page=name):
+                links = re.findall(
+                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows)\.png"',
+                    read(REPO / name),
+                )
+                self.assertCountEqual(links, expected)
+
     def test_switch_row_sits_between_badges_and_title(self):
         for name, (current, other) in READMES.items():
             lines = read(REPO / name).splitlines()
