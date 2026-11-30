@@ -333,7 +333,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               ) : page === "team-workflow" ? (
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
-                    transport={transport} projectId={project.id} />
+                    transport={transport} projectId={project.id} agents={agentRows}
+                    onOpenExplore={() => setView({ page: "explore" })} />
                 ) : (
                   <NoProject
                     text={t("Open a project to choose which agent does each section. Nothing to show.")}

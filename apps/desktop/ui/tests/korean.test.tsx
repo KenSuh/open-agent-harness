@@ -14,7 +14,7 @@ const NAMES = [
   "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity",
   "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
   "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
-  "Cmd", "IAM", "API", "CLI", "IDE",
+  "Cmd", "IAM", "API", "CLI", "IDE", "Python",
 ];
 
 /** Commands that a translated sign-in hint from core tells the person to run. */
@@ -147,14 +147,32 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
   it("the role presets and their preview, in Korean", async () => {
     await korean({ opened: true });
     await page("team-workflow");
-    expect(one(".role-presets h2").textContent).toBe("역할 프리셋");
+    expect(one(".role-presets h3").textContent).toBe("빠른 배정");
     expect(leftInEnglish(one(".role-presets"))).toEqual([]);
-    expect(one('[data-preset-card="research-build"] label').textContent).toContain("이 프리셋의 설계 에이전트 (적용할 때 사용)");
-    expect(Array.from(document.querySelectorAll("h2")).map((h) => h.textContent)).toContain("현재 단계 배정");
+    expect(Array.from(document.querySelectorAll("[data-preset-card] h4")).map((h) => h.textContent)).toEqual(["기본 역할 배정", "조사와 구현"]);
+    expect(Array.from(document.querySelectorAll("h3")).map((h) => h.textContent)).toContain("현재 단계 배정");
+    expect(one('[data-section="plan"] h3').textContent).toBe("기능 설계·패킷");
     await click(one('[data-preset="research-build"]'));
-    expect(one("[data-preview] h3").textContent).toBe("조사와 구현 적용 시 바뀌는 내용");
+    expect(one("[data-preview] label").textContent).toContain("적용할 기능 설계 에이전트");
+    expect(one("[data-preview] h4").textContent).toBe("조사와 구현 적용 시 바뀌는 내용");
     expect(one("[data-preset-apply]").textContent).toBe("조사와 구현 적용");
     expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+  });
+
+  it("the two levels and the guided design handoff, in Korean", async () => {
+    await korean({ opened: true });
+    await page("team-workflow");
+    expect(Array.from(document.querySelectorAll("[data-level] > h2")).map((h) => h.textContent)).toEqual([
+      "1. 프로젝트 문답형 설계",
+      "2. 기능별 작업 흐름",
+    ]);
+    const design = one('[data-level="project-design"]');
+    expect(one("[data-design-explore]").textContent).toBe("외부 스킬 검토");
+    expect(one('[data-design-copy="start"]').textContent).toBe("시작 요청 복사");
+    expect(one('[data-design-copy="resume"]').textContent).toBe("이어 가기 요청 복사");
+    expect(one('[data-design-request="start"]').textContent).toContain("결정은 한 번에 하나씩 묻고");
+    expect(one('[data-design-request="resume"]').textContent).toContain("`oah design coverage <project> <design> --next`");
+    expect(leftInEnglish(design)).toEqual([]);
   });
 
   it("the workflow banner of each kind core sends", async () => {
