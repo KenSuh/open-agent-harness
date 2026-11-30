@@ -263,57 +263,204 @@ function UpgradePrompt({ text, onAccept, onCancel }: { text: string; onAccept: (
   );
 }
 
+/** The role the presets name for planning. Research and build lets the person choose who plans. */
+const PLANNING_SECTION = "plan";
+const CHOOSABLE_PRESET = "research-build";
+
+const PRESET_ABOUT: Partial<Record<string, MessageId>> = {
+  balanced: "One agent plans and writes the code. A different agent reviews and fixes it.",
+  "research-build":
+    "A planning agent researches and plans first. Other agents then write the code, review it and fix it. Gemini CLI plans by default; choose another installed agent if you prefer.",
+};
+
+/** What Apply would do for one preset and one planning choice, worked out from core's answer alone. */
+interface PresetPreview {
+  stages: { section: string; agent: AgentId }[];
+  /** Whether core's fixed preset path writes exactly these stages. */
+  fixed: boolean;
+  blockers: string[];
+}
+
+function eligible(agent: AgentOptionDto | undefined): boolean {
+  return agent !== undefined && agent.installed === true && agent.disabled_reason === null;
+}
+
+/** The planning agent a preview starts with: Gemini CLI when it can be used, else the one planning now when it can. */
+function defaultPlanner(view: WorkflowDto, preset: PresetDto): AgentId | null {
+  const planner = preset.stages.find((stage) => stage.section === PLANNING_SECTION);
+  if (!planner) return null;
+  const options = view.agents;
+  if (eligible(options.find((agent) => agent.id === planner.agent))) return planner.agent;
+  const current = view.sections.find((section) => section.id === PLANNING_SECTION)?.agent;
+  return current && eligible(options.find((agent) => agent.id === current)) ? current : null;
+}
+
+function previewOf(view: WorkflowDto, preset: PresetDto, chosen: AgentId | null, t: Translate, loose: (text: string) => string): PresetPreview {
+  const planner = preset.id === CHOOSABLE_PRESET ? preset.stages.find((stage) => stage.section === PLANNING_SECTION) : undefined;
+  if (!planner) {
+    return { stages: preset.stages, fixed: true, blockers: preset.disabled_reason ? [loose(preset.disabled_reason)] : [] };
+  }
+  const planning = chosen ?? defaultPlanner(view, preset);
+  const stages = preset.stages.map((stage) => (stage.section === PLANNING_SECTION && planning ? { ...stage, agent: planning } : stage));
+  const blockers: string[] = [];
+  if (planning === planner.agent) {
+    // The preset as core defines it: core's own reason, if it has one, is the whole answer.
+    if (preset.disabled_reason) blockers.push(loose(preset.disabled_reason));
+    return { stages, fixed: true, blockers };
+  }
+  if (planning === null) {
+    blockers.push(t(view.agents.some(eligible) ? "Choose a planning agent to continue." : "No installed agent can plan. Install one, then check the agents again on the Agents page."));
+  }
+  // An alternate planner: every other agent the preset uses must be here, each reason said once.
+  const named = new Set<AgentId>();
+  for (const stage of preset.stages) {
+    if (stage.section === PLANNING_SECTION || named.has(stage.agent)) continue;
+    named.add(stage.agent);
+    const option = view.agents.find((agent) => agent.id === stage.agent);
+    if (eligible(option)) continue;
+    const name = option?.name ?? stage.agent;
+    blockers.push(
+      option && option.installed === null
+        ? t("{name} has not been checked yet. Check the agents on the Agents page first.", { name })
+        : t("{name} is not installed. Install it, then check the agents again on the Agents page.", { name }),
+    );
+  }
+  return { stages, fixed: false, blockers };
+}
+
 /**
- * The presets, and beside them what a person needs when Gemini CLI is installed but OAH cannot confirm its sign-in.
- * A preset core offers stays usable: the note explains how to check, it does not block the choice.
+ * Two role presets, side by side. Choosing one only previews it: the roles it would change are listed, and nothing is
+ * written until Apply, which sends exactly what is listed. Core's fixed preset is used where it is valid; a different
+ * planning agent for Research and build is saved through the ordinary stage assignment.
  */
-function Presets({
-  presets,
-  agents,
+function RolePresets({
+  view,
   busy,
   onApply,
 }: {
-  presets: readonly PresetDto[];
-  agents: readonly AgentOptionDto[];
+  view: WorkflowDto;
   busy: boolean;
-  onApply: (preset: string) => void;
+  onApply: (next: Pending) => void;
 }) {
   const { t, loose } = useI18n();
   const helpId = useId();
-  const geminiUnconfirmed = agents.some(
-    (agent) => agent.id === "gemini" && agent.installed === true && agent.sign_in !== "signed-in",
-  );
-  const usesGemini = (preset: PresetDto) => preset.stages.some((stage) => stage.agent === "gemini");
-  const needsHelp = (preset: PresetDto) => geminiUnconfirmed && preset.disabled_reason === null && usesGemini(preset);
-  const antigravity = agents.find((agent) => agent.id === "antigravity" && agent.installed === true && agent.disabled_reason === null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [planner, setPlanner] = useState<AgentId | null>(null);
+  const agentName = (id: AgentId | null) => (id === null ? t("Not assigned") : view.agents.find((agent) => agent.id === id)?.name ?? id);
+  const gemini = view.agents.find((agent) => agent.id === "gemini");
+  const antigravity = view.agents.find((agent) => agent.id === "antigravity" && eligible(agent));
+  const planners = view.agents.filter(eligible);
+  const open = view.presets.find((preset) => preset.id === selected);
+  const openPreview = open ? previewOf(view, open, planner, t, loose) : null;
+
   return (
-    <>
-      <section className="presets" aria-label={t("Presets")}>
-        {presets.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            data-preset={preset.id}
-            disabled={busy || preset.disabled_reason !== null}
-            title={preset.disabled_reason ? loose(preset.disabled_reason) : undefined}
-            aria-describedby={needsHelp(preset) ? helpId : undefined}
-            onClick={() => onApply(preset.id)}
-          >
-            {loose(preset.label)}
-            {preset.disabled_reason ? <span className="muted"> ({loose(preset.disabled_reason)})</span> : null}
-          </button>
-        ))}
-      </section>
-      {presets.some(needsHelp) ? (
-        <p className="muted preset-help" id={helpId} data-help="gemini-sign-in">
-          {rich(
-            t("Gemini CLI is installed, but OAH cannot confirm that it is signed in. Run {command} in a terminal to check. If Google sign-in works and the CLI then reports a Gemini Code Assist license or permission error, ask the administrator of the selected Google Cloud project to check your access to it: the Code Assist license and the IAM access. Other permission errors can have other causes."),
-            { command: <code translate="no">gemini</code> },
-          )}
-          {antigravity ? " " + t("{name} is installed too and can be assigned to a section below.", { name: antigravity.name }) : null}
-        </p>
+    <section className="role-presets" aria-label={t("Presets")}>
+      <h2>{t("Role presets")}</h2>
+      <p className="muted">{t("Choose a preset to preview which agent each role gets. Nothing is saved until you apply it.")}</p>
+      <div className="preset-cards">
+        {view.presets.map((preset) => {
+          const choosable = preset.id === CHOOSABLE_PRESET && preset.stages.some((stage) => stage.section === PLANNING_SECTION);
+          const about = PRESET_ABOUT[preset.id];
+          const planning = choosable ? (planner ?? defaultPlanner(view, preset)) : null;
+          const unconfirmed = planning === "gemini" && gemini?.installed === true && gemini.sign_in !== "signed-in";
+          return (
+            <article className="preset-card" key={preset.id} data-preset-card={preset.id} aria-label={loose(preset.label)}>
+              <h3>{loose(preset.label)}</h3>
+              {about ? <p>{t(about)}</p> : null}
+              {choosable ? (
+                <label>
+                  <span>{t("Planning agent")}</span>
+                  <select
+                    value={planning ?? ""}
+                    disabled={busy || planners.length === 0}
+                    onChange={(event) => {
+                      setPlanner(event.target.value as AgentId);
+                      setSelected(preset.id);
+                    }}
+                  >
+                    {planning === null ? (
+                      <option value="" disabled>
+                        {t("Choose an agent")}
+                      </option>
+                    ) : null}
+                    {planners.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {optionLabel(option, t)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {unconfirmed ? (
+                <p className="muted preset-help" id={helpId} data-help="gemini-sign-in">
+                  {rich(
+                    t("Gemini CLI is installed, but OAH cannot confirm that it is signed in. Run {command} in a terminal to check. If Google sign-in works and the CLI then reports a Gemini Code Assist license or permission error, ask the administrator of the selected Google Cloud project to check your access to it: the Code Assist license and the IAM access. Other permission errors can have other causes."),
+                    { command: <code translate="no">gemini</code> },
+                  )}
+                  {antigravity ? " " + t("{name} is installed too and can be assigned to a section below.", { name: antigravity.name }) : null}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                data-preset={preset.id}
+                aria-pressed={selected === preset.id}
+                aria-describedby={unconfirmed ? helpId : undefined}
+                disabled={busy}
+                onClick={() => setSelected(preset.id)}
+              >
+                {t("Preview {name}", { name: loose(preset.label) })}
+              </button>
+            </article>
+          );
+        })}
+      </div>
+      {open && openPreview ? (
+        <div className="preset-preview" role="region" aria-label={t("Preview")} data-preview={open.id}>
+          <h3>{t("What {name} will change", { name: loose(open.label) })}</h3>
+          <ul>
+            {openPreview.stages.map((stage) => {
+              const section = view.sections.find((candidate) => candidate.id === stage.section);
+              const from = section?.agent ?? null;
+              return (
+                <li key={stage.section} data-stage={stage.section}>
+                  <strong>{loose(section?.label ?? stage.section)}</strong>{" "}
+                  {from === stage.agent
+                    ? t("{agent} (no change)", { agent: agentName(from) })
+                    : t("{from} → {to}", { from: agentName(from), to: agentName(stage.agent) })}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="muted">{t("Only the roles this project has are changed.")}</p>
+          {openPreview.blockers.length > 0 ? (
+            <ul className="preset-blockers" role="status">
+              {openPreview.blockers.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="preset-actions">
+            <button
+              type="button"
+              data-preset-apply
+              disabled={busy || openPreview.blockers.length > 0}
+              onClick={() =>
+                onApply(
+                  openPreview.fixed
+                    ? { kind: "preset", req: { preset: open.id } }
+                    : { kind: "stages", req: { stages: openPreview.stages } },
+                )
+              }
+            >
+              {t("Apply {name}", { name: loose(open.label) })}
+            </button>
+            <button type="button" data-preset-cancel disabled={busy} onClick={() => setSelected(null)}>
+              {t("Cancel")}
+            </button>
+          </div>
+        </div>
       ) : null}
-    </>
+    </section>
   );
 }
 
@@ -323,6 +470,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [status, setStatus] = useState<Status>(null);
+  const [applied, setApplied] = useState(0);
   const reads = useRef(0);
 
   const load = useCallback(async () => {
@@ -345,6 +493,8 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
 
   const settle = useCallback((result: StagesSetDto) => {
     setPage({ status: "ready", value: result.workflow });
+    // A saved preview is done: the next one starts from what was saved.
+    setApplied((count) => count + 1);
     if (result.synced) {
       setStatus({ level: "info", text: result.upgraded ? t("Upgraded the settings and saved.") : t("Saved.") });
     } else {
@@ -487,12 +637,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
           ))}
         </ul>
       ) : null}
-      <Presets
-        presets={view.presets}
-        agents={view.agents}
-        busy={controlsDisabled}
-        onApply={(preset) => void run({ kind: "preset", req: { preset } })}
-      />
+      <RolePresets key={applied} view={view} busy={controlsDisabled} onApply={(next) => void run(next)} />
       <div className="section-cards">
         {view.sections.map((section) => (
           <SectionCard

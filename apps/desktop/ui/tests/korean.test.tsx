@@ -144,6 +144,17 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(document.querySelectorAll('.team-workflow [lang="en"]')).toHaveLength(0);
   });
 
+  it("the role presets and their preview, in Korean", async () => {
+    await korean({ opened: true });
+    await page("team-workflow");
+    expect(one(".role-presets h2").textContent).toBe("역할 프리셋");
+    expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+    await click(one('[data-preset="research-build"]'));
+    expect(one("[data-preview] h3").textContent).toBe("조사와 구현 적용 시 바뀌는 내용");
+    expect(one("[data-preset-apply]").textContent).toBe("조사와 구현 적용");
+    expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+  });
+
   it("the workflow banner of each kind core sends", async () => {
     const gemini = { id: "gemini" as const, name: "Gemini CLI", login_hint: { text: "Run gemini; it asks you to sign in on first run", is_command: false } };
     // Each banner as core words it, its Korean text, and what is still shown in core's own English.

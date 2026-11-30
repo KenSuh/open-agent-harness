@@ -65,9 +65,11 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(codex.textContent).toBe("Codex (signed out)");
     expect(card("review").querySelector<HTMLOptionElement>('option[value="gemini"]')!.disabled).toBe(true);
     expect(document.querySelector('[aria-label="Rules"]')?.textContent).toMatch(/Rules: not synced/);
-    const research = button(/Research and build/);
-    expect(research.disabled).toBe(true);
-    expect(research.textContent).toMatch(/Gemini CLI is not installed/);
+    // Core refuses the fixed preset while Gemini CLI is missing, but the card stays usable with another planner.
+    expect(document.querySelectorAll("[data-preset-card]")).toHaveLength(2);
+    const research = button(/Preview Research and build/);
+    expect(research.disabled).toBe(false);
+    expect(planner().value).toBe("claude");
   });
 
   it("a legacy save shows the upgrade warning verbatim and retries once with the approval", async () => {
@@ -193,7 +195,8 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(t.workflowRequests).toHaveLength(1);
 
     await click(button("Sync now"));
-    await click(button("Balanced"));
+    await click(button("Preview Balanced"));
+    await click(button("Apply Balanced"));
     await choose("review", "codex");
     expect(t.workflowRequests.slice(1)).toEqual([
       { project_id: secondProject.id, input: {} },
@@ -281,14 +284,26 @@ async function openWith(view: WorkflowDto) {
 
 const found = { installed: true, disabled_reason: null } as const;
 const preset = (id: string) => document.querySelector<HTMLButtonElement>('[data-preset="' + id + '"]')!;
+const planner = () => document.querySelector<HTMLSelectElement>('[data-preset-card="research-build"] select')!;
+const previewRows = () => Array.from(document.querySelectorAll("[data-preview] [data-stage]")).map((row) => row.textContent);
+const blockers = () => Array.from(document.querySelectorAll(".preset-blockers li")).map((row) => row.textContent);
+const applyButton = () => document.querySelector<HTMLButtonElement>("[data-preset-apply]")!;
+async function chooseRolePlanner(agent: AgentId) {
+  await act(async () => {
+    planner().value = agent;
+    planner().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await flush();
+}
 const geminiHelp = () => document.querySelector<HTMLElement>('[data-help="gemini-sign-in"]');
 
 describe("Gemini sign-in guidance beside the presets", () => {
-  it("keeps Research and build usable when Gemini CLI is found and its sign-in is not known, and says how to check", async () => {
+  it("offers Gemini CLI as the planner when it is found and its sign-in is not known, and says how to check", async () => {
     const t = await openWith(foundHere({ gemini: { ...found, sign_in: "unknown" } }));
     const research = preset("research-build");
     expect(research.disabled).toBe(false);
-    expect(research.textContent).toBe("Research and build");
+    expect(research.textContent).toBe("Preview Research and build");
+    expect(planner().value).toBe("gemini");
     const help = geminiHelp();
     const text = help?.textContent ?? "";
     // What is known and what is not: found, sign-in not confirmed. Nothing here says the person is signed out.
@@ -304,8 +319,10 @@ describe("Gemini sign-in guidance beside the presets", () => {
     // The note is tied to the preset that uses Gemini CLI, and to no other.
     expect(research.getAttribute("aria-describedby")).toBe(help?.id);
     expect(preset("balanced").hasAttribute("aria-describedby")).toBe(false);
-    // Nothing is blocked: the preset is sent as chosen.
+    // Choosing only previews: nothing is sent until Apply, and Apply uses core's fixed preset.
     await click(research);
+    expect(t.workflowRequests).toEqual([]);
+    await click(button("Apply Research and build"));
     expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { preset: "research-build" } }]);
   });
 
@@ -318,25 +335,23 @@ describe("Gemini sign-in guidance beside the presets", () => {
     expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { stages: [{ section: "plan", agent: "gemini" }] } }]);
   });
 
-  it("shows no sign-in note when Gemini CLI is signed in, is not installed, or its preset cannot be chosen", async () => {
+  it("shows no sign-in note when Gemini CLI is signed in, is not installed, or is not the chosen planner", async () => {
     await openWith(foundHere({ gemini: { ...found, sign_in: "signed-in" } }));
     expect(preset("research-build").disabled).toBe(false);
     expect(geminiHelp()).toBeNull();
     expect(preset("research-build").hasAttribute("aria-describedby")).toBe(false);
     await unmount();
 
-    // Not installed: core's own reason is on the preset, and a note about signing in would be beside the point.
+    // Not installed: a note about signing in would be beside the point, and the planner is another agent.
     await openWith(sampleWorkflow.legacy);
-    expect(preset("research-build").disabled).toBe(true);
-    expect(preset("research-build").textContent).toBe("Research and build (Gemini CLI is not installed)");
+    expect(planner().value).toBe("claude");
     expect(geminiHelp()).toBeNull();
     await unmount();
 
-    // Found with an unknown sign-in, but core refuses the preset for another reason (a fixture reason): that reason
-    // is what is shown, and the preset points at no note.
-    await openWith(foundHere({ gemini: { ...found, sign_in: "unknown" } }, "Codex is not installed"));
-    expect(preset("research-build").disabled).toBe(true);
-    expect(preset("research-build").textContent).toBe("Research and build (Codex is not installed)");
+    // Found with an unknown sign-in but another agent chosen to plan: the note goes away with the choice.
+    await openWith(foundHere({ gemini: { ...found, sign_in: "unknown" } }));
+    expect(geminiHelp()).not.toBeNull();
+    await chooseRolePlanner("codex");
     expect(geminiHelp()).toBeNull();
     expect(preset("research-build").hasAttribute("aria-describedby")).toBe(false);
   });
@@ -392,5 +407,172 @@ describe("the rules tile before Gemini CLI has a rules file", () => {
     await openWith(sampleWorkflow.legacy);
     expect(rulesTile().textContent).toContain("Rules: not synced");
     expect(geminiRulesHelp()).toBeNull();
+  });
+});
+
+describe("role presets: preview first, then apply exactly what was previewed", () => {
+  const noWrites = (t: Awaited<ReturnType<typeof openWith>>) => {
+    expect(t.calls).not.toContain("stages_set");
+    expect(t.calls).not.toContain("preset_apply");
+  };
+
+  it("previews Balanced for the default project and applies it through the fixed preset", async () => {
+    const t = await openPage();
+    expect(document.querySelector("[data-preview]")).toBeNull();
+    await click(preset("balanced"));
+    expect(preset("balanced").getAttribute("aria-pressed")).toBe("true");
+    expect(previewRows()).toEqual([
+      "Plan & Clarify Claude Code (no change)",
+      "Write Code Claude Code (no change)",
+      "Code Review Codex (no change)",
+      "Fix Issues Codex (no change)",
+    ]);
+    noWrites(t);
+    await click(applyButton());
+    expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { preset: "balanced" } }]);
+  });
+
+  it("shows the role changes and keeps Cancel from writing", async () => {
+    const t = await openWith({ ...foundHere({ gemini: { ...found, sign_in: "signed-in" } }), sections: sampleWorkflow.legacy.sections.map((s) => (s.id === "plan" ? { ...s, agent: "codex" as const } : s)) });
+    await click(preset("research-build"));
+    expect(previewRows()[0]).toBe("Plan & Clarify Codex → Gemini CLI");
+    expect(previewRows()[1]).toBe("Write Code Claude Code (no change)");
+    await click(document.querySelector<HTMLButtonElement>("[data-preset-cancel]")!);
+    expect(document.querySelector("[data-preview]")).toBeNull();
+    noWrites(t);
+  });
+
+  it("lets another installed agent plan when Gemini CLI is absent, through the ordinary stage write", async () => {
+    const t = await openPage();
+    expect(Array.from(planner().options).map((option) => option.value)).toEqual(["claude", "codex"]);
+    await chooseRolePlanner("codex");
+    expect(previewRows()[0]).toBe("Plan & Clarify Claude Code → Codex");
+    expect(blockers()).toEqual([]);
+    noWrites(t);
+    await click(applyButton());
+    expect(t.calls).not.toContain("preset_apply");
+    expect(t.workflowRequests).toEqual([
+      {
+        project_id: sampleProject.id,
+        input: {
+          stages: [
+            { section: "plan", agent: "codex" },
+            { section: "build", agent: "claude" },
+            { section: "review", agent: "codex" },
+            { section: "fix", agent: "codex" },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("asks for an explicit planner when the planning agent now is not usable", async () => {
+    const view = foundHere({});
+    const t = await openWith({ ...view, sections: view.sections.map((s) => (s.id === "plan" ? { ...s, agent: "gemini" as const } : s)) });
+    expect(planner().value).toBe("");
+    await click(preset("research-build"));
+    expect(blockers()).toEqual(["Choose a planning agent to continue."]);
+    expect(applyButton().disabled).toBe(true);
+    await chooseRolePlanner("claude");
+    expect(blockers()).toEqual([]);
+    expect(applyButton().disabled).toBe(false);
+    noWrites(t);
+  });
+
+  it("names every other missing agent once, with what to do, and does not write", async () => {
+    const missing = { installed: false, disabled_reason: "Not installed on this machine" } as const;
+    const t = await openWith(foundHere({ codex: missing }));
+    // Codex is the reviewer and fixer for both presets; only the Research and build planner is a choice.
+    await click(preset("research-build"));
+    expect(blockers()).toEqual(["Codex is not installed. Install it, then check the agents again on the Agents page."]);
+    expect(applyButton().disabled).toBe(true);
+    expect(planner().options.length).toBe(1);
+    await click(preset("balanced"));
+    expect(blockers()).toEqual([]);
+    expect(applyButton().disabled).toBe(false);
+    noWrites(t);
+  });
+
+  it("reports an agent that was never checked, and no planner when none is installed", async () => {
+    const unchecked = { installed: null, disabled_reason: "Not checked yet" } as const;
+    const gone = { installed: false, disabled_reason: "Not installed on this machine" } as const;
+    await openWith(foundHere({ codex: unchecked }));
+    await click(preset("research-build"));
+    expect(blockers()).toEqual(["Codex has not been checked yet. Check the agents on the Agents page first."]);
+    await unmount();
+    await openWith(foundHere({ claude: gone, codex: gone }));
+    await click(preset("research-build"));
+    expect(planner().disabled).toBe(true);
+    expect(blockers()).toContain("No installed agent can plan. Install one, then check the agents again on the Agents page.");
+  });
+
+  it("shows core's own reason when it refuses a preset as defined", async () => {
+    const view = foundHere({}, null);
+    const t = await openWith({ ...view, presets: view.presets.map((p) => (p.id === "balanced" ? { ...p, disabled_reason: "Codex is not installed" } : p)) });
+    await click(preset("balanced"));
+    expect(blockers()).toEqual(["Codex is not installed"]);
+    expect(applyButton().disabled).toBe(true);
+    noWrites(t);
+  });
+
+  it("has no planning selector in a project without a planning section", async () => {
+    const view = foundHere({ gemini: { ...found, sign_in: "unknown" } });
+    const t = await openWith({
+      ...view,
+      sections: view.sections.filter((s) => s.id !== "plan"),
+      presets: view.presets.map((p) => ({ ...p, stages: p.stages.filter((s) => s.section !== "plan") })),
+    });
+    expect(document.querySelector('[data-preset-card="research-build"] select')).toBeNull();
+    expect(geminiHelp()).toBeNull();
+    await click(preset("research-build"));
+    expect(previewRows()).toHaveLength(3);
+    expect(previewRows().join()).not.toContain("Plan");
+    await click(applyButton());
+    expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { preset: "research-build" } }]);
+  });
+
+  it("keeps the migration confirmation: Cancel writes nothing and a later Apply repeats the same stages", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.stagesSet = async ({ input }) => {
+      if (!input.approve_upgrade) throw upgradeRequired;
+      return sampleWorkflow.upgraded;
+    };
+    await openPage(t);
+    await chooseRolePlanner("codex");
+    await click(applyButton());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(t.workflowRequests).toHaveLength(1);
+    await click(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) => b.textContent === "Cancel")!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(t.workflowRequests).toHaveLength(1);
+    expect(document.querySelector("[data-preview]")).not.toBeNull();
+    await click(applyButton());
+    await click(button("Upgrade and save"));
+    expect(t.workflowRequests).toHaveLength(3);
+    expect(t.workflowRequests[2]?.input).toEqual({ ...t.workflowRequests[0]?.input, approve_upgrade: sampleWorkflow.legacy.config_sha256 });
+    expect(document.querySelector("[data-preview]")).toBeNull();
+  });
+
+  it("drops a preview when the project changes and writes nothing", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectOpenDialog = async () => secondProject;
+    await openPage(t);
+    await click(preset("balanced"));
+    expect(document.querySelector("[data-preview]")).not.toBeNull();
+    await click(projectButton());
+    expect(document.querySelector("[data-preview]")).toBeNull();
+    expect(document.querySelector('[aria-pressed="true"]')).toBeNull();
+    noWrites(t);
+  });
+
+  it("is reachable by keyboard: native buttons and a labelled select", async () => {
+    await openPage();
+    const card = document.querySelector<HTMLElement>('[data-preset-card="research-build"]')!;
+    expect(card.querySelector("label")?.textContent).toContain("Planning agent");
+    for (const control of Array.from(document.querySelectorAll<HTMLElement>(".role-presets button, .role-presets select"))) {
+      expect(control.tabIndex).toBeGreaterThanOrEqual(0);
+    }
+    expect(preset("balanced").tagName).toBe("BUTTON");
+    expect(document.querySelector('section[aria-label="Presets"]')?.querySelector("h2")?.textContent).toBe("Role presets");
   });
 });
