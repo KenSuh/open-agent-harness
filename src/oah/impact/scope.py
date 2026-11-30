@@ -95,7 +95,11 @@ def lines(scope: Mapping) -> list[str]:
     out = [f"scope: depth={scope['depth']} complete={'true' if scope['complete'] else 'false'}"]
     out += [f"  {layer['status']:<14}{name:<10}{layer['reason']}" for name, layer in scope["layers"].items()]
     out.append("not analysed:")
-    out += [f"  - {item['detail']}" for item in scope["unanalysed"]]
+    sql_regions = sum(item["kind"] == "sql-unparsed" for item in scope["unanalysed"])
+    out += [f"  - {item['detail']}" for item in scope["unanalysed"]
+            if sql_regions <= 1 or item["kind"] != "sql-unparsed"]
+    if sql_regions > 1:
+        out.append(f"  - SQL regions needing manual review: {sql_regions} (see --json for file and line)")
     return out
 
 

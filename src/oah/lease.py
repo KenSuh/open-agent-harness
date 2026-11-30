@@ -32,6 +32,7 @@ from typing import Mapping
 
 from oah.atomic import StateCorrupt, StorageError
 from oah.intent import Binding, explain_binding
+from oah.lease_changes import baseline_fits
 from oah.lockfile import StateLock
 from oah.paths import RepoInfo
 from oah.scope import outside, overlaps
@@ -116,6 +117,7 @@ class Lease:
     intent: dict | None = None  # the bound intent, Binding.to_json() (optional, schema 1)
     design: dict | None = None  # the followed design, TaskBinding.to_json() (optional, schema 1)
     generation: int = 0  # optional in schema 1; every successful mutation advances it
+    dirty_at_start: dict[str, str] | None = None
     # How the design value was read (absent, valid with its exact bytes, or task-local invalid); never serialized.
     design_field: "DesignField | None" = dataclasses.field(default=None, compare=False, repr=False)
 
@@ -152,12 +154,15 @@ class Lease:
             del data["design"]  # so does a lease whose task follows no design
         if data["generation"] == 0:
             del data["generation"]  # records written before generations remain compatible
+        if data["dirty_at_start"] is None:
+            del data["dirty_at_start"]
         return data
 
     def public_json(self) -> dict:
         """Public lease output; generation is only a persistence and concurrency detail."""
         data = self.to_json()
         data.pop("generation", None)
+        data.pop("dirty_at_start", None)
         return data
 
     @classmethod
@@ -189,6 +194,11 @@ class Lease:
                 Binding.from_json(data["intent"])
             except ValueError:
                 valid = False
+        if valid and (baseline := data.get("dirty_at_start")) is not None:
+            valid = (isinstance(baseline, dict)
+                     and all(isinstance(path, str) and isinstance(digest, str)
+                             and re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in baseline.items())
+                     and baseline_fits(baseline))
         field = design
         if valid and design is None and data.get("design") is not None:
             from oah.design.binding import TaskBinding
@@ -899,7 +909,8 @@ class Store:
 
     def start(self, *, task: str, agent: str, scope: Sequence[str], note: str, ttl_hours: float,
               info: RepoInfo, gates: Sequence[str] = (), intent: Binding | None = None,
-              design_update: DesignUpdate | None = None) -> Lease:
+              design_update: DesignUpdate | None = None,
+              capture_dirty: Callable[[], dict[str, str]] | None = None) -> Lease:
         """`design_update(None)` runs under the lock after the lease checks; it returns the design record to
         bind (or None), its action and extra event fields, or raises to refuse with nothing written."""
         _refuse_worker_lease()
@@ -923,11 +934,13 @@ class Store:
                 if design is not None:
                     design_fields = {"design_schema": DESIGN_SCHEMA, "design": design, "design_action": action,
                                      **extra}
+            baseline = capture_dirty() if capture_dirty is not None else None
             now = self.now()
             lease = Lease(id=secrets.token_hex(8), task=task, agent=agent, scope=list(scope), note=note,
                           worktree=str(info.root), branch=info.branch, head_at_start=info.head,
                           created_at=_iso(now), expires_at=_expiration(now, ttl_hours), gates=list(gates),
-                          intent=intent.to_json() if intent is not None else None, design=design, generation=1)
+                          intent=intent.to_json() if intent is not None else None, design=design, generation=1,
+                          dirty_at_start=baseline)
             leases.append(lease)
             bound = {"intent": lease.intent} if lease.intent is not None else {}
             self._commit(leases, "lease_started", task, agent, lease.id, scope=lease.scope, note=note,

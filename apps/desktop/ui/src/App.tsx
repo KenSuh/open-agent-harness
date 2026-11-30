@@ -7,10 +7,11 @@ import { TeamWorkflow } from "./workflow";
 import { ExploreView } from "./explore";
 import { InstalledView } from "./installed";
 import { AppUpdates } from "./appUpdates";
+import { JevKeySettings } from "./jev-key-settings";
 import { useReview } from "./useReview";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
-type Page = "explore" | "installed" | "team-workflow";
+type Page = "explore" | "installed" | "team-workflow" | "settings";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
 type View = { page: Page; skillsAgent?: AgentId } | { page: "agents"; agent: string | null };
@@ -19,6 +20,7 @@ const PAGES: ReadonlyArray<{ id: Page; label: string }> = [
   { id: "explore", label: "Explore" },
   { id: "installed", label: "Installed" },
   { id: "team-workflow", label: "Team Workflow" },
+  { id: "settings", label: "Settings" },
 ];
 
 const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
@@ -122,7 +124,8 @@ export function App({ transport }: { transport: Transport }) {
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
-  const quickStartVisible = c.settings.status === "ready" && !c.settings.value.ui.quick_start_dismissed;
+  const quickStartVisible = page !== "settings" && c.settings.status === "ready"
+    && !c.settings.value.ui.quick_start_dismissed;
 
   return (
     <div className="app">
@@ -197,7 +200,7 @@ export function App({ transport }: { transport: Transport }) {
             </section>
           ) : null}
           {c.refresh ? <RefreshStatus task={c.refresh} onCancel={(id) => void c.cancelRefresh(id)} /> : null}
-          {c.project ? (
+          {c.project && page !== "settings" ? (
             <section className="project-card" aria-label="Open project">
               <h2>{projectName(c.project)}</h2>
               <p className="muted">
@@ -233,8 +236,12 @@ export function App({ transport }: { transport: Transport }) {
           ) : (
             <section className="page" aria-labelledby="page-title">
               <h1 id="page-title">{current.label}</h1>
-              {page === "team-workflow" && c.project ? (
-                <TeamWorkflow key={`${c.project.id}:${c.projectRevision}:${agentStatusKey}`} transport={transport} projectId={c.project.id} />
+              {page === "settings" ? (
+                <JevKeySettings transport={transport} />
+              ) : page === "team-workflow" && c.project ? (
+                <TeamWorkflow key={`${c.project.id}:${c.projectRevision}:${agentStatusKey}`}
+                  transport={transport} projectId={c.project.id}
+                  onOpenSettings={() => setView({ page: "settings" })} />
               ) : page === "explore" ? (
                 <ExploreView
                   review={review}

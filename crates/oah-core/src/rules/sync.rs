@@ -18,7 +18,7 @@ use super::input::{
     read_local_rules_checked,
 };
 use super::markers::find_block;
-use super::plan::{RulesInput, RulesPlan, decode, plan};
+use super::plan::{BlockBodies, RulesInput, RulesPlan, decode, plan};
 use super::text::split_lines;
 use super::thin::{
     CURSOR_MDC, GEMINI_MD, IMPORT, ThinFilePlan, ThinInput, cursor_trigger, plan_thin,
@@ -285,21 +285,68 @@ fn refuse_local_rules_link(entry: &'static str) -> RulesError {
     RulesError::new(Kind::Link, message)
 }
 
-/// Renders the 1.0 body from `input` and plans every file; writes nothing. A refusal plans nothing.
+const SOURCE_EN: &str = include_str!("../../../../src/oah/templates/rules/block.en.md");
+const SOURCE_KO: &str = include_str!("../../../../src/oah/templates/rules/block.ko.md");
+
+fn uses_source_rules(files: &RulesFiles) -> bool {
+    let Some(text) = files
+        .agents
+        .bytes()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    else {
+        return false;
+    };
+    let lines = split_lines(text);
+    let Ok(Some((begin, end))) = find_block(&lines) else {
+        return false;
+    };
+    let heading = lines
+        .get(begin + 2)
+        .filter(|_| begin + 2 < end)
+        .map(|line| line.trim_end_matches(['\r', '\n']));
+    heading.is_some() && [SOURCE_EN.lines().next(), SOURCE_KO.lines().next()].contains(&heading)
+}
+
+/// Preserves the source CLI's managed rules if present. Otherwise renders the Team Workflow.
 pub fn plan_sync(
     snapshot: &RulesSnapshot<'_>,
     input: &SyncInput<'_>,
 ) -> Result<SyncPlan, RulesError> {
-    if let Some(entry) = snapshot.local_rules_refused {
-        return Err(refuse_local_rules_link(entry));
+    if uses_source_rules(&snapshot.files) {
+        return plan_with_bodies(
+            snapshot,
+            input,
+            &BlockBodies {
+                en: SOURCE_EN.to_string(),
+                ko: SOURCE_KO.to_string(),
+            },
+        );
     }
+    plan_team_sync(snapshot, input)
+}
+
+pub(crate) fn plan_team_sync(
+    snapshot: &RulesSnapshot<'_>,
+    input: &SyncInput<'_>,
+) -> Result<SyncPlan, RulesError> {
     let effective = input.config.effective();
     let skills = SkillsForBlock::from_config(effective, input.always.to_vec());
     let bodies = render_bodies(effective, &skills);
+    plan_with_bodies(snapshot, input, &bodies)
+}
+
+fn plan_with_bodies(
+    snapshot: &RulesSnapshot<'_>,
+    input: &SyncInput<'_>,
+    bodies: &BlockBodies,
+) -> Result<SyncPlan, RulesError> {
+    if let Some(entry) = snapshot.local_rules_refused {
+        return Err(refuse_local_rules_link(entry));
+    }
     let rules = plan(&RulesInput {
         files: &snapshot.files,
         lang: input.lang,
-        bodies: &bodies,
+        bodies,
     })?;
     let thin = plan_thin(&ThinInput {
         detected: snapshot.detected,

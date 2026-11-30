@@ -568,8 +568,9 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
       return (
         <>
           <p className="tool-boundary">
-            These are project settings only. Saving them sends nothing, looks for no key and gives no permission to use
-            one. A key and the approval to send data stay on each machine, and that step is not in this app yet.
+            Saving these settings sends nothing, looks for no key and gives no permission to use one. Save a key under
+            Settings → Jev API key. Enable both options below, then open Manage Jev on this device to review what this
+            project sends and approve it.
           </p>
           <CheckField
             id={id("enabled")}

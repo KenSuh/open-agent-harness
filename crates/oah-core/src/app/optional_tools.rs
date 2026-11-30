@@ -1,7 +1,9 @@
 use super::{Ctx, lock};
 use crate::Error;
 use crate::config::{ToolsBinding, UserSettings, plan_tools_save};
-use crate::dto::{JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq};
+use crate::dto::{
+    JevDeviceReply, JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq,
+};
 use crate::project_tools::runner::ProjectTools;
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
@@ -26,12 +28,28 @@ pub fn project_jev_action(
     runner: PathBuf,
 ) -> Result<JevReply, Error> {
     ctx.cancel.check()?;
+    if request.input.device_only() {
+        return Err(crate::project_tools::runner::RunnerError::Request.into());
+    }
     let folder = root(ctx, &request.project_id)?;
     let runner = ProjectTools::new(runner);
     let result = runner.jev(ctx, &folder, &request.input)?;
     Ok(JevReply {
         project_id: request.project_id,
         action: request.input.action(),
+        result,
+    })
+}
+
+pub fn device_jev_action(
+    ctx: &Ctx<'_>,
+    input: &JevInput,
+    runner: PathBuf,
+) -> Result<JevDeviceReply, Error> {
+    ctx.cancel.check()?;
+    let result = ProjectTools::new(runner).jev_device(ctx, input)?;
+    Ok(JevDeviceReply {
+        action: input.action(),
         result,
     })
 }

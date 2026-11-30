@@ -757,6 +757,43 @@ select:disabled {
   min-height: 1.45em;
 }
 
+.jev-key-settings {
+  max-width: 640px;
+}
+
+.jev-key-settings h2 {
+  margin-block: 0 6px;
+}
+
+.jev-key-settings input {
+  width: 100%;
+  max-width: 448px;
+}
+
+.jev-key-settings .tool-review {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.jev-key-settings .tool-review p {
+  margin-top: 0;
+}
+
+.jev-key-feedback:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+.jev-key-state[data-key-state="present"],
+.jev-key-feedback[data-tone="success"] {
+  color: var(--accent);
+}
+
+.jev-key-feedback[data-tone="error"] {
+  color: var(--danger);
+}
+
 .tool-settings-actions {
   display: flex;
   flex-wrap: wrap;

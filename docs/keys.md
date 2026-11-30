@@ -98,9 +98,12 @@ enabled = true
 provider = "typesafe"
 ```
 
-For Impact Map ordering, also set `[impact].rerank = true`. In Desktop, open **Team Workflow → Project Tools →
-Jev → Manage Jev on this device** to review the data the project sends and approve the official TypeSafe address. You can
-save or remove a key, run a separate connection test, and revoke the project's approval from that panel.
+In Desktop, open **Settings → Jev API key** and paste the key. The app confirms it can read the saved key from
+the device key store. Use **Check connection** to send one test request to the official TypeSafe address.
+You can replace or remove the key here for all projects on this device.
+
+For Impact Map ordering, also set `[impact].rerank = true`. In each project, open **Team Workflow → Project Tools →
+Jev → Manage Jev on this device** to review what the project sends, approve the official address, or revoke approval.
 
 The OS-stored TypeSafe key is used at the official TypeSafe address for approved Impact Map requests and for
 the connection test. To keep using Jev for skills, difficulty, model selection, or other CLI judgements after

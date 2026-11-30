@@ -1,8 +1,10 @@
 # 어휘 참조 — 경로·파일 이름·stem 바늘을 만들고, git grep 결과 줄에서 바늘을 경계 맞춰 찾으며, 명령 줄이 경로를 고정(pin)하는지 실행(exec)하는지 판정한다.
 from __future__ import annotations
 
+import os
 import pathlib
 import re
+import sys
 from typing import Collection, Iterable, Sequence
 
 from oah.engines.proc import run_command
@@ -11,6 +13,8 @@ from oah.paths import git_argv
 
 MIN_NEEDLE = 3
 GIT_TIMEOUT = 300.0
+_ERE_LITERAL = re.compile(r"[\\.^$*+?{[()|]")
+_ERE_LINE_BYTES = 16 * 1024
 
 _TOKEN = re.compile(r"[\w.\-/\\+@~]+")
 _IDENT = re.compile(r"[^\W\d]\w*")
@@ -99,22 +103,54 @@ def classify_command(text: str, needle: str) -> str | None:
     return None
 
 
+def grep_patterns(needles: Iterable[str], *, ignore_case: bool) -> tuple[str, str]:
+    """Build the Git matcher and its stdin without changing the literal search."""
+    patterns = {needle for needle in needles if needle and "\n" not in needle}
+    if sys.platform == "darwin" and not ignore_case and len(patterns) >= 128:
+        # Apple Git can run a separate PCRE match for every fixed pattern on every line.
+        # Group literals into small expressions to stay below its regex compiler's limit.
+        lines: list[str] = []
+        group: list[str] = []
+        size = 0
+        for pattern in sorted(patterns):
+            name = pattern.rsplit("/", 1)[-1]
+            stem = name.partition(".")[0]
+            if (name != pattern and name in patterns) or (stem != pattern and stem in patterns):
+                continue
+            escaped = _ERE_LITERAL.sub(r"\\\g<0>", pattern)
+            width = len(escaped.encode("utf-8")) + 1
+            if width > _ERE_LINE_BYTES or "\r" in pattern:
+                break
+            if size + width > _ERE_LINE_BYTES:
+                lines.append("|".join(group))
+                group = []
+                size = 0
+            group.append(escaped)
+            size += width
+        else:
+            lines.append("|".join(group))
+            return "-E", "\n".join(lines) + "\n"
+    return "-F", "\n".join(sorted(patterns)) + "\n" if patterns else ""
+
+
 def grep(root: pathlib.Path, rev: str | None, needles: Sequence[str], *, paths: Sequence[str] | None = None,
          ignore_case: bool = False, timeout: float = GIT_TIMEOUT) -> list[tuple[str, int, str]]:
-    """Lines that contain any needle as a fixed string: `git grep -n -I -F` with patterns on stdin.
+    """Lines that contain any needle as a fixed string, with patterns on Git's stdin.
 
     rev names a commit; None searches the working tree, tracked and untracked files alike (ignored files never).
     """
-    patterns = sorted({needle for needle in needles if needle and "\n" not in needle})
+    mode, patterns = grep_patterns(needles, ignore_case=ignore_case)
     if not patterns or (paths is not None and not paths):
         return []
-    argv = [*git_argv(), "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(root), "grep", "-n", "-I", "-F", "-z",
+    argv = [*git_argv(), "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(root), "grep", "-n", "-I", mode, "-z",
             "--no-color", "-f", "-"]
     if ignore_case:
         argv.append("-i")
     argv += ["--untracked"] if rev is None else [rev]
     argv += ["--", *(paths or [])]
-    result = run_command(argv, timeout=timeout, stdin_text="\n".join(patterns) + "\n")
+    # The ERE contains only literals. Byte matching also finds them in legacy-encoded lines.
+    env = dict(os.environ, LC_ALL="C") if mode == "-E" else None
+    result = run_command(argv, timeout=timeout, stdin_text=patterns, env=env)
     if result.timed_out:
         raise ImpactError("OAH_IMPACT_GIT_TIMEOUT", f"git grep took longer than {timeout:g}s in {root}; "
                           "raise [impact] git_timeout or narrow the repository")

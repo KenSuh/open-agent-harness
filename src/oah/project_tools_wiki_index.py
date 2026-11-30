@@ -600,8 +600,8 @@ def _snapshot(place: _Place, commit: str, selection: Selection, limits: Limits, 
                       f"({_tail(result.stderr)}). Check the repository and retry.")
     records = [record for record in result.stdout.encode("latin-1").split(b"\0") if record]
     if not records:
-        raise Refusal(CODE_SELECTION, f"{selection.wiki_dir} has no committed file at {commit[:12]}. Commit the "
-                      "wiki, or point the selection at the folder that holds it.")
+        raise Refusal(CODE_NO_NOTES, f"{selection.wiki_dir} has no committed Markdown note at {commit[:12]}. "
+                      "Commit a note in the selected wiki folder, or select a folder with committed notes.")
     entries: list[_Entry] = []
     skipped: dict[str, int] = {}
 

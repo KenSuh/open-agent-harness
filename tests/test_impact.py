@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 
-from oah.impact import defaultbranch, gatebind, kinds, lexical, query
+from oah.impact import defaultbranch, gatebind, kinds, lexical, mapstore, query
 from oah.impact.defaults import effective
 from tests.helpers import git_commit, git_env, make_git_repo, make_tmp_dir
 from tests.test_impact_map import run_impact
@@ -62,6 +64,25 @@ class KindsTest(unittest.TestCase):
 
 
 class LexicalTest(unittest.TestCase):
+    def test_many_patterns_preserve_literal_search_and_git_scope(self):
+        repo = make_git_repo(self)
+        literal = r"단계/설계.[v1]{a}(b)+?$\z|.md"
+        stems = [f"문서-{number:05d}-설계안" for number in range(1800)]
+        patterns = [literal, "별도-패턴.md", "legacy-only.md", *stems, *(f"{stem}.md" for stem in stems)]
+        text = f"prefix {literal} suffix\n{stems[7]}.md\n{stems[-1]}.md\n별도-패턴Xmd\n"
+        legacy = b"\xbe\xc8\xb3\xe7 legacy-only.md"
+        head = git_commit(repo, {"tracked.md": text.encode("utf-8") + legacy + b"\n", ".gitignore": "ignored.md\n"})
+        (repo / "untracked.md").write_text(f"{stems[123]}.md\n", encoding="utf-8")
+        (repo / "ignored.md").write_text(f"{stems[123]}.md\n", encoding="utf-8")
+        expected = [("tracked.md", 1, f"prefix {literal} suffix"), ("tracked.md", 2, f"{stems[7]}.md"),
+                    ("tracked.md", 3, f"{stems[-1]}.md"), ("tracked.md", 5, legacy.decode("utf-8", errors="replace"))]
+        bare = make_tmp_dir(self) / "bare.git"
+        subprocess.run(["git", "clone", "--bare", str(repo), str(bare)], env=git_env(), capture_output=True, check=True)
+        with mock.patch.dict(os.environ, {"LC_ALL": "en_US.UTF-8"}):
+            self.assertEqual(lexical.grep(repo, head, patterns), expected)
+            self.assertEqual(lexical.grep(repo, None, patterns), expected + [("untracked.md", 1, f"{stems[123]}.md")])
+            self.assertEqual(mapstore._grep_lines(bare, head, set(patterns), None, 10), expected)
+
     def test_needles_skip_short_parts(self):
         self.assertEqual(lexical.needles_for("src/oah/impact.py"),
                          {"src/oah/impact.py": "path", "impact.py": "basename", "impact": "stem"})
