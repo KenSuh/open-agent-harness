@@ -125,7 +125,7 @@ export const ko = {
   "Open the project folder in {name}, then paste the request into its agent chat.": "{name}에서 프로젝트 폴더를 연 뒤 요청을 에이전트 채팅에 붙여 넣으세요.",
   "Start {name} in a terminal opened at the project folder, then paste the request.": "프로젝트 폴더에서 연 터미널에서 {name}을(를) 시작한 뒤 요청을 붙여 넣으세요.",
   "{name} was not found on this machine. Install it first, or choose another agent.": "이 컴퓨터에서 {name}을(를) 찾지 못했습니다. 먼저 설치하거나 다른 에이전트를 고르세요.",
-  "This choice only shapes these instructions. OAH does not start an agent, sign it in or save the choice.": "이 선택은 이 안내에만 쓰입니다. OAH는 에이전트를 시작하거나 로그인시키지 않고, 선택을 저장하지도 않습니다.",
+  "CLI setup and requirements": "CLI 설정과 필요한 것",
   "The agent needs:": "에이전트에 필요한 것",
   "The design command from the Python source CLI. {check} should answer. The Desktop copy of {command} does not include it, so the agent may use {fallback} in the source environment.": "Python 소스 CLI의 설계 명령입니다. {check}가 응답해야 합니다. 데스크톱 앱에 든 {command}에는 없으므로, 에이전트가 소스 환경에서 {fallback}를 쓸 수 있습니다.",
   "An interview skill such as {skill}: installed and reviewed for that agent, or a reviewed local SKILL.md you point it to.": "그 에이전트에 설치되어 검토된 문답형 스킬(예: {skill}) 또는 직접 알려 주는 검토된 로컬 SKILL.md.",

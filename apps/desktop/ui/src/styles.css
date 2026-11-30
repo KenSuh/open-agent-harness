@@ -794,7 +794,6 @@ strong.project-name {
   padding-left: 18px;
 }
 
-.design-skills,
 .design-actions {
   display: flex;
   flex-wrap: wrap;
@@ -802,9 +801,18 @@ strong.project-name {
   gap: 8px 12px;
 }
 
-.design-skills p {
-  flex: 1 1 32ch;
+.design-setup summary {
+  cursor: pointer;
+  min-height: 24px;
+}
+
+.design-setup {
   max-width: 76ch;
+}
+
+.design-setup .design-needs,
+.design-setup > p {
+  margin-top: 4px;
 }
 
 .design-requests summary {
