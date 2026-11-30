@@ -33,7 +33,7 @@
   <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills." width="540">
 </picture>
 
-[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.4.0 screenshots.
+[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.5.0 screenshots.
 
 ## Install
 
@@ -69,7 +69,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    Select an agent for setup instructions and a breakdown of all eight capabilities. Each row shows the support level
    and any result from this computer. Choose **Rescan agents** after installing or signing in.
 
-   [![OAH v1.4.0 Agents detail for OpenCode on macOS. OpenCode was found, its sign-in is unknown and it can take a section. View installed skills and Check OpenCode details are available.](docs/assets/readme-v1/agents-1.4.0.png)](docs/assets/readme-v1/agents-1.4.0.png)
+   [![OAH v1.5.0 Agents detail for Gemini CLI on macOS. The card shows an installed version and unknown sign-in. Detect install is verified and the sign-in row has no live result.](docs/assets/readme-v1/agents-1.5.0.png)](docs/assets/readme-v1/agents-1.5.0.png)
 
    *Open an agent card for sign-in instructions and step assignment eligibility.*
 
@@ -86,7 +86,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    when you change them. To require a separate reviewer, keep **Write Code** checked under
    **Use a different agent than** on the **Code Review** card.
 
-   [![OAH v1.4.0 Team Workflow on macOS for the field-notes Git work tree. It shows Ready, Rules: in sync and the Balanced preset. Plan & Clarify and Write Code use Claude Code, Code Review and Fix Issues use Codex, and Code Review uses a different agent than Write Code.](docs/assets/readme-v1/team-workflow-1.4.0.png)](docs/assets/readme-v1/team-workflow-1.4.0.png)
+   [![OAH v1.5.0 Team Workflow for the field-notes Git worktree. The toolbar identifies the current project. The page shows synced rules, available presets and the four role assignments.](docs/assets/readme-v1/team-workflow-1.5.0.png)](docs/assets/readme-v1/team-workflow-1.5.0.png)
 
 3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
    `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
@@ -114,7 +114,7 @@ and places its helper in `bin/`. These bundled commands work with the desktop co
 Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar shows which project the cards describe.
 **Check Again** only reads the project. Settings and wiki files are written only after you review the exact changes.
 
-[![OAH v1.4.0 Project Tools on macOS for the field-notes project. Project Wiki found docs/wiki, an Impact Map was built with no Graphify file attached, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
+[![OAH v1.5.0 Project Tools for field-notes. Project Wiki found docs/wiki, the local Impact Map was built, the optional Graphify file is absent, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.5.0.png)](docs/assets/readme-v1/project-tools-1.5.0.png)
 
 - **Project Wiki.** Open **Wiki Setup & Search** to select an existing Markdown folder or create a wiki. Use the
   text search in that panel to find notes. For optional search by meaning, enable indexing in the wiki settings,
@@ -138,14 +138,14 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
    agent and check the destination. Claude Code uses `.claude/skills/` and Codex uses `.agents/skills/` in the project.
    Acknowledge any warnings, then select **Confirm install**.
 
-   [![OAH v1.4.0 Explore on macOS after reviewing the public Ponytail skill folder. Review passed, the MIT license is eligible and the commit is pinned. Install in this project targets Codex in the project's .agents/skills/ folder, with Confirm install.](docs/assets/readme-v1/explore-1.4.0.png)](docs/assets/readme-v1/explore-1.4.0.png)
+   [![OAH v1.5.0 Explore on macOS after reviewing the public Ponytail skill folder. The review passed, its MIT license is eligible and the source commit is pinned.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **Find installed copies and check for updates.** **Installed** shows copies in the open project and your user
    folders, with the agent, scope and path for each copy. Choose an agent to see its own skills and shared skills.
    **Refresh inventory** rereads those folders. For an eligible
    OAH-managed project copy, select **Check for update** to review the upstream revision. When a compatible new
    revision passes review, read the result, acknowledge any warnings and select **Apply update** to confirm.
 
-   [![OAH v1.4.0 Installed on macOS, filtered to Codex. The ponytail Codex Project row shows its project path, Check for update, the Up to date result and Manage…, below Refresh inventory.](docs/assets/readme-v1/installed-1.4.0.png)](docs/assets/readme-v1/installed-1.4.0.png)
+   [![OAH v1.5.0 Installed using a sample inventory, filtered to Codex. The ponytail project skill shows its path, Check for update and Manage.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
 
 4. **Register or remove an existing skill.** In **Installed**, open **Manage…** next to the skill. Use **Register Git source**
    to review a GitHub folder or `SKILL.md` link. A Claude Code or Codex project copy that matches the reviewed files
