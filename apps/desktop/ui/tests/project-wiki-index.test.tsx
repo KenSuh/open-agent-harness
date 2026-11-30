@@ -37,6 +37,15 @@ async function openIndex(t = createFakeTransport()) {
 }
 
 describe("Local Wiki Index controls", () => {
+  it("tells the person to commit notes, ready the tools, then Check Tools and Build Index, without a wiki-setting step", async () => {
+    await openIndex();
+    const needs = document.querySelector(".wiki-index-needs")?.textContent ?? "";
+    expect(needs).toContain("bge-m3");
+    expect(needs).toContain("Local Tools Setup");
+    expect(needs).toContain("Check Tools, then Build Index");
+    expect(needs).not.toMatch(/Ask for a local index|wiki setting|embedding model chosen/);
+  });
+
   it("is collapsed on project open and makes no call until the person opens it", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} />);
