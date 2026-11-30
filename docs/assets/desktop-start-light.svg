@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 540 964" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="desktop-start-light-title desktop-start-light-desc" data-diagram-type="Process" data-size="fit" id="desktop-start-light-root">
 <title id="desktop-start-light-title">Start in OAH Desktop</title>
-<desc id="desktop-start-light-desc">Check the available agents in Agents, then use + Open… to choose a Git worktree. In Team Workflow, you choose an agent for each stage and sync the rules. When you need them, manage skills in Explore and Installed, or set up Project Wiki, Impact Map and optional Jev in Team Workflow → Project Tools. Coding happens in each agent’s own tool; optional guided design uses Claude Code on macOS with the Python source CLI.</desc>
+<desc id="desktop-start-light-desc">Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills.</desc>
 <defs>
       <style>#desktop-start-light-root { font-family: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; color: #2d3142; }
       #desktop-start-light-root .diagram-container { width: 100%; overflow-x: auto; }
@@ -24,46 +24,44 @@
 <rect width="540" height="964" fill="url(#desktop-start-light-dots)" opacity=".55"/>
 <text x="40" y="48" class="tag" text-anchor="start">OAH DESKTOP / PROCESS</text>
 <text x="40" y="88" class="title" text-anchor="start">Start in OAH Desktop</text>
-<g data-node-id="outside" data-source-label="OUTSIDE THE APP Code with the agents you assigned Work in each agent’s own tool, guided by the synced rules. Optional guided design runs in Claude Code on macOS with the Python source CLI.">
+<g data-node-id="outside" data-source-label="OUTSIDE THE APP Code with the agents you assigned Work in each agent’s own tool. Start with a small task and review the diff.">
 <rect x="40" y="704" width="460" height="136" rx="8" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
 <text x="56" y="732" class="zone-label" text-anchor="start">OUTSIDE THE APP</text>
 <text x="56" y="756" class="node" text-anchor="start">Code with the agents you assigned</text>
-<text x="56" y="780" class="prose" text-anchor="start">Work in each agent’s own tool, guided by the synced rules.</text>
-<text x="56" y="798" class="prose" text-anchor="start">Optional guided design runs in Claude Code on macOS</text>
-<text x="56" y="816" class="prose" text-anchor="start">with the Python source CLI.</text>
+<text x="56" y="780" class="prose" text-anchor="start">Work in each agent’s own tool with the synced rules.</text>
+<text x="56" y="798" class="prose" text-anchor="start">Start with a small task and review the diff.</text>
 </g>
 <path d="M 256,192 L 284,192" data-edge-id="d1" data-from="agents" data-to="open" data-label="" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#desktop-start-light-arrow)"/>
 <path d="M 392,260 L 392,272 Q 392,280 384,280 L 156,280 Q 148,280 148,288 L 148,300" data-edge-id="d2" data-from="open" data-to="roles" data-label="" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#desktop-start-light-arrow)"/>
 <path d="M 256,372 L 284,372" data-edge-id="d3" data-from="roles" data-to="rules" data-label="" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#desktop-start-light-arrow)"/>
 <path d="M 356,448 L 356,464 Q 356,472 348,472 L 156,472 Q 148,472 148,480 L 148,496" data-edge-id="d4" data-from="rules" data-to="skills" data-label="" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#desktop-start-light-arrow)"/>
 <path d="M 428,448 L 428,496" data-edge-id="d5" data-from="rules" data-to="tools" data-label="" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#desktop-start-light-arrow)"/>
-<g data-node-id="agents" data-source-label="Agents Check the agents See what OAH found. Install or sign in, then choose Rescan agents.">
+<g data-node-id="agents" data-source-label="Agents Check the agents View installation and sign-in status. Rescan after setup.">
 <rect x="40" y="128" width="216" height="132" rx="6" fill="#f5f5f5"/>
 <rect x="40" y="128" width="216" height="132" rx="6" fill="#ffffff" stroke="#4f5d75" stroke-width="1"/>
 <text x="56" y="156" class="label" text-anchor="start">Agents</text>
 <text x="56" y="180" class="node" text-anchor="start">Check the agents</text>
-<text x="56" y="200" class="sub" text-anchor="start">See what OAH found.</text>
-<text x="56" y="218" class="sub" text-anchor="start">Install or sign in, then</text>
-<text x="56" y="236" class="sub" text-anchor="start">choose Rescan agents.</text>
+<text x="56" y="200" class="sub" text-anchor="start">View installation status.</text>
+<text x="56" y="218" class="sub" text-anchor="start">Check sign-in status.</text>
+<text x="56" y="236" class="sub" text-anchor="start">Rescan after setup.</text>
 </g>
-<g data-node-id="open" data-source-label="+ Open… Open a Git worktree Choose a Git worktree. Team Workflow, Installed and Project Tools use it.">
+<g data-node-id="open" data-source-label="Open Project… Open a Git worktree Choose a Git worktree. The toolbar shows the active project.">
 <rect x="284" y="128" width="216" height="132" rx="6" fill="#f5f5f5"/>
 <rect x="284" y="128" width="216" height="132" rx="6" fill="#ffffff" stroke="#4f5d75" stroke-width="1"/>
-<text x="300" y="156" class="label" text-anchor="start">+ Open…</text>
+<text x="300" y="156" class="label" text-anchor="start">Open Project…</text>
 <text x="300" y="180" class="node" text-anchor="start">Open a Git worktree</text>
 <text x="300" y="200" class="sub" text-anchor="start">Choose a Git worktree.</text>
-<text x="300" y="218" class="sub" text-anchor="start">Team Workflow, Installed</text>
-<text x="300" y="236" class="sub" text-anchor="start">and Project Tools use it.</text>
+<text x="300" y="218" class="sub" text-anchor="start">The toolbar shows which</text>
+<text x="300" y="236" class="sub" text-anchor="start">project is active.</text>
 </g>
-<g data-node-id="roles" data-source-label="Team Workflow Assign each stage Plan &amp; Clarify, Write Code, Code Review, Fix Issues: you pick the Agent on each card.">
+<g data-node-id="roles" data-source-label="Team Workflow Assign agents Choose an agent for planning, coding, review and fixes.">
 <rect x="40" y="300" width="216" height="148" rx="6" fill="#f5f5f5"/>
 <rect x="40" y="300" width="216" height="148" rx="6" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity=".08"/>
 <text x="56" y="328" class="label" text-anchor="start">Team Workflow</text>
-<text x="56" y="352" class="node" text-anchor="start">Assign each stage</text>
-<text x="56" y="372" class="sub" text-anchor="start">Plan &amp; Clarify,</text>
-<text x="56" y="390" class="sub" text-anchor="start">Write Code, Code Review,</text>
-<text x="56" y="408" class="sub" text-anchor="start">Fix Issues: you pick the</text>
-<text x="56" y="426" class="sub" text-anchor="start">Agent on each card.</text>
+<text x="56" y="352" class="node" text-anchor="start">Assign agents</text>
+<text x="56" y="372" class="sub" text-anchor="start">Choose an agent for</text>
+<text x="56" y="390" class="sub" text-anchor="start">planning, coding, review</text>
+<text x="56" y="408" class="sub" text-anchor="start">and fixes.</text>
 </g>
 <g data-node-id="rules" data-source-label="Rules Sync the rules If it is not in sync, choose Sync now. Review the AGENTS.md change before you commit it.">
 <rect x="284" y="300" width="216" height="148" rx="6" fill="#f5f5f5"/>
@@ -86,16 +84,15 @@
 <text x="56" y="622" class="sub" text-anchor="start">Installed lists copies</text>
 <text x="56" y="640" class="sub" text-anchor="start">and checks for updates.</text>
 </g>
-<g data-node-id="tools" data-source-label="Team Workflow → Project Tools Wiki, map and Jev Set up Project Wiki and build Impact Map here. Jev stays off until you turn it on and approve.">
+<g data-node-id="tools" data-source-label="Project Tools Wiki and Impact Map Search the Project Wiki. Build the Impact Map. Optional Jev requires project approval.">
 <rect x="284" y="496" width="216" height="168" rx="6" fill="#f5f5f5"/>
 <rect x="284" y="496" width="216" height="168" rx="6" fill="#ffffff" stroke="#4f5d75" stroke-width="1"/>
-<text x="300" y="524" class="label" text-anchor="start">Team Workflow →</text>
-<text x="300" y="542" class="label" text-anchor="start">Project Tools</text>
-<text x="300" y="566" class="node" text-anchor="start">Wiki, map and Jev</text>
-<text x="300" y="586" class="sub" text-anchor="start">Set up Project Wiki and</text>
-<text x="300" y="604" class="sub" text-anchor="start">build Impact Map here.</text>
-<text x="300" y="622" class="sub" text-anchor="start">Jev stays off until you</text>
-<text x="300" y="640" class="sub" text-anchor="start">turn it on and approve.</text>
+<text x="300" y="524" class="label" text-anchor="start">Project Tools</text>
+<text x="300" y="566" class="node" text-anchor="start">Wiki and Impact Map</text>
+<text x="300" y="586" class="sub" text-anchor="start">Search the Project Wiki.</text>
+<text x="300" y="604" class="sub" text-anchor="start">Build the Impact Map.</text>
+<text x="300" y="622" class="sub" text-anchor="start">Optional Jev requires</text>
+<text x="300" y="640" class="sub" text-anchor="start">project approval.</text>
 </g>
 <line x1="40" y1="872" x2="500" y2="872" stroke="#2d3142" stroke-opacity=".12"/>
 <rect x="40" y="890" width="24" height="12" rx="2" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity=".08"/>

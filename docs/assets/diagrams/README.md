@@ -45,13 +45,13 @@ type ramp, chips, ghost numbers, zones, icons and connector rules for the other 
 one focal accent hue. All four variants of each gallery figure have the same structural geometry; Korean keeps
 the same meaning, with 12px-or-larger Hangul and Korean system fallbacks.
 
-Both READMEs open with `desktop-start`, the first OAH Desktop v1.4.0 session, above the release screenshots.
+Both READMEs open with `desktop-start`, the first OAH Desktop v1.5.0 session, above the release screenshots.
 It adapts the skill's Process type to one actor, the user in the app, so it drops the lane grid and the parametric
-6–9px chip text. Three rows of paired steps keep the canvas 540 wide: Agents and `+ Open…`; choosing each stage's
-agent and syncing Rules in Team Workflow; then dashed "when you need it" arrows to Explore · Installed and
-Team Workflow → Project Tools. A dashed note outside the flow places coding in each agent's own tool and optional
-guided design in Claude Code on macOS with the Python source CLI. Node headers use the app's exact labels in mono in both
-languages. At about 390 CSS px, the 16px names and 12px detail render near 11px and 9px. The single focal accent
+6–9px chip text. Three rows of paired steps keep the canvas 540 wide. Check installation and sign-in in Agents,
+open a Git worktree, then choose the agents and sync Rules in Team Workflow. Dashed arrows lead to optional
+skill management and to Project Tools for wiki search and Impact Map. The note below describes the first task
+in the assigned agent's own tool. Node headers follow the app's localized labels.
+At about 390 CSS px, the 16px names and 12px detail render near 11px and 9px. The single focal accent
 marks the stage-agent choice. There are no ghost numbers; the arrows give the order.
 The README pictures set `width="540"` so the figure is not enlarged on wide pages.
 
@@ -122,7 +122,7 @@ The whole-harness overview is a new **Swimlane** composition, replacing the old 
 It shows a plain-language request; installed rules preparing intent, scope, lease, impact and recommended, optional
 Jev judgement; Claude Code building; gates and wiki evidence; Codex review and correction returning
 to evidence; the user's question, answer to a decision, inspection and confirmation; and checked landing.
-A separate note points to the optional guided design conversation in Claude Code with the Python source CLI.
+A separate note points to guided project design in the user's chosen agent with the Python source CLI.
 [Guided design walkthrough](../../skills-and-capabilities.md#guided-design)
 
 The new **Architecture** features figure has six nodes and six supporting/evidence connections.

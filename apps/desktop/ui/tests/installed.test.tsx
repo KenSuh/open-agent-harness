@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { InstalledSkillDto, RemoveInstalledSkillReq } from "../src/contract";
-import { button, click, emit, mount, unmount } from "./support/dom";
+import { button, click, emit, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAgents, sampleProject } from "./support/fakeTransport";
 
 afterEach(unmount);
@@ -158,7 +158,7 @@ it("ignores an older inventory response when the selected project changes", asyn
   transport.override.skillsInstalled = async () => [
     { name: "chosen-project-skill", engine: "claude", scope: "project", location: `${sampleProject.root}/.claude/skills/chosen-project-skill` },
   ];
-  await click(button("+ Open…"));
+  await click(projectButton());
   await emit(() => pending.resolve([{ name: "old-skill", engine: "codex", scope: "user", location: "~/.agents/skills/old-skill" }]));
 
   const rows = document.querySelector('ul[aria-label="Installed skills"]');

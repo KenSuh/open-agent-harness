@@ -53,6 +53,12 @@ mod tests {
 
     #[test]
     fn version_is_the_workspace_version() {
-        assert_eq!(VERSION, "1.4.1");
+        let manifest = include_str!("../../../Cargo.toml")
+            .parse::<toml_edit::DocumentMut>()
+            .expect("valid workspace manifest");
+        let workspace_version = manifest["workspace"]["package"]["version"]
+            .as_str()
+            .expect("workspace declares a package version");
+        assert_eq!(VERSION, workspace_version);
     }
 }

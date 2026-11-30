@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ProjectWikiDto, WikiPlanDto, WikiSearchDto } from "../src/contract";
 import { showBytes } from "../src/project-wiki";
-import { button, byText, click, emit, mount, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleWiki, type FakeTransport } from "./support/fakeTransport";
 import applyReqSetup from "../../../../crates/oah-core/tests/dto_samples/wiki/apply_req_setup.json";
 import applyReqCopy from "../../../../crates/oah-core/tests/dto_samples/wiki/apply_req_copy.json";
@@ -29,7 +29,7 @@ const copyPlan: WikiPlanDto = { ...sampleWiki.planCopy, project_id: id, blocked:
 
 async function openPage(t: FakeTransport = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Team Workflow"));
+  await click(button("Project Tools"));
   return t;
 }
 
@@ -283,7 +283,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     await openPage(t);
     await click(button(OPEN));
     expect(feedback()).toBe("Looking for wiki folders… Nothing is changed.");
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(panel()).toBeNull();
     await emit(() => lateOverview.resolve(forProject(sampleWiki.overviewChoose)));
     expect(panel()).toBeNull();
@@ -297,7 +297,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     await click(button("Preview Copy to docs/wiki"));
     await click(button("Copy 2 Files"));
     t.override.projectOpenDialog = async () => sampleProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(panel()).toBeNull();
     const checks = count(t, "project_tools_status");
     await emit(() => t.emitWikiApply({ event: "done", data: forProject(sampleWiki.applyDone, secondProject.id) }));
@@ -387,5 +387,42 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     expect(panel()?.querySelector(".wiki-hits")).toBeNull();
     expect(searchStatus()).toBe("");
     expect(query().value).toBe("release");
+  });
+});
+
+describe("the strip that names the open wiki panel", () => {
+  const strip = () => document.querySelector<HTMLElement>("[data-open-work]");
+  const stripClose = () => strip()!.querySelector<HTMLElement>("[data-open-work-close]")!;
+
+  it("goes back to the panel or closes it from anywhere on the page, but never while files are being written", async () => {
+    const t = await openWiki(overviewNotes);
+    expect(document.querySelectorAll("[data-open-work]")).toHaveLength(1);
+    expect(strip()?.querySelector("span")?.textContent).toBe("The wiki panel is open. The settings wait until it is closed.");
+    expect(Array.from(strip()!.querySelectorAll("button")).map((node) => node.textContent))
+      .toEqual(["Go to the Wiki Panel", "Close the Wiki Panel"]);
+
+    // From elsewhere on the page, the strip takes keyboard focus back into the panel.
+    button("Check Again").focus();
+    await click(button("Go to the Wiki Panel"));
+    expect(document.activeElement).toBe(panel());
+
+    // While files are being written the panel stays, nothing is stopped, and the person is taken to it instead.
+    await click(button("Preview Setup"));
+    await click(document.getElementById("project-wiki-upgrade-ack")!);
+    await click(button("Create 4 Files"));
+    expect(panel()?.getAttribute("data-phase")).toBe("apply");
+    button("Check Again").focus();
+    await click(stripClose());
+    expect(panel()?.getAttribute("data-phase")).toBe("apply");
+    expect(document.activeElement).toBe(panel());
+    expect(t.calls.filter((call) => call.startsWith("task_cancel"))).toEqual([]);
+
+    // Once the write has ended, the strip closes the panel and focus returns to the button that opened it.
+    await emit(() => t.emitWikiApply({ event: "done", data: forProject(sampleWiki.applyDone) }));
+    expect(panel()?.getAttribute("data-phase")).toBe("result");
+    await click(stripClose());
+    expect(panel()).toBeNull();
+    expect(strip()).toBeNull();
+    expect(document.activeElement).toBe(button(OPEN));
   });
 });

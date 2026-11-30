@@ -1,9 +1,10 @@
 // 한국어: 로컬 Wiki 색인 컨트롤 — 접힌 채 시작해 눌렀을 때만 저장된 상태를 읽고, 도구 확인·색인 만들기·검색을 명시 실행으로만 보낸다.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ErrorDto, Progress, SettingsDto, TaskEvent, WikiIndexAction, WikiIndexInput, WikiIndexReply } from "./contract";
+import { useT, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
-const STATE_TEXT: Record<string, string> = {
+const STATE_TEXT: Record<string, MessageId> = {
   not_built: "No local index has been built yet.",
   incomplete: "A build was started and has not finished. Build again to continue it.",
   ready: "The local index is current.",
@@ -13,7 +14,7 @@ const STATE_TEXT: Record<string, string> = {
 const TOOL_CODES = ["TOOL_NOT_CONFIGURED", "TOOL_MISSING", "TOOL_REJECTED", "OLLAMA_DOWN", "NOT_LOCAL", "MODEL_MISSING", "MODEL_UNUSABLE"];
 
 /** The concrete next step for a stop code, or null when the message alone says enough. */
-export function nextStepFor(code: string | undefined): string | null {
+export function nextStepFor(code: string | undefined): MessageId | null {
   const name = (code ?? "").replace(/^OAH_WIKI_INDEX_/, "");
   if (["TOOL_NOT_CONFIGURED", "TOOL_MISSING", "TOOL_REJECTED"].includes(name)) {
     return "Install gbrain on this computer, then choose Check Tools again.";
@@ -47,7 +48,7 @@ function deviceOf(settings: SettingsDto): Device {
 const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
 
 /** The reason a device form cannot be saved, or null. The core checks everything again. */
-export function deviceProblem(form: Device): string | null {
+export function deviceProblem(form: Device): MessageId | null {
   const port = form.port.trim();
   if (port !== "" && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
     return "Enter an Ollama port from 1 to 65535, or leave it blank for 11434.";
@@ -63,6 +64,7 @@ export function deviceProblem(form: Device): string | null {
  * choices; it runs nothing. It holds no key or credential.
  */
 function LocalToolsSetup({ transport }: { transport: Transport }) {
+  const t = useT();
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Device | null>(null);
@@ -103,7 +105,7 @@ function LocalToolsSetup({ transport }: { transport: Transport }) {
     if (!form || saving) return;
     const problem = deviceProblem(form);
     if (problem) {
-      setMessage({ ok: false, text: problem });
+      setMessage({ ok: false, text: t(problem) });
       return;
     }
     const mine = ++seq.current;
@@ -118,7 +120,7 @@ function LocalToolsSetup({ transport }: { transport: Transport }) {
       ]);
       if (seq.current !== mine) return;
       setForm(deviceOf(saved));
-      setMessage({ ok: true, text: "Saved. Nothing was run. Choose Check Tools to test these choices." });
+      setMessage({ ok: true, text: t("Saved. Nothing was run. Choose Check Tools to test these choices.") });
     } catch (error) {
       if (seq.current !== mine) return;
       const e = toErrorDto(error);
@@ -136,7 +138,7 @@ function LocalToolsSetup({ transport }: { transport: Transport }) {
   return (
     <div className="wiki-index-setup">
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
-        Local Tools Setup
+        {t("Local Tools Setup")}
       </button>
       {open ? (
         <form
@@ -148,26 +150,24 @@ function LocalToolsSetup({ transport }: { transport: Transport }) {
           }}
         >
           <p className="muted">
-            These device choices are stored in OAH's user settings, not in the project. Ollama stays at 127.0.0.1; only its
-            port can change. Saving runs nothing.
+            {t("These device choices are stored in OAH's user settings, not in the project. Ollama stays at 127.0.0.1; only its port can change. Saving runs nothing.")}
           </p>
           {loading || !form ? (
-            loading ? <p className="muted">Reading the saved choices…</p> : null
+            loading ? <p className="muted">{t("Reading the saved choices…")}</p> : null
           ) : (
             <>
-              <label htmlFor={`${uid}-gbrain`}>gbrain command</label>
+              <label htmlFor={`${uid}-gbrain`}>{t("gbrain command")}</label>
               <input id={`${uid}-gbrain`} type="text" autoComplete="off" spellCheck={false} value={form.gbrain} onChange={(e) => set({ gbrain: e.target.value })} />
-              <p className="muted" id={`${uid}-gbrain-help`}>Leave blank to find gbrain on your PATH.</p>
-              <label htmlFor={`${uid}-bun`}>Bun entry (optional)</label>
+              <p className="muted" id={`${uid}-gbrain-help`}>{t("Leave blank to find gbrain on your PATH.")}</p>
+              <label htmlFor={`${uid}-bun`}>{t("Bun entry (optional)")}</label>
               <input id={`${uid}-bun`} type="text" autoComplete="off" spellCheck={false} aria-describedby={`${uid}-bun-help`} value={form.bun_entry} onChange={(e) => set({ bun_entry: e.target.value })} />
               <p className="muted" id={`${uid}-bun-help`}>
-                An absolute path to gbrain's cli.ts. It takes effect only when the gbrain command above is a trusted Bun
-                executable. Leave blank to run the command directly.
+                {t("An absolute path to gbrain's cli.ts. It takes effect only when the gbrain command above is a trusted Bun executable. Leave blank to run the command directly.")}
               </p>
-              <label htmlFor={`${uid}-port`}>Ollama port</label>
+              <label htmlFor={`${uid}-port`}>{t("Ollama port")}</label>
               <input id={`${uid}-port`} type="text" inputMode="numeric" autoComplete="off" value={form.port} onChange={(e) => set({ port: e.target.value })} />
               <div className="wiki-index-actions">
-                <button type="submit" aria-disabled={saving}>Save Local Tools</button>
+                <button type="submit" aria-disabled={saving}>{t("Save Local Tools")}</button>
               </div>
             </>
           )}
@@ -185,25 +185,46 @@ type Outcome =
   | { action: WikiIndexAction; kind: "cancelled" };
 type Found = { query: string; reply: WikiIndexReply };
 
-function sourceText(reply: WikiIndexReply): string | null {
+function sourceText(reply: WikiIndexReply, t: Translate): string | null {
   const parts: string[] = [];
-  if (reply.source?.commit) parts.push(`committed snapshot ${reply.source.commit.slice(0, 12)}`);
-  if (typeof reply.source?.notes === "number") parts.push(`${reply.source.notes} notes`);
+  if (reply.source?.commit) parts.push(t("committed snapshot {commit}", { commit: reply.source.commit.slice(0, 12) }));
+  if (typeof reply.source?.notes === "number") parts.push(t("{count} notes", { count: reply.source.notes }));
   if (reply.model) {
-    parts.push(`model ${reply.model.name}${reply.model.dimensions ? ` (${reply.model.dimensions} dimensions)` : ""}`);
+    parts.push(
+      reply.model.dimensions
+        ? t("model {name} ({dimensions} dimensions)", { name: reply.model.name, dimensions: reply.model.dimensions })
+        : t("model {name}", { name: reply.model.name }),
+    );
   }
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
-function headline(outcome: Outcome): string {
-  const label = outcome.action === "probe" ? "Check Tools" : outcome.action === "build" ? "Index build" : outcome.action === "search" ? "Search" : "Index status";
-  if (outcome.kind === "cancelled") return `${label} was stopped.`;
-  if (outcome.kind === "error") return `${label} did not finish.`;
+const ACTION_LABEL: Record<WikiIndexAction, MessageId> = {
+  probe: "Check Tools",
+  build: "Index build",
+  search: "Search",
+  status: "Index status",
+};
+
+function headline(outcome: Outcome, t: Translate): string {
+  const label = t(ACTION_LABEL[outcome.action]);
+  if (outcome.kind === "cancelled") return t("{label} was stopped.", { label });
+  if (outcome.kind === "error") return t("{label} did not finish.", { label });
   if (outcome.reply.ok) {
-    return outcome.action === "probe" ? "The local tools are ready." : outcome.action === "build" ? "The local index was built." : `${label} finished.`;
+    return outcome.action === "probe"
+      ? t("The local tools are ready.")
+      : outcome.action === "build" ? t("The local index was built.") : t("{label} finished.", { label });
   }
-  return `${label} stopped.`;
+  return t("{label} stopped.", { label });
 }
+
+/** What searching by meaning needs, as the order a person follows. OAH installs, starts and downloads none of the tools. */
+const SEMANTIC_NEEDS: readonly MessageId[] = [
+  "Commit your notes to Git. The index reads only committed notes.",
+  "gbrain and Ollama ready on this computer, with the bge-m3 model (or the model your project configures) pulled. OAH installs, starts and downloads none of these.",
+  "Different tool path or port? Set it in Local Tools Setup.",
+  "Choose Check Tools, then Build Index.",
+];
 
 /**
  * The optional local semantic index of the wiki notes, as one compact collapsed section. It is collapsed on project
@@ -222,6 +243,7 @@ export function ProjectWikiIndex({
   /** Where "Use Wiki Search" goes; the button is left out without it. */
   onUseWikiSearch?: () => void;
 }) {
+  const t = useT();
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState<WikiIndexReply | null>(null);
@@ -280,7 +302,7 @@ export function ProjectWikiIndex({
                 setOutcome({
                   action: input.action,
                   kind: "error",
-                  error: { code: "UI_ANSWER_MISMATCH", message: "The answer was for another project or action, so it is not shown.", hint: null },
+                  error: { code: "UI_ANSWER_MISMATCH", message: t("The answer was for another project or action, so it is not shown."), hint: null },
                 });
                 return;
               }
@@ -316,7 +338,7 @@ export function ProjectWikiIndex({
         finish(() => setOutcome({ action: input.action, kind: "error", error: toErrorDto(error) }));
       }
     },
-    [transport, projectId],
+    [transport, projectId, t],
   );
 
   const stop = useCallback(async () => {
@@ -345,63 +367,76 @@ export function ProjectWikiIndex({
   const bodyId = `${uid}-body`;
   const problemCode = outcome?.kind === "reply" && !outcome.reply.ok ? outcome.reply.code : undefined;
   const step = nextStepFor(problemCode);
-  const buildLabel = index?.state === "ready" || index?.state === "stale" ? "Refresh Index" : "Build Index";
+  const buildLabel = index?.state === "ready" || index?.state === "stale" ? t("Refresh Index") : t("Build Index");
+  const indexSource = index ? sourceText(index, t) : null;
+  const outcomeSource = outcome?.kind === "reply" && outcome.reply.ok ? sourceText(outcome.reply, t) : null;
   const alert = outcome !== null && (outcome.kind === "error" || (outcome.kind === "reply" && !outcome.reply.ok));
   const progress = run?.progress ?? null;
 
   return (
     <div className="wiki-index" data-open={open ? "" : undefined}>
-      <button type="button" className="wiki-index-toggle" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
-        {managed ? "Manage Local Index" : "Local Wiki Index"}
-      </button>
+      <div className="wiki-index-head">
+        <button type="button" className="wiki-index-toggle" aria-expanded={open} aria-controls={bodyId} aria-describedby={`${uid}-about`} onClick={toggle}>
+          {managed ? t("Manage Local Index") : t("Local Wiki Index")}
+        </button>
+        <span className="muted" id={`${uid}-about`}>{t("Optional: search by meaning on this computer.")}</span>
+      </div>
       {open ? (
         <div id={bodyId} className="wiki-index-body">
           <p className="muted">
-            This optional index searches Markdown notes committed to Git. Use text search for uncommitted notes.
-            Turn on “Ask OAH to index this wiki” in the wiki settings and choose a model from your running Ollama.
-            Building the index also requires a local gbrain installation.
+            {t("This optional index finds Markdown notes by meaning, using Ollama and gbrain on this computer. It reads only notes committed to Git. Text search needs none of this.")}
           </p>
           {index ? (
             <p className="wiki-index-state">
-              {STATE_TEXT[index.state] ?? `Index state: ${index.state}.`}
-              {sourceText(index) ? <span className="muted"> {sourceText(index)}.</span> : null}
+              {STATE_TEXT[index.state] ? t(STATE_TEXT[index.state]!) : t("Index state: {state}.", { state: index.state })}
+              {indexSource ? <span className="muted"> {indexSource}.</span> : null}
             </p>
           ) : null}
+          {index?.state === "ready" ? null : (
+            <div className="wiki-index-needs">
+              <p>{t("Searching by meaning needs all of these:")}</p>
+              <ul>
+                {SEMANTIC_NEEDS.map((need) => (
+                  <li key={need}>{t(need)}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div className="wiki-index-actions">
             <button type="button" aria-disabled={busy} onClick={() => { if (!busy) void start({ action: "probe" }); }}>
-              Check Tools
+              {t("Check Tools")}
             </button>
             <button type="button" aria-disabled={busy} onClick={() => { if (!busy) void start({ action: "build" }); }}>
               {buildLabel}
             </button>
             {canStop ? (
               <button type="button" aria-disabled={run?.cancelling} onClick={() => void stop()}>
-                Stop
+                {t("Stop")}
               </button>
             ) : null}
           </div>
           <div className="wiki-index-feedback" role={alert ? "alert" : "status"}>
             {busy ? (
               <p className="muted">
-                Working…{progress ? ` ${progress.phase}${progress.total ? ` ${progress.done}/${progress.total}` : ` ${progress.done}`}` : ""}
+                {t("Working…")}{progress ? ` ${progress.phase}${progress.total ? ` ${progress.done}/${progress.total}` : ` ${progress.done}`}` : ""}
               </p>
             ) : null}
             {cancelError ? <p>{cancelError.code}: {cancelError.message}</p> : null}
             {!busy && outcome ? (
               <div className={alert ? "error-box" : "notice"}>
-                <strong>{headline(outcome)}</strong>
+                <strong>{headline(outcome, t)}</strong>
                 {outcome.kind === "error" ? (
                   <p>{outcome.error.code}: {outcome.error.message}{outcome.error.hint ? ` ${outcome.error.hint}` : ""}</p>
                 ) : null}
                 {outcome.kind === "reply" ? (
                   <>
                     {outcome.reply.message ? <p>{outcome.reply.message}</p> : null}
-                    {outcome.reply.ok && sourceText(outcome.reply) ? <p>{sourceText(outcome.reply)}.</p> : null}
+                    {outcomeSource ? <p>{outcomeSource}.</p> : null}
                   </>
                 ) : null}
-                {step ? <p><strong>Next step:</strong> {step}</p> : null}
+                {step ? <p><strong>{t("Next step:")}</strong> {t(step)}</p> : null}
                 {onUseWikiSearch && isToolProblem(problemCode) ? (
-                  <button type="button" onClick={onUseWikiSearch}>Use Wiki Search</button>
+                  <button type="button" onClick={onUseWikiSearch}>{t("Use Wiki Search")}</button>
                 ) : null}
               </div>
             ) : null}
@@ -416,17 +451,17 @@ export function ProjectWikiIndex({
               if (text && !busy) void start({ action: "search", query: text });
             }}
           >
-            <label htmlFor={`${uid}-query`}>Search the local index</label>
+            <label htmlFor={`${uid}-query`}>{t("Search the local index")}</label>
             <div className="wiki-index-search-row">
               <input id={`${uid}-query`} type="search" maxLength={300} value={query} onChange={(e) => setQuery(e.target.value)} />
-              <button type="submit" aria-disabled={busy || query.trim() === ""}>Search</button>
+              <button type="submit" aria-disabled={busy || query.trim() === ""}>{t("Search")}</button>
             </div>
           </form>
           {found && found.reply.ok ? (
             <div className="wiki-index-results" role="status">
               {found.reply.mode === "text" ? (
                 <p className="notice">
-                  {found.reply.message ?? "The local index could not be used, so these are plain text matches."}
+                  {found.reply.message ?? t("The local index could not be used, so these are plain text matches.")}
                 </p>
               ) : null}
               {found.reply.results && found.reply.results.length > 0 ? (
@@ -441,9 +476,9 @@ export function ProjectWikiIndex({
                   ))}
                 </ul>
               ) : (
-                <p className="muted">No notes matched “{found.query}”.</p>
+                <p className="muted">{t("No notes matched “{query}”.", { query: found.query })}</p>
               )}
-              {found.reply.truncated ? <p className="muted">Only the first results are shown.</p> : null}
+              {found.reply.truncated ? <p className="muted">{t("Only the first results are shown.")}</p> : null}
             </div>
           ) : null}
         </div>

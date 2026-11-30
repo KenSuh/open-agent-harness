@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { JevDeviceReply } from "../src/jevContract";
-import { button, click, emit, mount, unmount } from "./support/dom";
+import { button, click, emit, mount, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, sampleJevReply, sampleProject } from "./support/fakeTransport";
 
 afterEach(unmount);
@@ -55,8 +55,8 @@ describe("Jev API key in app Settings", () => {
     expect(document.body.innerHTML).not.toContain(fixture);
     expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }, { kind: "store-key", key: fixture }, { kind: "key-state" }]);
     t.override.projectOpenDialog = async () => sampleProject;
-    await click(button("+ Open…"));
-    await click(button("Team Workflow"));
+    await click(projectButton());
+    await click(button("Project Tools"));
     await click(button("Manage Jev on this device"));
     expect(document.getElementById("project-tool-jev-controls")?.textContent).toContain("A key is stored on this device.");
     expect(t.jevRequests).toEqual([{ project_id: sampleProject.id, input: { kind: "status" } }]);

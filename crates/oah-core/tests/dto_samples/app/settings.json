@@ -2,6 +2,7 @@
   "automation_level": "auto-safe",
   "ui": {
     "theme": "dark",
+    "language": "auto",
     "quick_start_dismissed": true
   },
   "wiki_index": {

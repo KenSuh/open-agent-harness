@@ -20,7 +20,11 @@ from tests.helpers import make_tmp_dir, make_unlazy
 SRC = str(pathlib.Path(__file__).resolve().parent.parent / "src")
 
 
-def run_oah(*args: str, env_extra: dict | None = None, cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
+def run_oah(
+    *args: str,
+    env_extra: dict[str, str] | None = None,
+    cwd: pathlib.Path | None = None,
+) -> subprocess.CompletedProcess[bytes]:
     env = dict(os.environ, PYTHONPATH=SRC)
     env.update(env_extra or {})
     return subprocess.run([sys.executable, "-m", "oah", *args], capture_output=True, env=env, timeout=60,
@@ -49,7 +53,7 @@ class CliTest(unittest.TestCase):
     def test_python_m_oah_version(self):
         result = run_oah("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.decode("utf-8").strip(), "oah 1.4.1")
+        self.assertEqual(result.stdout.decode("utf-8").strip(), f"oah {__version__}")
 
     def test_cli_under_cp949_io_encoding(self):
         work = make_tmp_dir(self)
@@ -72,7 +76,7 @@ class CliTest(unittest.TestCase):
         data = json.loads(as_json.stdout.decode("ascii"))
         self.assertEqual(data["ok"], False)
 
-    def doctor_in_project(self, *, ledger: bool) -> tuple[str, dict]:
+    def doctor_in_project(self, *, ledger: bool) -> tuple[str, dict[str, object]]:
         work = make_tmp_dir(self)
         project = work / "project"
         (project / ".git").mkdir(parents=True)

@@ -105,7 +105,7 @@ wrapping must not change its words.
 
 Keep the architecture's 14 unique components and 16 connections across its two figures, and all
 15 numbered sequence messages. The overview may summarize these details, but must show the whole
-harness and both user touchpoints. Keep the optional guided design note beside the main flow and name Claude Code
+harness and both user touchpoints. Keep project guided design beside the main flow. Name the selected agent
 and the Python source CLI. The features figure explains the six supporting parts together.
 
 ## Banner

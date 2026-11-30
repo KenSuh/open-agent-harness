@@ -1,0 +1,327 @@
+// 한국어: 한국어 화면 점검 — 합성 사례로 다루는 흐름(셸·팀 워크플로·프로젝트 도구·에이전트·설정)을 한국어로 띄우고, 보이는 글자와 접근성 이름에 번역되지 않은 영어 문장이 남지 않았는지 훑는다.
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../src/App";
+import type { BannerDto } from "../src/contract";
+import { click, emit, flush, mount, unmount } from "./support/dom";
+import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
+
+afterEach(async () => {
+  await unmount();
+});
+
+/** Names that are the same in every language: products, formats, keys. Longest first. */
+const NAMES = [
+  "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity",
+  "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
+  "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
+  "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
+];
+
+/** Commands that a translated sign-in hint from core tells the person to run. */
+const COMMANDS = ["opencode", "/connect", "gemini", "agy"];
+
+/** Words of the settings file that a translated sentence from core quotes: a table, a key, a provider's id, the default embedding model. */
+const SETTINGS_WORDS = ["[sections]", "[stages]", "[impact]", "rerank", "typesafe", "bge-m3"];
+
+/** Where a value is shown as it is: a path, a command, a code, or a sentence marked as English. */
+const AS_IT_IS = '[translate="no"], code, kbd, [lang="en"], script, style';
+
+function english(text: string): boolean {
+  // A file's name is the same in every language.
+  let rest = text.replace(/[\w.-]+\.(?:md|json|toml)\b/g, " ");
+  for (const name of [...NAMES, ...SETTINGS_WORDS, ...COMMANDS]) rest = rest.split(name).join(" ");
+  return /[A-Za-z]{2,}/.test(rest);
+}
+
+/** Every piece of visible text and every accessible name under `root` that still reads as English. */
+function leftInEnglish(root: Element | null): string[] {
+  if (!root) return ["(nothing was rendered)"];
+  const found: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? "";
+    if (node.parentElement?.closest(AS_IT_IS) || !english(text)) continue;
+    found.push(text.trim());
+  }
+  for (const element of Array.from(root.querySelectorAll("[aria-label], [title], [placeholder]"))) {
+    if (element.closest(AS_IT_IS)) continue;
+    for (const name of ["aria-label", "title", "placeholder"]) {
+      const value = element.getAttribute(name);
+      if (value && english(value)) found.push(name + "=" + value);
+    }
+  }
+  return found;
+}
+
+const one = (selector: string) => {
+  const found = document.querySelector<HTMLElement>(selector);
+  if (!found) throw new Error("not on screen: " + selector);
+  return found;
+};
+const press = (selector: string) => click(one(selector));
+const page = (name: string) => press('.rail-item[data-page="' + name + '"]');
+const content = () => document.querySelector("main.content");
+const title = () => document.querySelector("h1")?.textContent;
+
+async function korean(scene: Omit<SyntheticCase, "language">) {
+  const t = createSyntheticTransport({ ...scene, language: "ko" });
+  await mount(<App transport={t} />);
+  await flush();
+  return t;
+}
+
+async function type(selector: string, value: string) {
+  const input = one(selector) as HTMLInputElement;
+  await emit(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("Korean screens leave no English sentence in the flows they cover", () => {
+  it("is checked by a sweep that tells an English sentence from a name and from a value shown as it is", async () => {
+    const host = await mount(
+      <div>
+        <p id="sentence">Open a project first.</p>
+        <p id="korean">Claude Code에 로그인되어 있습니다.</p>
+        <p id="value">
+          파일: <code>docs/wiki/index.md</code> <span translate="no">OAH_FILE_BUSY</span>
+        </p>
+        <p id="marked">
+          다음 단계: <span lang="en">Run the command again.</span>
+        </p>
+        <button id="named" type="button" aria-label="Dismiss message">
+          ×
+        </button>
+      </div>,
+    );
+    expect(leftInEnglish(host.querySelector("#sentence"))).toEqual(["Open a project first."]);
+    expect(leftInEnglish(host.querySelector("#korean"))).toEqual([]);
+    expect(leftInEnglish(host.querySelector("#value"))).toEqual([]);
+    expect(leftInEnglish(host.querySelector("#marked"))).toEqual([]);
+    expect(leftInEnglish(host)).toEqual(["Open a project first.", "aria-label=Dismiss message"]);
+  });
+
+  it("the title bar, the navigation and the agent list, with and without a project", async () => {
+    await korean({ opened: false });
+    expect(document.documentElement.lang).toBe("ko");
+    expect(one(".titlebar .project-name").textContent).toBe("열린 프로젝트 없음");
+    expect(one("#project-open").textContent).toBe("프로젝트 열기…");
+    expect(leftInEnglish(document.querySelector(".titlebar"))).toEqual([]);
+    expect(leftInEnglish(document.querySelector(".rail-column"))).toEqual([]);
+    for (const name of ["team-workflow", "project-tools"]) {
+      await page(name);
+      expect(one(".empty-state button").textContent).toBe("프로젝트 열기…");
+      expect(leftInEnglish(content()), name).toEqual([]);
+    }
+    await unmount();
+
+    await korean({ opened: true });
+    // The project's own name and path stay as they are; the words around them are Korean.
+    expect(one(".titlebar .project-name").textContent).toBe("동네서점-web");
+    expect(one(".titlebar .chip").textContent).toBe("Git 작업 폴더");
+    expect(one("#project-open").textContent).toBe("프로젝트 전환…");
+    expect(leftInEnglish(document.querySelector(".titlebar"))).toEqual([]);
+    expect(leftInEnglish(document.querySelector(".rail-column"))).toEqual([]);
+    await page("project-tools");
+    expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
+  });
+
+  it("Team Workflow, with the Gemini sign-in help", async () => {
+    await korean({ opened: true });
+    await page("team-workflow");
+    expect(title()).toBe("팀 워크플로");
+    expect(document.querySelectorAll("[data-section]").length).toBeGreaterThan(0);
+    expect(one('[data-help="gemini-sign-in"]').textContent).toContain("Code Assist 라이선스");
+    expect(leftInEnglish(content())).toEqual([]);
+    // The banner and the rules lines say core's facts in Korean, from the fields core sends with its sentence.
+    expect(one(".workflow-banner p").textContent).toBe("단계를 맡은 에이전트가 로그인되어 있지 않습니다.");
+    expect(one(".workflow-banner li code").textContent).toBe("codex login");
+    expect(Array.from(document.querySelectorAll(".rules-tile li")).map((node) => node.textContent)).toEqual([
+      "OAH_RULES_DRIFT: AGENTS.md 파일이 없습니다.",
+      "OAH_RULES_DRIFT: CLAUDE.md 파일이 없습니다.",
+    ]);
+    expect(document.querySelectorAll('.team-workflow [lang="en"]')).toHaveLength(0);
+  });
+
+  it("the role presets and their preview, in Korean", async () => {
+    await korean({ opened: true });
+    await page("team-workflow");
+    expect(one(".role-presets h3").textContent).toBe("빠른 배정");
+    expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+    expect(Array.from(document.querySelectorAll("[data-preset-card] h4")).map((h) => h.textContent)).toEqual(["기본 역할 배정", "조사와 구현"]);
+    expect(Array.from(document.querySelectorAll("h3")).map((h) => h.textContent)).toContain("현재 단계 배정");
+    expect(one('[data-section="plan"] h3').textContent).toBe("기능 설계·패킷");
+    await click(one('[data-preset="research-build"]'));
+    expect(one("[data-preview] label").textContent).toContain("적용할 기능 설계 에이전트");
+    expect(one("[data-preview] h4").textContent).toBe("조사와 구현 적용 시 바뀌는 내용");
+    expect(one("[data-preset-apply]").textContent).toBe("조사와 구현 적용");
+    expect(leftInEnglish(one(".role-presets"))).toEqual([]);
+  });
+
+  it("the two levels and the guided design handoff, in Korean", async () => {
+    await korean({ opened: true });
+    await page("team-workflow");
+    expect(Array.from(document.querySelectorAll("[data-level] > h2")).map((h) => h.textContent)).toEqual([
+      "1. 프로젝트 문답형 설계",
+      "2. 기능별 작업 흐름",
+    ]);
+    const design = one('[data-level="project-design"]');
+    expect(one("[data-design-explore]").textContent).toBe("외부 스킬 검토");
+    expect(one('[data-design-copy="start"]').textContent).toBe("시작 요청 복사");
+    expect(one('[data-design-copy="resume"]').textContent).toBe("이어 가기 요청 복사");
+    expect(one('[data-design-request="start"]').textContent).toContain("결정은 한 번에 하나씩 묻고");
+    expect(one('[data-design-request="resume"]').textContent).toContain("`oah design coverage <project> <design> --next`");
+    expect(leftInEnglish(design)).toEqual([]);
+  });
+
+  it("the workflow banner of each kind core sends", async () => {
+    const gemini = { id: "gemini" as const, name: "Gemini CLI", login_hint: { text: "Run gemini; it asks you to sign in on first run", is_command: false } };
+    // Each banner as core words it, its Korean text, and what is still shown in core's own English.
+    const banners: [BannerDto, string, string | null][] = [
+      [{ kind: "ready", message: "Ready" }, "모든 단계에 준비된 에이전트가 배정되어 있습니다.", null],
+      [
+        { kind: "sign-in-unknown", message: "OAH cannot check sign-in for Gemini CLI.", agents: [gemini] },
+        "OAH가 로그인 여부를 확인할 수 없는 에이전트: Gemini CLI.",
+        null,
+      ],
+      [
+        {
+          kind: "not-installed",
+          message: "Not installed on this machine: Plan & Clarify (Gemini CLI). Use Claude Code instead?",
+          sections: [{ id: "plan", label: "Plan & Clarify", agent: "gemini" }],
+          suggestion: "claude",
+        },
+        "이 컴퓨터에 설치되지 않은 에이전트가 맡은 단계: Plan & Clarify (Gemini CLI). 대신 Claude Code 에이전트를 쓸까요?",
+        null,
+      ],
+      // A sentence the dictionary does not have: what the kind means, then core's own sentence marked as English.
+      [
+        {
+          kind: "not-independent",
+          message: "Code Review is done by the same agent as Write Code (Claude Code).",
+          pairs: [{ section: "review", other: "build", agent: "claude" }],
+        },
+        "서로 다른 에이전트를 써야 하는 단계가 같은 에이전트를 쓰고 있습니다.",
+        "Code Review is done by the same agent as Write Code (Claude Code).",
+      ],
+    ];
+    for (const [banner, korean, english] of banners) {
+      const t = createSyntheticTransport({ opened: true, language: "ko" });
+      const show = t.override.sectionsShow!;
+      t.override.sectionsShow = async (req) => ({ ...(await show(req)), banner });
+      t.override.workflowStatus = async () => banner;
+      await mount(<App transport={t} />);
+      await flush();
+      await page("team-workflow");
+      expect(one(".workflow-banner").getAttribute("data-kind")).toBe(banner.kind);
+      expect(one(".workflow-banner p").textContent, banner.kind).toBe(korean);
+      expect(document.querySelector('.workflow-banner [lang="en"]')?.textContent ?? null, banner.kind).toBe(english);
+      expect(leftInEnglish(document.querySelector(".workflow-banner")), banner.kind).toEqual([]);
+      await unmount();
+    }
+  });
+
+  it("Project Tools: the cards, the wiki panel and its search, the local index, each settings editor, the map and Jev", async () => {
+    await korean({ opened: true });
+    await page("project-tools");
+    expect(title()).toBe("프로젝트 도구");
+    expect(Array.from(document.querySelectorAll(".tool-card h3")).map((node) => node.textContent))
+      .toEqual(["프로젝트 위키", "영향 지도", "Jev"]);
+    expect(leftInEnglish(content()), "cards").toEqual([]);
+    // Core's card sentences are Korean too, including the ones written around a folder or a list of names: none
+    // of them falls back to English here.
+    expect(one('[data-tool="wiki"] .tool-status').textContent).toBe("프로젝트 설정이 가리키는 위키 폴더는 docs/wiki입니다.");
+    expect(one('[data-tool="wiki"] .tool-notes').textContent).toContain("이 폴더에 없는 항목: wiki-guide.md, templates.");
+    expect(document.querySelectorAll('.tool-card [lang="en"]')).toHaveLength(0);
+
+    // The wiki panel: its title, its search and its close action.
+    await press("#project-wiki-open");
+    expect(one(".wiki-panel h4").textContent).toBe("프로젝트 위키 준비 및 검색");
+    await type("#project-wiki-query", "출시");
+    await emit(() => (one("#project-wiki-query") as HTMLInputElement).form?.requestSubmit());
+    await flush();
+    expect(one(".wiki-search-status").textContent).toBe("파일 42개에서 “출시”와 일치하는 내용을 2건 찾았습니다.");
+    expect(one(".wiki-search-form button").textContent).toBe("검색");
+    expect(leftInEnglish(content()), "wiki panel").toEqual([]);
+    const actions = Array.from(document.querySelectorAll<HTMLElement>(".wiki-panel > .tool-settings-actions button"));
+    expect(actions.map((node) => node.textContent)).toEqual(["다시 살펴보기", "닫기"]);
+    await click(actions[1]!);
+    expect(document.querySelector(".wiki-panel")).toBeNull();
+
+    await press(".wiki-index-toggle");
+    expect(leftInEnglish(content()), "local index").toEqual([]);
+    await press(".wiki-index-toggle");
+
+    for (const tool of ["wiki", "impact-map", "jev"]) {
+      await press("#project-tool-edit-" + tool);
+      expect(document.querySelector(".tool-settings .tool-fields"), tool).not.toBeNull();
+      expect(leftInEnglish(content()), tool + " settings").toEqual([]);
+      await press("[data-open-work-close]");
+      expect(document.querySelector(".tool-settings .tool-fields"), tool).toBeNull();
+    }
+
+    // A change, previewed: the review of what saving would change.
+    await press("#project-tool-edit-wiki");
+    await type("#tool-setting-wiki-dir", "docs/notes");
+    await press(".tool-settings .tool-settings-actions button");
+    expect(one(".tool-settings").getAttribute("data-phase")).toBe("review");
+    expect(one(".tool-plan caption").textContent).toBe("저장하면 바뀌는 내용");
+    expect(leftInEnglish(content()), "settings review").toEqual([]);
+    await press("[data-open-work-close]");
+
+    await press(".impact-map-actions .tool-optional button");
+    expect(one(".tool-optional-result").textContent).not.toBe("");
+    expect(leftInEnglish(content()), "Graphify check").toEqual([]);
+    await press(".impact-map-actions .tool-save");
+    expect(one(".tool-status[data-checked]").textContent).not.toBe("");
+    expect(leftInEnglish(content()), "map refreshed").toEqual([]);
+
+    await press("#project-tool-jev-manage");
+    expect(document.querySelector("#project-tool-jev-controls")).not.toBeNull();
+    expect(leftInEnglish(content()), "Jev on this device").toEqual([]);
+    // What would be sent is core's own wording: shown word for word and marked as English, under Korean labels.
+    await press("#project-tool-jev-controls .tool-field button");
+    expect(one(".jev-preview h4").textContent).toBe("이 기기에서 영향 지도 순서 바꾸기 승인");
+    expect(one(".jev-preview [data-scope] li").textContent).toBe("보내는 것: One request per run with at most 20 rows.");
+    expect(one('.jev-preview [data-scope] li [lang="en"]').textContent).toBe("One request per run with at most 20 rows.");
+    expect(leftInEnglish(content()), "Jev approval preview").toEqual([]);
+  });
+
+  it("a map run that belongs to another project", async () => {
+    await korean({ opened: true, map: "noMap", holdMap: true });
+    await page("project-tools");
+    await press(".impact-map-actions .tool-save");
+    expect(leftInEnglish(content()), "running").toEqual([]);
+    await press("#project-open");
+    expect(one("[data-other-project-tasks]").textContent).toContain("동네서점-web");
+    expect(leftInEnglish(content()), "other project").toEqual([]);
+  });
+
+  it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {
+    await korean({ opened: true });
+    await press('.roster-item[data-agent="claude"]');
+    expect(leftInEnglish(content()), "claude").toEqual([]);
+    await press("[data-all-agents]");
+    expect(document.querySelectorAll("article.agent-card").length).toBe(7);
+    expect(leftInEnglish(content()), "all agents").toEqual([]);
+    for (const agent of ["gemini", "opencode", "antigravity", "codex"]) {
+      await press('.roster-item[data-agent="' + agent + '"]');
+      expect(leftInEnglish(content()), agent).toEqual([]);
+    }
+    await press('.roster-item[data-agent="opencode"]');
+    await press(".agent-check button");
+    await flush();
+    expect(one('[data-capability="sign_in"] .capability-evidence').textContent).toBe("저장된 연결 4개(실제 로그인 확인 아님)");
+    expect(leftInEnglish(content()), "opencode checked").toEqual([]);
+  });
+
+  it("Settings: the language choice and the Jev API key", async () => {
+    await korean({ opened: true });
+    await page("settings");
+    expect(title()).toBe("설정");
+    expect(one("#language-title").textContent).toBe("언어");
+    expect(one("#jev-key-title").textContent).toBe("Jev API 키");
+    expect(leftInEnglish(content())).toEqual([]);
+  });
+});

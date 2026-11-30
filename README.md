@@ -19,28 +19,28 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
 
-**Download OAH Desktop v1.4.1**
+**Download OAH Desktop v1.6.0**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/OAH_1.4.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/OAH_1.4.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/OAH_1.6.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/OAH_1.6.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.4.1) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/SHA256SUMS) · [Source CLI](#source-cli)
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
-  <img src="docs/assets/desktop-start-light.svg" alt="Check the available agents in Agents, then use + Open… to choose a Git worktree. In Team Workflow, you choose an agent for each stage and sync the rules. When you need them, manage skills in Explore and Installed, or set up Project Wiki, Impact Map and optional Jev in Team Workflow → Project Tools. Coding happens in each agent’s own tool; optional guided design uses Claude Code on macOS with the Python source CLI." width="540">
+  <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills." width="540">
 </picture>
 
-[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.4.0 screenshots.
+[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
 
 ## Install
 
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.4.1 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.6.0 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -63,32 +63,49 @@ v1.2.0, use the current installer.
 Have [Git 2.31 or later](https://git-scm.com/downloads) on your PATH and a local checkout of a Git repository.
 Run `git --version` in a terminal to check your installation.
 
-1. **Check the agents.** Open **Agents** to see what OAH found and which sign-in states it can verify.
-   Follow the install or sign-in instructions for the agents you want to use, then choose **Rescan agents**.
+Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
 
-   [![OAH v1.4.0 Agents detail for OpenCode on macOS. OpenCode was found, its sign-in is unknown and it can take a section. View installed skills and Check OpenCode details are available.](docs/assets/readme-v1/agents-1.4.0.png)](docs/assets/readme-v1/agents-1.4.0.png)
+1. **Check the agents.** Open **Agents** to see which tools are installed and what OAH knows about their sign-in.
+   Select an agent for setup instructions and a breakdown of all eight capabilities. Each row shows the support level
+   and any result from this computer. Choose **Rescan agents** after installing or signing in.
 
-   *Open an agent card to find its sign-in instructions and check whether it can take a section.*
+   [![OAH v1.5.0 Agents detail for Gemini CLI on macOS. The card shows an installed version and unknown sign-in. Detect install is verified and the sign-in row has no live result.](docs/assets/readme-v1/agents-1.5.0.png)](docs/assets/readme-v1/agents-1.5.0.png)
+
+   *Open an agent card for sign-in instructions and step assignment eligibility.*
 
    Select **Check OpenCode details** on the **OpenCode** card to see saved provider connections
-   and the default model when available. The check may start OpenCode’s background service.
+   and the default model when available. A saved connection records local configuration. The check may start OpenCode’s background service.
    Choose **View installed skills** to open its skills in **Installed**.
 
-2. **Open a repository and assign roles.** Use **+ Open…** to choose a Git worktree, then open **Team Workflow**.
+2. **Open a repository and assign roles.** Use **Open Project…** to choose a Git worktree, then open **Team Workflow**.
+   The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
    Pick an available **Agent** on each card. **Ready** means the assignments passed the app's checks.
    If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
-   or choose another available agent. The **Balanced** preset uses Claude Code for **Plan & Clarify** and
-   **Write Code**, and Codex for **Code Review** and **Fix Issues**. OAH saves assignments to `.oah/config.toml`
+   or choose another available agent. For project-wide decisions such as access rules, database and languages,
+   choose a conversation agent in **Project guided design**. Follow the [guided design walkthrough](docs/skills-and-capabilities.md#guided-design)
+   to save your answers with the Python source CLI and optionally use a reviewed external skill. In **Feature workflow**,
+   assign feature design and packets, implementation, review and fixes. Use **Default role assignment** or
+   **Research and build** to preview a set of assignments before choosing **Apply**.
+   OAH saves feature assignments to `.oah/config.toml`
    when you change them. To require a separate reviewer, keep **Write Code** checked under
    **Use a different agent than** on the **Code Review** card.
 
-   [![OAH v1.4.0 Team Workflow on macOS for the field-notes Git work tree. It shows Ready, Rules: in sync and the Balanced preset. Plan & Clarify and Write Code use Claude Code, Code Review and Fix Issues use Codex, and Code Review uses a different agent than Write Code.](docs/assets/readme-v1/team-workflow-1.4.0.png)](docs/assets/readme-v1/team-workflow-1.4.0.png)
+   [![OAH v1.6.0 Team Workflow showing project guided design above feature design and packet, implementation, review and fixes.](docs/assets/readme-v1/team-workflow-1.6.0.png)](docs/assets/readme-v1/team-workflow-1.6.0.png)
 
 3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
    `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
 
+   If `GEMINI.md` is missing after you install Gemini CLI, choose **Rescan agents** in **Agents** and return here to sync the rules.
+
 4. **Try a small change.** Open the project in the tool you assigned to **Write Code** and ask it to do a small
    task, such as clarifying one line of your README. Review the diff in the tool you assigned to **Code Review**.
+
+In the **Research and build** preview, OAH suggests Gemini CLI when it is available for feature design.
+You can choose another installed agent for that role. To confirm Gemini CLI sign-in, run `gemini` in a terminal.
+If Google sign-in succeeds but Code Assist reports a license or project permission error, ask your Google
+Cloud administrator to check the subscription and project access. For individual Google accounts, follow
+Google's current transition guide. You can choose Antigravity as a workflow agent when it is installed.
+[Code Assist licenses](https://docs.cloud.google.com/gemini/docs/codeassist/manage-licenses) · [Antigravity CLI transition](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 
 The screenshots show the macOS app with a sample Git project. The Windows 11 x64 app is built from the same source.
 When you need them, [install skills](#find-install-and-update-skills-in-desktop) or
@@ -99,18 +116,19 @@ and places its helper in `bin/`. These bundled commands work with the desktop co
 
 ### Configure project tools
 
-Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card shows the tool's state and its next step.
+Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar shows which project the cards describe.
 **Check Again** only reads the project. Settings and wiki files are written only after you review the exact changes.
 
-[![OAH v1.4.0 Project Tools on macOS for the field-notes project. Project Wiki found docs/wiki, an Impact Map was built with no Graphify file attached, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
+[![OAH v1.5.0 Project Tools for field-notes. Project Wiki found docs/wiki, the local Impact Map was built, the optional Graphify file is absent, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.5.0.png)](docs/assets/readme-v1/project-tools-1.5.0.png)
 
-- **Project Wiki.** In the app, **Wiki Setup & Search** sets up a new wiki or points OAH to existing Markdown
-  notes and searches their text. **Local Wiki Index** is optional: it builds a semantic index of committed notes
-  with gbrain and Ollama, which you install and run yourself. OAH does not install, start or download them.
-- **Impact Map.** In the app, **Build Impact Map** or **Refresh Impact Map** builds a map of the selected worktree
-  on this computer. **Check Graphify** checks whether an existing Graphify file matches the checkout. A Graphify
-  graph is optional and is made with Graphify itself. To query affected files and checks, use `oah impact` in
-  the Python source CLI.
+- **Project Wiki.** Open **Wiki Setup & Search** to select an existing Markdown folder or create a wiki. Use the
+  text search in that panel to find notes. To search by meaning, commit your notes to Git and install gbrain.
+  Run Ollama and download `bge-m3` or the model configured for your project. In **Local Wiki Index**, select
+  **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
+- **Impact Map.** Use **Build Impact Map** after the worktree has its first commit. When the checkout changes,
+  use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
+  whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
+  To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
   Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. In **Edit Jev Settings**,
   turn on **Use Jev in this project** and **Re-order Impact Map results with Jev**. Then review and approve what
@@ -123,18 +141,20 @@ Open a Git worktree, then go to **Team Workflow → Project Tools**. Each card s
    a GitHub folder containing `SKILL.md`. In **Explore**, paste `dietrichgebert/ponytail/skills/ponytail` into
    **GitHub skill folder** to try Ponytail (MIT). Use `owner/repo/folder`, with the full folder path within the repository.
 2. **Review and install.** Select **Review** to see the source pinned to a commit, the license and the review decision.
-   To install an eligible skill, open the destination project with **+ Open…**. Choose an installed, compatible
+   To install an eligible skill, open or switch to the destination project. Choose an installed, compatible
    agent and check the destination. Claude Code uses `.claude/skills/` and Codex uses `.agents/skills/` in the project.
    Acknowledge any warnings, then select **Confirm install**.
 
-   [![OAH v1.4.0 Explore on macOS after reviewing the public Ponytail skill folder. Review passed, the MIT license is eligible and the commit is pinned. Install in this project targets Codex in the project's .agents/skills/ folder, with Confirm install.](docs/assets/readme-v1/explore-1.4.0.png)](docs/assets/readme-v1/explore-1.4.0.png)
+   [![OAH v1.5.0 Explore on macOS after reviewing the public Ponytail skill folder. The review passed, its MIT license is eligible and the source commit is pinned.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **Find installed copies and check for updates.** **Installed** shows copies in the open project and your user
    folders, with the agent, scope and path for each copy. Choose an agent to see its own skills and shared skills.
    **Refresh inventory** rereads those folders. For an eligible
    OAH-managed project copy, select **Check for update** to review the upstream revision. When a compatible new
    revision passes review, read the result, acknowledge any warnings and select **Apply update** to confirm.
 
-   [![OAH v1.4.0 Installed on macOS, filtered to Codex. The ponytail Codex Project row shows its project path, Check for update, the Up to date result and Manage…, below Refresh inventory.](docs/assets/readme-v1/installed-1.4.0.png)](docs/assets/readme-v1/installed-1.4.0.png)
+   [![OAH v1.5.0 Installed using a sample inventory, filtered to Codex. The ponytail project skill shows its path, Check for update and Manage.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
+
+   *Installed with a sample inventory.*
 
 4. **Register or remove an existing skill.** In **Installed**, open **Manage…** next to the skill. Use **Register Git source**
    to review a GitHub folder or `SKILL.md` link. A Claude Code or Codex project copy that matches the reviewed files
@@ -153,18 +173,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/open-agent-harness-v1.4.1.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.4.1/open-agent-harness-v1.4.1.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.4.1
+oah 1.6.0
 ```
 
 ### Alternative: initialize a separate project with the source CLI
@@ -213,7 +233,7 @@ oah skills install ponytail --project --target codex
 Use `oah skills update --project --check` to check for updates and `oah skills update --project` to apply updates
 to OAH toolkit copies tracked in that project. The install targets are `claude`, `codex` and `both`. [Toolkit commands](docs/toolkit.md#commands)
 
-v1.4.1 ships with no qualified host profile for managed worker delivery. `oah skills find --task` needs
+v1.6.0 ships with no qualified host profile for managed worker delivery. `oah skills find --task` needs
 that profile to create the needs file used by `oah skills select --needs FILE --review REVIEW_ID`.
 [Managed delivery requirements](docs/skills-and-capabilities.md#required-managed-delivery)
 
@@ -267,7 +287,7 @@ The project tools and the full Python source CLI help you trace which files, che
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-v1-dark.svg">
-  <img src="docs/assets/how-it-works-v1-light.svg" alt="Describe a change. The installed rules guide intent, scope, leases and impact checks. Assigned agents build, review and fix. Gates record checks and the wiki keeps decisions. You answer when a decision is needed and confirm landing. Jev is optional. Guided design uses Claude Code and the Python source CLI." width="100%">
+  <img src="docs/assets/how-it-works-v1-light.svg" alt="Describe a change. The installed rules guide intent, scope, leases and impact checks. Assigned agents build, review and fix. Gates record checks and the wiki keeps decisions. You answer when a decision is needed and confirm landing. Jev is optional. Guided design uses your chosen agent and the Python source CLI." width="100%">
 </picture>
 
 In the full source CLI workflow, the rules installed by `oah init` and each command’s next-step message guide the agent
@@ -279,7 +299,8 @@ your answer when a problem repeats or a design decision is needed. A round limit
 
 Ask “Is the review done?” or “Did all the gates pass?” Inspect the result and confirm before it lands in your
 project's main branch. The [CLI walkthrough](docs/how-it-works.md) shows the underlying commands.
-Start or resume a [guided design conversation in Claude Code](docs/skills-and-capabilities.md#guided-design) with the Python source CLI.
+Start or resume a [guided design conversation](docs/skills-and-capabilities.md#guided-design) in your chosen agent
+with the Python source CLI.
 
 ## New in v0.4.0
 

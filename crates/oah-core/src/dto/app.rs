@@ -56,6 +56,7 @@ pub struct SettingsDto {
 pub struct UiDto {
     /// `auto`, `light` or `dark`.
     pub theme: String,
+    pub language: String,
     pub quick_start_dismissed: bool,
 }
 

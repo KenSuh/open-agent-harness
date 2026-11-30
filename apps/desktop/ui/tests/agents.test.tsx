@@ -1,9 +1,10 @@
 // 한국어: 에이전트 목록·읽기 전용 화면·다시 확인·포커스 겹침·구독 수명 테스트 (공유 DTO 표본과 가짜 전송 계층 사용 — 네이티브 통합 아님).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { AgentStatusDto } from "../src/contract";
+import type { AgentStatusDto, Capabilities } from "../src/contract";
 import { button, byText, click, emit, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAgents, type FakeTransport } from "./support/fakeTransport";
+import { syntheticAgentList, syntheticAgents, syntheticOpenCodeChecked } from "./support/synthetic";
 
 afterEach(async () => {
   await unmount();
@@ -23,6 +24,20 @@ const rosterButton = (name: string) => {
   return found;
 };
 const reads = (t: FakeTransport) => t.calls.filter((call) => call === "agents_list").length;
+/** The state of a roster row or an agent card in words. The symbol beside them is decoration. */
+const statusWords = (scope: Element | null | undefined) => scope?.querySelector(".status-words")?.textContent;
+const cardOf = (id: string) => document.querySelector(`article.agent-card[data-agent="${id}"]`);
+/** One capability row: core's state, OAH's support in words, and what this check found on this computer. */
+const capability = (card: Element | null | undefined, key: keyof Capabilities) => {
+  const row = card?.querySelector(`[data-capability="${key}"]`);
+  return {
+    state: row?.getAttribute("data-state"),
+    support: row?.querySelector("td")?.textContent,
+    found: row?.querySelector(".capability-evidence")?.textContent,
+  };
+};
+/** The cell of a capability this check does not look at: a dash for the eye, words for a screen reader. */
+const NOT_LOOKED_AT = "—Not part of this check";
 
 /** Mounts the app and lets its first probe finish with `list` in the cache. */
 async function loaded(list: AgentStatusDto[] = SAMPLES) {
@@ -44,11 +59,17 @@ describe("initial load", () => {
     t.agents = SAMPLES;
     await emit(() => t.emitProbe({ event: "progress", data: { phase: "probe-agents", done: 2, total: 7 } }));
     await emit(() => t.emitProbe({ event: "done", data: SAMPLES }));
-    const installed = Array.from(document.querySelectorAll("section.roster .roster-list li")).map((li) => li.textContent);
-    expect(installed).toEqual(["Claude Code!", "Codex✕", "Copilot CLI?"]);
-    expect(document.querySelector('[role="img"][aria-label="Not signed in"]')).not.toBeNull();
-    expect(document.querySelector('[role="img"][aria-label="Check failed"]')).not.toBeNull();
-    expect(document.querySelector('[role="img"][aria-label="Sign-in unknown"]')).not.toBeNull();
+    // Each installed agent says its state in words; the symbol only repeats them and is hidden from screen readers.
+    const installed = Array.from(document.querySelectorAll("section.roster .roster-list li")).map((li) => [
+      li.querySelector(".roster-name")?.textContent,
+      statusWords(li),
+    ]);
+    expect(installed).toEqual([["Claude Code", "Check failed"], ["Codex", "Not signed in"], ["Copilot CLI", "Sign-in unknown"]]);
+    expect(document.querySelector("section.roster .roster-heading")?.textContent).toBe("Installed (3)");
+    expect(document.querySelector("section.roster .roster-list")?.getAttribute("aria-labelledby"))
+      .toBe(document.querySelector("section.roster .roster-heading")?.id);
+    expect(document.querySelectorAll("section.roster .sign-in-mark")).toHaveLength(3);
+    expect(document.querySelectorAll('section.roster .sign-in-mark:not([aria-hidden="true"])')).toHaveLength(0);
     // The initial check reports through the roster, not a toast.
     expect(toastText()).toBe("");
   });
@@ -157,7 +178,8 @@ describe("read-only Agents view and navigation", () => {
     await click(rosterButton("OpenCode"));
     const card = byText("h2", "OpenCode")?.closest("article");
     expect(card?.textContent).toContain("This check may start OpenCode’s background service.");
-    expect(card?.textContent).toMatch(/Read model\s*On request/);
+    expect(capability(card, "model_read").found).toBe("On request");
+    expect(capability(card, "sign_in").found).toBe("Saved connections: on request");
     expect(t.probeRequests).toEqual([{ sign_in: true, focus: true }]);
 
     await click(button("Check OpenCode details"));
@@ -166,10 +188,13 @@ describe("read-only Agents view and navigation", () => {
     t.agents = [{ ...openCode, opencode: { checked: true, saved_connections: 4, default_model: "provider/model" } }];
     await emit(() => t.emitProbe({ event: "done", data: t.agents }));
 
-    expect(card?.querySelector(".agent-status")?.textContent).toBe("Connections found");
-    expect(card?.textContent).toContain("4 saved provider connections. Live sign-in is unverified.");
+    // Saved connections are saved settings: the status stays "Sign-in unknown" and nothing reads as a sign-in.
+    expect(statusWords(card)).toBe("Sign-in unknown");
+    expect(card?.querySelector('[data-fact="saved-connections"]')?.textContent)
+      .toBe("4 saved provider connections. They are saved settings, not a live sign-in.");
     expect(card?.textContent).toMatch(/Default model\s*provider\/model/);
-    expect(card?.textContent).toMatch(/Set model\s*Model changes unverified/);
+    expect(capability(card, "model_read").found).toBe("provider/model");
+    expect(capability(card, "model_write")).toEqual({ state: "unknown", support: "Not verified", found: NOT_LOOKED_AT });
     expect(t.calls).not.toContain("skills_installed");
 
     await click(button("View installed skills"));
@@ -189,17 +214,25 @@ describe("read-only Agents view and navigation", () => {
     expect(cards).toHaveLength(1);
     const card = cards[0]!;
     expect(card.querySelector("h2")?.textContent).toBe("Codex");
-    expect(card.querySelector(".agent-status")?.textContent).toBe("Not signed in");
-    expect(card.textContent).toMatch(/Signed out/);
+    // Installation and sign-in are two statements.
+    expect(card.querySelector(".agent-install")?.textContent).toBe("Installed");
+    expect(statusWords(card)).toBe("Not signed in");
+    expect(card.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Not signed in. A live check on this computer found no sign-in.");
     expect(card.querySelector("code")?.textContent).toBe("codex login");
     expect(card.textContent).toMatch(/codex-cli 0\.163\.0/);
-    expect(card.textContent).toMatch(/Skill links\s*Not checked/);
-    expect(card.textContent).toMatch(/Detect install\s*Verified/);
+    expect(capability(card, "skills_link")).toEqual({ state: "unknown", support: "Not verified", found: NOT_LOOKED_AT });
+    expect(capability(card, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: codex-cli 0.163.0" });
+    // One agent on the page: its capability table is open.
+    expect(card.querySelector<HTMLDetailsElement>("details.capability-details")?.open).toBe(true);
     // Read-only: no control changes an agent.
     expect(card.querySelector("button, input, select")).toBeNull();
 
     await click(button("← All agents"));
     expect(document.querySelectorAll("article.agent-card")).toHaveLength(4);
+    // Several agents on the page: each table is one click away, and its summary already gives the count.
+    const tables = Array.from(document.querySelectorAll<HTMLDetailsElement>("details.capability-details"));
+    expect(tables.map((table) => table.open)).toEqual([false, false, false, false]);
+    expect(tables[1]?.querySelector("summary")?.textContent).toBe("What OAH can do with Codex: 2 of 8 verified");
     expect(rosterButton("Agents").getAttribute("aria-current")).toBe("page");
     expect(rosterButton("Codex").getAttribute("aria-current")).toBeNull();
     await click(button("Explore"));
@@ -212,7 +245,10 @@ describe("read-only Agents view and navigation", () => {
     await loaded();
     await click(rosterButton("Claude Code"));
     const card = document.querySelector("article.agent-card")!;
-    expect(card.querySelector(".agent-status")?.textContent).toBe("Check failed");
+    expect(statusWords(card)).toBe("Check failed");
+    // The check found the command; it could not finish. Installed stays installed.
+    expect(card.querySelector(".agent-install")?.textContent).toBe("Installed");
+    expect(card.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Not confirmed. The live check gave no result this time.");
     expect(card.querySelector(".agent-problem")?.textContent).toMatch(/OAH_AGENT_PROBE_FAILED/);
     expect(card.textContent).toMatch(/timed out after 10s/);
     expect(card.textContent).toMatch(/Run the agent's command in a terminal/);
@@ -379,7 +415,7 @@ describe("manual rescan", () => {
     expect(document.querySelector('[aria-label="Agent check"]')).toBeNull();
     expect(button("↻ Rescan agents").disabled).toBe(false);
     expect(toastText()).toMatch(/Agents checked: 1 agent\(s\)\./);
-    expect(document.querySelector('[role="img"][aria-label="Signed in"]')).not.toBeNull();
+    expect(statusWords(roster())).toBe("Signed in");
   });
 
   it("cancels its own check by task id and keeps the cached list", async () => {
@@ -426,8 +462,8 @@ describe("focus probe and rescan overlap", () => {
     await emit(() => t.emitProbe({ event: "done", data: newer }));
     await emit(() => rescanRead.resolve(newer));
     await emit(() => focusRead.resolve(SAMPLES));
-    const marks = Array.from(document.querySelectorAll("section.roster .sign-in-mark")).map((m) => m.getAttribute("aria-label"));
-    expect(marks).toEqual(["Signed in"]);
+    const words = Array.from(document.querySelectorAll("section.roster .roster-list .status-words")).map((m) => m.textContent);
+    expect(words).toEqual(["Signed in"]);
     expect(document.querySelectorAll("article.agent-card")).toHaveLength(1);
     expect(document.querySelector('[aria-label="Agent check"]')).toBeNull();
   });
@@ -495,11 +531,109 @@ describe("agents-changed subscription lifetime", () => {
   });
 });
 
+describe("installation, sign-in and what OAH can do are told apart", () => {
+  const KEYS: Array<keyof Capabilities> = [
+    "detect", "sign_in", "skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update",
+  ];
+
+  /** Loads the list and opens the Agents page with every card on it. */
+  async function allAgents(list: AgentStatusDto[]) {
+    const t = await loaded(list);
+    await click(rosterButton("Agents"));
+    return t;
+  }
+
+  it("counts finding an agent as proof of its install row only, and upgrades nothing else", async () => {
+    await allAgents(syntheticAgentList);
+    // Gemini CLI: found on this computer, while OAH's registry certifies none of the eight. Finding it is the
+    // evidence for Detect install here, so that row and the count agree with "Found"; nothing else is upgraded.
+    expect(KEYS.map((key) => syntheticAgents.gemini.capabilities[key])).toEqual(KEYS.map(() => "unknown"));
+    const gemini = cardOf("gemini");
+    expect(gemini?.querySelector(".agent-install")?.textContent).toBe("Installed");
+    expect(statusWords(gemini)).toBe("Sign-in unknown");
+    expect(statusWords(rosterButton("Gemini CLI"))).toBe("Sign-in unknown");
+    expect(gemini?.textContent).toContain("Found on this computer.");
+    expect(capability(gemini, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: 0.71.1" });
+    expect(gemini?.querySelector('[data-capability="detect"]')?.getAttribute("data-recorded")).toBe("unknown");
+    expect(capability(gemini, "sign_in")).toEqual({ state: "unknown", support: "Not verified", found: "No live result" });
+    expect(gemini?.querySelector('[data-fact="sign-in"]')?.textContent).toMatch(/^OAH cannot check sign-in for Gemini CLI\. It is installed/);
+    expect(gemini?.querySelector(".capability-details summary")?.textContent).toBe("What OAH can do with Gemini CLI: 1 of 8 verified");
+    expect(KEYS.map((key) => capability(gemini, key).support)).toEqual([
+      "Verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified",
+    ]);
+    // Copilot CLI: not on this computer, though OAH has a verified way to look for it.
+    const copilot = cardOf("copilot");
+    expect(copilot?.querySelector(".agent-install")?.textContent).toBe("Not installed");
+    expect(copilot?.querySelector(".agent-status")).toBeNull();
+    expect(capability(copilot, "detect")).toEqual({ state: "verified", support: "Verified", found: "Not found" });
+    expect(capability(copilot, "sign_in").found).toBe(NOT_LOOKED_AT);
+    expect(copilot?.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Not checked: the agent is not installed.");
+    // Claude Code: only a live result reads as signed in.
+    const claude = cardOf("claude");
+    expect(statusWords(claude)).toBe("Signed in");
+    expect(capability(claude, "sign_in")).toEqual({ state: "verified", support: "Verified", found: "Signed in" });
+    expect(claude?.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Signed in. A live check on this computer confirmed it.");
+  });
+
+  it("gives all eight capabilities for every agent and words only a found agent's install row above the registry", async () => {
+    const list = syntheticAgentList.map((agent): AgentStatusDto =>
+      agent.id === "antigravity"
+        ? { ...agent, capabilities: { ...agent.capabilities, hook_prompt: "none", pack_update: "none" } }
+        : agent,
+    );
+    await allAgents(list);
+    const words = { verified: "Verified", unknown: "Not verified", none: "Not supported" } as const;
+    for (const agent of list) {
+      const card = cardOf(agent.id)!;
+      const rows = Array.from(card.querySelectorAll("[data-capability]"));
+      expect(rows.map((row) => row.getAttribute("data-capability")), agent.id).toEqual(KEYS);
+      // The one row a check on this computer can prove is Detect install, and only by finding the agent.
+      const expected = (key: keyof Capabilities) => (key === "detect" && agent.installed ? "verified" : agent.capabilities[key]);
+      for (const key of KEYS) {
+        const shown = capability(card, key);
+        expect(shown.state, `${agent.id}.${key}`).toBe(expected(key));
+        expect(shown.support, `${agent.id}.${key}`).toBe(words[expected(key)]);
+        expect(card.querySelector(`[data-capability="${key}"]`)?.getAttribute("data-recorded"), `${agent.id}.${key}`)
+          .toBe(agent.capabilities[key]);
+      }
+      // Every row says what the capability is, in a sentence.
+      expect(rows.every((row) => (row.querySelector(".capability-meaning")?.textContent ?? "").endsWith("."))).toBe(true);
+      const verified = KEYS.filter((key) => expected(key) === "verified").length;
+      expect(card.querySelector(".capability-details summary")?.textContent).toContain(`${verified} of 8 verified`);
+    }
+    const legend = Array.from(cardOf("antigravity")!.querySelectorAll(".capability-legend dt")).map((term) => term.textContent);
+    expect(legend).toEqual(["Verified", "Not verified", "Not supported", "—"]);
+    expect(cardOf("antigravity")?.querySelector(".capability-legend")?.textContent)
+      .toContain("It does not act on it and does not claim that it works.");
+  });
+
+  it("keeps OpenCode's saved connections apart from a sign-in before and after the on-request check", async () => {
+    const t = await allAgents(syntheticAgentList);
+    expect(statusWords(cardOf("opencode"))).toBe("Sign-in unknown");
+    expect(cardOf("opencode")?.querySelector('[data-fact="saved-connections"]')?.textContent)
+      .toBe("Not read yet. Check OpenCode details reads them.");
+    await click(button("Check OpenCode details"));
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode" ? syntheticOpenCodeChecked : agent));
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    const card = cardOf("opencode");
+    expect(statusWords(card)).toBe("Sign-in unknown");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("Sign-in unknown");
+    expect(capability(card, "sign_in")).toEqual({
+      state: "unknown",
+      support: "Not verified",
+      found: "4 saved connections, not a live sign-in",
+    });
+    expect(capability(card, "model_read").found).toBe("No default model reported");
+    expect(card?.textContent).not.toMatch(/Connections found|Signed in/);
+    expect(syntheticAgents.opencode.sign_in).toBe("unknown");
+  });
+});
+
 describe("existing pages keep working beside the roster", () => {
   it("keeps the section buttons and their pages", async () => {
     await loaded();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Settings"]);
+    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Project Tools", "Settings"]);
     await click(button("Installed"));
     expect(document.querySelector("h1")?.textContent).toBe("Installed");
     expect(byText("p", /No skills installed in your user folders/)).not.toBeNull();

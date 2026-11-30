@@ -113,6 +113,7 @@ fn settings_samples() {
             wiki_index: Default::default(),
             ui: UiDto {
                 theme: String::from("dark"),
+                language: String::from("auto"),
                 quick_start_dismissed: true,
             },
         },

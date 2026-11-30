@@ -676,12 +676,20 @@ fn settings_set_changes_only_the_ui_keys_and_records_its_write() {
     fs::create_dir_all(fixture.oah_home()).unwrap();
     let original = "# mine\n[automation]\nlevel = \"recommend-only\"\n\n[later]\nkept = true\n";
     fs::write(fixture.settings(), original).unwrap();
+    assert_eq!(
+        with_ctx(&fixture, |ctx| app::settings_get(ctx, Empty {}))
+            .unwrap()
+            .ui
+            .language,
+        "auto"
+    );
     let saved = with_ctx(&fixture, |ctx| {
         app::settings_set(
             ctx,
             SettingsSetReq {
                 edits: vec![
                     edit("ui.theme", SettingValue::Text(String::from("dark"))),
+                    edit("ui.language", SettingValue::Text(String::from("ko"))),
                     edit("ui.quick_start_dismissed", SettingValue::Bool(true)),
                 ],
             },
@@ -693,6 +701,7 @@ fn settings_set_changes_only_the_ui_keys_and_records_its_write() {
         wiki_index: Default::default(),
         ui: UiDto {
             theme: String::from("dark"),
+            language: String::from("ko"),
             quick_start_dismissed: true,
         },
     };
@@ -712,7 +721,7 @@ fn settings_set_changes_only_the_ui_keys_and_records_its_write() {
         .unwrap();
     let mut keys: Vec<&str> = ui.keys().collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["quick_start_dismissed", "theme"]);
+    assert_eq!(keys, ["language", "quick_start_dismissed", "theme"]);
     assert_eq!(
         with_ctx(&fixture, |ctx| app::settings_get(ctx, Empty {})).unwrap(),
         expected
@@ -753,6 +762,10 @@ fn settings_outside_the_owned_tables_or_with_bad_values_are_refused_without_a_wr
     }
     let blue = refused("ui.theme", SettingValue::Text(String::from("blue")));
     assert_eq!(blue.code(), "OAH_CONFIG_INVALID");
+    let unsupported_language = refused("ui.language", SettingValue::Text(String::from("ja")));
+    assert_eq!(unsupported_language.code(), "OAH_CONFIG_INVALID");
+    let non_text_language = refused("ui.language", SettingValue::Bool(true));
+    assert_eq!(non_text_language.code(), "OAH_CONFIG_INVALID");
     let text_flag = refused(
         "ui.quick_start_dismissed",
         SettingValue::Text(String::from("yes")),
@@ -766,6 +779,7 @@ fn settings_outside_the_owned_tables_or_with_bad_values_are_refused_without_a_wr
     let defaults = with_ctx(&fixture, |ctx| app::settings_get(ctx, Empty {})).unwrap();
     assert_eq!(defaults.automation_level, "auto-safe");
     assert_eq!(defaults.ui.theme, "auto");
+    assert_eq!(defaults.ui.language, "auto");
     assert!(!defaults.ui.quick_start_dismissed);
 }
 

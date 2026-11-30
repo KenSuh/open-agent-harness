@@ -9,15 +9,23 @@
 
 ## 안내형 설계
 
-macOS의 Claude Code와 [Python 소스 CLI](install-macos.md)로 진행한다. Git 프로젝트에서 설계를 보관할
-브랜치를 연다. 새 프로젝트라면 `oah init`을 실행한다. 초기화한 프로젝트는 OAH를 업데이트한 뒤
-`oah rules sync`를 실행한다.
+프로젝트 전체의 범위, 권한, 데이터 모델, DB와 언어를 정한 뒤 기능 설계와 패킷을 구현 담당에게
+넘긴다. 데스크톱 앱 **팀 워크플로**의 **프로젝트 문답형 설계**에서 이번 대화에 쓸 에이전트를 고른다.
+**시작 요청 복사** 또는 **이어 가기 요청 복사**를 누른 뒤 해당 에이전트의 프로젝트 세션에 붙여 넣는다.
+에이전트가 Git 작업 폴더와 Python 소스 CLI([macOS](install-macos.md), [Windows](install-windows.md))를
+사용할 수 있게 한다. 설계를 보관할 브랜치를 열고, 새 프로젝트에서는 `oah init`을 실행한다.
+이미 초기화한 프로젝트에서는 `oah rules sync`를 실행한다.
+세션에서 `oah design --help`로 명령을 확인한다. 데스크톱 CLI가 먼저 실행된다면 소스 CLI를 설치한
+Python 환경에서 `python -m oah design --help`로 확인한다. 아래 단계의 명령에도 같은
+`python -m oah`를 사용한다.
 
-프로젝트에 `grilling` 스킬이 있으면 그 사본을 쓴다. 없다면 설치한 OAH 릴리스의 소스 경로를
-`OAH_KIT_DIR`에 지정하고 프로젝트 스킬을 설치한다.
+원하면 `grilling`처럼 검토한 외부 문답 스킬을 사용할 수 있다.
+**탐색**에서 GitHub 스킬 폴더를 검토한다. 설치된 스킬을 쓰거나 검토한 로컬 `SKILL.md`를
+에이전트가 읽도록 요청한다. 예를 들어 Codex용 공개 팩을 설치하려면 설치한 OAH
+릴리스의 소스 경로를 `OAH_KIT_DIR`에 지정한다. Claude Code에는 `--target claude`를 사용한다.
 
 ```sh
-OAH_KIT_DIR="/path/to/oah-source" oah skills install mattpocock-skills --project --target claude
+OAH_KIT_DIR="/path/to/oah-source" oah skills install mattpocock-skills --project --target codex
 ```
 
 설치 프로그램은 로컬 키트 캐시를 먼저 확인하고, 해당 키트가 캐시에 없으면 지정한 릴리스 소스를 쓴다.
@@ -31,21 +39,23 @@ oah design project add field-team --title "현장팀"
 oah design new field-team equipment-booking --title "장비 예약" --file draft.md --part request=request.md
 ```
 
-프로젝트에서 Claude Code를 열고 “설계부터 하자. 프로젝트 ID는 `field-team`이고 설계 ID는
-`equipment-booking`이야”라고 말한다. Claude는 프로젝트 규칙에 따라 `grilling`을 읽고 저장된
-설계를 확인한 뒤, 미결 질문 하나와 추천 답을 제시한다. 모르는 항목은 미결로 둘 수 있다.
+프로젝트 ID와 설계 ID를 알려 준다. 에이전트가 안내형 설계 규칙을 이미 읽었다면 “설계부터 하자.
+프로젝트 ID는 `field-team`이고 설계 ID는 `equipment-booking`이야”라고 요청해도 된다.
+에이전트는 저장된 설계를 읽고 미결 질문 하나와 추천 답을 제시한다. 검토한 문답 스킬을
+골랐다면 그 스킬을 따른다. PostgreSQL이나 RBAC·ABAC에 관해서는 검토한 자료를 참고할 수 있다.
+결정은 단계별 확인 항목에 연결한다. 모르는 항목은 미결로 둘 수 있다.
 보류할 때는 사유와 다시 확인할 시점을 기록한다. 선택적으로 적용되는 단계는 사유와 함께
 해당 없음으로 둘 수 있다.
 
-중간에 멈출 때 확인한 답과 미결 항목을 저장해 달라고 한다. Claude는
+중간에 멈출 때 확인한 답과 미결 항목을 저장해 달라고 한다. 에이전트는
 `oah design status PROJECT DESIGN --json`에서 읽은 현재 리비전과 digest를 사용해 초안을 저장한다.
 단계별 확인 항목은 커버리지 편집을 미리 본 뒤 출력된 저장 명령으로 기록한다. 그 사이 다른 저장이 있었다면
 현재 설계를 다시 읽고 변경을 맞춘 뒤 재시도한다. 위키 페이지에서도 저장한 리비전을 볼 수 있다.
 
 새 세션에서는 “저장한 `field-team`의 `equipment-booking` 설계를 이어가자”라고 말한다.
-Claude는 `oah design coverage PROJECT DESIGN --next`로 다음 단계를 읽는다.
+에이전트는 `oah design coverage PROJECT DESIGN --next`로 다음 단계를 읽는다.
 `oah design coverage PROJECT DESIGN --revision N --check`가 통과하면 전체 초안을 검토하고 해당
-리비전을 별도로 승인한다. Claude는 그 리비전과 digest로 `oah design accept`를 실행한다.
+리비전을 별도로 승인한다. 에이전트는 그 리비전과 digest로 `oah design accept`를 실행한다.
 구현을 요청하면 `oah design check PROJECT DESIGN --revision N --digest DIGEST --accepted`로 같은
 승인을 확인한 뒤 `oah packet new TASK --design PROJECT/DESIGN --design-revision N`을 실행한다.
 작업 지시가 같은 승인 리비전과 digest를 가리키는지 확인한다. 승인이 바뀌었다면 검사한 어느

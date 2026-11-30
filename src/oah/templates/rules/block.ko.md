@@ -4,7 +4,7 @@
 
 **리드 초안.** 작성 전 `oah recommend --kind design --task <task> --request-file <요청파일>`을 실행하고, 결과의 `oah-<tier>`에 초안을 맡긴다. 패킷은 `--kind packet`을 쓴다.
 
-**안내형 설계(Claude Code 리드, Python CLI).** 설계를 시작하거나 이어 달라는 요청 시 프로젝트 `grilling`을 읽고 `oah design show PROJECT DESIGN`, `oah design coverage PROJECT DESIGN --next`를 실행한다. 미결 질문 하나와 추천 답을 제시하고 기다린다. 저장 요청 시 현재 리비전과 digest로 `oah design save`에 답과 미결을 기록한다. 저장 전 `coverage edit`으로 미리 본다.
+**안내형 설계(Python CLI).** 검토한 문답 스킬을 골랐다면 읽는다. 저장한 설계는 `oah design show PROJECT DESIGN`, `oah design coverage PROJECT DESIGN --next`로 이어간다. 미결 질문 하나와 추천 답을 제시하고 기다린다. 요청 시 `coverage edit`을 미리 보고 현재 리비전과 digest로 `oah design save`를 실행한다.
 
 - `deferred`: `reason`, `impact`, `resolve_by`, 빈 `answer_refs`.
 - 선택 단계: `set-applicability`, `value`는 `not-applicable`, `reason`.

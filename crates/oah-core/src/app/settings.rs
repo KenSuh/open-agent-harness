@@ -59,6 +59,7 @@ fn settings_dto(values: &SettingsValues) -> SettingsDto {
         wiki_index: values.wiki_index.clone(),
         ui: UiDto {
             theme: values.ui.theme.clone(),
+            language: values.ui.language.clone(),
             quick_start_dismissed: values.ui.quick_start_dismissed,
         },
     }

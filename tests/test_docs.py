@@ -12,6 +12,7 @@ from typing import Final
 from unittest.mock import patch
 
 from tests.helpers import make_tmp_dir
+from oah import __version__
 from oah.toolkit import update
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -362,6 +363,22 @@ class AccuracyTest(unittest.TestCase):
 
 
 class ReadmeLanguageTest(unittest.TestCase):
+    def test_download_badges_target_the_current_desktop_installers(self) -> None:
+        installer = read(REPO / "install/install.sh")
+        repository, = re.findall(r"(?m)^REPOSITORY='([^']+)'$", installer)
+        downloads = f"{repository}/releases/download/v{__version__}"
+        expected = [
+            (f"{downloads}/OAH_{__version__}_aarch64.dmg", "macos"),
+            (f"{downloads}/OAH_{__version__}_x64-setup.exe", "windows"),
+        ]
+        for name in READMES:
+            with self.subTest(page=name):
+                links = re.findall(
+                    r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows)\.png"',
+                    read(REPO / name),
+                )
+                self.assertCountEqual(links, expected)
+
     def test_switch_row_sits_between_badges_and_title(self):
         for name, (current, other) in READMES.items():
             lines = read(REPO / name).splitlines()
@@ -851,15 +868,18 @@ class BannerTest(unittest.TestCase):
                     visible = " ".join(" ".join(t.itertext()) for t in overview.findall(f".//{SVG}text"))
                     for phrase in ("Claude Code", "Codex CLI", "TypeSafe Jev", "oah init"):
                         self.assertIn(phrase, visible)
-                    for phrase in (("안내형 설계", "질문 하나", "Python 소스 CLI") if language
+                    for phrase in (("프로젝트 문답형 설계", "질문 하나", "Python 소스 CLI") if language
                                    else ("GUIDED DESIGN", "one question", "Python source CLI")):
                         self.assertIn(phrase, visible)
 
     def test_desktop_start_names_the_first_session_ui_and_matches_its_source(self) -> None:
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
-        ui = ("Agents", "+ Open…", "Team Workflow", "Plan & Clarify", "Write Code", "Code Review", "Fix Issues",
-              "Rules", "Sync now", "Explore ·", "Installed", "Team Workflow →", "Project Tools", "Project Wiki",
-              "Impact Map", "Jev", "Claude Code", "Python")
+        ui = {
+            "": ("Agents", "Open Project…", "Team Workflow", "planning, coding, review and fixes", "Rules",
+                 "Sync now", "Explore · Installed", "Project Tools", "Project Wiki", "Impact Map", "Jev"),
+            "-ko": ("에이전트", "프로젝트 열기…", "팀 워크플로", "설계·구현·리뷰·수정", "규칙", "지금 동기화",
+                    "탐색 · 설치됨", "프로젝트 도구", "위키", "영향 지도", "Jev"),
+        }
         for language in ("", "-ko"):
             for theme in ("light", "dark"):
                 name = f"desktop-start{language}-{theme}"
@@ -876,10 +896,10 @@ class BannerTest(unittest.TestCase):
                                              ("rules", "tools", True)})
                     lines = [" ".join("".join(t.itertext()).split()) for t in export.findall(f".//{SVG}text")]
                     visible = " ".join(lines)
-                    for label in ui:
+                    for label in ui[language]:
                         self.assertIn(label, visible)
                     # Narrow enough that 16px names and 12px detail stay readable near 390 CSS px.
-                    self.assertLessEqual(float(export.get("viewBox").split()[2]), 560)
+                    self.assertLessEqual(float(export.attrib["viewBox"].split()[2]), 560)
                     source = read(ASSETS / "diagrams" / f"{name}.html")
                     match = re.search(r"<svg\b.*?</svg>", source, re.DOTALL)
                     if match is None:
@@ -892,7 +912,7 @@ class BannerTest(unittest.TestCase):
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
         stems = {stem for stems in DIAGRAM_PAGES.values() for stem in stems if stem.startswith("how-it-works")}
         for stem in sorted(stems):
-            label, cli = ("안내형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("GUIDED DESIGN", "Python source CLI")
+            label, cli = ("프로젝트 문답형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("PROJECT GUIDED DESIGN", "Python source CLI")
             for theme in ("light", "dark"):
                 name = f"{stem}-{theme}"
                 with self.subTest(asset=name):
@@ -904,7 +924,7 @@ class BannerTest(unittest.TestCase):
                     editable = ET.fromstring(match.group())
                     exported_text = [" ".join("".join(node.itertext()).split())
                                      for node in export.iter() if node.tag in text_elements]
-                    self.assertIn(f"{label} · CLAUDE CODE", exported_text)
+                    self.assertIn(label, exported_text)
                     self.assertIn(cli, " ".join(exported_text))
                     self.assertEqual(exported_text, [" ".join("".join(node.itertext()).split())
                                                      for node in editable.iter() if node.tag in text_elements])

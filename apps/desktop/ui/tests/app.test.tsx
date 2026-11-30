@@ -1,7 +1,7 @@
 // 한국어: App 렌더링·키보드·로딩/오류·설정 동작 테스트 (독립 테스트 전송 계층 사용 — 네이티브 통합 동작 아님).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { button, byText, click, emit, mount, press, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, press, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleAppInfo, sampleProject } from "./support/fakeTransport";
 import type { NoticeDto, ProjectDto } from "../src/contract";
 
@@ -17,7 +17,7 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Settings"]);
+    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Project Tools", "Settings"]);
     expect(document.querySelector("h1")?.textContent).toBe("Explore");
     expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
     await click(button("Installed"));
@@ -83,7 +83,7 @@ describe("startup notices from app_info", () => {
     await mount(<App transport={t} />);
     expect(warningItems()).toHaveLength(1);
     expect(warningItems()[0]?.textContent).toMatch(/OAH keeps working with the previous copy\./);
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(warningItems()).toHaveLength(1);
     expect(byText("li", /OAH_PROJECT_NOTE/)).not.toBeNull();
     await emit(() => t.emitScan({ scope: "all", keys: [] }));
@@ -105,12 +105,42 @@ describe("project open", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector(".project-name")?.textContent).toBe("No project open");
     t.override.projectOpenDialog = async () => null;
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(document.querySelector(".project-name")?.textContent).toBe("No project open");
     t.override.projectOpenDialog = async () => sampleProject;
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(document.querySelector(".project-name")?.textContent).toBe("app");
-    expect(document.querySelector(".project-card")?.textContent).toMatch(/Git work tree · config: legacy/);
+    const card = document.querySelector(".project-card");
+    expect(card?.querySelector("h2")?.textContent).toBe("app");
+    expect(card?.querySelector(".chip")?.textContent).toBe("Git work tree");
+    expect(card?.querySelector("code")?.textContent).toBe(sampleProject.root);
+    expect(card?.querySelector("[data-config]")?.getAttribute("data-config")).toBe("legacy");
+  });
+
+  it("says which project is current, offers the open action where a page needs one, and turns it into a switch", async () => {
+    const t = createFakeTransport();
+    await mount(<App transport={t} />);
+    expect(projectButton().textContent).toBe("Open Project…");
+    expect(document.querySelector(".project-context")?.textContent).toBe("No project open");
+    // A page that needs a project offers the same action where the person is looking, and reads nothing yet.
+    await click(button("Project Tools"));
+    const inPage = Array.from(document.querySelectorAll<HTMLButtonElement>(".empty-state button"));
+    expect(inPage.map((node) => node.textContent)).toEqual(["Open Project…"]);
+    expect(t.calls).not.toContain("project_tools_status");
+    await click(inPage[0]!);
+    expect(t.calls.filter((call) => call === "project_open_dialog")).toHaveLength(1);
+    const context = document.querySelector(".project-context");
+    expect(context?.textContent).toBe("Current projectappGit work tree");
+    expect(context?.querySelector(".project-name")?.getAttribute("title")).toBe(sampleProject.root);
+    expect(document.querySelector(".empty-state")).toBeNull();
+    expect(projectButton().textContent).toBe("Switch Project…");
+
+    // Switching goes through the same native picker; the context follows the project that was picked.
+    t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second-tree", kind: "folder" });
+    await click(projectButton());
+    expect(t.calls.filter((call) => call === "project_open_dialog")).toHaveLength(2);
+    expect(document.querySelector(".project-context")?.textContent).toBe("Current projectsecond-treePlain folder");
+    expect(document.querySelector(".project-card code")?.textContent).toBe("/example/second-tree");
   });
 
   it("surfaces an invalid project config without hiding the project", async () => {
@@ -129,7 +159,7 @@ describe("project open", () => {
       throw { code: "OAH_PROJECT_NOT_FOLDER", message: "Not a folder.", hint: null };
     };
     await mount(<App transport={t} />);
-    await click(button("+ Open…"));
+    await click(projectButton());
     expect(document.querySelector(".toast-stack")?.textContent).toMatch(/OAH_PROJECT_NOT_FOLDER: Not a folder\./);
   });
 });

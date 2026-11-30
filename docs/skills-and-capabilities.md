@@ -9,15 +9,24 @@ except the one search step that says it sends something.
 
 ## Guided design
 
-Use this workflow from Claude Code on macOS with the [Python source CLI](install-macos.md).
-In your Git project, switch to the branch where you will keep the design. Run `oah init` for a new
-project or `oah rules sync` after updating an initialized project.
+Use guided design to agree on a project's scope, access rules, data model, database and languages before
+handing feature designs and packets to the implementation team. In Desktop, open **Team Workflow** and
+choose the agent under **Project guided design** for this conversation. Select **Copy start request** or
+**Copy resume request**, then paste it in the agent's project session.
+Give the agent access to the Git worktree and the Python source CLI
+([macOS](install-macos.md), [Windows](install-windows.md)). Open the branch that will keep the design,
+then run `oah init` for a new project or `oah rules sync` in an initialized project.
+Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
+`python -m oah design --help` from the Python environment where you installed the source CLI. In the steps
+below, use that same `python -m oah` prefix for each command.
 
-If the project already has the `grilling` skill, use that copy. Otherwise, set `OAH_KIT_DIR` to the
-source directory for your OAH release and install the project skill.
+You can use a reviewed external interview skill such as `grilling`. Review GitHub skill folders in
+**Explore**, then use an installed copy or point the
+agent to a reviewed local `SKILL.md`. To install the published pack for Codex, point
+`OAH_KIT_DIR` to the source directory for your OAH release. For Claude Code, use `--target claude`.
 
 ```sh
-OAH_KIT_DIR="/path/to/oah-source" oah skills install mattpocock-skills --project --target claude
+OAH_KIT_DIR="/path/to/oah-source" oah skills install mattpocock-skills --project --target codex
 ```
 
 The installer checks the local kit cache first and uses the release source when that kit is absent
@@ -31,25 +40,29 @@ oah design project add field-team --title "Field team"
 oah design new field-team equipment-booking --title "Equipment booking" --file draft.md --part request=request.md
 ```
 
-Open Claude Code in the project and say “Let's design `equipment-booking` in `field-team`.” The project
-rules tell Claude to use `grilling`, look up the saved design and ask one open question with a recommendation.
+Give the agent your project and design IDs, such as `field-team` and `equipment-booking`. If the agent has
+already loaded the project's guided design instructions, “Let's design `equipment-booking` in `field-team`”
+also starts the conversation.
+The agent reads the saved design and asks one open question with a recommendation. It follows the
+reviewed interview skill if you chose one. You can consult reviewed references for PostgreSQL or
+role- and attribute-based access rules. The coverage record ties decisions to the checks they answer.
 You can say you do not know or ask to defer a decision. Record a reason and when to revisit a deferral.
 Use “not applicable” with a reason for a stage whose applicability is optional.
 
-Ask Claude to save the confirmed answers and open items when you pause. It reads the current revision
+Ask the agent to save the confirmed answers and open items when you pause. It reads the current revision
 and digest with `oah design status PROJECT DESIGN --json` and uses them to save the draft.
 To record the stage's checks, it previews a coverage edit and then runs the save command the preview prints.
 If someone saved in the meantime, reread the current design and reconcile the edits before retrying.
 The current revision and its wiki page show the saved result.
 
-In a fresh terminal session, say “Continue the saved `equipment-booking` design in `field-team`.”
-`oah design coverage PROJECT DESIGN --next` tells Claude where to resume.
+In a fresh agent session, say “Continue the saved `equipment-booking` design in `field-team`.”
+`oah design coverage PROJECT DESIGN --next` tells the agent where to resume.
 Review the full draft once `oah design coverage PROJECT DESIGN --revision N --check` succeeds. Approve
-that specific revision separately. Claude records the approval with `oah design accept` using its revision
-and digest. When you ask to implement it, Claude verifies the same approval with
+that specific revision separately. The agent records the approval with `oah design accept` using its revision
+and digest. When you ask to implement it, the agent verifies the same approval with
 `oah design check PROJECT DESIGN --revision N --digest DIGEST --accepted`, then creates the packet with
 `oah packet new TASK --design PROJECT/DESIGN --design-revision N`. It checks that the packet names the same
-accepted revision and digest. If the approval has changed, Claude asks which checked revision to implement.
+accepted revision and digest. If the approval has changed, the agent asks which checked revision to implement.
 If packet creation reports `OAH_DESIGN_UNJUDGED`, record the recommendation for the task with
 `oah recommend --kind design --task TASK --request-file request.md`.
 

@@ -32,3 +32,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 oah = ["templates/**/*"]
+"oah.impact" = ["*.cjs"]

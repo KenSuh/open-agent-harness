@@ -1,33 +1,46 @@
 // 한국어: 레이아웃 A(타이틀 바 + 레일 + 본문 + 토스트) 최상위 화면. 이번 슬라이스에 없는 기능의 컨트롤은 만들지 않는다.
 import { useEffect, useState } from "react";
-import type { AgentId, ErrorDto, ProjectDto, Theme } from "./contract";
+import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
-import { TeamWorkflow } from "./workflow";
+import { ProjectTools, TeamWorkflow } from "./workflow";
+import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
 import { ExploreView } from "./explore";
 import { InstalledView } from "./installed";
 import { AppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
+import { LanguageSettings } from "./language-settings";
+import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
-type Page = "explore" | "installed" | "team-workflow" | "settings";
+type Page = "explore" | "installed" | "team-workflow" | "project-tools" | "settings";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
 type View = { page: Page; skillsAgent?: AgentId } | { page: "agents"; agent: string | null };
 
-const PAGES: ReadonlyArray<{ id: Page; label: string }> = [
+const PAGES: ReadonlyArray<{ id: Page; label: MessageId }> = [
   { id: "explore", label: "Explore" },
   { id: "installed", label: "Installed" },
   { id: "team-workflow", label: "Team Workflow" },
+  { id: "project-tools", label: "Project Tools" },
   { id: "settings", label: "Settings" },
 ];
 
-const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
+const THEMES: ReadonlyArray<{ value: Theme; label: MessageId }> = [
   { value: "auto", label: "Auto" },
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
 ];
+
+const PROJECT_KIND: Record<ProjectDto["kind"], MessageId> = { git: "Git work tree", folder: "Plain folder" };
+
+const CONFIG_STATE: Record<ProjectDto["config"]["state"], MessageId> = {
+  missing: "No OAH settings file yet",
+  legacy: "Settings file in the OAH 0.4 format",
+  current: "Settings file is current",
+  invalid: "Settings file cannot be read",
+};
 
 function projectName(project: ProjectDto): string {
   const parts = project.root.split(/[\\/]/).filter(Boolean);
@@ -35,14 +48,21 @@ function projectName(project: ProjectDto): string {
 }
 
 function ErrorBox({ error, onRetry }: { error: ErrorDto; onRetry?: () => void }) {
+  const t = useT();
   return (
     <div className="error-box" role="alert">
-      <strong>{error.code}</strong>
-      <p>{error.message}</p>
-      {error.hint ? <p className="muted">{error.hint}</p> : null}
+      <strong translate="no">{error.code}</strong>
+      <p>
+        <CoreText text={error.message} />
+      </p>
+      {error.hint ? (
+        <p className="muted">
+          <CoreText text={error.hint} />
+        </p>
+      ) : null}
       {onRetry ? (
         <button type="button" onClick={onRetry}>
-          Retry
+          {t("Retry")}
         </button>
       ) : null}
     </div>
@@ -50,22 +70,26 @@ function ErrorBox({ error, onRetry }: { error: ErrorDto; onRetry?: () => void })
 }
 
 function RefreshStatus({ task, onCancel }: { task: RefreshTask; onCancel: (id: string) => void }) {
+  const t = useT();
   if (task.state !== "running") return null;
   const progress = task.progress;
-  const text = progress
-    ? `Refreshing (${progress.phase}) ${progress.done}${progress.total === null ? "" : ` / ${progress.total}`}`
-    : "Refreshing…";
+  const text = !progress
+    ? t("Refreshing…")
+    : progress.total === null
+      ? t("Refreshing ({phase}) {done}", { phase: progress.phase, done: progress.done })
+      : t("Refreshing ({phase}) {done} / {total}", { phase: progress.phase, done: progress.done, total: progress.total });
   return (
-    <div className="task-bar" role="status" aria-label="Refresh task">
+    <div className="task-bar" role="status" aria-label={t("Refresh task")}>
       <span>{text}</span>
       <button type="button" disabled={task.id === null} onClick={() => task.id && onCancel(task.id)}>
-        Cancel
+        {t("Cancel")}
       </button>
     </div>
   );
 }
 
 function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key: number) => void }) {
+  const t = useT();
   return (
     <div className="toast-stack" role="status" aria-live="polite" aria-atomic="false">
       {toasts.map((toast) => (
@@ -74,7 +98,7 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key: n
             <span>{toast.text}</span>
             {toast.hint ? <span className="muted"> {toast.hint}</span> : null}
           </div>
-          <button type="button" aria-label="Dismiss message" onClick={() => onDismiss(toast.key)}>
+          <button type="button" aria-label={t("Dismiss message")} onClick={() => onDismiss(toast.key)}>
             ×
           </button>
         </div>
@@ -83,22 +107,57 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key: n
   );
 }
 
-function AppInfoLine({ info, onRetry }: { info: Load<import("./contract").AppInfoDto>; onRetry: () => void }) {
-  if (info.status === "loading") return <p className="muted">Loading app information…</p>;
+function AppInfoLine({ info, onRetry }: { info: Load<AppInfoDto>; onRetry: () => void }) {
+  const t = useT();
+  if (info.status === "loading") return <p className="muted">{t("Loading app information…")}</p>;
   if (info.status === "error") return <ErrorBox error={info.error} onRetry={onRetry} />;
   const { version, os, cli } = info.value;
   return (
     <p className="muted">
-      Version {version} · {os} · CLI copy: {cli ? cli.state : "not run yet"}
-      {cli?.version ? ` (oah ${cli.version})` : ""}
+      {rich(t("Version {version} · {os} · CLI copy: {state}"), {
+        version: <span translate="no">{version}</span>,
+        os: <span translate="no">{os}</span>,
+        state: cli ? <span translate="no">{cli.state}</span> : t("not run yet"),
+      })}
+      {cli?.version ? <span translate="no">{` (oah ${cli.version})`}</span> : null}
     </p>
   );
 }
 
+/** A page that needs a project, when none is open: what opening one gives, and the action itself. */
+function NoProject({ text, busy, onOpen }: { text: string; busy: boolean; onOpen: () => void }) {
+  const t = useT();
+  return (
+    <div className="empty-state">
+      <p className="empty">{text}</p>
+      <button type="button" className="tool-save" disabled={busy} onClick={onOpen}>
+        {busy ? t("Opening…") : t("Open Project…")}
+      </button>
+    </div>
+  );
+}
+
+type Controller = ReturnType<typeof useController>;
+
 export function App({ transport }: { transport: Transport }) {
   const c = useController(transport);
+  const { locale } = c;
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+  return (
+    <I18nProvider locale={locale}>
+      <Shell transport={transport} c={c} />
+    </I18nProvider>
+  );
+}
+
+function Shell({ transport, c }: { transport: Transport; c: Controller }) {
+  const t = useT();
   const review = useReview(transport);
   const [view, setView] = useState<View>({ page: "explore" });
+  // One per window: a run started under one project stays that project's while another project is open.
+  const [mapRuns] = useState(createMapRuns);
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
 
@@ -120,35 +179,51 @@ export function App({ transport }: { transport: Transport }) {
   }, [startRefresh]);
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
-  const { agents } = c;
+  const { agents, project } = c;
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
   const quickStartVisible = page !== "settings" && c.settings.status === "ready"
     && !c.settings.value.ui.quick_start_dismissed;
+  const openProject = () => void c.openProject();
 
   return (
     <div className="app">
       <header className="titlebar">
-        <span className="brand">Open Agent Harness</span>
-        <span className="project-name" aria-live="polite">
-          {c.project ? projectName(c.project) : "No project open"}
-        </span>
+        <span className="brand" translate="no">Open Agent Harness</span>
+        <div className="project-context" aria-live="polite">
+          {project ? (
+            <>
+              <span className="project-context-label">{t("Current project")}</span>
+              <strong className="project-name" translate="no" title={project.root}>{projectName(project)}</strong>
+              <span className="chip">{t(PROJECT_KIND[project.kind])}</span>
+            </>
+          ) : (
+            <span className="project-name">{t("No project open")}</span>
+          )}
+        </div>
         <div className="titlebar-actions">
-          <button type="button" onClick={() => void c.openProject()} disabled={c.projectBusy}>
-            {c.projectBusy ? "Opening…" : "+ Open…"}
+          <button
+            type="button"
+            id="project-open"
+            className={project ? undefined : "tool-save"}
+            title={t("Opens the folder picker. The project you pick becomes the current project.")}
+            onClick={openProject}
+            disabled={c.projectBusy}
+          >
+            {c.projectBusy ? t("Opening…") : project ? t("Switch Project…") : t("Open Project…")}
           </button>
           <button
             type="button"
             onClick={() => void c.startRefresh()}
-            disabled={!c.project || refreshing}
+            disabled={!project || refreshing}
             aria-keyshortcuts="Control+R Meta+R"
-            title="Refresh (Cmd/Ctrl+R)"
+            title={t("Refresh (Cmd/Ctrl+R)")}
           >
-            ↻ Refresh
+            {t("↻ Refresh")}
           </button>
           <label className="theme-control">
-            <span>Theme</span>
+            <span>{t("Theme")}</span>
             <select
               value={theme}
               disabled={c.settings.status !== "ready"}
@@ -156,7 +231,7 @@ export function App({ transport }: { transport: Transport }) {
             >
               {THEMES.map((item) => (
                 <option key={item.value} value={item.value}>
-                  {item.label}
+                  {t(item.label)}
                 </option>
               ))}
             </select>
@@ -166,16 +241,17 @@ export function App({ transport }: { transport: Transport }) {
 
       <div className="body">
         <div className="rail-column">
-          <nav className="rail" aria-label="Sections">
+          <nav className="rail" aria-label={t("Sections")}>
             {PAGES.map((item) => (
               <button
                 key={item.id}
                 type="button"
+                data-page={item.id}
                 className={item.id === page ? "rail-item active" : "rail-item"}
                 aria-current={item.id === page ? "page" : undefined}
                 onClick={() => setView({ page: item.id })}
               >
-                {item.label}
+                {t(item.label)}
               </button>
             ))}
           </nav>
@@ -192,30 +268,38 @@ export function App({ transport }: { transport: Transport }) {
         <main className="content">
           {c.settings.status === "error" ? <ErrorBox error={c.settings.error} onRetry={c.reloadSettings} /> : null}
           {quickStartVisible ? (
-            <section className="quick-start" aria-label="Quick start">
-              <span>Quick start: open a project folder with “+ Open…”, then press Cmd/Ctrl+R to re-read it.</span>
+            <section className="quick-start" aria-label={t("Quick start")}>
+              <span>{t("Quick start: open a project folder with “Open Project…”, then press Cmd/Ctrl+R to re-read it.")}</span>
               <button type="button" onClick={() => void c.dismissQuickStart()}>
-                Dismiss
+                {t("Dismiss")}
               </button>
             </section>
           ) : null}
           {c.refresh ? <RefreshStatus task={c.refresh} onCancel={(id) => void c.cancelRefresh(id)} /> : null}
-          {c.project && page !== "settings" ? (
-            <section className="project-card" aria-label="Open project">
-              <h2>{projectName(c.project)}</h2>
-              <p className="muted">
-                {c.project.root} · {c.project.kind === "git" ? "Git work tree" : "Plain folder"} · config:{" "}
-                {c.project.config.state}
+          {project && page !== "settings" ? (
+            <section className="project-card" aria-label={t("Current project")}>
+              <p className="project-card-label">{t("Current project")}</p>
+              <h2 translate="no">{projectName(project)}</h2>
+              <p className="project-card-facts">
+                <span className="chip">{t(PROJECT_KIND[project.kind])}</span>
+                <code translate="no">{project.root}</code>
+                <span className="muted" data-config={project.config.state}>{t(CONFIG_STATE[project.config.state])}</span>
               </p>
-              {c.project.config.state === "invalid" ? <ErrorBox error={c.project.config.error} /> : null}
+              {project.config.state === "invalid" ? <ErrorBox error={project.config.error} /> : null}
             </section>
           ) : null}
+          <OtherProjectRuns runs={mapRuns} projectId={project?.id ?? null} />
           {c.notices.length > 0 ? (
-            <ul className="notices" aria-label="Notices">
+            <ul className="notices" aria-label={t("Notices")}>
               {c.notices.map((notice) => (
                 <li key={notice.id} className={`notice notice-${notice.level}`}>
-                  <strong>{notice.code}</strong> {notice.message}
-                  {notice.hint ? <span className="muted"> {notice.hint}</span> : null}
+                  <strong translate="no">{notice.code}</strong> <CoreText text={notice.message} />
+                  {notice.hint ? (
+                    <span className="muted">
+                      {" "}
+                      <CoreText text={notice.hint} />
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -235,21 +319,49 @@ export function App({ transport }: { transport: Transport }) {
             />
           ) : (
             <section className="page" aria-labelledby="page-title">
-              <h1 id="page-title">{current.label}</h1>
+              <h1 id="page-title">{t(current.label)}</h1>
               {page === "settings" ? (
-                <JevKeySettings transport={transport} />
-              ) : page === "team-workflow" && c.project ? (
-                <TeamWorkflow key={`${c.project.id}:${c.projectRevision}:${agentStatusKey}`}
-                  transport={transport} projectId={c.project.id}
-                  onOpenSettings={() => setView({ page: "settings" })} />
+                <>
+                  <LanguageSettings
+                    choice={c.language}
+                    unsaved={c.languageUnsaved}
+                    disabled={c.settings.status !== "ready"}
+                    onChange={(choice) => void c.setLanguage(choice)}
+                  />
+                  <JevKeySettings transport={transport} />
+                </>
+              ) : page === "team-workflow" ? (
+                project ? (
+                  <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
+                    transport={transport} projectId={project.id} agents={agentRows}
+                    onOpenExplore={() => setView({ page: "explore" })} />
+                ) : (
+                  <NoProject
+                    text={t("Open a project to choose which agent does each section. Nothing to show.")}
+                    busy={c.projectBusy}
+                    onOpen={openProject}
+                  />
+                )
+              ) : page === "project-tools" ? (
+                project ? (
+                  <ProjectTools key={`${project.id}:${c.projectRevision}`}
+                    transport={transport} projectId={project.id} projectName={projectName(project)}
+                    mapRuns={mapRuns} onOpenSettings={() => setView({ page: "settings" })} />
+                ) : (
+                  <NoProject
+                    text={t("Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.")}
+                    busy={c.projectBusy}
+                    onOpen={openProject}
+                  />
+                )
               ) : page === "explore" ? (
                 <ExploreView
                   review={review}
-                  project={c.project}
+                  project={project}
                   agents={agents.agents.status === "ready" ? agents.agents.value : null}
                   confirmations={c.confirmations}
                 />
-              ) : page === "installed" ? (
+              ) : (
                 <InstalledView
                   key={JSON.stringify([c.confirmations.selection.project, c.confirmations.selection.generation, view.skillsAgent])}
                   transport={transport}
@@ -259,8 +371,6 @@ export function App({ transport }: { transport: Transport }) {
                   projectRevision={c.projectRevision}
                   inventoryRevision={c.inventoryRevision}
                 />
-              ) : (
-                <p className="empty">Open a project to choose which agent does each section. Nothing to show.</p>
               )}
             </section>
           )}

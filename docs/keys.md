@@ -102,7 +102,7 @@ In Desktop, open **Settings → Jev API key** and paste the key. The app confirm
 the device key store. Use **Check connection** to send one test request to the official TypeSafe address.
 You can replace or remove the key here for all projects on this device.
 
-For Impact Map ordering, also set `[impact].rerank = true`. In each project, open **Team Workflow → Project Tools →
+For Impact Map ordering, also set `[impact].rerank = true`. In each project, open **Project Tools →
 Jev → Manage Jev on this device** to review what the project sends, approve the official address, or revoke approval.
 
 The OS-stored TypeSafe key is used at the official TypeSafe address for approved Impact Map requests and for
