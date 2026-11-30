@@ -19,28 +19,28 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
 
-**Download OAH Desktop v1.5.0**
+**Download OAH Desktop v1.6.0**
 
 <p>
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/OAH_1.5.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/OAH_1.5.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.5.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/SHA256SUMS) · [Source CLI](#source-cli)
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
   <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills." width="540">
 </picture>
 
-[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.5.0 screenshots.
+[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
 
 ## Install
 
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.5.0 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.6.0 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -81,12 +81,14 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
    Pick an available **Agent** on each card. **Ready** means the assignments passed the app's checks.
    If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
-   or choose another available agent. Presets fill in the roles and you can change any assignment.
+   or choose another available agent. Under **Role presets**, preview **Balanced** to have one agent plan
+   and write the code, and a different agent review and fix it. Preview **Research and build** to choose who
+   researches and plans before implementation. Review the proposed assignments, then select **Apply**.
    OAH saves assignments to `.oah/config.toml`
    when you change them. To require a separate reviewer, keep **Write Code** checked under
    **Use a different agent than** on the **Code Review** card.
 
-   [![OAH v1.5.0 Team Workflow for the field-notes Git worktree. The toolbar identifies the current project. The page shows synced rules, available presets and the four role assignments.](docs/assets/readme-v1/team-workflow-1.5.0.png)](docs/assets/readme-v1/team-workflow-1.5.0.png)
+   [![OAH v1.6.0 Team Workflow showing Balanced, Research and build, and a preview of the proposed role assignments.](docs/assets/readme-v1/team-workflow-1.6.0.png)](docs/assets/readme-v1/team-workflow-1.6.0.png)
 
 3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
    `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
@@ -96,7 +98,9 @@ Use **Settings → App language** to choose English, Korean, or the system langu
 4. **Try a small change.** Open the project in the tool you assigned to **Write Code** and ask it to do a small
    task, such as clarifying one line of your README. Review the diff in the tool you assigned to **Code Review**.
 
-The **Research and build** preset uses Gemini CLI. If OAH cannot confirm sign-in, run `gemini` in a terminal.
+**Research and build** prefers Gemini CLI for planning when it is installed. The **Planning agent** selector
+also accepts other installed agents that can own a workflow section. If you choose Gemini CLI and OAH cannot
+confirm sign-in, run `gemini` in a terminal.
 If Google sign-in succeeds but Code Assist reports a license or project permission error, ask your Google
 Cloud administrator to check the subscription and project access. For individual Google accounts, follow
 Google's current transition guide. You can choose Antigravity as a workflow agent when it is installed.
@@ -123,6 +127,7 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 - **Impact Map.** Use **Build Impact Map** after the worktree has its first commit. When the checkout changes,
   use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
+  To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
   Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. In **Edit Jev Settings**,
   turn on **Use Jev in this project** and **Re-order Impact Map results with Jev**. Then review and approve what
@@ -167,18 +172,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/open-agent-harness-v1.5.0.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.5.0/open-agent-harness-v1.5.0.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.5.0
+oah 1.6.0
 ```
 
 ### Alternative: initialize a separate project with the source CLI
@@ -227,7 +232,7 @@ oah skills install ponytail --project --target codex
 Use `oah skills update --project --check` to check for updates and `oah skills update --project` to apply updates
 to OAH toolkit copies tracked in that project. The install targets are `claude`, `codex` and `both`. [Toolkit commands](docs/toolkit.md#commands)
 
-v1.5.0 ships with no qualified host profile for managed worker delivery. `oah skills find --task` needs
+v1.6.0 ships with no qualified host profile for managed worker delivery. `oah skills find --task` needs
 that profile to create the needs file used by `oah skills select --needs FILE --review REVIEW_ID`.
 [Managed delivery requirements](docs/skills-and-capabilities.md#required-managed-delivery)
 
