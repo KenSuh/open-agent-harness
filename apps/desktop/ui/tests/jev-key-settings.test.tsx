@@ -1,0 +1,119 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../src/App";
+import type { JevDeviceReply } from "../src/jevContract";
+import { button, click, emit, mount, unmount } from "./support/dom";
+import { createFakeTransport, sampleJevReply, sampleProject } from "./support/fakeTransport";
+
+afterEach(unmount);
+
+const fixture = "test-key-from-clipboard";
+const field = () => document.getElementById("jev-api-key") as HTMLInputElement | null;
+const feedback = () => document.querySelector(".jev-key-feedback")?.textContent;
+
+function keyStore(storesKey = true) {
+  const transport = createFakeTransport();
+  let present = false;
+  transport.override.deviceJevAction = async (input) => {
+    if (storesKey && input.kind === "store-key") present = true;
+    if (input.kind === "delete-key") present = false;
+    const { project_id, ...reply } = sampleJevReply("", input.kind);
+    return { ...reply, action: input.kind, ...(input.kind === "key-state"
+      ? { key_state: { device: present ? "present" : "missing", environment: false } }
+      : {}) };
+  };
+  return transport;
+}
+
+async function enterKey(text: string) {
+  const input = field()!;
+  await emit(() => {
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
+async function settings(transport = keyStore()) {
+  await mount(<App transport={transport} />);
+  await click(button("Settings"));
+  return transport;
+}
+
+describe("Jev API key in app Settings", () => {
+  it("saves without a project, confirms readback and shares state with a project opened later", async () => {
+    const t = await settings();
+    expect(t.jevRequests).toEqual([]);
+    expect(document.querySelector(".project-card")).toBeNull();
+    expect(button("Save API key").disabled).toBe(true);
+    const input = await enterKey("  " + fixture + " ");
+    expect(input.type).toBe("password");
+    expect(input.autocomplete).toBe("off");
+    await click(button("Save API key"));
+    expect(input.value).toBe("");
+    expect(field()).toBeNull();
+    expect(feedback()).toMatch(/Saved and confirmed/);
+    expect(document.body.innerHTML).not.toContain(fixture);
+    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }, { kind: "store-key", key: fixture }, { kind: "key-state" }]);
+    t.override.projectOpenDialog = async () => sampleProject;
+    await click(button("+ Open…"));
+    await click(button("Team Workflow"));
+    await click(button("Manage Jev on this device"));
+    expect(document.getElementById("project-tool-jev-controls")?.textContent).toContain("A key is stored on this device.");
+    expect(t.jevRequests).toEqual([{ project_id: sampleProject.id, input: { kind: "status" } }]);
+  });
+
+  it("keeps the status missing when a success acknowledgment has no stored key", async () => {
+    const t = await settings(keyStore(false));
+    await enterKey(fixture);
+    await click(button("Save API key"));
+    expect(t.deviceJevRequests.at(-1)).toEqual({ kind: "key-state" });
+    expect(feedback()).toMatch(/could not verify/);
+    expect(document.querySelector(".jev-key-state")?.textContent).toMatch(/No API key saved/);
+    expect(field()?.value).toBe("");
+  });
+
+  it("sends one connection check only after confirmation and never enables a project", async () => {
+    const t = await settings();
+    await enterKey(fixture);
+    await click(button("Save API key"));
+    await click(button("Check connection"));
+    expect(t.deviceJevRequests.at(-1)).toEqual({ kind: "prepare-test" });
+    expect(t.deviceJevRequests.some((request) => request.kind === "test")).toBe(false);
+    expect(document.querySelector('[aria-label="Confirm Jev connection check"]')?.textContent).toContain("no project data");
+    await click(button("Send test request"));
+    expect(t.deviceJevRequests.filter((request) => request.kind === "test")).toEqual([{ kind: "test", token: "v1:probe:fake-token" }]);
+    expect(feedback()).toContain("Connection verified");
+    expect(t.jevRequests).toEqual([]);
+  });
+
+  it("reports provider rejection and confirms key removal separately", async () => {
+    const t = await settings();
+    const reply = t.override.deviceJevAction!;
+    t.override.deviceJevAction = (input) => input.kind === "test"
+      ? Promise.resolve({ action: "test", ok: false, status: "unauthorized" })
+      : reply(input);
+    await enterKey(fixture);
+    await click(button("Save API key"));
+    await click(button("Check connection"));
+    await click(button("Send test request"));
+    expect(feedback()).toContain("TypeSafe rejected the API key");
+    await click(button("Replace API key"));
+    const input = await enterKey(fixture);
+    await click(button("Cancel"));
+    expect(input.value).toBe("");
+    await click(button("Remove API key…"));
+    expect(t.deviceJevRequests.some((request) => request.kind === "delete-key")).toBe(false);
+    await click(button("Remove key"));
+    expect(feedback()).toContain("The API key was removed");
+    expect(t.deviceJevRequests.at(-1)).toEqual({ kind: "key-state" });
+  });
+
+  it("rejects an unexpected key in a response", async () => {
+    const t = keyStore();
+    const reply: JevDeviceReply & { key: string } = { action: "key-state", ok: true, status: "ok", key: fixture };
+    t.override.deviceJevAction = async () => reply;
+    await settings(t);
+    expect(feedback()).toMatch(/could not confirm the result/);
+    expect(document.body.innerHTML).not.toContain(fixture);
+  });
+});

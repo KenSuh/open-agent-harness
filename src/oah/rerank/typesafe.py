@@ -36,6 +36,8 @@ import json
 import math
 import re
 import socket
+import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +55,10 @@ OFFICIAL_URL = DEFAULT_URL  # the one address a device key, or the shared key na
 OFFICIAL, LOOPBACK, CUSTOM, REFUSED = "official", "loopback", "custom", "refused"
 PROBE_QUESTION = "check"
 PROBE_TIMEOUT = 10.0
+TLS_TRUST = "tls-trust"
+TLS_CERTIFICATE = "tls-certificate"
+TLS_HANDSHAKE = "tls-handshake"
+_MACOS_CA_FILE = "/etc/ssl/cert.pem"
 DESCRIPTION_LIMIT = 200
 WORK_LIMIT = 16_000  # characters, about 4,000 tokens, over the whole work text
 RESPONSE_LIMIT = 4 * 1024 * 1024
@@ -543,7 +549,15 @@ def _post_json(url: str, payload: Mapping, *, key: Secret, timeout: float,
                 "Authorization": f"Bearer {credential}",
                 "User-Agent": f"open-agent-harness/{__version__}",
             })
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+            handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _NoRedirect()]
+            if sys.platform == "darwin" and getattr(sys, "frozen", False) and url.startswith("https://"):
+                # The frozen Python's build-time OpenSSL paths may not exist on the user's Mac.
+                try:
+                    context = ssl.create_default_context(cafile=_MACOS_CA_FILE)
+                except (OSError, ValueError):
+                    return None, TLS_TRUST
+                handlers.append(urllib.request.HTTPSHandler(context=context))
+            opener = urllib.request.build_opener(*handlers)
             with opener.open(request, timeout=timeout) as response:
                 raw = response.read(RESPONSE_LIMIT + 1)
         except (BaseExceptionGroup, ProviderError):
@@ -554,7 +568,16 @@ def _post_json(url: str, payload: Mapping, *, key: Secret, timeout: float,
                 code = STATUS_CODES.get(exc.code, f"{HTTP_ERROR_PREFIX}{exc.code}")
                 exc.close()
             elif isinstance(exc, urllib.error.URLError):
-                code = TIMEOUT if isinstance(exc.reason, (socket.timeout, TimeoutError)) else NETWORK
+                if isinstance(exc.reason, ssl.SSLCertVerificationError):
+                    code = TLS_CERTIFICATE
+                elif isinstance(exc.reason, ssl.SSLError):
+                    code = TLS_HANDSHAKE
+                else:
+                    code = TIMEOUT if isinstance(exc.reason, (socket.timeout, TimeoutError)) else NETWORK
+            elif isinstance(exc, ssl.SSLCertVerificationError):
+                code = TLS_CERTIFICATE
+            elif isinstance(exc, ssl.SSLError):
+                code = TLS_HANDSHAKE
             elif isinstance(exc, (socket.timeout, TimeoutError)):
                 code = TIMEOUT
             elif isinstance(exc, (OSError, http.client.HTTPException, ValueError, OverflowError)):

@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import socket
+import ssl
 import subprocess
 import sys
 import unittest
@@ -568,6 +569,12 @@ class KeyCommandsTest(unittest.TestCase):
         self.assertEqual(result, {"ok": True, "status": "updated"})
         self.assertEqual(self.store.values, {SHARED: newer})
 
+    def test_store_requires_the_new_value_to_be_read_back(self) -> None:
+        with mock.patch.object(self.store, "store", return_value="added"):
+            result = jev.store_key(secrets.Secret(self.value), store=self.store)
+        self.assertEqual(result, {"ok": False, "status": "unconfirmed"})
+        self.assert_silent(result)
+
     def test_a_value_that_is_not_one_visible_ascii_line_is_invalid(self) -> None:
         for label, source in (("a space", secrets.Secret(self.value + " x")),
                               ("not ASCII", secrets.Secret(self.value + "\u00e9")),
@@ -960,6 +967,26 @@ class ConnectionCheckTest(unittest.TestCase):
         with recorder.patch():
             typesafe.post_official(self.GOLDEN, key=secrets.Secret(self.key), timeout=999)
         self.assertEqual((recorder.seen[0]["url"], recorder.seen[0]["timeout"]), (OFFICIAL, 10.0))
+
+    def test_bundled_macos_connects_with_the_system_ca_file(self) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with (mock.patch.object(sys, "platform", "darwin"),
+              mock.patch.object(sys, "frozen", True, create=True),
+              mock.patch.object(ssl, "create_default_context", return_value=context) as load):
+            result, recorder = self.check(FakeResponse(reply()))
+        load.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(len(recorder.seen), 1)
+        self.assertIn("HTTPSHandler", recorder.seen[0]["handlers"])
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
+    def test_certificate_failure_is_classified_without_the_key_or_exception(self) -> None:
+        cause = urllib.error.URLError(ssl.SSLCertVerificationError(self.key))
+        result, recorder = self.check(cause)
+        self.assertEqual(result, {"ok": False, "status": "tls-certificate", "source": "environment"})
+        self.assertEqual(len(recorder.seen), 1)
+        self.assertNotIn(self.key, json.dumps(result))
 
 
 def row(binding: str, layer: str, source: str, line: int | None = None, kind: str = "code",

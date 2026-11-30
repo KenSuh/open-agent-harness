@@ -33,6 +33,7 @@ import os
 import pathlib
 import re
 import sys
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -77,11 +78,20 @@ class MapInfo:
     excluded_paths: tuple[str, ...] = field(default=(), init=False)
     sql_unparsed: tuple[dict, ...] = field(default=(), init=False)
 
-    def warnings(self) -> list[str]:
-        return coverage_warnings(self.excluded_paths) + [
-            f"OAH_IMPACT_SQL_UNPARSED: {region['file']}:{region['line']}: {region['reason']}; "
-            "review this SQL region manually for dependencies before selecting checks"
-            for region in self.sql_unparsed]
+    def warnings(self, *, summarize_sql: bool = False) -> list[str]:
+        reasons = Counter(region["reason"] for region in self.sql_unparsed) if summarize_sql else {}
+        warnings = coverage_warnings(self.excluded_paths)
+        reported: set[str] = set()
+        for region in self.sql_unparsed:
+            reason = region["reason"]
+            if reasons.get(reason, 0) <= 1:
+                warnings.append(f"OAH_IMPACT_SQL_UNPARSED: {region['file']}:{region['line']}: {reason}; "
+                                "review this SQL region manually for dependencies before selecting checks")
+            elif reason not in reported:
+                warnings.append(f"OAH_IMPACT_SQL_UNPARSED: {reasons[reason]} regions: {reason}; "
+                                "review their dependencies before selecting checks (see --json for file and line)")
+                reported.add(reason)
+        return warnings
 
     def to_json(self) -> dict:
         return {"commit": self.commit, "manifest": self.manifest_digest, "tool": self.tool_digest,
@@ -396,14 +406,14 @@ def _grep_lines(root: pathlib.Path, rev: str | None, needles: set[str], paths: l
     if not needles:
         return []
     if rev is not None and _bare(root):
-        patterns = sorted(n for n in needles if n and "\n" not in n)
+        mode, patterns = lexical.grep_patterns(needles, ignore_case=ignore_case)
         if not patterns or paths == []:
             return []
         rows = []
         for chunk in [None] if paths is None else _chunks(paths):
-            output = _git(root, "grep", "-n", "-I", "-F", "-z", "--no-color", "-f", "-",
+            output = _git(root, "grep", "-n", "-I", mode, "-z", "--no-color", "-f", "-",
                           *(("-i",) if ignore_case else ()), rev, "--", *(chunk or []), timeout=timeout,
-                          stdin_text="\n".join(patterns) + "\n", ok=(0, 1))
+                          stdin_text=patterns, ok=(0, 1))
             rows.extend(lexical._parse_grep(output, rev + ":"))
         return rows
     if paths is None:
@@ -828,6 +838,6 @@ def run_hook(name: str) -> int:
               "Run oah impact refresh to retry.", file=sys.stderr)
         return 69
     print(f"oah {name}: map {info.action} at {info.commit[:12]} ({info.changed} changed files)")
-    for warning in info.warnings():
+    for warning in info.warnings(summarize_sql=True):
         print(warning, file=sys.stderr)
     return 0

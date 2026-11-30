@@ -24,7 +24,7 @@ use crate::paths::Env;
 use crate::plan::ItemStatus;
 use crate::rules::body::{AlwaysSkill, agent_name};
 use crate::rules::input::{ExpectedEntry, InspectedEntry, inspect_project_entry};
-use crate::rules::sync::read_block;
+use crate::rules::sync::{plan_team_sync, read_block};
 use crate::rules::{RulesSnapshot, SyncInput, SyncResult, apply_sync, plan_sync};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -410,6 +410,7 @@ fn sync_rules(
     root: &Path,
     config: &ProjectConfig,
     agents: &[AgentStatusDto],
+    refresh_workflow: bool,
 ) -> SyncResult {
     let (always, detected) = (always_skills(), installed(agents));
     let snapshot = match RulesSnapshot::read(root, &detected) {
@@ -421,7 +422,12 @@ fn sync_rules(
             };
         }
     };
-    let plan = match plan_sync(&snapshot, &sync_input(config, &always)) {
+    let planner = if refresh_workflow {
+        plan_team_sync
+    } else {
+        plan_sync
+    };
+    let plan = match planner(&snapshot, &sync_input(config, &always)) {
         Ok(plan) => plan,
         Err(error) => {
             return SyncResult {
@@ -531,7 +537,7 @@ pub fn set_stages(
         ConfigPathPhase::BeforeWrite
     };
     let after = read_config_source(root, post_save_phase)?;
-    let result = sync_rules(ctx, root, &after, agents);
+    let result = sync_rules(ctx, root, &after, agents, true);
     let mut workflow = view_from_config(ctx.env, root, &after, agents);
     let sync_error = result.error.as_ref().map(|error| error.to_dto(ctx.env));
     if let Some(error) = &sync_error {
@@ -581,7 +587,7 @@ pub fn rules_sync_at(
     agents: &[AgentStatusDto],
 ) -> Result<RulesSyncDto, Error> {
     let config = ProjectConfig::read(&config_path(root))?;
-    let result = sync_rules(ctx, root, &config, agents);
+    let result = sync_rules(ctx, root, &config, agents, false);
     let wrote = result
         .items
         .iter()

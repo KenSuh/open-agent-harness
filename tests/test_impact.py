@@ -62,6 +62,18 @@ class KindsTest(unittest.TestCase):
 
 
 class LexicalTest(unittest.TestCase):
+    def test_many_patterns_preserve_literal_search_and_git_scope(self):
+        repo = make_git_repo(self)
+        literal = r"단계/설계.[v1]{a}(b)+?$\z|.md"
+        patterns = [literal, *(f"문서-{number:04d}.md" for number in range(256))]
+        head = git_commit(repo, {"tracked.md": f"prefix {literal} suffix\n문서-0007.md\n문서-0008Xmd\n",
+                                 ".gitignore": "ignored.md\n"})
+        (repo / "untracked.md").write_text("문서-0123.md\n", encoding="utf-8")
+        (repo / "ignored.md").write_text("문서-0123.md\n", encoding="utf-8")
+        expected = [("tracked.md", 1, f"prefix {literal} suffix"), ("tracked.md", 2, "문서-0007.md")]
+        self.assertEqual(lexical.grep(repo, head, patterns), expected)
+        self.assertEqual(lexical.grep(repo, None, patterns), expected + [("untracked.md", 1, "문서-0123.md")])
+
     def test_needles_skip_short_parts(self):
         self.assertEqual(lexical.needles_for("src/oah/impact.py"),
                          {"src/oah/impact.py": "path", "impact.py": "basename", "impact": "stem"})

@@ -45,6 +45,13 @@ struct Call<'a> {
 }
 
 impl ProjectTools {
+    pub fn jev_device(&self, ctx: &Ctx<'_>, request: &JevInput) -> Result<JevResult, RunnerError> {
+        if !request.device_only() {
+            return Err(RunnerError::Request);
+        }
+        self.jev(ctx, self.folder()?, request)
+    }
+
     pub fn jev(
         &self,
         ctx: &Ctx<'_>,

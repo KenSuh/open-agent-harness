@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 from typing import Collection, Iterable, Sequence
 
 from oah.engines.proc import run_command
@@ -11,6 +12,7 @@ from oah.paths import git_argv
 
 MIN_NEEDLE = 3
 GIT_TIMEOUT = 300.0
+_ERE_LITERAL = re.compile(r"[\\.^$*+?{[()|]")
 
 _TOKEN = re.compile(r"[\w.\-/\\+@~]+")
 _IDENT = re.compile(r"[^\W\d]\w*")
@@ -99,22 +101,34 @@ def classify_command(text: str, needle: str) -> str | None:
     return None
 
 
+def grep_patterns(needles: Iterable[str], *, ignore_case: bool) -> tuple[str, str]:
+    """Build the Git matcher and its stdin without changing the literal search."""
+    patterns = sorted({needle for needle in needles if needle and "\n" not in needle})
+    if sys.platform == "darwin" and not ignore_case and len(patterns) >= 128:
+        # Apple Git can run a separate PCRE match for every fixed pattern on every line.
+        # One escaped ERE compiles the alternatives together. Keep the expression bounded.
+        if sum(len(pattern.encode("utf-8")) + 1 for pattern in patterns) <= 128 * 1024:
+            combined = "|".join(_ERE_LITERAL.sub(r"\\\g<0>", pattern) for pattern in patterns)
+            return "-E", combined + "\n"
+    return "-F", "\n".join(patterns) + "\n" if patterns else ""
+
+
 def grep(root: pathlib.Path, rev: str | None, needles: Sequence[str], *, paths: Sequence[str] | None = None,
          ignore_case: bool = False, timeout: float = GIT_TIMEOUT) -> list[tuple[str, int, str]]:
-    """Lines that contain any needle as a fixed string: `git grep -n -I -F` with patterns on stdin.
+    """Lines that contain any needle as a fixed string, with patterns on Git's stdin.
 
     rev names a commit; None searches the working tree, tracked and untracked files alike (ignored files never).
     """
-    patterns = sorted({needle for needle in needles if needle and "\n" not in needle})
+    mode, patterns = grep_patterns(needles, ignore_case=ignore_case)
     if not patterns or (paths is not None and not paths):
         return []
-    argv = [*git_argv(), "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(root), "grep", "-n", "-I", "-F", "-z",
+    argv = [*git_argv(), "--literal-pathspecs", "-c", "core.quotepath=false", "-C", str(root), "grep", "-n", "-I", mode, "-z",
             "--no-color", "-f", "-"]
     if ignore_case:
         argv.append("-i")
     argv += ["--untracked"] if rev is None else [rev]
     argv += ["--", *(paths or [])]
-    result = run_command(argv, timeout=timeout, stdin_text="\n".join(patterns) + "\n")
+    result = run_command(argv, timeout=timeout, stdin_text=patterns)
     if result.timed_out:
         raise ImpactError("OAH_IMPACT_GIT_TIMEOUT", f"git grep took longer than {timeout:g}s in {root}; "
                           "raise [impact] git_timeout or narrow the repository")

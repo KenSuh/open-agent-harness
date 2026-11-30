@@ -84,6 +84,31 @@ fn every_shared_sample_reads_as_the_contract_says() {
 }
 
 #[test]
+fn source_init_skill_settings_are_recognized() {
+    let samples: Json = serde_json::from_str(SAMPLES).unwrap();
+    let generated = samples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "legacy-v04-rerank-on")
+        .unwrap()["toml"]
+        .as_str()
+        .unwrap();
+    for enabled in [true, false] {
+        let text = generated.replace("auto_update = true", &format!("auto_update = {enabled}"));
+        let file = ConfigFile::from_bytes(Path::new("c.toml"), Some(text.into_bytes())).unwrap();
+        let config = ProjectConfig::from_file(file).unwrap();
+        assert_eq!(config.effective().skills.auto_update, enabled);
+        assert!(
+            !config
+                .notices()
+                .iter()
+                .any(|notice| notice.keys().iter().any(|key| key == "skills.auto_update"))
+        );
+    }
+}
+
+#[test]
 fn a_broken_tools_table_does_not_stop_the_stages_from_being_read() {
     let text = "[stages]\nplan = \"codex\"\n[wiki]\ndir = 5\n";
     let file = ConfigFile::from_bytes(Path::new("c.toml"), Some(text.as_bytes().to_vec())).unwrap();

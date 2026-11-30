@@ -427,19 +427,23 @@ def key_state(*, env: Mapping[str, str] | None = None, store: secrets.Keychain |
 def store_key(source: object, *, store: secrets.Keychain | None = None) -> dict:
     """Put the key in the OS key store. `source` is a `Secret`, or a stream a parent process hands over (a pipe;
     a terminal is refused). `added` or `updated`, else `invalid`, `locked`, `denied`, `unsupported` or `error`."""
-    secret = None
+    secret = saved = None
     try:
         try:
             secret = source if isinstance(source, secrets.Secret) else secrets.read_handoff(source)
             if any(not 0x21 <= ord(char) <= 0x7e for char in secret.reveal()):
                 return _refused(INVALID)  # the Authorization header takes visible ASCII alone
-            return {"ok": True, "status": secrets.store(KEY_NAME, secret, keychain=store)}
+            status = secrets.store(KEY_NAME, secret, keychain=store)
+            state, saved = secrets.find(KEY_NAME, keychain=store)
+            if saved is not None and hmac.compare_digest(secret.reveal().encode(), saved.reveal().encode()):
+                return {"ok": True, "status": status}
+            return _refused(state if state not in (secrets.PRESENT, secrets.MISSING) else "unconfirmed")
         except secrets.KeyStoreError as exc:
             return _refused(exc.state)
         except ValueError:
             return _refused(INVALID)
     finally:
-        del source, secret
+        del source, secret, saved
 
 
 def delete_key(*, store: secrets.Keychain | None = None) -> dict:

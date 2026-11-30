@@ -21,6 +21,7 @@ from oah.gates.context import DEFAULTS as GATE_DEFAULTS, LEDGER_NAME, SUMMARY_NA
 from oah.gates.summary import SummaryRejected
 from oah.journal import PendingTransaction
 from oah.lease import DEFAULT_TTL_HOURS, Lease, LeaseError, Store, _refuse_worker_lease
+from oah.lease_changes import DIFF_PATHS, dirty_paths, fingerprints, paths_output
 from oah.lockfile import LockTimeout
 from oah.paths import GitMissing, NotARepo, RepoInfo, repo_info, run_git, state_dir
 from oah.scope import ScopeError, normalize_scope
@@ -325,6 +326,13 @@ def _design_readout(lease: Lease, notes: dict, as_json: bool) -> tuple[list[str]
     return lines, data
 
 
+def _capture_dirty(info: RepoInfo) -> dict[str, str]:
+    baseline = fingerprints(info.root, dirty_paths(info.root))
+    if repo_info(info.root).head != info.head:
+        raise LeaseError("OAH_LEASE_WORKTREE_INVALID", "HEAD moved while starting the lease; retry oah start")
+    return baseline
+
+
 def _start(args: argparse.Namespace, info: RepoInfo, store: Store) -> int:
     _refuse_worker_lease()
     if not args.scope and not args.packet:
@@ -340,7 +348,8 @@ def _start(args: argparse.Namespace, info: RepoInfo, store: Store) -> int:
     scope = normalize_scope(args.scope, info.root)
     source, _text = _default_packet_text(info.root, args.task)
     lease = store.start(task=args.task, agent=args.agent, scope=scope, note=args.note, ttl_hours=args.ttl_hours,
-                        info=info, gates=gates, design_update=_design_update(args, info, store, None, source, {}))
+                        info=info, gates=gates, design_update=_design_update(args, info, store, None, source, {}),
+                        capture_dirty=lambda: _capture_dirty(info))
     print(json.dumps(lease.public_json(), indent=2, ensure_ascii=True) if args.json
           else f"OAH_LEASE_STARTED {_summary(lease)}")
     return EXIT_OK
@@ -354,7 +363,8 @@ def _start_packet(args: argparse.Namespace, info: RepoInfo, store: Store, gates:
                             gates=gates, explicit_gates=bool(args.gates))
     try:
         lease = store.start(task=args.task, agent=args.agent, scope=scope, note=args.note, ttl_hours=args.ttl_hours,
-                            info=info, gates=gates, intent=binding, design_update=update)
+                            info=info, gates=gates, intent=binding, design_update=update,
+                            capture_dirty=lambda: _capture_dirty(info))
         line = f"OAH_LEASE_STARTED {_summary(lease)} {named}"
     except LeaseError as exc:
         if exc.code != "OAH_LEASE_EXISTS":
@@ -467,28 +477,23 @@ def _changed_files(lease: Lease, info: RepoInfo) -> list[str]:
              if field.startswith("worktree ")]
     if registered.returncode != 0 or worktree.absolute() not in roots:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", message)
-    commands = []
-    diff = ("diff", "--no-renames", "--name-only", "-z")
+    committed = ""
     if current.head is not None:
         if lease.head_at_start is not None:
-            commands.append((*diff, lease.head_at_start, current.head, "--"))
+            committed = paths_output(worktree, *DIFF_PATHS, lease.head_at_start, current.head, "--")
         else:
-            commands.append(("ls-tree", "-r", "--name-only", "-z", current.head))
+            committed = paths_output(worktree, "ls-tree", "-r", "--name-only", "-z", current.head)
     elif lease.head_at_start is not None:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", f"{worktree}: HEAD disappeared since lease start; "
                                                     "restore the recorded worktree history before finishing")
-    commands.extend([(*diff, "--cached", "--"), (*diff, "--"),
-                     ("ls-files", "--others", "--exclude-standard", "-z")])
-    changed: list[str] = []
-    for command in commands:
-        result = run_git(worktree, *command)
-        if result.returncode != 0:
-            raise GitMissing(f"{GitMissing.code}: git failed while listing changes in {worktree}: "
-                             f"{result.stderr.strip()}")
-        for name in result.stdout.split("\0"):
-            if name and name not in changed:
-                changed.append(name)
-    return changed
+    changed = dict.fromkeys(name for name in committed.split("\0") if name)
+    dirty = dirty_paths(worktree)
+    baseline = lease.dirty_at_start or {}
+    current_dirty = fingerprints(worktree, baseline)
+    for name in dict.fromkeys([*dirty, *baseline]):
+        if name not in baseline or current_dirty.get(name) != baseline[name]:
+            changed[name] = None
+    return list(changed)
 
 
 def _existed_at_start(root: pathlib.Path, lease: Lease, path: str) -> bool:

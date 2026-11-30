@@ -126,6 +126,34 @@ class LeaseCliTest(unittest.TestCase):
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assertIn("out_of_scope=docs/new.md", allowed.stdout)
 
+    def test_finish_ignores_older_staged_unstaged_and_untracked_changes(self):
+        git_commit(self.repo, {".gitignore": "*.tmp\n", "CLAUDE.md": "@AGENTS.md\n"})
+        (self.repo / ".gitignore").write_text("*.bak\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", ".gitignore"], check=True)
+        (self.repo / "CLAUDE.md").write_text("My existing edit\n", encoding="utf-8")
+        draft = self.repo / ".claude" / "notes.md"
+        draft.parent.mkdir()
+        draft.write_text("An existing draft\n", encoding="utf-8")
+        self.assertEqual(self.start().returncode, 0)
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_finish_detects_changes_to_the_initially_dirty_paths_after_renew(self):
+        doc = self.repo / "docs" / "readme.md"
+        doc.write_text("earlier\n", encoding="utf-8")
+        draft = self.repo / "docs" / "draft.md"
+        draft.write_text("draft 1\n", encoding="utf-8")
+        self.assertEqual(self.start().returncode, 0)
+        subprocess.run(["git", "-C", str(self.repo), "add", "docs/readme.md"], check=True)
+        draft.unlink()
+        self.assertEqual(oah(self.repo, "renew", "--task", "t1", "--agent", "claude").returncode, 0)
+        refused = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("OAH_SCOPE_EXCEEDED", refused.stderr)
+        self.assertIn("docs/readme.md", refused.stderr)
+        self.assertIn("docs/draft.md", refused.stderr)
+
     def test_finish_keeps_acquired_scope_when_directory_is_retargeted(self):
         self.assertEqual(self.start("t1", "claude", "src").returncode, 0)
         self.assertEqual(self.start("t2", "codex", "docs").returncode, 0)

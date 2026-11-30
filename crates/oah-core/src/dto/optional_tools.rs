@@ -36,11 +36,29 @@ impl JevInput {
             Self::Enable { .. } | Self::Disable | Self::StoreKey { .. } | Self::DeleteKey
         )
     }
+
+    pub(crate) fn device_only(&self) -> bool {
+        matches!(
+            self,
+            Self::KeyState
+                | Self::StoreKey { .. }
+                | Self::DeleteKey
+                | Self::PrepareTest
+                | Self::Test { .. }
+        )
+    }
 }
 
 #[derive(Serialize)]
 pub struct JevReply {
     pub project_id: String,
+    pub action: &'static str,
+    #[serde(flatten)]
+    pub result: JevResult,
+}
+
+#[derive(Serialize)]
+pub struct JevDeviceReply {
     pub action: &'static str,
     #[serde(flatten)]
     pub result: JevResult,

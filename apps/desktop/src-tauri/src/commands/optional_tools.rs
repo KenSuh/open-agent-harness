@@ -1,6 +1,8 @@
 use super::Shell;
 use crate::bundled;
-use oah_core::dto::{JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq};
+use oah_core::dto::{
+    JevDeviceReply, JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq,
+};
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId};
 use oah_core::{ErrorDto, app};
 use std::sync::Arc;
@@ -22,6 +24,25 @@ pub async fn project_jev_action(
         code: "OAH_PROJECT_TOOLS_INTERRUPTED".to_owned(),
         message: "The Jev action ended before reporting its result.".to_owned(),
         hint: Some("Reopen Manage Jev to check this device's current state.".to_owned()),
+    })?
+}
+
+#[tauri::command]
+pub async fn device_jev_action(
+    req: JevInput,
+    shell: State<'_, Shell>,
+) -> Result<JevDeviceReply, ErrorDto> {
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source()))
+    })
+    .await
+    .map_err(|_| ErrorDto {
+        code: "OAH_PROJECT_TOOLS_INTERRUPTED".to_owned(),
+        message: "The Jev action ended before reporting its result.".to_owned(),
+        hint: Some("Open Settings again to check the current key state.".to_owned()),
     })?
 }
 
