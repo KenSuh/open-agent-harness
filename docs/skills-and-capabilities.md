@@ -19,9 +19,9 @@ then run `oah init` for a new project or `oah rules sync` in an initialized proj
 Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
 `python -m oah design --help` from the Python environment where you installed the source CLI.
 
-Choose a reviewed external interview skill such as `grilling`. Use a project copy if one is already
-available. You can review GitHub skill folders in **Explore**. Use the chosen agent's skill installation
-flow or ask it to read the reviewed local `SKILL.md`. To install the published pack for Codex, point
+Start or resume the interview with the source CLI. A reviewed external interview skill such as `grilling`
+is optional. You can review GitHub skill folders in **Explore**. Use an installed copy or point the
+agent to a reviewed local `SKILL.md`. To install the published pack for Codex, point
 `OAH_KIT_DIR` to the source directory for your OAH release. For Claude Code, use `--target claude`.
 
 ```sh

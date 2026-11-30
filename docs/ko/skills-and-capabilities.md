@@ -18,9 +18,9 @@
 세션에서 `oah design --help`로 명령을 확인한다. 데스크톱 CLI가 먼저 실행된다면 소스 CLI를 설치한
 Python 환경에서 `python -m oah design --help`로 확인한다.
 
-`grilling`처럼 검토한 외부 문답 스킬을 고른다. 프로젝트에 스킬 사본이 있으면 그 사본을 쓴다.
-**탐색**에서 GitHub 스킬 폴더를 검토할 수 있다. 선택한 에이전트의 방식으로 스킬을 설치하거나
-검토한 로컬 `SKILL.md`를 읽도록 요청한다. 예를 들어 Codex용 공개 팩을 설치하려면 설치한 OAH
+소스 CLI로 문답을 시작하거나 이어 간다. 원하면 `grilling`처럼 검토한 외부 문답 스킬을 사용할 수 있다.
+**탐색**에서 GitHub 스킬 폴더를 검토한다. 설치된 스킬을 쓰거나 검토한 로컬 `SKILL.md`를
+에이전트가 읽도록 요청한다. 예를 들어 Codex용 공개 팩을 설치하려면 설치한 OAH
 릴리스의 소스 경로를 `OAH_KIT_DIR`에 지정한다. Claude Code에는 `--target claude`를 사용한다.
 
 ```sh

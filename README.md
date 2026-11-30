@@ -83,7 +83,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
    or choose another available agent. For project-wide decisions such as access rules, database and languages,
    choose a conversation agent in **Project guided design**. Follow the [guided design walkthrough](docs/skills-and-capabilities.md#guided-design)
-   to use a reviewed external skill and save your answers with the Python source CLI. In **Feature workflow**,
+   to save your answers with the Python source CLI and optionally use a reviewed external skill. In **Feature workflow**,
    assign feature design and packets, implementation, review and fixes. Use **Default role assignment** or
    **Research and build** to preview a set of assignments before choosing **Apply**.
    OAH saves feature assignments to `.oah/config.toml`

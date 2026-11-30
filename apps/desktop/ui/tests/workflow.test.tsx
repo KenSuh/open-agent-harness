@@ -693,14 +693,16 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const setup = document.querySelector<HTMLDetailsElement>(".design-setup")!;
     expect(setup.open).toBe(false);
     expect(setup.textContent).toContain("oah design --help");
+    expect(setup.querySelector("ul")?.textContent).not.toContain("SKILL.md");
 
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
     const start = copied[0]!;
     expect(start.split("\n")[0]).toBe("Let's design this whole project before any feature work, one question at a time.");
     for (const part of [
-      "1. Use the interview skill I choose, such as grilling: an installed, reviewed skill or a reviewed local SKILL.md I point you to. Read it and follow it. If I have not chosen one, ask me for it and wait.",
-      "2. Check `oah design --help`. If the oah command has no design command (the Desktop copy does not), try `python -m oah design --help` in the Python source CLI environment and use that prefix for every oah command in this session. If neither works, tell me how to get the source CLI and wait.",
-      "let me choose which ones to use",
+      "without an interview skill",
+      "local SKILL.md",
+      "`oah design --help`",
+      "`python -m oah design --help`",
       "Ask me one decision at a time and wait for my answer before the next.",
       "roles and access rules (RBAC/ABAC)",
       "`oah design coverage <project> <design> --next`",
@@ -716,6 +718,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
 
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="resume"]')!);
     const resume = copied[1]!;
+    expect(resume).toContain("without an interview skill");
     expect(resume).toContain("ask me which one to continue. Never guess an ID.");
     expect(resume).toContain("`oah design show <project> <design>`");
     expect(resume).toContain("`oah design coverage <project> <design> --next`");
