@@ -33,7 +33,7 @@
   <img src="docs/assets/desktop-start-ko-light.svg" alt="OAH 데스크톱에서 시작한다. 에이전트 화면에서 설치와 로그인 상태를 확인하고 프로젝트 열기로 Git 작업 폴더를 고른다. 팀 워크플로에서 역할을 배정하고 규칙을 동기화한다. 프로젝트 도구에서 위키를 검색하거나 현재 작업 폴더의 영향 지도를 만든다. 탐색과 설치됨에서 스킬을 관리한다." width="540">
 </picture>
 
-[첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.4.0 화면과 함께 따라 합니다.
+[첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.5.0 화면을 보며 따라 할 수 있습니다.
 
 ## 설치
 
@@ -66,7 +66,7 @@ OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이�
    에이전트를 선택하면 연결 안내와 8개 항목의 지원 상태, 이 컴퓨터에서 확인한 결과가 표시된다.
    설치하거나 로그인한 뒤 **에이전트 다시 확인**을 누른다.
 
-   [![macOS용 OAH v1.4.0의 Agents 화면에서 OpenCode 상세를 연 모습. OpenCode가 발견됐고 로그인 상태는 알 수 없으며 작업 단계를 맡을 수 있다. View installed skills와 Check OpenCode details를 누를 수 있다.](docs/assets/readme-v1/agents-1.4.0.png)](docs/assets/readme-v1/agents-1.4.0.png)
+   [![macOS용 OAH v1.5.0의 에이전트 화면에서 Gemini CLI 상세를 연 모습. 설치 감지는 검증됐고 로그인은 실시간 확인 결과가 없다.](docs/assets/readme-v1/agents-ko-1.5.0.png)](docs/assets/readme-v1/agents-ko-1.5.0.png)
 
    *에이전트 카드를 열면 로그인 방법과 작업 단계를 맡을 수 있는지 확인할 수 있다.*
 
@@ -81,7 +81,7 @@ OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이�
    배정을 바꾸면 OAH가 `.oah/config.toml`에 저장한다. 구현과 리뷰를 다른 에이전트에 맡기려면
    **리뷰** 카드의 **다음 단계와 다른 에이전트 사용**에서 **구현** 체크를 유지한다.
 
-   [![macOS용 OAH v1.4.0의 Team Workflow 화면. field-notes Git 작업 폴더에 Ready, Rules: in sync, Balanced 프리셋이 보인다. Plan & Clarify와 Write Code는 Claude Code, Code Review와 Fix Issues는 Codex를 쓰고 Code Review는 Write Code와 다른 에이전트를 쓴다.](docs/assets/readme-v1/team-workflow-1.4.0.png)](docs/assets/readme-v1/team-workflow-1.4.0.png)
+   [![macOS용 OAH v1.5.0의 팀 워크플로. 상단에 현재 작업 폴더 field-notes가 표시되고, 네 단계의 역할 배정과 규칙 동기화 상태가 보인다.](docs/assets/readme-v1/team-workflow-ko-1.5.0.png)](docs/assets/readme-v1/team-workflow-ko-1.5.0.png)
 
 3. **프로젝트 규칙을 확인한다.** **규칙**에 동기화가 필요하다고 나오면 **지금 동기화**를 눌러 `AGENTS.md`의
    관리 대상 규칙을 갱신한다. **동기화됨**을 확인하고 작업 폴더의 변경 사항을 살핀 뒤 커밋한다.
@@ -109,7 +109,7 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고른다. 상단에 도구가 적용되는 현재 프로젝트가 표시된다.
 **다시 확인**은 프로젝트 상태를 읽는다. 설정과 위키 파일은 바뀔 내용을 확인한 뒤에만 기록된다.
 
-[![macOS용 OAH v1.4.0의 Project Tools 화면. field-notes 프로젝트에서 Project Wiki가 docs/wiki를 찾았고, Impact Map은 Graphify 파일 없이 만들어졌으며, Jev는 꺼져 있다.](docs/assets/readme-v1/project-tools-1.4.0.png)](docs/assets/readme-v1/project-tools-1.4.0.png)
+[![macOS용 OAH v1.5.0의 프로젝트 도구 화면. field-notes 프로젝트의 위키 폴더 docs/wiki와 영향 지도 상태, 선택 기능인 Graphify 확인이 보인다.](docs/assets/readme-v1/project-tools-ko-1.5.0.png)](docs/assets/readme-v1/project-tools-ko-1.5.0.png)
 
 - **프로젝트 위키.** **위키 준비 및 검색**에서 기존 Markdown 노트 폴더를 고르거나 위키를 만든다. 같은 화면에서
   노트의 글자를 검색한다. 의미 검색이 필요하면 위키 설정에서 인덱스를 켜고 gbrain을 설치한 뒤, 실행 중인 Ollama의
@@ -117,8 +117,8 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
 - **영향 지도.** 첫 커밋이 있는 작업 폴더에서 **영향 지도 만들기**를 누른다. 체크아웃이 바뀌면 **영향 지도 새로 고침**을
   누른다. 이미 Graphify 파일이 있다면 선택 기능인 **Graphify 확인**으로 현재 체크아웃과 맞는지 볼 수 있다.
   영향을 받는 파일과 검사는 Python 소스 CLI에서 `oah impact`로 조회한다.
-- **Jev.** **설정 → Jev API key**에서 키를 한 번만 저장한다. 앱은 macOS 키체인이나 Windows 자격 증명 관리자에서
-  저장 상태를 확인한다. **Check connection**으로 TypeSafe가 키를 받아들이는지 확인할 수 있다.
+- **Jev.** **설정 → Jev API 키**에서 키를 한 번만 저장한다. 앱은 macOS 키체인이나 Windows 자격 증명 관리자에서
+  저장 상태를 확인한다. **연결 확인**으로 TypeSafe가 키를 받아들이는지 확인할 수 있다.
   **Jev 설정 편집**에서 **이 프로젝트에서 Jev 사용**, **Jev로 영향 지도 결과 순서 바꾸기**를 켠다.
   **이 기기의 Jev 관리**에서 전송 내용을 검토해 승인한다.
   [키와 승인 설정](docs/ko/keys.md)
@@ -132,14 +132,14 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
    스킬이면 설치할 프로젝트를 열거나 전환한 뒤, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
    Claude Code는 `.claude/skills/`, Codex는 `.agents/skills/`를 쓴다. 경고가 있으면 읽고 확인한 뒤 **Confirm install**을 누른다.
 
-   [![macOS용 OAH v1.4.0의 Explore 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토를 통과했고 MIT 라이선스는 사용할 수 있으며 커밋이 고정돼 있다. Install in this project의 설치 대상은 프로젝트의 .agents/skills/ 폴더를 쓰는 Codex이고 Confirm install을 누를 수 있다.](docs/assets/readme-v1/explore-1.4.0.png)](docs/assets/readme-v1/explore-1.4.0.png)
+   [![macOS용 OAH v1.5.0의 Explore 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토 통과 여부, MIT 라이선스, 고정된 커밋이 보인다.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **설치된 스킬과 갱신 여부를 확인한다.** **설치됨**에는 열어 둔 프로젝트와 사용자 폴더의 스킬이 각각 에이전트,
    범위, 경로와 함께 표시된다. 에이전트를 고르면 해당 에이전트의 스킬과 공유 스킬을 함께 볼 수 있다.
    **Refresh inventory**는 폴더를 다시 읽는다. 갱신할 수 있는 OAH 관리 프로젝트 사본에서
    **Check for update**를 누르면 원본의 최신 버전을 검토한다. 호환되는 새 버전이 검토를 통과하면 결과를 살피고
    경고가 있으면 확인한 뒤 **Apply update**를 눌러 갱신을 확정한다.
 
-   [![macOS용 OAH v1.4.0의 Installed 화면을 Codex로 거른 모습. ponytail Codex Project 행에 프로젝트 경로, Check for update, Up to date 결과, Manage…가 보이고 위에 Refresh inventory가 있다.](docs/assets/readme-v1/installed-1.4.0.png)](docs/assets/readme-v1/installed-1.4.0.png)
+   [![OAH v1.5.0의 Installed 화면에서 예제 목록을 Codex로 거른 모습. Ponytail 프로젝트 스킬의 경로와 업데이트 확인 및 관리 버튼이 보인다.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
 
 4. **기존 스킬의 출처를 등록하거나 삭제한다.** **설치됨**에서 스킬 옆 **Manage…**를 연다. **Register Git source**에
    GitHub 폴더나 `SKILL.md` 링크를 붙여 넣는다. 검토 파일과 일치하는 Claude Code·Codex 프로젝트 사본은
