@@ -851,7 +851,7 @@ class BannerTest(unittest.TestCase):
                     visible = " ".join(" ".join(t.itertext()) for t in overview.findall(f".//{SVG}text"))
                     for phrase in ("Claude Code", "Codex CLI", "TypeSafe Jev", "oah init"):
                         self.assertIn(phrase, visible)
-                    for phrase in (("안내형 설계", "질문 하나", "Python 소스 CLI") if language
+                    for phrase in (("프로젝트 문답형 설계", "질문 하나", "Python 소스 CLI") if language
                                    else ("GUIDED DESIGN", "one question", "Python source CLI")):
                         self.assertIn(phrase, visible)
 
@@ -895,7 +895,7 @@ class BannerTest(unittest.TestCase):
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
         stems = {stem for stems in DIAGRAM_PAGES.values() for stem in stems if stem.startswith("how-it-works")}
         for stem in sorted(stems):
-            label, cli = ("안내형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("GUIDED DESIGN", "Python source CLI")
+            label, cli = ("프로젝트 문답형 설계", "Python 소스 CLI") if stem.endswith("-ko") else ("PROJECT GUIDED DESIGN", "Python source CLI")
             for theme in ("light", "dark"):
                 name = f"{stem}-{theme}"
                 with self.subTest(asset=name):
@@ -907,7 +907,7 @@ class BannerTest(unittest.TestCase):
                     editable = ET.fromstring(match.group())
                     exported_text = [" ".join("".join(node.itertext()).split())
                                      for node in export.iter() if node.tag in text_elements]
-                    self.assertIn(f"{label} · CLAUDE CODE", exported_text)
+                    self.assertIn(label, exported_text)
                     self.assertIn(cli, " ".join(exported_text))
                     self.assertEqual(exported_text, [" ".join("".join(node.itertext()).split())
                                                      for node in editable.iter() if node.tag in text_elements])

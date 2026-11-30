@@ -46,7 +46,9 @@ in v0.3.0 it can also judge difficulty. See
 
 ## Find direct TypeScript calls
 
-From the root of a Git checkout, give the Python source CLI the file that defines the function and its name.
+From a Git worktree, give the Python source CLI the file that defines the function and its name.
+The input path is relative to your current directory. The definition can be a function declaration or a
+`const` bound to a function or arrow expression.
 
 ```sh
 oah impact src/format.ts --call-sites format --ref HEAD
@@ -56,10 +58,11 @@ The query reads a local commit, using `HEAD` by default, and returns the commit 
 and one-based lines and UTF-16 columns. It follows TypeScript imports, aliases and re-exports. Use `--json`
 for structured output and `--top 0` to see all confirmed locations. The default preview lists 40 locations.
 
-Install Node.js and TypeScript outside the repository you are analyzing. OAH finds a standard `tsc` installation on
+Install Node.js and TypeScript 5.9 outside the repository you are analyzing. OAH finds a standard `tsc` installation on
 `PATH`. For another trusted installation, pass `--typescript /absolute/path/to/lib/typescript.js`.
 The query uses committed source and supporting configuration. It does not fetch or execute project code.
 
 The count covers direct calls in tracked TypeScript, with tracked JavaScript available for import resolution.
 Installed dependencies, ignored or uncommitted files, and calls through values passed at runtime are outside its scope.
-Read `incomplete` results as confirmed lower bounds and inspect the diagnostics for missing files or compiler errors.
+Read `incomplete` results as confirmed lower bounds. Inspect the diagnostics for missing files, unresolved imports,
+compiler errors or snapshot limits. A missing or ambiguous definition has its own status.

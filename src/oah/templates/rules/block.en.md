@@ -4,7 +4,7 @@
 
 **Lead drafts.** Run `oah recommend --kind design --task <task> --request-file <request>` before drafting. Delegate to its `oah-<tier>`. Use `--kind packet` for packets.
 
-**Guided design (Claude Code lead, Python CLI).** To start or resume, read the project's `grilling` skill. Use `oah design show PROJECT DESIGN` and `oah design coverage PROJECT DESIGN --next`. Ask one open question with a recommendation and wait. On request, record answers and open items via `oah design save` with the current revision and digest. Preview `coverage edit` before saving.
+**Guided design (Python CLI).** Read the chosen interview skill (default `grilling`). For saved work use `oah design show PROJECT DESIGN` and `oah design coverage PROJECT DESIGN --next`. Ask one open question with a recommendation and wait. On request, preview `coverage edit` and run `oah design save` with the current revision and digest.
 
 - `deferred`: `reason`, `impact`, `resolve_by`, empty `answer_refs`.
 - Optional stage: `set-applicability`, `value` = `not-applicable`, `reason`.

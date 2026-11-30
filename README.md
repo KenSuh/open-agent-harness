@@ -81,10 +81,12 @@ Use **Settings → App language** to choose English, Korean, or the system langu
    The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
    Pick an available **Agent** on each card. **Ready** means the assignments passed the app's checks.
    If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
-   or choose another available agent. Under **Role presets**, preview **Balanced** to have one agent plan
-   and write the code, and a different agent review and fix it. Preview **Research and build** to choose who
-   researches and plans before implementation. Review the proposed assignments, then select **Apply**.
-   OAH saves assignments to `.oah/config.toml`
+   or choose another available agent. For project-wide decisions such as access rules, database and languages,
+   choose a conversation agent in **Project guided design**. Follow the [guided design walkthrough](docs/skills-and-capabilities.md#guided-design)
+   to use a reviewed external skill and save your answers with the Python source CLI. In **Feature workflow**,
+   assign feature design and packets, implementation, review and fixes. Use **Default role assignment** or
+   **Research and build** to preview a set of assignments before choosing **Apply**.
+   OAH saves feature assignments to `.oah/config.toml`
    when you change them. To require a separate reviewer, keep **Write Code** checked under
    **Use a different agent than** on the **Code Review** card.
 
@@ -98,9 +100,8 @@ Use **Settings → App language** to choose English, Korean, or the system langu
 4. **Try a small change.** Open the project in the tool you assigned to **Write Code** and ask it to do a small
    task, such as clarifying one line of your README. Review the diff in the tool you assigned to **Code Review**.
 
-**Research and build** prefers Gemini CLI for planning when it is installed. The **Planning agent** selector
-also accepts other installed agents that can own a workflow section. If you choose Gemini CLI and OAH cannot
-confirm sign-in, run `gemini` in a terminal.
+In the **Research and build** preview, OAH suggests Gemini CLI when it is available for feature design.
+You can choose another installed agent for that role. To confirm Gemini CLI sign-in, run `gemini` in a terminal.
 If Google sign-in succeeds but Code Assist reports a license or project permission error, ask your Google
 Cloud administrator to check the subscription and project access. For individual Google accounts, follow
 Google's current transition guide. You can choose Antigravity as a workflow agent when it is installed.
@@ -286,7 +287,7 @@ The project tools and the full Python source CLI help you trace which files, che
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-v1-dark.svg">
-  <img src="docs/assets/how-it-works-v1-light.svg" alt="Describe a change. The installed rules guide intent, scope, leases and impact checks. Assigned agents build, review and fix. Gates record checks and the wiki keeps decisions. You answer when a decision is needed and confirm landing. Jev is optional. Guided design uses Claude Code and the Python source CLI." width="100%">
+  <img src="docs/assets/how-it-works-v1-light.svg" alt="Describe a change. The installed rules guide intent, scope, leases and impact checks. Assigned agents build, review and fix. Gates record checks and the wiki keeps decisions. You answer when a decision is needed and confirm landing. Jev is optional. Guided design uses your chosen agent and the Python source CLI." width="100%">
 </picture>
 
 In the full source CLI workflow, the rules installed by `oah init` and each command’s next-step message guide the agent
@@ -298,7 +299,8 @@ your answer when a problem repeats or a design decision is needed. A round limit
 
 Ask “Is the review done?” or “Did all the gates pass?” Inspect the result and confirm before it lands in your
 project's main branch. The [CLI walkthrough](docs/how-it-works.md) shows the underlying commands.
-Start or resume a [guided design conversation in Claude Code](docs/skills-and-capabilities.md#guided-design) with the Python source CLI.
+Start or resume a [guided design conversation](docs/skills-and-capabilities.md#guided-design) in your chosen agent
+with the Python source CLI.
 
 ## New in v0.4.0
 

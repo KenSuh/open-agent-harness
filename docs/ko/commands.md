@@ -45,7 +45,8 @@ v0.3.0에서는 난이도도 판정할 수 있다.
 
 ## TypeScript 직접 호출 위치 찾기
 
-Git 작업 폴더의 루트에서 Python 소스 CLI에 함수가 정의된 파일과 함수 이름을 넘긴다.
+Git 작업 폴더에서 Python 소스 CLI에 함수가 정의된 파일과 함수 이름을 넘긴다. 입력 경로는 현재
+디렉터리를 기준으로 한다. 함수 선언이나 함수 표현식 또는 화살표 함수를 담은 `const`를 찾을 수 있다.
 
 ```sh
 oah impact src/format.ts --call-sites format --ref HEAD
@@ -55,10 +56,11 @@ oah impact src/format.ts --call-sites format --ref HEAD
 1부터 세는 줄과 UTF-16 열이 나온다. TypeScript의 import, 별칭, 재내보내기를 따라 연결을 확인한다.
 기본으로 최대 40곳을 표시한다. 구조화된 결과는 `--json`, 확인된 전체 위치는 `--top 0`을 사용한다.
 
-조회하는 저장소 밖에 Node.js와 TypeScript가 필요하다. OAH는 `PATH`에 있는 표준 `tsc` 설치를 찾는다.
+조회하는 저장소 밖에 Node.js와 TypeScript 5.9가 필요하다. OAH는 `PATH`에 있는 표준 `tsc` 설치를 찾는다.
 다른 신뢰할 수 있는 설치를 쓰려면 `--typescript /absolute/path/to/lib/typescript.js`를 지정한다.
 조회는 커밋된 코드와 설정을 읽으며 원격에서 파일을 받거나 프로젝트 코드를 실행하지 않는다.
 
 Git에 추적된 TypeScript의 직접 호출을 센다. 추적된 JavaScript는 import를 해석하는 데 쓴다.
 설치된 의존성, 커밋되지 않은 파일, 실행 중 값으로 전달된 함수의 호출은 범위 밖이다.
-`incomplete`가 나오면 결과는 확인된 위치의 하한이다. 진단에서 누락된 파일이나 컴파일러 오류를 확인할 수 있다.
+`incomplete`가 나오면 결과는 확인된 위치의 하한이다. 진단에서 누락된 파일, 해석되지 않은 import,
+컴파일러 오류, 입력 제한을 확인한다. 정의를 찾지 못했거나 후보가 여러 개면 별도의 상태로 표시한다.

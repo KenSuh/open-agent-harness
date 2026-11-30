@@ -122,7 +122,7 @@ The whole-harness overview is a new **Swimlane** composition, replacing the old 
 It shows a plain-language request; installed rules preparing intent, scope, lease, impact and recommended, optional
 Jev judgement; Claude Code building; gates and wiki evidence; Codex review and correction returning
 to evidence; the user's question, answer to a decision, inspection and confirmation; and checked landing.
-A separate note points to the optional guided design conversation in Claude Code with the Python source CLI.
+A separate note points to guided project design in the user's chosen agent with the Python source CLI.
 [Guided design walkthrough](../../skills-and-capabilities.md#guided-design)
 
 The new **Architecture** features figure has six nodes and six supporting/evidence connections.
