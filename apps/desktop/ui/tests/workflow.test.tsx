@@ -690,7 +690,9 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     await pickDesignAgent("antigravity");
     expect(text("[data-design-where]")).toBe("Open the project folder in Antigravity, then paste the request into its agent chat.");
     expect(text("[data-design-skills]")).toContain("Claude Code and Codex only. For Antigravity, add the reviewed skill through its own install path");
-    expect(text("[data-level=project-design]")).toContain("OAH does not start an agent, sign it in or save the choice.");
+    const setup = document.querySelector<HTMLDetailsElement>(".design-setup")!;
+    expect(setup.open).toBe(false);
+    expect(setup.textContent).toContain("oah design --help");
 
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
     const start = copied[0]!;

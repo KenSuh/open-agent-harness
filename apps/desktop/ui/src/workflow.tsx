@@ -1224,8 +1224,25 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
             {t("{name} was not found on this machine. Install it first, or choose another agent.", { name: agent.name })}
           </p>
         ) : null}
-        <p className="muted">{t("This choice only shapes these instructions. OAH does not start an agent, sign it in or save the choice.")}</p>
       </div>
+      <div className="design-actions">
+        <button type="button" data-design-copy="start" onClick={() => void copy("start")}>
+          {t("Copy start request")}
+        </button>
+        <button type="button" data-design-copy="resume" onClick={() => void copy("resume")}>
+          {t("Copy resume request")}
+        </button>
+        <button type="button" data-design-explore onClick={onOpenExplore}>
+          {t("Review external skills")}
+        </button>
+      </div>
+      {status ? (
+        <p className={status.level === "error" ? "workflow-status status-error" : "workflow-status"} role="status" data-design-status>
+          {status.text}
+        </p>
+      ) : null}
+      <details className="design-setup">
+        <summary>{t("CLI setup and requirements")}</summary>
       <div className="design-needs">
         <p>{t("The agent needs:")}</p>
         <ul>
@@ -1244,25 +1261,8 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
         </ul>
         <p>{t("The agent runs the dialogue. OAH's local design commands record each revision, whichever agent you use: the decisions, permissions, data and tech, and the approval.")}</p>
       </div>
-      <div className="design-skills">
-        <button type="button" data-design-explore onClick={onOpenExplore}>
-          {t("Review external skills")}
-        </button>
         <p className="muted" data-design-skills>{skills}</p>
-      </div>
-      <div className="design-actions">
-        <button type="button" data-design-copy="start" onClick={() => void copy("start")}>
-          {t("Copy start request")}
-        </button>
-        <button type="button" data-design-copy="resume" onClick={() => void copy("resume")}>
-          {t("Copy resume request")}
-        </button>
-      </div>
-      {status ? (
-        <p className={status.level === "error" ? "workflow-status status-error" : "workflow-status"} role="status" data-design-status>
-          {status.text}
-        </p>
-      ) : null}
+      </details>
       <details className="design-requests" open={showText} onToggle={(event) => setShowText(event.currentTarget.open)}>
         <summary>{t("Show the request text")}</summary>
         <h3>{t("Start request")}</h3>
