@@ -1,10 +1,10 @@
-// 한국어: 팀 작업 흐름 화면 테스트 — core 공유 샘플로 카드·배너·업그레이드 확인·동기 실패·Sync now·Cursor 제외를 본다 (독립 테스트 전송 계층).
+// 한국어: 팀 작업 흐름 화면 테스트 — core 공유 샘플로 두 단계(프로젝트 문답형 설계 인계·기능별 작업 흐름)·카드·배너·업그레이드 확인·동기 실패·Sync now·Cursor 제외를 본다 (독립 테스트 전송 계층).
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { AgentId, AgentOptionDto, ProjectDto, StagesSetDto, WorkflowDto } from "../src/contract";
+import type { AgentId, AgentOptionDto, AgentStatusDto, ProjectDto, StagesSetDto, WorkflowDto } from "../src/contract";
 import { button, click, emit, flush, mount, projectButton, unmount } from "./support/dom";
-import { createFakeTransport, deferred, sampleProject, sampleWorkflow } from "./support/fakeTransport";
+import { createFakeTransport, deferred, sampleAgents, sampleProject, sampleWorkflow } from "./support/fakeTransport";
 
 afterEach(async () => {
   await unmount();
@@ -42,12 +42,15 @@ const withDocs = (view: WorkflowDto, label: string): WorkflowDto => ({
 });
 
 describe("Team Workflow page (standalone test transport)", () => {
-  it("labels the preset's planning choice as applied later and the cards as the current assignments", async () => {
-    await openPage();
-    const label = document.querySelector('[data-preset-card="research-build"] label')?.textContent;
-    expect(label).toContain("Planning agent for this preset (used when you apply)");
-    const heading = Array.from(document.querySelectorAll("h2")).find((h) => h.textContent === "Current stage assignments");
+  it("keeps the alternative feature planner inside the Research and build preview, apart from the current assignments", async () => {
+    const t = await openPage();
+    // The shortcut cards hold no select, so nothing beside the stage cards looks like a second current setting.
+    expect(document.querySelector("[data-preset-card] select")).toBeNull();
+    const heading = Array.from(document.querySelectorAll("h3")).find((h) => h.textContent === "Current stage assignments");
     expect(heading?.nextElementSibling?.className).toBe("section-cards");
+    await click(preset("research-build"));
+    expect(document.querySelector("[data-preview] label")?.textContent).toContain("Feature design agent to apply");
+    expect(t.workflowRequests).toEqual([]);
   });
 
   it("shows an empty page without a project and never calls sections_show", async () => {
@@ -77,6 +80,7 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(document.querySelectorAll("[data-preset-card]")).toHaveLength(2);
     const research = button(/Preview Research and build/);
     expect(research.disabled).toBe(false);
+    await click(research);
     expect(planner().value).toBe("claude");
   });
 
@@ -166,7 +170,7 @@ describe("Team Workflow page (standalone test transport)", () => {
     const t = createFakeTransport({ project: sampleProject });
     t.override.sectionsShow = async () => withDocs(sampleWorkflow.legacy, "Write Docs");
     await openPage(t);
-    expect(card("docs").querySelector("h2")?.textContent).toBe("Write Docs");
+    expect(card("docs").querySelector("h3")?.textContent).toBe("Write Docs");
     await choose("docs", "codex");
     expect(t.workflowRequests.at(-1)?.input).toEqual({ stages: [{ section: "docs", agent: "codex" }] });
   });
@@ -193,7 +197,7 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector("[data-section]")).toBeNull();
     expect(document.querySelector('[aria-label="Rules"]')).toBeNull();
-    expect(document.querySelector('[aria-label="Presets"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Assignment shortcuts"]')).toBeNull();
     await emit(() => oldProjectRead.resolve(sampleProject));
     expect(document.querySelector(".project-name")?.textContent).toBe("second");
     const page = withDocs(sampleWorkflow.legacy, "Second project docs");
@@ -203,8 +207,8 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(t.workflowRequests).toHaveLength(1);
 
     await click(button("Sync now"));
-    await click(button("Preview Balanced"));
-    await click(button("Apply Balanced"));
+    await click(button("Preview Default role assignment"));
+    await click(button("Apply Default role assignment"));
     await choose("review", "codex");
     expect(t.workflowRequests.slice(1)).toEqual([
       { project_id: secondProject.id, input: {} },
@@ -239,10 +243,10 @@ describe("Team Workflow page (standalone test transport)", () => {
       t.emitRefresh({ event: "done", data: { projects: 1, notices: 0 } });
       t.emitScan({ scope: "all", keys: [] });
     });
-    expect(card("docs").querySelector("h2")?.textContent).toBe("Write Docs");
+    expect(card("docs").querySelector("h3")?.textContent).toBe("Write Docs");
     page = withDocs(sampleWorkflow.legacy, "Publish Docs");
     await click(projectButton());
-    expect(card("docs").querySelector("h2")?.textContent).toBe("Publish Docs");
+    expect(card("docs").querySelector("h3")?.textContent).toBe("Publish Docs");
   });
 
   it("a stale upgrade reloads the settings and waits for a fresh explicit approval", async () => {
@@ -292,7 +296,8 @@ async function openWith(view: WorkflowDto) {
 
 const found = { installed: true, disabled_reason: null } as const;
 const preset = (id: string) => document.querySelector<HTMLButtonElement>('[data-preset="' + id + '"]')!;
-const planner = () => document.querySelector<HTMLSelectElement>('[data-preset-card="research-build"] select')!;
+/** The alternative feature planner: it exists only inside the open Research and build preview. */
+const planner = () => document.querySelector<HTMLSelectElement>('[data-preview="research-build"] select')!;
 const previewRows = () => Array.from(document.querySelectorAll("[data-preview] [data-stage]")).map((row) => row.textContent);
 const blockers = () => Array.from(document.querySelectorAll(".preset-blockers li")).map((row) => row.textContent);
 const applyButton = () => document.querySelector<HTMLButtonElement>("[data-preset-apply]")!;
@@ -311,7 +316,9 @@ describe("Gemini sign-in guidance beside the presets", () => {
     const research = preset("research-build");
     expect(research.disabled).toBe(false);
     expect(research.textContent).toBe("Preview Research and build");
+    await click(research);
     expect(planner().value).toBe("gemini");
+    expect(t.workflowRequests).toEqual([]);
     const help = geminiHelp();
     const text = help?.textContent ?? "";
     // What is known and what is not: found, sign-in not confirmed. Nothing here says the person is signed out.
@@ -357,6 +364,7 @@ describe("Gemini sign-in guidance beside the presets", () => {
 
     // Not installed: a note about signing in would be beside the point, and the planner is another agent.
     await openWith(sampleWorkflow.legacy);
+    await click(preset("research-build"));
     expect(planner().value).toBe("claude");
     expect(geminiHelp()).toBeNull();
     await unmount();
@@ -364,6 +372,7 @@ describe("Gemini sign-in guidance beside the presets", () => {
     // Found with an unknown sign-in but another agent chosen to plan: the note goes away with the choice.
     await openWith(foundHere({ gemini: { ...found, sign_in: "unknown" } }));
     expect(geminiHelp()).not.toBeNull();
+    await click(preset("research-build"));
     await chooseRolePlanner("codex");
     expect(geminiHelp()).toBeNull();
     expect(preset("research-build").hasAttribute("aria-describedby")).toBe(false);
@@ -435,7 +444,7 @@ describe("role presets: preview first, then apply exactly what was previewed", (
     await click(preset("balanced"));
     expect(preset("balanced").getAttribute("aria-pressed")).toBe("true");
     expect(previewRows()).toEqual([
-      "Plan & Clarify Claude Code (no change)",
+      "Feature design & packet Claude Code (no change)",
       "Write Code Claude Code (no change)",
       "Code Review Codex (no change)",
       "Fix Issues Codex (no change)",
@@ -448,7 +457,7 @@ describe("role presets: preview first, then apply exactly what was previewed", (
   it("shows the role changes and keeps Cancel from writing", async () => {
     const t = await openWith({ ...foundHere({ gemini: { ...found, sign_in: "signed-in" } }), sections: sampleWorkflow.legacy.sections.map((s) => (s.id === "plan" ? { ...s, agent: "codex" as const } : s)) });
     await click(preset("research-build"));
-    expect(previewRows()[0]).toBe("Plan & Clarify Codex → Gemini CLI");
+    expect(previewRows()[0]).toBe("Feature design & packet Codex → Gemini CLI");
     expect(previewRows()[1]).toBe("Write Code Claude Code (no change)");
     await click(document.querySelector<HTMLButtonElement>("[data-preset-cancel]")!);
     expect(document.querySelector("[data-preview]")).toBeNull();
@@ -457,9 +466,10 @@ describe("role presets: preview first, then apply exactly what was previewed", (
 
   it("lets another installed agent plan when Gemini CLI is absent, through the ordinary stage write", async () => {
     const t = await openPage();
+    await click(preset("research-build"));
     expect(Array.from(planner().options).map((option) => option.value)).toEqual(["claude", "codex"]);
     await chooseRolePlanner("codex");
-    expect(previewRows()[0]).toBe("Plan & Clarify Claude Code → Codex");
+    expect(previewRows()[0]).toBe("Feature design & packet Claude Code → Codex");
     expect(blockers()).toEqual([]);
     noWrites(t);
     await click(applyButton());
@@ -482,8 +492,8 @@ describe("role presets: preview first, then apply exactly what was previewed", (
   it("asks for an explicit planner when the planning agent now is not usable", async () => {
     const view = foundHere({});
     const t = await openWith({ ...view, sections: view.sections.map((s) => (s.id === "plan" ? { ...s, agent: "gemini" as const } : s)) });
-    expect(planner().value).toBe("");
     await click(preset("research-build"));
+    expect(planner().value).toBe("");
     expect(blockers()).toEqual(["Choose a planning agent to continue."]);
     // The plan row does not promise Gemini; the other roles still preview.
     const rows = previewRows();
@@ -540,9 +550,9 @@ describe("role presets: preview first, then apply exactly what was previewed", (
       sections: view.sections.filter((s) => s.id !== "plan"),
       presets: view.presets.map((p) => ({ ...p, stages: p.stages.filter((s) => s.section !== "plan") })),
     });
-    expect(document.querySelector('[data-preset-card="research-build"] select')).toBeNull();
     expect(geminiHelp()).toBeNull();
     await click(preset("research-build"));
+    expect(document.querySelector("[data-preview] select")).toBeNull();
     expect(previewRows()).toHaveLength(3);
     expect(previewRows().join()).not.toContain("Plan");
     await click(applyButton());
@@ -556,6 +566,7 @@ describe("role presets: preview first, then apply exactly what was previewed", (
       return sampleWorkflow.upgraded;
     };
     await openPage(t);
+    await click(preset("research-build"));
     await chooseRolePlanner("codex");
     await click(applyButton());
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -585,12 +596,197 @@ describe("role presets: preview first, then apply exactly what was previewed", (
 
   it("is reachable by keyboard: native buttons and a labelled select", async () => {
     await openPage();
-    const card = document.querySelector<HTMLElement>('[data-preset-card="research-build"]')!;
-    expect(card.querySelector("label")?.textContent).toContain("Planning agent");
+    await click(preset("research-build"));
+    expect(document.querySelector("[data-preview] label")?.textContent).toContain("Feature design agent to apply");
     for (const control of Array.from(document.querySelectorAll<HTMLElement>(".role-presets button, .role-presets select"))) {
       expect(control.tabIndex).toBeGreaterThanOrEqual(0);
     }
     expect(preset("balanced").tagName).toBe("BUTTON");
-    expect(document.querySelector('section[aria-label="Presets"]')?.querySelector("h2")?.textContent).toBe("Role presets");
+    expect(document.querySelector('section[aria-label="Assignment shortcuts"]')?.querySelector("h3")?.textContent).toBe("Assignment shortcuts");
+  });
+});
+
+/** A roster entry as agents_list reports it, from the shared sample with only the named facts changed. */
+function rosterAgent(id: AgentId, name: string, kind: AgentStatusDto["kind"], installed = true): AgentStatusDto {
+  return { ...sampleAgents.codexSignedOut, id, name, kind, installed, sign_in: "unknown" };
+}
+
+describe("Team Workflow in two levels: project guided design, then the feature workflow", () => {
+  const copied: string[] = [];
+  const realClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const setClipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+  afterEach(() => {
+    copied.length = 0;
+    if (realClipboard) Object.defineProperty(navigator, "clipboard", realClipboard);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+  const designAgent = () => document.querySelector<HTMLSelectElement>("[data-design-agent]")!;
+  async function pickDesignAgent(value: string) {
+    await act(async () => {
+      designAgent().value = value;
+      designAgent().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+  }
+  const text = (selector: string) => document.querySelector(selector)?.textContent ?? "";
+  async function openWithRoster(agents: AgentStatusDto[]) {
+    const t = createFakeTransport({ project: sampleProject });
+    t.agents = agents;
+    await openPage(t);
+    return t;
+  }
+
+  it("shows the project-wide design first and the feature stages second, with the built-in planning stage named for features", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    await openPage(t);
+    const levels = Array.from(document.querySelectorAll<HTMLElement>("[data-level]"));
+    expect(levels.map((level) => level.dataset.level)).toEqual(["project-design", "feature-workflow"]);
+    expect(levels.map((level) => level.querySelector("h2")?.textContent)).toEqual(["1. Project guided design", "2. Feature workflow"]);
+    expect(levels[0]?.textContent).toMatch(/scope, roles and access rules \(RBAC\/ABAC\), data and database, language and stack/);
+    // The stage cards, the shortcuts and the rules all belong to the feature level.
+    for (const selector of ["[data-section]", ".role-presets", '[aria-label="Rules"]']) {
+      expect(levels[1]?.querySelector(selector), selector).not.toBeNull();
+      expect(levels[0]?.querySelector(selector), selector).toBeNull();
+    }
+    expect(card("plan").querySelector("h3")?.textContent).toBe("Feature design & packet");
+    expect(card("build").querySelector("h3")?.textContent).toBe("Write Code");
+    expect(Array.from(document.querySelectorAll("[data-preset-card] h4")).map((h) => h.textContent)).toEqual([
+      "Default role assignment",
+      "Research and build",
+    ]);
+    expect(text('[data-preset-card="research-build"]')).toContain("feature design goes to an agent that researches first");
+    expect(t.calls).not.toContain("stages_set");
+    expect(t.calls).not.toContain("preset_apply");
+  });
+
+  it("keeps a custom planning label and the section id as they are", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.sectionsShow = async () => ({
+      ...sampleWorkflow.legacy,
+      sections: sampleWorkflow.legacy.sections.map((s) => (s.id === "plan" ? { ...s, label: "Discovery" } : s)),
+    });
+    await openPage(t);
+    expect(card("plan").querySelector("h3")?.textContent).toBe("Discovery");
+    await choose("plan", "codex");
+    expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { stages: [{ section: "plan", agent: "codex" }] } }]);
+  });
+
+  it("offers the whole roster, IDE apps included, and copies provider-neutral requests for a non-Claude IDE agent without writing anything", async () => {
+    setClipboard({ writeText: async (value: string) => void copied.push(value) });
+    const t = await openWithRoster([
+      rosterAgent("claude", "Claude Code", "cli"),
+      rosterAgent("codex", "Codex", "cli"),
+      rosterAgent("antigravity", "Antigravity", "ide"),
+      rosterAgent("copilot", "Copilot CLI", "cli", false),
+    ]);
+    expect(Array.from(designAgent().options).map((option) => option.textContent)).toEqual([
+      "Any agent (general request)",
+      "Claude Code · Command-line tool",
+      "Codex · Command-line tool",
+      "Antigravity · App (IDE)",
+      "Copilot CLI (not installed) · Command-line tool",
+    ]);
+    const before = [...t.calls];
+    await pickDesignAgent("antigravity");
+    expect(text("[data-design-where]")).toBe("Open the project folder in Antigravity, then paste the request into its agent chat.");
+    expect(text("[data-design-skills]")).toContain("Claude Code and Codex only. For Antigravity, add the reviewed skill through its own install path");
+    expect(text("[data-level=project-design]")).toContain("OAH does not start an agent, sign it in or save the choice.");
+
+    await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
+    const start = copied[0]!;
+    expect(start.split("\n")[0]).toBe("Let's design this whole project before any feature work, one question at a time.");
+    for (const part of [
+      "1. Read the interview skill installed for you, such as grilling, and follow it. If none is installed, stop and tell me.",
+      "2. Run `oah design status` here.",
+      "let me choose which ones to use",
+      "Ask me one decision at a time and wait for my answer before the next.",
+      "roles and access rules (RBAC/ABAC)",
+      "`oah design coverage <project> <design> --next`",
+      "Never invent a project or design ID: ask me.",
+      "Record approval with `oah design accept` only when I ask for it.",
+    ]) {
+      expect(start).toContain(part);
+    }
+    // Nothing about this machine is pasted: no project path, no agent name.
+    expect(start).not.toContain(sampleProject.root);
+    expect(start).not.toContain("Antigravity");
+    expect(text("[data-design-status]")).toBe("Start request copied. Open the project folder in Antigravity, then paste the request into its agent chat.");
+
+    await click(document.querySelector<HTMLButtonElement>('[data-design-copy="resume"]')!);
+    const resume = copied[1]!;
+    expect(resume).toContain("ask me which one to continue. Never guess an ID.");
+    expect(resume).toContain("`oah design show <project> <design>`");
+    expect(resume).toContain("`oah design coverage <project> <design> --next`");
+    expect(resume).toContain("only when I ask for it");
+    expect(text("[data-design-status]")).toMatch(/^Resume request copied\./);
+    // Copying started nothing and asked core for nothing.
+    expect(t.calls).toEqual(before);
+    expect(t.workflowRequests).toEqual([]);
+  });
+
+  it("tells a non-Claude command-line agent where to paste, and says Explore can install for Codex", async () => {
+    await openWithRoster([rosterAgent("codex", "Codex", "cli"), rosterAgent("opencode", "OpenCode", "cli")]);
+    await pickDesignAgent("codex");
+    expect(text("[data-design-where]")).toBe("Start Codex in a terminal opened at the project folder, then paste the request.");
+    expect(text("[data-design-skills]")).toBe("Explore reviews a skill folder from GitHub and can install it for Codex.");
+    await pickDesignAgent("opencode");
+    expect(text("[data-design-skills]")).toContain("For OpenCode, add the reviewed skill through its own install path, or point it at the reviewed skill in the project.");
+    expect(document.querySelector("[data-design-missing]")).toBeNull();
+  });
+
+  it("says when the chosen agent was not found, and still offers the requests", async () => {
+    await openWithRoster([rosterAgent("copilot", "Copilot CLI", "cli", false)]);
+    await pickDesignAgent("copilot");
+    expect(text("[data-design-missing]")).toBe("Copilot CLI was not found on this machine. Install it first, or choose another agent.");
+    expect(document.querySelector('[data-design-copy="start"]')).not.toBeNull();
+  });
+
+  it("gives a general request before any agent was checked", async () => {
+    setClipboard({ writeText: async (value: string) => void copied.push(value) });
+    await openWithRoster([]);
+    expect(Array.from(designAgent().options).map((option) => option.value)).toEqual(["any"]);
+    expect(text("[data-design-where]")).toBe("Open the project folder in the agent you use, then paste the request into its chat.");
+    expect(text("[data-design-skills]")).toContain("For another agent, add the reviewed skill through its own install path");
+    await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain("`oah design status`");
+  });
+
+  it("shows the requests to copy by hand when the clipboard is not available", async () => {
+    setClipboard(undefined);
+    await openWithRoster([rosterAgent("codex", "Codex", "cli")]);
+    const details = document.querySelector<HTMLDetailsElement>(".design-requests")!;
+    expect(details.open).toBe(false);
+    await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
+    expect(text("[data-design-status]")).toBe("Copying is not available here. The requests are shown below: select one and copy it.");
+    expect(details.open).toBe(true);
+    expect(text('[data-design-request="start"]')).toContain("`oah design status`");
+    expect(text('[data-design-request="resume"]')).toContain("`oah design coverage <project> <design> --next`");
+
+    // A clipboard that refuses is said the same way.
+    setClipboard({ writeText: async () => Promise.reject(new Error("denied")) });
+    await click(document.querySelector<HTMLButtonElement>('[data-design-copy="resume"]')!);
+    expect(text("[data-design-status]")).toMatch(/^Copying is not available here\./);
+  });
+
+  it("Review external skills opens the Explore page", async () => {
+    const t = await openWithRoster([rosterAgent("antigravity", "Antigravity", "ide")]);
+    await pickDesignAgent("antigravity");
+    const action = document.querySelector<HTMLButtonElement>("[data-design-explore]")!;
+    expect(action.textContent).toBe("Review external skills");
+    await click(action);
+    expect(document.querySelector("h1")?.textContent).toBe("Explore");
+    expect(document.querySelector('.rail-item[data-page="explore"]')?.getAttribute("aria-current")).toBe("page");
+    expect(t.workflowRequests).toEqual([]);
+  });
+
+  it("Default role assignment applies the existing balanced mapping only after Apply", async () => {
+    const t = await openPage();
+    await click(preset("balanced"));
+    expect(text("[data-preview] h4")).toBe("What Default role assignment will change");
+    expect(t.workflowRequests).toEqual([]);
+    await click(applyButton());
+    expect(document.querySelector("[data-preview]")).toBeNull();
+    expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { preset: "balanced" } }]);
   });
 });

@@ -129,7 +129,7 @@ describe("Project tool cards (standalone test transport)", () => {
     expect(document.querySelectorAll("[data-section]").length).toBeGreaterThan(0);
     expect(document.querySelector('[aria-label="Workflow status"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="Rules"]')).not.toBeNull();
-    expect(document.querySelector('[aria-label="Presets"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Assignment shortcuts"]')).not.toBeNull();
     expect(t.calls.filter((call) => call === "project_tools_status")).toHaveLength(1);
   });
 

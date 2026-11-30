@@ -1,9 +1,10 @@
-// 한국어: 팀 작업 흐름 화면(섹션 카드·에이전트 선택·단일 배너·프리셋·업그레이드 확인·규칙 동기 상태·고급 보기)과 프로젝트 도구 화면(위키·영향 지도·Jev 상태 카드·설정 편집 진입). 판단은 모두 core 응답을 그대로 쓴다.
+// 한국어: 팀 작업 흐름 화면(1단 프로젝트 문답형 설계 인계·2단 기능별 작업 흐름: 섹션 카드·에이전트 선택·단일 배너·배정 바로 적용·업그레이드 확인·규칙 동기 상태·고급 보기)과 프로젝트 도구 화면(위키·영향 지도·Jev 상태 카드·설정 편집 진입). 판단은 모두 core 응답을 그대로 쓴다.
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
   DriftDto,
   AgentId,
   AgentOptionDto,
+  AgentStatusDto,
   BannerDto,
   ErrorDto,
   PresetApplyReq,
@@ -11,6 +12,7 @@ import type {
   ProjectToolDto,
   ProjectToolId,
   ProjectToolsDto,
+  ProjectSkillEngine,
   RulesStateDto,
   SectionDto,
   StagesSetDto,
@@ -38,6 +40,14 @@ function optionLabel(option: AgentOptionDto, t: Translate): string {
   if (option.installed === false) return t("{name} (not installed)", { name: option.name });
   if (option.sign_in === "signed-out") return t("{name} (signed out)", { name: option.name });
   return option.name;
+}
+
+/** Core's built-in label of the planning stage. In this UI it is the feature's design and work packet. */
+const BUILTIN_PLAN_LABEL = "Plan & Clarify";
+
+/** A stage's label: the built-in planning label says what the stage produces; any other label is shown as written. */
+function stageLabel(label: string, t: Translate, loose: (text: string) => string): string {
+  return label === BUILTIN_PLAN_LABEL ? t("Feature design & packet") : loose(label);
 }
 
 /** What each banner kind means, for a language core's own sentence is not written in. */
@@ -191,8 +201,8 @@ function SectionCard({
   const others = sections.filter((other) => other.id !== section.id);
   const known = section.agent === null || agents.some((option) => option.id === section.agent);
   return (
-    <article className="section-card" aria-label={loose(section.label)} data-section={section.id}>
-      <h2>{loose(section.label)}</h2>
+    <article className="section-card" aria-label={stageLabel(section.label, t, loose)} data-section={section.id}>
+      <h3>{stageLabel(section.label, t, loose)}</h3>
       <label>
         <span>{t("Agent")}</span>
         <select
@@ -236,7 +246,7 @@ function SectionCard({
                     )
                   }
                 />
-                {loose(other.label)}
+                {stageLabel(other.label, t, loose)}
               </label>
             );
           })}
@@ -268,10 +278,20 @@ const PLANNING_SECTION = "plan";
 const CHOOSABLE_PRESET = "research-build";
 
 const PRESET_ABOUT: Partial<Record<string, MessageId>> = {
-  balanced: "One agent plans and writes the code. A different agent reviews and fixes it.",
+  balanced: "Applies OAH's default mapping: one agent designs each feature and writes the code, and a different agent reviews and fixes it.",
   "research-build":
-    "The planning agent researches and plans before the code is written. Gemini CLI is suggested if it can be used. You can pick another installed agent to plan, even the one that writes or reviews the code.",
+    "Like the default, but feature design goes to an agent that researches first. Gemini CLI is suggested when it can be used. The preview lets you pick another installed agent, even one that writes or reviews the code.",
 };
+
+/** A plainer title for a built-in preset, used only while core still calls it by its built-in label. */
+const PRESET_TITLE: Partial<Record<string, readonly [label: string, title: MessageId]>> = {
+  balanced: ["Balanced", "Default role assignment"],
+};
+
+function presetTitle(preset: PresetDto, t: Translate, loose: (text: string) => string): string {
+  const own = PRESET_TITLE[preset.id];
+  return own && own[0] === preset.label ? t(own[1]) : loose(preset.label);
+}
 
 /** What Apply would do for one preset and one planning choice, worked out from core's answer alone. */
 interface PresetPreview {
@@ -331,9 +351,10 @@ function previewOf(view: WorkflowDto, preset: PresetDto, chosen: AgentId | null,
 }
 
 /**
- * Two role presets, side by side. Choosing one only previews it: the roles it would change are listed, and nothing is
- * written until Apply, which sends exactly what is listed. Core's fixed preset is used where it is valid; a different
- * planning agent for Research and build is saved through the ordinary stage assignment.
+ * Two assignment shortcuts, side by side. Choosing one only previews it: the roles it would change are listed, and
+ * nothing is written until Apply, which sends exactly what is listed. Core's fixed preset is used where it is valid; a
+ * different feature planner for Research and build is chosen inside its preview and saved through the ordinary stage
+ * assignment, so the cards never look like a second current setting.
  */
 function RolePresets({
   view,
@@ -356,9 +377,9 @@ function RolePresets({
   const openPreview = open ? previewOf(view, open, planner, t, loose) : null;
 
   return (
-    <section className="role-presets" aria-label={t("Presets")}>
-      <h2>{t("Role presets")}</h2>
-      <p className="muted">{t("Choose a preset to preview which agent each role gets. Nothing is saved until you apply it.")}</p>
+    <section className="role-presets" aria-label={t("Assignment shortcuts")}>
+      <h3>{t("Assignment shortcuts")}</h3>
+      <p className="muted">{t("A shortcut fills in the stage assignments above. Preview it first: nothing is saved until you apply it.")}</p>
       <div className="preset-cards">
         {view.presets.map((preset) => {
           const choosable = preset.id === CHOOSABLE_PRESET && preset.stages.some((stage) => stage.section === PLANNING_SECTION);
@@ -366,33 +387,9 @@ function RolePresets({
           const planning = choosable ? (planner ?? defaultPlanner(view, preset)) : null;
           const unconfirmed = planning === "gemini" && gemini?.installed === true && gemini.sign_in !== "signed-in";
           return (
-            <article className="preset-card" key={preset.id} data-preset-card={preset.id} aria-label={loose(preset.label)}>
-              <h3>{loose(preset.label)}</h3>
+            <article className="preset-card" key={preset.id} data-preset-card={preset.id} aria-label={presetTitle(preset, t, loose)}>
+              <h4>{presetTitle(preset, t, loose)}</h4>
               {about ? <p>{t(about)}</p> : null}
-              {choosable ? (
-                <label>
-                  <span>{t("Planning agent for this preset (used when you apply)")}</span>
-                  <select
-                    value={planning ?? ""}
-                    disabled={busy || planners.length === 0}
-                    onChange={(event) => {
-                      setPlanner(event.target.value as AgentId);
-                      setSelected(preset.id);
-                    }}
-                  >
-                    {planning === null ? (
-                      <option value="" disabled>
-                        {t("Choose an agent")}
-                      </option>
-                    ) : null}
-                    {planners.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {optionLabel(option, t)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
               {unconfirmed ? (
                 <details className="preset-help" data-help="gemini-sign-in">
                   <summary id={helpId}>{t("Gemini CLI sign-in help")}</summary>
@@ -413,7 +410,7 @@ function RolePresets({
                 disabled={busy}
                 onClick={() => setSelected(preset.id)}
               >
-                {t("Preview {name}", { name: loose(preset.label) })}
+                {t("Preview {name}", { name: presetTitle(preset, t, loose) })}
               </button>
             </article>
           );
@@ -421,14 +418,35 @@ function RolePresets({
       </div>
       {open && openPreview ? (
         <div className="preset-preview" role="region" aria-label={t("Preview")} data-preview={open.id}>
-          <h3>{t("What {name} will change", { name: loose(open.label) })}</h3>
+          <h4>{t("What {name} will change", { name: presetTitle(open, t, loose) })}</h4>
+          {open.id === CHOOSABLE_PRESET && open.stages.some((stage) => stage.section === PLANNING_SECTION) ? (
+            <label className="preset-planner">
+              <span>{t("Feature design agent to apply")}</span>
+              <select
+                value={planner ?? defaultPlanner(view, open) ?? ""}
+                disabled={busy || planners.length === 0}
+                onChange={(event) => setPlanner(event.target.value as AgentId)}
+              >
+                {(planner ?? defaultPlanner(view, open)) === null ? (
+                  <option value="" disabled>
+                    {t("Choose an agent")}
+                  </option>
+                ) : null}
+                {planners.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {optionLabel(option, t)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <ul>
             {openPreview.stages.map((stage) => {
               const section = view.sections.find((candidate) => candidate.id === stage.section);
               const from = section?.agent ?? null;
               return (
                 <li key={stage.section} data-stage={stage.section}>
-                  <strong>{loose(section?.label ?? stage.section)}</strong>{" "}
+                  <strong>{stageLabel(section?.label ?? stage.section, t, loose)}</strong>{" "}
                   {openPreview.unchosen && stage.section === PLANNING_SECTION
                     ? t("{from} → {to}", { from: agentName(from), to: t("Not chosen yet") })
                     : from === stage.agent
@@ -459,7 +477,7 @@ function RolePresets({
                 )
               }
             >
-              {t("Apply {name}", { name: loose(open.label) })}
+              {t("Apply {name}", { name: presetTitle(open, t, loose) })}
             </button>
             <button type="button" data-preset-cancel disabled={busy} onClick={() => setSelected(null)}>
               {t("Cancel")}
@@ -601,7 +619,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
   const controlsDisabled = busy || pending !== null;
 
   return (
-    <div className="team-workflow">
+    <>
       <WorkflowBanner banner={view.banner} />
       {status ? (
         <p className={status.level === "error" ? "workflow-status status-error" : "workflow-status"} role="status">
@@ -644,8 +662,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
           ))}
         </ul>
       ) : null}
-      <RolePresets key={applied} view={view} busy={controlsDisabled} onApply={(next) => void run(next)} />
-      <h2>{t("Current stage assignments")}</h2>
+      <h3>{t("Current stage assignments")}</h3>
       <div className="section-cards">
         {view.sections.map((section) => (
           <SectionCard
@@ -659,6 +676,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
           />
         ))}
       </div>
+      <RolePresets key={applied} view={view} busy={controlsDisabled} onApply={(next) => void run(next)} />
       <details className="advanced">
         <summary>{t("Advanced")}</summary>
         <h3 translate="no">.oah/config.toml</h3>
@@ -666,7 +684,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
         <h3>{t("AGENTS.md block")}</h3>
         <pre aria-label={t("Rules block")}>{view.advanced.block !== null && view.advanced.block !== undefined ? <span translate="no">{view.advanced.block}</span> : t("(no managed block yet)")}</pre>
       </details>
-    </div>
+    </>
   );
 }
 
@@ -1094,7 +1112,187 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
   );
 }
 
-/** The Team Workflow page of one project: which agent does each section, and whether the rules files agree. */
-export function TeamWorkflow({ transport, projectId }: { transport: Transport; projectId: string }) {
-  return <Assignments transport={transport} projectId={projectId} />;
+/** The agents Explore can install a reviewed skill for (core `ProjectSkillEngine`); a new engine fails the type check. */
+const SKILL_INSTALL_ENGINES: Record<ProjectSkillEngine, true> = { claude: true, codex: true };
+
+function exploreInstalls(agent: AgentId): agent is ProjectSkillEngine {
+  return Object.hasOwn(SKILL_INSTALL_ENGINES, agent);
+}
+
+/** Steps shared by both requests, written once. */
+const STEP_SKILL: MessageId = "Read the interview skill installed for you, such as grilling, and follow it. If none is installed, stop and tell me.";
+const STEP_REFERENCES: MessageId = "List the installed or reviewed skills and references that could help, and let me choose which ones to use.";
+const STEP_ONE_AT_A_TIME: MessageId = "Ask me one decision at a time and wait for my answer before the next.";
+const STEP_APPROVAL: MessageId = "Record approval with `oah design accept` only when I ask for it.";
+
+/** The request that starts a project's guided design: an opening line, then numbered steps. */
+const START_REQUEST: readonly MessageId[] = [
+  "Let's design this whole project before any feature work, one question at a time.",
+  STEP_SKILL,
+  "Run `oah design status` here. If the oah command does not answer, stop and tell me.",
+  STEP_REFERENCES,
+  STEP_ONE_AT_A_TIME,
+  "Cover scope and goals, roles and access rules (RBAC/ABAC), data and database, language and stack, and the external skills to use.",
+  "Save the decisions with oah: `oah design project add` and `oah design new` to start, then `oah design save` for each change. See `oah design --help`. Never invent a project or design ID: ask me.",
+  "After each saved revision, show me the revision and `oah design coverage <project> <design> --next`.",
+  STEP_APPROVAL,
+];
+
+/** The request that resumes a saved design. It never names an ID: the agent lists the saved designs and asks. */
+const RESUME_REQUEST: readonly MessageId[] = [
+  "Let's continue this project's guided design, one question at a time.",
+  STEP_SKILL,
+  "Run `oah design status` to list the saved designs, and ask me which one to continue. Never guess an ID.",
+  "Read it with `oah design show <project> <design>` and find the next stage with `oah design coverage <project> <design> --next`.",
+  STEP_REFERENCES,
+  STEP_ONE_AT_A_TIME,
+  "Save each change with `oah design save`, then show me the new revision and its coverage.",
+  STEP_APPROVAL,
+];
+
+function requestText(lines: readonly MessageId[], t: Translate): string {
+  const [opening, ...steps] = lines;
+  return [t(opening!), ...steps.map((step, index) => `${index + 1}. ${t(step)}`)].join("\n");
+}
+
+/**
+ * Level 1: the whole project is designed first, one question at a time, by an agent the person picks for this one
+ * handoff. OAH starts nothing here and saves no choice: it offers the two requests to paste into that agent, says
+ * what the agent needs, and opens Explore to review external skills. The agent runs the dialogue; the local `oah`
+ * command records each revision.
+ */
+function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatusDto[]; onOpenExplore: () => void }) {
+  const t = useT();
+  const headingId = useId();
+  const [choice, setChoice] = useState<AgentId | "any">("any");
+  const [status, setStatus] = useState<Status>(null);
+  const [showText, setShowText] = useState(false);
+  const agent = choice === "any" ? undefined : agents.find((candidate) => candidate.id === choice);
+  const start = requestText(START_REQUEST, t);
+  const resume = requestText(RESUME_REQUEST, t);
+  const where = !agent
+    ? t("Open the project folder in the agent you use, then paste the request into its chat.")
+    : agent.kind === "ide"
+      ? t("Open the project folder in {name}, then paste the request into its agent chat.", { name: agent.name })
+      : t("Start {name} in a terminal opened at the project folder, then paste the request.", { name: agent.name });
+  const skills = !agent
+    ? t("Explore installs reviewed skills for Claude Code and Codex. For another agent, add the reviewed skill through its own install path, or point the agent at the reviewed skill in the project.")
+    : exploreInstalls(agent.id)
+      ? t("Explore reviews a skill folder from GitHub and can install it for {name}.", { name: agent.name })
+      : t("Explore installs reviewed skills for Claude Code and Codex only. For {name}, add the reviewed skill through its own install path, or point it at the reviewed skill in the project.", { name: agent.name });
+
+  const copy = async (which: "start" | "resume") => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(which === "start" ? start : resume);
+      setStatus({ level: "info", text: t(which === "start" ? "Start request copied." : "Resume request copied.") + " " + where });
+    } catch {
+      setStatus({ level: "error", text: t("Copying is not available here. The requests are shown below: select one and copy it.") });
+      setShowText(true);
+    }
+  };
+
+  return (
+    <section className="workflow-level project-design" data-level="project-design" aria-labelledby={headingId}>
+      <h2 id={headingId}>{t("1. Project guided design")}</h2>
+      <p className="muted">
+        {rich(t("Decide the whole project first, one question at a time: scope, roles and access rules ({access}), data and database, language and stack, and the external skills to use. Each decision is saved."), {
+          access: <span translate="no">RBAC/ABAC</span>,
+        })}
+      </p>
+      <div className="design-handoff">
+        <label>
+          <span>{t("Agent for this design session")}</span>
+          <select data-design-agent value={choice} onChange={(event) => {
+            setChoice(event.target.value as AgentId | "any");
+            setStatus(null);
+          }}>
+            <option value="any">{t("Any agent (general request)")}</option>
+            {agents.map((option) => (
+              <option key={option.id} value={option.id}>
+                {(option.installed ? option.name : t("{name} (not installed)", { name: option.name }))
+                  + " · " + t(option.kind === "ide" ? "App (IDE)" : "Command-line tool")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p data-design-where>{where}</p>
+        {agent && !agent.installed ? (
+          <p className="status-error" data-design-missing>
+            {t("{name} was not found on this machine. Install it first, or choose another agent.", { name: agent.name })}
+          </p>
+        ) : null}
+        <p className="muted">{t("This choice only shapes these instructions. OAH does not start an agent, sign it in or save the choice.")}</p>
+      </div>
+      <div className="design-needs">
+        <p>{t("The agent needs:")}</p>
+        <ul>
+          <li>
+            {rich(t("The {command} command from the Python source, reachable from the agent's terminal. {check} should answer."), {
+              command: <code translate="no">oah</code>,
+              check: <code translate="no">oah design status</code>,
+            })}
+          </li>
+          <li>
+            {rich(t("An interview skill such as {skill}, reviewed and installed for that agent."), {
+              skill: <code translate="no">grilling</code>,
+            })}
+          </li>
+        </ul>
+        <p>{t("The agent runs the dialogue. OAH's local design commands record each revision, whichever agent you use: the decisions, permissions, data and tech, and the approval.")}</p>
+      </div>
+      <div className="design-skills">
+        <button type="button" data-design-explore onClick={onOpenExplore}>
+          {t("Review external skills")}
+        </button>
+        <p className="muted" data-design-skills>{skills}</p>
+      </div>
+      <div className="design-actions">
+        <button type="button" data-design-copy="start" onClick={() => void copy("start")}>
+          {t("Copy start request")}
+        </button>
+        <button type="button" data-design-copy="resume" onClick={() => void copy("resume")}>
+          {t("Copy resume request")}
+        </button>
+      </div>
+      {status ? (
+        <p className={status.level === "error" ? "workflow-status status-error" : "workflow-status"} role="status" data-design-status>
+          {status.text}
+        </p>
+      ) : null}
+      <details className="design-requests" open={showText} onToggle={(event) => setShowText(event.currentTarget.open)}>
+        <summary>{t("Show the request text")}</summary>
+        <h3>{t("Start request")}</h3>
+        <pre translate="no" data-design-request="start">{start}</pre>
+        <h3>{t("Resume request")}</h3>
+        <pre translate="no" data-design-request="resume">{resume}</pre>
+      </details>
+    </section>
+  );
+}
+
+/**
+ * The Team Workflow page of one project, in two levels: (1) the whole project's guided design, handed to an agent the
+ * person picks; (2) the feature workflow, where each stage has an agent and the rules files agree.
+ */
+export function TeamWorkflow({ transport, projectId, agents, onOpenExplore }: {
+  transport: Transport;
+  projectId: string;
+  /** The whole roster the app knows, command-line tools and apps alike; empty before any check. */
+  agents: readonly AgentStatusDto[];
+  onOpenExplore: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="team-workflow">
+      <ProjectDesign agents={agents} onOpenExplore={onOpenExplore} />
+      <section className="workflow-level feature-workflow" data-level="feature-workflow" aria-labelledby="feature-workflow-title">
+        <h2 id="feature-workflow-title">{t("2. Feature workflow")}</h2>
+        <p className="muted">
+          {t("For each feature, in order: feature design and work packet, implementation, review, then fixes. Each stage below has its own agent.")}
+        </p>
+        <Assignments transport={transport} projectId={projectId} />
+      </section>
+    </div>
+  );
 }

@@ -738,6 +738,86 @@ strong.project-name {
   border-color: #c6282866;
 }
 
+/* The page's two levels: the whole project's guided design, then the feature workflow. */
+.workflow-level {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.workflow-level > h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.workflow-level h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.workflow-level p {
+  margin: 0;
+}
+
+.project-design {
+  border: 1px solid var(--border, #8884);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+
+.feature-workflow {
+  border-top: 1px solid var(--border, #8884);
+  padding-top: 12px;
+}
+
+.design-handoff,
+.design-needs {
+  display: grid;
+  gap: 4px;
+  max-width: 76ch;
+}
+
+.design-handoff label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 40ch;
+}
+
+.design-handoff select {
+  min-width: 0;
+}
+
+.design-needs ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.design-skills,
+.design-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.design-skills p {
+  flex: 1 1 32ch;
+  max-width: 76ch;
+}
+
+.design-requests summary {
+  cursor: pointer;
+  min-height: 24px;
+}
+
+.design-requests pre {
+  white-space: pre-wrap;
+  overflow-x: auto;
+  margin: 4px 0 8px;
+}
+
 .section-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
@@ -771,8 +851,8 @@ strong.project-name {
   gap: 8px;
 }
 
-.role-presets h2,
-.role-presets h3 {
+.role-presets h3,
+.role-presets h4 {
   margin: 0;
 }
 
@@ -796,13 +876,14 @@ strong.project-name {
   margin: 0;
 }
 
-.preset-card label {
+.preset-planner {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-width: 40ch;
 }
 
-.preset-card select {
+.preset-planner select {
   min-width: 0;
 }
 
