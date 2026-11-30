@@ -839,6 +839,16 @@ strong.project-name {
   max-width: 76ch;
 }
 
+.preset-help summary {
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 24px;
+}
+
+.preset-help p {
+  margin: 4px 0 0;
+}
+
 .advanced pre {
   white-space: pre-wrap;
   overflow-x: auto;
