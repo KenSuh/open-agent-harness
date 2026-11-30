@@ -270,7 +270,7 @@ const CHOOSABLE_PRESET = "research-build";
 const PRESET_ABOUT: Partial<Record<string, MessageId>> = {
   balanced: "One agent plans and writes the code. A different agent reviews and fixes it.",
   "research-build":
-    "A planning agent researches and plans first. Other agents then write the code, review it and fix it. Gemini CLI plans by default; choose another installed agent if you prefer.",
+    "The planning agent researches and plans before the code is written. Gemini CLI is suggested if it can be used. You can pick another installed agent to plan, even the one that writes or reviews the code.",
 };
 
 /** What Apply would do for one preset and one planning choice, worked out from core's answer alone. */
@@ -371,7 +371,7 @@ function RolePresets({
               {about ? <p>{t(about)}</p> : null}
               {choosable ? (
                 <label>
-                  <span>{t("Planning agent")}</span>
+                  <span>{t("Planning agent for this preset (used when you apply)")}</span>
                   <select
                     value={planning ?? ""}
                     disabled={busy || planners.length === 0}
@@ -645,6 +645,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
         </ul>
       ) : null}
       <RolePresets key={applied} view={view} busy={controlsDisabled} onApply={(next) => void run(next)} />
+      <h2>{t("Current stage assignments")}</h2>
       <div className="section-cards">
         {view.sections.map((section) => (
           <SectionCard

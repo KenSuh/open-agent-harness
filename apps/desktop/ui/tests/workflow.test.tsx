@@ -42,6 +42,14 @@ const withDocs = (view: WorkflowDto, label: string): WorkflowDto => ({
 });
 
 describe("Team Workflow page (standalone test transport)", () => {
+  it("labels the preset's planning choice as applied later and the cards as the current assignments", async () => {
+    await openPage();
+    const label = document.querySelector('[data-preset-card="research-build"] label')?.textContent;
+    expect(label).toContain("Planning agent for this preset (used when you apply)");
+    const heading = Array.from(document.querySelectorAll("h2")).find((h) => h.textContent === "Current stage assignments");
+    expect(heading?.nextElementSibling?.className).toBe("section-cards");
+  });
+
   it("shows an empty page without a project and never calls sections_show", async () => {
     const t = createFakeTransport();
     await mount(<App transport={t} />);
