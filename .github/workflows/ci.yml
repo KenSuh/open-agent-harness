@@ -76,6 +76,18 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install TypeScript for call-site tests
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          prefix="$RUNNER_TEMP/oah-typescript"
+          npm install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund typescript@5.9.3
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$prefix" >> "$GITHUB_PATH"
+          else
+            echo "$prefix/bin" >> "$GITHUB_PATH"
+          fi
+
       # Readable failure output on Windows; UTF-8 mode stays off so missing encodings still fail.
       # With no affected tests this shard runs zero tests, says "no affected tests" and passes.
       - name: Unit tests

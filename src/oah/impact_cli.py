@@ -27,7 +27,7 @@ def register(commands: argparse._SubParsersAction) -> None:
     impact.add_argument("targets", nargs="*", metavar="TARGET",
                         help="files, folders or DB entities (db_table:NAME, db_routine:NAME, db_grant:ROLE); "
                              "or one of build, refresh, status")
-    impact.add_argument("--changed-since", metavar="REV", help="add the files changed since REV and list what to re-run")
+    impact.add_argument("--changed-since", "--c", metavar="REV", help="add the files changed since REV and list what to re-run")
     impact.add_argument("--strong-only", action="store_true", help="list every pin and exec result, nothing weaker")
     impact.add_argument("--json", action="store_true", help="print machine-readable JSON")
     impact.add_argument("--ref", metavar="REV", help="answer for another commit (built in memory, not stored)")
@@ -35,12 +35,21 @@ def register(commands: argparse._SubParsersAction) -> None:
     impact.add_argument("--offline", action="store_true",
                         help="do not fetch the default branch; use the last fetched commit, labelled stale")
     impact.add_argument("--no-rerank", action="store_true", help="do not re-rank (the brief says so)")
-    impact.add_argument("--task", help="use this task's lease Scope as the targets")
+    impact.add_argument("--task", "--t", help="use this task's lease Scope as the targets")
     impact.add_argument("--kind", action="append", help="with --task: only files of this kind; repeat for more")
+    from oah.impact import call_sites
+
+    call_sites.register(impact)
 
 
 def run(args: argparse.Namespace) -> int:
     try:
+        if args.call_sites is not None:
+            from oah.impact import call_sites
+
+            return call_sites.run(args, pathlib.Path.cwd().resolve())
+        if args.typescript is not None or args.top is not None:
+            raise ImpactError("OAH_IMPACT_CALL_USAGE", "--typescript and --top require --call-sites", EXIT_USAGE)
         root = repo_info(pathlib.Path.cwd()).root
         settings = configured(root)
         if len(args.targets) == 1 and args.targets[0] in ACTIONS:
