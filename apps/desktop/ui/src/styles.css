@@ -188,6 +188,8 @@ select:disabled {
 }
 
 .content {
+  /* The containing block of hidden status text: without it that text is laid out against the window and makes the whole window scroll. */
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow: auto;
