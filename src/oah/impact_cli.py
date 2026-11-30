@@ -37,11 +37,20 @@ def register(commands: argparse._SubParsersAction) -> None:
     impact.add_argument("--no-rerank", action="store_true", help="do not re-rank (the brief says so)")
     impact.add_argument("--task", help="use this task's lease Scope as the targets")
     impact.add_argument("--kind", action="append", help="with --task: only files of this kind; repeat for more")
+    from oah.impact import call_sites
+
+    call_sites.register(impact)
 
 
 def run(args: argparse.Namespace) -> int:
     try:
         root = repo_info(pathlib.Path.cwd()).root
+        if args.call_sites is not None:
+            from oah.impact import call_sites
+
+            return call_sites.run(args, root)
+        if args.typescript is not None or args.top is not None:
+            raise ImpactError("OAH_IMPACT_CALL_USAGE", "--typescript and --top require --call-sites", EXIT_USAGE)
         settings = configured(root)
         if len(args.targets) == 1 and args.targets[0] in ACTIONS:
             return _action(args, root, settings)
