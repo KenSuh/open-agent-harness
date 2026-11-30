@@ -7,10 +7,11 @@ import os
 import pathlib
 import stat
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import ExitStack
 
 from oah.paths import GIT_TIMEOUT, GitMissing, run_git
+from oah.scope import outside
 
 MAX_BASELINE_PATHS = 2048
 MAX_BASELINE_PATH_BYTES = 256 * 1024
@@ -44,7 +45,7 @@ def baseline_fits(paths: Collection[str]) -> bool:
 
 
 def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, *,
-                   deadline: float | None = None,
+                   scope: Sequence[str] = (), deadline: float | None = None,
                    gitlink_depth: int = _MAX_GITLINK_DEPTH) -> tuple[list[str], dict[str, str]]:
     dirty = dirty_paths(root, deadline=deadline)
     stage = paths_output(root, "ls-files", "-v", "--stage", "-z", deadline=deadline).split("\0")
@@ -71,20 +72,22 @@ def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, 
     # Start holds the lease lock. Keep hashing bounded by time and use a fixed buffer for regular files.
     if deadline is None:
         deadline = time.monotonic() + _HASH_WINDOW_SECONDS
-    ordered = sorted(selected, key=lambda name: (_file_size_hint(root, name, deadline), name))
     result: dict[str, str] = {}
-    for name in ordered:
-        if time.monotonic() >= deadline:
-            break
-        digest = hashlib.sha256(("\0".join(index.get(name, ())) + "\0").encode("ascii"))
-        try:
-            depth = gitlink_depth if gitlinks.get(name) else 0
-            identity = _worktree_state(root, name, deadline, gitlink_depth=depth)
-        except (OSError, GitMissing):
-            continue
-        if identity is not None:
-            digest.update(identity)
-            result[name] = digest.hexdigest()
+    beyond = set(outside(scope, selected))
+    for partition in (beyond, selected - beyond):
+        ordered = sorted(partition, key=lambda name: (_file_size_hint(root, name, deadline), name))
+        for name in ordered:
+            if time.monotonic() >= deadline:
+                return candidates, result
+            digest = hashlib.sha256(("\0".join(index.get(name, ())) + "\0").encode("ascii"))
+            try:
+                depth = gitlink_depth if gitlinks.get(name) else 0
+                identity = _worktree_state(root, name, deadline, gitlink_depth=depth)
+            except (OSError, GitMissing):
+                continue
+            if identity is not None:
+                digest.update(identity)
+                result[name] = digest.hexdigest()
     return candidates, result
 
 
@@ -118,7 +121,7 @@ def _worktree_target(root: pathlib.Path, name: str, stack: ExitStack) -> tuple[s
     return parent / leaf, None
 
 
-def _file_size_hint(root: pathlib.Path, name: str, deadline: float) -> int:
+def _file_size_hint(root: pathlib.Path, name: str, deadline: float) -> int | float:
     if time.monotonic() >= deadline:
         return 0
     try:
@@ -130,6 +133,8 @@ def _file_size_hint(root: pathlib.Path, name: str, deadline: float) -> int:
             info = os.stat(target, dir_fd=directory, follow_symlinks=False)
     except OSError:
         return 0
+    if stat.S_ISDIR(info.st_mode):
+        return float("inf")
     return info.st_size if stat.S_ISREG(info.st_mode) else 0
 
 

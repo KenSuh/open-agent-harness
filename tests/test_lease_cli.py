@@ -184,6 +184,37 @@ class LeaseCliTest(unittest.TestCase):
         self.assertIn("docs/draft.txt", fingerprints)
         self.assertNotIn("a-large.bin", fingerprints)
 
+    def test_finish_checks_outside_scope_before_a_slow_allowed_submodule(self):
+        module = make_git_repo(self)
+        git_commit(module, {"module.py": "a = 1\n"})
+        subprocess.run(["git", "-C", str(self.repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(module), "assets"], check=True, capture_output=True)
+        git_commit(self.repo, {}, "Commit the assets submodule")
+        with (self.repo / "assets" / "wide.bin").open("wb") as handle:
+            handle.truncate(2 << 20)
+        (self.repo / "docs" / "draft.txt").write_text("earlier draft\n", encoding="utf-8")
+        read_file = os.read
+        now = 0.0
+
+        def read(fd: int, count: int) -> bytes:
+            nonlocal now
+            if os.fstat(fd).st_size == (2 << 20):
+                now = 10.0
+            return read_file(fd, count)
+
+        args = build_parser().parse_args(["start", "--task", "t1", "--agent", "claude",
+                                          "--scope", "src", "--scope", "assets"])
+        stderr = io.StringIO()
+        with patch.object(lease_changes, "time") as clock, patch.object(os, "read", read), \
+                contextlib.chdir(self.repo), contextlib.redirect_stderr(stderr), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(lease_cli.run(args), 0, stderr.getvalue())
+
+        (self.repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
     def test_finish_refuses_deleting_a_preexisting_unreadable_file(self):
         locked = self.repo / "docs" / "locked.txt"

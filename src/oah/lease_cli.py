@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import sys
+from collections.abc import Sequence
 
 from oah import intent, packet
 from oah.atomic import StateCorrupt, StorageError
@@ -326,8 +327,8 @@ def _design_readout(lease: Lease, notes: dict, as_json: bool) -> tuple[list[str]
     return lines, data
 
 
-def _capture_dirty(info: RepoInfo) -> dict[str, str]:
-    candidates, verified = snapshot_paths(info.root)
+def _capture_dirty(info: RepoInfo, scope: Sequence[str]) -> dict[str, str]:
+    candidates, verified = snapshot_paths(info.root, scope=scope)
     if not baseline_fits(candidates):
         raise LeaseError("OAH_LEASE_BASELINE_LIMIT", "too many preexisting paths to record safely; "
                                                    "commit or set aside existing changes, then retry oah start")
@@ -352,7 +353,7 @@ def _start(args: argparse.Namespace, info: RepoInfo, store: Store) -> int:
     source, _text = _default_packet_text(info.root, args.task)
     lease = store.start(task=args.task, agent=args.agent, scope=scope, note=args.note, ttl_hours=args.ttl_hours,
                         info=info, gates=gates, design_update=_design_update(args, info, store, None, source, {}),
-                        capture_dirty=lambda: _capture_dirty(info))
+                        capture_dirty=lambda: _capture_dirty(info, scope))
     print(json.dumps(lease.public_json(), indent=2, ensure_ascii=True) if args.json
           else f"OAH_LEASE_STARTED {_summary(lease)}")
     return EXIT_OK
@@ -367,7 +368,7 @@ def _start_packet(args: argparse.Namespace, info: RepoInfo, store: Store, gates:
     try:
         lease = store.start(task=args.task, agent=args.agent, scope=scope, note=args.note, ttl_hours=args.ttl_hours,
                             info=info, gates=gates, intent=binding, design_update=update,
-                            capture_dirty=lambda: _capture_dirty(info))
+                            capture_dirty=lambda: _capture_dirty(info, scope))
         line = f"OAH_LEASE_STARTED {_summary(lease)} {named}"
     except LeaseError as exc:
         if exc.code != "OAH_LEASE_EXISTS":
@@ -494,7 +495,7 @@ def _changed_files(lease: Lease, info: RepoInfo) -> list[str]:
     if baseline is None:
         changed.update(dict.fromkeys(dirty_paths(worktree)))
         return list(changed)
-    candidates, current_dirty = snapshot_paths(worktree, baseline)
+    candidates, current_dirty = snapshot_paths(worktree, baseline, scope=lease.scope)
     for name in dict.fromkeys([*candidates, *baseline]):
         prior = baseline.get(name)
         if prior is None or prior == UNKNOWN_FINGERPRINT or current_dirty.get(name) != prior:
