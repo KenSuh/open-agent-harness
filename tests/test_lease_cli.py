@@ -236,6 +236,45 @@ class LeaseCliTest(unittest.TestCase):
         self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
         self.assertIn("docs/vendor", result.stderr)
 
+    def test_finish_checks_committed_deinitialized_submodule_directories(self):
+        leaf = make_git_repo(self)
+        git_commit(leaf, {"module.py": "a = 1\n"})
+        middle = make_git_repo(self)
+        subprocess.run(["git", "-C", str(middle), "-c", "protocol.file.allow=always", "submodule", "add",
+                        "--quiet", str(leaf), "child"], check=True, capture_output=True)
+        git_commit(middle, {}, "Commit the nested submodule")
+
+        for module, parent, name in ((leaf, ".", "docs/vendor"), (middle, "docs/vendor", "child")):
+            with self.subTest(name=name):
+                repo = make_git_repo(self)
+                git_commit(repo, {"src/a.py": "a = 1\n", "docs/readme.md": "hi\n"})
+                subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "add",
+                                "--quiet", str(module), "docs/vendor"], check=True, capture_output=True)
+                git_commit(repo, {}, "Commit the submodule")
+                subprocess.run(["git", "-C", str(repo), "-c", "protocol.file.allow=always", "submodule", "update",
+                                "--init", "--recursive"], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(repo / parent), "submodule", "deinit", "--force", "--", name],
+                               check=True, capture_output=True)
+                folder = repo / parent / name
+                self.assertEqual(list(folder.iterdir()), [])
+                opts = ("--task", "t1", "--agent", "claude")
+                start = (*opts, "--scope", "src")
+                finish = (*opts, "--summary", "done")
+
+                started = oah(repo, "start", *start)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+                result = oah(repo, "finish", *finish)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                started = oah(repo, "start", *start)
+                self.assertEqual(started.returncode, 0, started.stderr)
+                (folder / "draft.txt").write_text("new work\n", encoding="utf-8")
+                result = oah(repo, "finish", *finish)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+                self.assertIn("docs/vendor", result.stderr)
+
     def test_finish_detects_changes_to_the_initially_dirty_paths_after_renew(self):
         doc = self.repo / "docs" / "readme.md"
         doc.write_text("earlier\n", encoding="utf-8")

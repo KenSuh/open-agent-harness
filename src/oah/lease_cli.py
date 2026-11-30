@@ -21,7 +21,7 @@ from oah.gates.context import DEFAULTS as GATE_DEFAULTS, LEDGER_NAME, SUMMARY_NA
 from oah.gates.summary import SummaryRejected
 from oah.journal import PendingTransaction
 from oah.lease import DEFAULT_TTL_HOURS, Lease, LeaseError, Store, _refuse_worker_lease
-from oah.lease_changes import DIFF_PATHS, dirty_paths, fingerprints, paths_output
+from oah.lease_changes import DIFF_PATHS, dirty_paths, paths_output, snapshot_paths
 from oah.lockfile import LockTimeout
 from oah.paths import GitMissing, NotARepo, RepoInfo, repo_info, run_git, state_dir
 from oah.scope import ScopeError, normalize_scope
@@ -327,8 +327,7 @@ def _design_readout(lease: Lease, notes: dict, as_json: bool) -> tuple[list[str]
 
 
 def _capture_dirty(info: RepoInfo) -> dict[str, str]:
-    dirty, unstaged = dirty_paths(info.root)
-    baseline = fingerprints(info.root, dirty, unstaged=unstaged)
+    _, baseline = snapshot_paths(info.root)
     if repo_info(info.root).head != info.head:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", "HEAD moved while starting the lease; retry oah start")
     return baseline
@@ -488,10 +487,12 @@ def _changed_files(lease: Lease, info: RepoInfo) -> list[str]:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", f"{worktree}: HEAD disappeared since lease start; "
                                                     "restore the recorded worktree history before finishing")
     changed = dict.fromkeys(name for name in committed.split("\0") if name)
-    dirty, unstaged = dirty_paths(worktree)
-    baseline = lease.dirty_at_start or {}
-    current_dirty = fingerprints(worktree, baseline, unstaged=unstaged)
-    for name in dict.fromkeys([*dirty, *baseline]):
+    baseline = lease.dirty_at_start
+    if baseline is None:
+        changed.update(dict.fromkeys(dirty_paths(worktree)))
+        return list(changed)
+    candidates, current_dirty = snapshot_paths(worktree, baseline)
+    for name in dict.fromkeys([*candidates, *baseline]):
         if name not in baseline or current_dirty.get(name) != baseline[name]:
             changed[name] = None
     return list(changed)

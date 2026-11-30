@@ -29,18 +29,29 @@ def paths_output(root: pathlib.Path, *command: str, deadline: float | None = Non
     return result.stdout
 
 
-def dirty_paths(root: pathlib.Path, *, deadline: float | None = None) -> tuple[list[str], set[str]]:
-    staged = paths_output(root, *DIFF_PATHS, "--cached", "--", deadline=deadline).split("\0")
-    unstaged = paths_output(root, *DIFF_PATHS, "--", deadline=deadline).split("\0")
-    untracked = paths_output(root, "ls-files", "--others", "--exclude-standard", "-z", deadline=deadline).split("\0")
-    return list(dict.fromkeys(path for path in (*staged, *unstaged, *untracked) if path)), set(unstaged) - {""}
+def dirty_paths(root: pathlib.Path, *, deadline: float | None = None) -> list[str]:
+    commands = ((*DIFF_PATHS, "--cached", "--"), (*DIFF_PATHS, "--"),
+                ("ls-files", "--others", "--exclude-standard", "-z"))
+    reported = (paths_output(root, *args, deadline=deadline) for args in commands)
+    return list(dict.fromkeys(path for output in reported for path in output.split("\0") if path))
 
 
-def fingerprints(root: pathlib.Path, paths: Iterable[str], *, unstaged: set[str],
-                 deadline: float | None = None, gitlink_depth: int = _MAX_GITLINK_DEPTH) -> dict[str, str]:
+def snapshot_paths(root: pathlib.Path, baseline: Iterable[str] | None = None, *,
+                   deadline: float | None = None,
+                   gitlink_depth: int = _MAX_GITLINK_DEPTH) -> tuple[list[str], dict[str, str]]:
+    dirty = dirty_paths(root, deadline=deadline)
+    stage = paths_output(root, "ls-files", "-v", "--stage", "-z", deadline=deadline).split("\0")
+    gitlinks: dict[str, bool] = {}
+    for entry in stage:
+        flag, _, record = entry.partition(" ")
+        if record.startswith("160000 "):
+            meta, _, name = record.partition("\t")
+            gitlinks[name] = flag == "H" and meta.endswith(" 0")
+    candidates = list(dict.fromkeys([*dirty, *gitlinks]))
+
     selected: set[str] = set()
     remaining = MAX_BASELINE_PATH_BYTES
-    for path in sorted(set(paths)):
+    for path in sorted(set(candidates if baseline is None else baseline)):
         if "\ufffd" in path or any(0xd800 <= ord(char) <= 0xdfff for char in path):
             continue
         remaining -= len(path.encode("utf-8"))
@@ -48,16 +59,12 @@ def fingerprints(root: pathlib.Path, paths: Iterable[str], *, unstaged: set[str]
             break
         selected.add(path)
     if not selected:
-        return {}
+        return candidates, {}
     index: dict[str, list[str]] = {}
-    gitlinks: set[str] = set()
-    for entry in paths_output(root, "ls-files", "-v", "--stage", "-z", deadline=deadline).split("\0"):
-        flag, _, entry = entry.partition(" ")
-        meta, _, name = entry.partition("\t")
+    for entry in stage:
+        tagged_meta, _, name = entry.partition("\t")
         if name in selected:
-            index.setdefault(name, []).append(meta)
-            if flag == "H" and meta.startswith("160000 ") and meta.endswith(" 0"):
-                gitlinks.add(name)
+            index.setdefault(name, []).append(tagged_meta.partition(" ")[2])
     # Start holds the lease lock. Keep hashing bounded by time and use a fixed buffer for regular files.
     if deadline is None:
         deadline = time.monotonic() + _HASH_WINDOW_SECONDS
@@ -67,14 +74,14 @@ def fingerprints(root: pathlib.Path, paths: Iterable[str], *, unstaged: set[str]
             break
         digest = hashlib.sha256(("\0".join(index.get(name, ())) + "\0").encode("ascii"))
         try:
-            identity = _worktree_state(root, name, deadline, gitlink_depth=gitlink_depth if name in gitlinks else 0,
-                                       clean_gitlink=name not in unstaged)
+            depth = gitlink_depth if gitlinks.get(name) else 0
+            identity = _worktree_state(root, name, deadline, gitlink_depth=depth)
         except (OSError, GitMissing):
             continue
         if identity is not None:
             digest.update(identity)
             result[name] = digest.hexdigest()
-    return result
+    return candidates, result
 
 
 def _reparse(info: os.stat_result) -> bool:
@@ -85,8 +92,7 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _worktree_state(root: pathlib.Path, name: str, deadline: float, *,
-                    gitlink_depth: int, clean_gitlink: bool) -> bytes | None:
+def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_depth: int) -> bytes | None:
     parts = name.split("/")
     if any(part in ("", ".", "..") or "\0" in part for part in parts) or (os.name == "nt" and any(
             pathlib.PureWindowsPath(part).name != part or ":" in part for part in parts)):
@@ -128,7 +134,7 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *,
                 stack.callback(os.close, handle)
                 if _identity(os.fstat(handle)) != _identity(before):
                     return None
-            state = _gitlink_state(checkout, handle, deadline, gitlink_depth, clean=clean_gitlink)
+            state = _gitlink_state(checkout, handle, deadline, gitlink_depth)
             return state if _identity(checkout.lstat()) == _identity(before) else None
         if not stat.S_ISREG(before.st_mode):
             return None
@@ -152,29 +158,25 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *,
         return b"file\0" + mode + b"\0" + content.digest()
 
 
-def _gitlink_state(checkout: pathlib.Path, handle: int | None, deadline: float, depth: int, *,
-                   clean: bool) -> bytes | None:
+def _gitlink_state(checkout: pathlib.Path, handle: int | None, deadline: float, depth: int) -> bytes | None:
     target = checkout / ".git" if handle is None else ".git"
     try:
         marker = os.stat(target, dir_fd=handle, follow_symlinks=False)
     except FileNotFoundError:
         # Git can report an uninitialized directory with local files as clean.
         with os.scandir(checkout if handle is None else handle) as contents:
-            return b"gitlink-empty" if clean and next(contents, None) is None else None
+            return b"gitlink-empty" if next(contents, None) is None else None
     if _reparse(marker) or not (stat.S_ISREG(marker.st_mode) or stat.S_ISDIR(marker.st_mode)):
         return None
-    if clean:
-        return b"gitlink"
     revision_command = ("rev-parse", "--show-toplevel", "--verify", "HEAD")
     revision = paths_output(checkout, *revision_command, deadline=deadline)
     root, _, head = revision.rstrip("\n").rpartition("\n")
     if not root or not os.path.samefile(root, checkout):
         return None
-    dirty, unstaged = dirty_paths(checkout, deadline=deadline)
-    paths = fingerprints(checkout, dirty, unstaged=unstaged, deadline=deadline, gitlink_depth=depth - 1)
-    if len(paths) != len(dirty) or revision != paths_output(checkout, *revision_command, deadline=deadline):
+    candidates, paths = snapshot_paths(checkout, deadline=deadline, gitlink_depth=depth - 1)
+    if len(paths) != len(candidates) or revision != paths_output(checkout, *revision_command, deadline=deadline):
         return None
     if _identity(marker) != _identity(os.stat(target, dir_fd=handle, follow_symlinks=False)):
         return None
     snapshot = json.dumps(paths, sort_keys=True, separators=(",", ":")).encode("ascii")
-    return b"gitlink-dirty\0" + head.encode("ascii") + b"\0" + snapshot
+    return b"gitlink\0" + head.encode("ascii") + b"\0" + snapshot
