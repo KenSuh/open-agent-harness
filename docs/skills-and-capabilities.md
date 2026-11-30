@@ -11,11 +11,12 @@ except the one search step that says it sends something.
 
 Use guided design to agree on a project's scope, access rules, data model, database and languages before
 handing feature designs and packets to the implementation team. In Desktop, open **Team Workflow** and
-choose the agent under **Project guided design**. The dialogue takes place in that agent's session.
+choose the agent under **Project guided design** for this conversation. Select **Copy start request** or
+**Copy resume request**, then paste it in the agent's project session.
 Give the agent access to the Git worktree and the Python source CLI
 ([macOS](install-macos.md), [Windows](install-windows.md)). Open the branch that will keep the design,
 then run `oah init` for a new project or `oah rules sync` in an initialized project.
-Use `oah design --help` to check the command in that session. If the Desktop CLI is on your PATH, use
+Use `oah design --help` to check the command in that session. If `oah` resolves to the Desktop CLI, use
 `python -m oah design --help` from the Python environment where you installed the source CLI.
 
 Choose a reviewed external interview skill such as `grilling`. Use a project copy if one is already
@@ -38,7 +39,9 @@ oah design project add field-team --title "Field team"
 oah design new field-team equipment-booking --title "Equipment booking" --file draft.md --part request=request.md
 ```
 
-Open your chosen agent in the project and say “Let's design `equipment-booking` in `field-team`.”
+Give the agent your project and design IDs, such as `field-team` and `equipment-booking`. If the agent has
+already loaded the project's guided design instructions, “Let's design `equipment-booking` in `field-team`”
+also starts the conversation.
 The agent uses the selected interview skill, reads the saved design and asks one open question with
 a recommendation. Choose reviewed references for the topics you need, such as PostgreSQL or role- and
 attribute-based access rules. The coverage record ties decisions to the checks they answer.
