@@ -91,7 +91,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
 3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
    `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
 
-   If `GEMINI.md` is missing after you install Gemini CLI, run the agent scan and sync the rules from this card.
+   If `GEMINI.md` is missing after you install Gemini CLI, choose **Rescan agents** in **Agents** and return here to sync the rules.
 
 4. **Try a small change.** Open the project in the tool you assigned to **Write Code** and ask it to do a small
    task, such as clarifying one line of your README. Review the diff in the tool you assigned to **Code Review**.
