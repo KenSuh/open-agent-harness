@@ -1,11 +1,12 @@
 // Jev API 키를 기기 저장소에 등록하고 연결 결과를 확인하는 앱 설정 화면.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useT, type MessageId } from "./i18n";
 import { parseJevDeviceReply, type JevDeviceInput, type JevDeviceKey, type JevDeviceReply } from "./jevContract";
 import type { Transport } from "./transport/types";
 
 const KEY_MAX_LENGTH = 1024;
 
-const KEY_STATUS: Record<JevDeviceKey, string> = {
+const KEY_STATUS: Record<JevDeviceKey, MessageId> = {
   present: "API key saved on this device",
   missing: "No API key saved",
   locked: "The device key store is locked",
@@ -14,7 +15,7 @@ const KEY_STATUS: Record<JevDeviceKey, string> = {
   error: "Could not read the device key store",
 };
 
-const ACTION_ERRORS: Record<string, string> = {
+const ACTION_ERRORS: Record<string, MessageId> = {
   invalid: "Paste a TypeSafe API key of up to 1,024 visible ASCII characters with no spaces. The macOS key store also rejects quotes and backslashes.",
   locked: "Unlock the device key store, then try again.",
   denied: "Allow OAH to access the device key store, then try again.",
@@ -38,11 +39,13 @@ interface View {
   editing: boolean;
   removing: boolean;
   preview: JevDeviceReply | null;
-  message: string;
+  /** Shown in the language on screen when it is read, so it follows a language change. */
+  message: MessageId | "";
   tone: "info" | "success" | "error";
 }
 
 export function JevKeySettings({ transport }: { transport: Transport }) {
+  const t = useT();
   const [view, setView] = useState<View>({
     key: null, editing: false, removing: false, preview: null, message: "", tone: "info",
   });
@@ -149,26 +152,26 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
   return (
     <section className="tool-settings jev-key-settings" aria-labelledby="jev-key-title" aria-busy={busy}>
       <div>
-        <h2 id="jev-key-title">Jev API key</h2>
-        <p className="muted" id="jev-key-help">Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.</p>
+        <h2 id="jev-key-title">{t("Jev API key")}</h2>
+        <p className="muted" id="jev-key-help">{t("Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.")}</p>
       </div>
       <p className="jev-key-state" data-key-state={view.key ?? "unknown"}>
         {saved ? <span aria-hidden="true">✓ </span> : null}
-        <strong>{view.key ? KEY_STATUS[view.key] : busy ? "Reading the device key store…" : "Key status unavailable"}</strong>
+        <strong>{view.key ? t(KEY_STATUS[view.key]) : busy ? t("Reading the device key store…") : t("Key status unavailable")}</strong>
       </p>
       {showEntry ? (
         <form className="tool-field" onSubmit={submit}>
-          <label htmlFor="jev-api-key">{view.editing ? "New API key" : "API key"}</label>
+          <label htmlFor="jev-api-key">{view.editing ? t("New API key") : t("API key")}</label>
           <input id="jev-api-key" ref={input} type="password" autoComplete="off" spellCheck={false}
-            autoCapitalize="none" placeholder="Paste your Jev API key"
+            autoCapitalize="none" placeholder={t("Paste your Jev API key")}
             aria-describedby="jev-key-help" disabled={busy} onInput={(event) => setHasInput(event.currentTarget.value.trim().length > 0)} />
           <div className="tool-actions">
-            <button type="submit" className="tool-save" disabled={busy || !hasInput}>Save API key</button>
+            <button type="submit" className="tool-save" disabled={busy || !hasInput}>{t("Save API key")}</button>
             {view.editing ? <button type="button" disabled={busy} onClick={() => {
               if (input.current) input.current.value = "";
               setHasInput(false);
               setView((previous) => ({ ...previous, editing: false }));
-            }}>Cancel</button> : null}
+            }}>{t("Cancel")}</button> : null}
           </div>
         </form>
       ) : null}
@@ -179,15 +182,15 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
               const reply = await call({ kind: "prepare-test" });
               return reply.ok && reply.status === "ready" && reply.token && reply.destination?.kind === "official"
                 ? { preview: reply } : failure(reply);
-            }, false)}>Check connection</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, editing: true, message: "" }))}>Replace API key</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: true, message: "" }))}>Remove API key…</button>
-          </> : <button type="button" disabled={busy} onClick={refresh}>Refresh key status</button>}
+            }, false)}>{t("Check connection")}</button>
+            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, editing: true, message: "" }))}>{t("Replace API key")}</button>
+            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: true, message: "" }))}>{t("Remove API key…")}</button>
+          </> : <button type="button" disabled={busy} onClick={refresh}>{t("Refresh key status")}</button>}
         </div>
       ) : null}
       {view.preview ? (
-        <section className="tool-review" tabIndex={-1} ref={test} aria-label="Confirm Jev connection check">
-          <p>Send one test request to TypeSafe with the saved key. It carries no project data and may count toward your usage.</p>
+        <section className="tool-review" tabIndex={-1} ref={test} aria-label={t("Confirm Jev connection check")}>
+          <p>{t("Send one test request to TypeSafe with the saved key. It carries no project data and may count toward your usage.")}</p>
           <p className="muted"><code translate="no">{view.preview.destination?.url}</code></p>
           <div className="tool-actions">
             <button type="button" className="tool-save" disabled={busy} onClick={() => {
@@ -198,21 +201,21 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
                   ? { tone: "success", message: "Connection verified. TypeSafe accepted the saved API key." }
                   : failure(reply)) };
               });
-            }}>Send test request</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, preview: null }))}>Cancel</button>
+            }}>{t("Send test request")}</button>
+            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, preview: null }))}>{t("Cancel")}</button>
           </div>
         </section>
       ) : null}
       {view.removing ? (
-        <section className="tool-review" aria-label="Confirm API key removal">
-          <p>Remove the key for all projects on this device?</p>
+        <section className="tool-review" aria-label={t("Confirm API key removal")}>
+          <p>{t("Remove the key for all projects on this device?")}</p>
           <div className="tool-actions">
-            <button type="button" disabled={busy} onClick={remove}>Remove key</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: false }))}>Keep key</button>
+            <button type="button" disabled={busy} onClick={remove}>{t("Remove key")}</button>
+            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: false }))}>{t("Keep key")}</button>
           </div>
         </section>
       ) : null}
-      <p ref={message} tabIndex={-1} role="status" className="tool-settings-feedback jev-key-feedback" data-tone={view.tone}>{view.message}</p>
+      <p ref={message} tabIndex={-1} role="status" className="tool-settings-feedback jev-key-feedback" data-tone={view.tone}>{view.message ? t(view.message) : ""}</p>
     </section>
   );
 }

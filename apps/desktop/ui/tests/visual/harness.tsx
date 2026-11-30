@@ -1,0 +1,162 @@
+// 한국어: 시각 기준선 하니스 — 합성 응답만 쓰는 가짜 전송 계층으로 앱을 띄우고 URL 의 사례 이름대로 화면 상태를 만든다 (운영 번들에 포함되지 않음).
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "../../src/App";
+import "../../src/styles.css";
+import type { Theme } from "../../src/contract";
+import type { LanguageChoice } from "../../src/i18n";
+import { createSyntheticTransport, type SyntheticMap } from "../support/syntheticTransport";
+
+const params = new URLSearchParams(window.location.search);
+const scenarioName = params.get("case") ?? "unopened";
+const theme = (params.get("theme") ?? "light") as Theme;
+const requested = params.get("lang");
+const language: LanguageChoice = requested === "en" || requested === "ko" ? requested : "auto";
+
+type MapCard = SyntheticMap;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+async function until<T>(read: () => T | null | undefined, what: string): Promise<T> {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const value = read();
+    if (value) return value;
+    await sleep(25);
+  }
+  throw new Error("not found: " + what);
+}
+
+const one = (selector: string) => document.querySelector<HTMLElement>(selector);
+const byText = (selector: string, text: RegExp) =>
+  Array.from(document.querySelectorAll<HTMLElement>(selector)).find((node) => text.test(node.textContent ?? "")) ?? null;
+
+type Step = () => Promise<void>;
+
+/** Presses the first element that matches a selector, or the first of `within` whose text matches. */
+function press(target: string | RegExp, within = "button"): Step {
+  return async () => {
+    const element =
+      typeof target === "string" ? await until(() => one(target), target) : await until(() => byText(within, target), String(target));
+    element.click();
+    await sleep(60);
+  };
+}
+
+const shown = (selector: string): Step => async () => {
+  await until(() => one(selector), selector);
+};
+
+const fill = (selector: string, value: string): Step => async () => {
+  const input = (await until(() => one(selector), selector)) as HTMLInputElement;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(30);
+  input.form?.requestSubmit();
+  await sleep(60);
+};
+
+// Stable hooks, not visible words: the same steps drive the English and the Korean screen.
+const rail = (page: string) => press(`.rail-item[data-page="${page}"]`);
+const toTools: Step[] = [rail("project-tools"), shown(".project-tools .tool-card")];
+const agent = (id: string): Step[] => [press(`.roster-item[data-agent="${id}"]`), shown(".agent-card")];
+const mapAction = press(".impact-map-actions .tool-save");
+
+interface Scenario {
+  opened: boolean;
+  map?: MapCard;
+  /** Keeps an Impact Map run going instead of answering it. */
+  holdMap?: boolean;
+  steps: Step[];
+  /** What the capture should start at. */
+  focus?: string;
+}
+
+const SCENARIOS: Record<string, Scenario> = {
+  unopened: { opened: false, steps: [] },
+  "unopened-workflow": { opened: false, steps: [rail("team-workflow")] },
+  "unopened-tools": { opened: false, steps: [rail("project-tools"), shown(".empty-state")] },
+  workflow: { opened: true, steps: [rail("team-workflow"), shown(".section-cards")] },
+  tools: { opened: true, steps: toTools, focus: ".project-tools" },
+  "wiki-search": {
+    opened: true,
+    steps: [...toTools, press("#project-wiki-open"), fill("#project-wiki-query", "출시"), shown(".wiki-search-status")],
+    focus: ".wiki-panel",
+  },
+  "wiki-index": {
+    opened: true,
+    steps: [...toTools, press(".wiki-index-toggle"), shown(".wiki-index-state")],
+    focus: ".wiki-index",
+  },
+  "map-build": { opened: true, map: "noMap", steps: [...toTools, mapAction], focus: ".project-tools" },
+  "map-refreshed": {
+    opened: true,
+    steps: [...toTools, mapAction, shown(".tool-status[data-checked]")],
+    focus: ".project-tools",
+  },
+  "map-graphify": {
+    opened: true,
+    steps: [...toTools, press(".impact-map-actions .tool-optional button"), shown(".tool-optional-result")],
+    focus: ".project-tools",
+  },
+  "tool-editor": {
+    opened: true,
+    steps: [...toTools, press("#project-tool-edit-impact-map"), shown(".tool-settings .tool-fields")],
+    focus: ".project-tools",
+  },
+  switched: { opened: true, steps: [...toTools, press("#project-open"), shown(".project-tools .tool-card")] },
+  "other-project-run": {
+    opened: true,
+    map: "noMap",
+    holdMap: true,
+    steps: [...toTools, mapAction, press("#project-open"), shown("[data-other-project-tasks]")],
+  },
+  agents: { opened: true, steps: [...agent("claude"), press("[data-all-agents]")] },
+  "agent-claude": { opened: true, steps: agent("claude") },
+  "agent-gemini": { opened: true, steps: agent("gemini") },
+  "agent-opencode": { opened: true, steps: agent("opencode") },
+  "agent-opencode-checked": {
+    opened: true,
+    steps: [...agent("opencode"), press(".agent-check button"), shown('[data-capability="sign_in"] .capability-evidence')],
+  },
+  settings: { opened: true, steps: [rail("settings")] },
+};
+
+async function run(): Promise<void> {
+  const scenario = SCENARIOS[scenarioName];
+  if (!scenario) throw new Error("unknown case: " + scenarioName);
+  // A capture runner sizes the window first, then lets the app start (?hold).
+  if (params.has("hold")) {
+    while (!(window as { oahHarnessGo?: boolean }).oahHarnessGo) await sleep(20);
+  }
+  const root = document.getElementById("root");
+  if (!root) throw new Error("root element missing");
+  createRoot(root).render(
+    <StrictMode>
+      <App
+        transport={createSyntheticTransport({
+          opened: scenario.opened,
+          map: scenario.map,
+          holdMap: scenario.holdMap,
+          theme,
+          language,
+        })}
+      />
+    </StrictMode>,
+  );
+  await until(() => one(".roster-item") ?? one(".roster-note"), "the agent roster");
+  await sleep(120);
+  for (const step of scenario.steps) await step();
+  await sleep(200);
+  if (scenario.focus) one(scenario.focus)?.scrollIntoView({ block: "start" });
+  await sleep(60);
+}
+
+run().then(
+  () => {
+    document.documentElement.dataset.harness = "ready";
+  },
+  (error: unknown) => {
+    document.documentElement.dataset.harness = "error";
+    document.documentElement.dataset.harnessError = error instanceof Error ? error.message : String(error);
+  },
+);

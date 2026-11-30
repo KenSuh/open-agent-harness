@@ -10,6 +10,7 @@ import type {
   ToolSettingValue,
   ToolsBackupDto,
 } from "./contract";
+import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 /** What the fields hold while the user edits. Lists are one entry per line. */
@@ -89,8 +90,8 @@ export function editsFor(settings: ProjectToolsSettingsDto, form: ToolForm): Pro
 }
 
 /** Guidance beside a field before anything is asked of core; core's own checks still decide. */
-function fieldProblems(form: ToolForm): Partial<Record<ToolField, string>> {
-  const problems: Partial<Record<ToolField, string>> = {};
+function fieldProblems(form: ToolForm): Partial<Record<ToolField, MessageId>> {
+  const problems: Partial<Record<ToolField, MessageId>> = {};
   if (form.wikiDir.trim() === "") problems.wikiDir = "Enter a folder inside the project, such as docs/wiki.";
   if (form.graphFile.trim() === "") problems.graphFile = "Enter a file inside the project, such as graphify-out/graph.json.";
   if (form.ownWikiDirs && lines(form.wikiDirs).length === 0) {
@@ -99,14 +100,14 @@ function fieldProblems(form: ToolForm): Partial<Record<ToolField, string>> {
   return problems;
 }
 
-/** A settings value as the file writes it; a key the file does not have is "not set". */
-export function showValue(value: ToolSettingValue | null | undefined): string {
-  if (value === null || value === undefined) return "not set";
+/** A settings value as the file writes it; a key the file does not have is "not set", in the language on screen. */
+export function showValue(value: ToolSettingValue | null | undefined, t?: Translate): string {
+  if (value === null || value === undefined) return t ? t("not set") : "not set";
   if (Array.isArray(value)) return "[" + value.map((item) => JSON.stringify(item)).join(", ") + "]";
   return JSON.stringify(value);
 }
 
-const KEY_LABEL: Record<string, string> = {
+const KEY_LABEL: Record<string, MessageId> = {
   "wiki.dir": "Wiki folder",
   "impact.wiki_dirs": "Wiki folders the Impact Map reads",
   "impact.graph_file": "Graph file the Impact Map reads",
@@ -119,7 +120,7 @@ const KEY_LABEL: Record<string, string> = {
   "project_tools.graphify.managed": "Ask for a refreshed graph file",
 };
 
-const KEPT_REASON: Record<string, string> = {
+const KEPT_REASON: Record<string, MessageId> = {
   "explicit-wiki-dirs": "The Impact Map has its own list of wiki folders, so the new wiki folder does not replace it.",
   "other-provider": "The settings name another provider, so turning Jev on does not replace it.",
 };
@@ -143,7 +144,7 @@ interface Editor {
   /** The saved settings, read once when the editor opened. */
   readonly snapshot: ProjectToolsPlanDto | null;
   readonly form: ToolForm | null;
-  readonly problems: Partial<Record<ToolField, string>>;
+  readonly problems: Partial<Record<ToolField, MessageId>>;
   readonly busy: Step | null;
   readonly review: Review | null;
   /** The one message of the feedback region: why the last step failed and which step Try Again repeats. */
@@ -163,10 +164,10 @@ export interface ToolSettings {
   cancel(): void;
 }
 
-function wrongProject(): ErrorDto {
+function wrongProject(t: Translate): ErrorDto {
   return {
     code: "UI_PROJECT_CHANGED",
-    message: "The answer was for another project, so it is not used.",
+    message: t("The answer was for another project, so it is not used."),
     hint: null,
   };
 }
@@ -178,11 +179,14 @@ export function applyRequestFor(review: Review): ProjectToolsApplyReq {
   return req;
 }
 
-function savedText(review: Review, result: { saved: boolean; upgraded: boolean; backup: string | null }): string {
+function savedText(review: Review, result: { saved: boolean; upgraded: boolean; backup: string | null }, t: Translate): string {
   const file = review.plan.config_path;
-  if (!result.saved) return "Nothing needed saving: " + file + " already had these settings.";
-  if (!result.upgraded) return "Saved to " + file + ".";
-  return "Upgraded and saved " + file + "." + (result.backup ? " The original is kept as " + result.backup + "." : "");
+  if (!result.saved) return t("Nothing needed saving: {file} already had these settings.", { file });
+  if (!result.upgraded) return t("Saved to {file}.", { file });
+  return (
+    t("Upgraded and saved {file}.", { file }) +
+    (result.backup ? " " + t("The original is kept as {backup}.", { backup: result.backup }) : "")
+  );
 }
 
 /**
@@ -194,6 +198,7 @@ export function useToolSettings(
   projectId: string,
   onSaved: (tool: ProjectToolId, text: string) => void,
 ): ToolSettings {
+  const t = useT();
   const [state, setState] = useState<Editor | null>(null);
   const step = useRef(0);
 
@@ -220,13 +225,13 @@ export function useToolSettings(
     setState({ projectId, tool, snapshot: null, form: null, problems: {}, busy: "read", review: null, failure: null });
     try {
       const plan = await transport.projectToolsPlan({ project_id: projectId, input: { edits: [] } });
-      if (plan.project_id !== projectId) throw wrongProject();
+      if (plan.project_id !== projectId) throw wrongProject(t);
       settle(ticket, (now) => ({ ...now, snapshot: plan, form: formOf(plan.settings), busy: null }));
     } catch (raw) {
       settle(ticket, (now) => ({
         ...now,
         busy: null,
-        failure: { lead: "The saved settings could not be read.", error: toErrorDto(raw), retry: "read" },
+        failure: { lead: t("The saved settings could not be read."), error: toErrorDto(raw), retry: "read" },
       }));
     }
   };
@@ -235,7 +240,7 @@ export function useToolSettings(
     if (!editor || editor.busy || !editor.snapshot || !editor.form) return;
     const problems = fieldProblems(editor.form);
     if (Object.keys(problems).length > 0) {
-      setState({ ...editor, problems, review: null, failure: { lead: "Fix the marked setting first.", error: null, retry: null } });
+      setState({ ...editor, problems, review: null, failure: { lead: t("Fix the marked setting first."), error: null, retry: null } });
       return;
     }
     const edits = editsFor(editor.snapshot.settings, editor.form);
@@ -244,7 +249,7 @@ export function useToolSettings(
         ...editor,
         problems,
         review: null,
-        failure: { lead: "Nothing to preview: the form matches the saved settings.", error: null, retry: null },
+        failure: { lead: t("Nothing to preview: the form matches the saved settings."), error: null, retry: null },
       });
       return;
     }
@@ -252,13 +257,13 @@ export function useToolSettings(
     setState({ ...editor, problems, busy: "preview", review: null, failure: null });
     try {
       const plan = await transport.projectToolsPlan({ project_id: projectId, input: { edits } });
-      if (plan.project_id !== projectId) throw wrongProject();
+      if (plan.project_id !== projectId) throw wrongProject(t);
       settle(ticket, (now) => ({ ...now, busy: null, review: { plan, edits, acknowledged: false } }));
     } catch (raw) {
       settle(ticket, (now) => ({
         ...now,
         busy: null,
-        failure: { lead: "The changes could not be previewed. Nothing was saved.", error: toErrorDto(raw), retry: "preview" },
+        failure: { lead: t("The changes could not be previewed. Nothing was saved."), error: toErrorDto(raw), retry: "preview" },
       }));
     }
   };
@@ -268,7 +273,7 @@ export function useToolSettings(
     const { review, tool } = editor;
     if (review.plan.changes.length === 0 || review.plan.backup?.state === "conflict") return;
     if (review.plan.upgrade && !review.acknowledged) {
-      setState({ ...editor, failure: { lead: "Tick the upgrade box to save.", error: null, retry: null } });
+      setState({ ...editor, failure: { lead: t("Tick the upgrade box to save."), error: null, retry: null } });
       return;
     }
     const input = applyRequestFor(review);
@@ -283,8 +288,8 @@ export function useToolSettings(
           busy: null,
           review: null,
           failure: {
-            lead: "The answer did not match the reviewed plan, so the result is unknown.",
-            error: { code: "UI_APPLY_RESPONSE_MISMATCH", message: "Preview again to see what the file has now.", hint: null },
+            lead: t("The answer did not match the reviewed plan, so the result is unknown."),
+            error: { code: "UI_APPLY_RESPONSE_MISMATCH", message: t("Preview again to see what the file has now."), hint: null },
             retry: "preview",
           },
         }));
@@ -292,7 +297,7 @@ export function useToolSettings(
       }
       step.current += 1;
       setState(null);
-      onSaved(tool, savedText(review, result));
+      onSaved(tool, savedText(review, result, t));
     } catch (raw) {
       const error = toErrorDto(raw);
       const stale = STALE_CODES.has(error.code);
@@ -303,11 +308,11 @@ export function useToolSettings(
         review: stale ? null : now.review,
         failure: stale
           ? {
-              lead: "Not saved: the settings file changed after the preview. Preview the changes again.",
+              lead: t("Not saved: the settings file changed after the preview. Preview the changes again."),
               error,
               retry: "preview",
             }
-          : { lead: "Not saved.", error, retry: "save" },
+          : { lead: t("Not saved."), error, retry: "save" },
       }));
     }
   };
@@ -347,16 +352,16 @@ export function useToolSettings(
   };
 }
 
-const BUSY_TEXT: Record<Step, string> = {
+const BUSY_TEXT: Record<Step, MessageId> = {
   read: "Reading the saved settings…",
   preview: "Working out the changes… Nothing is saved yet.",
   save: "Saving…",
 };
 
-const BACKUP_TEXT: Record<ToolsBackupDto["state"], string> = {
-  write: "The file as it is now will be kept as",
-  reuse: "A backup with the same contents already exists and is kept:",
-  conflict: "Another file is already at the backup path. Move it away, then preview again:",
+const BACKUP_TEXT: Record<ToolsBackupDto["state"], MessageId> = {
+  write: "The file as it is now will be kept as {path}",
+  reuse: "A backup with the same contents already exists and is kept: {path}",
+  conflict: "Another file is already at the backup path. Move it away, then preview again: {path}",
 };
 
 function TextField({
@@ -476,11 +481,13 @@ function CheckField({
 }
 
 /** A flag saved here only records what the project asks for; it permits nothing on any machine. */
-const ASKS_ONLY =
+const ASKS_ONLY: MessageId =
   "This only records the request in the project's settings. Nothing runs and nothing is sent; each machine still approves that separately, and that step is not in this app yet.";
 
 function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapshot: ProjectToolsPlanDto }; change: ToolSettings["change"] }) {
-  const { tool, form, problems, snapshot } = editor;
+  const t = useT();
+  const { tool, form, problems: found, snapshot } = editor;
+  const problem = (field: ToolField) => (found[field] ? t(found[field]) : undefined);
   const id = (field: string) => "tool-setting-" + tool + "-" + field;
   const offered = (section: "wiki-index" | "graphify") => snapshot.optional.includes(section);
   switch (tool) {
@@ -489,33 +496,33 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
         <>
           <TextField
             id={id("dir")}
-            label="Wiki folder"
-            help="A folder inside the project, written with /. While the Impact Map has no list of its own, it reads this folder too."
+            label={t("Wiki folder")}
+            help={t("A folder inside the project, written with /. While the Impact Map has no list of its own, it reads this folder too.")}
             value={form.wikiDir}
-            problem={problems.wikiDir}
+            problem={problem("wikiDir")}
             onChange={(wikiDir) => change({ wikiDir })}
           />
           {offered("wiki-index") ? (
             <fieldset className="tool-optional">
-              <legend>Local wiki index (optional)</legend>
+              <legend>{t("Local wiki index (optional)")}</legend>
               <CheckField
                 id={id("index-managed")}
-                label="Ask for a local index of this wiki"
-                help={ASKS_ONLY}
+                label={t("Ask for a local index of this wiki")}
+                help={t(ASKS_ONLY)}
                 checked={form.indexManaged}
                 onChange={(indexManaged) => change({ indexManaged })}
               />
               <ListField
                 id={id("index-exclude")}
-                label="Leave out of the index"
-                help="One pattern per line, below the wiki folder, such as drafts/**."
+                label={t("Leave out of the index")}
+                help={t("One pattern per line, below the wiki folder, such as drafts/**.")}
                 value={form.indexExclude}
                 onChange={(indexExclude) => change({ indexExclude })}
               />
               <TextField
                 id={id("index-model")}
-                label="Embedding model"
-                help="A model name only. Leave empty for the default of each machine's index."
+                label={t("Embedding model")}
+                help={t("A model name only. Leave empty for the default of each machine's index.")}
                 value={form.indexModel}
                 onChange={(indexModel) => change({ indexModel })}
               />
@@ -528,35 +535,35 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
         <>
           <CheckField
             id={id("own-wiki-dirs")}
-            label="Give the Impact Map its own list of wiki folders"
-            help="Unticked, the Impact Map follows the Project Wiki folder."
+            label={t("Give the Impact Map its own list of wiki folders")}
+            help={t("Unticked, the Impact Map follows the Project Wiki folder.")}
             checked={form.ownWikiDirs}
             onChange={(ownWikiDirs) => change({ ownWikiDirs })}
           />
           <ListField
             id={id("wiki-dirs")}
-            label="Wiki folders the Impact Map reads"
-            help="One folder per line, inside the project, written with /."
+            label={t("Wiki folders the Impact Map reads")}
+            help={t("One folder per line, inside the project, written with /.")}
             value={form.wikiDirs}
             disabled={!form.ownWikiDirs}
-            problem={problems.wikiDirs}
+            problem={problem("wikiDirs")}
             onChange={(wikiDirs) => change({ wikiDirs })}
           />
           <TextField
             id={id("graph-file")}
-            label="Graph file"
-            help="A file inside the project, written with /. Naming a file here does not create, verify or use it."
+            label={t("Graph file")}
+            help={t("A file inside the project, written with /. Naming a file here does not create, verify or use it.")}
             value={form.graphFile}
-            problem={problems.graphFile}
+            problem={problem("graphFile")}
             onChange={(graphFile) => change({ graphFile })}
           />
           {offered("graphify") ? (
             <fieldset className="tool-optional">
-              <legend>Graph refresh (optional)</legend>
+              <legend>{t("Graph refresh (optional)")}</legend>
               <CheckField
                 id={id("graphify-managed")}
-                label="Ask for the graph file to be refreshed"
-                help={ASKS_ONLY}
+                label={t("Ask for the graph file to be refreshed")}
+                help={t(ASKS_ONLY)}
                 checked={form.graphifyManaged}
                 onChange={(graphifyManaged) => change({ graphifyManaged })}
               />
@@ -568,25 +575,23 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
       return (
         <>
           <p className="tool-boundary">
-            Saving these settings sends nothing, looks for no key and gives no permission to use one. Save a key under
-            Settings → Jev API key. Enable both options below, then open Manage Jev on this device to review what this
-            project sends and approve it.
+            {t("Saving these settings sends nothing, looks for no key and gives no permission to use one. Save a key under Settings → Jev API key. Enable both options below, then open Manage Jev on this device to review what this project sends and approve it.")}
           </p>
           <CheckField
             id={id("enabled")}
-            label="Use Jev in this project"
+            label={t("Use Jev in this project")}
             help={
               snapshot.settings.jev.provider.value
-                ? "The settings name the provider " + snapshot.settings.jev.provider.value + "."
-                : "Turning this on also names the provider when the settings name none."
+                ? t("The settings name the provider {name}.", { name: snapshot.settings.jev.provider.value })
+                : t("Turning this on also names the provider when the settings name none.")
             }
             checked={form.jevEnabled}
             onChange={(jevEnabled) => change({ jevEnabled })}
           />
           <CheckField
             id={id("impact-rerank")}
-            label="Re-order Impact Map results with Jev"
-            help="A separate setting: it has no effect unless Jev is used in this project and approved on the machine."
+            label={t("Re-order Impact Map results with Jev")}
+            help={t("A separate setting: it has no effect unless Jev is used in this project and approved on the machine.")}
             checked={form.impactRerank}
             onChange={(impactRerank) => change({ impactRerank })}
           />
@@ -596,34 +601,38 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
 }
 
 function ReviewView({ review, acknowledge }: { review: Review; acknowledge: ToolSettings["acknowledge"] }) {
+  const t = useT();
   const { plan } = review;
   const ackId = "tool-upgrade-ack";
   return (
     <div className="tool-review">
       <p>
-        File: <code translate="no">{plan.config_path}</code> <span className="muted">(in the project)</span>
+        {rich(t("File: {path} {where}"), {
+          path: <code translate="no">{plan.config_path}</code>,
+          where: <span className="muted">({t("in the project")})</span>,
+        })}
       </p>
       {plan.changes.length === 0 ? (
-        <p>Nothing to save: the file already has these settings.</p>
+        <p>{t("Nothing to save: the file already has these settings.")}</p>
       ) : (
         <table className="tool-plan">
-          <caption>What saving changes</caption>
+          <caption>{t("What saving changes")}</caption>
           <thead>
             <tr>
-              <th scope="col">Setting</th>
-              <th scope="col">Before</th>
-              <th scope="col">After</th>
+              <th scope="col">{t("Setting")}</th>
+              <th scope="col">{t("Before")}</th>
+              <th scope="col">{t("After")}</th>
             </tr>
           </thead>
           <tbody>
             {plan.changes.map((change) => (
               <tr key={change.key} data-key={change.key}>
                 <th scope="row">
-                  {KEY_LABEL[change.key] ? <span>{KEY_LABEL[change.key]} </span> : null}
+                  {KEY_LABEL[change.key] ? <span>{t(KEY_LABEL[change.key]!)} </span> : null}
                   <code translate="no">{change.key}</code>
                 </th>
-                <td translate="no">{showValue(change.before)}</td>
-                <td translate="no">{showValue(change.after)}</td>
+                <td translate="no">{showValue(change.before, t)}</td>
+                <td translate="no">{showValue(change.after, t)}</td>
               </tr>
             ))}
           </tbody>
@@ -632,13 +641,16 @@ function ReviewView({ review, acknowledge }: { review: Review; acknowledge: Tool
       {plan.kept.length > 0 ? (
         <div className="tool-kept">
           <p>
-            <strong>Left as they are</strong>
+            <strong>{t("Left as they are")}</strong>
           </p>
           <ul>
             {plan.kept.map((kept) => (
               <li key={kept.key + ":" + kept.reason} data-key={kept.key}>
-                <code translate="no">{kept.key}</code> stays <span translate="no">{showValue(kept.value)}</span>.{" "}
-                {KEPT_REASON[kept.reason] ?? kept.reason}
+                {rich(t("{key} stays {value}."), {
+                  key: <code translate="no">{kept.key}</code>,
+                  value: <span translate="no">{showValue(kept.value, t)}</span>,
+                })}{" "}
+                {KEPT_REASON[kept.reason] ? t(KEPT_REASON[kept.reason]!) : kept.reason}
               </li>
             ))}
           </ul>
@@ -647,13 +659,13 @@ function ReviewView({ review, acknowledge }: { review: Review; acknowledge: Tool
       {plan.upgrade && plan.changes.length > 0 ? (
         <div className="tool-upgrade">
           <p>
-            <strong>This save also upgrades the settings file.</strong>
+            <strong>{t("This save also upgrades the settings file.")}</strong>
           </p>
-          <p>{plan.upgrade.message}</p>
+          <p>
+            <CoreText text={plan.upgrade.message} />
+          </p>
           {plan.backup ? (
-            <p>
-              {BACKUP_TEXT[plan.backup.state]} <code translate="no">{plan.backup.path}</code>
-            </p>
+            <p>{rich(t(BACKUP_TEXT[plan.backup.state]), { path: <code translate="no">{plan.backup.path}</code> })}</p>
           ) : null}
           {plan.backup?.state === "conflict" ? null : (
             <label className="tool-check" htmlFor={ackId}>
@@ -663,7 +675,7 @@ function ReviewView({ review, acknowledge }: { review: Review; acknowledge: Tool
                 checked={review.acknowledged}
                 onChange={(event) => acknowledge(event.target.checked)}
               />
-              I understand: upgrade this project's settings file and save
+              {t("I understand: upgrade this project's settings file and save")}
             </label>
           )}
         </div>
@@ -674,6 +686,7 @@ function ReviewView({ review, acknowledge }: { review: Review; acknowledge: Tool
 
 /** The open editor inside its card: the form, then the review of one plan, with one feedback region by the buttons. */
 export function ToolSettingsPanel({ name, settings }: { name: string; settings: ToolSettings }) {
+  const t = useT();
   const { editor } = settings;
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -686,19 +699,24 @@ export function ToolSettingsPanel({ name, settings }: { name: string; settings: 
   const needsAck = review?.plan.upgrade ? !review.acknowledged : false;
   return (
     <section className="tool-settings" ref={panel} tabIndex={-1} aria-labelledby={titleId} data-phase={review ? "review" : "edit"}>
-      <h4 id={titleId}>{review ? "Review the changes to " + name : name + " settings"}</h4>
+      <h4 id={titleId}>{review ? t("Review the changes to {name}", { name }) : t("{name} settings", { name })}</h4>
       {review ? (
         <ReviewView review={review} acknowledge={settings.acknowledge} />
       ) : form && snapshot ? (
         <fieldset className="tool-fields" disabled={busy !== null}>
-          <legend className="visually-hidden">{name} settings</legend>
+          <legend className="visually-hidden">{t("{name} settings", { name })}</legend>
           <Fields editor={{ ...editor, form, snapshot }} change={settings.change} />
           {snapshot.notices.length > 0 ? (
             <ul className="tool-notes">
               {snapshot.notices.map((notice) => (
                 <li key={notice.id}>
-                  {notice.code}: {notice.message}
-                  {notice.hint ? " " + notice.hint : ""}
+                  <span translate="no">{notice.code}</span>: <CoreText text={notice.message} />
+                  {notice.hint ? (
+                    <>
+                      {" "}
+                      <CoreText text={notice.hint} />
+                    </>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -707,7 +725,7 @@ export function ToolSettingsPanel({ name, settings }: { name: string; settings: 
       ) : null}
       <div className="tool-settings-feedback" role="status">
         {busy ? (
-          <p>{BUSY_TEXT[busy]}</p>
+          <p>{t(BUSY_TEXT[busy])}</p>
         ) : failure ? (
           <p className={failure.error ? "status-error" : undefined}>
             {failure.lead}
@@ -720,11 +738,11 @@ export function ToolSettingsPanel({ name, settings }: { name: string; settings: 
             ) : null}
           </p>
         ) : review && review.plan.changes.length > 0 ? (
-          <p>Nothing is saved yet.</p>
+          <p>{t("Nothing is saved yet.")}</p>
         ) : null}
         {!busy && failure?.retry ? (
           <button type="button" onClick={settings.retry}>
-            {failure.retry === "read" ? "Read Again" : failure.retry === "preview" ? "Preview Again" : "Try Saving Again"}
+            {failure.retry === "read" ? t("Read Again") : failure.retry === "preview" ? t("Preview Again") : t("Try Saving Again")}
           </button>
         ) : null}
       </div>
@@ -738,20 +756,20 @@ export function ToolSettingsPanel({ name, settings }: { name: string; settings: 
                 aria-disabled={busy !== null || needsAck}
                 onClick={settings.save}
               >
-                {review.plan.upgrade ? "Upgrade and Save" : "Save Changes"}
+                {review.plan.upgrade ? t("Upgrade and Save") : t("Save Changes")}
               </button>
             )}
             <button type="button" aria-disabled={busy !== null} onClick={settings.editAgain}>
-              Edit Again
+              {t("Edit Again")}
             </button>
           </>
         ) : form ? (
           <button type="button" aria-disabled={busy !== null} onClick={settings.preview}>
-            Preview Changes
+            {t("Preview Changes")}
           </button>
         ) : null}
         <button type="button" aria-disabled={busy === "save"} onClick={settings.cancel}>
-          {review || form ? "Cancel" : "Close"}
+          {review || form ? t("Cancel") : t("Close")}
         </button>
       </div>
     </section>

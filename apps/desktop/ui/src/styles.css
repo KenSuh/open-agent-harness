@@ -10,6 +10,7 @@
   --danger: #a31f2a;
   --danger-bg: #fdecee;
   --warn-bg: #fff4dc;
+  --good: #1d7a3a;
   --focus: #1f5fd6;
   --radius: 6px;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -27,6 +28,7 @@
   --danger: #ff8d96;
   --danger-bg: #3a1d21;
   --warn-bg: #3a3017;
+  --good: #7bd596;
   --focus: #9dbcff;
   color-scheme: dark;
 }
@@ -44,6 +46,7 @@
     --danger: #ff8d96;
     --danger-bg: #3a1d21;
     --warn-bg: #3a3017;
+    --good: #7bd596;
     --focus: #9dbcff;
     color-scheme: dark;
   }
@@ -102,13 +105,47 @@ select:disabled {
   font-weight: 600;
 }
 
-.project-name {
+/* The current project in the title bar: a small label, the name, then its kind. The name gives way first. */
+.project-context {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.project-context-label {
+  flex-shrink: 0;
+  font-size: 12px;
   color: var(--muted);
+}
+
+.project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+strong.project-name {
+  color: var(--text);
+}
+
+.chip {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .titlebar-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
 }
@@ -188,6 +225,8 @@ select:disabled {
 }
 
 .content {
+  /* The containing block of hidden status text: without it that text is laid out against the window and makes the whole window scroll. */
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow: auto;
@@ -222,9 +261,33 @@ select:disabled {
   background: var(--surface);
 }
 
+.project-card {
+  border-left: 3px solid var(--accent);
+}
+
+.project-card-label {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .project-card h2 {
   margin: 0 0 4px;
   font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.project-card-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.other-project-tasks {
+  margin: 0;
 }
 
 .error-box {
@@ -253,6 +316,17 @@ select:disabled {
 
 .empty {
   color: var(--muted);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.empty-state .empty {
+  margin: 0;
 }
 
 .toast-stack {
@@ -303,12 +377,43 @@ select:disabled {
   gap: 2px;
 }
 
+.roster-heading {
+  margin: 4px 0 0;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* A roster row: the agent's name, and under it its state in words with the symbol that repeats them. */
 .roster-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
+  line-height: 1.3;
+}
+
+.roster-name {
+  overflow-wrap: anywhere;
+}
+
+.roster-status,
+.agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.roster-status {
+  font-size: 12px;
+}
+
+.roster-status .sign-in-mark,
+.agent-status .sign-in-mark {
+  border-color: currentColor;
+}
+
+.rail-item.active .roster-status {
+  color: inherit;
 }
 
 .roster-note {
@@ -335,7 +440,7 @@ select:disabled {
 }
 
 .mark-good {
-  color: #1d7a3a;
+  color: var(--good);
 }
 
 .mark-bad {
@@ -411,9 +516,45 @@ select:disabled {
 
 .agent-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
+}
+
+.agent-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Installation and sign-in side by side when there is room, one under the other when there is not. */
+.agent-fact-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 0 24px;
+  margin-top: 10px;
+}
+
+.agent-fact-groups h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.agent-fact-groups .agent-facts {
+  margin: 4px 0 10px;
+}
+
+.agent-check {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.agent-check p {
+  margin: 0;
 }
 
 .agent-card-head h2 {
@@ -426,7 +567,7 @@ select:disabled {
 }
 
 .status-ok {
-  color: #1d7a3a;
+  color: var(--good);
 }
 
 .status-not-signed-in,
@@ -478,14 +619,86 @@ select:disabled {
 .capabilities th,
 .capabilities td {
   text-align: left;
+  vertical-align: top;
   font-weight: normal;
-  padding: 3px 8px 3px 0;
+  padding: 5px 12px 5px 0;
   border-top: 1px solid var(--border);
+}
+
+.capabilities thead th {
+  border-top: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* The support state stays on one line; the capability and what was found take the rest. */
+.capabilities td:first-of-type,
+.capabilities thead th:nth-child(2) {
+  white-space: nowrap;
+}
+
+.capability-name,
+.capability-meaning {
+  display: block;
+}
+
+.capability-name {
+  font-weight: 600;
+}
+
+.capability-meaning {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.capability-evidence {
+  overflow-wrap: anywhere;
+}
+
+.capability-verified {
+  font-weight: 600;
+  color: var(--good);
 }
 
 .capability-unknown,
 .capability-none {
   color: var(--muted);
+}
+
+.capability-details {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.capability-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.capability-details[open] summary {
+  margin-bottom: 6px;
+}
+
+.capability-legend {
+  display: grid;
+  gap: 2px;
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.capability-legend > div {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 12px;
+}
+
+.capability-legend dt {
+  font-weight: 600;
+}
+
+.capability-legend dd {
+  margin: 0;
 }
 
 /* Team Workflow (M2-S1) */
@@ -549,6 +762,11 @@ select:disabled {
   gap: 8px;
 }
 
+.preset-help {
+  margin: 0;
+  max-width: 76ch;
+}
+
 .advanced pre {
   white-space: pre-wrap;
   overflow-x: auto;
@@ -607,6 +825,58 @@ select:disabled {
 
 .tool-status {
   font-weight: 600;
+}
+
+/*
+ * An open settings editor or wiki panel: one strip that stays in view with the way back to it and the way out.
+ * It sticks to the top of the page scroller while the tools are on screen.
+ */
+.open-work {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.open-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The strip above covers the top of the scroller: leave room for it when the open work is scrolled to. */
+.tool-card[data-editing] .tool-settings {
+  scroll-margin-top: 104px;
+}
+
+/* The Impact Map's own action, then the optional Graphify check in a frame of its own. */
+.impact-map-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.impact-map-actions .tool-optional {
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.impact-map-actions .tool-optional h4 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.impact-map-actions .tool-optional button {
+  justify-self: start;
 }
 
 .tool-paths,
@@ -757,12 +1027,23 @@ select:disabled {
   min-height: 1.45em;
 }
 
-.jev-key-settings {
+.jev-key-settings,
+.language-settings {
   max-width: 640px;
 }
 
-.jev-key-settings h2 {
+.jev-key-settings h2,
+.language-settings h2 {
   margin-block: 0 6px;
+}
+
+.language-settings select {
+  justify-self: start;
+  min-width: 240px;
+}
+
+.language-settings p {
+  margin: 0;
 }
 
 .jev-key-settings input {
@@ -1126,8 +1407,22 @@ code {
   min-width: 0;
 }
 
-.wiki-index-toggle {
-  justify-self: start;
+.wiki-index-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.wiki-index-needs {
+  display: grid;
+  gap: 4px;
+}
+
+.wiki-index-needs ul {
+  display: grid;
+  gap: 2px;
+  padding-left: 18px;
 }
 
 .wiki-index-body {
