@@ -18,10 +18,13 @@ pub const AUTOMATION_LEVELS: [&str; 2] = ["auto-safe", "recommend-only"];
 /// The values of `[ui] theme`.
 pub const THEMES: [&str; 3] = ["auto", "light", "dark"];
 
+const UI_LANGUAGES: [&str; 3] = ["auto", "en", "ko"];
+
 /// `[ui]`: the app's own preferences that survive a restart (DECISIONS D-19).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
     pub theme: String,
+    pub language: String,
     pub quick_start_dismissed: bool,
 }
 
@@ -92,6 +95,7 @@ fn defaults(table: &str) -> Table {
         }
         "ui" => {
             out.insert("theme", Value::from("auto"));
+            out.insert("language", Value::from("auto"));
             out.insert("quick_start_dismissed", Value::from(false));
         }
         "wiki_index" => {
@@ -180,6 +184,18 @@ fn interpret(file: &ConfigFile) -> Result<(SettingsValues, Vec<Notice>), ConfigE
             THEMES.join(", ")
         )));
     }
+    let language = ui
+        .get("language")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if !UI_LANGUAGES.contains(&language.as_str()) {
+        return Err(ConfigError::invalid(format!(
+            "{where_}: ui.language = {}; use one of: {}",
+            Value::from(language.as_str()),
+            UI_LANGUAGES.join(", ")
+        )));
+    }
     let automation_level = automation
         .get("level")
         .and_then(Value::as_str)
@@ -219,6 +235,7 @@ fn interpret(file: &ConfigFile) -> Result<(SettingsValues, Vec<Notice>), ConfigE
             },
             ui: UiSettings {
                 theme,
+                language,
                 quick_start_dismissed: ui
                     .get("quick_start_dismissed")
                     .and_then(Value::as_bool)
