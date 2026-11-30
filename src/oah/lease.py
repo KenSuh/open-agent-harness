@@ -32,7 +32,7 @@ from typing import Mapping
 
 from oah.atomic import StateCorrupt, StorageError
 from oah.intent import Binding, explain_binding
-from oah.lease_changes import MAX_BASELINE_PATH_BYTES, MAX_BASELINE_PATHS
+from oah.lease_changes import baseline_fits
 from oah.lockfile import StateLock
 from oah.paths import RepoInfo
 from oah.scope import outside, overlaps
@@ -195,11 +195,10 @@ class Lease:
             except ValueError:
                 valid = False
         if valid and (baseline := data.get("dirty_at_start")) is not None:
-            valid = (isinstance(baseline, dict) and len(baseline) <= MAX_BASELINE_PATHS
+            valid = (isinstance(baseline, dict)
                      and all(isinstance(path, str) and isinstance(digest, str)
                              and re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in baseline.items())
-                     and sum(len(path.encode("utf-8", errors="surrogatepass"))
-                             for path in baseline) <= MAX_BASELINE_PATH_BYTES)
+                     and baseline_fits(baseline))
         field = design
         if valid and design is None and data.get("design") is not None:
             from oah.design.binding import TaskBinding

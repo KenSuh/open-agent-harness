@@ -21,7 +21,7 @@ from oah.gates.context import DEFAULTS as GATE_DEFAULTS, LEDGER_NAME, SUMMARY_NA
 from oah.gates.summary import SummaryRejected
 from oah.journal import PendingTransaction
 from oah.lease import DEFAULT_TTL_HOURS, Lease, LeaseError, Store, _refuse_worker_lease
-from oah.lease_changes import DIFF_PATHS, dirty_paths, paths_output, snapshot_paths
+from oah.lease_changes import DIFF_PATHS, UNKNOWN_FINGERPRINT, baseline_fits, dirty_paths, paths_output, snapshot_paths
 from oah.lockfile import LockTimeout
 from oah.paths import GitMissing, NotARepo, RepoInfo, repo_info, run_git, state_dir
 from oah.scope import ScopeError, normalize_scope
@@ -327,10 +327,13 @@ def _design_readout(lease: Lease, notes: dict, as_json: bool) -> tuple[list[str]
 
 
 def _capture_dirty(info: RepoInfo) -> dict[str, str]:
-    _, baseline = snapshot_paths(info.root)
+    candidates, verified = snapshot_paths(info.root)
+    if not baseline_fits(candidates):
+        raise LeaseError("OAH_LEASE_BASELINE_LIMIT", "too many preexisting paths to record safely; "
+                                                   "commit or set aside existing changes, then retry oah start")
     if repo_info(info.root).head != info.head:
         raise LeaseError("OAH_LEASE_WORKTREE_INVALID", "HEAD moved while starting the lease; retry oah start")
-    return baseline
+    return {name: verified.get(name, UNKNOWN_FINGERPRINT) for name in candidates}
 
 
 def _start(args: argparse.Namespace, info: RepoInfo, store: Store) -> int:
@@ -493,7 +496,8 @@ def _changed_files(lease: Lease, info: RepoInfo) -> list[str]:
         return list(changed)
     candidates, current_dirty = snapshot_paths(worktree, baseline)
     for name in dict.fromkeys([*candidates, *baseline]):
-        if name not in baseline or current_dirty.get(name) != baseline[name]:
+        prior = baseline.get(name)
+        if prior is None or prior == UNKNOWN_FINGERPRINT or current_dirty.get(name) != prior:
             changed[name] = None
     return list(changed)
 

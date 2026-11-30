@@ -7,15 +7,17 @@ import os
 import pathlib
 import stat
 import time
-from collections.abc import Iterable
+from collections.abc import Collection
 from contextlib import ExitStack
 
 from oah.paths import GIT_TIMEOUT, GitMissing, run_git
 
 MAX_BASELINE_PATHS = 2048
 MAX_BASELINE_PATH_BYTES = 256 * 1024
+UNKNOWN_FINGERPRINT = "0" * 64
 _HASH_WINDOW_SECONDS = 5.0
 _MAX_GITLINK_DEPTH = 4
+_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 DIFF_PATHS = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--name-only", "-z")
 
 
@@ -36,7 +38,12 @@ def dirty_paths(root: pathlib.Path, *, deadline: float | None = None) -> list[st
     return list(dict.fromkeys(path for output in reported for path in output.split("\0") if path))
 
 
-def snapshot_paths(root: pathlib.Path, baseline: Iterable[str] | None = None, *,
+def baseline_fits(paths: Collection[str]) -> bool:
+    return (len(paths) <= MAX_BASELINE_PATHS
+            and sum(len(path.encode("utf-8", errors="surrogatepass")) for path in paths) <= MAX_BASELINE_PATH_BYTES)
+
+
+def snapshot_paths(root: pathlib.Path, baseline: Collection[str] | None = None, *,
                    deadline: float | None = None,
                    gitlink_depth: int = _MAX_GITLINK_DEPTH) -> tuple[list[str], dict[str, str]]:
     dirty = dirty_paths(root, deadline=deadline)
@@ -49,15 +56,11 @@ def snapshot_paths(root: pathlib.Path, baseline: Iterable[str] | None = None, *,
             gitlinks[name] = flag == "H" and meta.endswith(" 0")
     candidates = list(dict.fromkeys([*dirty, *gitlinks]))
 
-    selected: set[str] = set()
-    remaining = MAX_BASELINE_PATH_BYTES
-    for path in sorted(set(candidates if baseline is None else baseline)):
-        if "\ufffd" in path or any(0xd800 <= ord(char) <= 0xdfff for char in path):
-            continue
-        remaining -= len(path.encode("utf-8"))
-        if len(selected) == MAX_BASELINE_PATHS or remaining < 0:
-            break
-        selected.add(path)
+    requested = candidates if baseline is None else baseline
+    if not baseline_fits(requested):
+        return candidates, {}
+    selected = {path for path in requested if "\ufffd" not in path
+                and not any(0xd800 <= ord(char) <= 0xdfff for char in path)}
     if not selected:
         return candidates, {}
     index: dict[str, list[str]] = {}
@@ -68,8 +71,9 @@ def snapshot_paths(root: pathlib.Path, baseline: Iterable[str] | None = None, *,
     # Start holds the lease lock. Keep hashing bounded by time and use a fixed buffer for regular files.
     if deadline is None:
         deadline = time.monotonic() + _HASH_WINDOW_SECONDS
+    ordered = sorted(selected, key=lambda name: (_file_size_hint(root, name, deadline), name))
     result: dict[str, str] = {}
-    for name in sorted(selected):
+    for name in ordered:
         if time.monotonic() >= deadline:
             break
         digest = hashlib.sha256(("\0".join(index.get(name, ())) + "\0").encode("ascii"))
@@ -92,31 +96,50 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_depth: int) -> bytes | None:
+def _worktree_target(root: pathlib.Path, name: str, stack: ExitStack) -> tuple[str | pathlib.Path, int | None] | None:
     parts = name.split("/")
     if any(part in ("", ".", "..") or "\0" in part for part in parts) or (os.name == "nt" and any(
             pathlib.PureWindowsPath(part).name != part or ":" in part for part in parts)):
         return None
     *parents, leaf = parts
+    if os.open in os.supports_dir_fd:
+        directory = os.open(root, _DIRECTORY_FLAGS)
+        stack.callback(os.close, directory)
+        for part in parents:
+            directory = os.open(part, _DIRECTORY_FLAGS, dir_fd=directory)
+            stack.callback(os.close, directory)
+        return leaf, directory
+    parent = root
+    for part in parents:
+        parent = parent / part
+        info = parent.lstat()
+        if _reparse(info) or not stat.S_ISDIR(info.st_mode):
+            return None
+    return parent / leaf, None
+
+
+def _file_size_hint(root: pathlib.Path, name: str, deadline: float) -> int:
+    if time.monotonic() >= deadline:
+        return 0
+    try:
+        with ExitStack() as stack:
+            location = _worktree_target(root, name, stack)
+            if location is None:
+                return 0
+            target, directory = location
+            info = os.stat(target, dir_fd=directory, follow_symlinks=False)
+    except OSError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
+
+
+def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_depth: int) -> bytes | None:
     with ExitStack() as stack:
-        directory = None
-        parent = root
-        directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         try:
-            if os.open in os.supports_dir_fd:
-                directory = os.open(root, directory_flags)
-                stack.callback(os.close, directory)
-                for part in parents:
-                    directory = os.open(part, directory_flags, dir_fd=directory)
-                    stack.callback(os.close, directory)
-                target: str | pathlib.Path = leaf
-            else:
-                for part in parents:
-                    parent = parent / part
-                    parent_info = parent.lstat()
-                    if _reparse(parent_info) or not stat.S_ISDIR(parent_info.st_mode):
-                        return None
-                target = parent / leaf
+            location = _worktree_target(root, name, stack)
+            if location is None:
+                return None
+            target, directory = location
             before = os.stat(target, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
             return b"missing"
@@ -130,7 +153,7 @@ def _worktree_state(root: pathlib.Path, name: str, deadline: float, *, gitlink_d
             checkout = root / name
             handle = None
             if directory is not None:
-                handle = os.open(target, directory_flags, dir_fd=directory)
+                handle = os.open(target, _DIRECTORY_FLAGS, dir_fd=directory)
                 stack.callback(os.close, handle)
                 if _identity(os.fstat(handle)) != _identity(before):
                     return None

@@ -14,7 +14,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from oah import lease_cli
+from oah import lease_changes, lease_cli
 from oah.cli import build_parser
 from tests.helpers import ToolUpdateTestCase, directory_alias, git_commit, make_git_repo, make_tmp_dir
 
@@ -163,6 +163,59 @@ class LeaseCliTest(unittest.TestCase):
         self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
         self.assertIn("docs/draft.bin", result.stderr)
 
+    def test_snapshot_checks_a_small_file_before_a_slow_large_file(self):
+        large = self.repo / "a-large.bin"
+        with large.open("wb") as handle:
+            handle.truncate(2 << 20)
+        (self.repo / "docs" / "draft.txt").write_text("earlier draft\n", encoding="utf-8")
+        read_file = os.read
+        now = 0.0
+
+        def read(fd: int, count: int) -> bytes:
+            nonlocal now
+            if os.fstat(fd).st_size == (2 << 20):
+                now = 10.0
+            return read_file(fd, count)
+
+        with patch.object(lease_changes, "time") as clock, patch.object(os, "read", read):
+            clock.monotonic.side_effect = lambda: now
+            candidates, fingerprints = lease_changes.snapshot_paths(self.repo)
+        self.assertIn("a-large.bin", candidates)
+        self.assertIn("docs/draft.txt", fingerprints)
+        self.assertNotIn("a-large.bin", fingerprints)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
+    def test_finish_refuses_deleting_a_preexisting_unreadable_file(self):
+        locked = self.repo / "docs" / "locked.txt"
+        locked.write_text("earlier work\n", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            locked.read_bytes()
+        except PermissionError:
+            pass
+        else:
+            self.skipTest("test runner may read files with no permissions")
+
+        started = self.start()
+        self.assertEqual(started.returncode, 0, started.stderr)
+        locked.unlink()
+        result = oah(self.repo, "finish", "--task", "t1", "--agent", "claude", "--summary", "done")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/locked.txt", result.stderr)
+
+    def test_start_refuses_an_inventory_it_cannot_record_completely(self):
+        folder = self.repo / "drafts"
+        folder.mkdir()
+        for number in range(lease_changes.MAX_BASELINE_PATHS + 1):
+            (folder / f"{number:04}.txt").touch()
+
+        refused = self.start()
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertTrue(refused.stderr.startswith("OAH_LEASE_BASELINE_LIMIT"), refused.stderr)
+        status = oah(self.repo, "status", "--json")
+        self.assertEqual(json.loads(status.stdout)["leases"], [])
+
     def test_finish_distinguishes_staged_submodule_from_later_worktree_changes(self):
         module = make_git_repo(self)
         git_commit(module, {"module.py": "a = 1\n"})
@@ -180,6 +233,15 @@ class LeaseCliTest(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
         subprocess.run(["git", "-C", str(self.repo), "config", "diff.ignoreSubmodules", "all"], check=True)
         (self.repo / "docs" / "vendor" / "module.py").write_text("a = 2\n", encoding="utf-8")
+        result = oah(self.repo, *args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
+        self.assertIn("docs/vendor", result.stderr)
+
+        vendor = self.repo / "docs" / "vendor"
+        subprocess.run(["git", "-C", str(vendor), "restore", "--", "module.py"], check=True)
+        subprocess.run(["git", "-C", str(vendor), "config", "status.showUntrackedFiles", "no"], check=True)
+        (vendor / "draft.txt").write_text("new work\n", encoding="utf-8")
         result = oah(self.repo, *args)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(result.stderr.startswith("OAH_SCOPE_EXCEEDED"), result.stderr)
