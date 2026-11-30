@@ -642,7 +642,8 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const levels = Array.from(document.querySelectorAll<HTMLElement>("[data-level]"));
     expect(levels.map((level) => level.dataset.level)).toEqual(["project-design", "feature-workflow"]);
     expect(levels.map((level) => level.querySelector("h2")?.textContent)).toEqual(["1. Project guided design", "2. Feature workflow"]);
-    expect(levels[0]?.textContent).toMatch(/scope, roles and access rules \(RBAC\/ABAC\), data and database, language and stack/);
+    expect(levels[0]?.textContent).toContain("RBAC/ABAC");
+    expect(levels[0]?.textContent).toContain("one question at a time");
     // The stage cards, the shortcuts and the rules all belong to the feature level.
     for (const selector of ["[data-section]", ".role-presets", '[aria-label="Rules"]']) {
       expect(levels[1]?.querySelector(selector), selector).not.toBeNull();

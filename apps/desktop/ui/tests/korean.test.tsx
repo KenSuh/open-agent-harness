@@ -14,7 +14,7 @@ const NAMES = [
   "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity",
   "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
   "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
-  "Cmd", "IAM", "API", "CLI", "IDE", "Python",
+  "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
 ];
 
 /** Commands that a translated sign-in hint from core tells the person to run. */
