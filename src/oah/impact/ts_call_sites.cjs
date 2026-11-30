@@ -27,12 +27,17 @@ function walk(ts, root, visit) {
 
 function implementation(ts, node) {
   if (ts.isFunctionDeclaration(node)) return Boolean(node.body);
-  return ts.isVariableDeclaration(node) && node.initializer !== undefined
+  return ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0
+    && node.initializer !== undefined
     && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer));
 }
 
 function unwrap(ts, node) {
-  while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
+  while (
+    ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)
+    || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)
+    || ts.isSatisfiesExpression(node) || ts.isExpressionWithTypeArguments(node)
+  ) node = node.expression;
   return node;
 }
 
@@ -77,13 +82,16 @@ function readAnalysis(ts, payload, compilerDirectory) {
   const diagnostics = new Map(payload.diagnostics.map((row, index) => [index, row]));
   const sourceText = snapshot.config.readFile(target);
 
+  function addDiagnostic(item) {
+    diagnostics.set(JSON.stringify(item), item);
+  }
+
   function report(diagnostic, reason, context) {
     if (diagnostic.category !== ts.DiagnosticCategory.Error) return;
     const location = diagnostic.file && diagnostic.start !== undefined
       ? position(diagnostic.file, diagnostic.start, snapshot)
       : { path: snapshot.relative(context ?? target) };
-    const item = { ...location, reason, code: diagnostic.code };
-    diagnostics.set(JSON.stringify(item), item);
+    addDiagnostic({ ...location, reason, code: diagnostic.code });
   }
 
   const base = () => ({
@@ -93,7 +101,9 @@ function readAnalysis(ts, payload, compilerDirectory) {
     diagnostics: [...diagnostics.values()].slice(0, diagnosticLimit),
   });
   const empty = (state) => ({ ...base(), state, calls: [], total_calls: 0, total_files: 0 });
-  if (sourceText === undefined) return empty(diagnostics.size ? "incomplete" : "not-found");
+  if (sourceText === undefined) {
+    return empty(payload.diagnostics.some(({ path }) => path === payload.definition) ? "incomplete" : "not-found");
+  }
 
   const declarationSource = ts.createSourceFile(target, sourceText, ts.ScriptTarget.Latest, true);
   for (const diagnostic of declarationSource.parseDiagnostics) report(diagnostic, "syntax", target);
@@ -102,7 +112,7 @@ function readAnalysis(ts, payload, compilerDirectory) {
       definitions.set(identity(node, snapshot), position(declarationSource, node.name.getStart(declarationSource), snapshot));
     }
   });
-  if (!definitions.size) return empty(diagnostics.size ? "incomplete" : "not-found");
+  if (!definitions.size) return empty(declarationSource.parseDiagnostics.length ? "incomplete" : "not-found");
   if (definitions.size > 1) return empty("ambiguous");
 
   for (const program of programs(ts, snapshot, report)) {
@@ -116,6 +126,11 @@ function readAnalysis(ts, payload, compilerDirectory) {
       if (!relative || (!TYPESCRIPT.test(relative) && !JAVASCRIPT.test(relative))) continue;
       for (const diagnostic of program.getSyntacticDiagnostics(source)) report(diagnostic, "syntax", context);
       for (const diagnostic of program.getSemanticDiagnostics(source)) report(diagnostic, "type-check", context);
+      for (const specifier of source.imports) {
+        if (program.getResolvedModuleFromModuleSpecifier(specifier, source)?.resolvedModule) continue;
+        const location = specifier.pos < 0 ? { path: relative } : position(source, specifier.getStart(source), snapshot);
+        addDiagnostic({ ...location, reason: "unresolved-module" });
+      }
       if (!TYPESCRIPT.test(relative) || DECLARATION.test(relative)) continue;
       walk(ts, source, (node) => {
         if (!ts.isCallExpression(node)) return;

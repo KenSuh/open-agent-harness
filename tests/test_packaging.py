@@ -46,6 +46,8 @@ class PackagingTest(unittest.TestCase):
             names = set(wheel.namelist())
             self.assertIn("oah/templates/README.md", names)
             self.assertIn("oah/templates/sample/nested/x.txt", names)
+            self.assertIn("oah/impact/ts_call_sites.cjs", names)
+            self.assertIn("oah/impact/ts_project_host.cjs", names)
             self.assertEqual(wheel.read("oah/templates/README.md"),
                              (REPO / "src" / "oah" / "templates" / "README.md").read_bytes())
 

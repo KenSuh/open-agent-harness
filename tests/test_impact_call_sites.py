@@ -4,7 +4,9 @@ import json
 import os
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from oah.impact.call_site_snapshot import external_path, external_search_path
 from oah.impact.call_sites import compiler
 from oah.impact.errors import ImpactError
 from tests.helpers import git_commit, make_git_repo, make_tmp_dir
@@ -17,6 +19,8 @@ class TypeScriptCallSitesTest(unittest.TestCase):
         try:
             compiler(repo, None)
         except ImpactError as exc:
+            if os.environ.get("OAH_REQUIRE_NODE_TESTS") == "1":
+                self.fail(str(exc))
             self.skipTest(str(exc))
         return repo
 
@@ -24,7 +28,10 @@ class TypeScriptCallSitesTest(unittest.TestCase):
         repo = self.repository()
         definition = "packages/formatter/src/format.ts"
         first = git_commit(repo, {
-            "tsconfig.json": json.dumps({"extends": "./settings/base.json", "include": ["src", "packages"]}),
+            "tsconfig.json": json.dumps({
+                "extends": "./settings/base.json", "include": ["src", "packages"],
+                "compilerOptions": {"declaration": True, "isolatedDeclarations": True},
+            }),
             "settings/base.json": json.dumps({
                 "compilerOptions": {
                     "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler",
@@ -44,7 +51,7 @@ class TypeScriptCallSitesTest(unittest.TestCase):
                 'import { prettier } from "./bridge.mjs";\n'
                 'format(1);\n'
                 '/* 🧭 */ names.render(2);\n'
-                'prettier(3);\n'
+                '(prettier satisfies typeof prettier)(3);\n'
                 'void import("./barrel").then(m => m.render(4));\n'
                 'async function later() {\n'
                 '  const { render: renamed } = await import("./barrel");\n'
@@ -107,6 +114,45 @@ class TypeScriptCallSitesTest(unittest.TestCase):
         self.assertIn("config", {row["reason"] for row in data["diagnostics"]})
         self.assertNotIn(str(outside), result.stdout)
 
+    def test_unresolved_imports_are_visible_when_diagnostics_are_suppressed(self):
+        repo = self.repository()
+        git_commit(repo, {
+            "tsconfig.json": json.dumps({"compilerOptions": {"skipLibCheck": True, "noCheck": True}}),
+            "format.ts": "export function format() {}\n",
+            "direct.ts": 'import { format } from "./format"; format();\n',
+            "unchecked.ts": '// @ts-nocheck\nimport { format } from "./unchecked-target"; format();\n',
+            "legacy.ts": '// @ts-ignore\nimport { format } from "./legacy-target"; format();\n',
+            "bridge.js": 'export { format } from "./bridge-target";\n',
+            "public.d.ts": 'export { format } from "./public-target";\n',
+            "consumers.ts": 'import { format } from "./bridge"; export { format as publicFormat } from "./public"; format();\n',
+        })
+
+        result = run_impact(repo, "format.ts", "--call-sites", "format", "--json")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["state"], "incomplete")
+        self.assertTrue(data["calls_are_lower_bound"])
+        self.assertEqual(data["total_calls"], 1)
+        self.assertEqual({row["path"] for row in data["diagnostics"] if row["reason"] == "unresolved-module"}, {
+            "unchecked.ts", "legacy.ts", "bridge.js", "public.d.ts",
+        })
+
+    def test_tool_paths_exclude_the_repository_by_file_identity(self):
+        workspace = make_tmp_dir(self)
+        repo = workspace / "QueryRepo"
+        tools = repo / "tools"
+        tools.mkdir(parents=True)
+        module = tools / "typescript.js"
+        module.touch()
+        external = make_tmp_dir(self)
+        alias = repo.with_name(repo.name.lower()) / "tools"
+        candidates = [tools, alias] if alias.is_dir() else [tools]
+        with patch.dict(os.environ, {"PATH": os.pathsep.join(map(str, [*candidates, Path("tools"), external]))}):
+            self.assertEqual(external_search_path(repo), str(external))
+        for candidate in candidates:
+            with self.subTest(candidate=candidate):
+                self.assertIsNone(external_path(candidate / module.name, repo))
+
     def test_follows_project_references_with_custom_config_names_before_build(self):
         repo = self.repository()
         options = {"composite": True, "module": "ESNext", "moduleResolution": "Bundler"}
@@ -141,7 +187,9 @@ class TypeScriptCallSitesTest(unittest.TestCase):
         })
         ambiguous = run_impact(repo, path, "--call-sites", "format", "--json")
         self.assertEqual(ambiguous.returncode, 1, ambiguous.stderr)
-        self.assertEqual(json.loads(ambiguous.stdout)["state"], "ambiguous")
+        ambiguous_json = json.loads(ambiguous.stdout)
+        self.assertEqual(ambiguous_json["state"], "ambiguous")
+        self.assertNotIn("total_calls", ambiguous_json)
 
         explicit_local = os.fspath(repo / Path("local/typescript.js"))
         unavailable = run_impact(repo, path, "--call-sites", "format", "--typescript", explicit_local, "--json")
@@ -154,3 +202,23 @@ class TypeScriptCallSitesTest(unittest.TestCase):
         none = run_impact(repo, path, "--call-sites", "format", "--json")
         self.assertEqual(none.returncode, 0, none.stdout + none.stderr)
         self.assertEqual(json.loads(none.stdout)["total_calls"], 0)
+
+    def test_targets_follow_working_directory_and_mutable_values_are_excluded(self):
+        repo = self.repository()
+        git_commit(repo, {
+            "src/format.ts": "export function format() {}\n",
+            "app/src/format.ts": "export const format = () => undefined;\nexport let replaceable = () => undefined;\n",
+            "app/src/main.ts": 'import { format } from "./format"; (format as typeof format)();\n',
+        })
+        cwd = repo / "app"
+        result = run_impact(cwd, "src/format.ts", "--call-sites", "format", "--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["definitions"][0]["path"], "app/src/format.ts")
+        self.assertEqual(data["total_calls"], 1)
+
+        mutable = run_impact(cwd, "src/format.ts", "--call-sites", "replaceable", "--json")
+        self.assertEqual(mutable.returncode, 1, mutable.stdout + mutable.stderr)
+        no_definition = json.loads(mutable.stdout)
+        self.assertEqual(no_definition["state"], "not-found")
+        self.assertNotIn("total_calls", no_definition)

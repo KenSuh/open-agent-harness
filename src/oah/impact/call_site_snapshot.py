@@ -1,3 +1,4 @@
+# 호출 위치 조회에 사용할 Git 커밋의 파일과 신뢰할 수 있는 도구 경로를 찾는다.
 from __future__ import annotations
 
 import os
@@ -5,9 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from oah.engines.proc import run_command
+from oah.engines.proc import UnsupportedBatchShim, resolve_command, run_command
 from oah.impact.errors import ImpactError, EXIT_USAGE
-from oah.paths import git_argv
 
 TS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts")
 DECLARATION_EXTENSIONS = (".d.ts", ".d.mts", ".d.cts")
@@ -32,8 +32,9 @@ class Snapshot:
     diagnostics: list[Diagnostic]
 
 
-def source_path(raw: str) -> str:
-    path = raw.removeprefix("./")
+def source_path(raw: str, root: Path, cwd: Path) -> str:
+    absolute = Path(os.path.abspath(cwd / raw))
+    path = absolute.relative_to(root).as_posix() if absolute.is_relative_to(root) else ""
     if (
         not valid_path(path)
         or not path.endswith(TS_EXTENSIONS)
@@ -41,10 +42,53 @@ def source_path(raw: str) -> str:
     ):
         raise ImpactError(
             "OAH_IMPACT_CALL_PATH",
-            "pass a repository-relative TypeScript implementation path such as src/format.ts",
+            "pass a TypeScript implementation path inside this repository, such as src/format.ts",
             EXIT_USAGE,
         )
     return path
+
+
+def external_path(path: Path, root: Path) -> Path | None:
+    try:
+        physical = path.resolve(strict=True)
+        root_stat = root.stat()
+        if any(os.path.samestat(root_stat, entry.stat()) for entry in (physical, *physical.parents)):
+            return None
+        return physical
+    except (OSError, RuntimeError):
+        return None
+
+
+def external_search_path(root: Path) -> str:
+    directories = (
+        Path(value.strip('"')) for value in os.environ.get("PATH", os.defpath).split(os.pathsep)
+    )
+    return os.pathsep.join(
+        str(directory) for directory in directories
+        if directory.is_absolute() and external_path(directory, root) is not None
+    )
+
+
+def tool_environment() -> dict[str, str]:
+    return {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TMPDIR", "TEMP", "TMP") if key in os.environ}
+
+
+def repository(cwd: Path) -> tuple[Path, Path]:
+    root = next((entry for entry in (cwd, *cwd.parents) if (entry / ".git").exists()), None)
+    if root is None:
+        raise ImpactError("OAH_IMPACT_CALL_REPO", "run this query inside a Git worktree")
+    message = "install Git on an absolute PATH entry outside this worktree"
+    try:
+        command = resolve_command("git", external_search_path(root))
+    except UnsupportedBatchShim as exc:
+        raise ImpactError("OAH_IMPACT_CALL_GIT_MISSING", message) from exc
+    executable = external_path(Path(command.argv[0]), root) if command and command.kind == "native" else None
+    if executable is None:
+        raise ImpactError("OAH_IMPACT_CALL_GIT_MISSING", message)
+    reported = Path(git(root, executable, "rev-parse", "--show-toplevel", encoding="utf-8").rstrip("\n"))
+    if not reported.is_absolute() or not reported.samefile(root):
+        raise ImpactError("OAH_IMPACT_CALL_REPO", "Git returned a different worktree root")
+    return root, executable
 
 
 def valid_path(path: str) -> bool:
@@ -56,11 +100,13 @@ def valid_path(path: str) -> bool:
     )
 
 
-def git(root: Path, *args: str, input_text: str | None = None) -> str:
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="")
+def git(
+    root: Path, executable: Path, *args: str, input_text: str | None = None, encoding: str = "latin-1",
+) -> str:
+    env = dict(tool_environment(), GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="")
     result = run_command(
-        (*git_argv(), "--no-optional-locks", "-C", str(root), *args),
-        encoding="latin-1",
+        (str(executable), "--no-optional-locks", "-C", str(root), *args),
+        encoding=encoding,
         stdin_text=input_text,
         env=env,
         timeout=30.0,
@@ -68,15 +114,15 @@ def git(root: Path, *args: str, input_text: str | None = None) -> str:
     if result.timed_out:
         raise ImpactError("OAH_IMPACT_CALL_GIT_TIMEOUT", f"git {args[0]} exceeded 30 seconds", 75)
     if result.returncode:
-        if args[0] == "rev-parse":
+        if args[:2] == ("rev-parse", "--verify"):
             raise ImpactError("OAH_IMPACT_BAD_REF", "the requested revision is not a local Git commit", EXIT_USAGE)
         raise ImpactError("OAH_IMPACT_CALL_GIT_FAILED", f"git {args[0]} could not read the local revision")
     return result.stdout
 
 
-def read_snapshot(root: Path, rev: str, definition: str) -> Snapshot:
-    commit = git(root, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").strip()
-    tree = git(root, "ls-tree", "-rlz", "--full-tree", commit)
+def read_snapshot(root: Path, executable: Path, rev: str, definition: str) -> Snapshot:
+    commit = git(root, executable, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").strip()
+    tree = git(root, executable, "ls-tree", "-rlz", "--full-tree", commit)
     files: dict[str, str] = {}
     selected: list[tuple[str, str, int]] = []
     diagnostics: list[Diagnostic] = []
@@ -111,7 +157,7 @@ def read_snapshot(root: Path, rev: str, definition: str) -> Snapshot:
         total_bytes += size
         inputs.append((path, oid))
     if inputs:
-        blob_data = git(root, "cat-file", "--batch", input_text="".join(oid + "\n" for _, oid in inputs))
+        blob_data = git(root, executable, "cat-file", "--batch", input_text="".join(oid + "\n" for _, oid in inputs))
         pos = 0
         for path, oid in inputs:
             end = blob_data.index("\n", pos)

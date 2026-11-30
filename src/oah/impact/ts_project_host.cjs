@@ -165,7 +165,10 @@ function programs(ts, snapshot, report) {
   }
 
   function create(rootNames, baseOptions, projectReferences) {
-    const options = { ...baseOptions, noEmit: true, noCheck: false, allowJs: true, checkJs: false, plugins: [] };
+    const options = {
+      ...baseOptions, noEmit: true, isolatedDeclarations: false, noCheck: false,
+      allowJs: true, checkJs: false, plugins: [],
+    };
     const host = {
       ...snapshot.compiler(options),
       getParsedCommandLine: (file) => configured.get(file),

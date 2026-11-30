@@ -1,14 +1,23 @@
+# TypeScript 직접 호출 위치를 읽고 범위와 근거를 CLI로 출력한다.
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from oah.engines.proc import UnsupportedBatchShim, resolve_command, run_command
-from oah.impact.call_site_snapshot import Diagnostic, Snapshot, read_snapshot, source_path
+from oah.impact.call_site_snapshot import (
+    Diagnostic,
+    Snapshot,
+    external_path,
+    external_search_path,
+    read_snapshot,
+    repository,
+    source_path,
+    tool_environment,
+)
 from oah.impact.errors import ImpactError, EXIT_ENVIRONMENT, EXIT_USAGE
 
 ENGINE = Path(__file__).with_name("ts_call_sites.cjs")
@@ -46,7 +55,7 @@ def register(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--top", type=int, metavar="COUNT", help="with --call-sites: show up to COUNT locations (default 40; 0 for all)")
 
 
-def run(args: argparse.Namespace, root: Path) -> int:
+def run(args: argparse.Namespace, cwd: Path) -> int:
     if len(args.targets) != 1 or not args.call_sites.strip():
         raise ImpactError("OAH_IMPACT_CALL_USAGE", "give one definition path and one function name", EXIT_USAGE)
     if args.changed_since or args.strong_only or args.no_refresh or args.offline or args.no_rerank or args.task or args.kind:
@@ -58,10 +67,11 @@ def run(args: argparse.Namespace, root: Path) -> int:
     if args.top is not None and args.top < 0:
         raise ImpactError("OAH_IMPACT_CALL_USAGE", "--top must be zero or a positive count", EXIT_USAGE)
 
-    definition = source_path(args.targets[0])
     try:
+        root, git = repository(cwd)
+        definition = source_path(args.targets[0], root, cwd)
         environment = compiler(root, args.typescript)
-        snapshot = read_snapshot(root, args.ref or "HEAD", definition)
+        snapshot = read_snapshot(root, git, args.ref or "HEAD", definition)
         result = analyze(environment, snapshot, definition, args.call_sites, 40 if args.top is None else args.top)
     except ImpactError as exc:
         if not args.json:
@@ -70,30 +80,31 @@ def run(args: argparse.Namespace, root: Path) -> int:
         print(json.dumps({"state": state, "code": exc.code, "message": str(exc)}))
         return exc.exit_code
     if args.json:
-        print(json.dumps({
+        output = {
             **result,
             "commit": snapshot.commit,
             "name": args.call_sites,
             "path": definition,
             "scope": SCOPE,
-            "calls_are_lower_bound": result["state"] == "incomplete",
-            "shown_calls": len(result["calls"]),
-            "truncated": len(result["calls"]) < result["total_calls"],
-        }, indent=2))
+        }
+        if result["state"] in ("ambiguous", "not-found"):
+            del output["total_calls"], output["total_files"]
+        else:
+            output.update(
+                calls_are_lower_bound=result["state"] == "incomplete",
+                shown_calls=len(result["calls"]),
+                truncated=len(result["calls"]) < result["total_calls"],
+            )
+        print(json.dumps(output, indent=2))
     else:
         print_text(result, snapshot.commit, definition, args.call_sites)
     return 0 if result["state"] == "ok" else EXIT_USAGE
 
 
 def compiler(root: Path, explicit: str | None) -> tuple[Path, Path]:
-    root = root.resolve()
-    search_path = os.pathsep.join(
-        str(candidate)
-        for value in os.environ.get("PATH", os.defpath).split(os.pathsep)
-        if (candidate := Path(value.strip('"'))).is_absolute() and not candidate.resolve().is_relative_to(root)
-    )
+    search_path = external_search_path(root)
     compiler_error = (
-        "install Node.js and TypeScript on your PATH, or pass --typescript with a trusted "
+        "install Node.js and TypeScript 5.9 or newer on your PATH, or pass --typescript with a trusted "
         "absolute lib/typescript.js path outside this repository"
     )
     try:
@@ -103,8 +114,8 @@ def compiler(root: Path, explicit: str | None) -> tuple[Path, Path]:
         raise ImpactError("OAH_IMPACT_CALL_RUNTIME", compiler_error) from exc
     if node is None or node.kind != "native":
         raise ImpactError("OAH_IMPACT_CALL_RUNTIME", compiler_error)
-    executable = Path(node.argv[0]).resolve()
-    if executable.is_relative_to(root):
+    executable = external_path(Path(node.argv[0]), root)
+    if executable is None:
         raise ImpactError("OAH_IMPACT_CALL_RUNTIME", compiler_error)
     if explicit is not None:
         module = Path(explicit)
@@ -113,14 +124,10 @@ def compiler(root: Path, explicit: str | None) -> tuple[Path, Path]:
         module = script.parent.parent / "lib" / "typescript.js" if script.name == "tsc" and script.parent.name == "bin" else Path()
     else:
         module = Path()
-    if (
-        not module.is_absolute()
-        or module.name != "typescript.js"
-        or module.resolve().is_relative_to(root)
-        or not module.is_file()
-    ):
+    trusted_module = external_path(module, root) if module.is_absolute() and module.name == "typescript.js" else None
+    if trusted_module is None or not trusted_module.is_file():
         raise ImpactError("OAH_IMPACT_CALL_RUNTIME", compiler_error)
-    return executable, module.resolve()
+    return executable, trusted_module
 
 
 def analyze(
@@ -131,10 +138,9 @@ def analyze(
     top: int,
 ) -> Analysis:
     executable, module = runtime
-    bootstrap_env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TMPDIR", "TEMP", "TMP") if key in os.environ}
     result = run_command(
         (str(executable), "--max-old-space-size=768", str(ENGINE), str(module)),
-        env=bootstrap_env,
+        env=tool_environment(),
         cwd=str(ENGINE.parent),
         timeout=30.0,
         stdin_text=json.dumps({
