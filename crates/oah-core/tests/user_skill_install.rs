@@ -228,8 +228,8 @@ fn assert_code<T: std::fmt::Debug>(result: Result<T, Error>, code: &str) {
 fn a_reviewed_skill_installs_in_the_chosen_agents_user_folder_without_a_project() {
     let fixture = Fixture::new();
     let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
-    let claude = fixture.home.join(".claude/skills/tidy");
-    let codex = fixture.home.join(".agents/skills/tidy");
+    let claude = fixture.home.join(".claude").join("skills").join("tidy");
+    let codex = fixture.home.join(".agents").join("skills").join("tidy");
 
     let rows = fixture.destinations(&review);
     let shape: Vec<_> = rows
@@ -481,7 +481,7 @@ fn the_project_install_keeps_writing_only_in_the_open_project() {
     let row = fixture.destination(&review, SkillScopeDto::Project, Engine::Claude);
     assert_eq!(row.state, State::Vacant);
     assert_eq!(row.project.as_deref(), Some(id.as_str()));
-    let folder = project.join(".claude/skills/tidy");
+    let folder = project.join(".claude").join("skills").join("tidy");
     assert_eq!(row.path.as_deref(), Some(fixture.display(&folder).as_str()));
 
     let applied = fixture
@@ -522,7 +522,7 @@ fn the_project_install_keeps_writing_only_in_the_open_project() {
 fn a_removed_skill_is_offered_again_and_installs_beside_its_archive() {
     let fixture = Fixture::new();
     let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
-    let folder = fixture.home.join(".claude/skills/tidy");
+    let folder = fixture.home.join(".claude").join("skills").join("tidy");
     fixture
         .install(Engine::Claude, &review, None, false)
         .unwrap();
