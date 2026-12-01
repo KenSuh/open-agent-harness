@@ -39,13 +39,14 @@ pub use project_tools_settings::{
     ToolsUpgradeDto,
 };
 pub use review::{
-    GateDecisionDto, GateReasonDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto, kind_name,
-    result_name,
+    DiscoverSkillsReq, GateDecisionDto, GateReasonDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
+    SkillCandidatesDto, UnavailableSkillDto, kind_name, result_name,
 };
 pub use skills::{
-    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, InstalledSkillDto,
-    InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto, ManagedSkillDto,
-    RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto, SkillScopeDto,
+    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
+    InstalledSkillDto, InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto,
+    ManagedSkillDto, RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto,
+    SkillDestinationDto, SkillDestinationState, SkillDestinationsReq, SkillScopeDto,
 };
 pub use task::{Progress, TaskCancelReq, TaskEvent, TaskId, TaskSnapshotDto, TaskState};
 pub use wiki::{

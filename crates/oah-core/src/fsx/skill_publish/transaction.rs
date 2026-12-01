@@ -13,6 +13,19 @@ use std::io::Read;
 type Result<T> = std::result::Result<T, PublishError>;
 const RECEIPT_LIMIT: u64 = 16 << 20;
 
+/// Where a project root keeps its private acquisition receipts.
+pub(super) const PROJECT_STATE: [&str; 2] = [".oah", "project-skills-v1"];
+/// Where the session home keeps the receipts of installs in the agents' user-level skill folders.
+pub(super) const USER_STATE: [&str; 2] = [".oah", "user-skills-v1"];
+
+/// The folder under a root that holds an engine's native `skills` folder.
+fn engine_folder(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Claude => ".claude",
+        Engine::Codex => ".agents",
+    }
+}
+
 fn below(dir: &Dir, parts: &[&str], create: bool) -> Result<Option<Dir>> {
     let mut parent = dir.clone();
     for part in parts {
@@ -48,10 +61,7 @@ impl Scope {
         leaf: &SkillLeaf,
         create: bool,
     ) -> Result<Option<Self>> {
-        let parent = match engine {
-            Engine::Claude => ".claude",
-            Engine::Codex => ".agents",
-        };
+        let parent = engine_folder(engine);
         let hash = Fingerprint::of(portable_component_key(&leaf.0).as_bytes()).to_hex();
         let Some(slot) = below(state, &[parent, &hash], create)? else {
             return Ok(None);
@@ -435,11 +445,12 @@ impl Generation {
 
 pub(super) fn installed(
     root: &Dir,
+    state_dir: &[&str],
     engine: Engine,
     leaf: &SkillLeaf,
 ) -> Result<Option<Acquisition>> {
     root.check()?;
-    let Some(state) = below(root, &[".oah", "project-skills-v1"], false)? else {
+    let Some(state) = below(root, state_dir, false)? else {
         return Ok(None);
     };
     let Some(scope) = Scope::open(root, &state, engine, leaf, false)? else {
@@ -475,6 +486,16 @@ pub(super) fn installed(
     }
 }
 
+/// Whether anything holds the live name of `leaf` now, without following a link. Advisory: a write checks the
+/// vacancy again under the lock.
+pub(super) fn occupied(root: &Dir, engine: Engine, leaf: &SkillLeaf) -> Result<bool> {
+    root.check()?;
+    match below(root, &[engine_folder(engine), "skills"], false)? {
+        Some(live) => live.contains(&leaf.0),
+        None => Ok(false),
+    }
+}
+
 pub(super) fn ignore_private_state(state: &Dir) -> Result<()> {
     const RULE: &[u8] = b"*\n";
     if !state.contains(".gitignore")? {
@@ -501,7 +522,7 @@ pub(super) fn adopt(
     files: &Payload,
 ) -> Result<()> {
     validate(binding, files)?;
-    let state = below(root, &[".oah", "project-skills-v1"], true)?.ok_or(PublishError::Changed)?;
+    let state = below(root, &PROJECT_STATE, true)?.ok_or(PublishError::Changed)?;
     state.with_lock(|| {
         ignore_private_state(&state)?;
         let scope = Scope::open(root, &state, engine, leaf, true)?.ok_or(PublishError::Changed)?;
@@ -549,6 +570,7 @@ pub(super) fn adopt(
 
 pub(super) fn apply(
     root: &Dir,
+    state_dir: &[&str],
     engine: Engine,
     leaf: &SkillLeaf,
     binding: &ReviewBinding,
@@ -558,8 +580,7 @@ pub(super) fn apply(
     validate(binding, files)?;
     root.check()?;
     let create = expected.is_none();
-    let state =
-        below(root, &[".oah", "project-skills-v1"], create)?.ok_or(PublishError::StaleRevision)?;
+    let state = below(root, state_dir, create)?.ok_or(PublishError::StaleRevision)?;
     state.with_lock(|| {
         ignore_private_state(&state)?;
         let scope =

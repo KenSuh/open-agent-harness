@@ -17,6 +17,7 @@ mod refresh;
 mod review;
 mod settings;
 mod skill_apply;
+mod skill_discovery;
 pub mod sync;
 
 pub use crate::project_tools::wiki_actions::{
@@ -48,7 +49,8 @@ pub use optional_tools::{
 pub use refresh::{REFRESH, refresh, refresh_key};
 pub use review::{REVIEW, ReviewFailed, review, review_key};
 pub use settings::{settings_get, settings_set};
-pub use skill_apply::apply_project_skill;
+pub use skill_apply::{apply_project_skill, apply_user_skill, skill_destinations};
+pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 
 use crate::dto::{
     AppInfoDto, CliDto, Empty, ProjectDto, TaskCancelReq, TaskSnapshotDto, display_path,
