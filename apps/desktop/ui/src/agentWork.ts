@@ -1,0 +1,279 @@
+// 한국어: 에이전트 카드의 요청 결과 저장소 — 기능 확인·업데이트 확인·설치·모델 선택을 에이전트별로 따로 보관해 다른 에이전트 카드에 섞이지 않게 하고, 늦게 온 옛 답은 버린다.
+import { useSyncExternalStore } from "react";
+import type {
+  AgentId,
+  AgentMaintenanceReq,
+  AgentMaintenanceResult,
+  AgentStatusDto,
+  Capabilities,
+  CapabilityCheckResult,
+  ErrorDto,
+  TaskEvent,
+} from "./contract";
+import { toErrorDto, type Transport } from "./transport/types";
+
+/** The capability rows, in the order the card lists them. */
+export const CAPABILITY_KEYS: ReadonlyArray<keyof Capabilities> = [
+  "detect", "sign_in", "skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update",
+];
+
+/** One request's life: not asked, running (with the number that lets only the newest answer land), answered or refused. */
+export type Pending<T> =
+  | { status: "idle" }
+  | { status: "running"; seq: number }
+  | { status: "answered"; value: T }
+  | { status: "error"; error: ErrorDto };
+
+/** What the last on-demand check of one capability row says. */
+export type RowCheck =
+  | { status: "running" }
+  | { status: "answered"; result: CapabilityCheckResult; checkedAt: string }
+  /** The check finished, but its answer had no result for this row. Nothing is assumed. */
+  | { status: "no-result"; checkedAt: string }
+  | { status: "error"; error: ErrorDto }
+  | { status: "cancelled" };
+
+export interface AgentWork {
+  checks: Partial<Record<keyof Capabilities, RowCheck>>;
+  /** The check run in progress for this agent; one at a time per agent. */
+  checkRun: { seq: number; keys: (keyof Capabilities)[] } | null;
+  /** The rows of the latest check run, for the card's announcement. */
+  lastRun: { keys: (keyof Capabilities)[]; done: boolean } | null;
+  update: Pending<AgentMaintenanceResult>;
+  /** An install or update this window asked for, and the check time its verification waits to see change. */
+  operation: { action: "install" | "update"; state: Pending<AgentMaintenanceResult>; verifyFrom: string | null } | null;
+  models: Pending<AgentMaintenanceResult>;
+  /** The model the person picked in the list; empty until they pick one. Picking saves nothing. */
+  selection: string;
+  save: { model: string; state: Pending<AgentMaintenanceResult> } | null;
+}
+
+const EMPTY: AgentWork = {
+  checks: {},
+  checkRun: null,
+  lastRun: null,
+  update: { status: "idle" },
+  operation: null,
+  models: { status: "idle" },
+  selection: "",
+  save: null,
+};
+
+export interface AgentWorkStore {
+  get(id: AgentId): AgentWork;
+  subscribe(listener: () => void): () => void;
+  update(id: AgentId, change: (work: AgentWork) => AgentWork): void;
+  nextSeq(): number;
+}
+
+/** One store per window. Every entry is keyed by the agent a request named, so an answer only ever lands on its own card. */
+export function createAgentWorkStore(): AgentWorkStore {
+  const work = new Map<AgentId, AgentWork>();
+  const listeners = new Set<() => void>();
+  let seq = 0;
+  return {
+    get: (id) => work.get(id) ?? EMPTY,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    update(id, change) {
+      work.set(id, change(work.get(id) ?? EMPTY));
+      for (const listener of listeners) listener();
+    },
+    nextSeq: () => ++seq,
+  };
+}
+
+export function useAgentWork(store: AgentWorkStore, id: AgentId): AgentWork {
+  return useSyncExternalStore(store.subscribe, () => store.get(id));
+}
+
+/**
+ * Runs the on-demand check of `keys` for one agent through the agents probe: that agent only, no focus probe, sign-in
+ * left at core's default. Each row shows its own answer; a row the answer leaves out says so. `onDone` re-reads the list.
+ */
+export async function runCapabilityChecks(
+  store: AgentWorkStore,
+  transport: Transport,
+  agent: AgentId,
+  keys: (keyof Capabilities)[],
+  onDone: () => void,
+): Promise<void> {
+  if (store.get(agent).checkRun || keys.length === 0) return;
+  const seq = store.nextSeq();
+  const mark = (row: (key: keyof Capabilities) => RowCheck, finished: boolean) =>
+    store.update(agent, (work) => {
+      if (work.checkRun?.seq !== seq) return work;
+      const checks = { ...work.checks };
+      for (const key of keys) checks[key] = row(key);
+      return { ...work, checks, checkRun: finished ? null : work.checkRun, lastRun: { keys, done: finished } };
+    });
+  store.update(agent, (work) => ({ ...work, checkRun: { seq, keys }, lastRun: { keys, done: false } }));
+  mark(() => ({ status: "running" }), false);
+  const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
+    switch (event.event) {
+      case "done": {
+        const found = event.data.find((dto) => dto.id === agent);
+        const at = found?.checked_at ?? "";
+        mark((key) => {
+          const result = found?.capability_results?.[key];
+          return result ? { status: "answered", result, checkedAt: at } : { status: "no-result", checkedAt: at };
+        }, true);
+        onDone();
+        break;
+      }
+      case "failed":
+        mark(() => ({ status: "error", error: event.data }), true);
+        break;
+      case "cancelled":
+        mark(() => ({ status: "cancelled" }), true);
+        break;
+      case "progress":
+        break;
+    }
+  };
+  try {
+    await transport.startAgentsProbe({ agents: [agent], focus: false, capability_checks: keys }, onEvent);
+  } catch (error) {
+    const dto = toErrorDto(error);
+    mark(() => ({ status: "error", error: dto }), true);
+  }
+}
+
+/**
+ * The row's latest answer: this window's own check, unless the agent list carries a result from a later check.
+ * A running or refused check is shown as it is; nothing is filled in for a row no check has looked at.
+ */
+export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Capabilities): RowCheck | null {
+  const own = work.checks[key];
+  const listed = agent.capability_results?.[key];
+  if (own?.status === "answered" || own?.status === "no-result") {
+    if (listed && agent.checked_at > own.checkedAt) return { status: "answered", result: listed, checkedAt: agent.checked_at };
+    return own;
+  }
+  if (own) return own;
+  return listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
+}
+
+type Channel = "update" | "models";
+
+async function ask(
+  store: AgentWorkStore,
+  transport: Transport,
+  req: AgentMaintenanceReq,
+  read: (work: AgentWork) => Pending<AgentMaintenanceResult> | undefined,
+  write: (work: AgentWork, state: Pending<AgentMaintenanceResult>) => AgentWork,
+): Promise<AgentMaintenanceResult | null> {
+  const seq = store.nextSeq();
+  const agent = req.agent;
+  store.update(agent, (work) => write(work, { status: "running", seq }));
+  // Only the newest request of this agent and channel may publish its answer.
+  const current = () => {
+    const state = read(store.get(agent));
+    return state?.status === "running" && state.seq === seq;
+  };
+  try {
+    const value = await transport.agentMaintenance(req);
+    if (!current()) return null;
+    store.update(agent, (work) => write(work, { status: "answered", value }));
+    return value;
+  } catch (error) {
+    if (!current()) return null;
+    store.update(agent, (work) => write(work, { status: "error", error: toErrorDto(error) }));
+    return null;
+  }
+}
+
+const channel = (name: Channel) => ({
+  read: (work: AgentWork) => work[name],
+  write: (work: AgentWork, state: Pending<AgentMaintenanceResult>) => ({ ...work, [name]: state }),
+});
+
+/** Asks whether a newer version is available through the supported installation method. Reads only. */
+export function checkUpdate(store: AgentWorkStore, transport: Transport, agent: AgentId) {
+  const { read, write } = channel("update");
+  return ask(store, transport, { agent, action: "check-update" }, read, write);
+}
+
+/** Lists the models the agent offers. Reads only; nothing is picked or saved. */
+export function listModels(store: AgentWorkStore, transport: Transport, agent: AgentId) {
+  const { read, write } = channel("models");
+  return ask(store, transport, { agent, action: "list-models" }, read, (work, state) => {
+    const next = write(work, state);
+    if (state.status !== "answered") return next;
+    // The picker starts at the current model when the list has it; otherwise nothing is picked.
+    const ids = state.value.models?.map((model) => model.id) ?? [];
+    const keep = ids.includes(work.selection) ? work.selection : "";
+    const current = state.value.current_model && ids.includes(state.value.current_model) ? state.value.current_model : "";
+    return { ...next, selection: keep || current, save: null };
+  });
+}
+
+export function selectModel(store: AgentWorkStore, agent: AgentId, model: string) {
+  store.update(agent, (work) => ({ ...work, selection: model }));
+}
+
+/** Saves the picked model, only on the person's own click. The shown current model changes only on core's `done`. */
+export async function saveModel(store: AgentWorkStore, transport: Transport, agent: AgentId, model: string) {
+  const value = await ask(
+    store,
+    transport,
+    { agent, action: "use-model", model },
+    (work) => (work.save?.model === model ? work.save.state : undefined),
+    (work, state) => ({ ...work, save: { model, state } }),
+  );
+  if (value?.state === "done") {
+    store.update(agent, (work) =>
+      work.models.status === "answered"
+        ? { ...work, models: { ...work.models, value: { ...work.models.value, current_model: value.current_model ?? model } } }
+        : work,
+    );
+  }
+}
+
+/**
+ * Installs or updates one agent on the person's click. On `done` the agent alone is checked again (`verify`), and the
+ * model list is read so a model can be chosen; no model is chosen here.
+ */
+export async function installOrUpdate(
+  store: AgentWorkStore,
+  transport: Transport,
+  agent: AgentStatusDto,
+  action: "install" | "update",
+  verify: (id: AgentId) => void,
+) {
+  const id = agent.id;
+  const before = agent.checked_at;
+  const value = await ask(
+    store,
+    transport,
+    { agent: id, action },
+    (work) => (work.operation?.action === action ? work.operation.state : undefined),
+    (work, state) => ({ ...work, operation: { action, state, verifyFrom: null } }),
+  );
+  if (value?.state !== "done") return;
+  store.update(id, (work) => ({
+    ...work,
+    operation: work.operation ? { ...work.operation, verifyFrom: before } : work.operation,
+    // The earlier update answer no longer describes the installed version.
+    update: action === "update" ? { status: "idle" } : work.update,
+  }));
+  verify(id);
+  await listModels(store, transport, id);
+}
+
+/** The one action a selected card puts forward. */
+export type NextAction = "install" | "update" | "use-model" | "check-all";
+
+export function nextAction(agent: AgentStatusDto, work: AgentWork): NextAction {
+  const op = work.operation;
+  if (op?.state.status === "running") return op.action === "install" ? "install" : "update";
+  if (!agent.installed) return "install";
+  if (op?.action === "update" && op.state.status !== "idle" && !(op.state.status === "answered" && op.state.value.state === "done")) {
+    return "update";
+  }
+  if (work.update.status === "answered" && work.update.value.state === "available") return "update";
+  if (work.models.status === "answered" && work.selection && work.selection !== work.models.value.current_model) return "use-model";
+  return "check-all";
+}

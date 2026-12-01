@@ -82,12 +82,13 @@ describe("initial load", () => {
     expect(group?.textContent).toMatch(/Cursor/);
     const link = group?.querySelector<HTMLAnchorElement>("a.install-url");
     expect(link).not.toBeNull();
-    expect(link?.textContent).toBe("https://cursor.com/download");
+    // A short, readable label for the site; the full address stays in the accessible name and the link itself.
+    expect(link?.textContent).toBe("Official download page (cursor.com)");
     expect(link?.getAttribute("href")).toBe("https://cursor.com/download");
     // No target="_blank": activation flows through Tauri's native on_navigation allowlist and OS browser handoff.
     expect(link?.getAttribute("target")).toBeNull();
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(link?.getAttribute("aria-label")).toBe("Install Cursor (https://cursor.com/download) — opens in your browser");
+    expect(link?.getAttribute("aria-label")).toBe("Official download page for Cursor (https://cursor.com/download) — opens in your browser");
     expect(link?.tabIndex).toBe(0);
     expect(rosterText()).not.toMatch(/Cursor.*[✓✕]/);
 
@@ -206,7 +207,7 @@ describe("read-only Agents view and navigation", () => {
   });
 
   it("opens one agent's detail from its rail row, marks it current, and goes back to all agents", async () => {
-    await loaded();
+    const t = await loaded();
     await click(rosterButton("Codex"));
     expect(document.querySelector("h1")?.textContent).toBe("Agents");
     expect(rosterButton("Codex").getAttribute("aria-current")).toBe("page");
@@ -224,8 +225,11 @@ describe("read-only Agents view and navigation", () => {
     expect(capability(card, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: codex-cli 0.163.0" });
     // One agent on the page: its capability table is open.
     expect(card.querySelector<HTMLDetailsElement>("details.capability-details")?.open).toBe(true);
-    // Read-only: no control changes an agent.
-    expect(card.querySelector("button, input, select")).toBeNull();
+    // Opening the card changes nothing: the only request is the read-only update check of this agent, and the card's
+    // controls are on-demand checks and explicit maintenance actions.
+    expect(t.maintenanceRequests).toEqual([{ agent: "codex", action: "check-update" }]);
+    expect(t.probeRequests).toEqual([{ sign_in: true, focus: true }]);
+    expect(card.querySelectorAll(".capability-check-button")).toHaveLength(8);
 
     await click(button("← All agents"));
     expect(document.querySelectorAll("article.agent-card")).toHaveLength(4);
@@ -270,11 +274,12 @@ describe("read-only Agents view and navigation", () => {
     expect(cursor.textContent).toMatch(/Not checked: the agent is not installed\./);
     const link = cursor.querySelector<HTMLAnchorElement>("a.install-url");
     expect(link).not.toBeNull();
-    expect(link?.textContent).toBe("https://cursor.com/download");
+    // A short, readable label for the site; the full address stays in the accessible name and the link itself.
+    expect(link?.textContent).toBe("Official download page (cursor.com)");
     expect(link?.getAttribute("href")).toBe("https://cursor.com/download");
     expect(link?.getAttribute("target")).toBeNull();
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(link?.getAttribute("aria-label")).toBe("Install Cursor (https://cursor.com/download) — opens in your browser");
+    expect(link?.getAttribute("aria-label")).toBe("Official download page for Cursor (https://cursor.com/download) — opens in your browser");
     expect(link?.tabIndex).toBe(0);
     link!.focus();
     expect(document.activeElement).toBe(link);

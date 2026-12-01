@@ -1,4 +1,5 @@
 import type {
+  AgentMaintenanceReq,
   AgentStatusDto,
   AgentsChangedDto,
   AgentsProbeReq,
@@ -233,6 +234,8 @@ export interface FakeTransport extends Transport {
   agents: AgentStatusDto[];
   /** Every `start_agents_probe` request, in order. */
   probeRequests: AgentsProbeReq[];
+  /** Every `agent_maintenance` request, in order. Without an override each one answers `unavailable`. */
+  maintenanceRequests: AgentMaintenanceReq[];
   /** Sends an event to the channel of the newest agents probe start. */
   emitProbe(event: TaskEvent<AgentStatusDto[]>): void;
   emitAgentsChanged(change: AgentsChangedDto): void;
@@ -494,6 +497,12 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       probeSink = onEvent;
       if (fake.override.startAgentsProbe) return fake.override.startAgentsProbe(req, onEvent);
       return `probe-${++probeCount}`;
+    },
+    maintenanceRequests: [],
+    async agentMaintenance(req) {
+      fake.maintenanceRequests.push(req);
+      if (fake.override.agentMaintenance) return fake.override.agentMaintenance(req);
+      return { state: "unavailable", reason: "manager-unavailable" };
     },
     async onAgentsChanged(handler) {
       if (fake.override.onAgentsChanged) return fake.override.onAgentsChanged(handler);

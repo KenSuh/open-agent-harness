@@ -4,6 +4,9 @@ import type { LanguageChoice } from "../../src/i18n";
 import { createFakeTransport, sampleSettings, type FakeTransport } from "./fakeTransport";
 import {
   syntheticAgentList,
+  syntheticCapabilityResults,
+  syntheticInstalled,
+  syntheticMaintenance,
   syntheticOpenCodeChecked,
   syntheticProjects,
   syntheticTools,
@@ -41,11 +44,35 @@ export function createSyntheticTransport({
   t.agents = agents;
   const ui = { theme, quick_start_dismissed: opened, language };
   t.override.settingsGet = async () => ({ ...sampleSettings, ui });
+  const installed = new Set<string>();
+  let probes = 0;
   t.override.startAgentsProbe = async (req, onEvent) => {
     if (req.opencode_details) agents = agents.map((agent) => (agent.id === "opencode" ? syntheticOpenCodeChecked : agent));
+    // A probe of one agent after its install finds it.
+    agents = agents.map((agent) => (installed.has(agent.id) && !agent.installed && req.agents?.includes(agent.id) ? syntheticInstalled(agent.id) : agent));
+    const checks = req.capability_checks;
+    if (checks) {
+      agents = agents.map((agent) => {
+        if (!req.agents?.includes(agent.id)) return agent;
+        const table = syntheticCapabilityResults[agent.id];
+        const results = Object.fromEntries(checks.flatMap((key) => (table[key] ? [[key, table[key]]] : [])));
+        return { ...agent, capability_results: { ...agent.capability_results, ...results } };
+      });
+    }
+    // Like core, a probe of named agents gives them a new check time.
+    if (req.agents) {
+      const at = new Date(Date.parse("2026-11-30T09:10:00Z") + ++probes * 60_000).toISOString();
+      agents = agents.map((agent) => (req.agents!.includes(agent.id) ? { ...agent, checked_at: at } : agent));
+    }
     t.agents = agents;
-    queueMicrotask(() => onEvent({ event: "done", data: agents }));
+    const data = req.agents ? agents.filter((agent) => req.agents!.includes(agent.id)) : agents;
+    queueMicrotask(() => onEvent({ event: "done", data }));
     return "probe";
+  };
+  t.override.agentMaintenance = async (req) => {
+    const answer = syntheticMaintenance(req);
+    if ((req.action === "install" || req.action === "update") && answer.state === "done") installed.add(req.agent);
+    return answer;
   };
   t.override.sectionsShow = async () => syntheticWorkflow;
   t.override.workflowStatus = async () => syntheticWorkflow.banner;

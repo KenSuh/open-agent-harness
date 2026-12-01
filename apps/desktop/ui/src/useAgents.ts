@@ -1,6 +1,6 @@
 // 한국어: 에이전트 목록 상태 훅 — 세션 캐시 읽기, 첫 확인·다시 확인 작업 추적, agents-changed 구독만 하고 판단은 코어에 맡긴다.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentStatusDto, AgentsProbeReq, ErrorDto, Progress, TaskEvent, TaskStateName } from "./contract";
+import type { AgentId, AgentStatusDto, AgentsProbeReq, ErrorDto, Progress, TaskEvent, TaskStateName } from "./contract";
 import type { MessageId, MessageParams } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
@@ -226,5 +226,7 @@ export function useAgents(transport: Transport, notify: Notify) {
   return {
     agents, check, checking, reload, rescan, cancelCheck,
     checkOpenCodeDetails: () => rescan({ agents: ["opencode"], opencode_details: true }),
+    /** Checks one agent again, after an install or update of that agent finished. */
+    verifyAgent: (id: AgentId) => rescan({ agents: [id], focus: false }),
   };
 }

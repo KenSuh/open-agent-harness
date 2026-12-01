@@ -264,6 +264,11 @@ export interface AgentStatusDto {
   install_url: string;
   can_take_section: boolean;
   capabilities: Capabilities;
+  /**
+   * What an on-demand capability check (`capability_checks` of `start_agents_probe`) found on this computer, per row.
+   * Absent for a row no check has looked at. It never changes `capabilities`, which is OAH's curated support.
+   */
+  capability_results?: Partial<Record<keyof Capabilities, CapabilityCheckResult>>;
   /** Why the status is `error` or `unsupported-shim`; `null` otherwise. */
   problem: ErrorDto | null;
   /** RFC 3339 UTC. */
@@ -276,6 +281,79 @@ export interface AgentsProbeReq {
   sign_in?: boolean;
   focus?: boolean;
   opencode_details?: boolean;
+  /** Capability rows to check on demand; sent with a single agent in `agents` and `focus: false`. */
+  capability_checks?: (keyof Capabilities)[];
+}
+
+/** An on-demand capability check's outcome on this computer: it works, it does not, or it cannot be checked safely here. */
+export type CapabilityCheckState = "verified" | "failed" | "unavailable";
+
+/** Why a capability check came out as it did (core's kebab-case reason). Settings and link reasons cover only the data checked. */
+export type CapabilityCheckReason =
+  | "installed"
+  | "not-installed"
+  | "detection-failed"
+  | "signed-in"
+  | "signed-out"
+  | "sign-in-failed"
+  | "sign-in-unconfirmed"
+  | "auth-method-configured"
+  | "saved-connections"
+  | "no-saved-connections"
+  | "links-healthy"
+  | "broken-links"
+  | "no-links"
+  | "settings-verified"
+  | "no-configuration"
+  | "invalid-configuration"
+  | "read-failed"
+  | "discovery-unavailable"
+  | "operation-unverifiable"
+  | "unsupported";
+
+export interface CapabilityCheckResult {
+  state: CapabilityCheckState;
+  reason: CapabilityCheckReason;
+}
+
+/** What `agent_maintenance` is asked to do for one agent. Only `install`, `update` and `use-model` change anything. */
+export type AgentMaintenanceAction = "check-update" | "install" | "update" | "list-models" | "use-model";
+
+/** `agent_maintenance`'s request: one agent, one action, and the model only for `use-model`. */
+export interface AgentMaintenanceReq {
+  agent: AgentId;
+  action: AgentMaintenanceAction;
+  model?: string;
+}
+
+export type AgentMaintenanceState = "available" | "up-to-date" | "ready" | "done" | "unavailable" | "failed";
+
+export type AgentMaintenanceReason =
+  | "manager-unavailable"
+  | "distribution-unverified"
+  | "installed"
+  | "not-installed"
+  | "update-check-failed"
+  | "installer-failed"
+  | "models-unavailable"
+  | "model-list-failed"
+  | "model-write-unavailable"
+  | "model-save-failed"
+  | "operation-in-progress";
+
+export interface AgentModelDto {
+  id: string;
+  recommended?: boolean;
+}
+
+/** `agent_maintenance`'s answer: bounded facts only, never command output or credentials. */
+export interface AgentMaintenanceResult {
+  state: AgentMaintenanceState;
+  reason?: AgentMaintenanceReason;
+  current_version?: string;
+  available_version?: string;
+  models?: AgentModelDto[];
+  current_model?: string;
 }
 
 /** The `agents-changed` event payload (C4). */

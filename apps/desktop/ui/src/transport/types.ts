@@ -1,5 +1,7 @@
 // 한국어: UI가 의존하는 전송 계층 인터페이스. 운영 구현은 tauri.ts, 테스트 구현은 tests/support 에만 있다.
 import type {
+  AgentMaintenanceReq,
+  AgentMaintenanceResult,
   AgentStatusDto,
   AgentsChangedDto,
   AgentsProbeReq,
@@ -78,6 +80,8 @@ export interface Transport {
   settingsSet(edits: SettingsEdit[]): Promise<SettingsDto>;
   agentsList(): Promise<AgentStatusDto[]>;
   startAgentsProbe(req: AgentsProbeReq, onEvent: (event: TaskEvent<AgentStatusDto[]>) => void): Promise<TaskId>;
+  /** One install, update, update check, model list or model choice for one agent; the answer carries no command output. */
+  agentMaintenance(req: AgentMaintenanceReq): Promise<AgentMaintenanceResult>;
   startReview(req: StartReviewReq, onEvent: (event: TaskEvent<ReviewResultDto>) => void): Promise<TaskId>;
   skillsInstalled(): Promise<InstalledSkillDto[]>;
   inspectInstalledSkill(req: InstalledSkillTarget): Promise<InstalledSkillManagementDto>;

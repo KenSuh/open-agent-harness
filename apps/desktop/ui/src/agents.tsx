@@ -1,8 +1,29 @@
-// 한국어: 레일 에이전트 목록(설치됨·접힌 미설치 묶음)과 읽기 전용 에이전트 화면. 설치와 로그인을 따로 보이고 코어 상태만 쓴다. 설치·로그인은 하지 않는다.
+// 한국어: 레일 에이전트 목록(설치됨·접힌 미설치 묶음)과 에이전트 화면. 설치와 로그인을 따로 보이고, OAH 지원(코어 기록)과 이 컴퓨터에서 요청해 확인한 결과를 나눠 보인다. 설치·업데이트는 사람이 누를 때만 요청한다.
 import { useId, type ReactNode } from "react";
-import type { AgentId, AgentStatus, AgentStatusDto, Capabilities, CapabilityState } from "./contract";
+import type {
+  AgentId,
+  AgentStatus,
+  AgentStatusDto,
+  Capabilities,
+  CapabilityCheckReason,
+  CapabilityCheckState,
+  CapabilityState,
+} from "./contract";
 import { CoreText, rich, useI18n, useT, type Locale, type MessageId, type Translate } from "./i18n";
+import type { Transport } from "./transport/types";
 import type { AgentCheck, AgentsLoad } from "./useAgents";
+import { AgentMaintenance } from "./agentMaintenance";
+import {
+  CAPABILITY_KEYS,
+  nextAction,
+  rowAnswer,
+  runCapabilityChecks,
+  useAgentWork,
+  type AgentWork,
+  type AgentWorkStore,
+  type NextAction,
+  type RowCheck,
+} from "./agentWork";
 
 /**
  * What the last check says beyond "installed": the sign-in result, or what stopped the check. The words are always
@@ -88,6 +109,88 @@ function evidence(agent: AgentStatusDto, key: keyof Capabilities, t: Translate):
   }
 }
 
+/** An on-demand check's outcome in words; the tone only repeats them. An unavailable route is not a failure of this computer. */
+const CHECK_STATE: Record<CapabilityCheckState, { label: MessageId; tone: string }> = {
+  verified: { label: "Check passed", tone: "good" },
+  failed: { label: "Check did not pass", tone: "bad" },
+  unavailable: { label: "Cannot be checked here", tone: "neutral" },
+};
+
+/** Core's reason for a check result. Settings and link reasons speak only of what the check read. */
+const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
+  installed: "The agent was found on this computer.",
+  "not-installed": "The agent was not found on this computer.",
+  "detection-failed": "Looking for the agent did not finish.",
+  "signed-in": "The agent's own status check reports a sign-in.",
+  "signed-out": "The agent's own status check reports no sign-in.",
+  "sign-in-failed": "The sign-in check did not finish.",
+  "sign-in-unconfirmed": "The agent gave no clear answer about its sign-in.",
+  "auth-method-configured": "A sign-in method is set in the agent's settings. That alone is not a live sign-in.",
+  "saved-connections": "Saved provider connections were found. They are saved settings, not a sign-in.",
+  "no-saved-connections": "No saved provider connections were found.",
+  "links-healthy": "The skill links that were checked point to existing folders.",
+  "broken-links": "Some skill links that were checked point to missing folders.",
+  "no-links": "No skill links were found to check.",
+  "settings-verified": "The settings that were checked could be read and are valid.",
+  "no-configuration": "The agent has no settings file to check.",
+  "invalid-configuration": "The agent's settings file could not be understood.",
+  "read-failed": "The agent's files could not be read.",
+  "discovery-unavailable": "This agent offers no safe way to read this.",
+  "operation-unverifiable": "This cannot be checked without changing the agent or running it.",
+  unsupported: "OAH does not support this with this agent.",
+};
+
+const TASK_BUSY = "OAH_TASK_BUSY";
+
+/** One row's check in words, or `null` when no check has looked at it. */
+function rowCheckText(check: RowCheck, t: Translate): { tone: string; text: ReactNode; state?: string; reason?: string } {
+  switch (check.status) {
+    case "running":
+      return { tone: "neutral", text: t("Checking…") };
+    case "answered": {
+      const { label, tone } = CHECK_STATE[check.result.state];
+      const reason = CHECK_REASON[check.result.reason];
+      return { tone, text: `${t(label)}. ${reason ? t(reason) : ""}`.trim(), state: check.result.state, reason: check.result.reason };
+    }
+    case "no-result":
+      return { tone: "neutral", text: t("The check finished without a result for this row.") };
+    case "cancelled":
+      return { tone: "neutral", text: t("The check was cancelled.") };
+    case "error":
+      return check.error.code === TASK_BUSY
+        ? { tone: "neutral", text: t("Another agent check is running. Try again when it ends.") }
+        : { tone: "bad", text: rich(t("The check did not finish ({code})."), { code: <span translate="no">{check.error.code}</span> }) };
+  }
+}
+
+/** What the card's live region says after a check run: the row's own words for one row, a count for several. */
+function announcement(agent: AgentStatusDto, work: AgentWork, t: Translate): string {
+  const run = work.lastRun;
+  if (!run) return "";
+  const label = (key: keyof Capabilities) => t(CAPABILITIES.find((row) => row.key === key)!.label);
+  if (!run.done) {
+    return run.keys.length === 1
+      ? t("Checking {capability} for {name}…", { capability: label(run.keys[0]!), name: agent.name })
+      : t("Checking {count} capabilities of {name}…", { count: run.keys.length, name: agent.name });
+  }
+  const checks = run.keys.map((key) => rowAnswer(agent, work, key));
+  if (run.keys.length === 1) {
+    const check = checks[0];
+    if (!check) return "";
+    const said = rowCheckText(check, t).text;
+    return `${label(run.keys[0]!)}: ${typeof said === "string" ? said : t("The check did not finish.")}`;
+  }
+  const count = (state: string) => checks.filter((check) => check?.status === "answered" && check.result.state === state).length;
+  const answered = count("verified") + count("failed") + count("unavailable");
+  return t("Checks finished for {name}: {passed} passed, {failed} did not pass, {unavailable} cannot be checked here, {other} without a result.", {
+    name: agent.name,
+    passed: count("verified"),
+    failed: count("failed"),
+    unavailable: count("unavailable"),
+    other: run.keys.length - answered,
+  });
+}
+
 /** A check time in the reader's own date and time. A value that is not a date is shown as it came. */
 function localTime(value: string, locale: Locale): string {
   const at = new Date(value);
@@ -139,7 +242,7 @@ function InstallUrl({ name, url }: { name: string; url: string }) {
       href={url}
       rel="noopener noreferrer"
       translate="no"
-      aria-label={t("Install {name} ({url}) — opens in your browser", { name, url })}
+      aria-label={t("Official download page for {name} ({url}) — opens in your browser", { name, url })}
       title={t("Open {name} install page in your browser", { name })}
       onClick={(event) => {
         if (hasModifier(event)) {
@@ -160,9 +263,14 @@ function InstallUrl({ name, url }: { name: string; url: string }) {
         }
       }}
     >
-      {url}
+      {t("Official download page")} <span className="install-host">({host(url)})</span>
     </a>
   );
+}
+
+/** The site of a link, without the scheme, a leading www. or the path, so a narrow column does not wrap a raw URL. */
+function host(url: string): string {
+  return new URL(url).hostname.replace(/^www\./, "");
 }
 
 export interface RosterProps {
@@ -222,16 +330,23 @@ function RosterBody({ agents, checking, selected, onOpen, onReload }: RosterProp
       ) : (
         <p className="roster-note">{t("No supported agent is installed.")}</p>
       )}
+      {/* The group opens by itself when its agent is the one shown, so the current row can be seen. */}
       {missing.length > 0 ? (
-        <details className="not-installed">
+        <details className="not-installed" open={missing.some((agent) => agent.id === selected) ? true : undefined}>
           <summary>{t("Not installed ({count})", { count: missing.length })}</summary>
           <ul>
             {missing.map((agent) => (
               <li key={agent.id}>
-                <span className="not-installed-name">
-                  <span translate="no">{agent.name}</span>
-                  {agent.status !== "missing" ? <span className="muted"> · {t(STATUS[agent.status].label)}</span> : null}
-                </span>
+                <button
+                  type="button"
+                  className={selected === agent.id ? "rail-item roster-item not-installed-name active" : "rail-item roster-item not-installed-name"}
+                  aria-current={selected === agent.id ? "page" : undefined}
+                  data-agent={agent.id}
+                  onClick={() => onOpen(agent.id)}
+                >
+                  <span className="roster-name" translate="no">{agent.name}</span>
+                  {agent.status !== "missing" ? <span className="roster-status">{t(STATUS[agent.status].label)}</span> : null}
+                </button>
                 <InstallUrl name={agent.name} url={agent.install_url} />
               </li>
             ))}
@@ -286,10 +401,58 @@ function savedConnectionsText(opencode: NonNullable<AgentStatusDto["opencode"]>,
     : t("{count} saved provider connections. They are saved settings, not a live sign-in.", { count: saved });
 }
 
-function CapabilityTable({ agent }: { agent: AgentStatusDto }) {
+/** One row's check control and its answer, beside the row. The answer never changes the OAH support column. */
+function RowCheckCell({ agent, check, label, busy, onCheck }: {
+  agent: AgentStatusDto;
+  check: RowCheck | null;
+  label: string;
+  busy: boolean;
+  onCheck: () => void;
+}) {
   const t = useT();
+  const said = check ? rowCheckText(check, t) : null;
+  return (
+    <div className="capability-check">
+      {said ? (
+        <span className={`capability-result mark-${said.tone}`} data-result={said.state ?? check?.status} data-reason={said.reason}>
+          {said.text}
+        </span>
+      ) : null}
+      <button type="button" className="capability-check-button" aria-disabled={busy ? "true" : undefined}
+        aria-label={t("Check {capability} for {name} on this computer", { capability: label, name: agent.name })}
+        onClick={() => {
+          if (!busy) onCheck();
+        }}>
+        {check?.status === "answered" || check?.status === "no-result" ? t("Check again") : t("Check")}
+      </button>
+    </div>
+  );
+}
+
+function CapabilityTable({ agent, store, transport, primary, onChecked }: {
+  agent: AgentStatusDto;
+  store: AgentWorkStore;
+  transport: Transport;
+  /** Whether Check all is the selected card's one prominent action. */
+  primary: boolean;
+  onChecked: () => void;
+}) {
+  const t = useT();
+  const work = useAgentWork(store, agent.id);
+  const busy = work.checkRun !== null;
+  const check = (keys: (keyof Capabilities)[]) => void runCapabilityChecks(store, transport, agent.id, keys, onChecked);
   return (
     <>
+      <div className="capability-actions">
+        <button type="button" className={primary ? "agent-primary" : undefined} aria-disabled={busy ? "true" : undefined}
+          data-action="check-all" onClick={() => {
+            if (!busy) check([...CAPABILITY_KEYS]);
+          }}>
+          {t("Check all {count} on this computer", { count: CAPABILITY_KEYS.length })}
+        </button>
+        <p className="muted">{t("Checks read this computer only. They do not run hooks, change settings or send prompts to a model.")}</p>
+        <p className="visually-hidden" role="status" data-announce={agent.id}>{announcement(agent, work, t)}</p>
+      </div>
       <table className="capabilities">
         <caption className="visually-hidden">{t("What OAH can do with {name}", { name: agent.name })}</caption>
         <thead>
@@ -310,13 +473,16 @@ function CapabilityTable({ agent }: { agent: AgentStatusDto }) {
                   <span className="capability-meaning">{t(meaning)}</span>
                 </th>
                 <td className={`capability-${state}`}>{t(SUPPORT[state].label)}</td>
-                <td className="capability-evidence">
-                  {found ?? (
-                    <>
-                      <span aria-hidden="true">—</span>
-                      <span className="visually-hidden">{t("Not part of this check")}</span>
-                    </>
-                  )}
+                <td className="capability-here">
+                  <span className="capability-evidence">
+                    {found ?? (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span className="visually-hidden">{t("Not part of this check")}</span>
+                      </>
+                    )}
+                  </span>
+                  <RowCheckCell agent={agent} check={rowAnswer(agent, work, key)} label={t(label)} busy={busy} onCheck={() => check([key])} />
                 </td>
               </tr>
             );
@@ -332,24 +498,31 @@ function CapabilityTable({ agent }: { agent: AgentStatusDto }) {
         ))}
         <div>
           <dt aria-hidden="true">—</dt>
-          <dd>{t("This check does not look at it. Nothing is assumed.")}</dd>
+          <dd>{t("The agent scan does not look at it. Nothing is assumed; Check looks at it on request.")}</dd>
         </div>
       </dl>
     </>
   );
 }
 
-function AgentDetail({ agent, single, checking, onCheckOpenCode, onViewSkills }: {
+function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCode, onViewSkills, onVerify, onChecked }: {
   agent: AgentStatusDto;
-  /** Whether this is the only agent on the page; then its capability table starts open. */
+  /** Whether this is the only agent on the page; then its capability table starts open and it has install and update. */
   single: boolean;
   checking: boolean;
+  store: AgentWorkStore;
+  transport: Transport;
   onCheckOpenCode: () => void;
   onViewSkills: (id: AgentId) => void;
+  onVerify: (id: AgentId) => void;
+  onChecked: () => void;
 }) {
   const { locale, t } = useI18n();
   const installTitle = useId();
   const signInTitle = useId();
+  const work = useAgentWork(store, agent.id);
+  // A selected card puts one action forward; a card among all agents puts none forward.
+  const next: NextAction | null = single ? nextAction(agent, work) : null;
   const verified = CAPABILITIES.filter(({ key }) => stateHere(agent, key) === "verified").length;
   return (
     <article className="agent-card" aria-labelledby={`agent-${agent.id}`} data-agent={agent.id}>
@@ -444,6 +617,7 @@ function AgentDetail({ agent, single, checking, onCheckOpenCode, onViewSkills }:
           {agent.problem.hint ? <p className="muted">{agent.problem.hint}</p> : null}
         </div>
       ) : null}
+      {single && next ? <AgentMaintenance agent={agent} store={store} transport={transport} next={next} onVerify={onVerify} /> : null}
       <details className="capability-details" open={single}>
         <summary>
           {t("What OAH can do with {name}: {verified} of {total} verified", {
@@ -452,7 +626,7 @@ function AgentDetail({ agent, single, checking, onCheckOpenCode, onViewSkills }:
             total: CAPABILITIES.length,
           })}
         </summary>
-        <CapabilityTable agent={agent} />
+        <CapabilityTable agent={agent} store={store} transport={transport} primary={next === "check-all"} onChecked={onChecked} />
       </details>
     </article>
   );
@@ -487,9 +661,16 @@ export interface AgentsViewProps {
   onShowAll: () => void;
   onReload: () => void;
   onViewSkills: (id: AgentId) => void;
+  /** The window's store of capability checks and install, update and model answers, per agent. */
+  store: AgentWorkStore;
+  transport: Transport;
+  /** Checks one agent again after an install or update finished. */
+  onVerify: (id: AgentId) => void;
 }
 
-export function AgentsView({ agents, check, checking, selected, onRescan, onCheckOpenCode, onCancel, onShowAll, onReload, onViewSkills }: AgentsViewProps) {
+export function AgentsView({
+  agents, check, checking, selected, onRescan, onCheckOpenCode, onCancel, onShowAll, onReload, onViewSkills, store, transport, onVerify,
+}: AgentsViewProps) {
   const t = useT();
   const ownCheckRunning = check?.state === "running";
   const list = agents.status === "ready" ? agents.value : [];
@@ -529,8 +710,8 @@ export function AgentsView({ agents, check, checking, selected, onRescan, onChec
         <p className="agents-note">{t("This agent has not been checked.")}</p>
       ) : null}
       {shown.map((agent) => (
-        <AgentDetail key={agent.id} agent={agent} single={selected !== null} checking={ownCheckRunning}
-          onCheckOpenCode={onCheckOpenCode} onViewSkills={onViewSkills} />
+        <AgentDetail key={agent.id} agent={agent} single={selected !== null} checking={ownCheckRunning} store={store} transport={transport}
+          onCheckOpenCode={onCheckOpenCode} onViewSkills={onViewSkills} onVerify={onVerify} onChecked={onReload} />
       ))}
     </section>
   );

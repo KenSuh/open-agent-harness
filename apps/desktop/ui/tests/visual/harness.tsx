@@ -118,6 +118,21 @@ const SCENARIOS: Record<string, Scenario> = {
     opened: true,
     steps: [...agent("opencode"), press(".agent-check button"), shown('[data-capability="sign_in"] .capability-evidence')],
   },
+  "agent-claude-checked": {
+    opened: true,
+    steps: [...agent("claude"), shown('[data-fact="update"] '), press('[data-action="check-all"]'), shown('[data-capability="pack_update"] .capability-result[data-result="unavailable"]')],
+  },
+  "agent-claude-updated": {
+    opened: true,
+    steps: [...agent("claude"), press('[data-action="update"]'), shown(".model-picker select")],
+    focus: ".agent-maintenance",
+  },
+  "agent-cursor": { opened: true, steps: agent("cursor") },
+  "agent-cursor-installed": {
+    opened: true,
+    steps: [...agent("cursor"), press('[data-action="install"]'), shown(".model-picker select")],
+    focus: ".agent-maintenance",
+  },
   settings: { opened: true, steps: [rail("settings")] },
   "jev-features": {
     opened: true,

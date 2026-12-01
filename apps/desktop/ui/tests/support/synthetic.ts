@@ -1,7 +1,11 @@
 // 한국어: 합성 화면 사례 — 테스트와 시각 기준선 하니스가 함께 쓰는 가짜 프로젝트·에이전트·도구 응답 (실제 경로·계정·자격 증명 없음).
 import type {
+  AgentId,
+  AgentMaintenanceReq,
+  AgentMaintenanceResult,
   AgentStatusDto,
   Capabilities,
+  CapabilityCheckResult,
   ProjectDto,
   ProjectToolDto,
   ProjectToolsDto,
@@ -124,6 +128,101 @@ export const syntheticOpenCodeChecked: AgentStatusDto = {
   ...syntheticAgents.opencode,
   opencode: { checked: true, saved_connections: 4, default_model: null },
 };
+
+type Results = Partial<Record<keyof Capabilities, CapabilityCheckResult>>;
+
+const passed = (reason: CapabilityCheckResult["reason"]): CapabilityCheckResult => ({ state: "verified", reason });
+const notPassed = (reason: CapabilityCheckResult["reason"]): CapabilityCheckResult => ({ state: "failed", reason });
+const unavailable = (reason: CapabilityCheckResult["reason"]): CapabilityCheckResult => ({ state: "unavailable", reason });
+
+/** Rows a check cannot read without running the agent or changing it, for every installed agent. */
+const UNVERIFIABLE: Results = {
+  native_switch: unavailable("operation-unverifiable"),
+  model_write: unavailable("operation-unverifiable"),
+  hook_prompt: unavailable("operation-unverifiable"),
+  pack_update: unavailable("discovery-unavailable"),
+};
+
+/** A missing agent: the install row fails, and every other row has nothing to look at. */
+const MISSING: Results = Object.fromEntries(
+  (["detect", "sign_in", "skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update"] as const).map(
+    (key) => [key, key === "detect" ? notPassed("not-installed") : unavailable("not-installed")],
+  ),
+);
+
+/** What an on-demand check of each row reports on the made-up machine, with every disposition represented. */
+export const syntheticCapabilityResults: Record<SyntheticAgent, Results> = {
+  claude: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    sign_in: passed("signed-in"),
+    skills_link: passed("links-healthy"),
+    model_read: passed("settings-verified"),
+  },
+  codex: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    sign_in: notPassed("signed-out"),
+    skills_link: notPassed("broken-links"),
+    model_read: notPassed("invalid-configuration"),
+  },
+  gemini: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    // A configured sign-in method is a setting, never a live sign-in.
+    sign_in: unavailable("auth-method-configured"),
+    skills_link: unavailable("no-links"),
+    model_read: unavailable("no-configuration"),
+  },
+  copilot: MISSING,
+  opencode: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    // Saved provider connections are not provider authentication.
+    sign_in: unavailable("saved-connections"),
+    skills_link: passed("links-healthy"),
+    model_read: notPassed("read-failed"),
+  },
+  antigravity: {
+    ...UNVERIFIABLE,
+    detect: passed("installed"),
+    sign_in: unavailable("sign-in-unconfirmed"),
+    skills_link: unavailable("discovery-unavailable"),
+    model_read: unavailable("unsupported"),
+  },
+  cursor: MISSING,
+};
+
+/** Models the made-up agents offer; neutral names, not a recommendation of any real model. */
+const MODELS = [{ id: "provider/model-large", recommended: true }, { id: "provider/model-small" }];
+
+/** `agent_maintenance` on the made-up machine: Claude Code has an update, Gemini CLI has no supported installer, and the two missing agents install. */
+export function syntheticMaintenance(req: AgentMaintenanceReq): AgentMaintenanceResult {
+  const id = req.agent as SyntheticAgent;
+  switch (req.action) {
+    case "check-update":
+      if (id === "claude") return { state: "available", current_version: "2.1.332", available_version: "2.1.340" };
+      if (id === "gemini") return { state: "unavailable", reason: "manager-unavailable" };
+      if (id === "antigravity") return { state: "unavailable", reason: "distribution-unverified" };
+      if (id === "copilot" || id === "cursor") return { state: "unavailable", reason: "not-installed" };
+      return { state: "up-to-date", current_version: syntheticAgents[id].version ?? undefined };
+    case "install":
+    case "update":
+      return id === "gemini" ? { state: "unavailable", reason: "manager-unavailable" } : { state: "done" };
+    case "list-models":
+      if (id === "gemini" || id === "antigravity") return { state: "unavailable", reason: "models-unavailable" };
+      return { state: "ready", models: MODELS, current_model: id === "claude" ? "provider/model-small" : undefined };
+    case "use-model":
+      if (id === "opencode") return { state: "unavailable", reason: "model-write-unavailable" };
+      return { state: "done", current_model: req.model };
+  }
+}
+
+/** The agent as a fresh check reports it after an install: found, with a version. */
+export function syntheticInstalled(id: AgentId): AgentStatusDto {
+  const agent = syntheticAgents[id as SyntheticAgent];
+  return { ...agent, installed: true, status: "sign-in-unknown", version: "1.0.0", source: "/usr/local/bin/" + id, checked_at: "2026-11-30T09:05:00Z" };
+}
 
 /** Team Workflow with Gemini installed and its sign-in unknown, so "Research and build" can be chosen. */
 export const syntheticWorkflow: WorkflowDto = {
