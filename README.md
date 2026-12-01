@@ -62,6 +62,8 @@ v1.2.0, use the current installer.
 
 Have [Git 2.31 or later](https://git-scm.com/downloads) on your PATH and a local checkout of a Git repository.
 Run `git --version` in a terminal to check your installation.
+On Windows, if OAH detects an older Git version, it shows the installed and required versions before closing.
+Update Git for Windows and reopen OAH.
 
 Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
 

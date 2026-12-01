@@ -19,6 +19,8 @@ from typing import Callable, Mapping, Sequence
 
 BATCH_SUFFIXES = (".cmd", ".bat")
 REAP_SECONDS = 5
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CREATE_SUSPENDED = 0x00000004
 
 UNSUPPORTED_HINT = (
     "Install the tool's native executable, or configure an explicit command such as "
@@ -179,6 +181,10 @@ def decode_output(data: bytes | None, encoding: str = "utf-8") -> str:
 class _WindowsJob:
     """Own a process tree even after its launcher exits; close kills any survivors."""
 
+    @staticmethod
+    def capture_flags() -> int:
+        return subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW
+
     def __init__(self) -> None:
         import ctypes
         from ctypes import wintypes
@@ -296,7 +302,7 @@ def run_command(argv: Sequence[str], *, timeout: float, cwd: str | None = None,
     job = None
     if os.name == "nt":
         job = _WindowsJob()
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | 0x4  # CREATE_SUSPENDED
+        options["creationflags"] = job.capture_flags()
     else:
         options["start_new_session"] = True
     try:
@@ -375,7 +381,8 @@ def kill_tree(proc: subprocess.Popen) -> None:
         taskkill = pathlib.Path(root) / "System32" / "taskkill.exe"
         if taskkill.is_file():
             subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                           creationflags=CREATE_NO_WINDOW)
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
