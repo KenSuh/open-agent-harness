@@ -178,19 +178,33 @@ pub(crate) fn resolve_agent_command(probe: &dyn Probe, command: &str) -> Resolut
     {
         return found;
     }
-    [
-        ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
-        ("ProgramFiles", "WinGet/Links"),
-        ("APPDATA", "npm"),
+    let folders = [
+        ("LOCALAPPDATA", &["Microsoft", "WinGet", "Links"][..]),
+        ("ProgramFiles", &["WinGet", "Links"][..]),
+        ("APPDATA", &["npm"][..]),
     ]
     .into_iter()
     .filter_map(|(name, suffix)| {
-        let base = PathBuf::from(probe.env().var(name)?);
-        base.is_absolute().then(|| base.join(suffix))
-    })
-    .map(|directory| probe.resolve_in(command, &directory))
-    .find(|found| !matches!(found, Resolution::Missing))
-    .unwrap_or(Resolution::Missing)
+        let mut base = PathBuf::from(probe.env().non_empty(name)?);
+        if !base.is_absolute() {
+            return None;
+        }
+        base.extend(suffix);
+        Some(base)
+    });
+    let claude_home = if command == "claude" {
+        crate::paths::user_home(probe.env())
+            .ok()
+            .map(|home| home.join(".local").join("bin"))
+    } else {
+        None
+    };
+    claude_home
+        .into_iter()
+        .chain(folders)
+        .map(|directory| probe.resolve_in(command, &directory))
+        .find(|found| !matches!(found, Resolution::Missing))
+        .unwrap_or(Resolution::Missing)
 }
 
 /// How a sign-in status run ended.

@@ -1,6 +1,6 @@
 // 한국어: 선택한 에이전트의 설치·업데이트·모델 선택 패널 — 사람이 누를 때만 설치·업데이트·모델 저장을 요청하고, 결과와 실패를 그 카드 안에 글자로 보인다. 명령 출력은 보이지 않는다.
 import { useEffect, useId, useRef } from "react";
-import type { AgentId, AgentMaintenanceReason, AgentMaintenanceResult, AgentStatusDto, ErrorDto } from "./contract";
+import type { AgentMaintenanceReason, AgentMaintenanceResult, AgentStatusDto, ErrorDto } from "./contract";
 import { rich, useT, type MessageId, type Translate } from "./i18n";
 import type { Transport } from "./transport/types";
 import {
@@ -11,6 +11,7 @@ import {
   selectModel,
   useAgentWork,
   type AgentWorkStore,
+  type InstallVerification,
   type NextAction,
   type Pending,
 } from "./agentWork";
@@ -69,11 +70,11 @@ function UpdateLine({ agent, state }: { agent: AgentStatusDto; state: Pending<Ag
   }
 }
 
-function OperationLine({ agent, action, state, verifyFrom }: {
+function OperationLine({ agent, action, state, verification }: {
   agent: AgentStatusDto;
   action: "install" | "update";
   state: Pending<AgentMaintenanceResult>;
-  verifyFrom: string | null;
+  verification: InstallVerification | null;
 }) {
   const t = useT();
   if (state.status === "idle") return null;
@@ -90,17 +91,24 @@ function OperationLine({ agent, action, state, verifyFrom }: {
     return <>{lead} {reasonText(result, t)}</>;
   }
   const finished = action === "install" ? t("The installer finished.") : t("The update finished.");
-  // The installation counts only once a fresh check of this agent has found it.
-  if (verifyFrom === null || agent.checked_at === verifyFrom) {
+  if (!verification || verification.status === "running") {
     return <>{finished} {t("OAH is checking {name} on this computer again.", { name: agent.name })}</>;
   }
-  if (!agent.installed) return <>{finished} {t("A new check did not find {name} on this computer.", { name: agent.name })}</>;
-  return agent.version
-    ? <>{finished} {rich(t("A new check found {name} on this computer: {version}."), { name: agent.name, version: version(agent.version) })}</>
-    : <>{finished} {t("A new check found {name} on this computer.", { name: agent.name })}</>;
+  if (verification.status === "found") {
+    const current = verification.version ?? result.current_version;
+    return current
+      ? <>{finished} {rich(t("A new check found {name} on this computer: {version}."), { name: agent.name, version: version(current) })}</>
+      : <>{finished} {t("A new check found {name} on this computer.", { name: agent.name })}</>;
+  }
+  if (verification.status === "missing") {
+    return <>{finished} {t("A new check did not find {name} on this computer.", { name: agent.name })}</>;
+  }
+  return <>{finished} {t("The follow-up check did not finish. Use Rescan agents to check again.")}</>;
 }
 
-function operationTone(state: Pending<AgentMaintenanceResult> | undefined): string {
+function operationTone(state: Pending<AgentMaintenanceResult> | undefined, verification?: InstallVerification | null): string {
+  if (verification?.status === "running") return "neutral";
+  if (verification?.status === "missing" || verification?.status === "failed") return "bad";
   if (!state || state.status === "idle" || state.status === "running") return "neutral";
   if (state.status === "error") return "bad";
   return state.value.state === "done" || state.value.state === "up-to-date"
@@ -208,11 +216,11 @@ export interface MaintenanceProps {
   transport: Transport;
   /** The selected card's one prominent action, so this panel knows whether its button carries it. */
   next: NextAction;
-  onVerify: (id: AgentId) => void;
+  onChecked: () => void;
 }
 
 /** Install, update and model choice for the selected agent. Opening the card checks for an update once; nothing else runs unasked. */
-export function AgentMaintenance({ agent, store, transport, next, onVerify }: MaintenanceProps) {
+export function AgentMaintenance({ agent, store, transport, next, onChecked }: MaintenanceProps) {
   const t = useT();
   const titleId = useId();
   const work = useAgentWork(store, agent.id);
@@ -228,9 +236,9 @@ export function AgentMaintenance({ agent, store, transport, next, onVerify }: Ma
   }, [id, store, transport]);
 
   const op = work.operation;
-  const busy = op?.state.status === "running";
+  const busy = op?.state.status === "running" || op?.verification?.status === "running";
   const run = (action: "install" | "update") => {
-    if (!busy) void installOrUpdate(store, transport, agent, action, onVerify);
+    if (!busy) void installOrUpdate(store, transport, agent, action, onChecked);
   };
   const update = work.update;
   const available = update.status === "answered" && update.value.state === "available" ? update.value.available_version : undefined;
@@ -273,8 +281,8 @@ export function AgentMaintenance({ agent, store, transport, next, onVerify }: Ma
           </div>
         </div>
       )}
-      <p className="maintenance-line" role="status" data-fact="operation" data-tone={operationTone(op?.state)}>
-        {op ? <OperationLine agent={agent} action={op.action} state={op.state} verifyFrom={op.verifyFrom} /> : null}
+      <p className="maintenance-line" role="status" data-fact="operation" data-tone={operationTone(op?.state, op?.verification)}>
+        {op ? <OperationLine agent={agent} action={op.action} state={op.state} verification={op.verification} /> : null}
       </p>
       {installed ? <ModelChoice agent={agent} store={store} transport={transport} primary={next === "use-model"} /> : null}
     </section>

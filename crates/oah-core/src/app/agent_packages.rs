@@ -1,13 +1,14 @@
 use super::agent_checks::{config_home, read_config};
 use crate::agents::{
-    Detection, Os, Probe, Resolution, Resolved, Status, antigravity, detect, installed, profile,
+    Detection, Os, Probe, Resolution, Resolved, RunOutput, Status, antigravity, detect, installed,
+    profile,
 };
 use crate::config::AgentId;
 use crate::dto::{
     AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
     AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State,
 };
-use crate::net::{Client, HttpsTransport, claude_release_channel};
+use crate::net::{Client, Transport, claude_release_channel};
 use crate::paths::user_home;
 use serde_json::Value;
 use std::path::Path;
@@ -16,6 +17,7 @@ use std::time::Duration;
 const QUERY: Duration = Duration::from_secs(25);
 const INSTALL: Duration = Duration::from_secs(300);
 const NPM_REGISTRY: &str = "--registry=https://registry.npmjs.org";
+const WINGET_NO_APPLICATIONS_FOUND: i32 = -1_978_335_212;
 
 #[derive(Clone, Copy)]
 enum Package {
@@ -122,21 +124,23 @@ impl Manager {
                 Ok(versions.filter(|entry| alongside_brew && same_installed(entry, detection)))
             }
             Package::Winget(id) => {
-                let raw = self.output(
-                    probe,
-                    &[
-                        "list",
-                        "--id",
-                        id,
-                        "--exact",
-                        "--source",
-                        "winget",
-                        "--disable-interactivity",
-                        "--accept-source-agreements",
-                    ],
-                    QUERY,
-                )?;
-                let versions = winget_versions(&raw, id);
+                let output = probe
+                    .run(
+                        &self.program,
+                        &[
+                            "list",
+                            "--id",
+                            id,
+                            "--exact",
+                            "--source",
+                            "winget",
+                            "--disable-interactivity",
+                            "--accept-source-agreements",
+                        ],
+                        QUERY,
+                    )
+                    .map_err(|_| ())?;
+                let versions = winget_versions(&output, id)?;
                 Ok(versions.filter(|entry| same_installed(entry, detection)))
             }
             Package::Npm(package, registry) => {
@@ -219,6 +223,7 @@ impl Manager {
                     "--source",
                     "winget",
                     "--disable-interactivity",
+                    "--silent",
                     "--accept-source-agreements",
                     "--accept-package-agreements",
                 ];
@@ -258,6 +263,7 @@ pub(super) fn package_action(
     id: AgentId,
     probe: &dyn Probe,
     device: &dyn Probe,
+    transport: &dyn Transport,
 ) -> ResultDto {
     let detection = maintenance_detection(id, device);
     let managers: Vec<_> = packages(id, probe.os())
@@ -311,7 +317,7 @@ pub(super) fn package_action(
     if id == AgentId::Claude
         && let Some(program) = native_claude(probe)
     {
-        return update_native_claude(action, &program, probe, device, &detection);
+        return update_native_claude(action, &program, probe, device, &detection, transport);
     }
     if query_failed {
         return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
@@ -336,24 +342,37 @@ fn apply(
     if manager.apply(probe, version).is_err() {
         return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
     }
-    finish_install(id, device, version)
+    let detection = maintenance_detection(id, device);
+    let package_version = if id == AgentId::Cursor && installed(&detection).is_some() {
+        manager
+            .releases(probe, id, &detection)
+            .ok()
+            .flatten()
+            .map(|releases| releases.installed)
+    } else {
+        None
+    };
+    finish_install(&detection, version, package_version)
 }
 
-fn finish_install(id: AgentId, device: &dyn Probe, version: Option<&str>) -> ResultDto {
-    let detection = maintenance_detection(id, device);
-    if installed(&detection).is_none() {
+fn finish_install(
+    detection: &Detection,
+    version: Option<&str>,
+    package_version: Option<String>,
+) -> ResultDto {
+    if installed(detection).is_none() {
         return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
     }
     let current_version = detection
         .version
         .as_deref()
         .and_then(version_word)
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or(package_version);
     if let Some(expected) = version
         && current_version
             .as_deref()
             .is_none_or(|current| is_upgrade(current, expected))
-        && id != AgentId::Cursor
     {
         return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
     }
@@ -379,17 +398,21 @@ fn maintenance_detection(id: AgentId, probe: &dyn Probe) -> Detection {
 fn native_claude(probe: &dyn Probe) -> Option<Resolved> {
     let home = user_home(probe.env()).ok()?;
     let program = agent_command(probe, AgentId::Claude)?;
-    let (launcher, versions) = match probe.os() {
-        Os::Macos | Os::Linux => (
-            home.join(".local/bin/claude"),
-            home.join(".local/share/claude/versions"),
-        ),
-        Os::Windows => (
-            home.join(".local/bin/claude.exe"),
-            home.join(".local/share/claude/versions"),
-        ),
+    let local = home.join(".local");
+    let windows = probe.os() == Os::Windows;
+    let launcher = local
+        .join("bin")
+        .join(if windows { "claude.exe" } else { "claude" });
+    if program.source != launcher {
+        return None;
+    }
+    let versions = local.join("share").join("claude").join("versions");
+    let recognized = if windows {
+        std::fs::symlink_metadata(&launcher).is_ok_and(|entry| entry.is_file()) && versions.is_dir()
+    } else {
+        inside(&launcher, &versions)
     };
-    (program.source == launcher && inside(&program.source, &versions)).then_some(program)
+    recognized.then_some(program)
 }
 
 fn update_native_claude(
@@ -398,8 +421,13 @@ fn update_native_claude(
     probe: &dyn Probe,
     device: &dyn Probe,
     detection: &Detection,
+    transport: &dyn Transport,
 ) -> ResultDto {
-    fn versions(probe: &dyn Probe, detection: &Detection) -> Result<Versions, ()> {
+    fn versions(
+        probe: &dyn Probe,
+        detection: &Detection,
+        transport: &dyn Transport,
+    ) -> Result<Versions, ()> {
         let installed = detection
             .version
             .as_deref()
@@ -420,8 +448,7 @@ fn update_native_claude(
             Some(channel) if channel.as_str() == Some("latest") => false,
             Some(_) => return Err(()),
         };
-        let transport = HttpsTransport::new();
-        let answer = Client::new(&transport)
+        let answer = Client::new(transport)
             .send(&claude_release_channel(stable))
             .map_err(|_| ())?;
         if answer.status != 200 {
@@ -434,7 +461,7 @@ fn update_native_claude(
             available: is_upgrade(installed, available).then(|| available.to_owned()),
         })
     }
-    let Ok(versions) = versions(device, detection) else {
+    let Ok(versions) = versions(device, detection, transport) else {
         return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
     };
     if action == Action::Update
@@ -446,7 +473,8 @@ fn update_native_claude(
         if result.exit != Some(0) {
             return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
         }
-        return finish_install(AgentId::Claude, device, Some(expected));
+        let after = maintenance_detection(AgentId::Claude, device);
+        return finish_install(&after, Some(expected), None);
     }
     ResultDto {
         current_version: Some(versions.installed),
@@ -509,14 +537,24 @@ fn brew_versions(raw: &str, kind: &str, token: &str) -> Result<Option<Versions>,
             row["versions"]["stable"].as_str(),
         )
     };
-    Ok(versions.0.and_then(version_word).map(|installed| Versions {
+    let installed = versions.0.map(|raw| {
+        raw.rsplit_once('_')
+            .filter(|(_, revision)| kind == "--formula" && revision.parse::<u64>().is_ok())
+            .map_or(raw, |(version, _)| version)
+    });
+    Ok(installed.and_then(version_word).map(|installed| Versions {
         installed: installed.to_owned(),
         available: versions.1.and_then(version_word).map(str::to_owned),
     }))
 }
 
-fn winget_versions(raw: &str, id: &str) -> Option<Versions> {
-    let mut candidates = raw.lines().filter_map(|line| {
+fn winget_versions(output: &RunOutput, id: &str) -> Result<Option<Versions>, ()> {
+    match output.exit {
+        Some(0) => {}
+        Some(WINGET_NO_APPLICATIONS_FOUND) => return Ok(None),
+        _ => return Err(()),
+    }
+    let mut candidates = output.stdout.lines().filter_map(|line| {
         let (_, fields) = line.split_once(id)?;
         if !fields.starts_with(char::is_whitespace)
             || !line.split_whitespace().any(|field| field == id)
@@ -531,11 +569,11 @@ fn winget_versions(raw: &str, id: &str) -> Option<Versions> {
             available,
         })
     });
-    let first = candidates.next()?;
-    candidates.next().is_none().then_some(first)
+    let first = candidates.next();
+    Ok(first.filter(|_| candidates.next().is_none()))
 }
 
-fn version_word(text: &str) -> Option<&str> {
+pub(super) fn version_word(text: &str) -> Option<&str> {
     text.split_whitespace().find_map(|word| {
         let word = word.strip_suffix('.').unwrap_or(word);
         stable_version(word.split_once(',').map_or(word, |(version, _)| version))
@@ -572,4 +610,51 @@ fn same_installed(versions: &Versions, detection: &Detection) -> bool {
         .as_deref()
         .and_then(version_word)
         .is_none_or(|seen| numeric_version(seen).eq(numeric_version(&versions.installed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winget_reports_unmanaged_installs_differently_from_a_broken_query() {
+        let row = "Cursor  Anysphere.Cursor  3.0.0  3.1.0  winget";
+        let output = |exit| RunOutput {
+            exit: Some(exit),
+            stdout: row.to_owned(),
+            stderr: String::new(),
+        };
+        let found = winget_versions(&output(0), "Anysphere.Cursor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.installed, "3.0.0");
+        assert_eq!(found.available.as_deref(), Some("3.1.0"));
+        assert!(
+            winget_versions(&output(WINGET_NO_APPLICATIONS_FOUND), "Anysphere.Cursor")
+                .unwrap()
+                .is_none()
+        );
+        assert!(winget_versions(&output(1), "Anysphere.Cursor").is_err());
+    }
+
+    #[test]
+    fn cursor_upgrade_requires_the_package_to_report_the_new_version() {
+        let detection = Detection::found(
+            AgentId::Cursor,
+            Status::SignInUnknown,
+            None,
+            "fixture".into(),
+        );
+        assert_eq!(
+            finish_install(&detection, Some("3.1.0"), None).state,
+            State::Failed
+        );
+        assert_eq!(
+            finish_install(&detection, Some("3.1.0"), Some("3.0.0".into())).state,
+            State::Failed
+        );
+        let installed = finish_install(&detection, Some("3.1.0"), Some("3.1.0".into()));
+        assert_eq!(installed.state, State::Done);
+        assert_eq!(installed.current_version.as_deref(), Some("3.1.0"));
+    }
 }

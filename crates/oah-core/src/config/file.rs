@@ -108,11 +108,36 @@ impl ConfigFile {
     }
 
     pub(crate) fn with_root_string(&self, key: &str, text: &str) -> Result<Vec<u8>, ConfigError> {
-        let edit = super::patch::Op::Set {
-            path: vec![key.to_owned()],
-            value: Value::from(text),
+        let value = Value::from(text);
+        let updated = if self.values.contains_key(key) {
+            let edit = super::patch::Op::Set {
+                path: vec![key.to_owned()],
+                value,
+            };
+            super::patch::patch(&self.text, &self.values, &[edit], &self.where_)?
+        } else {
+            let newline = if self
+                .text
+                .split_inclusive('\n')
+                .next()
+                .is_some_and(|line| line.ends_with("\r\n"))
+            {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let root_assignment = format!("{} = {}", value::encode_key(key), value.to_toml());
+            let updated = format!("{root_assignment}{newline}{}", self.text);
+            let mut expected = self.values.clone();
+            expected.insert(key, value);
+            if parse_values(&updated, &self.where_)? != expected {
+                return Err(ConfigError::invalid(format!(
+                    "{}: model edit changed other settings",
+                    self.where_
+                )));
+            }
+            updated
         };
-        let updated = super::patch::patch(&self.text, &self.values, &[edit], &self.where_)?;
         let mut bytes = Vec::new();
         if self.bom {
             bytes.extend_from_slice(BOM);

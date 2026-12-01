@@ -5,6 +5,7 @@ import type {
   AgentMaintenanceReq,
   AgentMaintenanceResult,
   AgentStatusDto,
+  AgentsProbeReq,
   Capabilities,
   CapabilityCheckResult,
   ErrorDto,
@@ -33,6 +34,10 @@ export type RowCheck =
   | { status: "error"; error: ErrorDto }
   | { status: "cancelled" };
 
+export type InstallVerification =
+  | { status: "running" | "missing" | "failed" }
+  | { status: "found"; version: AgentStatusDto["version"] };
+
 export interface AgentWork {
   checks: Partial<Record<keyof Capabilities, RowCheck>>;
   /** The check run in progress for this agent; one at a time per agent. */
@@ -40,8 +45,7 @@ export interface AgentWork {
   /** The rows of the latest check run, for the card's announcement. */
   lastRun: { keys: (keyof Capabilities)[]; done: boolean } | null;
   update: Pending<AgentMaintenanceResult>;
-  /** An install or update this window asked for, and the check time its verification waits to see change. */
-  operation: { action: "install" | "update"; state: Pending<AgentMaintenanceResult>; verifyFrom: string | null } | null;
+  operation: { action: "install" | "update"; state: Pending<AgentMaintenanceResult>; verification: InstallVerification | null } | null;
   models: Pending<AgentMaintenanceResult>;
   /** The model the person picked in the list; empty until they pick one. Picking saves nothing. */
   selection: string;
@@ -234,36 +238,76 @@ export async function saveModel(store: AgentWorkStore, transport: Transport, age
   }
 }
 
-/**
- * Installs or updates one agent on the person's click. On `done` the agent alone is checked again (`verify`), and the
- * model list is read so a model can be chosen; no model is chosen here.
- */
+async function verifyInstallation(
+  store: AgentWorkStore, transport: Transport, id: AgentId, reload: () => void,
+): Promise<void> {
+  const publish = (verification: InstallVerification) =>
+    store.update(id, (work) => work.operation
+      ? { ...work, operation: { ...work.operation, verification } } : work);
+  let settled = false;
+  const finish = (verification: InstallVerification) => {
+    if (settled) return;
+    settled = true;
+    publish(verification);
+    reload();
+  };
+  publish({ status: "running" });
+  const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
+    if (event.event === "done") {
+      const result = event.data.find((agent) => agent.id === id);
+      finish(result?.installed
+        ? { status: "found", version: result.version }
+        : { status: result?.status === "missing" ? "missing" : "failed" });
+    } else if (event.event === "failed" || event.event === "cancelled") {
+      finish({ status: "failed" });
+    }
+  };
+  const req: AgentsProbeReq = { agents: [id], focus: false, sign_in: true, capability_checks: ["sign_in"] };
+  const start = () => transport.startAgentsProbe(req, onEvent);
+  try {
+    await start();
+  } catch (error) {
+    if (!settled && toErrorDto(error).code === "OAH_TASK_BUSY") {
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      try {
+        await start();
+        return;
+      } catch {
+        finish({ status: "failed" });
+      }
+    } else {
+      finish({ status: "failed" });
+    }
+  }
+}
+
 export async function installOrUpdate(
   store: AgentWorkStore,
   transport: Transport,
   agent: AgentStatusDto,
   action: "install" | "update",
-  verify: (id: AgentId) => void,
+  reload: () => void,
 ) {
   const id = agent.id;
-  const before = agent.checked_at;
+  const pending = store.get(id).operation;
+  if (pending?.state.status === "running" || pending?.verification?.status === "running") return;
   const value = await ask(
     store,
     transport,
     { agent: id, action },
     (work) => (work.operation?.action === action ? work.operation.state : undefined),
-    (work, state) => ({ ...work, operation: { action, state, verifyFrom: null } }),
+    (work, state) => ({ ...work, operation: { action, state, verification: null } }),
   );
   if (value?.state !== "done" && !(action === "update" && value?.state === "up-to-date")) return;
   store.update(id, (work) => ({
     ...work,
-    operation: work.operation ? { ...work.operation, verifyFrom: before } : work.operation,
+    ...(value.state === "done" ? { checks: {}, checkRun: null, lastRun: null } : {}),
     // The earlier update answer no longer describes the installed version.
     update: action === "update"
       ? { status: "answered", value: { ...value, state: "up-to-date" } }
       : work.update,
   }));
-  verify(id);
+  void verifyInstallation(store, transport, id, reload);
   await listModels(store, transport, id);
 }
 
@@ -272,7 +316,7 @@ export type NextAction = "install" | "update" | "use-model" | "check-all";
 
 export function nextAction(agent: AgentStatusDto, work: AgentWork): NextAction {
   const op = work.operation;
-  if (op?.state.status === "running") return op.action === "install" ? "install" : "update";
+  if (op?.state.status === "running" || op?.verification?.status === "running") return op.action;
   if (!agent.installed) return "install";
   if (op?.action === "update" && op.state.status !== "idle"
     && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"))) {

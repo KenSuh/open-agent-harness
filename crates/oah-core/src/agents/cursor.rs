@@ -24,16 +24,20 @@ fn installations(probe: &dyn Probe) -> Vec<PathBuf> {
             )
             .collect(),
         Os::Windows => [
-            ("LOCALAPPDATA", "Programs/cursor/Cursor.exe"),
-            ("ProgramFiles", "cursor/Cursor.exe"),
-            ("ProgramFiles(x86)", "cursor/Cursor.exe"),
+            ("LOCALAPPDATA", &["Programs", "cursor", "Cursor.exe"][..]),
+            ("ProgramFiles", &["cursor", "Cursor.exe"][..]),
+            ("ProgramFiles(x86)", &["cursor", "Cursor.exe"][..]),
         ]
         .into_iter()
         .filter_map(|(var, relative)| {
             env.var(var)
                 .map(Path::new)
                 .filter(|root| root.is_absolute())
-                .map(|root| root.join(relative))
+                .map(|root| {
+                    let mut found = root.to_path_buf();
+                    found.extend(relative);
+                    found
+                })
         })
         .collect(),
         Os::Linux => Vec::new(),

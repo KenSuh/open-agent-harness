@@ -1,4 +1,6 @@
-use super::agent_checks::{config_home, read_config};
+use super::agent_checks::{
+    config_home, gemini_home, opencode_config, read_config, read_config_snapshot,
+};
 use crate::agents::{Probe, Resolution, antigravity, copilot, detect, installed};
 use crate::config::{AgentId, ConfigFile};
 use crate::dto::{
@@ -6,7 +8,7 @@ use crate::dto::{
     AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State, AgentModelDto,
     CapabilityCheckReason,
 };
-use crate::fsx::{publish_new, write_atomic};
+use crate::fsx::{publish_new, write_atomic_with_permissions};
 use crate::paths::Env;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -39,21 +41,26 @@ pub(super) fn model_action(
     if installed(&detect(id, probe, None)).is_none() {
         return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
     }
-    let settings = model_settings(probe.env(), id);
+    let settings = match model_settings(probe.env(), id) {
+        Ok(None) if action == Action::UseModel => {
+            return ResultDto::stopped(State::Unavailable, Reason::ModelWriteUnavailable);
+        }
+        Err(_) if action == Action::UseModel => {
+            return ResultDto::stopped(State::Failed, Reason::ModelSaveFailed);
+        }
+        result => result.ok().flatten(),
+    };
     let models = match list_models(probe, id) {
         Ok(models) if !models.is_empty() => models,
         Ok(_) => return ResultDto::stopped(State::Unavailable, Reason::ModelsUnavailable),
         Err(()) => return ResultDto::stopped(State::Failed, Reason::ModelListFailed),
     };
-    if action == Action::UseModel {
-        let Some(settings) = settings else {
-            return ResultDto::stopped(State::Unavailable, Reason::ModelWriteUnavailable);
-        };
+    if let (Action::UseModel, Some(settings)) = (action, &settings) {
         let Some(model) = model.filter(|model| models.iter().any(|entry| entry.id == *model))
         else {
             return ResultDto::stopped(State::Failed, Reason::ModelSaveFailed);
         };
-        return if save_model(&settings, model).is_ok() {
+        return if save_model(settings, model).is_ok() {
             ResultDto {
                 current_model: Some(model.to_owned()),
                 ..ResultDto::new(State::Done)
@@ -257,43 +264,24 @@ fn model_id(id: &str) -> bool {
             .any(|prefix| id.contains(prefix))
 }
 
-fn model_settings(env: &Env, id: AgentId) -> Option<Settings> {
+fn model_settings(env: &Env, id: AgentId) -> Result<Option<Settings>, CapabilityCheckReason> {
     use AgentId::*;
-    let (variable, directory, file, table) = match id {
-        Claude => ("CLAUDE_CONFIG_DIR", &[".claude"][..], "settings.json", None),
+    let (folder, table) = match id {
+        Claude => (config_home(env, "CLAUDE_CONFIG_DIR", &[".claude"])?, None),
         Codex => {
-            return Some(Settings::Toml(
-                config_home(env, "CODEX_HOME", &[".codex"])
-                    .ok()?
-                    .join("config.toml"),
-            ));
+            return Ok(Some(Settings::Toml(
+                config_home(env, "CODEX_HOME", &[".codex"])?.join("config.toml"),
+            )));
         }
-        Gemini => ("", &[".gemini"][..], "settings.json", Some("model")),
-        Copilot => ("COPILOT_HOME", &[".copilot"][..], "settings.json", None),
-        Opencode
-            if env.var("OPENCODE_CONFIG").is_none()
-                && env.var("OPENCODE_CONFIG_CONTENT").is_none() =>
-        {
-            (
-                "XDG_CONFIG_HOME",
-                &[".config"][..],
-                "opencode/opencode.json",
-                None,
-            )
+        Gemini => (gemini_home(env)?.join(".gemini"), Some("model")),
+        Copilot => (config_home(env, "COPILOT_HOME", &[".copilot"])?, None),
+        Opencode => {
+            return opencode_config(env).map(|path| path.map(|path| Settings::Json(path, None)));
         }
-        Antigravity => (
-            "",
-            &[".gemini", "antigravity-cli"][..],
-            "settings.json",
-            None,
-        ),
-        Opencode | Cursor => return None,
+        Antigravity => (config_home(env, "", &[".gemini", "antigravity-cli"])?, None),
+        Cursor => return Ok(None),
     };
-    let path = config_home(env, variable, directory).ok()?.join(file);
-    if id == Opencode && path.with_extension("jsonc").try_exists().ok()? {
-        return None;
-    }
-    Some(Settings::Json(path, table))
+    Ok(Some(Settings::Json(folder.join("settings.json"), table)))
 }
 
 fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
@@ -322,7 +310,7 @@ fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
 }
 
 pub(super) fn valid_model_settings(env: &Env, id: AgentId) -> Result<bool, CapabilityCheckReason> {
-    let Some(settings) = model_settings(env, id) else {
+    let Some(settings) = model_settings(env, id)? else {
         return Ok(false);
     };
     let original = read_config(settings.path())?;
@@ -371,13 +359,17 @@ fn model_bytes(settings: &Settings, original: Option<&str>, model: &str) -> Resu
 
 fn save_model(settings: &Settings, model: &str) -> Result<(), ()> {
     let path = settings.path();
-    let original = read_config(path).map_err(|_| ())?;
-    let updated = model_bytes(settings, original.as_deref(), model)?;
-    if original.is_some() {
-        if read_config(path).map_err(|_| ())? != original {
+    let original = read_config_snapshot(path).map_err(|_| ())?;
+    let updated = model_bytes(
+        settings,
+        original.as_ref().map(|(contents, _)| contents.as_str()),
+        model,
+    )?;
+    if let Some((_, permissions)) = &original {
+        if read_config_snapshot(path).map_err(|_| ())? != original {
             return Err(());
         }
-        write_atomic(path, &updated).map_err(|_| ())?;
+        write_atomic_with_permissions(path, &updated, permissions).map_err(|_| ())?;
     } else {
         fs::create_dir_all(path.parent().ok_or(())?).map_err(|_| ())?;
         publish_new(path, &updated).map_err(|_| ())?;

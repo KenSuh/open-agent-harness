@@ -46,6 +46,7 @@ pub fn agent_maintenance(session: &Session, req: Req) -> ResultDto {
         req.agent.0,
         &SystemProbe::at_invocation_directory(&package_env),
         &SystemProbe::at_invocation_directory(&agent_env),
+        session.transport().as_ref(),
     )
 }
 

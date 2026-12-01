@@ -8,8 +8,10 @@ use oah_core::dto::{
     AgentMaintenanceReq, AgentMaintenanceResult, AgentMaintenanceState as State,
     CapabilityCheckReason as CheckReason, CapabilityCheckState as CheckState,
 };
+use oah_core::net::{RecordingTransport, Response};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::sync::Arc;
 
 fn care(
     session: &Session,
@@ -95,6 +97,14 @@ esac
         rows[0].capability_results[&Cap::PackUpdate].reason,
         CheckReason::UpdateCommandFound
     );
+    symlink("loop", skills.join("loop")).unwrap();
+    let mut request = req(&[AgentId::Claude], false, false);
+    request.capability_checks = Some(vec![Cap::SkillsLink]);
+    let rows = probe(&machine, &state, request);
+    assert_eq!(
+        rows[0].capability_results[&Cap::SkillsLink].reason,
+        CheckReason::BrokenLinks
+    );
 }
 
 #[test]
@@ -113,14 +123,38 @@ case "$*" in
 esac
 "#,
     );
-    let config = machine.home.join(".gemini/settings.json");
+    let isolated_home = machine.home.join("gemini profile");
+    let config = isolated_home.join(".gemini/settings.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(
         &config,
         r#"{"model":{"name":"auto","maxSessionTurns":10},"other":true}"#,
     )
     .unwrap();
-    let state = machine.session();
+    let state = Session::new(
+        machine
+            .session()
+            .env()
+            .clone()
+            .with("GEMINI_CLI_HOME", &isolated_home),
+    );
+    let skill = isolated_home.join(".gemini/skills");
+    let target = machine.home.join("shared gemini skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    symlink(&target, skill.join("active")).unwrap();
+    let mut request = req(&[AgentId::Gemini], false, false);
+    request.capability_checks = Some(vec![Cap::ModelRead, Cap::SkillsLink]);
+    let rows = probe(&machine, &state, request);
+    assert_eq!(
+        rows[0].capability_results[&Cap::ModelRead].state,
+        CheckState::Verified
+    );
+    assert_eq!(
+        rows[0].capability_results[&Cap::SkillsLink].state,
+        CheckState::Verified
+    );
     let before = fs::read(&config).unwrap();
     let answer = care(&state, AgentId::Gemini, Action::ListModels, None);
     assert_eq!(answer.state, State::Ready);
@@ -146,6 +180,359 @@ esac
     assert_eq!(config["model"]["name"], "gemini-3.5-flash");
     assert_eq!(config["model"]["maxSessionTurns"], 10);
     assert_eq!(config["other"], true);
+    assert!(!machine.home.join(".gemini/settings.json").exists());
+}
+
+#[test]
+fn codex_saves_a_first_model_in_missing_and_table_only_settings_without_widening_access() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "codex",
+        r#"
+case "$*" in
+  '--version') echo 'codex-cli 0.172.0' ;;
+  'debug models') echo '{"models":[{"slug":"gpt-model-new","visibility":"list"}]}' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let default = machine.home.join(".codex").join("config.toml");
+    let state = Session::new(machine.session().env().clone().with("CODEX_HOME", ""));
+    assert_eq!(
+        care(&state, AgentId::Codex, Action::ListModels, None).model_configurable,
+        Some(true)
+    );
+    assert!(!default.exists());
+    assert_eq!(
+        care(
+            &state,
+            AgentId::Codex,
+            Action::UseModel,
+            Some("gpt-model-new")
+        )
+        .state,
+        State::Done
+    );
+    assert_eq!(
+        fs::read_to_string(&default).unwrap(),
+        "model = \"gpt-model-new\"\n"
+    );
+
+    let profile = machine.home.join("other codex home");
+    let config = profile.join("config.toml");
+    fs::create_dir_all(&profile).unwrap();
+    let original = "# annotations\r\n[notice]\r\nshow = false";
+    fs::write(&config, format!("\u{feff}{original}")).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let state = Session::new(machine.session().env().clone().with("CODEX_HOME", &profile));
+    assert_eq!(
+        care(
+            &state,
+            AgentId::Codex,
+            Action::UseModel,
+            Some("gpt-model-new")
+        )
+        .state,
+        State::Done
+    );
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        format!("\u{feff}model = \"gpt-model-new\"\r\n{original}")
+    );
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let mut request = req(&[AgentId::Codex], false, false);
+    request.capability_checks = Some(vec![Cap::ModelRead, Cap::ModelWrite]);
+    let rows = probe(&machine, &state, request.clone());
+    for capability in [Cap::ModelRead, Cap::ModelWrite] {
+        assert_eq!(
+            rows[0].capability_results[&capability].state,
+            CheckState::Verified
+        );
+    }
+    let state = Session::new(
+        machine
+            .session()
+            .env()
+            .clone()
+            .with("CODEX_HOME", "relative"),
+    );
+    let rows = probe(&machine, &state, request);
+    for capability in [Cap::ModelRead, Cap::ModelWrite] {
+        assert_eq!(
+            rows[0].capability_results[&capability].reason,
+            CheckReason::ReadFailed
+        );
+    }
+}
+
+#[test]
+fn opencode_does_not_write_under_a_config_override_or_alongside_jsonc() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "opencode",
+        r#"
+case "$*" in
+  '--version') echo '1.4.3' ;;
+  'models --standalone --log-level error') echo 'provider/latest' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let folder = machine.home.join(".config").join("opencode");
+    let path = folder.join("opencode.json");
+    fs::create_dir_all(&folder).unwrap();
+    let config = r#"{"model":"provider/previous","permission":{"skill":"allow"}}"#;
+    fs::write(&path, config).unwrap();
+    let state = Session::new(
+        machine
+            .session()
+            .env()
+            .clone()
+            .with("OPENCODE_CONFIG_DIR", &machine.bin),
+    );
+    let mut checks = req(&[AgentId::Opencode], false, false);
+    checks.capability_checks = Some(vec![Cap::ModelWrite, Cap::NativeSwitch]);
+    for state in [
+        state,
+        Session::new(
+            machine
+                .session()
+                .env()
+                .clone()
+                .with("OPENCODE_CONFIG_CONTENT", "{}"),
+        ),
+    ] {
+        assert_eq!(
+            care(
+                &state,
+                AgentId::Opencode,
+                Action::UseModel,
+                Some("provider/latest")
+            )
+            .reason,
+            Some(Reason::ModelWriteUnavailable)
+        );
+        let rows = probe(&machine, &state, checks.clone());
+        for capability in [Cap::ModelWrite, Cap::NativeSwitch] {
+            assert_eq!(
+                rows[0].capability_results[&capability].state,
+                CheckState::Unavailable
+            );
+        }
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    let jsonc = folder.join("opencode.jsonc");
+    fs::write(&jsonc, format!("// retain comments\n{config}")).unwrap();
+    let state = machine.session();
+    assert_eq!(
+        care(
+            &state,
+            AgentId::Opencode,
+            Action::UseModel,
+            Some("provider/latest")
+        )
+        .reason,
+        Some(Reason::ModelWriteUnavailable)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    assert_eq!(
+        fs::read_to_string(&jsonc).unwrap(),
+        format!("// retain comments\n{config}")
+    );
+    fs::remove_file(jsonc).unwrap();
+    let state = Session::new(machine.session().env().clone().with("OPENCODE_CONFIG", ""));
+    let answer = care(
+        &state,
+        AgentId::Opencode,
+        Action::UseModel,
+        Some("provider/latest"),
+    );
+    assert_eq!(answer.state, State::Done);
+    let result: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(result["model"], "provider/latest");
+    assert_eq!(result["permission"]["skill"], "allow");
+}
+
+#[test]
+fn copilot_reply_controls_sign_in_and_available_models_without_exposing_status_text() {
+    let machine = Machine::new();
+    machine.script(&machine.bin, "copilot", r#"
+case "$*" in
+  'version') echo 'GitHub Copilot CLI 1.0.117.' ;;
+  '--no-auto-update --help') echo "  --model <model>    use 'auto'" ;;
+  '--headless --stdio --no-auto-update')
+    request=$(/bin/cat)
+    case "$request" in
+      *'"method":"auth.getStatus"'*) body='{"jsonrpc":"2.0","id":1,"result":{"isAuthenticated":true,"account":"private-status-sentinel"}}' ;;
+      *'"method":"models.list"'*) body='{"jsonrpc":"2.0","id":1,"result":{"models":[{"id":"copilot-live"},{"id":"copilot-blocked","policy":{"state":"disabled"}}]}}' ;;
+      *) exit 70 ;;
+    esac
+    printf 'Content-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body" ;;
+  *) exit 70 ;;
+esac
+"#);
+    let state = machine.session();
+    let mut checks = req(&[AgentId::Copilot], false, false);
+    checks.capability_checks = Some(vec![Cap::SignIn, Cap::ModelWrite]);
+    let cancel = oah_core::tasks::CancelToken::new();
+    let rows =
+        app::agents_probe(&state.ctx(&cancel, &oah_core::tasks::NoProgress), checks).unwrap();
+    assert_eq!(
+        rows[0].capability_results[&Cap::SignIn].reason,
+        CheckReason::SignedIn
+    );
+    assert!(
+        !serde_json::to_string(&rows)
+            .unwrap()
+            .contains("private-status-sentinel")
+    );
+    let answer = care(&state, AgentId::Copilot, Action::ListModels, None);
+    assert_eq!(
+        answer
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["auto", "copilot-live"]
+    );
+    assert_eq!(
+        care(
+            &state,
+            AgentId::Copilot,
+            Action::UseModel,
+            Some("copilot-live")
+        )
+        .state,
+        State::Done
+    );
+}
+
+#[test]
+fn antigravity_detect_checks_the_cli_output_and_uses_its_native_catalog() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "agy",
+        r#"
+case "$*" in
+  '--version') printf 'Antigravity CLI v1.2.3\nadditional version details\n' ;;
+  'models') printf 'agy-live\tLive model\n' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let state = machine.session();
+    let mut checks = req(&[AgentId::Antigravity], false, false);
+    checks.capability_checks = Some(vec![Cap::Detect, Cap::SignIn]);
+    let rows = probe(&machine, &state, checks.clone());
+    assert_eq!(
+        rows[0].capability_results[&Cap::Detect].state,
+        CheckState::Verified
+    );
+    assert_eq!(
+        rows[0].capability_results[&Cap::SignIn].reason,
+        CheckReason::SignInUnconfirmed
+    );
+    assert_eq!(
+        care(
+            &state,
+            AgentId::Antigravity,
+            Action::UseModel,
+            Some("agy-live")
+        )
+        .state,
+        State::Done
+    );
+    machine.script(&machine.bin, "agy", "echo ...");
+    let rows = probe(&machine, &state, checks);
+    assert_eq!(
+        rows[0].capability_results[&Cap::Detect].state,
+        CheckState::Failed
+    );
+}
+
+#[test]
+fn the_native_claude_update_reads_only_the_configured_official_channel() {
+    let machine = Machine::new();
+    let bin = machine.home.join(".local").join("bin");
+    let versions = machine
+        .home
+        .join(".local")
+        .join("share")
+        .join("claude")
+        .join("versions");
+    let directory = machine.home.join(".claude");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&versions).unwrap();
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("settings.json"),
+        r#"{"autoUpdatesChannel":"stable"}"#,
+    )
+    .unwrap();
+    machine.script(
+        &versions,
+        "2.1.330",
+        "test \"$1\" = --version || exit 70\necho '2.1.330 (Claude Code)'",
+    );
+    symlink(versions.join("2.1.330"), bin.join("claude")).unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let url = "https://downloads.claude.ai/claude-code-releases/stable";
+    transport.answer(url, Response::new(200, "2.1.333\n"));
+    let state = Session::with_transport(
+        machine.session().env().clone().with("PATH", bin),
+        transport.clone(),
+    );
+    let answer = care(&state, AgentId::Claude, Action::CheckUpdate, None);
+    assert_eq!(answer.state, State::Available);
+    assert_eq!(answer.current_version.as_deref(), Some("2.1.330"));
+    assert_eq!(answer.available_version.as_deref(), Some("2.1.333"));
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, url);
+    assert!(
+        !requests[0]
+            .headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cursor_lists_the_worker_catalog_but_cannot_save_an_ide_default() {
+    let machine = Machine::new();
+    fs::create_dir_all(machine.home.join("Applications").join("Cursor.app")).unwrap();
+    machine.script(
+        &machine.bin,
+        "cursor-agent",
+        r#"
+case "$*" in
+  '--help') printf 'Cursor Agent\n  models   List models\n' ;;
+  'models') printf 'cursor-latest - Latest model\n' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let state = machine.session();
+    let listed = care(&state, AgentId::Cursor, Action::ListModels, None);
+    assert_eq!(listed.state, State::Ready);
+    assert_eq!(listed.models[0].id, "cursor-latest");
+    assert_eq!(listed.model_configurable, Some(false));
+    fs::remove_file(machine.bin.join("cursor-agent")).unwrap();
+    let saved = care(
+        &state,
+        AgentId::Cursor,
+        Action::UseModel,
+        Some("cursor-latest"),
+    );
+    assert_eq!(saved.reason, Some(Reason::ModelWriteUnavailable));
 }
 
 #[test]
@@ -186,8 +573,10 @@ fn a_brew_upgrade_is_verified_by_redetecting_the_agent_version() {
 case "$*" in
   'info --json=v2 --formula gemini-cli')
     current=$(/bin/cat "$HOME/.gemini-version")
-    printf '{"formulae":[{"name":"gemini-cli","installed":[{"version":"%s"}],"versions":{"stable":"0.71.1"}}]}' "$current" ;;
-  'upgrade --formula gemini-cli') printf 0.71.1 > "$HOME/.gemini-version" ;;
+    printf '{"formulae":[{"name":"gemini-cli","installed":[{"version":"%s_1"}],"versions":{"stable":"0.71.1"}}]}' "$current" ;;
+  'upgrade --formula gemini-cli')
+    test "$(/bin/cat "$HOME/.gemini-version")" = 0.71.0 || exit 71
+    printf 0.71.1 > "$HOME/.gemini-version" ;;
   *) exit 70 ;;
 esac
 "#);
@@ -200,6 +589,6 @@ esac
     let updated = care(&state, AgentId::Gemini, Action::Update, None);
     assert_eq!(updated.state, State::Done);
     assert_eq!(updated.current_version.as_deref(), Some("0.71.1"));
-    let offered = care(&state, AgentId::Gemini, Action::CheckUpdate, None);
+    let offered = care(&state, AgentId::Gemini, Action::Update, None);
     assert_eq!(offered.state, State::UpToDate);
 }

@@ -145,7 +145,11 @@ impl Probe for Configured<'_> {
     }
 
     fn resolve_in(&self, command: &str, folder: &Path) -> Resolution {
-        self.inner.resolve_in(command, folder)
+        if command == self.name && !self.command.is_empty() {
+            Resolution::Missing
+        } else {
+            self.inner.resolve_in(command, folder)
+        }
     }
 
     fn resolve(&self, command: &str) -> Resolution {

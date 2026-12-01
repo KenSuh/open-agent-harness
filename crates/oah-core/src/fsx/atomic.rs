@@ -218,8 +218,20 @@ fn open_without_following(_path: &Path) -> io::Result<fs::File> {
 /// untouched ([`FsxErrorKind::Io`]). A failure after the rename is [`FsxErrorKind::Unverified`]: the new bytes may
 /// or may not be in place, and nothing is rolled back.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
+    replace_atomic(path, bytes, TempUse::Data)
+}
+
+pub(crate) fn write_atomic_with_permissions(
+    path: &Path,
+    bytes: &[u8],
+    permissions: &fs::Permissions,
+) -> Result<WriteReceipt, FsxError> {
+    replace_atomic(path, bytes, TempUse::PreserveMode(permissions))
+}
+
+fn replace_atomic(path: &Path, bytes: &[u8], usage: TempUse<'_>) -> Result<WriteReceipt, FsxError> {
     let folder = parent_of(path)?;
-    let temp = write_temp(&folder, path, bytes)?;
+    let temp = create_temp(&folder, path, bytes, usage)?;
     if let Err(error) = retry_sharing(|| fs::rename(&temp, path)) {
         let _ = fs::remove_file(&temp);
         return Err(FsxError::io(
@@ -357,31 +369,36 @@ fn write_temp(folder: &Path, path: &Path, bytes: &[u8]) -> Result<PathBuf, FsxEr
 
 /// What a temporary file is for: plain bytes, or an executable that is run before it is published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TempUse {
+enum TempUse<'a> {
     Data,
+    PreserveMode(&'a fs::Permissions),
     Executable,
 }
 
-impl TempUse {
+impl TempUse<'_> {
     fn suffix(self) -> &'static str {
         match self {
             TempUse::Executable if cfg!(windows) => ".tmp.exe",
-            TempUse::Data | TempUse::Executable => ".tmp",
+            TempUse::Data | TempUse::PreserveMode(_) | TempUse::Executable => ".tmp",
         }
     }
 }
 
 #[cfg(unix)]
-fn make_executable(file: &fs::File, usage: TempUse) -> io::Result<()> {
+fn set_temp_mode(file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match usage {
         TempUse::Executable => file.set_permissions(fs::Permissions::from_mode(0o755)),
+        TempUse::PreserveMode(permissions) => file.set_permissions(permissions.clone()),
         TempUse::Data => Ok(()),
     }
 }
 
 #[cfg(not(unix))]
-fn make_executable(_file: &fs::File, _usage: TempUse) -> io::Result<()> {
+fn set_temp_mode(_file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
+    if matches!(usage, TempUse::PreserveMode(permissions) if permissions.readonly()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     Ok(())
 }
 
@@ -389,7 +406,7 @@ fn create_temp(
     folder: &Path,
     path: &Path,
     bytes: &[u8],
-    usage: TempUse,
+    usage: TempUse<'_>,
 ) -> Result<PathBuf, FsxError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = path
@@ -408,14 +425,21 @@ fn create_temp(
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff,
             usage.suffix()
         ));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let TempUse::PreserveMode(permissions) = usage {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(permissions.mode() & 0o777);
+        }
+        match options.open(&temp) {
             Ok(mut file) => {
                 let written = file
                     .write_all(bytes)
                     .map_err(|error| ("cannot write the temporary file", error))
                     .and_then(|()| {
-                        make_executable(&file, usage)
-                            .map_err(|error| ("cannot make the temporary file executable", error))
+                        set_temp_mode(&file, usage)
+                            .map_err(|error| ("cannot set the temporary file permissions", error))
                     })
                     .and_then(|()| {
                         file.sync_all()

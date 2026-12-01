@@ -509,7 +509,7 @@ function CapabilityTable({ agent, store, transport, primary, onChecked }: {
   );
 }
 
-function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCode, onViewSkills, onVerify, onChecked }: {
+function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCode, onViewSkills, onChecked }: {
   agent: AgentStatusDto;
   /** Whether this is the only agent on the page; then its capability table starts open and it has install and update. */
   single: boolean;
@@ -518,7 +518,6 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
   transport: Transport;
   onCheckOpenCode: () => void;
   onViewSkills: (id: AgentId) => void;
-  onVerify: (id: AgentId) => void;
   onChecked: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -540,7 +539,7 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
           {agent.status !== "missing" ? <StatusWords status={agent.status} className={`agent-status status-${agent.status}`} /> : null}
         </span>
       </header>
-      {single && next ? <AgentMaintenance agent={agent} store={store} transport={transport} next={next} onVerify={onVerify} /> : null}
+      {single && next ? <AgentMaintenance agent={agent} store={store} transport={transport} next={next} onChecked={onChecked} /> : null}
       <div className="agent-fact-groups">
         <section aria-labelledby={installTitle}>
           <h3 id={installTitle}>{t("Installation")}</h3>
@@ -674,12 +673,10 @@ export interface AgentsViewProps {
   /** The window's store of capability checks and install, update and model answers, per agent. */
   store: AgentWorkStore;
   transport: Transport;
-  /** Checks one agent again after an install or update finished. */
-  onVerify: (id: AgentId) => void;
 }
 
 export function AgentsView({
-  agents, check, checking, selected, onRescan, onCheckOpenCode, onCancel, onShowAll, onReload, onViewSkills, store, transport, onVerify,
+  agents, check, checking, selected, onRescan, onCheckOpenCode, onCancel, onShowAll, onReload, onViewSkills, store, transport,
 }: AgentsViewProps) {
   const t = useT();
   const ownCheckRunning = check?.state === "running";
@@ -721,7 +718,7 @@ export function AgentsView({
       ) : null}
       {shown.map((agent) => (
         <AgentDetail key={agent.id} agent={agent} single={selected !== null} checking={ownCheckRunning} store={store} transport={transport}
-          onCheckOpenCode={onCheckOpenCode} onViewSkills={onViewSkills} onVerify={onVerify} onChecked={onReload} />
+          onCheckOpenCode={onCheckOpenCode} onViewSkills={onViewSkills} onChecked={onReload} />
       ))}
     </section>
   );

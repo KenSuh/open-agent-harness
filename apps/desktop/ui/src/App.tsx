@@ -321,7 +321,6 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               onViewSkills={(agent) => setView({ page: "installed", skillsAgent: agent })}
               store={agentWork}
               transport={transport}
-              onVerify={(agent) => void agents.verifyAgent(agent)}
             />
           ) : (
             <section className="page" aria-labelledby="page-title">

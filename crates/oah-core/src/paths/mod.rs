@@ -106,7 +106,7 @@ impl Env {
     }
 
     /// A variable's value when it is set and not empty.
-    fn non_empty(&self, name: &str) -> Option<&OsStr> {
+    pub(crate) fn non_empty(&self, name: &str) -> Option<&OsStr> {
         self.var(name).filter(|value| !value.is_empty())
     }
 

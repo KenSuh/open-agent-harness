@@ -396,6 +396,7 @@ export const ko = {
   "A new check did not find {name} on this computer.": "다시 확인했지만 이 컴퓨터에서 {name}을(를) 찾지 못했습니다.",
   "A new check found {name} on this computer: {version}.": "{name} {version} 설치를 확인했습니다.",
   "A new check found {name} on this computer.": "{name} 설치를 확인했습니다.",
+  "The follow-up check did not finish. Use Rescan agents to check again.": "재확인을 완료하지 못했습니다. 에이전트 다시 검색을 눌러 확인하세요.",
   "The request did not finish.": "요청을 마치지 못했습니다.",
   "The request did not finish ({code}).": "요청을 마치지 못했습니다({code}).",
   "Lists the models {name} offers. Nothing changes until you choose Use this model.": "{name}의 모델 목록을 불러옵니다. ‘이 모델 사용’을 누르면 선택한 모델이 저장됩니다.",

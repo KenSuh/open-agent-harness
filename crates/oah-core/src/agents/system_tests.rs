@@ -90,6 +90,23 @@ fn other_commands_reach_the_inner_probe_unchanged() {
 }
 
 #[test]
+fn a_missing_configured_command_does_not_probe_the_default_install_locations() {
+    let stub = Stub::new(vec![]);
+    let command = strings(&["private-codex"]);
+    let probe = Configured {
+        inner: &stub,
+        name: "codex",
+        command: &command,
+    };
+    assert_eq!(probe.resolve("codex"), Resolution::Missing);
+    assert_eq!(
+        probe.resolve_in("codex", stub.env().cwd()),
+        Resolution::Missing
+    );
+    assert_eq!(stub.asked(), ["private-codex"]);
+}
+
+#[test]
 fn a_bare_configured_name_is_looked_up_and_keeps_its_arguments() {
     let stub = Stub::new(vec![("node", program("/bin/node", &[]))]);
     let command = strings(&["node", "/opt/agent/cli.js"]);

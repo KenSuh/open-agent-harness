@@ -1,7 +1,7 @@
 // 한국어: 에이전트 기능 확인·설치·업데이트·모델 선택 테스트 — 일곱 에이전트가 각자 확인을 요청하고, 결과는 그 행 옆에만 보이며, 설치·업데이트·모델 저장은 누를 때만 그 에이전트에 대해 요청됨을 가짜 전송 계층으로 확인한다 (네이티브 통합 아님).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { AgentId, AgentMaintenanceReq, AgentMaintenanceResult, AgentStatusDto, Capabilities } from "../src/contract";
+import type { AgentId, AgentMaintenanceReq, AgentMaintenanceResult, AgentStatusDto, Capabilities, TaskEvent } from "../src/contract";
 import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, type FakeTransport } from "./support/fakeTransport";
 import { syntheticAgentList, syntheticAgents, syntheticCapabilityResults } from "./support/synthetic";
@@ -218,11 +218,11 @@ describe("install, update and model choice", () => {
     const probesBefore = t.probeRequests.length;
     await emit(() => answer.resolve({ state: "done" }));
     expect(t.probeRequests.length).toBe(probesBefore + 1);
-    expect(t.probeRequests.at(-1)).toEqual({ agents: ["cursor"], focus: false });
+    expect(t.probeRequests.at(-1)).toEqual({ agents: ["cursor"], focus: false, sign_in: true, capability_checks: ["sign_in"] });
     expect(fact("cursor", "operation")).toBe("The installer finished. OAH is checking Cursor on this computer again.");
     expect(t.maintenanceRequests.map((req) => req.action)).toEqual(["install", "list-models"]);
 
-    const found: AgentStatusDto = { ...syntheticAgents.cursor, installed: true, status: "sign-in-unknown", version: "3.1.0", source: "/Applications/Cursor.app", checked_at: "2026-11-30T09:30:00Z" };
+    const found: AgentStatusDto = { ...syntheticAgents.cursor, installed: true, status: "sign-in-unknown", version: "3.1.0", source: "/Applications/Cursor.app" };
     t.agents = syntheticAgentList.map((agent) => (agent.id === "cursor" ? found : agent));
     await emit(() => t.emitProbe({ event: "done", data: [found] }));
     expect(fact("cursor", "operation")).toBe("The installer finished. A new check found Cursor on this computer: 3.1.0.");
@@ -250,7 +250,7 @@ describe("install, update and model choice", () => {
       if (req.action === "check-update") return req.agent === "claude"
         ? { state: "available", current_version: "2.1.332", available_version: "2.1.340" }
         : { state: "up-to-date", current_version: "0.163.0" };
-      if (req.action === "update") return { state: "done" };
+      if (req.action === "update") return { state: "done", current_version: "2.1.340" };
       return { state: "ready", models: [{ id: "provider/model-large", recommended: true }, { id: "provider/model-small" }], current_model: "provider/model-small" };
     });
     await openCard("codex");
@@ -270,9 +270,26 @@ describe("install, update and model choice", () => {
     await click(button("Check again"));
     expect(t.maintenanceRequests.at(-1)).toEqual({ agent: "claude", action: "check-update" });
 
+    const scanning = deferred<(event: TaskEvent<AgentStatusDto[]>) => void>();
+    t.override.startAgentsProbe = async (req, onEvent) => {
+      if (!req.agents) scanning.resolve(onEvent);
+      return req.agents ? "verify-claude" : "manual-scan";
+    };
+    const rescan = button("↻ Rescan agents");
+    await click(rescan);
+    expect(rescan.disabled).toBe(true);
     await click(cardOf("claude")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
     expect(t.maintenanceRequests.slice(-2)).toEqual([{ agent: "claude", action: "update" }, { agent: "claude", action: "list-models" }]);
-    expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false });
+    expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false, sign_in: true, capability_checks: ["sign_in"] });
+    const found: AgentStatusDto = { ...syntheticAgents.claude, version: "2.1.340", sign_in: "signed-in", status: "ok" };
+    t.agents = syntheticAgentList.map((agent) => agent.id === "claude" ? found : agent);
+    await emit(() => t.emitProbe({ event: "done", data: [found] }));
+    expect(fact("claude", "operation")).toBe("The update finished. A new check found Claude Code on this computer: 2.1.340.");
+    expect(fact("claude", "sign-in")).toBe("Signed in. A live check on this computer confirmed it.");
+    expect(rescan.disabled).toBe(true);
+    const completeScan = await scanning.promise;
+    await emit(() => completeScan({ event: "done", data: t.agents }));
+    expect(rescan.disabled).toBe(false);
     // The model list is offered with the current model visible and picked; nothing was saved.
     expect(fact("claude", "current-model")).toBe("Current model: provider/model-small");
     const picker = cardOf("claude")!.querySelector<HTMLSelectElement>("select")!;

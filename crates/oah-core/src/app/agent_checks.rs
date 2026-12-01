@@ -1,4 +1,6 @@
-use super::{agent_models::valid_model_settings, installed::user_skill_paths};
+use super::{
+    agent_models::valid_model_settings, agent_packages::version_word, installed::user_skill_paths,
+};
 use crate::agents::{
     CapabilityName, Check, Probe, Resolution, SignIn, SignInCheck, Status, installed,
 };
@@ -6,6 +8,7 @@ use crate::config::AgentId;
 use crate::dto::{
     CapabilityCheckDto as ResultDto, CapabilityCheckReason as Reason, CapabilityCheckState as State,
 };
+use crate::fsx::links::{self, Entry};
 use crate::fsx::{RegularOpenError, open_regular};
 use crate::paths::{Env, user_home};
 use serde_json::Value;
@@ -59,15 +62,7 @@ fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) -> ResultDt
                 return result(State::Failed, Reason::DetectionFailed);
             };
             match probe.run(&program, &["--version"], Duration::from_secs(10)) {
-                Ok(run)
-                    if run.exit == Some(0)
-                        && run.stdout.trim().split('.').count() >= 3
-                        && run
-                            .stdout
-                            .trim()
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || b == b'.') =>
-                {
+                Ok(run) if run.exit == Some(0) && version_word(&run.stdout).is_some() => {
                     result(State::Verified, Reason::Installed)
                 }
                 _ => result(State::Failed, Reason::DetectionFailed),
@@ -180,7 +175,7 @@ enum LinkHealth {
 
 fn inspect_links(env: &Env, id: AgentId) -> io::Result<LinkHealth> {
     let mut found = false;
-    for root in user_skill_paths(env, id).map_err(io::Error::other)? {
+    for root in user_skill_paths(env, id).map_err(|_| io::ErrorKind::InvalidInput)? {
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -188,20 +183,20 @@ fn inspect_links(env: &Env, id: AgentId) -> io::Result<LinkHealth> {
         };
         for entry in entries {
             let entry = entry?;
-            if !entry.file_type()?.is_symlink()
-                || entry.file_name().as_encoded_bytes().starts_with(b".")
-            {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
-            match fs::metadata(entry.path().join("SKILL.md")) {
+            let path = entry.path();
+            if !matches!(
+                links::inspect(&path).map_err(io::Error::other)?,
+                Entry::Symlink { .. } | Entry::Junction { .. }
+            ) {
+                continue;
+            }
+            match fs::metadata(path.join("SKILL.md")) {
                 Ok(meta) if meta.is_file() => found = true,
                 Ok(_) => return Ok(LinkHealth::Broken),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
+                Err(error) if broken_link(&error) => {
                     return Ok(LinkHealth::Broken);
                 }
                 Err(error) => return Err(error),
@@ -213,6 +208,22 @@ fn inspect_links(env: &Env, id: AgentId) -> io::Result<LinkHealth> {
     } else {
         LinkHealth::Empty
     })
+}
+
+fn broken_link(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let loop_code = Some(rustix::io::Errno::LOOP.raw_os_error());
+    #[cfg(windows)]
+    let loop_code = {
+        const ERROR_CANT_RESOLVE_FILENAME: i32 = 1921;
+        Some(ERROR_CANT_RESOLVE_FILENAME)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let loop_code: Option<i32> = None;
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || (loop_code.is_some() && error.raw_os_error() == loop_code)
 }
 
 fn local_setting(env: &Env, id: AgentId, capability: CapabilityName) -> ResultDto {
@@ -237,7 +248,8 @@ fn inspect_setting(
         let Some(contents) = read_config(&path)? else {
             return Ok(Some(false));
         };
-        let document = ImDocument::parse(contents).map_err(|_| Reason::InvalidConfiguration)?;
+        let document = ImDocument::parse(contents.strip_prefix('\u{feff}').unwrap_or(&contents))
+            .map_err(|_| Reason::InvalidConfiguration)?;
         return match capability {
             Cap::ModelRead => document
                 .get("model")
@@ -259,6 +271,11 @@ fn inspect_setting(
         .map(|present| Some(present.unwrap_or(false)));
     }
 
+    if id == Agent::Opencode && capability == Cap::NativeSwitch {
+        return opencode_config(env)?
+            .map(|path| json_setting(&path, &["permission", "skill"], skill_permission))
+            .transpose();
+    }
     let (variable, default, file, keys, shape): SettingCheck = match (id, capability) {
         (Agent::Claude, Cap::ModelRead) => (
             "CLAUDE_CONFIG_DIR",
@@ -326,13 +343,6 @@ fn inspect_setting(
             &["disabledSkills"],
             string_array,
         ),
-        (Agent::Opencode, Cap::NativeSwitch) => (
-            "XDG_CONFIG_HOME",
-            &[".config"],
-            "opencode/opencode.json",
-            &["permission", "skill"],
-            skill_permission,
-        ),
         (Agent::Antigravity, Cap::ModelRead) => (
             "",
             &[".gemini", "antigravity-cli"],
@@ -342,13 +352,18 @@ fn inspect_setting(
         ),
         _ => return Ok(None),
     };
-    let path = config_home(env, variable, default)?.join(file);
+    let directory = if id == Agent::Gemini {
+        gemini_home(env)?.join(".gemini")
+    } else {
+        config_home(env, variable, default)?
+    };
+    let path = directory.join(file);
     json_setting(&path, keys, shape).map(Some)
 }
 
 pub(super) fn config_home(env: &Env, variable: &str, default: &[&str]) -> Result<PathBuf, Reason> {
     if !variable.is_empty()
-        && let Some(value) = env.var(variable)
+        && let Some(value) = env.non_empty(variable)
     {
         let path = PathBuf::from(value);
         return if path.is_absolute() {
@@ -360,6 +375,31 @@ pub(super) fn config_home(env: &Env, variable: &str, default: &[&str]) -> Result
     let mut path = user_home(env).map_err(|_| Reason::ReadFailed)?;
     path.extend(default);
     Ok(path)
+}
+
+pub(super) fn gemini_home(env: &Env) -> Result<PathBuf, Reason> {
+    config_home(env, "GEMINI_CLI_HOME", &[])
+}
+
+pub(super) fn opencode_config(env: &Env) -> Result<Option<PathBuf>, Reason> {
+    if [
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT",
+    ]
+    .into_iter()
+    .any(|variable| env.non_empty(variable).is_some())
+    {
+        return Ok(None);
+    }
+    let folder = config_home(env, "XDG_CONFIG_HOME", &[".config"])?.join("opencode");
+    match fs::symlink_metadata(folder.join("opencode.jsonc")) {
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(Some(folder.join("opencode.json")))
+        }
+        Err(_) => Err(Reason::ReadFailed),
+    }
 }
 
 fn json_setting(path: &Path, keys: &[&str], shape: fn(&Value) -> bool) -> Result<bool, Reason> {
@@ -392,6 +432,12 @@ fn json_setting(path: &Path, keys: &[&str], shape: fn(&Value) -> bool) -> Result
 }
 
 pub(super) fn read_config(path: &Path) -> Result<Option<String>, Reason> {
+    read_config_snapshot(path).map(|snapshot| snapshot.map(|(contents, _)| contents))
+}
+
+pub(super) fn read_config_snapshot(
+    path: &Path,
+) -> Result<Option<(String, fs::Permissions)>, Reason> {
     let (file, metadata) = match open_regular(path) {
         Ok(file) => file,
         Err(RegularOpenError::Inspect(error) | RegularOpenError::Open(error))
@@ -411,7 +457,7 @@ pub(super) fn read_config(path: &Path) -> Result<Option<String>, Reason> {
     if contents.len() as u64 > CONFIG_LIMIT {
         return Err(Reason::ReadFailed);
     }
-    Ok(Some(contents))
+    Ok(Some((contents, metadata.permissions())))
 }
 
 fn text(value: &Value) -> bool {

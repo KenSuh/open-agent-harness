@@ -1,13 +1,15 @@
+use super::agent_checks::{config_home, gemini_home};
 use super::skill_apply::stored_binding;
 use super::{Ctx, ProjectSelection, lock};
 use crate::config::AgentId::{self, Antigravity, Claude, Codex, Copilot, Cursor, Gemini, Opencode};
 use crate::dto::{
-    AgentIdDto, Empty, InstalledSkillDto, ManagedSkillDto, SkillScopeDto, display_path,
+    AgentIdDto, CapabilityCheckReason, Empty, InstalledSkillDto, ManagedSkillDto, SkillScopeDto,
+    display_path,
 };
 use crate::error::Error;
 use crate::fsx::skill_publish::{Engine, ProjectRoot, SkillLeaf};
 use crate::fsx::{FsxError, FsxErrorKind};
-use crate::paths::{Env, PathsError, user_home, user_state_dir};
+use crate::paths::{Env, user_home, user_state_dir};
 use crate::review::Store;
 use std::ffi::OsString;
 use std::fs;
@@ -59,13 +61,33 @@ fn config_dir(env: &Env, home: &Path, relative: &str) -> PathBuf {
     folder
 }
 
-pub(super) fn user_skill_paths(env: &Env, id: AgentId) -> Result<Vec<PathBuf>, PathsError> {
-    let home = user_home(env)?;
-    Ok(USER_LOCATIONS
+pub(super) fn user_skill_paths(
+    env: &Env,
+    id: AgentId,
+) -> Result<Vec<PathBuf>, CapabilityCheckReason> {
+    let home = user_home(env).map_err(|_| CapabilityCheckReason::ReadFailed)?;
+    let mut paths = USER_LOCATIONS
         .iter()
         .filter(|(_, owner, readers)| *owner == id || readers.contains(&id))
-        .map(|(relative, _, _)| config_dir(env, &home, relative).join("skills"))
-        .collect())
+        .map(|(relative, _, _)| {
+            let directory = match (id, *relative) {
+                (Claude, ".claude") => config_home(env, "CLAUDE_CONFIG_DIR", &[".claude"])?,
+                (Codex, ".codex") => config_home(env, "CODEX_HOME", &[".codex"])?,
+                (Copilot, ".copilot") => config_home(env, "COPILOT_HOME", &[".copilot"])?,
+                (Gemini, ".gemini" | ".agents") => gemini_home(env)?.join(relative),
+                (_, DEFAULT_OPENCODE_CONFIG) => {
+                    config_home(env, "XDG_CONFIG_HOME", &[".config"])?.join("opencode")
+                }
+                _ => config_dir(env, &home, relative),
+            };
+            Ok(directory.join("skills"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if id == Opencode && env.non_empty("OPENCODE_CONFIG_DIR").is_some() {
+        let custom = config_home(env, "OPENCODE_CONFIG_DIR", &[])?;
+        paths.extend([custom.join("skill"), custom.join("skills")]);
+    }
+    Ok(paths)
 }
 
 /// Lists local project and user skills from directory entries and `SKILL.md` metadata.

@@ -28,10 +28,15 @@ fn result_body(output: &str) -> Option<Value> {
     let mut remaining = output;
     while !remaining.is_empty() {
         let (header, body) = remaining.split_once("\r\n\r\n")?;
-        let length = header
-            .strip_prefix("Content-Length: ")?
-            .parse::<usize>()
-            .ok()?;
+        let mut lengths = header.split("\r\n").filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("Content-Length")
+                .then_some(value.trim())
+        });
+        let length = lengths.next()?.parse::<usize>().ok()?;
+        if lengths.next().is_some() {
+            return None;
+        }
         let frame = body.get(..length)?;
         remaining = body.get(length..)?;
         let value: Value = serde_json::from_str(frame).ok()?;
@@ -101,6 +106,16 @@ mod tests {
             result_body(&(notice + &answer)),
             Some(json!({"isAuthenticated":true}))
         );
+        let with_type = answer.replacen(
+            "Content-Length: ",
+            "Content-Type: application/json\r\ncontent-length: ",
+            1,
+        );
+        assert_eq!(
+            result_body(&with_type),
+            Some(json!({"isAuthenticated":true}))
+        );
+        assert!(result_body(&format!("Content-Length: 1\r\n{answer}")).is_none());
         assert!(result_body(&answer[..answer.len() - 1]).is_none());
         assert!(result_body(&error).is_none());
     }
