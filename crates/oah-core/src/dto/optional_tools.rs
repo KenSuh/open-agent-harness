@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 pub enum JevInput {
     Status,
     Prepare {
+        #[serde(default, deserialize_with = "deserialize_jev_scopes")]
         scopes: Option<Vec<JevApprovalScope>>,
     },
     Enable {
@@ -30,6 +31,13 @@ pub enum JevApprovalScope {
     Skills,
     Difficulty,
     Model,
+}
+
+fn deserialize_jev_scopes<'de, D>(value: D) -> Result<Option<Vec<JevApprovalScope>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Vec::deserialize(value).map(Some)
 }
 
 impl JevInput {

@@ -25,6 +25,7 @@ const ACTION_ERRORS: Record<string, MessageId> = {
   unauthorized: "TypeSafe rejected the API key. Check or replace the key.",
   "key-locked": "Unlock the device key store, then try the connection check again.",
   "key-denied": "Allow OAH to read the device key store, then try again.",
+  "key-store-unavailable": "The device key store is unavailable. Check the key store and try again.",
   "rate-limited": "TypeSafe is rate limiting requests. Try again later.",
   overloaded: "TypeSafe is busy. Try again later.",
   timeout: "TypeSafe took too long to respond. Try again.",

@@ -249,6 +249,10 @@ class BindingTest(ProjectFixture):
         with mock.patch.dict("os.environ", self.projects.unkeyed, clear=True):
             legacy = run_jev("prepare", self.projects.here, io.BytesIO())
             self.assertEqual([scope["scope"] for scope in legacy["scopes"]], ["impact"])
+            terminal = mock.Mock(spec=io.BytesIO)
+            terminal.isatty.return_value = True
+            terminal.read.side_effect = AssertionError("interactive input must not be read")
+            self.assertEqual(run_jev("prepare", self.projects.here, terminal), legacy)
             for body in (b"{}", b'{"scopes": ["impact", "impact"]}'):
                 with self.subTest(body=body):
                     self.assertEqual(run_jev("prepare", self.projects.here, io.BytesIO(body)),

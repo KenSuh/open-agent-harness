@@ -197,7 +197,7 @@ class ContractTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     def call(self, *args: str) -> tuple[int, dict[str, Any]]:
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with io.TextIOWrapper(io.BytesIO()) as stdin, mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(out):
             code = runner.main(list(args))
         return code, json.loads(out.getvalue())
 
@@ -273,7 +273,7 @@ class BinaryTest(unittest.TestCase):
         git_commit(repo, BASE)
 
         def act(action: str, data: bytes | None = None):
-            result = self.run_binary("jev", action, "--root", str(repo), input=data, overrides={"OAH_HOME": str(home)})
+            result = self.run_binary("jev", action, "--root", str(repo), input=data or b"", overrides={"OAH_HOME": str(home)})
             self.assertEqual(result.stderr, b"")
             answer = document(result)
             self.assertEqual((answer["schema"], answer["action"], answer["root"]), (1, action, str(repo)))

@@ -35,6 +35,11 @@
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
 
+## Jev fixes in v1.6.2
+
+- Save the API key once in Desktop Settings. The same key can serve Impact Map ordering, skill ordering, difficulty advice, and model choice after you approve each use for the project.
+- The connection check and CLI explain when the key is missing, the key store is unavailable, or a feature needs approval. [Jev setup and approval](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
+
 ## Fixes in v1.6.1
 
 - **Windows console pop-ups.** Background agent checks and project commands run without opening extra console windows.

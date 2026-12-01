@@ -724,6 +724,7 @@ export const ko = {
   "TypeSafe rejected the API key. Check or replace the key.": "TypeSafe가 API 키를 거부했습니다. 키를 확인하거나 교체하세요.",
   "Unlock the device key store, then try the connection check again.": "기기 키 저장소의 잠금을 푼 뒤 연결 확인을 다시 시도하세요.",
   "Allow OAH to read the device key store, then try again.": "OAH가 기기 키 저장소를 읽도록 허용한 뒤 다시 시도하세요.",
+  "The device key store is unavailable. Check the key store and try again.": "기기의 키 저장소를 사용할 수 없습니다. 저장소 상태를 확인한 뒤 다시 시도하세요.",
   "TypeSafe is rate limiting requests. Try again later.": "TypeSafe가 요청 횟수를 제한하고 있습니다. 나중에 다시 시도하세요.",
   "TypeSafe is busy. Try again later.": "TypeSafe가 혼잡합니다. 나중에 다시 시도하세요.",
   "TypeSafe took too long to respond. Try again.": "TypeSafe의 응답이 너무 늦습니다. 다시 시도하세요.",

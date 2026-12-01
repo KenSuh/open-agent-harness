@@ -70,6 +70,8 @@ def _simple_jev(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None) -> dict[str, Any]:
+    if default is not None and stream.isatty():
+        return default
     body = stream.read(INPUT_LIMIT + 1)
     if len(body) > INPUT_LIMIT:
         raise ValueError("request too large")

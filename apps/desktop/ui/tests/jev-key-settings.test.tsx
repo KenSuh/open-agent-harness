@@ -95,6 +95,25 @@ describe("Jev API key in app Settings", () => {
     expect(t.jevRequests).toEqual([]);
   });
 
+  it("reports an unavailable device key store during the connection check", async () => {
+    const t = await settings();
+    const reply = t.override.deviceJevAction!;
+    t.override.deviceJevAction = (input) => input.kind === "test"
+      ? Promise.resolve({ action: "test", ok: false, status: "key-store-unavailable" })
+      : reply(input);
+    await enterKey(fixture);
+    await click(button("Save API key"));
+    await click(button("Check connection"));
+    await click(button("Send test request"));
+    expect(feedback()).toBe("The device key store is unavailable. Check the key store and try again.");
+    const language = document.getElementById("ui-language") as HTMLSelectElement;
+    await emit(() => {
+      language.value = "ko";
+      language.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(feedback()).toBe("기기의 키 저장소를 사용할 수 없습니다. 저장소 상태를 확인한 뒤 다시 시도하세요.");
+  });
+
   it("reports provider rejection and confirms key removal separately", async () => {
     const t = await settings();
     const reply = t.override.deviceJevAction!;

@@ -540,6 +540,9 @@ mod with_a_tool {
         };
         let input = stand.bin("input");
 
+        assert!(
+            serde_json::from_value::<JevInput>(json!({"kind":"prepare","scopes":null})).is_err()
+        );
         for invalid in [
             json!([]),
             json!(["impact", "impact"]),
