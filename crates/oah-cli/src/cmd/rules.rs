@@ -89,6 +89,7 @@ fn open(ctx: &app::Ctx<'_>) -> Result<(), Error> {
         sign_in: false,
         focus: false,
         opencode_details: None,
+        capability_checks: None,
     };
     app::agents_probe(ctx, req).map(drop)
 }

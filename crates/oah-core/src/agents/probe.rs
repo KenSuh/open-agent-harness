@@ -27,6 +27,15 @@ pub trait Probe: Sync {
         args: &[&str],
         deadline: Duration,
     ) -> Result<RunOutput, RunError>;
+    fn run_with_input(
+        &self,
+        _program: &Resolved,
+        _args: &[&str],
+        _input: &[u8],
+        _deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        Err(RunError::Launch("request input is unavailable".to_owned()))
+    }
     /// Whether `path` exists: an application bundle or a documented install location.
     fn exists(&self, path: &Path) -> bool;
 }

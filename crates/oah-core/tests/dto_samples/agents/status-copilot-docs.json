@@ -4,7 +4,7 @@
   "kind": "cli",
   "installed": true,
   "status": "sign-in-unknown",
-  "version": "1.0.2",
+  "version": "GitHub Copilot CLI 1.0.2.",
   "source": "/bin/copilot",
   "sign_in": "unknown",
   "login_hint": {

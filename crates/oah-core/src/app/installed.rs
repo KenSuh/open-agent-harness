@@ -7,7 +7,7 @@ use crate::dto::{
 use crate::error::Error;
 use crate::fsx::skill_publish::{Engine, ProjectRoot, SkillLeaf};
 use crate::fsx::{FsxError, FsxErrorKind};
-use crate::paths::{user_home, user_state_dir};
+use crate::paths::{Env, PathsError, user_home, user_state_dir};
 use crate::review::Store;
 use std::ffi::OsString;
 use std::fs;
@@ -45,6 +45,29 @@ const USER_LOCATIONS: &[SkillLocation] = &[
     (".cursor", Cursor, &[]),
 ];
 
+fn config_dir(env: &Env, home: &Path, relative: &str) -> PathBuf {
+    if relative == DEFAULT_OPENCODE_CONFIG
+        && let Some(xdg) = env
+            .var("XDG_CONFIG_HOME")
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+    {
+        return xdg.join("opencode");
+    }
+    let mut folder = home.to_path_buf();
+    folder.extend(relative.split('/'));
+    folder
+}
+
+pub(super) fn user_skill_paths(env: &Env, id: AgentId) -> Result<Vec<PathBuf>, PathsError> {
+    let home = user_home(env)?;
+    Ok(USER_LOCATIONS
+        .iter()
+        .filter(|(_, owner, readers)| *owner == id || readers.contains(&id))
+        .map(|(relative, _, _)| config_dir(env, &home, relative).join("skills"))
+        .collect())
+}
+
 /// Lists local project and user skills from directory entries and `SKILL.md` metadata.
 pub fn skills_installed(ctx: &Ctx<'_>, _req: Empty) -> Result<Vec<InstalledSkillDto>, Error> {
     let slot = lock(&ctx.session.project);
@@ -64,11 +87,6 @@ pub(super) fn scan(
     selected: Option<&ProjectSelection>,
 ) -> Result<Vec<InstalledLocation>, Error> {
     let home = user_home(ctx.env)?;
-    let xdg_config_home = ctx
-        .env
-        .var("XDG_CONFIG_HOME")
-        .map(Path::new)
-        .filter(|path| path.is_absolute());
     let store = Store::new(&user_state_dir(ctx.env)?);
     let project = selected.map(|held| (&held.opened.project.root, held.skill_root.as_ref().ok()));
     let project_scope = if let Some((root, pin)) = project
@@ -101,15 +119,7 @@ pub(super) fn scan(
                 _ => None,
             };
             let managed_target = pin.zip(legacy_engine);
-            let (base, relative) = if let Some(xdg) = xdg_config_home
-                && relative == DEFAULT_OPENCODE_CONFIG
-            {
-                (xdg, "opencode")
-            } else {
-                (base, relative)
-            };
-            let mut config_dir = base.to_path_buf();
-            config_dir.extend(relative.split('/'));
+            let config_dir = config_dir(ctx.env, base, relative);
             let report_blocked = legacy_engine.is_some();
             for (name, folder) in skill_folders(&config_dir, boundary.as_deref(), report_blocked)? {
                 skills.push(InstalledLocation {

@@ -63,7 +63,7 @@ fn read_json<T: DeserializeOwned>(
 }
 
 pub(super) fn read(probe: &dyn Probe) -> OpenCodeDetails {
-    let Resolution::Found(program) = probe.resolve("opencode") else {
+    let Resolution::Found(program) = super::resolve_agent_command(probe, "opencode") else {
         return OpenCodeDetails {
             checked: true,
             ..OpenCodeDetails::default()

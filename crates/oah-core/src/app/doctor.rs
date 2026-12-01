@@ -71,6 +71,7 @@ fn run_doctor(
         sign_in: true,
         focus: false,
         opencode_details: opencode_details.then_some(true),
+        capability_checks: None,
     };
     let agents = if use_project_commands {
         let commands = configured_commands(config.as_ref());

@@ -106,10 +106,15 @@ fn agents_without_a_verified_status_command_are_sign_in_unknown() {
     ];
     for (id, name, args) in rows {
         let program = format!("/bin/{name}");
+        let version = if id == AgentId::Copilot {
+            "GitHub Copilot CLI 1.2.3.\n"
+        } else {
+            "1.2.3\n"
+        };
         let probe = FakeProbe::new(Os::Macos).program(name, &program).run(
             &format!("{program} {args}"),
             Some(0),
-            "1.2.3\n",
+            version,
             "",
         );
         let check = probed(id, &probe, None);

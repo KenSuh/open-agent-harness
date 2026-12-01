@@ -11,6 +11,7 @@ use crate::config::AgentId;
 use crate::error::{Error, ErrorDto};
 use crate::paths::Env;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An agent id on the wire: its config id (`"claude"`, `"codex"`, …).
@@ -45,6 +46,50 @@ pub struct AgentsProbeReq {
     pub focus: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_details: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_checks: Option<Vec<CapabilityName>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CapabilityCheckState {
+    Verified,
+    Failed,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CapabilityCheckReason {
+    Installed,
+    NotInstalled,
+    DetectionFailed,
+    SignedIn,
+    SignedOut,
+    SignInFailed,
+    SignInUnconfirmed,
+    AuthMethodConfigured,
+    SavedConnections,
+    NoSavedConnections,
+    LinksHealthy,
+    BrokenLinks,
+    NoLinks,
+    SettingsVerified,
+    ModelSettingsValid,
+    UpdateCommandFound,
+    PackCheckFailed,
+    NoConfiguration,
+    InvalidConfiguration,
+    ReadFailed,
+    DiscoveryUnavailable,
+    OperationUnverifiable,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CapabilityCheckDto {
+    pub state: CapabilityCheckState,
+    pub reason: CapabilityCheckReason,
 }
 
 /// The sign-in state shown for an agent.
@@ -95,6 +140,8 @@ pub struct AgentStatusDto {
     pub install_url: String,
     pub can_take_section: bool,
     pub capabilities: CapabilitiesDto,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub capability_results: BTreeMap<CapabilityName, CapabilityCheckDto>,
     /// Why the status is `error` or `unsupported-shim`; `null` otherwise.
     pub problem: Option<ErrorDto>,
     /// When this status was found, RFC 3339 in UTC.
@@ -142,6 +189,7 @@ impl AgentStatusDto {
                 hook_prompt: state(CapabilityName::HookPrompt),
                 pack_update: state(CapabilityName::PackUpdate),
             },
+            capability_results: BTreeMap::new(),
             problem: check
                 .problem()
                 .map(|problem| Error::from(problem.clone()).to_dto(env)),

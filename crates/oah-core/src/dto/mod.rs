@@ -8,6 +8,7 @@
 //! The samples in `crates/oah-core/tests/dto_samples/<area>/<name>.json` are the contract artefact: a test
 //! serializes fixed values and compares them byte for byte, and the UI tests load the same files.
 
+mod agent_maintenance;
 mod agents;
 mod app;
 mod impact_map;
@@ -21,9 +22,14 @@ mod task;
 mod wiki;
 mod workflow;
 
+pub use agent_maintenance::{
+    AgentMaintenanceAction, AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult,
+    AgentMaintenanceState, AgentModelDto,
+};
 pub use agents::{
-    AgentIdDto, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, CapabilitiesDto, LoginHintDto,
-    SignInDto, rfc3339_utc,
+    AgentIdDto, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, CapabilitiesDto,
+    CapabilityCheckDto, CapabilityCheckReason, CapabilityCheckState, LoginHintDto, SignInDto,
+    rfc3339_utc,
 };
 pub use app::{
     AppInfoDto, CliDto, CliState, RefreshDto, SettingEdit, SettingValue, SettingsDto,

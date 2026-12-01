@@ -56,6 +56,7 @@ fn show(session: &Session) -> Result<WorkflowDto, Error> {
         sign_in: true,
         focus: false,
         opencode_details: None,
+        capability_checks: None,
     };
     app::agents_probe(&ctx, req)?;
     app::sections_show(&ctx, Empty {})

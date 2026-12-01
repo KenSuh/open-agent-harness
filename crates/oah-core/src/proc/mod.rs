@@ -10,7 +10,7 @@ pub(crate) mod tree;
 
 use crate::paths::Env;
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -96,15 +96,41 @@ pub(crate) fn run_args<A: AsRef<std::ffi::OsStr>>(
     deadline: Duration,
     limit: usize,
 ) -> Result<Output, ProcError> {
+    run_args_in(env, program, args, deadline, limit, None, None)
+}
+
+pub(crate) fn run_args_in<A: AsRef<std::ffi::OsStr>>(
+    env: &Env,
+    program: &Path,
+    args: &[A],
+    deadline: Duration,
+    limit: usize,
+    directory: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Result<Output, ProcError> {
     if !program.is_absolute() {
         return Err(ProcError::NotAbsolute);
     }
+    if input.is_some_and(|bytes| bytes.len() > 1024) {
+        return Err(ProcError::Wait(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "status request is too large",
+        )));
+    }
     let deadline = Instant::now() + deadline;
-    let mut child = background_command(program)
+    let mut command = background_command(program);
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
+    let mut child = command
         .args(args)
         .env_clear()
         .envs(env.vars())
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -116,6 +142,11 @@ pub(crate) fn run_args<A: AsRef<std::ffi::OsStr>>(
     ];
     if let Some(error) = readers.into_iter().find_map(Result::err) {
         return Err(stop(&mut child, ProcError::Spawn(error)));
+    }
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take())
+        && let Err(error) = stdin.write_all(bytes)
+    {
+        return Err(stop(&mut child, ProcError::Wait(error)));
     }
     let (mut stdout, mut stderr) = (None, None);
     while stdout.is_none() || stderr.is_none() {

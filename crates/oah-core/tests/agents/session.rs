@@ -22,6 +22,7 @@ pub(crate) fn req(agents: &[AgentId], sign_in: bool, focus: bool) -> AgentsProbe
         sign_in,
         focus,
         opencode_details: None,
+        capability_checks: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn opencode_probes_only_installation_during_focus_rescan_and_default_doctor() {
 fn opencode_request() -> AgentsProbeReq {
     AgentsProbeReq {
         opencode_details: Some(true),
+        capability_checks: None,
         ..req(&[AgentId::Opencode], false, false)
     }
 }
@@ -288,6 +290,7 @@ fn one_agents_failure_never_fails_the_others() {
             sign_in: true,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         },
         &probe_all,
     );

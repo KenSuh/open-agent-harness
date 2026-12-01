@@ -1,6 +1,7 @@
 // 확인 단계: 버전 줄 읽기와 로그인 판정(v0.4.0 그대로), 명령 찾기·버전 실행·상태 명령 실행을 doctor 와 어댑터가 함께 쓴다.
 //! The probe steps `doctor` and the adapters share, with v0.4.0's `first_line` and `signed_in` as given.
 
+use super::Os;
 use super::probe::{Probe, Resolution, Resolved, RunError};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -145,7 +146,7 @@ pub(crate) fn run_version(
     args: &[&str],
     deadline: Duration,
 ) -> VersionRun {
-    let program = match probe.resolve(command) {
+    let program = match resolve_agent_command(probe, command) {
         Resolution::Missing => return VersionRun::Missing,
         Resolution::UnsupportedShim { path, reason } => {
             return VersionRun::UnsupportedShim { path, reason };
@@ -164,6 +165,32 @@ pub(crate) fn run_version(
             }
         }
     }
+}
+
+pub(crate) fn resolve_agent_command(probe: &dyn Probe, command: &str) -> Resolution {
+    let found = probe.resolve(command);
+    if probe.os() != Os::Windows
+        || !matches!(found, Resolution::Missing)
+        || !matches!(
+            command,
+            "claude" | "codex" | "gemini" | "copilot" | "opencode" | "agy"
+        )
+    {
+        return found;
+    }
+    [
+        ("LOCALAPPDATA", "Microsoft/WinGet/Links"),
+        ("ProgramFiles", "WinGet/Links"),
+        ("APPDATA", "npm"),
+    ]
+    .into_iter()
+    .filter_map(|(name, suffix)| {
+        let base = PathBuf::from(probe.env().var(name)?);
+        base.is_absolute().then(|| base.join(suffix))
+    })
+    .map(|directory| probe.resolve_in(command, &directory))
+    .find(|found| !matches!(found, Resolution::Missing))
+    .unwrap_or(Resolution::Missing)
 }
 
 /// How a sign-in status run ended.

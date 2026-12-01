@@ -7,7 +7,7 @@ use super::adapters::{AgentAdapter, profile};
 use super::detection::{Detection, SignIn, Status};
 use super::probe::{Probe, Resolution, Resolved};
 use super::problem::{AgentError, Failure};
-use super::steps::{SignInRun, VersionRun, run_sign_in, run_version};
+use super::steps::{SignInRun, VersionRun, resolve_agent_command, run_sign_in, run_version};
 use crate::config::AgentId;
 use crate::dto::display_path;
 use crate::paths::Env;
@@ -33,6 +33,10 @@ fn claude_code(line: &str) -> bool {
 
 fn codex_cli(line: &str) -> bool {
     line.starts_with("codex-cli ")
+}
+
+fn copilot_cli(line: &str) -> bool {
+    line.starts_with("GitHub Copilot CLI ")
 }
 
 pub(crate) static CLAUDE: CliAdapter = CliAdapter {
@@ -64,7 +68,7 @@ pub(crate) static COPILOT: CliAdapter = CliAdapter {
     command: "copilot",
     version_args: &["version"],
     status_args: None,
-    identity: None,
+    identity: Some(copilot_cli),
 };
 
 pub(crate) static OPENCODE: CliAdapter = CliAdapter {
@@ -162,7 +166,7 @@ impl AgentAdapter for CliAdapter {
         let Some(args) = self.status_args.filter(|_| detection.status == Status::Ok) else {
             return Ok(SignIn::Unknown);
         };
-        let Resolution::Found(program) = probe.resolve(self.command) else {
+        let Resolution::Found(program) = resolve_agent_command(probe, self.command) else {
             return Ok(SignIn::Unknown);
         };
         match run_sign_in(probe, &program, args, DEADLINE) {

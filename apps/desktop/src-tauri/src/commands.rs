@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use oah_core::app::{self, Ctx, Session};
 use oah_core::dto::{
+    AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult, AgentMaintenanceState,
     AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto, ApplyProjectSkillDto,
     ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq, BannerDto, DiscoverSkillsReq,
     Empty, InstalledSkillDto, InstalledSkillManagementDto, InstalledSkillTarget,
@@ -211,6 +212,7 @@ pub fn focus_probe_req() -> AgentsProbeReq {
         sign_in: true,
         focus: true,
         opencode_details: None,
+        capability_checks: None,
     }
 }
 
@@ -461,6 +463,22 @@ pub fn settings_set(req: SettingsSetReq, shell: State<'_, Shell>) -> Result<Sett
 #[tauri::command]
 pub fn agents_list(req: Empty, shell: State<'_, Shell>) -> Result<Vec<AgentStatusDto>, ErrorDto> {
     shell.call(|ctx| app::agents_list(ctx, req))
+}
+
+#[tauri::command]
+pub async fn agent_maintenance(
+    req: AgentMaintenanceReq,
+    shell: State<'_, Shell>,
+) -> Result<AgentMaintenanceResult, ErrorDto> {
+    let session = Arc::clone(&shell.session);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || app::agent_maintenance(&session, req)).await;
+    Ok(result.unwrap_or_else(|_| {
+        AgentMaintenanceResult::stopped(
+            AgentMaintenanceState::Failed,
+            AgentMaintenanceReason::InstallerFailed,
+        )
+    }))
 }
 
 /// Starts an agents probe task (CONTRACTS C4, C15). Its events go to `on_event`; the work runs on Tauri's
@@ -921,6 +939,7 @@ mod tests {
             sign_in: true,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         };
         let (changed, events) = probe(&shell, req, &machine);
 
@@ -998,6 +1017,7 @@ mod tests {
             sign_in: true,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         };
         probe(&shell, rescan, &machine);
         assert_eq!(
@@ -1023,6 +1043,7 @@ mod tests {
             sign_in: true,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         };
         let (_events, listener) = recorder();
         let beside = started(shell.begin_agents_probe(&rescan, listener));
@@ -1074,6 +1095,7 @@ mod tests {
             sign_in: false,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         };
         probe(&shell, req, &machine);
         assert_eq!(

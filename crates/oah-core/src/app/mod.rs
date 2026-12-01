@@ -6,6 +6,10 @@
 //! [`run_task`] on a blocking thread and returns the task id at once. The session is the only long-lived state;
 //! every durable fact is on disk, so dropping it loses nothing.
 
+mod agent_checks;
+mod agent_maintenance;
+mod agent_models;
+mod agent_packages;
 mod agents;
 mod cli_copy;
 mod doctor;
@@ -29,6 +33,7 @@ pub use crate::workflow::{
     project_tools_plan_in, project_tools_status, project_tools_status_in, rules_check, rules_sync,
     rules_sync_for_project, sections_show, sections_show_for_project, stages_set, workflow_status,
 };
+pub use agent_maintenance::agent_maintenance;
 pub use agents::{
     AGENTS_PROBE, SIGN_IN_INTERVAL, agents_list, agents_probe, agents_probe_key, agents_probe_with,
     sign_in_due,
@@ -77,6 +82,7 @@ pub struct Session {
     self_writes: SelfWrites,
     cli: Mutex<Option<CliCopy>>,
     agents: Mutex<agents::AgentCache>,
+    agent_maintenance: Mutex<()>,
     transport: TransportSlot,
 }
 
@@ -152,6 +158,7 @@ impl Session {
             self_writes: SelfWrites::new(),
             cli: Mutex::new(None),
             agents: Mutex::default(),
+            agent_maintenance: Mutex::default(),
             transport: TransportSlot::default(),
         }
     }

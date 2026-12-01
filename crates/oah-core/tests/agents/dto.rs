@@ -66,7 +66,12 @@ fn agent_statuses_match_their_samples() {
     );
     let copilot = FakeProbe::new(Os::Macos)
         .program("copilot", "/bin/copilot")
-        .run("/bin/copilot version", Some(0), "1.0.2\n", "");
+        .run(
+            "/bin/copilot version",
+            Some(0),
+            "GitHub Copilot CLI 1.0.2.\n",
+            "",
+        );
     assert_sample("status-copilot-docs", &status(AgentId::Copilot, &copilot));
 }
 
@@ -78,6 +83,7 @@ fn the_probe_request_and_the_changed_event_match_their_samples() {
         sign_in: true,
         focus: false,
         opencode_details: None,
+        capability_checks: None,
     };
     let text = std::fs::read_to_string(sample("probe-request")).unwrap();
     assert_eq!(serde_json::from_str::<AgentsProbeReq>(&text).unwrap(), req);

@@ -51,8 +51,27 @@ pub const GITHUB_RAW: Row = Row {
     token: false,
 };
 
+const CLAUDE_RELEASES: Row = Row {
+    number: 6,
+    host: "downloads.claude.ai",
+    token: false,
+};
+
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 2] = [GITHUB_API, GITHUB_RAW];
+pub const ROWS: [Row; 3] = [GITHUB_API, GITHUB_RAW, CLAUDE_RELEASES];
+
+pub(crate) fn claude_release_channel(stable: bool) -> Request {
+    Request::get(
+        CLAUDE_RELEASES,
+        if stable {
+            "https://downloads.claude.ai/claude-code-releases/stable"
+        } else {
+            "https://downloads.claude.ai/claude-code-releases/latest"
+        },
+        64,
+        Duration::from_secs(10),
+    )
+}
 
 /// The `User-Agent` of every request: `oah/<version>`.
 pub fn user_agent() -> String {
@@ -480,6 +499,22 @@ pub fn check(request: &Request) -> Result<(), NetError> {
         return Err(refused(
             "attempt-failed",
             format!("row {} never carries a token", row.number),
+        ));
+    }
+    if row == CLAUDE_RELEASES
+        && (!matches!(
+            &rest[host.len()..],
+            "/claude-code-releases/stable" | "/claude-code-releases/latest"
+        ) || request.limit > 64
+            || request.deadline > Duration::from_secs(10)
+            || request
+                .headers
+                .iter()
+                .any(|(name, _)| !matches!(name.as_str(), "user-agent" | "accept-encoding")))
+    {
+        return Err(refused(
+            "attempt-failed",
+            "only the public Claude release channels are allowed",
         ));
     }
     Ok(())

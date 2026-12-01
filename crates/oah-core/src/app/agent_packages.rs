@@ -1,0 +1,575 @@
+use super::agent_checks::{config_home, read_config};
+use crate::agents::{
+    Detection, Os, Probe, Resolution, Resolved, Status, antigravity, detect, installed, profile,
+};
+use crate::config::AgentId;
+use crate::dto::{
+    AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
+    AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State,
+};
+use crate::net::{Client, HttpsTransport, claude_release_channel};
+use crate::paths::user_home;
+use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
+
+const QUERY: Duration = Duration::from_secs(25);
+const INSTALL: Duration = Duration::from_secs(300);
+const NPM_REGISTRY: &str = "--registry=https://registry.npmjs.org";
+
+#[derive(Clone, Copy)]
+enum Package {
+    Brew(&'static str, &'static str),
+    Winget(&'static str),
+    Npm(&'static str, &'static str),
+}
+
+fn packages(agent: AgentId, os: Os) -> &'static [Package] {
+    use AgentId::*;
+    use Package::*;
+    match (agent, os) {
+        (Claude, Os::Macos) => &[
+            Brew("--cask", "claude-code"),
+            Brew("--cask", "claude-code@latest"),
+        ],
+        (Codex, Os::Macos) => &[
+            Brew("--cask", "codex"),
+            Npm(
+                "@openai/codex",
+                "--@openai:registry=https://registry.npmjs.org",
+            ),
+        ],
+        (Gemini, Os::Macos) => &[
+            Brew("--formula", "gemini-cli"),
+            Npm(
+                "@google/gemini-cli",
+                "--@google:registry=https://registry.npmjs.org",
+            ),
+        ],
+        (Opencode, Os::Macos) => &[Brew("--formula", "opencode")],
+        (Antigravity, Os::Macos) => &[Brew("--cask", "antigravity-cli")],
+        (Cursor, Os::Macos) => &[Brew("--cask", "cursor")],
+        (Claude, Os::Windows) => &[Winget("Anthropic.ClaudeCode")],
+        (Codex, Os::Windows) => &[
+            Winget("OpenAI.Codex"),
+            Npm(
+                "@openai/codex",
+                "--@openai:registry=https://registry.npmjs.org",
+            ),
+        ],
+        (Opencode, Os::Windows) => &[Winget("Anomaly.OpenCode")],
+        (Antigravity, Os::Windows) => &[Winget("Google.AntigravityCLI")],
+        (Cursor, Os::Windows) => &[Winget("Anysphere.Cursor")],
+        (Copilot, Os::Windows) => &[
+            Winget("GitHub.Copilot"),
+            Npm(
+                "@github/copilot",
+                "--@github:registry=https://registry.npmjs.org",
+            ),
+        ],
+        (Copilot, _) => &[Npm(
+            "@github/copilot",
+            "--@github:registry=https://registry.npmjs.org",
+        )],
+        (Gemini, _) => &[Npm(
+            "@google/gemini-cli",
+            "--@google:registry=https://registry.npmjs.org",
+        )],
+        (Codex, Os::Linux) => &[Npm(
+            "@openai/codex",
+            "--@openai:registry=https://registry.npmjs.org",
+        )],
+        _ => &[],
+    }
+}
+
+struct Manager {
+    program: Resolved,
+    package: Package,
+}
+
+impl Manager {
+    fn find(probe: &dyn Probe, package: Package) -> Option<Self> {
+        let command = match package {
+            Package::Brew(..) => "brew",
+            Package::Winget(..) => "winget",
+            Package::Npm(..) => "npm",
+        };
+        let Resolution::Found(program) = probe.resolve(command) else {
+            return None;
+        };
+        Some(Self { program, package })
+    }
+
+    fn output(&self, probe: &dyn Probe, args: &[&str], deadline: Duration) -> Result<String, ()> {
+        let out = probe.run(&self.program, args, deadline).map_err(|_| ())?;
+        (out.exit == Some(0)).then_some(out.stdout).ok_or(())
+    }
+
+    fn releases(
+        &self,
+        probe: &dyn Probe,
+        id: AgentId,
+        detection: &Detection,
+    ) -> Result<Option<Versions>, ()> {
+        match self.package {
+            Package::Brew(kind, token) => {
+                let raw = self.output(probe, &["info", "--json=v2", kind, token], QUERY)?;
+                let versions = brew_versions(&raw, kind, token)?;
+                let alongside_brew = id == AgentId::Cursor
+                    || agent_command(probe, id)
+                        .is_some_and(|cmd| cmd.source.parent() == self.program.source.parent());
+                Ok(versions.filter(|entry| alongside_brew && same_installed(entry, detection)))
+            }
+            Package::Winget(id) => {
+                let raw = self.output(
+                    probe,
+                    &[
+                        "list",
+                        "--id",
+                        id,
+                        "--exact",
+                        "--source",
+                        "winget",
+                        "--disable-interactivity",
+                        "--accept-source-agreements",
+                    ],
+                    QUERY,
+                )?;
+                let versions = winget_versions(&raw, id);
+                Ok(versions.filter(|entry| same_installed(entry, detection)))
+            }
+            Package::Npm(package, registry) => {
+                let Some(command) = agent_command(probe, id) else {
+                    return Ok(None);
+                };
+                let root = self.output(probe, &["root", "--global"], QUERY)?;
+                let root = Path::new(root.trim()).join(package);
+                let path = command
+                    .argv
+                    .last()
+                    .map(Path::new)
+                    .unwrap_or(&command.source);
+                if !root.is_absolute() || !inside(path, &root) {
+                    return Ok(None);
+                }
+                let json = self.output(
+                    probe,
+                    &["list", "--global", "--depth=0", "--json", package],
+                    QUERY,
+                )?;
+                let installed = serde_json::from_str::<Value>(&json)
+                    .map_err(|_| ())?
+                    .get("dependencies")
+                    .and_then(|v| v.get(package))
+                    .and_then(|v| v.get("version"))
+                    .and_then(Value::as_str)
+                    .and_then(stable_version)
+                    .ok_or(())?
+                    .to_owned();
+                let available = self.npm_latest(probe, package, registry)?;
+                let versions = Versions {
+                    installed,
+                    available: Some(available),
+                };
+                Ok(same_installed(&versions, detection).then_some(versions))
+            }
+        }
+    }
+
+    fn npm_latest(&self, probe: &dyn Probe, package: &str, registry: &str) -> Result<String, ()> {
+        let raw = self.output(
+            probe,
+            &[
+                "view",
+                "--global",
+                "--json",
+                NPM_REGISTRY,
+                registry,
+                package,
+                "dist-tags.latest",
+            ],
+            QUERY,
+        )?;
+        let version = serde_json::from_str::<String>(&raw).map_err(|_| ())?;
+        stable_version(&version).map(str::to_owned).ok_or(())
+    }
+
+    fn apply(&self, probe: &dyn Probe, version: Option<&str>) -> Result<(), ()> {
+        let verb = if version.is_some() {
+            "upgrade"
+        } else {
+            "install"
+        };
+        match self.package {
+            Package::Brew(kind, token) => {
+                let mut args = vec![verb, kind];
+                if kind == "--cask" && verb == "upgrade" {
+                    args.push("--greedy");
+                }
+                args.push(token);
+                self.output(probe, &args, INSTALL)?;
+            }
+            Package::Winget(id) => {
+                let mut args = vec![
+                    verb,
+                    "--id",
+                    id,
+                    "--exact",
+                    "--source",
+                    "winget",
+                    "--disable-interactivity",
+                    "--accept-source-agreements",
+                    "--accept-package-agreements",
+                ];
+                if let Some(version) = version {
+                    args.extend(["--version", version]);
+                }
+                self.output(probe, &args, INSTALL)?;
+            }
+            Package::Npm(package, registry) => {
+                let version = match version {
+                    Some(version) => version.to_owned(),
+                    None => self.npm_latest(probe, package, registry)?,
+                };
+                let target = format!("{package}@{version}");
+                self.output(
+                    probe,
+                    &[
+                        "install",
+                        "--global",
+                        "--ignore-scripts",
+                        "--no-audit",
+                        "--no-fund",
+                        NPM_REGISTRY,
+                        registry,
+                        &target,
+                    ],
+                    INSTALL,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn package_action(
+    action: Action,
+    id: AgentId,
+    probe: &dyn Probe,
+    device: &dyn Probe,
+) -> ResultDto {
+    let detection = maintenance_detection(id, device);
+    let managers: Vec<_> = packages(id, probe.os())
+        .iter()
+        .copied()
+        .filter_map(|pkg| Manager::find(probe, pkg))
+        .collect();
+    if action == Action::Install {
+        return match detection.status {
+            Status::Missing => match managers.first() {
+                Some(manager) => apply(manager, None, probe, device, id),
+                None => ResultDto::stopped(State::Unavailable, Reason::ManagerUnavailable),
+            },
+            Status::Error | Status::UnsupportedShim => {
+                ResultDto::stopped(State::Unavailable, Reason::DistributionUnverified)
+            }
+            _ => ResultDto::stopped(State::Done, Reason::Installed),
+        };
+    }
+    if installed(&detection).is_none() {
+        return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
+    }
+    let mut query_failed = false;
+    for manager in &managers {
+        let versions = match manager.releases(probe, id, &detection) {
+            Ok(Some(versions)) => versions,
+            Ok(None) => continue,
+            Err(()) => {
+                query_failed = true;
+                continue;
+            }
+        };
+        let available = versions
+            .available
+            .filter(|v| is_upgrade(&versions.installed, v));
+        if action == Action::Update
+            && let Some(version) = available.as_deref()
+        {
+            return apply(manager, Some(version), probe, device, id);
+        }
+        return ResultDto {
+            current_version: Some(versions.installed),
+            available_version: available.clone(),
+            ..ResultDto::new(if available.is_some() {
+                State::Available
+            } else {
+                State::UpToDate
+            })
+        };
+    }
+    if id == AgentId::Claude
+        && let Some(program) = native_claude(probe)
+    {
+        return update_native_claude(action, &program, probe, device, &detection);
+    }
+    if query_failed {
+        return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
+    }
+    ResultDto::stopped(
+        State::Unavailable,
+        if managers.is_empty() {
+            Reason::ManagerUnavailable
+        } else {
+            Reason::DistributionUnverified
+        },
+    )
+}
+
+fn apply(
+    manager: &Manager,
+    version: Option<&str>,
+    probe: &dyn Probe,
+    device: &dyn Probe,
+    id: AgentId,
+) -> ResultDto {
+    if manager.apply(probe, version).is_err() {
+        return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
+    }
+    finish_install(id, device, version)
+}
+
+fn finish_install(id: AgentId, device: &dyn Probe, version: Option<&str>) -> ResultDto {
+    let detection = maintenance_detection(id, device);
+    if installed(&detection).is_none() {
+        return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
+    }
+    let current_version = detection
+        .version
+        .as_deref()
+        .and_then(version_word)
+        .map(str::to_owned);
+    if let Some(expected) = version
+        && current_version
+            .as_deref()
+            .is_none_or(|current| is_upgrade(current, expected))
+        && id != AgentId::Cursor
+    {
+        return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
+    }
+    ResultDto {
+        current_version,
+        ..ResultDto::new(State::Done)
+    }
+}
+
+fn maintenance_detection(id: AgentId, probe: &dyn Probe) -> Detection {
+    let mut detection = detect(id, probe, None);
+    if id == AgentId::Antigravity
+        && installed(&detection).is_some()
+        && let Resolution::Found(command) = antigravity::resolve(probe)
+        && let Ok(version) = probe.run(&command, &["--version"], QUERY)
+        && version.exit == Some(0)
+    {
+        detection.version = version_word(&version.stdout).map(str::to_owned);
+    }
+    detection
+}
+
+fn native_claude(probe: &dyn Probe) -> Option<Resolved> {
+    let home = user_home(probe.env()).ok()?;
+    let program = agent_command(probe, AgentId::Claude)?;
+    let (launcher, versions) = match probe.os() {
+        Os::Macos | Os::Linux => (
+            home.join(".local/bin/claude"),
+            home.join(".local/share/claude/versions"),
+        ),
+        Os::Windows => (
+            home.join(".local/bin/claude.exe"),
+            home.join(".local/share/claude/versions"),
+        ),
+    };
+    (program.source == launcher && inside(&program.source, &versions)).then_some(program)
+}
+
+fn update_native_claude(
+    action: Action,
+    program: &Resolved,
+    probe: &dyn Probe,
+    device: &dyn Probe,
+    detection: &Detection,
+) -> ResultDto {
+    fn versions(probe: &dyn Probe, detection: &Detection) -> Result<Versions, ()> {
+        let installed = detection
+            .version
+            .as_deref()
+            .and_then(version_word)
+            .ok_or(())?;
+        let settings = config_home(probe.env(), "CLAUDE_CONFIG_DIR", &[".claude"])
+            .map_err(|_| ())?
+            .join("settings.json");
+        let settings = read_config(&settings).map_err(|_| ())?;
+        let settings = settings
+            .as_deref()
+            .map(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')))
+            .transpose()
+            .map_err(|_| ())?;
+        let stable = match settings.as_ref().and_then(|v| v.get("autoUpdatesChannel")) {
+            None => false,
+            Some(channel) if channel.as_str() == Some("stable") => true,
+            Some(channel) if channel.as_str() == Some("latest") => false,
+            Some(_) => return Err(()),
+        };
+        let transport = HttpsTransport::new();
+        let answer = Client::new(&transport)
+            .send(&claude_release_channel(stable))
+            .map_err(|_| ())?;
+        if answer.status != 200 {
+            return Err(());
+        }
+        let raw = std::str::from_utf8(&answer.body).map_err(|_| ())?;
+        let available = stable_version(raw.trim()).ok_or(())?;
+        Ok(Versions {
+            installed: installed.to_owned(),
+            available: is_upgrade(installed, available).then(|| available.to_owned()),
+        })
+    }
+    let Ok(versions) = versions(device, detection) else {
+        return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
+    };
+    if action == Action::Update
+        && let Some(expected) = versions.available.as_deref()
+    {
+        let Ok(result) = probe.run(program, &["install", expected], INSTALL) else {
+            return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
+        };
+        if result.exit != Some(0) {
+            return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
+        }
+        return finish_install(AgentId::Claude, device, Some(expected));
+    }
+    ResultDto {
+        current_version: Some(versions.installed),
+        ..if let Some(available) = versions.available {
+            ResultDto {
+                available_version: Some(available),
+                ..ResultDto::new(State::Available)
+            }
+        } else {
+            ResultDto::new(State::UpToDate)
+        }
+    }
+}
+
+fn agent_command(probe: &dyn Probe, id: AgentId) -> Option<Resolved> {
+    let command = profile(id).command?;
+    let resolution = if id == AgentId::Antigravity {
+        antigravity::resolve(probe)
+    } else {
+        crate::agents::resolve_agent_command(probe, command)
+    };
+    match resolution {
+        Resolution::Found(program) => Some(program),
+        _ => None,
+    }
+}
+
+fn inside(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
+struct Versions {
+    installed: String,
+    available: Option<String>,
+}
+
+fn brew_versions(raw: &str, kind: &str, token: &str) -> Result<Option<Versions>, ()> {
+    let data: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let (category, identity) = if kind == "--cask" {
+        ("casks", "token")
+    } else {
+        ("formulae", "name")
+    };
+    let rows = data.get(category).and_then(Value::as_array).ok_or(())?;
+    let row = rows
+        .iter()
+        .find(|row| row.get(identity).and_then(Value::as_str) == Some(token))
+        .ok_or(())?;
+    let versions = if kind == "--cask" {
+        (row["installed"].as_str(), row["version"].as_str())
+    } else {
+        (
+            row["installed"]
+                .as_array()
+                .and_then(|entries| entries.last())
+                .and_then(|entry| entry["version"].as_str()),
+            row["versions"]["stable"].as_str(),
+        )
+    };
+    Ok(versions.0.and_then(version_word).map(|installed| Versions {
+        installed: installed.to_owned(),
+        available: versions.1.and_then(version_word).map(str::to_owned),
+    }))
+}
+
+fn winget_versions(raw: &str, id: &str) -> Option<Versions> {
+    let mut candidates = raw.lines().filter_map(|line| {
+        let (_, fields) = line.split_once(id)?;
+        if !fields.starts_with(char::is_whitespace)
+            || !line.split_whitespace().any(|field| field == id)
+        {
+            return None;
+        }
+        let mut fields = fields.split_whitespace();
+        let installed = stable_version(fields.next()?)?.to_owned();
+        let available = fields.next().and_then(stable_version).map(str::to_owned);
+        Some(Versions {
+            installed,
+            available,
+        })
+    });
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(first)
+}
+
+fn version_word(text: &str) -> Option<&str> {
+    text.split_whitespace().find_map(|word| {
+        let word = word.strip_suffix('.').unwrap_or(word);
+        stable_version(word.split_once(',').map_or(word, |(version, _)| version))
+    })
+}
+
+fn stable_version(word: &str) -> Option<&str> {
+    let numbers = word.strip_prefix('v').unwrap_or(word);
+    let mut parts = numbers.split('.');
+    (word.len() <= 32
+        && (0..3).all(|_| parts.next().is_some_and(|part| part.parse::<u64>().is_ok()))
+        && parts.all(|part| part.parse::<u64>().is_ok())
+        && numbers
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+    .then_some(word)
+}
+
+fn numeric_version(word: &str) -> impl Iterator<Item = u64> + '_ {
+    word.trim_start_matches('v')
+        .split('.')
+        .filter_map(|part| part.parse().ok())
+}
+
+fn is_upgrade(current: &str, available: &str) -> bool {
+    numeric_version(current)
+        .cmp(numeric_version(available))
+        .is_lt()
+}
+
+fn same_installed(versions: &Versions, detection: &Detection) -> bool {
+    detection
+        .version
+        .as_deref()
+        .and_then(version_word)
+        .is_none_or(|seen| numeric_version(seen).eq(numeric_version(&versions.installed)))
+}

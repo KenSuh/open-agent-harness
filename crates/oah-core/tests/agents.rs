@@ -4,6 +4,8 @@ mod fake_agents;
 
 #[path = "agents/adapters.rs"]
 mod adapters;
+#[path = "agents/checks.rs"]
+mod checks;
 #[path = "agents/detection.rs"]
 mod detection;
 #[path = "agents/dto.rs"]
@@ -14,6 +16,9 @@ mod home;
 #[cfg(unix)]
 #[path = "agents/machine.rs"]
 mod machine;
+#[cfg(unix)]
+#[path = "agents/maintenance.rs"]
+mod maintenance;
 #[path = "agents/project.rs"]
 mod project;
 #[path = "agents/races.rs"]

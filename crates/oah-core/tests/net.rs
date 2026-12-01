@@ -16,8 +16,34 @@ fn api(url: &str) -> Request {
 }
 
 #[test]
-fn the_rows_are_the_two_github_review_rows_of_the_network_table() {
-    assert_eq!(ROWS, [GITHUB_API, GITHUB_RAW]);
+fn claude_release_discovery_can_only_read_public_channel_metadata() {
+    let row = *ROWS
+        .iter()
+        .find(|row| row.host == "downloads.claude.ai")
+        .unwrap();
+    let transport = RecordingTransport::new();
+    let live = "https://downloads.claude.ai/claude-code-releases/stable";
+    transport.answer(live, Response::new(200, "2.1.330"));
+    let client = Client::new(&transport);
+    let request = Request::get(row, live, 64, Duration::from_secs(10));
+    assert_eq!(client.send(&request).unwrap().body, b"2.1.330");
+    let bad = Request::get(
+        row,
+        "https://downloads.claude.ai/claude-code-releases/stable?secret=x",
+        64,
+        Duration::from_secs(10),
+    );
+    assert!(matches!(client.send(&bad), Err(NetError::Refused { .. })));
+    assert!(matches!(
+        client.send(&request.header("cookie", "private")),
+        Err(NetError::Refused { .. })
+    ));
+}
+
+#[test]
+fn the_github_review_rows_keep_their_production_policy() {
+    assert!(ROWS.contains(&GITHUB_API));
+    assert!(ROWS.contains(&GITHUB_RAW));
     assert_eq!(
         (GITHUB_API.number, GITHUB_API.host, GITHUB_API.token),
         (2, "api.github.com", true)

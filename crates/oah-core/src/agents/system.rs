@@ -19,11 +19,68 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct SystemProbe<'a> {
     env: &'a Env,
+    directory: Option<&'a Path>,
+    output_limit: usize,
 }
 
 impl<'a> SystemProbe<'a> {
     pub fn new(env: &'a Env) -> SystemProbe<'a> {
-        SystemProbe { env }
+        SystemProbe {
+            env,
+            directory: None,
+            output_limit: OUTPUT_LIMIT,
+        }
+    }
+
+    pub(crate) fn at_invocation_directory(env: &'a Env) -> SystemProbe<'a> {
+        Self::in_directory(env, env.cwd())
+    }
+
+    pub(crate) fn in_directory(env: &'a Env, directory: &'a Path) -> SystemProbe<'a> {
+        Self {
+            directory: Some(directory),
+            ..Self::new(env)
+        }
+    }
+
+    pub(crate) fn with_output_limit(mut self, bytes: usize) -> Self {
+        self.output_limit = bytes;
+        self
+    }
+
+    fn run_program(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        deadline: Duration,
+        input: Option<&[u8]>,
+    ) -> Result<RunOutput, RunError> {
+        let Some((first, fixed)) = program.argv.split_first() else {
+            return Err(RunError::Launch(String::from("there is no program to run")));
+        };
+        let all: Vec<&OsStr> = fixed
+            .iter()
+            .map(OsString::as_os_str)
+            .chain(args.iter().map(OsStr::new))
+            .collect();
+        match proc::run_args_in(
+            self.env,
+            Path::new(first),
+            &all,
+            deadline,
+            self.output_limit,
+            self.directory,
+            input,
+        ) {
+            Ok(output) => Ok(RunOutput {
+                exit: output.status.code(),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }),
+            Err(ProcError::Timeout) => Err(RunError::TimedOut),
+            Err(ProcError::Spawn(error)) => Err(RunError::Launch(error.to_string())),
+            Err(error) => Err(RunError::Launch(error.to_string())),
+        }
     }
 }
 
@@ -50,24 +107,17 @@ impl Probe for SystemProbe<'_> {
         args: &[&str],
         deadline: Duration,
     ) -> Result<RunOutput, RunError> {
-        let Some((first, fixed)) = program.argv.split_first() else {
-            return Err(RunError::Launch(String::from("there is no program to run")));
-        };
-        let all: Vec<&OsStr> = fixed
-            .iter()
-            .map(OsString::as_os_str)
-            .chain(args.iter().map(OsStr::new))
-            .collect();
-        match proc::run_args(self.env, Path::new(first), &all, deadline, OUTPUT_LIMIT) {
-            Ok(output) => Ok(RunOutput {
-                exit: output.status.code(),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }),
-            Err(ProcError::Timeout) => Err(RunError::TimedOut),
-            Err(ProcError::Spawn(error)) => Err(RunError::Launch(error.to_string())),
-            Err(error) => Err(RunError::Launch(error.to_string())),
-        }
+        self.run_program(program, args, deadline, None)
+    }
+
+    fn run_with_input(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        input: &[u8],
+        deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        self.run_program(program, args, deadline, Some(input))
     }
 
     fn exists(&self, path: &Path) -> bool {

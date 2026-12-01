@@ -31,21 +31,24 @@ pub(crate) fn default_folder(env: &Env, os: Os) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn resolve(probe: &dyn Probe) -> Resolution {
+    match super::resolve_agent_command(probe, COMMAND) {
+        Resolution::Missing => match default_folder(probe.env(), probe.os()) {
+            Some(folder) => probe.resolve_in(COMMAND, &folder),
+            None => Resolution::Missing,
+        },
+        other => other,
+    }
+}
+
 impl AgentAdapter for Antigravity {
     fn id(&self) -> AgentId {
         AgentId::Antigravity
     }
 
     fn detect(&self, probe: &dyn Probe) -> Detection {
-        let resolution = match probe.resolve(COMMAND) {
-            Resolution::Missing => match default_folder(probe.env(), probe.os()) {
-                Some(folder) => probe.resolve_in(COMMAND, &folder),
-                None => Resolution::Missing,
-            },
-            other => other,
-        };
         let env = probe.env();
-        match resolution {
+        match resolve(probe) {
             Resolution::Missing => Detection::missing(self.id()),
             Resolution::UnsupportedShim { path, reason } => {
                 let source = Some(display_path(env, &path));

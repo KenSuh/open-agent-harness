@@ -120,6 +120,7 @@ fn agent(id: AgentId, installed: bool, sign_in: SignInDto) -> AgentStatusDto {
         source: None,
         sign_in,
         opencode: None,
+        capability_results: Default::default(),
         login_hint: LoginHintDto {
             text: format!("{id} login"),
             is_command: true,
@@ -939,6 +940,7 @@ fn a_project_switch_refuses_late_workflow_requests_even_for_identical_legacy_byt
             sign_in: false,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         },
         &probe,
     )
@@ -1091,6 +1093,7 @@ fn probe_ready_session(ctx: &app::Ctx<'_>) {
             sign_in: false,
             focus: false,
             opencode_details: None,
+            capability_checks: None,
         },
         &probe,
     )

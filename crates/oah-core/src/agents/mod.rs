@@ -5,11 +5,12 @@
 //! [`InstalledAgent`] witness later writers require.
 
 mod adapters;
-mod antigravity;
+pub(crate) mod antigravity;
 mod capability;
 mod catalog;
 mod check;
 mod cli;
+pub(crate) mod copilot;
 mod cursor;
 mod detection;
 pub mod doctor;
@@ -29,5 +30,6 @@ pub use facts::{Fact, FactStatus, Facts, FactsError, facts};
 pub use opencode::OpenCodeDetails;
 pub use probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 pub use problem::{AgentError, Failure};
+pub(crate) use steps::resolve_agent_command;
 pub use steps::{first_line, signed_in};
 pub use system::{Configured, SystemProbe};

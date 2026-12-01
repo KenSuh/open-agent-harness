@@ -109,7 +109,7 @@ fn machine(id: AgentId) -> FakeProbe {
         AgentId::Copilot => probe.program("copilot", "/bin/copilot").run(
             "/bin/copilot version",
             Some(0),
-            "1.2.3\n",
+            "GitHub Copilot CLI 1.2.3.\n",
             "",
         ),
         AgentId::Opencode => probe.program("opencode", "/bin/opencode").run(

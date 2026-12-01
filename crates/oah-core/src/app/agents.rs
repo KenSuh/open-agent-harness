@@ -4,12 +4,13 @@
 //! status of every probed agent and when its sign-in was last checked; that 60-second limit lives here, not in
 //! the UI (AC6).
 
-use super::{Ctx, lock};
+use super::{Ctx, agent_checks, lock};
 use crate::agents::{
-    AgentError, Check, Detection, Failure, Os, Probe, SignInCheck, Status, SystemProbe, detect,
+    AgentError, CapabilityName, Check, Detection, Failure, Os, Probe, SignInCheck, Status,
+    SystemProbe, copilot, detect, installed,
 };
 use crate::config::AgentId;
-use crate::dto::{AgentIdDto, AgentStatusDto, AgentsProbeReq, Empty};
+use crate::dto::{AgentIdDto, AgentStatusDto, AgentsProbeReq, CapabilityCheckDto, Empty};
 use crate::error::Error;
 use crate::tasks::{Progress, TaskKey};
 use std::collections::BTreeMap;
@@ -42,6 +43,7 @@ struct Held {
     sign_in_stamp: Option<u64>,
     /// Latest start time among accepted sign-in checks for this agent.
     last_sign_in_at: Option<Instant>,
+    capability_results: BTreeMap<CapabilityName, (u64, CapabilityCheckDto)>,
 }
 
 impl AgentCache {
@@ -61,6 +63,7 @@ impl AgentCache {
                 current.check.sign_in = SignInCheck::NotChecked;
                 current.check.opencode = None;
                 current.sign_in_stamp = None;
+                current.capability_results.clear();
             }
         }
         if (newer_detection || compatible) && next.sign_in_stamp > current.sign_in_stamp {
@@ -68,6 +71,19 @@ impl AgentCache {
             current.check.opencode = next.check.opencode;
             current.sign_in_stamp = next.sign_in_stamp;
             current.last_sign_in_at = current.last_sign_in_at.max(next.last_sign_in_at);
+        }
+        if newer_detection || compatible {
+            for (name, result) in next.capability_results {
+                match current.capability_results.entry(name) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(result);
+                    }
+                    Entry::Occupied(mut entry) if entry.get().0 < result.0 => {
+                        entry.insert(result);
+                    }
+                    Entry::Occupied(_) => {}
+                }
+            }
         }
     }
 }
@@ -123,13 +139,19 @@ pub fn sign_in_due(last: Option<Instant>, now: Instant) -> bool {
 /// runs is refused with `OAH_TASK_BUSY`; different requests run side by side and the newest publishes.
 pub fn agents_probe_key(req: &AgentsProbeReq) -> TaskKey {
     let agents: Vec<&str> = requested(req).iter().map(|id| id.as_str()).collect();
-    let subject = format!(
+    let mut subject = format!(
         "{};sign_in={};focus={};opencode_details={}",
         agents.join(","),
         req.sign_in,
         req.focus,
         !req.focus && req.opencode_details == Some(true)
     );
+    let checks = requested_checks(req);
+    if !checks.is_empty() {
+        let keys: Vec<_> = checks.iter().map(|key| key.as_str()).collect();
+        subject.push_str(";checks=");
+        subject.push_str(&keys.join(","));
+    }
     TaskKey::exclusive(AGENTS_PROBE, subject)
 }
 
@@ -155,13 +177,22 @@ pub(crate) fn reprobe_held(ctx: &Ctx<'_>, probe: &dyn Probe) -> Result<(), Error
         sign_in: true,
         focus: false,
         opencode_details: None,
+        capability_checks: None,
     };
     agents_probe_with(ctx, req, probe).map(drop)
 }
 
 /// `start_agents_probe`'s work on this machine.
 pub fn agents_probe(ctx: &Ctx<'_>, req: AgentsProbeReq) -> Result<Vec<AgentStatusDto>, Error> {
-    agents_probe_with(ctx, req, &SystemProbe::new(ctx.env))
+    let home = crate::paths::user_home(ctx.env).ok();
+    let probe = match home
+        .as_deref()
+        .filter(|_| !requested_checks(&req).is_empty())
+    {
+        Some(home) => SystemProbe::in_directory(ctx.env, home),
+        None => SystemProbe::new(ctx.env),
+    };
+    agents_probe_with(ctx, req, &probe)
 }
 
 /// Probes the requested agents through `probe` using installed machine lookups only (ignoring any open project's
@@ -189,6 +220,7 @@ pub(super) fn probe_with_commands(
 ) -> Result<Vec<AgentStatusDto>, Error> {
     ctx.cancel.check()?;
     let ids = requested(&req);
+    let names = requested_checks(&req);
     let stamp = {
         let mut cache = lock(&ctx.session.agents);
         cache.issued += 1;
@@ -209,16 +241,26 @@ pub(super) fn probe_with_commands(
         let running: Vec<_> = ids
             .iter()
             .map(|&id| {
-                let (req, run, command) = (&req, &run, commands.get(&id).map(Vec::as_slice));
+                let (req, run, names) = (&req, &run, &names);
+                let command = commands.get(&id).map(Vec::as_slice);
                 (
                     id,
-                    scope.spawn(move || probe_one(id, probe, command, req, run)),
+                    scope.spawn(move || {
+                        let (check, signed_at) = probe_one(id, probe, command, req, run, names);
+                        let checked = agent_checks::check_capabilities(&check, probe, names)
+                            .into_iter()
+                            .map(|(name, result)| (name, (run.stamp, result)))
+                            .collect();
+                        (check, signed_at, checked)
+                    }),
                 )
             })
             .collect();
         let mut results = Vec::with_capacity(running.len());
         for (index, (id, thread)) in running.into_iter().enumerate() {
-            let result = thread.join().unwrap_or_else(|_| (stopped(id), None));
+            let result = thread
+                .join()
+                .unwrap_or_else(|_| (stopped(id), None, BTreeMap::new()));
             let done = u32::try_from(index + 1).unwrap_or(u32::MAX);
             ctx.progress.progress(Progress {
                 phase: PHASE,
@@ -233,7 +275,7 @@ pub(super) fn probe_with_commands(
     let (os, found_at) = (probe.os(), SystemTime::now());
     let mut cache = run.finish();
     ctx.cancel.check()?;
-    for (id, (check, signed_at)) in results {
+    for (id, (check, signed_at, capability_results)) in results {
         cache.publish(
             id,
             Held {
@@ -243,6 +285,7 @@ pub(super) fn probe_with_commands(
                 found_at,
                 sign_in_stamp: signed_at.map(|_| stamp),
                 last_sign_in_at: signed_at,
+                capability_results,
             },
         );
     }
@@ -254,7 +297,13 @@ pub(super) fn probe_with_commands(
 }
 
 fn dto(ctx: &Ctx<'_>, held: &Held) -> AgentStatusDto {
-    AgentStatusDto::new(ctx.env, &held.check, held.os, held.found_at)
+    let mut dto = AgentStatusDto::new(ctx.env, &held.check, held.os, held.found_at);
+    dto.capability_results = held
+        .capability_results
+        .iter()
+        .map(|(&name, &(_, result))| (name, result))
+        .collect();
+    dto
 }
 
 /// The requested agents in display order, each once.
@@ -269,12 +318,23 @@ fn requested(req: &AgentsProbeReq) -> Vec<AgentId> {
         .collect()
 }
 
+fn requested_checks(req: &AgentsProbeReq) -> Vec<CapabilityName> {
+    let Some(request) = req.capability_checks.as_ref().filter(|_| !req.focus) else {
+        return Vec::new();
+    };
+    CapabilityName::ALL
+        .into_iter()
+        .filter(|name| request.contains(name))
+        .collect()
+}
+
 fn probe_one(
     id: AgentId,
     probe: &dyn Probe,
     command: Option<&[String]>,
     req: &AgentsProbeReq,
     run: &ProbeRun<'_>,
+    names: &[CapabilityName],
 ) -> (Check, Option<Instant>) {
     let mut check = Check {
         detection: detect(id, probe, command),
@@ -282,10 +342,21 @@ fn probe_one(
         opencode: None,
     };
     let now = Instant::now();
+    if id == AgentId::Copilot
+        && names.contains(&CapabilityName::SignIn)
+        && command.is_none()
+        && installed(&check.detection).is_some()
+    {
+        check.sign_in = copilot::sign_in(probe);
+        return (check, Some(now));
+    }
     let read_details = if id == AgentId::Opencode {
-        !req.focus && req.opencode_details == Some(true) && check.supports_opencode_details()
+        (req.opencode_details == Some(true) && !req.focus
+            || names.contains(&CapabilityName::SignIn)
+            || names.contains(&CapabilityName::ModelRead))
+            && check.supports_opencode_details()
     } else {
-        req.sign_in
+        (req.sign_in || names.contains(&CapabilityName::SignIn))
             && check.detection.status == Status::Ok
             && (!req.focus || run.reserve_focus(id, now))
     };

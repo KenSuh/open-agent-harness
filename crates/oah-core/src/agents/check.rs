@@ -45,9 +45,14 @@ impl Check {
     /// The status shown for the agent: the detection's, refined by the sign-in check of a usable detection.
     pub fn status(&self) -> Status {
         match (self.detection.status, &self.sign_in) {
-            (Status::Ok, SignInCheck::Checked(SignIn::SignedIn)) => Status::Ok,
-            (Status::Ok, SignInCheck::Checked(SignIn::SignedOut { .. })) => Status::NotSignedIn,
-            (Status::Ok, SignInCheck::Failed(_)) => Status::Error,
+            (Status::Ok | Status::SignInUnknown, SignInCheck::Checked(SignIn::SignedIn)) => {
+                Status::Ok
+            }
+            (
+                Status::Ok | Status::SignInUnknown,
+                SignInCheck::Checked(SignIn::SignedOut { .. }),
+            ) => Status::NotSignedIn,
+            (Status::Ok | Status::SignInUnknown, SignInCheck::Failed(_)) => Status::Error,
             (Status::Ok, _) => Status::SignInUnknown,
             (status, _) => status,
         }

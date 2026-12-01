@@ -53,6 +53,7 @@ pub fn run() {
             commands::settings_set,
             commands::agents_list,
             commands::start_agents_probe,
+            commands::agent_maintenance,
             commands::sections_show,
             commands::stages_set,
             commands::preset_apply,

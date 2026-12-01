@@ -107,6 +107,20 @@ impl ConfigFile {
         &self.values
     }
 
+    pub(crate) fn with_root_string(&self, key: &str, text: &str) -> Result<Vec<u8>, ConfigError> {
+        let edit = super::patch::Op::Set {
+            path: vec![key.to_owned()],
+            value: Value::from(text),
+        };
+        let updated = super::patch::patch(&self.text, &self.values, &[edit], &self.where_)?;
+        let mut bytes = Vec::new();
+        if self.bom {
+            bytes.extend_from_slice(BOM);
+        }
+        bytes.extend_from_slice(updated.as_bytes());
+        Ok(bytes)
+    }
+
     /// The file's `[name]` table merged over `defaults` by v0.4.0's rules, with 1.0's one change: an unknown key
     /// is a notice and is left out of the result instead of failing the read.
     ///
