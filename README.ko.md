@@ -19,14 +19,14 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성합니다.** Git 프로젝트를 열고 **팀 워크플로**에서 설계·구현·리뷰·수정을 맡을 에이전트를 고른 뒤 프로젝트 규칙을 동기화합니다.
 
-**OAH 데스크톱 v1.6.2 다운로드**
+**OAH 데스크톱 v1.7.0 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/OAH_1.6.2_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/OAH_1.6.2_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/OAH_1.7.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/OAH_1.7.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.2) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/SHA256SUMS) · [소스 CLI](#소스-cli)
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.0) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-ko-dark.svg">
@@ -34,6 +34,12 @@
 </picture>
 
 [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.6.0 화면을 보며 따라 할 수 있습니다.
+
+## v1.7.0 에이전트 확인 및 업데이트
+
+- **에이전트**에서 Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Antigravity, Cursor 중 하나를 고릅니다. 기능 표에서 항목별 **확인** 또는 **이 컴퓨터에서 8개 모두 확인**을 누르면 해당 기능의 결과와 확인할 수 없는 이유가 표시됩니다.
+- 설치 방법을 지원하는 에이전트는 **설치**를 눌러 설치할 수 있습니다. 설치된 에이전트는 새 버전이 있을 때 **업데이트**를 선택할 수 있고, 완료 후 실제 설치 버전을 확인합니다.
+- 모델 목록을 불러온 뒤 원하는 모델을 고릅니다. OAH에서 모델 설정을 지원하는 에이전트는 저장 결과를 화면에서 확인할 수 있습니다.
 
 ## v1.6.2 Jev 수정 사항
 
@@ -52,7 +58,7 @@
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.6.2 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.7.0 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
@@ -194,18 +200,18 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/open-agent-harness-v1.6.2.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.2/open-agent-harness-v1.6.2.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/open-agent-harness-v1.7.0.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/open-agent-harness-v1.7.0.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.6.2
+oah 1.7.0
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기
@@ -254,7 +260,7 @@ oah skills install ponytail --project --target codex
 `oah skills update --project --check`로 갱신할 내용을 확인하고 `oah skills update --project`로 프로젝트가 추적하는
 OAH 툴킷 사본을 갱신한다. 설치 대상은 `claude`, `codex`, `both`다. [툴킷 명령](docs/ko/toolkit.md#명령)
 
-v1.6.2에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스트 프로필이 없다. `oah skills select --needs FILE --review REVIEW_ID`에
+v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스트 프로필이 없다. `oah skills select --needs FILE --review REVIEW_ID`에
 쓰는 파일을 `oah skills find --task`로 만들려면 해당 프로필이 필요하다.
 [관리형 전달 요구 사항](docs/ko/skills-and-capabilities.md#필수-관리-전달)
 
