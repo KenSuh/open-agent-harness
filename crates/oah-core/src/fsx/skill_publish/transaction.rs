@@ -443,6 +443,8 @@ impl Generation {
     }
 }
 
+/// The verified acquisition at the live name, or `None` when OAH holds nothing there: no history, or a finished
+/// history whose live folder was removed, checked as a write would build on it.
 pub(super) fn installed(
     root: &Dir,
     state_dir: &[&str],
@@ -461,7 +463,15 @@ pub(super) fn installed(
     };
     let pending = matches!(gen_record.phase, Phase::Pending { .. });
     let result = (|| {
-        let live = scope.live_tree()?.ok_or(PublishError::Changed)?;
+        let Some(live) = scope.live_tree()? else {
+            return match gen_record.phase {
+                Phase::Unstaged { published, backup } => {
+                    gen_record.verify_vacant_history(published, backup)?;
+                    Ok(None)
+                }
+                Phase::Pending { .. } => Err(PublishError::Changed),
+            };
+        };
         let record = &gen_record.record;
         let acquisition = if *live.id() == record.next.directory {
             &record.next

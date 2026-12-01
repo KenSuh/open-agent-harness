@@ -400,6 +400,8 @@ pub enum ProjectSkillError {
     ProjectChanged,
     HomeScope,
     HomeUnverified,
+    /// The review was checked under another license list than this project's.
+    LicensePolicy,
     Publish(Arc<PublishError>),
 }
 
@@ -410,6 +412,7 @@ impl Coded for ProjectSkillError {
             Self::ProjectChanged => codes::PROJECT_CHANGED,
             Self::HomeScope => "OAH_SKILL_HOME_SCOPE",
             Self::HomeUnverified => "OAH_SKILL_HOME_UNVERIFIED",
+            Self::LicensePolicy => "OAH_SKILL_INSTALL_BLOCKED",
             Self::Publish(error) => error.code(),
         }
     }
@@ -422,6 +425,9 @@ impl Coded for ProjectSkillError {
             Self::ProjectChanged => "The selected project changed.",
             Self::HomeScope => "The home folder cannot be used for a project skill install.",
             Self::HomeUnverified => "OAH could not distinguish the project from your home folder.",
+            Self::LicensePolicy => {
+                "This review used another license list than this project's. Review the skill again with this project open to install it here."
+            }
             Self::Publish(error) => match error.as_ref() {
                 Publish::Unsupported => "This filesystem cannot publish project skills safely.",
                 Publish::UnsafePath => "The skill destination contains an unsafe path component.",
@@ -471,12 +477,19 @@ impl From<ProjectSkillError> for Error {
 #[derive(Debug, Clone)]
 pub enum UserSkillError {
     HomeUnverified,
+    /// The review was checked under another license list than OAH's default one, which user skills use.
+    LicensePolicy,
     Publish(Arc<PublishError>),
 }
 
 impl UserSkillError {
     /// The hint shown under the message: the home folder's, else the code's usual hint.
     pub fn hint(&self) -> Option<&'static str> {
+        if let Self::LicensePolicy = self {
+            return Some(
+                "Your user skills use OAH's default license list whatever project is open.",
+            );
+        }
         Some(match self.code() {
             "OAH_SKILL_HOME_UNVERIFIED" | "OAH_SKILL_FS_IO" => {
                 "Check that your home folder is accessible, then try again."
@@ -502,6 +515,7 @@ impl Coded for UserSkillError {
     fn code(&self) -> &'static str {
         match self {
             Self::HomeUnverified => "OAH_SKILL_HOME_UNVERIFIED",
+            Self::LicensePolicy => "OAH_SKILL_INSTALL_BLOCKED",
             Self::Publish(error) => error.code(),
         }
     }
@@ -511,6 +525,9 @@ impl Coded for UserSkillError {
 
         let detail = match self {
             Self::HomeUnverified => "OAH could not find your home folder.",
+            Self::LicensePolicy => {
+                "This review used another license list than your user skills, which follow OAH's default list. Review the skill again with no project open to install it here."
+            }
             Self::Publish(error) => match error.as_ref() {
                 Publish::Unsupported => "This filesystem cannot publish user skills safely.",
                 Publish::UnsafePath => {

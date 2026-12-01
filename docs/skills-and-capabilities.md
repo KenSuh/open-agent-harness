@@ -379,7 +379,10 @@ To install, choose a place and an agent. The panel shows the folder before you c
 
 Other agents that read `~/.agents/skills` can load a skill installed there for Codex. Desktop installs for Claude Code
 and Codex, whose skills folders OAH can check, and names any other installed agent with that reason. A place is offered
-when the review lists the agent as compatible and the folder is empty or already holds this review. In your user skills,
+when the review lists the agent as compatible and the folder is empty, as it is again after **Remove…** in Installed,
+or already holds this review. A review is checked under the license list of the project open at the time, or under
+OAH's default list when no project is open. It installs only where the same list applies, and your user skills always
+use the default list, so the panel says which review a place needs. In your user skills,
 an older OAH install from the same source is replaced after you confirm the update; a project copy is updated from
 **Installed**. OAH never replaces a folder it did not install. It writes only in the chosen skills folder and in its own
 records, `~/.oah/user-skills-v1` for your user skills and `.oah/project-skills-v1` in a project. It copies only the

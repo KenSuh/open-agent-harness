@@ -974,6 +974,11 @@ export const ko = {
   "GitHub reports no commit on the default branch of this repository": "GitHub에 따르면 이 저장소의 기본 브랜치에 커밋이 없습니다.",
   "The named review could not be found. Review the skill again.": "지정한 검토를 찾지 못했습니다. 스킬을 다시 검토하세요.",
   "Acknowledge the warnings for this review before continuing": "계속하기 전에 이 검토의 경고를 확인하세요.",
+  "This review used another license list than your user skills, which follow OAH's default list. Review the skill again with no project open to install it here.":
+    "이 검토는 사용자 스킬과 다른 라이선스 목록을 따랐습니다. 사용자 스킬은 OAH 기본 목록을 따르므로, 여기에 설치하려면 프로젝트를 열지 않은 상태에서 스킬을 다시 검토하세요.",
+  "This review used another license list than this project's. Review the skill again with this project open to install it here.":
+    "이 검토는 이 프로젝트와 다른 라이선스 목록을 따랐습니다. 여기에 설치하려면 이 프로젝트를 연 상태에서 스킬을 다시 검토하세요.",
+  "Your user skills use OAH's default license list whatever project is open.": "사용자 스킬은 어떤 프로젝트를 열었든 OAH 기본 라이선스 목록을 따릅니다.",
 } as const satisfies Record<string, string>;
 
 /**

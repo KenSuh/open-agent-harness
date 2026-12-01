@@ -13,7 +13,11 @@ use crate::paths;
 use crate::review::delivery::{
     DeliveryError, GitHubSkillSource, ReviewApproval, ReviewedSkillPayload, authorize,
 };
-use crate::review::{Store, record::ReviewStatus};
+use crate::review::{
+    Store,
+    gate::{GateDecision, ReasonKind},
+    record::{ReviewStatus, policy_digest},
+};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -108,7 +112,16 @@ pub fn apply_project_skill(
             review_id: &req.review_id,
             acknowledge_warnings: req.acknowledge_warnings,
         },
-    )?;
+    )
+    .map_err(|error| {
+        delivery_refusal(
+            error,
+            &store,
+            &req.review_id,
+            &allow,
+            ProjectSkillError::LicensePolicy,
+        )
+    })?;
     let leaf = SkillLeaf::new(payload.name())?;
     let binding = ReviewBinding {
         repo: payload.source().repo().to_owned(),
@@ -220,7 +233,16 @@ pub fn apply_user_skill(
             review_id: &req.review_id,
             acknowledge_warnings: req.acknowledge_warnings,
         },
-    )?;
+    )
+    .map_err(|error| {
+        delivery_refusal(
+            error,
+            &store,
+            &req.review_id,
+            &allow,
+            UserSkillError::LicensePolicy,
+        )
+    })?;
     let leaf = SkillLeaf::new(payload.name()).map_err(UserSkillError::from)?;
     let binding = binding_of(&payload);
     let previous = req
@@ -289,6 +311,37 @@ pub fn apply_user_skill(
     Ok(ApplyProjectSkillDto { status, review_id })
 }
 
+/// A delivery refusal as this place reports it. A block that is only the license row's policy mismatch becomes
+/// `policy`, which says how to get a review checked under this place's license list.
+fn delivery_refusal(
+    error: DeliveryError,
+    store: &Store,
+    review_id: &str,
+    allow: &[String],
+    policy: impl Into<Error>,
+) -> Error {
+    match error {
+        DeliveryError::Blocked(decision) if policy_only(store, review_id, allow, &decision) => {
+            policy.into()
+        }
+        error => error.into(),
+    }
+}
+
+/// Whether a block is only the license row's policy mismatch: the stored review names another license list than
+/// `allow` and nothing else blocks it, so a review checked under `allow` would clear it.
+fn policy_only(store: &Store, review_id: &str, allow: &[String], decision: &GateDecision) -> bool {
+    decision
+        .reasons
+        .iter()
+        .filter(|reason| reason.kind.blocks())
+        .all(|reason| reason.kind == ReasonKind::License)
+        && matches!(
+            store.review(review_id),
+            Ok(Some(review)) if review.policy_digest != policy_digest(allow)
+        )
+}
+
 /// The pinned root a destination is read through.
 #[derive(Clone, Copy)]
 enum Root<'a> {
@@ -320,6 +373,14 @@ impl Root<'_> {
         match self {
             Root::User(_) => UserSkillError::from(error).into(),
             Root::Project(_) => ProjectSkillError::from(error).into(),
+        }
+    }
+
+    /// The refusal of a review checked under another license list than this place uses.
+    fn policy_refusal(self) -> Error {
+        match self {
+            Root::User(_) => UserSkillError::LicensePolicy.into(),
+            Root::Project(_) => ProjectSkillError::LicensePolicy.into(),
         }
     }
 }
@@ -420,7 +481,8 @@ fn destination(
             | DeliveryError::IncompatibleTarget(_)
             | DeliveryError::UnsupportedTarget(_)),
         ) => {
-            row.reason = Some(Error::from(refusal).to_dto(ctx.env));
+            let refusal = delivery_refusal(refusal, store, review_id, allow, root.policy_refusal());
+            row.reason = Some(refusal.to_dto(ctx.env));
             return Ok(row);
         }
         Err(error) => return Err(error.into()),
