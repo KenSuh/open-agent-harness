@@ -78,10 +78,10 @@ class HermeticScenariosTest(unittest.TestCase):
                                              (dataclasses.replace(targets[0], path=targets[0].path.replace('/', '\\')),))
                             stat = targets[0]
                             self.assertEqual((stat.operation, stat.site, stat.phase),
-                                             ('stat', 'runs.py:_contained_path:538', 'after-runner'))
+                                             ('stat', checks.CONTAINMENT_LINK_SITE, 'after-runner'))
                             for wrong in (dataclasses.replace(stat, operation='read'),
                                           dataclasses.replace(stat, phase='before'),
-                                          dataclasses.replace(stat, site='runs.py:_contained_path:525'),
+                                          dataclasses.replace(stat, site='runs.py:_contained_path:1'),
                                           dataclasses.replace(stat, chain=tuple(part for part in stat.chain
                                               if part != 'runs.py:_write_result')),
                                           dataclasses.replace(stat, chain=tuple(part for part in stat.chain
