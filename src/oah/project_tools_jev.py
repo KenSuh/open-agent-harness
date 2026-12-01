@@ -297,11 +297,11 @@ class DeviceApproval:
                 return rerank.DEVICE_STATE
             if state == DISABLED:
                 return rerank.REVOKED
-            if record["destination"] != {"url": url, "key_name": key_name, "model": model}:
-                return rerank.STALE
             approved = record["scopes"]
             if any(scope not in approved for scope in scopes):
                 return rerank.NO_CONSENT
+            if record["destination"] != {"url": url, "key_name": key_name, "model": model}:
+                return rerank.STALE
             if any(scope not in POLICIES or approved[scope] != policy_digest(scope) for scope in scopes):
                 return rerank.STALE
             return rerank.GRANTED
@@ -400,7 +400,8 @@ def prepare(root: pathlib.Path | str, *, scopes: Iterable[str] = ("impact",),
             "scopes": [_scope_preview(scope) for scope in wanted], "token": _token(found, target, wanted)}
 
 
-def enable(root: pathlib.Path | str, *, token: str, env: Mapping[str, str] | None = None) -> dict:
+def enable(root: pathlib.Path | str, *, token: str, env: Mapping[str, str] | None = None,
+           official_only: bool = False) -> dict:
     """Record the approval a `prepare` preview described. The scopes in the token replace any recorded before."""
     match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
     wanted = tuple(match.group(1).split(",")) if match else ()
@@ -413,7 +414,7 @@ def enable(root: pathlib.Path | str, *, token: str, env: Mapping[str, str] | Non
     target, problem = _destination(found)
     if target is None:
         return _refused(problem)
-    if target["kind"] != typesafe.OFFICIAL and wanted != ("impact",):
+    if target["kind"] != typesafe.OFFICIAL and (official_only or wanted != ("impact",)):
         return _refused(rerank.DESTINATION)
     if not hmac.compare_digest(token, _token(found, target, wanted)):
         return _refused(PREVIEW_CHANGED)
@@ -526,7 +527,8 @@ TOKEN_LIMIT = 512  # bytes of the token line a caller hands over
 
 def dispatch(argv: Sequence[str], *, stdin: object = None, env: Mapping[str, str] | None = None,
              store: secrets.Keychain | None = None,
-             transport: Callable[..., object] | None = None) -> tuple[int, dict]:
+             transport: Callable[..., object] | None = None,
+             official_only: bool = False) -> tuple[int, dict]:
     """(exit code, result) of one call from a packaged entry. It prints nothing and reports a failure as a word.
 
         status       --root <folder>
@@ -561,7 +563,7 @@ def dispatch(argv: Sequence[str], *, stdin: object = None, env: Mapping[str, str
             elif command == "prepare":
                 result = prepare(root, scopes=scopes or ("impact",), env=env)
             elif command == "enable":
-                result = enable(root, token=_handed(stdin), env=env)
+                result = enable(root, token=_handed(stdin), env=env, official_only=official_only)
             elif command == "disable":
                 result = disable(root, env=env)
             elif command == "key-state":

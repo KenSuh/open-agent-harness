@@ -69,12 +69,12 @@ def _simple_jev(value: dict[str, Any]) -> dict[str, Any]:
     return {"ok": value.get("ok") is True, "status": status if isinstance(status, str) and _STATUS.fullmatch(status) else "error"}
 
 
-def _json_input(stream: BinaryIO, *, allow_empty: bool = False) -> dict[str, Any]:
+def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None) -> dict[str, Any]:
     body = stream.read(INPUT_LIMIT + 1)
     if len(body) > INPUT_LIMIT:
         raise ValueError("request too large")
-    if allow_empty and not body:
-        return {}
+    if default is not None and not body:
+        return default
     value = json.loads(body)
     if not isinstance(value, dict):
         raise ValueError("an object is required")
@@ -86,15 +86,15 @@ def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]
     if action in _JEV_PROJECT_ACTIONS:
         args += ["--root", os.fspath(root)]
     if action == "prepare":
-        request = _json_input(stream, allow_empty=True)
-        if request:
-            scopes = request.get("scopes")
-            if (request.keys() != {"scopes"} or not isinstance(scopes, list) or not 1 <= len(scopes) <= len(jev.POLICIES)
-                    or any(not isinstance(scope, str) or scope not in jev.POLICIES for scope in scopes)):
-                return {"ok": False, "status": "scope"}
-            for scope in scopes:
-                args.extend(("--scope", scope))
-    code, value = jev.dispatch(args, stdin=stream, env={} if action in ("key-state", "test") else None)
+        request = _json_input(stream, default={"scopes": ["impact"]})
+        scopes = request.get("scopes")
+        if (request.keys() != {"scopes"} or not isinstance(scopes, list) or not 1 <= len(scopes) <= len(jev.POLICIES)
+                or any(not isinstance(scope, str) or scope not in jev.POLICIES for scope in scopes)
+                or len(scopes) != len(set(scopes))):
+            return {"ok": False, "status": "scope"}
+        for scope in scopes:
+            args.extend(("--scope", scope))
+    code, value = jev.dispatch(args, stdin=stream, env={} if action in ("key-state", "test") else None, official_only=True)
     if code == 2:
         raise ValueError("invalid Jev request")
     if action == "status":

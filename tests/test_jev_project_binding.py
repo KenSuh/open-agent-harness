@@ -245,6 +245,26 @@ class BindingTest(ProjectFixture):
                                  UNAPPROVED)
                 self.assertEqual((store.calls, provider.seen), ([], []))
 
+    def test_desktop_prepare_refuses_a_missing_or_duplicate_selection(self) -> None:
+        with mock.patch.dict("os.environ", self.projects.unkeyed, clear=True):
+            legacy = run_jev("prepare", self.projects.here, io.BytesIO())
+            self.assertEqual([scope["scope"] for scope in legacy["scopes"]], ["impact"])
+            for body in (b"{}", b'{"scopes": ["impact", "impact"]}'):
+                with self.subTest(body=body):
+                    self.assertEqual(run_jev("prepare", self.projects.here, io.BytesIO(body)),
+                                     {"ok": False, "status": "scope"})
+
+    def test_desktop_enable_refuses_a_custom_destination_token_from_the_cli(self) -> None:
+        write_config(self.projects.here, url=ELSEWHERE, key_name=OTHER_NAME)
+        preview = jev.prepare(self.projects.here, env=self.projects.unkeyed)
+        self.assertTrue(preview["ok"])
+        token = (preview["token"] + "\n").encode("ascii")
+        with mock.patch.dict("os.environ", self.projects.unkeyed, clear=True):
+            self.assertEqual(run_jev("enable", self.projects.here, io.BytesIO(token)),
+                             {"ok": False, "status": "destination"})
+            self.assertEqual(run_jev("status", self.projects.here, io.BytesIO())["scopes"], [])
+        self.assertTrue(jev.enable(self.projects.here, token=preview["token"], env=self.projects.unkeyed)["ok"])
+
     def test_desktop_grant_lets_only_the_selected_feature_use_the_saved_key(self) -> None:
         with mock.patch.dict("os.environ", self.projects.unkeyed, clear=True):
             for scope, entry in (("skills", "score"), ("difficulty", "advise"), ("model", "choose_model")):

@@ -384,6 +384,7 @@ class ConsentTest(DeviceCase):
     def test_a_changed_destination_or_policy_makes_the_approval_stale(self) -> None:
         self.approve("impact")
         self.assertEqual(self.verdict(model="jev-other"), rerank.STALE)
+        self.assertEqual(self.verdict("skills", model="jev-other"), rerank.NO_CONSENT)
         self.assertEqual(self.verdict(url=ELSEWHERE, key_name=OTHER_NAME), rerank.STALE)
         write_config(self.repo, model="jev-other")
         status = jev.status(self.repo, env=self.env)

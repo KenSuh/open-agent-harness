@@ -63,7 +63,13 @@ impl ProjectTools {
             JevInput::Prepare {
                 scopes: Some(scopes),
             } => {
-                if scopes.is_empty() || scopes.len() > 4 {
+                if scopes.is_empty()
+                    || scopes.len() > 4
+                    || scopes
+                        .iter()
+                        .enumerate()
+                        .any(|(index, scope)| scopes[..index].contains(scope))
+                {
                     return Err(RunnerError::Request);
                 }
                 selection = serde_json::to_vec(&serde_json::json!({ "scopes": scopes }))
