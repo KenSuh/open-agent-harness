@@ -111,7 +111,8 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 
 프로젝트 카드에 **OAH 0.4 형식의 설정 파일**이 표시되면 **팀 워크플로**에서 **설정 업그레이드 후 동기화**를
 누른다. 앱은 원본을 `.oah/config.toml.v0.4.bak`에 보관하고 규칙을 동기화한다. 동봉 CLI에서는
-`oah project-tools plan`으로 미리 본 뒤, 표시된 지문을 넣어 `oah rules sync --approve-upgrade SHA256`을 실행한다.
+`oah sections show --json`으로 호환성 안내와 `config_sha256`을 확인한 뒤, 그 지문을
+`oah rules sync --approve-upgrade SHA256`에 넣어 실행한다.
 
 ### 프로젝트 도구 설정하기
 

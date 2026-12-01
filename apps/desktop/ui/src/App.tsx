@@ -334,7 +334,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
                     transport={transport} projectId={project.id} agents={agentRows}
-                    onConfigUpgraded={c.readProject}
+                    onConfigUpgraded={c.notifyConfigUpgrade}
                     onOpenExplore={() => setView({ page: "explore" })} />
                 ) : (
                   <NoProject

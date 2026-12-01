@@ -35,7 +35,7 @@ pub fn command() -> Command {
                     Arg::new("approve-upgrade")
                         .long("approve-upgrade")
                         .value_name("SHA256")
-                        .help("Upgrade a legacy config first, using the fingerprint from the project tools preview"),
+                        .help("Approve the legacy config upgrade with config_sha256 from 'oah sections show --json'"),
                 )
                 .arg(json_flag()),
         )

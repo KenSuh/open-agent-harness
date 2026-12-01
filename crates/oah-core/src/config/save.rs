@@ -635,11 +635,24 @@ fn tools_plan_id(
 /// `config.toml` are read without following a link, a junction or another reparse point; one of those, or a
 /// non-regular entry, is `OAH_FILE_IO`. A file that cannot be read as a valid configuration, including its tools
 /// tables, is `OAH_CONFIG_INVALID`: OAH does not edit what it cannot read. A v0.4.0 file is planned as its
-/// one-way upgrade even without settings edits, with the warning to approve and the state of its backup.
+/// one-way upgrade, with the warning to approve and the state of its backup.
 pub fn plan_tools_save(
     binding: &ToolsBinding,
     changes: &[ToolsChange],
 ) -> Result<ToolsPlan, ConfigError> {
+    plan_tools(binding, ToolsSave::Settings(changes))
+}
+
+pub(crate) fn plan_legacy_upgrade(binding: &ToolsBinding) -> Result<ToolsPlan, ConfigError> {
+    plan_tools(binding, ToolsSave::Upgrade)
+}
+
+enum ToolsSave<'a> {
+    Settings(&'a [ToolsChange]),
+    Upgrade,
+}
+
+fn plan_tools(binding: &ToolsBinding, save: ToolsSave<'_>) -> Result<ToolsPlan, ConfigError> {
     let root = bound_root(&binding.project_id, &binding.root)?;
     let folder = root_identity(&root);
     let snapshot = read_bound_config(&root)?;
@@ -648,7 +661,7 @@ pub fn plan_tools_save(
         root,
         &folder,
         snapshot,
-        changes,
+        save,
         plan_backup,
     )?;
     if plan.after.is_some() {
@@ -684,9 +697,13 @@ fn build_tools_plan(
     root: PathBuf,
     folder: &str,
     snapshot: ProjectConfig,
-    changes: &[ToolsChange],
+    save: ToolsSave<'_>,
     backup: impl FnOnce(&Path, &[u8]) -> Result<BackupPlan, ConfigError>,
 ) -> Result<ToolsPlan, ConfigError> {
+    let (changes, upgrade_legacy): (&[ToolsChange], _) = match save {
+        ToolsSave::Settings(changes) => (changes, false),
+        ToolsSave::Upgrade => (&[], true),
+    };
     let file = snapshot.file();
     let current = ProjectTools::read(file)?;
     let (edits, kept) = tools::edits_for(file.where_(), &current, changes)?;
@@ -707,7 +724,7 @@ fn build_tools_plan(
             ));
         }
     }
-    let save = plan_edits(&snapshot, &edits, true)?;
+    let save = plan_edits(&snapshot, &edits, upgrade_legacy)?;
     let (tools_after, key_changes) = match &save.bytes {
         None => (current.clone(), Vec::new()),
         Some(bytes) => {
@@ -796,10 +813,27 @@ fn build_tools_plan(
 ///
 /// Where the folder cannot be bound the save is refused with `OAH_FILE_IO` and nothing is written: on a volume
 /// that is not local APFS (macOS) or fixed NTFS (Windows), and on other systems.
-#[cfg(any(target_os = "macos", windows))]
 pub fn apply_tools_save(
     binding: &ToolsBinding,
     changes: &[ToolsChange],
+    approval: &ToolsApproval,
+    lock: LockOptions,
+) -> Result<SaveOutcome, ConfigError> {
+    apply_tools(binding, ToolsSave::Settings(changes), approval, lock)
+}
+
+pub(crate) fn apply_legacy_upgrade(
+    binding: &ToolsBinding,
+    approval: &ToolsApproval,
+    lock: LockOptions,
+) -> Result<SaveOutcome, ConfigError> {
+    apply_tools(binding, ToolsSave::Upgrade, approval, lock)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn apply_tools(
+    binding: &ToolsBinding,
+    save: ToolsSave<'_>,
     approval: &ToolsApproval,
     lock: LockOptions,
 ) -> Result<SaveOutcome, ConfigError> {
@@ -831,7 +865,7 @@ pub fn apply_tools_save(
         root.clone(),
         &folder.root_identity(),
         snapshot,
-        changes,
+        save,
         |_, original| {
             check_entry(
                 &backup_file,
@@ -894,9 +928,9 @@ pub fn apply_tools_save(
 
 /// On a system where OAH cannot hold the project folder open, nothing is saved.
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn apply_tools_save(
+fn apply_tools(
     binding: &ToolsBinding,
-    _changes: &[ToolsChange],
+    _save: ToolsSave<'_>,
     _approval: &ToolsApproval,
     _lock: LockOptions,
 ) -> Result<SaveOutcome, ConfigError> {

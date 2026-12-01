@@ -10,8 +10,8 @@ use super::{ConfigPathRefusal, WorkflowError};
 use crate::app::{Ctx, agents_list};
 use crate::config::{
     AgentId, AssignmentSource, ConfigError, ConfigFile, Edit, Effective, Format, ProjectConfig,
-    SaveOutcome, Table, ToolsBinding, UPGRADE_WARNING, Value, apply_tools_save, backup_path,
-    plan_project_save, plan_tools_save, save_project,
+    SaveOutcome, Table, ToolsBinding, UPGRADE_WARNING, Value, apply_legacy_upgrade, backup_path,
+    plan_legacy_upgrade, plan_project_save, save_project,
 };
 use crate::dto::{
     AdvancedDto, AgentIdDto, AgentOptionDto, AgentStatusDto, BannerDto, ConfigFormatDto, DriftDto,
@@ -584,12 +584,19 @@ pub fn rules_check_at(
     Ok(rules_state(env, root, &config, agents))
 }
 
-fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<(), Error> {
+fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<bool, Error> {
+    let approved = Fingerprint::from_hex(approved_hash).ok_or_else(|| {
+        ConfigError::new(
+            crate::config::codes::INVALID,
+            "Use the lowercase config_sha256 shown in the upgrade preview.",
+        )
+    })?;
+    if read_config_source(root, ConfigPathPhase::BeforeWrite)?.format() == Format::Current {
+        return Ok(false);
+    }
     let binding = ToolsBinding::new(folder_id(root), root);
-    let plan = plan_tools_save(&binding, &[])?;
-    if plan.upgrade_warning().is_none()
-        || plan.before().map(Fingerprint::to_hex).as_deref() != Some(approved_hash)
-    {
+    let plan = plan_legacy_upgrade(&binding)?;
+    if plan.upgrade_warning().is_none() || plan.before() != Some(approved) {
         return Err(ConfigError::new(
             crate::config::codes::CHANGED,
             "The settings changed on disk. Reopen the upgrade notice and sync again.",
@@ -597,17 +604,20 @@ fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<(
         .into());
     }
     ctx.cancel.check()?;
-    let saved = apply_tools_save(&binding, &[], &plan.approve(true), LockOptions::default())?;
+    let saved = apply_legacy_upgrade(&binding, &plan.approve(true), LockOptions::default())?;
     record_config_save(ctx, root, &saved);
-    Ok(())
+    Ok(true)
 }
 
 /// `rules_sync` for the project at `root`. An approved config upgrade precedes rule writes. A stop after a
 /// successful write is reported in the result with `synced: false`.
 pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
     let agents = agents_list(ctx, Empty {})?;
-    let (config, config_backup) = if let Some(hash) = req.approve_upgrade.as_deref() {
-        upgrade_for_sync(ctx, root, hash)?;
+    let upgraded = match req.approve_upgrade.as_deref() {
+        Some(hash) => upgrade_for_sync(ctx, root, hash)?,
+        None => false,
+    };
+    let (config, config_backup) = if upgraded {
         (
             read_config_source(root, ConfigPathPhase::AfterWrite),
             Some(CONFIG_BACKUP_LABEL.to_string()),

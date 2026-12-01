@@ -138,30 +138,33 @@ export function useController(transport: Transport) {
   );
   const agents = useAgents(transport, agentNotify);
 
-  const applyProject = useCallback((project: ProjectDto | null, projectRevision: number | null) => {
+  const applyProject = useCallback((project: ProjectDto | null, projectRevision: number) => {
     // A new project ID (including A to B to A) is a new selection; a same-project refresh keeps its generation.
     if (projectRef.current?.id !== project?.id) {
       selectionRef.current += 1;
       setSelectionGeneration(selectionRef.current);
     }
     projectRef.current = project;
-    setProjectRead((previous) => ({ project, projectRevision: projectRevision ?? previous.projectRevision }));
+    setProjectRead({ project, projectRevision });
   }, []);
 
-  const readProject = useCallback((metadataOnlyFor?: string) => {
-    if (metadataOnlyFor !== undefined && projectRef.current?.id !== metadataOnlyFor) return;
+  const readProject = useCallback(() => {
     const revision = ++projectReads.current;
     transport.projectCurrent().then(
       (next) => {
-        if (revision !== projectReads.current) return;
-        if (metadataOnlyFor === undefined) applyProject(next, revision);
-        else if (next?.id === metadataOnlyFor) applyProject(next, null);
+        if (revision === projectReads.current) applyProject(next, revision);
       },
       (error) => {
         if (revision === projectReads.current) toastError(toErrorDto(error));
       },
     );
   }, [transport, applyProject, toastError]);
+
+  const notifyConfigUpgrade = useCallback((projectId: string, status: Pick<Toast, "level" | "text">) => {
+    if (projectRef.current?.id !== projectId) return;
+    pushToast(status);
+    readProject();
+  }, [pushToast, readProject]);
 
   /**
    * Follows one refresh task through a channel until its terminal event. A new start and a
@@ -399,7 +402,7 @@ export function useController(transport: Transport) {
     agents,
     reloadInfo: loadInfo,
     reloadSettings: loadSettings,
-    readProject,
+    notifyConfigUpgrade,
     openProject,
     startRefresh,
     cancelRefresh,

@@ -116,8 +116,8 @@ and places its helper in `bin/`. These bundled commands work with the desktop co
 
 If the project card shows **Settings file in the OAH 0.4 format**, open **Team Workflow** and choose
 **Upgrade settings and sync**. This keeps the original settings in `.oah/config.toml.v0.4.bak` and syncs
-the rules. From the bundled CLI, preview with `oah project-tools plan`, then run
-`oah rules sync --approve-upgrade SHA256` with the upgrade fingerprint shown in the preview.
+the rules. From the bundled CLI, `oah sections show --json` shows the upgrade warning and `config_sha256`.
+Use that fingerprint with `oah rules sync --approve-upgrade SHA256`.
 
 ### Configure project tools
 

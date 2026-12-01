@@ -235,7 +235,7 @@ describe("Team Workflow page (standalone test transport)", () => {
 
     expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { approve_upgrade: before.config_sha256 } }]);
     expect(document.querySelector("[data-config]")?.getAttribute("data-config")).toBe("current");
-    expect(document.querySelector(".workflow-status")?.textContent).toContain(backup);
+    expect(document.querySelector(".toast-stack")?.textContent).toContain(backup);
     expect(document.querySelector('[aria-label="Rules"] button')).toBeNull();
   });
 

@@ -35,6 +35,8 @@ type Pending = { kind: "stages"; req: StagesSetReq } | { kind: "preset"; req: Pr
 
 /** A short line under the banner after an action; errors keep their code and hint. */
 type Status = { level: "info" | "error"; text: string; hint?: string | null } | null;
+type ConfigUpgraded = (projectId: string, status: NonNullable<Status>) => void;
+const CONFIG_BACKUP = ".oah/config.toml.v0.4.bak";
 
 function optionLabel(option: AgentOptionDto, t: Translate): string {
   if (option.installed === false) return t("{name} (not installed)", { name: option.name });
@@ -186,7 +188,7 @@ function RulesTile({ rules, upgrade, onSync, busy }: {
       {upgrade ? (
         <p id={warningId}>
           {rich(t("Sync will upgrade the settings and keep the original at {backup}. The OAH 0.4 CLI cannot read the updated settings and can overwrite the rules."), {
-            backup: <code translate="no">.oah/config.toml.v0.4.bak</code>,
+            backup: <code translate="no">{CONFIG_BACKUP}</code>,
           })}
         </p>
       ) : null}
@@ -507,7 +509,7 @@ function RolePresets({
 function Assignments({ transport, projectId, onConfigUpgraded }: {
   transport: Transport;
   projectId: string;
-  onConfigUpgraded: (projectId: string) => void;
+  onConfigUpgraded: ConfigUpgraded;
 }) {
   const t = useT();
   const [page, setPage] = useState<PageLoad>({ status: "loading" });
@@ -601,10 +603,8 @@ function Assignments({ transport, projectId, onConfigUpgraded }: {
         project_id: projectId,
         input: approveUpgrade ? { approve_upgrade: approveUpgrade } : {},
       });
-      if (result.config_backup) onConfigUpgraded(projectId);
       const reason = `${result.error?.code ?? ""} ${result.error?.message ?? ""}`.trim();
-      setStatus(
-        result.synced
+      const feedback: NonNullable<Status> = result.synced
           ? {
               level: "info",
               text: result.config_backup
@@ -614,11 +614,20 @@ function Assignments({ transport, projectId, onConfigUpgraded }: {
           : {
               level: "error",
               text: t(result.config_backup ? "Project settings upgraded. Rule sync failed ({reason})." : "Rules not synced: {reason}", { reason }),
-            },
-      );
+            };
+      if (result.config_backup) onConfigUpgraded(projectId, feedback);
+      else setStatus(feedback);
     } catch (raw) {
       const error = toErrorDto(raw);
-      setStatus({ level: "error", text: `${error.code}: ${error.message}`, hint: error.hint });
+      if (error.code === "OAH_CONFIG_BACKUP_CONFLICT") {
+        setStatus({
+          level: "error",
+          text: t("A different backup already exists at {backup}. Move it to a different name and try again.", { backup: CONFIG_BACKUP }),
+          hint: error.code,
+        });
+      } else {
+        setStatus({ level: "error", text: `${error.code}: ${error.message}`, hint: error.hint });
+      }
     } finally {
       await load();
       setBusy(false);
@@ -1314,7 +1323,7 @@ export function TeamWorkflow({ transport, projectId, agents, onOpenExplore, onCo
   /** The whole roster the app knows, command-line tools and apps alike; empty before any check. */
   agents: readonly AgentStatusDto[];
   onOpenExplore: () => void;
-  onConfigUpgraded: (projectId: string) => void;
+  onConfigUpgraded: ConfigUpgraded;
 }) {
   const t = useT();
   return (

@@ -616,6 +616,45 @@ fn rules_sync_refuses_stale_approval_or_conflicting_backup_without_writing() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", windows))]
+fn a_rule_write_refusal_reports_the_completed_config_upgrade_and_keeps_the_backup() {
+    let big = format!("# Notes\n{}\n", "x".repeat(40 * 1024));
+    let project = Project::new(&[
+        (".oah/config.toml", LEGACY.as_bytes()),
+        ("AGENTS.md", big.as_bytes()),
+    ]);
+    let cancel = CancelToken::new();
+    let ctx = project.session.ctx(&cancel, &NoProgress);
+    let opened = app::project_open(&ctx, &project.root).unwrap();
+    let approve_upgrade = app::sections_show(&ctx, Empty {}).unwrap().config_sha256;
+
+    let done = app::rules_sync_for_project(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: opened.id,
+            input: RulesSyncReq { approve_upgrade },
+        },
+    )
+    .unwrap();
+
+    assert!(!done.synced);
+    assert_eq!(done.error.unwrap().code, "OAH_RULES_BUDGET");
+    assert_eq!(
+        done.config_backup.as_deref(),
+        Some(".oah/config.toml.v0.4.bak")
+    );
+    assert_eq!(
+        project.read(".oah/config.toml.v0.4.bak").unwrap(),
+        LEGACY.as_bytes()
+    );
+    assert_eq!(project.read("AGENTS.md").unwrap(), big.as_bytes());
+    assert_eq!(
+        app::sections_show(&ctx, Empty {}).unwrap().config_format,
+        ConfigFormatDto::Current
+    );
+}
+
+#[test]
 fn the_banner_takes_the_first_match_of_the_fixed_order() {
     let project = Project::new(&[(
         ".oah/config.toml",

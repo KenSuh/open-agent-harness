@@ -93,8 +93,11 @@ fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
     let machine = Machine::new();
     let config = machine.work().join(".oah/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let legacy = b"# v0.4 fixture\n[stages]\ninitial = \"claude\"\nreview = \"codex\"\ncorrection = \"codex\"\n\n[wiki]\ndir = \"docs/notes\"\n\n[impact]\nwiki_dirs = [\"docs/notes\"]\nrerank = true\n\n[rerank]\nenabled = true\nprovider = \"typesafe\"\n";
-    fs::write(&config, legacy).unwrap();
+    let unrelated = "[project_notes]\nowner_note = \"Keep this setting and comment\"  # Original\n";
+    let legacy = format!(
+        "# v0.4 fixture\n[stages]\ninitial = \"claude\"\nreview = \"codex\"\ncorrection = \"codex\"\n\n[wiki]\ndir = \"docs/notes\"\n\n[impact]\nwiki_dirs = [\"docs/notes\"]\nrerank = true\n\n[rerank]\nenabled = true\nprovider = \"typesafe\"\n\n{unrelated}"
+    );
+    fs::write(&config, &legacy).unwrap();
     assert!(machine.oah(&["rules", "sync"]).status.success());
     let before = json(&machine.oah(&["sections", "show", "--json"]));
     assert_eq!(before["config_format"], "legacy");
@@ -110,14 +113,15 @@ fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
         String::from_utf8_lossy(&migrated.stdout)
     );
     assert_eq!(tools["changes"], serde_json::json!([]));
-    assert_eq!(tools["upgrade"]["fingerprint"], hash);
+    assert_eq!(tools["upgrade"], serde_json::Value::Null);
     let synced = json(&migrated);
     assert_eq!(synced["synced"], true);
     assert_eq!(synced["config_backup"], ".oah/config.toml.v0.4.bak");
     assert_eq!(
         fs::read(machine.work().join(".oah/config.toml.v0.4.bak")).unwrap(),
-        legacy
+        legacy.as_bytes()
     );
+    assert!(fs::read_to_string(&config).unwrap().contains(unrelated));
 
     let after = json(&machine.oah(&["sections", "show", "--json"]));
     assert_eq!(after["config_format"], "current");
@@ -138,6 +142,12 @@ fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
     );
     let tree_after = tree(&machine.work());
     assert!(machine.oah(&["rules", "sync"]).status.success());
+    let retry = machine.oah(&["rules", "sync", "--approve-upgrade", hash, "--json"]);
+    assert!(retry.status.success(), "{:?}", retry);
+    let retry = json(&retry);
+    assert_eq!(retry["synced"], true);
+    assert_eq!(retry["written"], serde_json::json!([]));
+    assert_eq!(retry["config_backup"], serde_json::Value::Null);
     assert_eq!(tree(&machine.work()), tree_after);
 }
 

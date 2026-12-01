@@ -184,6 +184,7 @@ export const ko = {
   "Rules synced.": "규칙을 동기화했습니다.",
   "Project settings upgraded and rules synced. Backup saved at {backup}.": "프로젝트 설정을 업그레이드하고 규칙을 동기화했습니다. 원본은 {backup}에 보관했습니다.",
   "Project settings upgraded. Rule sync failed ({reason}).": "프로젝트 설정을 업그레이드했습니다. 규칙 동기화에 실패했습니다({reason}).",
+  "A different backup already exists at {backup}. Move it to a different name and try again.": "{backup}에 내용이 다른 백업이 이미 있습니다. 기존 백업의 이름을 바꾼 뒤 다시 시도하세요.",
   "Rules not synced: {reason}": "규칙을 동기화하지 못했습니다. 사유: {reason}",
   "Loading the team workflow…": "팀 워크플로를 불러오는 중…",
   "Workflow notices": "워크플로 알림",
