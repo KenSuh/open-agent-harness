@@ -104,7 +104,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     expect(has("Disable on this device")).toBe(true);
   });
 
-  it("shows as approved only what the enable answer saved", async () => {
+  it("does not confirm an enable reply that differs from the reviewed features", async () => {
     const t = createFakeTransport({ project: sampleProject });
     t.override.projectJevAction = async (req) =>
       req.input.kind === "enable"
@@ -115,9 +115,9 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     await click(box("model"));
     await click(button("Review Selected Features"));
     await click(button("Approve on This Device"));
-    expect(scopeState("impact")).toBe("granted");
-    expect(scopeState("model")).toBe("none");
-    expect(ticked()).toEqual(["impact"]);
+    expect(feedback()?.getAttribute("data-state")).toBe("refusal");
+    expect(panel()?.querySelector(".jev-scopes")).toBeNull();
+    expect(has("Read Jev Settings Again")).toBe(true);
   });
 
   it("changing the ticked features drops a pending preview, so it cannot be confirmed", async () => {

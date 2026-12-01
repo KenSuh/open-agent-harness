@@ -275,7 +275,7 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
   const custom = dest?.kind === "custom";
   const refused = dest !== undefined && dest.kind === "refused";
   // A custom or unusable destination stays refused here: nothing can be reviewed or approved for it.
-  const usable = status !== null && !custom && !refused;
+  const usable = status?.ok === true && dest?.kind === "official";
   const deviceKey = keys?.key_state?.device;
   return (
     <div className="tool-jev tool-settings" id="project-tool-jev-controls" data-phase={view.busy ?? "idle"} ref={panel} tabIndex={-1} role="group" aria-label={t("Jev on this device")} aria-busy={busy}>
@@ -338,7 +338,7 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
           <h4 id="jev-scopes-title">{t("Features this project may use")}</h4>
           <p id="jev-scopes-help" className="muted">
             {usable
-              ? t("Nothing is sent until you review what would be sent and approve it.")
+              ? t("Review the data each feature can send using the saved key.")
               : t("Approval is not offered while this destination is blocked.")}
           </p>
           {JEV_SCOPES.map((name) => {
@@ -408,10 +408,11 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
               const granted = JEV_SCOPES.filter((name) => saved.get(name) === "granted");
               const base = now.status ?? (status as JevEnvelope<"status">);
               const next = { ...base, consent: "enabled" as const, scopes: granted.map((scope) => ({ scope, state: "granted" as const })) };
-              if (granted.length === 0) {
+              const reviewed = (now.consentPreview?.scopes ?? []).map((scope) => scope.scope);
+              if (reviewed.length === 0 || !sameScopes(granted, reviewed)) {
                 return {
-                  consentPreview: null, status: { ...base, scopes: [] }, selected: [],
-                  outcome: { state: "refusal", text: t("The answer named no approved feature, so none is shown as approved. Read the settings again to check."), word: "enable-unconfirmed" },
+                  consentPreview: null, status: null, selected: [],
+                  outcome: { state: "refusal", text: t("The saved approvals could not be verified. Read Jev settings again."), word: "enable-unconfirmed" },
                 };
               }
               return {
@@ -440,7 +441,7 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
               <strong><CoreText text={scope.title ?? scope.scope} /></strong>
               <ul>
                 {(scope.sends ?? []).map((line) => <li key={line}>{t("Sends:")} <CoreText text={line} /></li>)}
-                {scope.labels && scope.labels.length > 0 ? <li>{t("Fields:")} <CoreText text={scope.labels.join(", ")} /></li> : null}
+                {(scope.labels ?? []).map((line) => <li key={line}><CoreText text={line} /></li>)}
                 {(scope.never ?? []).map((line) => <li key={line}>{t("Never:")} <CoreText text={line} /></li>)}
                 {Object.entries(scope.bounds ?? {}).map(([name, value]) => (
                   <li key={name}>{rich(t("Limit {name}:"), { name: <CoreText text={name} /> })} {value}</li>
