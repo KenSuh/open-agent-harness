@@ -275,7 +275,7 @@ fn inspect_setting(
         };
         let entries = config.as_array().ok_or(Reason::InvalidConfiguration)?;
         if entries.iter().all(valid_codex_skill_setting) {
-            return Ok(Some(true));
+            return Ok(Some(!entries.is_empty()));
         }
         return Err(Reason::InvalidConfiguration);
     }
@@ -476,13 +476,13 @@ fn valid_codex_skill_setting(value: &TomlValue) -> bool {
     let Some(table) = value.as_table() else {
         return false;
     };
-    table
-        .get("path")
-        .and_then(TomlValue::as_str)
-        .is_some_and(|path| !path.trim().is_empty())
+    table.len() == 2
         && table
-            .get("enabled")
-            .is_none_or(|enabled| enabled.as_bool().is_some())
+            .get("path")
+            .or_else(|| table.get("name"))
+            .and_then(TomlValue::as_str)
+            .is_some_and(|selector| !selector.trim().is_empty())
+        && table.get("enabled").and_then(TomlValue::as_bool).is_some()
 }
 
 fn valid_text(value: Option<&str>) -> Result<bool, Reason> {

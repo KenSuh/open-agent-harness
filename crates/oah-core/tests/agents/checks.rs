@@ -190,11 +190,31 @@ fn codex_native_skill_check_requires_structured_settings() {
             (State::Verified, Reason::SettingsVerified),
         ),
         (
+            "[[skills.config]]\nname = 'demo'\nenabled = false\n",
+            (State::Verified, Reason::SettingsVerified),
+        ),
+        (
+            "[skills]\nconfig = []\n",
+            (State::Unavailable, Reason::NoConfiguration),
+        ),
+        (
             "[skills]\nconfig = [true]\n",
             (State::Failed, Reason::InvalidConfiguration),
         ),
         (
             "[[skills.config]]\npath = 'demo/SKILL.md'\nenabled = 'false'\n",
+            (State::Failed, Reason::InvalidConfiguration),
+        ),
+        (
+            "[[skills.config]]\nname = 'demo'\n",
+            (State::Failed, Reason::InvalidConfiguration),
+        ),
+        (
+            "[[skills.config]]\npath = 'demo/SKILL.md'\nname = 'demo'\nenabled = false\n",
+            (State::Failed, Reason::InvalidConfiguration),
+        ),
+        (
+            "[[skills.config]]\nname = 'demo'\nenabled = false\nunknown = false\n",
             (State::Failed, Reason::InvalidConfiguration),
         ),
     ] {
