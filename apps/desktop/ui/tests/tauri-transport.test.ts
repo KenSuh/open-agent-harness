@@ -27,6 +27,22 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(createTauriTransport().applyProjectSkill(req)).rejects.toEqual({ code: "OAH_X", message: "no", hint: null });
   });
 
+  it("calls agent_maintenance with the agent, action and model under req, and capability checks through the agents probe", async () => {
+    invoke.mockResolvedValue({ state: "done", current_model: "provider/model-large" });
+    const t = createTauriTransport();
+    const req = { agent: "cursor" as const, action: "use-model" as const, model: "provider/model-large" };
+    expect(await t.agentMaintenance(req)).toEqual({ state: "done", current_model: "provider/model-large" });
+    expect(invoke.mock.calls).toEqual([["agent_maintenance", { req }]]);
+    invoke.mockReset();
+    invoke.mockResolvedValue("probe-1");
+    const probe = { agents: ["cursor" as const], focus: false, capability_checks: ["detect" as const, "sign_in" as const] };
+    await t.startAgentsProbe(probe, () => undefined);
+    expect(invoke.mock.calls[0]![0]).toBe("start_agents_probe");
+    expect(invoke.mock.calls[0]![1].req).toEqual(probe);
+    invoke.mockRejectedValue({ code: "OAH_X", message: "no", hint: null });
+    await expect(t.agentMaintenance(req)).rejects.toEqual({ code: "OAH_X", message: "no", hint: null });
+  });
+
   it("calls project_tools_status with the project id under req", async () => {
     const answer = { project_id: "p1", tools: [] };
     invoke.mockResolvedValue(answer);

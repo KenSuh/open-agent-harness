@@ -12,6 +12,7 @@ import { JevKeySettings } from "./jev-key-settings";
 import { LanguageSettings } from "./language-settings";
 import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
+import { createAgentWorkStore } from "./agentWork";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
 type Page = "explore" | "installed" | "team-workflow" | "project-tools" | "settings";
@@ -158,6 +159,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [view, setView] = useState<View>({ page: "explore" });
   // One per window: a run started under one project stays that project's while another project is open.
   const [mapRuns] = useState(createMapRuns);
+  // One per window: capability checks and install, update and model answers, kept per agent across card switches.
+  const [agentWork] = useState(createAgentWorkStore);
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
 
@@ -316,6 +319,9 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               onShowAll={() => setView({ page: "agents", agent: null })}
               onReload={agents.reload}
               onViewSkills={(agent) => setView({ page: "installed", skillsAgent: agent })}
+              store={agentWork}
+              transport={transport}
+              onVerify={(agent) => void agents.verifyAgent(agent)}
             />
           ) : (
             <section className="page" aria-labelledby="page-title">

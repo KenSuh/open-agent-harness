@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentMaintenanceResult,
   AgentStatusDto,
   AgentsChangedDto,
   AppInfoDto,
@@ -72,6 +73,7 @@ export function createTauriTransport(): Transport {
       channel.onmessage = onEvent;
       return call<TaskId>("start_agents_probe", req, { onEvent: channel });
     },
+    agentMaintenance: (req) => call<AgentMaintenanceResult>("agent_maintenance", req),
     startReview(req, onEvent) {
       const channel = new Channel<TaskEvent<ReviewResultDto>>();
       channel.onmessage = onEvent;

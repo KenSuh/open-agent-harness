@@ -711,6 +711,118 @@ strong.project-name {
   margin: 0;
 }
 
+/* The selected card's one prominent action: install, update, use the picked model, or check all rows. */
+.agent-primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* On-demand checks: the button and its answer sit beside the row's evidence, under "On this computer". */
+.capability-here .capability-evidence {
+  display: block;
+}
+
+.capability-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+
+.capability-result {
+  flex: 1 1 12em;
+  font-size: 13px;
+}
+
+.capability-result.mark-neutral {
+  color: var(--muted);
+}
+
+.capability-check-button {
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
+.capability-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.capability-actions p {
+  margin: 0;
+  flex: 1 1 18em;
+  font-size: 13px;
+}
+
+/* Install, update and model choice of the selected agent. */
+.agent-maintenance {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding: 8px 0 10px;
+}
+
+.agent-maintenance h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.agent-maintenance p {
+  margin: 0;
+}
+
+.maintenance-row {
+  display: grid;
+  gap: 6px;
+}
+
+.maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.maintenance-line[data-tone="bad"] {
+  color: var(--danger);
+}
+
+.maintenance-line[data-tone="good"] {
+  color: var(--good);
+}
+
+.model-choice {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.model-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.model-picker select {
+  max-width: 100%;
+}
+
+.install-host {
+  color: var(--muted);
+}
+
+/* A missing agent's row lines up with the installed rows above it, highlight included. */
+.not-installed li .roster-item {
+  margin-left: -10px;
+  width: calc(100% + 10px);
+}
+
 /* Team Workflow (M2-S1) */
 .team-workflow {
   display: grid;

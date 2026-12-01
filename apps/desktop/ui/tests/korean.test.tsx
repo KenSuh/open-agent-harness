@@ -322,6 +322,39 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "opencode checked").toEqual([]);
   });
 
+  it("Agents: capability checks, an update, the model list and an install", async () => {
+    await korean({ opened: true });
+    await press('.roster-item[data-agent="claude"]');
+    await flush();
+    expect(one('[data-fact="update"]').textContent).toBe("업데이트할 수 있습니다: 2.1.340(설치된 버전: 2.1.332).");
+    expect(one('[data-action="update"]').textContent).toBe("2.1.340(으)로 업데이트");
+    await press('[data-action="check-all"]');
+    await flush();
+    expect(one('[data-capability="sign_in"] .capability-result').textContent).toBe("확인 통과. 에이전트 자체 상태 확인이 로그인되어 있다고 알렸습니다.");
+    expect(one('[data-capability="hook_prompt"] .capability-result').textContent)
+      .toBe("여기서는 확인할 수 없음. 에이전트를 바꾸거나 실행하지 않고는 확인할 수 없습니다.");
+    expect(leftInEnglish(content()), "claude checked").toEqual([]);
+    await press('[data-action="update"]');
+    await flush();
+    expect(one('.model-choice [data-fact="current-model"]').textContent).toBe("현재 모델: provider/model-small");
+    expect(leftInEnglish(content()), "claude updated").toEqual([]);
+
+    await press('.roster-item[data-agent="gemini"]');
+    await flush();
+    await press('[data-capability="sign_in"] .capability-check-button');
+    await flush();
+    expect(one('[data-capability="sign_in"] .capability-result').textContent)
+      .toBe("여기서는 확인할 수 없음. 에이전트 설정에 로그인 방식이 지정되어 있습니다. 그것만으로 실제 로그인되었다고 볼 수는 없습니다.");
+    expect(leftInEnglish(content()), "gemini").toEqual([]);
+
+    await press('.roster-item[data-agent="cursor"]');
+    expect(one('article.agent-card[data-agent="cursor"] a.install-url').textContent).toBe("공식 다운로드 페이지 (cursor.com)");
+    await press('[data-action="install"]');
+    await flush();
+    expect(one('[data-fact="operation"]').textContent).toBe("설치 프로그램이 끝났습니다. 다시 확인해 이 컴퓨터에서 Cursor을(를) 찾았습니다: 1.0.0.");
+    expect(leftInEnglish(content()), "cursor installed").toEqual([]);
+  });
+
   it("Settings: the language choice and the Jev API key", async () => {
     await korean({ opened: true });
     await page("settings");
