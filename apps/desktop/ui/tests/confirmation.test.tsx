@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   checkResponse,
   confirmInstall,
+  confirmUserInstall,
   judgeUpdate,
   requestFor,
+  successMessage,
   updateBasis,
+  userWriteKey,
   writeKey,
   type Acquired,
   type Confirmation,
@@ -343,5 +346,64 @@ describe("The confirmation owner sends only a confirmation whose identity still 
     expect(o.api().acknowledged(confirmation)).toBe(false);
     await act(async () => o.api().apply(confirmation));
     expect(o.transport.applyRequests).toEqual([sentUpdate]);
+  });
+});
+
+describe("A confirmation for an agent's user skills folder", () => {
+  const userFolder = "~/.claude/skills/tidy";
+  const user = (result: ReviewResultDto = candidate, engine: "claude" | "codex" = "claude", replaces: string | null = null, generation = 1) => {
+    const confirmation = confirmUserInstall(generation, engine, engine === "claude" ? userFolder : "~/.agents/skills/tidy", result, replaces);
+    if (!confirmation) throw new Error("No user confirmation");
+    return confirmation;
+  };
+
+  it("names no project, has its own folder slot and builds the user request", () => {
+    const confirmation = user();
+    expect(confirmation.scope).toBe("user");
+    expect(confirmation.project).toBeNull();
+    expect(confirmation.destination).toBe(userWriteKey("claude", "tidy"));
+    expect(confirmation.destination).not.toBe(writeKey(sampleProject.id, "claude", "tidy"));
+    expect(requestFor(confirmation, false)).toEqual({ engine: "claude", review_id: "rec-new", expected_review_id: null, acknowledge_warnings: false });
+    expect(successMessage(confirmation, { status: "installed", review_id: "rec-new" })).toEqual(["Skill installed in your user skills."]);
+  });
+
+  it("keeps its identity under any project selection, and changes it with the engine, the candidate or the installed review", () => {
+    const confirmation = user();
+    expect(user(candidate, "claude", null, 7).key).toBe(confirmation.key);
+    expect(user(candidate, "codex").key).not.toBe(confirmation.key);
+    expect(user(withId(candidate, "rec-other")).key).not.toBe(confirmation.key);
+    expect(user(warned).key).not.toBe(confirmation.key);
+    expect(user(candidate, "claude", "rec-old").key).not.toBe(confirmation.key);
+    expect(install(selection, "claude", candidate).key).not.toBe(confirmation.key);
+  });
+
+  it("is an update only with the installed review named, and checks the answer for it", () => {
+    const updating = user(candidate, "claude", "rec-old");
+    expect(updating.operation).toBe("update");
+    expect(requestFor(updating, true)).toEqual({ engine: "claude", review_id: "rec-new", expected_review_id: "rec-old", acknowledge_warnings: true });
+    expect(checkResponse(updating, { status: "updated", review_id: "rec-new" })).toBeNull();
+    expect(checkResponse(updating, { status: "installed", review_id: "rec-new" })?.code).toBe("UI_APPLY_RESPONSE_MISMATCH");
+    expect(checkResponse(user(), { status: "updated", review_id: "rec-new" })?.code).toBe("UI_APPLY_RESPONSE_MISMATCH");
+    expect(successMessage(updating, { status: "updated", review_id: "rec-new" })).toEqual(["Updated {name}.", { name: "tidy" }]);
+  });
+
+  it("is not built for an engine the review does not list, a blocked review or a nameless one", () => {
+    expect(confirmUserInstall(1, "codex", "~/.agents/skills/tidy", { ...candidate, gate: { ...candidate.gate, compatible: ["claude"] } }, null)).toBeNull();
+    expect(confirmUserInstall(1, "claude", userFolder, { ...candidate, gate: { ...candidate.gate, result: "block" } }, null)).toBeNull();
+    expect(confirmUserInstall(1, "claude", userFolder, named(candidate, ""), null)).toBeNull();
+  });
+
+  it("is sent through apply_user_skill after a project change, with its own acknowledgement", async () => {
+    const o = await owner();
+    const confirmation = user(warned);
+    await act(async () => o.api().apply(confirmation));
+    expect(o.transport.userApplyRequests).toEqual([]);
+    await act(async () => o.api().acknowledge(confirmation, true));
+    o.projectRef.current = otherProject;
+    o.selectionRef.current = 2;
+    await act(async () => o.api().apply(confirmation));
+    expect(o.transport.userApplyRequests).toEqual([{ engine: "claude", review_id: "rec-new", expected_review_id: null, acknowledge_warnings: true }]);
+    expect(o.transport.applyRequests).toEqual([]);
+    expect(o.api().operations[confirmation.destination]?.phase).toBe("done");
   });
 });

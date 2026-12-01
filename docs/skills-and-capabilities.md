@@ -357,6 +357,35 @@ because the cache also keeps plugins you turned off and old versions. What it co
 Codex's plugin cache is not used until you turn the setting on, and even then oah cannot tell whether Codex has that
 plugin enabled.
 
+### Install a reviewed skill from Explore
+
+**Explore** reads three kinds of GitHub link and the `owner/repo/folder` shorthand.
+
+- A repository link, such as `https://github.com/owner/repo`, lists the skill folders at the default branch's
+  current commit. A single reviewable folder is reviewed at once. With several, or when the listing is cut short,
+  you choose a folder, and Explore says when the listing is incomplete.
+- A folder link (`…/tree/<ref>/<folder>`) or a `SKILL.md` link (`…/blob/<ref>/<folder>/SKILL.md`) reviews that folder.
+- The shorthand reviews that folder at the default branch.
+
+A link that names a branch, tag or commit is reviewed only when that name points to the default branch's current
+commit. Otherwise OAH says why and reviews nothing. Before you start, Explore shows how it read the link.
+
+To install, choose a place and an agent. The panel shows the folder before you confirm.
+
+| Place | Claude Code | Codex |
+|---|---|---|
+| This project only | `<project>/.claude/skills/<name>` | `<project>/.agents/skills/<name>` |
+| Your user skills (all projects) | `~/.claude/skills/<name>` | `~/.agents/skills/<name>` |
+
+Other agents that read `~/.agents/skills` can load a skill installed there for Codex. Desktop installs for Claude Code
+and Codex, whose skills folders OAH can check, and names any other installed agent with that reason. A place is offered
+when the review lists the agent as compatible and the folder is empty or already holds this review. In your user skills,
+an older OAH install from the same source is replaced after you confirm the update; a project copy is updated from
+**Installed**. OAH never replaces a folder it did not install. It writes only in the chosen skills folder and in its own
+records, `~/.oah/user-skills-v1` for your user skills and `.oah/project-skills-v1` in a project. It copies only the
+reviewed folder and its files, never the plugin or repository around it or a program the skill asks you to install,
+and it never runs the skill.
+
 ### Manage a skill already installed on your computer
 
 In the desktop app, open **Installed → Manage → Register Git source**. Paste a link to a GitHub skill

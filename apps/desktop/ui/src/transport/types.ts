@@ -29,6 +29,11 @@ import type {
   ReviewResultDto,
   ApplyProjectSkillDto,
   ApplyProjectSkillReq,
+  ApplyUserSkillReq,
+  DiscoverSkillsReq,
+  SkillCandidatesDto,
+  SkillDestinationDto,
+  SkillDestinationsReq,
   RulesSyncDto,
   RulesSyncReq,
   SettingsDto,
@@ -79,6 +84,12 @@ export interface Transport {
   registerSkillSource(req: RegisterSkillSourceReq): Promise<LinkedSkillSourceDto>;
   removeInstalledSkill(req: RemoveInstalledSkillReq): Promise<RemovedSkillDto>;
   applyProjectSkill(req: ApplyProjectSkillReq): Promise<ApplyProjectSkillDto>;
+  /** Lists a GitHub repository's skill folders; progress and the answer arrive on the channel, and nothing is stored. */
+  startSkillDiscovery(req: DiscoverSkillsReq, onEvent: (event: TaskEvent<SkillCandidatesDto>) => void): Promise<TaskId>;
+  /** Reads only: where a stored review can be installed, and why a destination cannot take it. */
+  skillDestinations(req: SkillDestinationsReq): Promise<SkillDestinationDto[]>;
+  /** Installs a stored review in the engine's user skills folder in the home folder. */
+  applyUserSkill(req: ApplyUserSkillReq): Promise<ApplyProjectSkillDto>;
   sectionsShow(req: WorkflowProjectReq): Promise<WorkflowDto>;
   stagesSet(req: WorkflowProjectReq<StagesSetReq>): Promise<StagesSetDto>;
   presetApply(req: WorkflowProjectReq<PresetApplyReq>): Promise<StagesSetDto>;

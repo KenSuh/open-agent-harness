@@ -138,11 +138,17 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
 ### 데스크톱에서 스킬 찾기, 설치, 갱신
 
 1. **스킬 폴더를 찾는다.** [OAH 툴킷 목록](docs/ko/toolkit.md)에서 저장소와 라이선스를 확인하거나, GitHub에서
-   `SKILL.md`가 들어 있는 폴더를 찾는다. Ponytail(MIT)을 써 보려면 **탐색**의 **GitHub skill folder**에
-   `dietrichgebert/ponytail/skills/ponytail`을 붙여 넣는다. `owner/repo/folder` 형식에서 `folder`는 저장소 안의 전체 폴더 경로다.
-2. **검토하고 설치한다.** **Review**를 누르면 출처와 고정된 커밋, 라이선스, 검토 결과를 볼 수 있다. 설치 가능한
-   스킬이면 설치할 프로젝트를 열거나 전환한 뒤, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
-   Claude Code는 `.claude/skills/`, Codex는 `.agents/skills/`를 쓴다. 경고가 있으면 읽고 확인한 뒤 **Confirm install**을 누른다.
+   `SKILL.md`가 들어 있는 폴더를 찾는다. Ponytail(MIT)을 써 보려면 **탐색**의 **GitHub 스킬 폴더 또는 링크**에
+   `dietrichgebert/ponytail/skills/ponytail`을 붙여 넣는다. GitHub 저장소, 스킬 폴더, `SKILL.md`의 링크를 붙여 넣어도 된다.
+   저장소 링크는 기본 브랜치의 현재 커밋에서 스킬 폴더를 찾고, 여러 개면 하나를 고르게 한다. 폴더를 직접 입력할 때는
+   `owner/repo/folder` 형식에서 `folder`에 저장소 안의 전체 폴더 경로를 쓴다.
+2. **검토하고 설치한다.** **검토**를 누르면 출처와 고정된 커밋, 라이선스, 검토 결과를 볼 수 있다. 설치 가능한
+   스킬이면 설치할 곳을 고른다. **이 프로젝트만**은 프로젝트를 열어야 하고, **내 사용자 스킬(모든 프로젝트)**은
+   프로젝트 없이도 고를 수 있다. 설치된 호환 에이전트를 골라 대상 경로를 확인한다. Claude Code는 프로젝트의
+   `.claude/skills/`나 홈 폴더의 `~/.claude/skills/`를, Codex는 `.agents/skills/`나 `~/.agents/skills/`를 쓴다.
+   `~/.agents/skills/`를 읽는 다른 에이전트도 그 스킬을 불러올 수 있다. OAH는 검토한 폴더만 복사하고 그 폴더를 둘러싼
+   플러그인이나 저장소는 설치하지 않는다. 경고가 있으면 읽고 확인한 뒤 **설치 확인**을 누른다.
+   [탐색에서 검토한 스킬 설치](docs/ko/skills-and-capabilities.md#탐색에서-검토한-스킬-설치)
 
    [![macOS용 OAH v1.5.0의 탐색 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토 통과 여부, MIT 라이선스, 고정된 커밋이 보인다.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **설치된 스킬과 갱신 여부를 확인한다.** **설치됨**에는 열어 둔 프로젝트와 사용자 폴더의 스킬이 각각 에이전트,

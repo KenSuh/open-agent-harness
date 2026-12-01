@@ -13,7 +13,7 @@ import type {
   TaskStateName,
   Theme,
 } from "./contract";
-import { successText } from "./confirmation";
+import { successMessage } from "./confirmation";
 import {
   i18nFor,
   languageChoiceOf,
@@ -108,7 +108,8 @@ export function useController(transport: Transport) {
   }, []);
 
   const notifySkill = useCallback(
-    (operation: CompletedOperation) => pushToast({ level: "info", text: successText(operation.confirmation, operation.result), operation }),
+    (operation: CompletedOperation) =>
+      pushToast({ level: "info", text: say.current(...successMessage(operation.confirmation, operation.result)), operation }),
     [pushToast],
   );
   const { confirmations, inventoryRevision } = useSkillConfirmations(

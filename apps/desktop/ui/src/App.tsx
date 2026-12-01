@@ -357,6 +357,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 )
               ) : page === "explore" ? (
                 <ExploreView
+                  transport={transport}
                   review={review}
                   project={project}
                   agents={agents.agents.status === "ready" ? agents.agents.value : null}

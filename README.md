@@ -144,11 +144,16 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 
 1. **Find a skill folder.** Browse the [OAH toolkit catalog](docs/toolkit.md) for repositories and licenses, or find
    a GitHub folder containing `SKILL.md`. In **Explore**, paste `dietrichgebert/ponytail/skills/ponytail` into
-   **GitHub skill folder** to try Ponytail (MIT). Use `owner/repo/folder`, with the full folder path within the repository.
+   **GitHub skill folder or link** to try Ponytail (MIT). You can also paste a GitHub link to a repository, a skill
+   folder or its `SKILL.md`. A repository link lists the skill folders at the default branch's current commit, and you
+   choose one when there are several. When you type a folder, use `owner/repo/folder` with the full folder path.
 2. **Review and install.** Select **Review** to see the source pinned to a commit, the license and the review decision.
-   To install an eligible skill, open or switch to the destination project. Choose an installed, compatible
-   agent and check the destination. Claude Code uses `.claude/skills/` and Codex uses `.agents/skills/` in the project.
-   Acknowledge any warnings, then select **Confirm install**.
+   To install an eligible skill, choose a place. **This project only** needs an open project, and **Your user skills
+   (all projects)** works without one. Choose an installed, compatible agent and check the destination. Claude Code uses
+   `.claude/skills/` in the project or `~/.claude/skills/` in your home folder. Codex uses `.agents/skills/` or
+   `~/.agents/skills/`, and other agents that read `~/.agents/skills/` can load the skill too. OAH copies only the reviewed
+   folder, not the plugin or repository around it. Acknowledge any warnings, then select **Confirm install**.
+   [Install a reviewed skill from Explore](docs/skills-and-capabilities.md#install-a-reviewed-skill-from-explore)
 
    [![OAH v1.5.0 Explore on macOS after reviewing the public Ponytail skill folder. The review passed, its MIT license is eligible and the source commit is pinned.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **Find installed copies and check for updates.** **Installed** shows copies in the open project and your user
