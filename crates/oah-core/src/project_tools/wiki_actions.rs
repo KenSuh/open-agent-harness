@@ -35,7 +35,7 @@ use crate::dto::{
     WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
     WorkflowProjectReq, rfc3339_utc,
 };
-use crate::error::{Error, ProjectSkillError};
+use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
 use crate::fsx::{Fingerprint, LockOptions, WriteReceipt};
 use crate::paths::Env;
@@ -789,6 +789,11 @@ fn pin_error(error: &ProjectSkillError) -> Error {
         ProjectSkillError::NoProject => WorkflowError::NoProject.into(),
         ProjectSkillError::ProjectChanged => WorkflowError::ProjectChanged.into(),
         ProjectSkillError::HomeScope | ProjectSkillError::HomeUnverified => WikiError::Home.into(),
+        ProjectSkillError::LicensePolicy => WikiError::Io {
+            path: root(),
+            detail: error.code().to_string(),
+        }
+        .into(),
         ProjectSkillError::Publish(error) => match error.as_ref() {
             PublishError::Unsupported => WikiError::Unsupported { path: root() },
             PublishError::UnsafePath | PublishError::Changed => WikiError::Unsafe { path: root() },

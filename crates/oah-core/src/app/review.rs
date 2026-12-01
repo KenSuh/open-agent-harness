@@ -82,10 +82,38 @@ pub fn review_key(req: &ReviewReq) -> TaskKey {
         Ok(spec) => format!("{}:{}", spec.locator, spec.paths.join(",")),
         Err(_) => format!("{repo:?}:{path:?}"),
     };
+    // A review of a named ref checks that ref, so it never joins a review of the folder without one.
+    let subject = match req.spec.reference.as_deref().filter(|name| *name != "HEAD") {
+        Some(reference) => format!("{subject}@{reference:?}"),
+        None => subject,
+    };
     TaskKey::exclusive(REVIEW, subject)
 }
 
-fn unsupported(detail: impl Into<String>) -> Error {
+/// The branch, tag or commit a pasted link named, or `None` for the default branch (`HEAD` or nothing). The
+/// collector requires it to be at the default branch's commit before it reads anything else. Only one plain name
+/// is accepted, so the request cannot reach another address.
+pub(super) fn named_reference(reference: Option<&str>) -> Result<Option<&str>, Error> {
+    let Some(name) = reference.filter(|name| *name != "HEAD") else {
+        return Ok(None);
+    };
+    let plain = !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with(['.', '-'])
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    if !plain {
+        return Err(unsupported(format!(
+            "{name:?} is not a branch, tag or commit name OAH can check; paste the default branch's link"
+        )));
+    }
+    Ok(Some(name))
+}
+
+pub(super) fn unsupported(detail: impl Into<String>) -> Error {
     Error::Review(ReviewFailed {
         error: ReviewError::SourceUnsupported(detail.into()),
         cause: None,
@@ -111,14 +139,11 @@ pub(super) fn license_allow(configured: &[String]) -> Cow<'_, [String]> {
 }
 
 /// Reviews `req.spec` at the default branch's commit, keeps the review and its snapshot under
-/// `OAH_HOME/state`, and returns the record with the gate's decision.
+/// `OAH_HOME/state`, and returns the record with the gate's decision. A branch, tag or commit the spec names must
+/// be at that same commit, or the review is refused as an unsupported source before any file is read.
 pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> {
     ctx.cancel.check()?;
-    if let Some(reference) = req.spec.reference.as_deref().filter(|name| *name != "HEAD") {
-        return Err(unsupported(format!(
-            "ref {reference:?} is not reviewed in this version; leave it out to review the default branch"
-        )));
-    }
+    let reference = named_reference(req.spec.reference.as_deref())?;
     if req.search_name.is_some() {
         return Err(unsupported(
             "a search name comes with a search result, which this version does not review; leave it out",
@@ -141,8 +166,9 @@ pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> 
         total: Some(2),
     });
     let transport = ctx.session.transport();
-    let collector =
-        GitHub::new(transport.as_ref(), Token::from_env(ctx.env)).with_cancel(ctx.cancel);
+    let collector = GitHub::new(transport.as_ref(), Token::from_env(ctx.env))
+        .with_cancel(ctx.cancel)
+        .with_reference(reference);
     let candidate = candidate();
     let request = ReviewRequest {
         repo: &req.spec.repo,
@@ -158,7 +184,10 @@ pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> 
             } else {
                 None
             };
-            Error::Review(ReviewFailed { error, cause })
+            match cause {
+                Some(cause) if cause.is_reference() => unsupported(cause.to_string()),
+                cause => Error::Review(ReviewFailed { error, cause }),
+            }
         }
         Failure::Store(error) => Error::ReviewStore(error),
     };

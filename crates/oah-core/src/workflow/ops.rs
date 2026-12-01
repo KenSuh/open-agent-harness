@@ -9,18 +9,19 @@ use super::status::{independence_breaks, status};
 use super::{ConfigPathRefusal, WorkflowError};
 use crate::app::{Ctx, agents_list};
 use crate::config::{
-    AgentId, AssignmentSource, ConfigFile, Edit, Effective, Format, ProjectConfig, Table,
-    UPGRADE_WARNING, Value, backup_path, plan_project_save, save_project,
+    AgentId, AssignmentSource, ConfigError, ConfigFile, Edit, Effective, Format, ProjectConfig,
+    SaveOutcome, Table, ToolsBinding, UPGRADE_WARNING, Value, apply_legacy_upgrade, backup_path,
+    plan_legacy_upgrade, plan_project_save, save_project,
 };
 use crate::dto::{
     AdvancedDto, AgentIdDto, AgentOptionDto, AgentStatusDto, BannerDto, ConfigFormatDto, DriftDto,
     Empty, NoticeDto, NoticeLevel, PlannedWriteDto, PresetApplyReq, RulesStateDto, RulesSyncDto,
-    RulesWriteDto, SectionDto, SignInDto, StageChangeReq, StagesSetDto, StagesSetReq, WorkflowDto,
-    WorkflowProjectReq,
+    RulesSyncReq, RulesWriteDto, SectionDto, SignInDto, StageChangeReq, StagesSetDto, StagesSetReq,
+    WorkflowDto, WorkflowProjectReq,
 };
 use crate::error::{Error, codes, hint_for};
 use crate::fsx::{self, Fingerprint, FsxError, LockOptions};
-use crate::paths::Env;
+use crate::paths::{Env, folder_id};
 use crate::plan::ItemStatus;
 use crate::rules::body::{AlwaysSkill, agent_name};
 use crate::rules::input::{ExpectedEntry, InspectedEntry, inspect_project_entry};
@@ -453,6 +454,16 @@ fn refresh_session(ctx: &Ctx<'_>, root: &Path) {
     }
 }
 
+fn record_config_save(ctx: &Ctx<'_>, root: &Path, saved: &SaveOutcome) {
+    if let Some(crate::config::Backup::Written(receipt)) = &saved.backup {
+        ctx.session.self_writes().record(receipt);
+    }
+    if let Some(receipt) = &saved.written {
+        ctx.session.self_writes().record(receipt);
+    }
+    refresh_session(ctx, root);
+}
+
 /// The one assignment operation (CONTRACTS C12) for the project at `root`.
 ///
 /// 1. Every named section must be in `sections.order` (`OAH_SECTION_UNKNOWN`, nothing written).
@@ -515,13 +526,7 @@ pub fn set_stages(
         check_config_publication_paths(root, plan.upgrade)?;
     }
     let saved = save_project(&snapshot, &edits, approval.as_ref(), LockOptions::default())?;
-    if let Some(crate::config::Backup::Written(receipt)) = &saved.backup {
-        ctx.session.self_writes().record(receipt);
-    }
-    if let Some(receipt) = &saved.written {
-        ctx.session.self_writes().record(receipt);
-    }
-    refresh_session(ctx, root);
+    record_config_save(ctx, root, &saved);
     let backup = saved.backup.as_ref().map(|_| {
         let name = backup_path(&path);
         format!(
@@ -579,21 +584,62 @@ pub fn rules_check_at(
     Ok(rules_state(env, root, &config, agents))
 }
 
-/// `rules_sync` for the project at `root`. A refusal before anything was written is the error; a stop after a
-/// write is reported in the result with `synced: false`.
-pub fn rules_sync_at(
-    ctx: &Ctx<'_>,
-    root: &Path,
-    agents: &[AgentStatusDto],
-) -> Result<RulesSyncDto, Error> {
-    let config = ProjectConfig::read(&config_path(root))?;
-    let result = sync_rules(ctx, root, &config, agents, false);
+fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<bool, Error> {
+    let approved = Fingerprint::from_hex(approved_hash).ok_or_else(|| {
+        ConfigError::new(
+            crate::config::codes::INVALID,
+            "Use the lowercase config_sha256 shown in the upgrade preview.",
+        )
+    })?;
+    if read_config_source(root, ConfigPathPhase::BeforeWrite)?.format() == Format::Current {
+        return Ok(false);
+    }
+    let binding = ToolsBinding::new(folder_id(root), root);
+    let plan = plan_legacy_upgrade(&binding)?;
+    if plan.upgrade_warning().is_none() || plan.before() != Some(approved) {
+        return Err(ConfigError::new(
+            crate::config::codes::CHANGED,
+            "The settings changed on disk. Reopen the upgrade notice and sync again.",
+        )
+        .into());
+    }
+    ctx.cancel.check()?;
+    let saved = apply_legacy_upgrade(&binding, &plan.approve(true), LockOptions::default())?;
+    record_config_save(ctx, root, &saved);
+    Ok(true)
+}
+
+/// `rules_sync` for the project at `root`. An approved config upgrade precedes rule writes. A stop after a
+/// successful write is reported in the result with `synced: false`.
+pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
+    let agents = agents_list(ctx, Empty {})?;
+    let upgraded = match req.approve_upgrade.as_deref() {
+        Some(hash) => upgrade_for_sync(ctx, root, hash)?,
+        None => false,
+    };
+    let (config, config_backup) = if upgraded {
+        (
+            read_config_source(root, ConfigPathPhase::AfterWrite),
+            Some(CONFIG_BACKUP_LABEL.to_string()),
+        )
+    } else {
+        (Ok(ProjectConfig::read(&config_path(root))?), None)
+    };
+    let mut result = match config {
+        Ok(config) => sync_rules(ctx, root, &config, &agents, false),
+        Err(error) => SyncResult {
+            error: Some(error),
+            ..SyncResult::default()
+        },
+    };
     let wrote = result
         .items
         .iter()
         .any(|(_, _, item)| item.status != ItemStatus::NotRun && item.status != ItemStatus::Stale);
-    let mut result = result;
-    if !wrote && let Some(error) = result.error.take() {
+    if config_backup.is_none()
+        && !wrote
+        && let Some(error) = result.error.take()
+    {
         return Err(error);
     }
     let synced = result.error.is_none();
@@ -609,6 +655,7 @@ pub fn rules_sync_at(
             })
             .collect(),
         error: result.error.as_ref().map(|error| error.to_dto(ctx.env)),
+        config_backup,
     })
 }
 
@@ -701,21 +748,17 @@ pub fn rules_check(ctx: &Ctx<'_>, _req: Empty) -> Result<RulesStateDto, Error> {
 }
 
 /// `rules_sync` on the open project.
-pub fn rules_sync(ctx: &Ctx<'_>, _req: Empty) -> Result<RulesSyncDto, Error> {
-    sync_open_project(ctx, None)
+pub fn rules_sync(ctx: &Ctx<'_>, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
+    let root = open_root(ctx, None)?;
+    rules_sync_at(ctx, &root, req)
 }
 
 pub fn rules_sync_for_project(
     ctx: &Ctx<'_>,
-    req: WorkflowProjectReq,
+    req: WorkflowProjectReq<RulesSyncReq>,
 ) -> Result<RulesSyncDto, Error> {
-    sync_open_project(ctx, Some(&req.project_id))
-}
-
-fn sync_open_project(ctx: &Ctx<'_>, project_id: Option<&str>) -> Result<RulesSyncDto, Error> {
-    let root = open_root(ctx, project_id)?;
-    let agents = agents_list(ctx, Empty {})?;
-    rules_sync_at(ctx, &root, &agents)
+    let root = open_root(ctx, Some(&req.project_id))?;
+    rules_sync_at(ctx, &root, req.input)
 }
 
 #[cfg(test)]

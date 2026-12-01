@@ -8,8 +8,8 @@ use oah_core::app::{self, Session};
 use oah_core::config::{AgentId, UPGRADE_WARNING};
 use oah_core::dto::{
     AgentIdDto, AgentStatusDto, AgentsProbeReq, BannerDto, CapabilitiesDto, ConfigFormatDto, Empty,
-    IndependenceReq, LoginHintDto, PresetApplyReq, SignInDto, StageChangeReq, StagesSetReq,
-    WorkflowProjectReq,
+    IndependenceReq, LoginHintDto, PresetApplyReq, RulesSyncReq, SignInDto, StageChangeReq,
+    StagesSetReq, WorkflowProjectReq,
 };
 use oah_core::paths::{self, Env};
 use oah_core::tasks::{CancelToken, NoProgress};
@@ -365,7 +365,7 @@ fn a_linked_local_rules_input_is_refused_consistently_across_read_check_save_and
     assert!(!project.root.join("AGENTS.md").exists());
     assert!(!project.root.join("CLAUDE.md").exists());
 
-    let sync_err = app::rules_sync(&ctx, Empty {}).unwrap_err();
+    let sync_err = app::rules_sync(&ctx, RulesSyncReq::default()).unwrap_err();
     assert_eq!(sync_err.code(), "OAH_RULES_LINK");
     assert!(!sync_err.message().contains("inert.md"));
     assert!(!project.root.join("AGENTS.md").exists());
@@ -432,7 +432,7 @@ fn a_linked_local_rules_input_is_refused_consistently_across_read_check_save_and
     );
     let checked = app::rules_check(&ctx, Empty {}).unwrap();
     assert_eq!(checked, shown.rules);
-    let sync_err = app::rules_sync(&ctx, Empty {}).unwrap_err();
+    let sync_err = app::rules_sync(&ctx, RulesSyncReq::default()).unwrap_err();
     assert_eq!(sync_err.code(), "OAH_RULES_LINK");
     assert!(!sync_err.message().contains("inert-dir"));
     assert!(!ancestor_project.root.join("AGENTS.md").exists());
@@ -565,13 +565,93 @@ fn an_ineligible_cursor_path_leaves_workflow_and_immediate_rules_available() {
         ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]
     );
     assert!(!project.root.join("AGENTS.md").exists());
-    let sync = app::rules_sync(&ctx, Empty {}).unwrap();
+    let sync = app::rules_sync(&ctx, RulesSyncReq::default()).unwrap();
     assert!(sync.synced);
     assert_eq!(
         project.read("GEMINI.md").unwrap(),
         b"user text\n@AGENTS.md\n"
     );
     assert!(cursor.is_dir());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn rules_sync_refuses_stale_approval_or_conflicting_backup_without_writing() {
+    for (path, bytes, code) in [
+        (
+            ".oah/config.toml",
+            format!("{LEGACY}# edited after preview\n"),
+            "OAH_CONFIG_CHANGED",
+        ),
+        (
+            ".oah/config.toml.v0.4.bak",
+            String::from("another original\n"),
+            "OAH_CONFIG_BACKUP_CONFLICT",
+        ),
+    ] {
+        let project = Project::new(&[(".oah/config.toml", LEGACY.as_bytes())]);
+        let cancel = CancelToken::new();
+        let ctx = project.session.ctx(&cancel, &NoProgress);
+        let opened = app::project_open(&ctx, &project.root).unwrap();
+        let approve_upgrade = app::sections_show(&ctx, Empty {}).unwrap().config_sha256;
+        fs::write(project.root.join(path), bytes).unwrap();
+        let before = project.tree();
+
+        let error = app::rules_sync_for_project(
+            &ctx,
+            WorkflowProjectReq {
+                project_id: opened.id,
+                input: RulesSyncReq { approve_upgrade },
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.code(), code);
+        assert_eq!(project.tree(), before);
+        assert_eq!(
+            app::sections_show(&ctx, Empty {}).unwrap().config_format,
+            ConfigFormatDto::Legacy
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn a_rule_write_refusal_reports_the_completed_config_upgrade_and_keeps_the_backup() {
+    let big = format!("# Notes\n{}\n", "x".repeat(40 * 1024));
+    let project = Project::new(&[
+        (".oah/config.toml", LEGACY.as_bytes()),
+        ("AGENTS.md", big.as_bytes()),
+    ]);
+    let cancel = CancelToken::new();
+    let ctx = project.session.ctx(&cancel, &NoProgress);
+    let opened = app::project_open(&ctx, &project.root).unwrap();
+    let approve_upgrade = app::sections_show(&ctx, Empty {}).unwrap().config_sha256;
+
+    let done = app::rules_sync_for_project(
+        &ctx,
+        WorkflowProjectReq {
+            project_id: opened.id,
+            input: RulesSyncReq { approve_upgrade },
+        },
+    )
+    .unwrap();
+
+    assert!(!done.synced);
+    assert_eq!(done.error.unwrap().code, "OAH_RULES_BUDGET");
+    assert_eq!(
+        done.config_backup.as_deref(),
+        Some(".oah/config.toml.v0.4.bak")
+    );
+    assert_eq!(
+        project.read(".oah/config.toml.v0.4.bak").unwrap(),
+        LEGACY.as_bytes()
+    );
+    assert_eq!(project.read("AGENTS.md").unwrap(), big.as_bytes());
+    assert_eq!(
+        app::sections_show(&ctx, Empty {}).unwrap().config_format,
+        ConfigFormatDto::Current
+    );
 }
 
 #[test]
@@ -808,7 +888,7 @@ fn the_session_commands_share_the_core_and_rules_check_writes_nothing() {
         "OAH_PRESET_UNAVAILABLE"
     );
     assert_eq!(project.tree(), before);
-    let synced = app::rules_sync(&ctx, Empty {}).unwrap();
+    let synced = app::rules_sync(&ctx, RulesSyncReq::default()).unwrap();
     assert!(synced.synced);
     assert_eq!(synced.written.len(), 2);
     assert!(app::rules_check(&ctx, Empty {}).unwrap().synced);
@@ -904,7 +984,14 @@ fn a_project_switch_refuses_late_workflow_requests_even_for_identical_legacy_byt
             },
         )
         .unwrap_err(),
-        app::rules_sync_for_project(&ctx, req_a).unwrap_err(),
+        app::rules_sync_for_project(
+            &ctx,
+            WorkflowProjectReq {
+                project_id: req_a.project_id,
+                input: RulesSyncReq::default(),
+            },
+        )
+        .unwrap_err(),
     ];
     assert!(
         errors
@@ -914,7 +1001,17 @@ fn a_project_switch_refuses_late_workflow_requests_even_for_identical_legacy_byt
     assert_eq!(a.tree(), before_a);
     assert_eq!(b.tree(), before_b);
 
-    assert!(app::rules_sync_for_project(&ctx, req_b).unwrap().synced);
+    assert!(
+        app::rules_sync_for_project(
+            &ctx,
+            WorkflowProjectReq {
+                project_id: req_b.project_id,
+                input: RulesSyncReq::default(),
+            },
+        )
+        .unwrap()
+        .synced
+    );
     assert!(b.root.join("AGENTS.md").is_file());
     let saved = app::stages_set(
         &ctx,

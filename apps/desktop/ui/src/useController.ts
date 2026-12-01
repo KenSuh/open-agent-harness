@@ -13,7 +13,7 @@ import type {
   TaskStateName,
   Theme,
 } from "./contract";
-import { successText } from "./confirmation";
+import { successMessage } from "./confirmation";
 import {
   i18nFor,
   languageChoiceOf,
@@ -108,7 +108,8 @@ export function useController(transport: Transport) {
   }, []);
 
   const notifySkill = useCallback(
-    (operation: CompletedOperation) => pushToast({ level: "info", text: successText(operation.confirmation, operation.result), operation }),
+    (operation: CompletedOperation) =>
+      pushToast({ level: "info", text: say.current(...successMessage(operation.confirmation, operation.result)), operation }),
     [pushToast],
   );
   const { confirmations, inventoryRevision } = useSkillConfirmations(
@@ -159,6 +160,12 @@ export function useController(transport: Transport) {
       },
     );
   }, [transport, applyProject, toastError]);
+
+  const notifyConfigUpgrade = useCallback((projectId: string, status: Pick<Toast, "level" | "text">) => {
+    if (projectRef.current?.id !== projectId) return;
+    pushToast(status);
+    readProject();
+  }, [pushToast, readProject]);
 
   /**
    * Follows one refresh task through a channel until its terminal event. A new start and a
@@ -396,6 +403,7 @@ export function useController(transport: Transport) {
     agents,
     reloadInfo: loadInfo,
     reloadSettings: loadSettings,
+    notifyConfigUpgrade,
     openProject,
     startRefresh,
     cancelRefresh,

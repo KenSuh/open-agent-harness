@@ -14,8 +14,8 @@ use crate::review::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The folder to review: a GitHub `owner/repo`, the folder inside it, and an optional ref. Only the default
-/// branch (`ref` absent, `null` or `"HEAD"`) is reviewed in this increment.
+/// The folder to review: a GitHub `owner/repo`, the folder inside it, and an optional ref. The default branch's
+/// commit is reviewed; a `ref` other than `"HEAD"` (a link's branch, tag or commit) must be at that commit.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewSpecDto {
@@ -33,6 +33,36 @@ pub struct ReviewReq {
     pub spec: ReviewSpecDto,
     #[serde(default)]
     pub search_name: Option<String>,
+}
+
+/// `start_skill_discovery`'s request: a GitHub `owner/repo` and the optional branch, tag or commit its link named,
+/// which must be at the default branch's commit.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverSkillsReq {
+    pub repo: String,
+    #[serde(default, rename = "ref")]
+    pub reference: Option<String>,
+}
+
+/// A folder with a `SKILL.md` that a review would refuse, with the reason; `path` is empty for the root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnavailableSkillDto {
+    pub path: String,
+    pub reason: String,
+}
+
+/// What one listing of a repository found: the canonical `owner/repo`, the commit listed, the folders that can
+/// be reviewed in path order, the ones that cannot, whether GitHub cut the listing short (`incomplete`) and whether
+/// more folders exist than the answer carries (`limited`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillCandidatesDto {
+    pub repo: String,
+    pub commit: String,
+    pub candidates: Vec<String>,
+    pub unavailable: Vec<UnavailableSkillDto>,
+    pub incomplete: bool,
+    pub limited: bool,
 }
 
 /// One gate reason: `kind` as a string, its detail, the flagged `SKILL.md` lines and `overridable` (always

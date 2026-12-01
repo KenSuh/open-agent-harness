@@ -1174,12 +1174,23 @@ class SessionsTest(FakeToolsCase):
                 command = mock.Mock(returncode=0)
                 command.communicate.side_effect = ([subprocess.TimeoutExpired(cli.base, 0.1), (b"", b"")]
                                                    if timed_out else [(b"updated", b"")])
-                job = mock.Mock()
-                job.start.side_effect = lambda child: setattr(child, "_oah_job", job)
+                job_start = mock.Mock()
+                job_close = mock.Mock()
+                job_terminate = mock.Mock()
+
+                def start_job(job: object, child: object) -> None:
+                    setattr(child, "_oah_job", job)
+                    job_start(child)
+
                 windows = mock.Mock()
                 windows.name = "nt"
-                with mock.patch.object(proc, "os", windows), mock.patch.object(proc, "_WindowsJob", return_value=job), \
+                with mock.patch.object(proc, "os", windows), \
+                        mock.patch("oah.engines.proc._WindowsJob.__init__", return_value=None), \
+                        mock.patch("oah.engines.proc._WindowsJob.start", start_job), \
+                        mock.patch("oah.engines.proc._WindowsJob.close", job_close), \
+                        mock.patch("oah.engines.proc._WindowsJob.terminate", job_terminate), \
                         mock.patch.object(proc.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True), \
+                        mock.patch.object(proc, "CREATE_NO_WINDOW", 0x08000000), \
                         mock.patch.object(proc.subprocess, "Popen", return_value=command) as launch, \
                         mock.patch.object(cli, "version", side_effect=[
                             verdict.confirmed("1"), verdict.confirmed("2")]), \
@@ -1187,17 +1198,17 @@ class SessionsTest(FakeToolsCase):
                     entry = steps.cli_update(context, cli)["claude"]
                 launch.assert_called_once()
                 self.assertEqual(launch.call_args.args[0], [*cli.base, "update"])
-                self.assertEqual(launch.call_args.kwargs["creationflags"], 0x204)
-                job.start.assert_called_once_with(command)
-                job.close.assert_called_once_with()
+                self.assertEqual(launch.call_args.kwargs["creationflags"], 0x08000204)
+                job_start.assert_called_once_with(command)
+                job_close.assert_called_once_with()
                 command.kill.assert_not_called()
                 if timed_out:
-                    job.terminate.assert_called_once_with()
+                    job_terminate.assert_called_once_with()
                     self.assertEqual((entry["status"], entry["settled_version"]), ("failed", None))
                     self.assertIn("timed out; the tool may be partly updated", entry["next_step"])
                     self.assertIn("claude update", entry["next_step"])
                 else:
-                    job.terminate.assert_not_called()
+                    job_terminate.assert_not_called()
                     self.assertEqual(entry["status"], "updated")
 
 

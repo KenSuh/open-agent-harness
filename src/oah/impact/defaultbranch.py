@@ -172,7 +172,7 @@ def _owned_command(mirror: pathlib.Path, parent: int, argv: list[str], timeout: 
                    lease_fd: int, cancel: pathlib.Path) -> RunResult:
     data = sys.stdin.buffer.read()
     job = _WindowsJob() if os.name == "nt" else None
-    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if job else {"start_new_session": True}
+    options = {"creationflags": job.capture_flags()} if job else {"start_new_session": True}
     if not job:
         options["pass_fds"] = (lease_fd,)  # Keep the lease even if the owner itself is killed.
     proc = None

@@ -3,7 +3,7 @@ use super::refuse;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
 use oah_core::app::{self, Session};
-use oah_core::dto::{AgentsProbeReq, Empty, RulesStateDto, RulesSyncDto};
+use oah_core::dto::{AgentsProbeReq, Empty, RulesStateDto, RulesSyncDto, RulesSyncReq};
 use oah_core::paths::Env;
 use oah_core::tasks::{CancelToken, NoProgress};
 use serde::Serialize;
@@ -31,6 +31,12 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("sync")
                 .about("Write the OAH block and thin rule files from .oah/config.toml")
+                .arg(
+                    Arg::new("approve-upgrade")
+                        .long("approve-upgrade")
+                        .value_name("SHA256")
+                        .help("Approve the legacy config upgrade with config_sha256 from 'oah sections show --json'"),
+                )
                 .arg(json_flag()),
         )
 }
@@ -60,7 +66,10 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             Err(error) => refuse(session.env(), &error, json),
         }
     } else {
-        match app::rules_sync(&ctx, Empty {}) {
+        let req = RulesSyncReq {
+            approve_upgrade: matches.get_one::<String>("approve-upgrade").cloned(),
+        };
+        match app::rules_sync(&ctx, req) {
             Ok(result) => {
                 emit(&result, json, || print_sync(&result));
                 exit(result.synced)
@@ -124,6 +133,9 @@ pub fn print_state(state: &RulesStateDto) {
 }
 
 fn print_sync(result: &RulesSyncDto) {
+    if let Some(backup) = &result.config_backup {
+        println!("Project settings upgraded. Backup saved at {backup}.");
+    }
     if result.written.is_empty() && result.synced {
         println!("Rules: already in sync");
         return;

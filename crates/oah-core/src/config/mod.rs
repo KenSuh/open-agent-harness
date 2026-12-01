@@ -29,6 +29,7 @@ mod file;
 mod patch;
 mod project;
 mod save;
+pub(crate) use save::{apply_legacy_upgrade, plan_legacy_upgrade};
 mod settings;
 mod tools;
 mod value;

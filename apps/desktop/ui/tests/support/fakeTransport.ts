@@ -3,7 +3,11 @@ import type {
   AgentsChangedDto,
   AgentsProbeReq,
   AppInfoDto,
+  ApplyProjectSkillDto,
   ApplyProjectSkillReq,
+  ApplyUserSkillReq,
+  DiscoverSkillsReq,
+  ErrorDto,
   NoticeDto,
   ProjectDto,
   ProjectToolsApplyReq,
@@ -16,7 +20,11 @@ import type {
   ToolSettingValue,
   RefreshDto,
   ReviewResultDto,
+  RulesSyncReq,
   SettingsDto,
+  SkillCandidatesDto,
+  SkillDestinationDto,
+  SkillDestinationsReq,
   SettingsEdit,
   StagesSetDto,
   StagesSetReq,
@@ -212,7 +220,7 @@ export interface FakeTransport extends Transport {
   emitAgentsChanged(change: AgentsChangedDto): void;
   /** Whether an agents-changed subscription is live. */
   agentsSubscribed(): boolean;
-  workflowRequests: WorkflowProjectReq<StagesSetReq | PresetApplyReq | Record<string, never>>[];
+  workflowRequests: WorkflowProjectReq<StagesSetReq | PresetApplyReq | RulesSyncReq>[];
   /** Every `start_review` request, in order. */
   reviewRequests: StartReviewReq[];
   /** Every `project_tools_plan` and `project_tools_apply` request, in order. */
@@ -234,6 +242,90 @@ export interface FakeTransport extends Transport {
   emitWikiApply(event: TaskEvent<WikiApplyDto>, index?: number): void;
   /** Sends an event to the channel of the review start at `index` (default: the newest). */
   emitReview(event: TaskEvent<ReviewResultDto>, index?: number): void;
+  /** Every `start_skill_discovery` request, in order. */
+  discoveryRequests: DiscoverSkillsReq[];
+  /** Sends an event to the channel of the discovery start at `index` (default: the newest). */
+  emitDiscovery(event: TaskEvent<SkillCandidatesDto>, index?: number): void;
+  /** Every `skill_destinations` request, in order. */
+  destinationRequests: SkillDestinationsReq[];
+  /** Every `apply_user_skill` request, in order. */
+  userApplyRequests: ApplyUserSkillReq[];
+}
+
+const SKILL_FOLDERS = { claude: ".claude/skills", codex: ".agents/skills" } as const;
+
+/** The review a skill folder holds after the writes the fake answered, if any. */
+export type Holding = (scope: "project" | "user", engine: "claude" | "codex", project: string | null) => ReviewResultDto | undefined;
+
+/**
+ * What core's `skill_destinations` answers for a review the fake has seen finish: user Claude Code and Codex, then the
+ * open project's, each refused the way core refuses it, and each folder as `holding` says (empty by default).
+ */
+export function sampleDestinations(result: ReviewResultDto | undefined, project: ProjectDto | null, holding: Holding = () => undefined): SkillDestinationDto[] {
+  const name = result?.record.frontmatter.name ?? "";
+  /** A destination that can take a review: empty, this review, an older review of its source, or another source. */
+  const place = (scope: "project" | "user", engine: "claude" | "codex", path: string): SkillDestinationDto => {
+    const row: SkillDestinationDto = { scope, engine, ...(scope === "project" && project ? { project: project.id } : {}), path, state: "vacant" };
+    const held = holding(scope, engine, project?.id ?? null);
+    if (!held || !result) return row;
+    if (held.record.id === result.record.id) return { ...row, state: "installed", installed_review_id: held.record.id };
+    const same = held.record.source.locator === result.record.source.locator && held.record.source.path === result.record.source.path;
+    if (same) return { ...row, state: "update", installed_review_id: held.record.id };
+    return {
+      ...row,
+      state: "occupied",
+      installed_review_id: held.record.id,
+      reason: {
+        code: "OAH_SKILL_SOURCE_MISMATCH",
+        message: "The new review must match the original GitHub source.",
+        hint: "Refresh Installed, then review the skill from its source again.",
+      },
+    };
+  };
+  const refusal = (engine: "claude" | "codex"): ErrorDto | null => {
+    if (!result) {
+      return {
+        code: "OAH_SKILL_REVIEW_MISSING",
+        message: "The named review could not be found. Review the skill again.",
+        hint: "Review the skill again under the current project policy.",
+      };
+    }
+    if (result.gate.result === "block") {
+      const detail = (result.gate.reasons ?? []).map((reason) => reason.detail).join(". ");
+      return { code: "OAH_SKILL_INSTALL_BLOCKED", message: detail, hint: "Review the skill again under the current project policy." };
+    }
+    if (result.gate.compatible !== undefined && !result.gate.compatible.includes(engine)) {
+      return {
+        code: "OAH_SKILL_TARGET_INCOMPATIBLE",
+        message: `This skill is incompatible with ${engine}`,
+        hint: null,
+      };
+    }
+    return null;
+  };
+  const rows: SkillDestinationDto[] = [];
+  for (const engine of ["claude", "codex"] as const) {
+    const reason = refusal(engine);
+    rows.push(reason ? { scope: "user", engine, state: "unavailable", reason } : place("user", engine, `~/${SKILL_FOLDERS[engine]}/${name}`));
+  }
+  for (const engine of ["claude", "codex"] as const) {
+    if (!project) {
+      rows.push({
+        scope: "project",
+        engine,
+        state: "unavailable",
+        reason: { code: "OAH_PROJECT_NOT_OPEN", message: "Open a project to apply a reviewed skill.", hint: "Open a project folder first." },
+      });
+      continue;
+    }
+    const reason = refusal(engine);
+    rows.push(
+      reason
+        ? { scope: "project", engine, project: project.id, state: "unavailable", reason }
+        : place("project", engine, `${project.root}/${SKILL_FOLDERS[engine]}/${name}`),
+    );
+  }
+  return rows;
 }
 
 export function createFakeTransport(initial: { project?: ProjectDto | null; tasks?: TaskSnapshotDto[] } = {}): FakeTransport {
@@ -250,6 +342,29 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
   let probeSink: ((event: TaskEvent<AgentStatusDto[]>) => void) | null = null;
   let agentsSink: ((change: AgentsChangedDto) => void) | null = null;
   const reviewSinks: Array<(event: TaskEvent<ReviewResultDto>) => void> = [];
+  const discoverySinks: Array<(event: TaskEvent<SkillCandidatesDto>) => void> = [];
+  // What the destinations probe reads, like core: the reviews that finished and the project that is open.
+  const reviewed = new Map<string, ReviewResultDto>();
+  let openProject: ProjectDto | null = initial.project ?? null;
+  // What each skill folder holds after the writes the fake answered, like core's receipts.
+  const holds = new Map<string, ReviewResultDto>();
+  const slot = (scope: "project" | "user", project: string | null, engine: string, name: string) => JSON.stringify([scope, project, engine, name]);
+  /** Notes a write's answer on the side, so the answer reaches the app exactly as before. */
+  const noteWrite = (
+    scope: "project" | "user",
+    project: string | null,
+    req: { engine: "claude" | "codex"; review_id: string },
+    answer: ApplyProjectSkillDto | Promise<ApplyProjectSkillDto>,
+  ) => {
+    void Promise.resolve(answer).then(
+      (result) => {
+        const written = reviewed.get(req.review_id);
+        const name = written?.record.frontmatter.name;
+        if (written && name && result.review_id === req.review_id) holds.set(slot(scope, project, req.engine, name), written);
+      },
+      () => undefined,
+    );
+  };
   const wikiSinks: Array<(event: TaskEvent<WikiApplyDto>) => void> = [];
   let probeCount = 0;
   const wikiIndexSinks: ((event: TaskEvent<WikiIndexReply>) => void)[] = [];
@@ -269,11 +384,26 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     },
     async projectOpenDialog() {
       fake.calls.push("project_open_dialog");
-      return fake.override.projectOpenDialog ? fake.override.projectOpenDialog() : sampleProject;
+      const answer = fake.override.projectOpenDialog ? fake.override.projectOpenDialog() : sampleProject;
+      // Noted on the side, so the answer reaches the app exactly as before.
+      void Promise.resolve(answer).then(
+        (opened) => {
+          if (opened) openProject = opened;
+        },
+        () => undefined,
+      );
+      return answer;
     },
     async projectCurrent() {
       fake.calls.push("project_current");
-      return fake.override.projectCurrent ? fake.override.projectCurrent() : (initial.project ?? null);
+      const answer = fake.override.projectCurrent ? fake.override.projectCurrent() : (initial.project ?? null);
+      void Promise.resolve(answer).then(
+        (current) => {
+          openProject = current;
+        },
+        () => undefined,
+      );
+      return answer;
     },
     async skillsInstalled() {
       fake.calls.push("skills_installed");
@@ -361,17 +491,52 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     async applyProjectSkill(req) {
       fake.calls.push("apply_project_skill");
       fake.applyRequests.push(req);
-      if (fake.override.applyProjectSkill) return fake.override.applyProjectSkill(req);
-      return { status: req.expected_review_id === null ? "installed" : "updated", review_id: req.review_id };
+      const answer: ApplyProjectSkillDto | Promise<ApplyProjectSkillDto> = fake.override.applyProjectSkill
+        ? fake.override.applyProjectSkill(req)
+        : { status: req.expected_review_id === null ? "installed" : "updated", review_id: req.review_id };
+      noteWrite("project", req.project, req, answer);
+      return answer;
     },
     async startReview(req, onEvent) {
       fake.calls.push("start_review");
       fake.reviewRequests.push(req);
-      reviewSinks.push(onEvent);
-      if (fake.override.startReview) return fake.override.startReview(req, onEvent);
+      const sink = (event: TaskEvent<ReviewResultDto>) => {
+        if (event.event === "done") reviewed.set(event.data.record.id, event.data);
+        onEvent(event);
+      };
+      reviewSinks.push(sink);
+      if (fake.override.startReview) return fake.override.startReview(req, sink);
       return `review-${reviewSinks.length}`;
     },
     emitReview: (event, index = reviewSinks.length - 1) => reviewSinks[index]?.(event),
+    discoveryRequests: [],
+    async startSkillDiscovery(req, onEvent) {
+      fake.calls.push("start_skill_discovery");
+      fake.discoveryRequests.push(req);
+      discoverySinks.push(onEvent);
+      if (fake.override.startSkillDiscovery) return fake.override.startSkillDiscovery(req, onEvent);
+      return `discovery-${discoverySinks.length}`;
+    },
+    emitDiscovery: (event, index = discoverySinks.length - 1) => discoverySinks[index]?.(event),
+    destinationRequests: [],
+    async skillDestinations(req) {
+      fake.calls.push("skill_destinations");
+      fake.destinationRequests.push(req);
+      if (fake.override.skillDestinations) return fake.override.skillDestinations(req);
+      const result = reviewed.get(req.review_id);
+      const name = result?.record.frontmatter.name ?? "";
+      return sampleDestinations(result, openProject, (scope, engine, project) => holds.get(slot(scope, project, engine, name)));
+    },
+    userApplyRequests: [],
+    async applyUserSkill(req) {
+      fake.calls.push("apply_user_skill");
+      fake.userApplyRequests.push(req);
+      const answer: ApplyProjectSkillDto | Promise<ApplyProjectSkillDto> = fake.override.applyUserSkill
+        ? fake.override.applyUserSkill(req)
+        : { status: req.expected_review_id === null ? "installed" : "updated", review_id: req.review_id };
+      noteWrite("user", null, req, answer);
+      return answer;
+    },
     async sectionsShow(req) {
       fake.calls.push("sections_show");
       return fake.override.sectionsShow ? fake.override.sectionsShow(req) : sampleWorkflow.legacy;

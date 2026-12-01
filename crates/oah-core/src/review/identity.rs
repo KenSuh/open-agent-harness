@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 pub const POLICY_VERSION: &str = "oah-skill-review/v1";
 /// The source verification policy every snapshot spec names.
 pub const VERIFICATION_POLICY: &str = "source-verification-v1";
-pub(super) const GITHUB_LOCATOR_PREFIX: &str = "https://github.com/";
+pub(crate) const GITHUB_LOCATOR_PREFIX: &str = "https://github.com/";
 /// The longest repository path a spec accepts.
 const PATH_MAX: usize = 300;
 /// File names Windows reserves for devices, in any case and with any extension.
@@ -143,6 +143,12 @@ pub fn hit_paths(name: &str) -> Vec<String> {
 
 pub(crate) fn source_spec(repo: &str, path: &str) -> Result<SourceSpec, ReviewError> {
     github_spec(repo, path, true)
+}
+
+/// The canonical locator of a pasted `owner/repo`, with exactly the repository checks of [`source_spec`] (a
+/// `.git` suffix is dropped), for a request that names a repository but no folder yet.
+pub(crate) fn github_locator(repo: &str) -> Result<String, ReviewError> {
+    source_spec(repo, "SKILL.md").map(|spec| spec.locator)
 }
 
 fn github_spec(repo: &str, path: &str, strip_git_suffix: bool) -> Result<SourceSpec, ReviewError> {

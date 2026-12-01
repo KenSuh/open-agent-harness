@@ -161,6 +161,68 @@ export interface ApplyProjectSkillDto {
   review_id: string;
 }
 
+/** Where a reviewed skill is installed: the open project, or the agent's skills folder in the user's home. */
+export type SkillScope = "project" | "user";
+
+/**
+ * `apply_user_skill`'s request: the engine whose user skills folder receives the reviewed skill (Claude Code's
+ * `~/.claude/skills`, Codex's `~/.agents/skills`) and the immutable review IDs, as for a project install. No path is sent.
+ */
+export interface ApplyUserSkillReq {
+  engine: ProjectSkillEngine;
+  review_id: string;
+  /** `null` on install; the review ID the destinations probe reported installed there, on update. */
+  expected_review_id: string | null;
+  acknowledge_warnings: boolean;
+}
+
+/** `skill_destinations`'s request: a stored review. Core reads the destinations and writes nothing. */
+export interface SkillDestinationsReq {
+  review_id: string;
+}
+
+/** What is at a destination now: nothing, this review, an older review of the same source, something else, or a refusal. */
+export type SkillDestinationState = "vacant" | "installed" | "update" | "occupied" | "unavailable";
+
+/** One place the review could be installed: user Claude Code, user Codex, project Claude Code, project Codex, in that order. */
+export interface SkillDestinationDto {
+  scope: SkillScope;
+  engine: ProjectSkillEngine;
+  /** The project handle a project row was checked against. */
+  project?: string;
+  /** The skill folder, the home folder written as `~`; absent when the destination was refused before a folder was chosen. */
+  path?: string;
+  state: SkillDestinationState;
+  /** The review installed there now, on `installed` and `update`. */
+  installed_review_id?: string;
+  /** Why the destination cannot take this review (`occupied`, `unavailable`). */
+  reason?: ErrorDto;
+}
+
+/** `start_skill_discovery`'s request: a public GitHub repository as `owner/repo`, and the branch, tag or commit a link named. */
+export interface DiscoverSkillsReq {
+  repo: string;
+  ref?: string | null;
+}
+
+/** A folder holding a `SKILL.md` that cannot be reviewed, with core's reason; `path` is `""` for the repository root. */
+export interface UnavailableSkillDto {
+  path: string;
+  reason: string;
+}
+
+/** The terminal `done` payload of a repository discovery: its skill folders at one commit of the default branch. */
+export interface SkillCandidatesDto {
+  repo: string;
+  commit: string;
+  candidates: string[];
+  unavailable: UnavailableSkillDto[];
+  /** GitHub cut the listing short, so folders may be missing. */
+  incomplete: boolean;
+  /** More folders than one answer carries; only the first are listed. */
+  limited: boolean;
+}
+
 /** §4.2 statuses: v0.4.0's plus `sign-in-unknown`. */
 export type AgentStatus =
   | "ok"
@@ -353,6 +415,11 @@ export interface RulesSyncDto {
   synced: boolean;
   written: { path: string; action: PlanAction; status: ItemStatus }[];
   error: ErrorDto | null;
+  readonly config_backup?: string;
+}
+
+export interface RulesSyncReq {
+  readonly approve_upgrade?: string;
 }
 
 /** One project tool card of `project_tools_status` (core `dto::workflow`). The UI shows the text as core wrote it. */
@@ -669,7 +736,7 @@ export interface ReviewSpec {
   ref?: string | null;
 }
 
-/** `start_review`'s request; the desktop caller leaves the optional fields out in this increment. */
+/** `start_review`'s request; `spec.ref` is sent only for a branch, tag or commit a pasted link named, and `search_name` is left out. */
 export interface StartReviewReq {
   spec: ReviewSpec;
   search_name?: string | null;

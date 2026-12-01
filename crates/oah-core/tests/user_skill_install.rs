@@ -1,0 +1,653 @@
+// 사용자 스킬 설치 시험: 합성 홈의 에이전트 사용자 스킬 폴더에 검토한 스킬을 설치·반복·갱신하고, 충돌과 거절에는 아무것도 쓰지 않는지 본다.
+#![cfg(any(target_os = "macos", windows))]
+
+use oah_core::app::{self, Session};
+use oah_core::dto::{
+    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus as Status,
+    ApplyUserSkillReq, Empty, InstalledSkillTarget, RemoveInstalledSkillReq, ReviewOutcomeDto,
+    ReviewReq, ReviewSpecDto, SkillDestinationDto, SkillDestinationState as State,
+    SkillDestinationsReq, SkillScopeDto,
+};
+use oah_core::fsx::skill_publish::Engine;
+use oah_core::net::RecordingTransport;
+use oah_core::paths::{self, Env};
+use oah_core::registry::github::Recorded;
+use oah_core::tasks::{CancelToken, NoProgress};
+use oah_core::{Coded, Error};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const REPO: &str = "acme/skills";
+const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SKILL_A: &str = "---\r\nname: tidy\r\ndescription: Tidies notes\r\n---\r\nShort notes.\r\n";
+const SKILL_B: &str = "---\nname: tidy\ndescription: Tidies notes\n---\nKeep notes short.\n";
+
+struct Fixture {
+    session: Session,
+    transport: Arc<RecordingTransport>,
+    root: PathBuf,
+    home: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::canonical_folder(dir.path()).unwrap();
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let mut env = Env::new(&root).unwrap();
+        for name in [
+            "PATH",
+            "SystemRoot",
+            "windir",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                env.set(name, value);
+            }
+        }
+        env.set("HOME", &home);
+        env.set("USERPROFILE", &home);
+        env.set("GIT_CONFIG_NOSYSTEM", "1");
+        env.set("GIT_CEILING_DIRECTORIES", &root);
+        let transport = Arc::new(RecordingTransport::new());
+        let session = Session::with_transport(env, transport.clone());
+        Self {
+            session,
+            transport,
+            root,
+            home,
+            _dir: dir,
+        }
+    }
+
+    fn ctx<T>(&self, op: impl FnOnce(&app::Ctx<'_>) -> T) -> T {
+        op(&self.session.ctx(&CancelToken::new(), &NoProgress))
+    }
+
+    fn review(&self, recorded: &Recorded) -> ReviewOutcomeDto {
+        recorded.script(&self.transport);
+        self.ctx(|ctx| {
+            app::review(
+                ctx,
+                ReviewReq {
+                    spec: ReviewSpecDto {
+                        repo: REPO.into(),
+                        path: "skills/tidy".into(),
+                        reference: None,
+                    },
+                    search_name: None,
+                },
+            )
+        })
+        .unwrap()
+    }
+
+    fn destinations(&self, review: &ReviewOutcomeDto) -> Vec<SkillDestinationDto> {
+        self.ctx(|ctx| {
+            app::skill_destinations(
+                ctx,
+                &SkillDestinationsReq {
+                    review_id: review.record.id.clone(),
+                },
+            )
+        })
+        .unwrap()
+    }
+
+    fn destination(
+        &self,
+        review: &ReviewOutcomeDto,
+        scope: SkillScopeDto,
+        engine: Engine,
+    ) -> SkillDestinationDto {
+        self.destinations(review)
+            .into_iter()
+            .find(|row| row.scope == scope && row.engine == engine)
+            .unwrap()
+    }
+
+    /// Installs with no network request, as a confirmed apply only reads the stored review.
+    fn install(
+        &self,
+        engine: Engine,
+        review: &ReviewOutcomeDto,
+        expected: Option<&ReviewOutcomeDto>,
+        acknowledge_warnings: bool,
+    ) -> Result<ApplyProjectSkillDto, Error> {
+        let sent = self.transport.requests().len();
+        let req = ApplyUserSkillReq {
+            engine,
+            review_id: review.record.id.clone(),
+            expected_review_id: expected.map(|review| review.record.id.clone()),
+            acknowledge_warnings,
+        };
+        let result = self.ctx(|ctx| app::apply_user_skill(ctx, &req));
+        assert_eq!(self.transport.requests().len(), sent);
+        result
+    }
+
+    fn display(&self, path: &Path) -> String {
+        self.ctx(|ctx| oah_core::dto::display_path(ctx.env, path))
+    }
+
+    fn receipts(&self) -> PathBuf {
+        self.home.join(".oah/user-skills-v1")
+    }
+
+    /// Removes a skill as Installed > Remove does, after its preview, and returns where its archive is.
+    fn remove(&self, folder: &Path, project: Option<&str>) -> PathBuf {
+        let shown = self.display(folder);
+        let location = self
+            .ctx(|ctx| app::skills_installed(ctx, Empty {}))
+            .unwrap()
+            .into_iter()
+            .find(|skill| Path::new(&skill.location) == Path::new(&shown))
+            .unwrap_or_else(|| panic!("skill missing from Installed: {}", folder.display()))
+            .location;
+        let target = InstalledSkillTarget {
+            project: project.map(str::to_owned),
+            location,
+        };
+        let preview = self
+            .ctx(|ctx| app::inspect_installed_skill(ctx, &target))
+            .unwrap();
+        let removed = self
+            .ctx(|ctx| {
+                app::remove_installed_skill(
+                    ctx,
+                    &RemoveInstalledSkillReq {
+                        target,
+                        revision: preview.revision,
+                        confirm_shared: true,
+                    },
+                )
+            })
+            .unwrap();
+        assert!(!folder.exists());
+        match removed.archive.strip_prefix('~') {
+            Some(rest) => self.home.join(rest.trim_start_matches(['/', '\\'])),
+            None => PathBuf::from(removed.archive),
+        }
+    }
+
+    fn open_project(&self, project: &Path) -> String {
+        self.ctx(|ctx| app::project_open(ctx, project)).unwrap().id
+    }
+
+    fn apply_project(
+        &self,
+        project: &str,
+        engine: Engine,
+        review: &ReviewOutcomeDto,
+    ) -> Result<ApplyProjectSkillDto, Error> {
+        let req = ApplyProjectSkillReq {
+            project: project.to_owned(),
+            engine,
+            review_id: review.record.id.clone(),
+            expected_review_id: None,
+            acknowledge_warnings: false,
+        };
+        self.ctx(|ctx| app::apply_project_skill(ctx, &req))
+    }
+}
+
+fn recorded(commit: &str, skill: &str) -> Recorded {
+    let input: Value = serde_json::from_str(include_str!(
+        "../../../conformance/v0.4.0/review/record-mit-reviewed/input.json"
+    ))
+    .unwrap();
+    let license = input["upstream"]["files"]["LICENSE"].as_str().unwrap();
+    Recorded::new(REPO, commit)
+        .file("LICENSE", license)
+        .file("skills/tidy/SKILL.md", skill)
+        .file("skills/tidy/notes/source.txt", commit)
+}
+
+fn assert_installed(folder: &Path, body: &str, commit: &str) {
+    assert_eq!(fs::read(folder.join("SKILL.md")).unwrap(), body.as_bytes());
+    assert_eq!(
+        fs::read(folder.join("notes/source.txt")).unwrap(),
+        commit.as_bytes()
+    );
+}
+
+fn assert_code<T: std::fmt::Debug>(result: Result<T, Error>, code: &str) {
+    let error = result.expect_err("a refusal");
+    assert_eq!(error.code(), code, "{error}");
+}
+
+#[test]
+fn a_reviewed_skill_installs_in_the_chosen_agents_user_folder_without_a_project() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let claude = fixture.home.join(".claude").join("skills").join("tidy");
+    let codex = fixture.home.join(".agents").join("skills").join("tidy");
+
+    let rows = fixture.destinations(&review);
+    let shape: Vec<_> = rows
+        .iter()
+        .map(|row| (row.scope, row.engine, row.state))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (SkillScopeDto::User, Engine::Claude, State::Vacant),
+            (SkillScopeDto::User, Engine::Codex, State::Vacant),
+            (SkillScopeDto::Project, Engine::Claude, State::Unavailable),
+            (SkillScopeDto::Project, Engine::Codex, State::Unavailable),
+        ]
+    );
+    assert_eq!(
+        rows[0].path.as_deref(),
+        Some(fixture.display(&claude).as_str())
+    );
+    assert!(rows[0].path.as_deref().unwrap().starts_with('~'));
+    assert_eq!(
+        rows[1].path.as_deref(),
+        Some(fixture.display(&codex).as_str())
+    );
+    for row in &rows[2..] {
+        assert_eq!(row.reason.as_ref().unwrap().code, "OAH_PROJECT_NOT_OPEN");
+        assert!(row.path.is_none());
+    }
+
+    let installed = fixture
+        .install(Engine::Claude, &review, None, false)
+        .unwrap();
+    assert_eq!(installed.status, Status::Installed);
+    assert_eq!(installed.review_id, review.record.id);
+    assert_installed(&claude, SKILL_A, COMMIT_A);
+    assert!(
+        !fixture.home.join(".agents").exists(),
+        "only the chosen agent's folder is written"
+    );
+    assert!(fixture.receipts().join(".claude").is_dir());
+
+    let row = fixture.destination(&review, SkillScopeDto::User, Engine::Claude);
+    assert_eq!(row.state, State::Installed);
+    assert_eq!(
+        row.installed_review_id.as_deref(),
+        Some(review.record.id.as_str())
+    );
+    let inventory = fixture
+        .ctx(|ctx| app::skills_installed(ctx, Empty {}))
+        .unwrap();
+    assert!(
+        inventory
+            .iter()
+            .any(|skill| skill.scope == SkillScopeDto::User
+                && Path::new(&skill.location) == Path::new(&fixture.display(&claude)))
+    );
+}
+
+#[test]
+fn installing_the_same_review_again_changes_nothing() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    fixture
+        .install(Engine::Codex, &review, None, false)
+        .unwrap();
+    let folder = fixture.home.join(".agents/skills/tidy");
+    let before = fs::metadata(folder.join("SKILL.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let again = fixture
+        .install(Engine::Codex, &review, None, false)
+        .unwrap();
+    assert_eq!(again.status, Status::Unchanged);
+    assert_eq!(again.review_id, review.record.id);
+    assert_installed(&folder, SKILL_A, COMMIT_A);
+    assert_eq!(
+        fs::metadata(folder.join("SKILL.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_newer_review_of_the_same_source_updates_only_with_the_installed_revision() {
+    let fixture = Fixture::new();
+    let old = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    fixture.install(Engine::Claude, &old, None, false).unwrap();
+    let new = fixture.review(&recorded(COMMIT_B, SKILL_B));
+    let folder = fixture.home.join(".claude/skills/tidy");
+
+    let row = fixture.destination(&new, SkillScopeDto::User, Engine::Claude);
+    assert_eq!(row.state, State::Update);
+    assert_eq!(
+        row.installed_review_id.as_deref(),
+        Some(old.record.id.as_str())
+    );
+    assert_code(
+        fixture.install(Engine::Claude, &new, None, false),
+        "OAH_SKILL_DESTINATION_OCCUPIED",
+    );
+    assert_installed(&folder, SKILL_A, COMMIT_A);
+
+    let updated = fixture
+        .install(Engine::Claude, &new, Some(&old), false)
+        .unwrap();
+    assert_eq!(updated.status, Status::Updated);
+    assert_installed(&folder, SKILL_B, COMMIT_B);
+    assert_eq!(
+        fixture
+            .destination(&new, SkillScopeDto::User, Engine::Claude)
+            .state,
+        State::Installed
+    );
+}
+
+#[test]
+fn an_existing_folder_oah_did_not_install_is_never_replaced() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let folder = fixture.home.join(".agents/skills/tidy");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("SKILL.md"), "my own skill\n").unwrap();
+
+    let row = fixture.destination(&review, SkillScopeDto::User, Engine::Codex);
+    assert_eq!(row.state, State::Occupied);
+    assert_eq!(
+        row.reason.as_ref().unwrap().code,
+        "OAH_SKILL_DESTINATION_OCCUPIED"
+    );
+    let error = fixture
+        .install(Engine::Codex, &review, None, false)
+        .unwrap_err();
+    assert_eq!(error.code(), "OAH_SKILL_DESTINATION_OCCUPIED");
+    assert!(error.message().contains("user skills folder"), "{error}");
+    assert_eq!(
+        fs::read(folder.join("SKILL.md")).unwrap(),
+        b"my own skill\n"
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(
+        !fixture.receipts().exists(),
+        "a refused install makes no receipt"
+    );
+    assert_eq!(
+        fixture
+            .destination(&review, SkillScopeDto::User, Engine::Claude)
+            .state,
+        State::Vacant,
+        "the other agent's folder is still free"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_agent_folder_is_refused_without_writing() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let elsewhere = fixture.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.home.join(".claude")).unwrap();
+
+    let row = fixture.destination(&review, SkillScopeDto::User, Engine::Claude);
+    assert_eq!(row.state, State::Unavailable);
+    assert_eq!(row.reason.as_ref().unwrap().code, "OAH_SKILL_PATH_UNSAFE");
+    assert_code(
+        fixture.install(Engine::Claude, &review, None, false),
+        "OAH_SKILL_PATH_UNSAFE",
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn warnings_need_an_acknowledgement_and_a_blocked_review_never_installs() {
+    let fixture = Fixture::new();
+    let warned = fixture.review(
+        &recorded(COMMIT_A, SKILL_A)
+            .executable("skills/tidy/scripts/inert.txt", "Read me as data.\n"),
+    );
+    assert_eq!(warned.gate.result, "warn");
+    assert_code(
+        fixture.install(Engine::Claude, &warned, None, false),
+        "OAH_SKILL_APPROVAL_REQUIRED",
+    );
+    assert!(!fixture.home.join(".claude").exists());
+    let installed = fixture
+        .install(Engine::Claude, &warned, None, true)
+        .unwrap();
+    assert_eq!(installed.status, Status::Installed);
+    assert_eq!(
+        fs::read(fixture.home.join(".claude/skills/tidy/scripts/inert.txt")).unwrap(),
+        b"Read me as data.\n"
+    );
+
+    let blocked = fixture.review(&recorded(
+        COMMIT_B,
+        &format!("{SKILL_B}\n<!-- oah fixture -->\n"),
+    ));
+    assert_eq!(blocked.gate.result, "block");
+    for row in fixture
+        .destinations(&blocked)
+        .iter()
+        .filter(|row| row.scope == SkillScopeDto::User)
+    {
+        assert_eq!(row.state, State::Unavailable);
+        assert_eq!(
+            row.reason.as_ref().unwrap().code,
+            "OAH_SKILL_INSTALL_BLOCKED"
+        );
+    }
+    assert_code(
+        fixture.install(Engine::Codex, &blocked, None, true),
+        "OAH_SKILL_INSTALL_BLOCKED",
+    );
+    assert!(!fixture.home.join(".agents").exists());
+}
+
+#[test]
+fn a_cancelled_install_writes_nothing() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let req = ApplyUserSkillReq {
+        engine: Engine::Claude,
+        review_id: review.record.id.clone(),
+        expected_review_id: None,
+        acknowledge_warnings: false,
+    };
+    let error =
+        app::apply_user_skill(&fixture.session.ctx(&cancel, &NoProgress), &req).unwrap_err();
+    assert!(error.is_cancelled(), "{error}");
+    assert!(!fixture.home.join(".claude").exists());
+    assert!(!fixture.receipts().exists());
+}
+
+#[test]
+fn the_project_install_keeps_writing_only_in_the_open_project() {
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let id = fixture
+        .ctx(|ctx| app::project_open(ctx, &project))
+        .unwrap()
+        .id;
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let row = fixture.destination(&review, SkillScopeDto::Project, Engine::Claude);
+    assert_eq!(row.state, State::Vacant);
+    assert_eq!(row.project.as_deref(), Some(id.as_str()));
+    let folder = project.join(".claude").join("skills").join("tidy");
+    assert_eq!(row.path.as_deref(), Some(fixture.display(&folder).as_str()));
+
+    let applied = fixture
+        .ctx(|ctx| {
+            app::apply_project_skill(
+                ctx,
+                &ApplyProjectSkillReq {
+                    project: id.clone(),
+                    engine: Engine::Claude,
+                    review_id: review.record.id.clone(),
+                    expected_review_id: None,
+                    acknowledge_warnings: false,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(applied.status, Status::Installed);
+    assert_installed(&folder, SKILL_A, COMMIT_A);
+    assert!(
+        !fixture.home.join(".claude").exists(),
+        "a project install leaves the home folder alone"
+    );
+    assert_eq!(
+        fixture
+            .destination(&review, SkillScopeDto::Project, Engine::Claude)
+            .state,
+        State::Installed
+    );
+    assert_eq!(
+        fixture
+            .destination(&review, SkillScopeDto::User, Engine::Claude)
+            .state,
+        State::Vacant
+    );
+}
+
+#[test]
+fn a_removed_skill_is_offered_again_and_installs_beside_its_archive() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let folder = fixture.home.join(".claude").join("skills").join("tidy");
+    fixture
+        .install(Engine::Claude, &review, None, false)
+        .unwrap();
+    let archive = fixture.remove(&folder, None);
+
+    let row = fixture.destination(&review, SkillScopeDto::User, Engine::Claude);
+    assert_eq!(row.state, State::Vacant, "{:?}", row.reason);
+    assert!(row.reason.is_none());
+    assert_eq!(row.path.as_deref(), Some(fixture.display(&folder).as_str()));
+    let again = fixture
+        .install(Engine::Claude, &review, None, false)
+        .unwrap();
+    assert_eq!(again.status, Status::Installed);
+    assert_installed(&folder, SKILL_A, COMMIT_A);
+    assert_installed(&archive, SKILL_A, COMMIT_A);
+    assert_eq!(
+        fixture
+            .destination(&review, SkillScopeDto::User, Engine::Claude)
+            .state,
+        State::Installed
+    );
+}
+
+#[test]
+fn after_a_removal_a_folder_put_there_by_someone_else_is_still_refused() {
+    let fixture = Fixture::new();
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let folder = fixture.home.join(".agents/skills/tidy");
+    fixture
+        .install(Engine::Codex, &review, None, false)
+        .unwrap();
+    fixture.remove(&folder, None);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("SKILL.md"), "my own skill\n").unwrap();
+
+    let row = fixture.destination(&review, SkillScopeDto::User, Engine::Codex);
+    assert_eq!(row.state, State::Unavailable);
+    assert_eq!(
+        row.reason.as_ref().unwrap().code,
+        "OAH_SKILL_ACQUISITION_CHANGED"
+    );
+    assert_code(
+        fixture.install(Engine::Codex, &review, None, false),
+        "OAH_SKILL_ACQUISITION_CHANGED",
+    );
+    assert_eq!(
+        fs::read(folder.join("SKILL.md")).unwrap(),
+        b"my own skill\n"
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn a_removed_project_skill_is_offered_again_in_that_project() {
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let id = fixture.open_project(&project);
+    let review = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let folder = project.join(".claude/skills/tidy");
+    fixture.apply_project(&id, Engine::Claude, &review).unwrap();
+    fixture.remove(&folder, Some(&id));
+
+    let row = fixture.destination(&review, SkillScopeDto::Project, Engine::Claude);
+    assert_eq!(row.state, State::Vacant, "{:?}", row.reason);
+    let again = fixture.apply_project(&id, Engine::Claude, &review).unwrap();
+    assert_eq!(again.status, Status::Installed);
+    assert_installed(&folder, SKILL_A, COMMIT_A);
+}
+
+#[test]
+fn a_review_under_another_license_list_names_how_to_review_for_this_place() {
+    const FOR_PROJECT: &str = "This review used another license list than this project's. Review the skill again with this project open to install it here.";
+    const FOR_USER: &str = "This review used another license list than your user skills, which follow OAH's default list. Review the skill again with no project open to install it here.";
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir_all(project.join(".oah")).unwrap();
+    fs::write(
+        project.join(".oah/config.toml"),
+        "[skills.review]\nlicense_allow = [\"MIT\"]\n",
+    )
+    .unwrap();
+
+    // Reviewed before a project is open, under OAH's default list: fit for the user skills only.
+    let plain = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    let id = fixture.open_project(&project);
+    for row in fixture.destinations(&plain) {
+        if row.scope == SkillScopeDto::User {
+            assert_eq!(row.state, State::Vacant, "{:?}", row.reason);
+            continue;
+        }
+        let reason = row.reason.unwrap();
+        assert_eq!(row.state, State::Unavailable);
+        assert_eq!(reason.code, "OAH_SKILL_INSTALL_BLOCKED");
+        assert_eq!(reason.message, FOR_PROJECT);
+    }
+    let refused = fixture
+        .apply_project(&id, Engine::Claude, &plain)
+        .unwrap_err();
+    assert_eq!(refused.code(), "OAH_SKILL_INSTALL_BLOCKED");
+    assert_eq!(refused.message(), FOR_PROJECT);
+    assert!(!project.join(".claude").exists());
+
+    // Reviewed in the project, under its own list: fit for the project only.
+    let scoped = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    assert_ne!(scoped.record.id, plain.record.id);
+    for row in fixture.destinations(&scoped) {
+        if row.scope == SkillScopeDto::Project {
+            assert_eq!(row.state, State::Vacant, "{:?}", row.reason);
+            continue;
+        }
+        let reason = row.reason.unwrap();
+        assert_eq!(row.state, State::Unavailable);
+        assert_eq!(reason.code, "OAH_SKILL_INSTALL_BLOCKED");
+        assert_eq!(reason.message, FOR_USER);
+        assert_eq!(
+            reason.hint.as_deref(),
+            Some("Your user skills use OAH's default license list whatever project is open.")
+        );
+    }
+    let refused = fixture
+        .install(Engine::Claude, &scoped, None, false)
+        .unwrap_err();
+    assert_eq!(refused.code(), "OAH_SKILL_INSTALL_BLOCKED");
+    assert_eq!(refused.message(), FOR_USER);
+    assert!(!fixture.home.join(".claude").exists());
+    assert!(!fixture.receipts().exists());
+}
