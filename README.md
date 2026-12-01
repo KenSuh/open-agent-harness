@@ -35,6 +35,13 @@
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
 
+## Fixes in v1.6.1
+
+- **Windows console pop-ups.** Background agent checks and project commands run without opening extra console windows.
+- **Older Git on Windows.** If OAH detects Git below 2.31, it shows the installed and required versions. OAH closes when you dismiss the warning.
+
+[Full v1.6.1 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.1)
+
 ## Install
 
 ### Desktop app
@@ -314,6 +321,11 @@ project's main branch. The [CLI walkthrough](docs/how-it-works.md) shows the und
 Start or resume a [guided design conversation](docs/skills-and-capabilities.md#guided-design) in your chosen agent
 with the Python source CLI.
 
+## Release history
+
+<details>
+<summary>v0.4.0 release details</summary>
+
 ## New in v0.4.0
 
 The [v0.4.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v0.4.0) introduced the features
@@ -335,6 +347,8 @@ below before the v1.0.0 desktop app. [Upgrade notes for v0.4.0](docs/upgrade.md#
 - **Safer reviews, Jev calls and landing.** v0.4.0 added Codex version pinning, a cooldown after repeated Jev
   errors and an exact-HEAD CI check for deferred gates. It also moved temporary review and evaluation files
   under a private scratch directory. [Scratch folders](docs/concepts.md#scratch-folders)
+
+</details>
 
 ## Roadmap
 
