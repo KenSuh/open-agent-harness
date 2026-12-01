@@ -1,4 +1,4 @@
-// 한국어: 스킬 확인 소유자 — 확인 키별 경고 확인 값·폴더별 쓰기 잠금과 결과·인벤토리 관찰을 컨트롤러가 소유하고, 보낼 요청을 그 확인에서 바로 만든다.
+// 한국어: 스킬 확인 소유자 — 확인 키별 경고 확인 값·폴더별 쓰기 잠금과 결과·인벤토리 관찰을 컨트롤러가 소유하고, 보낼 요청을 그 확인에서 바로 만든다. 사용자 스킬 폴더 쓰기는 프로젝트 선택에 묶이지 않는다.
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import type { ApplyProjectSkillDto, ErrorDto, InstalledSkillDto, ProjectDto } from "./contract";
 import {
@@ -25,7 +25,7 @@ export type CompletedOperation = Extract<Operation, { phase: "done" }>;
 export interface SkillConfirmations {
   /** The committed selection confirmations are built under; `project` is `null` when none is open. */
   readonly selection: { readonly project: string | null; readonly generation: number };
-  /** One operation per project folder (`writeKey`); an applying one is the folder's write lock. */
+  /** One operation per skill folder (`writeKey`, `userWriteKey`); an applying one is the folder's write lock. */
   readonly operations: Readonly<Record<string, Operation>>;
   /** What the newest inventory read of the current selection showed at each project folder. */
   readonly acquired: Readonly<Record<string, Acquired>>;
@@ -52,6 +52,8 @@ interface Acknowledgement {
   readonly generation: number;
   /** An update acknowledgement goes with the receipt it was given for. */
   readonly update: boolean;
+  /** A user folder's acknowledgement belongs to no project selection. */
+  readonly user: boolean;
 }
 
 const NOTHING_OBSERVED: Observed = { project: null, generation: -1, folders: {} };
@@ -68,6 +70,8 @@ function ownsConfirmation(
   observed: Observed,
   result?: ApplyProjectSkillDto,
 ): boolean {
+  // A folder in the home folder belongs to no project, so no project selection or inventory read retires its write.
+  if (confirmation.scope === "user") return true;
   if (!isSelected(confirmation, project, generation)) return false;
   const { acquired, candidate, destination } = confirmation;
   if (acquired === null) return true;
@@ -148,7 +152,7 @@ export function useSkillConfirmations(
       // A replaced receipt takes the acknowledgements of its update confirmations with it.
       const current = acknowledgementsRef.current;
       const kept = Object.entries(current).filter(
-        ([, ack]) => ack.generation === at && !(ack.update && changed.has(ack.destination)),
+        ([, ack]) => ack.user || (ack.generation === at && !(ack.update && changed.has(ack.destination))),
       );
       if (kept.length !== Object.keys(current).length) saveAcknowledgements(Object.fromEntries(kept));
     },
@@ -157,7 +161,7 @@ export function useSkillConfirmations(
 
   const acknowledge = useCallback(
     (confirmation: Confirmation, value: boolean) => {
-      if (!isSelected(confirmation, projectRef.current?.id ?? null, selectionRef.current)) return;
+      if (confirmation.scope === "project" && !isSelected(confirmation, projectRef.current?.id ?? null, selectionRef.current)) return;
       saveAcknowledgements({
         ...acknowledgementsRef.current,
         [confirmation.key]: {
@@ -165,6 +169,7 @@ export function useSkillConfirmations(
           destination: confirmation.destination,
           generation: confirmation.generation,
           update: confirmation.acquired !== null,
+          user: confirmation.scope === "user",
         },
       });
     },
@@ -188,7 +193,8 @@ export function useSkillConfirmations(
       const fail = (error: ErrorDto) => store(ownsCurrent(confirmation) ? { ...sent, phase: "failed", error } : null);
       store({ ...sent, phase: "applying" });
       try {
-        const result = await transport.applyProjectSkill(requestFor(confirmation, acknowledged));
+        const request = requestFor(confirmation, acknowledged);
+        const result = "project" in request ? await transport.applyProjectSkill(request) : await transport.applyUserSkill(request);
         const problem = checkResponse(confirmation, result);
         if (problem) {
           fail(problem);
@@ -200,7 +206,8 @@ export function useSkillConfirmations(
           store(null);
         }
         // Any selection of the written project re-reads it; a different open project re-reads on its own project read.
-        if (projectRef.current?.id === confirmation.project) setInventoryRevision((n) => n + 1);
+        // A user folder is in every selection's inventory.
+        if (confirmation.scope === "user" || projectRef.current?.id === confirmation.project) setInventoryRevision((n) => n + 1);
       } catch (error) {
         fail(toErrorDto(error));
       } finally {

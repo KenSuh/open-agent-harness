@@ -163,4 +163,22 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     listen.mock.calls[0]![1]({ payload: { id: "n1" } });
     expect(notices).toEqual([{ id: "n1" }]);
   });
+
+  it("calls skill_destinations and apply_user_skill under req, and start_skill_discovery with a Channel", async () => {
+    invoke.mockResolvedValueOnce([]).mockResolvedValueOnce({ status: "installed", review_id: "rec-1" }).mockResolvedValueOnce("task-9");
+    const t = createTauriTransport();
+    expect(await t.skillDestinations({ review_id: "rec-1" })).toEqual([]);
+    const apply = { engine: "claude" as const, review_id: "rec-1", expected_review_id: null, acknowledge_warnings: false };
+    expect(await t.applyUserSkill(apply)).toEqual({ status: "installed", review_id: "rec-1" });
+    const received: unknown[] = [];
+    expect(await t.startSkillDiscovery({ repo: "example/skills", ref: "main" }, (event) => received.push(event))).toBe("task-9");
+    expect(invoke.mock.calls[0]).toEqual(["skill_destinations", { req: { review_id: "rec-1" } }]);
+    expect(invoke.mock.calls[1]).toEqual(["apply_user_skill", { req: apply }]);
+    const [command, args] = invoke.mock.calls[2]!;
+    expect(command).toBe("start_skill_discovery");
+    expect(args.req).toEqual({ repo: "example/skills", ref: "main" });
+    expect(args.onEvent).toBeInstanceOf(FakeChannel);
+    args.onEvent.onmessage({ event: "cancelled" });
+    expect(received).toEqual([{ event: "cancelled" }]);
+  });
 });

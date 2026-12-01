@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { ReviewResultDto } from "../src/contract";
+import type { ReviewResultDto, SkillCandidatesDto } from "../src/contract";
 import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred } from "./support/fakeTransport";
 
@@ -67,8 +67,8 @@ const status = () => document.querySelector('[aria-label="Review status"]')!.tex
 describe("Explore review", () => {
   it("has an accessibly named form and sends repo and nested folder over start_review", async () => {
     const t = await openExplore();
-    expect(document.querySelector('form[aria-label="Review a GitHub skill folder"]')).not.toBeNull();
-    expect(document.querySelector('label[for]')?.textContent).toBe("GitHub skill folder");
+    expect(document.querySelector('form[aria-label="Review a GitHub skill"]')).not.toBeNull();
+    expect(document.querySelector('label[for]')?.textContent).toBe("GitHub skill folder or link");
     await submit("example/skills/skills/tidy/nested");
     expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy/nested" } }]);
     expect(status()).toMatch(/Reviewing example\/skills\/skills\/tidy\/nested/);
@@ -83,6 +83,7 @@ describe("Explore review", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/owner\/repo\/folder/);
     await submit("https://github.com/example/skills/tidy");
     expect(t.reviewRequests).toHaveLength(0);
+    expect(t.discoveryRequests).toHaveLength(0);
   });
 
   it("shows the pinned commit, license, decision and the passing result", async () => {
@@ -224,5 +225,172 @@ describe("Explore review", () => {
     await click(button("Installed"));
     await click(button("Explore"));
     expect(document.querySelector('[aria-label="Review result"]')?.textContent).toMatch(/Review passed/);
+  });
+});
+
+describe("GitHub links and repository discovery", () => {
+  const commit = "89abcdef0123456789abcdef0123456789abcdef";
+  const rootReason = "SKILL.md is at the repository root. OAH reviews a skill in its own folder.";
+  const listing = (candidates: string[], extra: Partial<SkillCandidatesDto> = {}): SkillCandidatesDto => ({
+    repo: "example/skills",
+    commit,
+    candidates,
+    unavailable: [],
+    incomplete: false,
+    limited: false,
+    ...extra,
+  });
+  const reading = () => document.querySelector("[data-source-reading]")?.textContent ?? null;
+  const found = () => document.querySelector('[aria-label="Skill folders found"]');
+  const alert = () => document.querySelector('[role="alert"]')?.textContent ?? "";
+
+  async function type(value: string) {
+    const input = document.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("shows how a folder link is read before sending, and sends its branch for core to check", async () => {
+    const t = await openExplore();
+    await type("https://github.com/example/skills/tree/main/skills/tidy");
+    expect(reading()).toBe(
+      "Reviews the folder skills/tidy of example/skills. The link names main; OAH reviews it only if it is the default branch's current commit.",
+    );
+    expect(t.reviewRequests).toHaveLength(0);
+    await submit("https://github.com/example/skills/tree/main/skills/tidy");
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy", ref: "main" } }]);
+    expect(status()).toMatch(/Reviewing example\/skills\/skills\/tidy at main…/);
+  });
+
+  it("reviews the folder of a SKILL.md link and the default branch for HEAD, with the query and fragment ignored", async () => {
+    const t = await openExplore();
+    await type("https://github.com/example/skills/blob/HEAD/skills/tidy/SKILL.md?plain=1#L3");
+    expect(reading()).toBe("Reviews the folder skills/tidy of example/skills at the default branch's current commit.");
+    await submit("https://github.com/example/skills/blob/HEAD/skills/tidy/SKILL.md?plain=1#L3");
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy" } }]);
+  });
+
+  it("keeps a folder link to a folder literally named SKILL.md a folder", async () => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills/tree/main/skills/SKILL.md");
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/SKILL.md", ref: "main" } }]);
+  });
+
+  it.each([
+    ["an http link", "http://github.com/example/skills/tree/main/skills/tidy", /starting with https:\/\/github\.com\//],
+    ["another host", "https://gitlab.com/example/skills/tree/main/skills/tidy", /OAH reads GitHub links to a repository/],
+    ["a link with a port", "https://github.com:8443/example/skills", /OAH reads GitHub links to a repository/],
+    ["a file other than SKILL.md", "https://github.com/example/skills/blob/main/skills/tidy/README.md", /A file link must end in SKILL\.md/],
+    ["a SKILL.md at the root", "https://github.com/example/skills/blob/main/SKILL.md", /SKILL\.md is at the repository root/],
+    ["an issue link", "https://github.com/example/skills/issues/1", /OAH reads GitHub links to a repository/],
+  ])("explains %s without calling core", async (_label, link, message) => {
+    const t = await openExplore();
+    await submit(link);
+    expect(alert()).toMatch(message);
+    expect(t.reviewRequests).toHaveLength(0);
+    expect(t.discoveryRequests).toHaveLength(0);
+  });
+
+  it("lists a repository's skill folders and reviews only the one chosen, at the listed commit", async () => {
+    const t = await openExplore();
+    await type("https://github.com/example/skills");
+    expect(reading()).toBe("Looks for skill folders in example/skills at the default branch's current commit.");
+    await submit("https://github.com/example/skills");
+    expect(t.discoveryRequests).toEqual([{ repo: "example/skills" }]);
+    expect(status()).toMatch(/Looking for skill folders in example\/skills…/);
+    await emit(() =>
+      t.emitDiscovery({ event: "done", data: listing(["skills/tidy", "skills/neat"], { unavailable: [{ path: "", reason: rootReason }] }) }),
+    );
+    expect(found()?.textContent).toContain("Choose the skill folder to review.");
+    expect(found()?.textContent).toContain("Listed at commit 89abcde, the default branch's current commit.");
+    expect(Array.from(found()!.querySelectorAll("[data-candidate]"), (item) => item.getAttribute("data-candidate"))).toEqual([
+      "skills/tidy",
+      "skills/neat",
+    ]);
+    expect(found()?.querySelector('[data-unavailable=""]')?.textContent).toBe(`(repository root) — ${rootReason}`);
+    // With more than one folder nothing is reviewed until the person chooses.
+    expect(t.reviewRequests).toHaveLength(0);
+    await click(found()!.querySelectorAll<HTMLButtonElement>("[data-candidate] button")[1]!);
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/neat", ref: commit } }]);
+    expect(status()).toMatch(/Reviewing example\/skills\/skills\/neat at 89abcde…/);
+    expect(document.querySelector('[data-candidate="skills/neat"]')?.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("sends a repository link's branch for core to check and names it", async () => {
+    const t = await openExplore();
+    await type("https://github.com/example/skills/tree/v2");
+    expect(reading()).toBe("Looks for skill folders in example/skills. The link names v2; OAH goes on only if it is the default branch's current commit.");
+    await submit("https://github.com/example/skills/tree/v2");
+    expect(t.discoveryRequests).toEqual([{ repo: "example/skills", ref: "v2" }]);
+    expect(status()).toMatch(/Looking for skill folders in example\/skills at v2…/);
+  });
+
+  it("reviews the only folder of a complete listing at once, at the listed commit", async () => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills.git");
+    expect(t.discoveryRequests).toEqual([{ repo: "example/skills" }]);
+    await emit(() => t.emitDiscovery({ event: "done", data: listing(["skills/tidy"]) }));
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy", ref: commit } }]);
+    expect(found()?.textContent).toContain("One skill folder was found.");
+  });
+
+  it.each<[string, Partial<SkillCandidatesDto>, string]>([
+    ["incomplete", { incomplete: true }, "GitHub listed only part of this repository"],
+    ["limited", { limited: true, unavailable: [{ path: "skills/old", reason: "SKILL.md is not a regular file." }] }, "Only the first 2 folders are listed."],
+  ])("offers the only folder of an %s listing as a choice and says so", async (_label, extra, note) => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills");
+    await emit(() => t.emitDiscovery({ event: "done", data: listing(["skills/tidy"], extra) }));
+    expect(found()?.textContent).toContain(note);
+    expect(t.reviewRequests).toHaveLength(0);
+    await click(found()!.querySelector<HTMLButtonElement>("[data-candidate] button")!);
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy", ref: commit } }]);
+  });
+
+  it("says plainly when a repository has no skill folder, or none that can be reviewed", async () => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills");
+    await emit(() => t.emitDiscovery({ event: "done", data: listing([]) }));
+    expect(found()?.textContent).toContain("No skill folders were found: no folder in this repository holds a SKILL.md file.");
+    await submit("https://github.com/example/skills");
+    await emit(() => t.emitDiscovery({ event: "done", data: listing([], { unavailable: [{ path: "", reason: rootReason }] }) }));
+    expect(found()?.textContent).toContain("No folder here can be reviewed.");
+    expect(found()?.textContent).toContain("Folders OAH cannot review");
+    expect(t.reviewRequests).toHaveLength(0);
+  });
+
+  it("shows core's refusal of a branch that is not the default commit, and cancels a search by id", async () => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills/tree/v2");
+    const message =
+      '"v2" is at commit 1111111, but the default branch is at 89abcde. OAH reviews only the default branch\'s current commit, so paste the default branch\'s link';
+    await emit(() =>
+      t.emitDiscovery({
+        event: "failed",
+        data: { code: "OAH_SKILL_SOURCE_UNSUPPORTED", message, hint: "Give a public GitHub repository as OWNER/REPO and the skill folder inside it." },
+      }),
+    );
+    expect(alert()).toContain("OAH_SKILL_SOURCE_UNSUPPORTED");
+    expect(alert()).toContain(message);
+    expect(t.reviewRequests).toHaveLength(0);
+
+    await submit("https://github.com/example/skills");
+    await click(button("Cancel"));
+    expect(t.calls).toContain("task_cancel:discovery-2");
+    await emit(() => t.emitDiscovery({ event: "cancelled" }));
+    expect(status()).toMatch(/Search for skill folders cancelled\./);
+    expect(found()).toBeNull();
+  });
+
+  it("clears an earlier listing when a folder is entered directly", async () => {
+    const t = await openExplore();
+    await submit("https://github.com/example/skills");
+    await emit(() => t.emitDiscovery({ event: "done", data: listing(["skills/tidy", "skills/neat"]) }));
+    expect(found()).not.toBeNull();
+    await submit("example/skills/skills/other");
+    expect(found()).toBeNull();
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/other" } }]);
   });
 });

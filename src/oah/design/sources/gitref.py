@@ -107,7 +107,7 @@ def ls_remote(repository: str, patterns: Sequence[str] = (), *, tags: bool = Fal
     job = None
     if os.name == "nt":
         job = _WindowsJob()
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | 0x4  # CREATE_SUSPENDED
+        options["creationflags"] = job.capture_flags()
     else:
         options["start_new_session"] = True
     with _git_env() as env, oah_scratch.directory("oah-ls-remote-") as scratch:

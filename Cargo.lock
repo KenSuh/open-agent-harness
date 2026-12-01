@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "clap",
  "oah-core",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "oah-core",
  "serde_json",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "caseless",
  "junction",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "oah-core",
  "serde",
@@ -2455,6 +2455,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

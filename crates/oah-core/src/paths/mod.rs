@@ -14,12 +14,14 @@
 //!   units in little-endian order (no byte-order mark, no terminator) on Windows.
 //! * User settings are `OAH_HOME/settings.toml`.
 
+use crate::proc::{self, Run};
 use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::time::Duration;
 
 /// The environment variables and invocation folder one resolution works from.
 ///
@@ -406,7 +408,7 @@ enum GitProbe {
 /// Asks Git for the work-tree root and the absolute common directory of `folder`.
 fn probe_git(env: &Env, folder: &Path) -> Result<GitProbe, PathsError> {
     let git = find_git(env)?;
-    let mut command = Command::new(&git);
+    let mut command = proc::background_command(&git);
     command
         .arg("-C")
         .arg(folder)
@@ -499,6 +501,50 @@ fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
     Ok(PathBuf::from(text.replace('/', "\\")))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GitVersionMismatch {
+    pub found: [u64; 3],
+    pub required: [u64; 3],
+}
+
+/// Checks the same Git executable OAH uses for projects. An unavailable version is inconclusive.
+pub fn git_version_mismatch(env: &Env) -> Option<GitVersionMismatch> {
+    let git = find_git(env).ok()?;
+    let output = proc::run(
+        env,
+        &Run {
+            program: &git,
+            args: &["--version"],
+            deadline: Duration::from_secs(3),
+            limit: 1024,
+        },
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    outdated_git_version(std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn outdated_git_version(stdout: &str) -> Option<GitVersionMismatch> {
+    // Git 2.31 added the --path-format option used in probe_git.
+    const REQUIRED: [u64; 3] = [2, 31, 0];
+    let version = stdout
+        .strip_prefix("git version ")?
+        .split_ascii_whitespace()
+        .next()?;
+    let mut parts = version.split('.');
+    let found = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    (found < REQUIRED).then_some(GitVersionMismatch {
+        found,
+        required: REQUIRED,
+    })
+}
+
 /// Resolves `git` on the environment's `PATH`. On Windows only `.exe` and `.com` files qualify; batch shims are
 /// never launched.
 fn find_git(env: &Env) -> Result<PathBuf, PathsError> {
@@ -548,6 +594,26 @@ fn is_runnable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_version_warning_requires_a_confirmed_version_below_the_minimum() {
+        assert_eq!(
+            outdated_git_version("git version 2.30.2.windows.1\r\n"),
+            Some(GitVersionMismatch {
+                found: [2, 30, 2],
+                required: [2, 31, 0],
+            })
+        );
+        for output in [
+            "git version 2.31.0.windows.1\r\n",
+            "git version 2.51.2\n",
+            "git version 3.0.0\n",
+            "error: Git 2.30.2 was not found",
+            "git version unknown",
+        ] {
+            assert_eq!(outdated_git_version(output), None, "{output}");
+        }
+    }
 
     fn root() -> PathBuf {
         PathBuf::from(if cfg!(windows) { r"C:\work" } else { "/work" })

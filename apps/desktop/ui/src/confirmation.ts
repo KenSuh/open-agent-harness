@@ -1,13 +1,15 @@
-// 한국어: 스킬 쓰기 확인의 단일 정의 — 선택 프로젝트·세대·엔진·스킬·설치 영수증·후보 검토를 하나의 불변 키로 묶고, 보낼 요청과 응답 검증을 그 확인에서만 만든다.
+// 한국어: 스킬 쓰기 확인의 단일 정의 — 선택 프로젝트·세대·엔진·스킬·설치 영수증·후보 검토를 하나의 불변 키로 묶고(사용자 스킬 폴더는 프로젝트 선택과 무관하게 엔진·스킬·후보로), 보낼 요청과 응답 검증을 그 확인에서만 만든다.
 import type {
   ApplyProjectSkillDto,
   ApplyProjectSkillReq,
+  ApplyUserSkillReq,
   ErrorDto,
   InstalledSkillDto,
   ManagedSkillDto,
   ProjectSkillEngine,
   ReviewResultDto,
 } from "./contract";
+import type { MessageId, MessageParams } from "./i18n";
 
 export type ApplyOperation = "install" | "update";
 
@@ -43,13 +45,15 @@ export interface Candidate {
   readonly tree: string | null;
 }
 
-/** Everything one write needs, built once; nothing is re-read from live selections, rows or results afterwards. */
-export interface Confirmation {
+/** Where a write goes: a folder of the selected project, or the agent's skills folder in the user's home. */
+export type Place = { readonly scope: "project"; readonly project: string } | { readonly scope: "user"; readonly project: null };
+
+interface Fields {
   /** Identity of everything below but the folder text; the acknowledgement belongs to this key. */
   readonly key: string;
-  /** The project folder slot (`writeKey`): one write at a time and one outcome per slot. */
+  /** The folder slot (`writeKey`, `userWriteKey`): one write at a time and one outcome per slot. */
   readonly destination: string;
-  readonly project: string;
+  /** The project selection it was built under; a user folder's identity does not depend on it. */
   readonly generation: number;
   readonly engine: ProjectSkillEngine;
   readonly name: string;
@@ -63,8 +67,16 @@ export interface Confirmation {
   readonly folder: string;
 }
 
+/** Everything one write needs, built once; nothing is re-read from live selections, rows or results afterwards. */
+export type Confirmation = Place & Fields;
+
 export function writeKey(project: string, engine: ProjectSkillEngine, name: string): string {
   return JSON.stringify([project, engine, name]);
+}
+
+/** The slot of an engine's user skills folder; no project handle is `null`, so it never equals a project's slot. */
+export function userWriteKey(engine: ProjectSkillEngine, name: string): string {
+  return JSON.stringify([null, engine, name]);
 }
 
 /** Warnings the user must acknowledge before an install or update can be confirmed. */
@@ -109,13 +121,24 @@ function acquiredKey(acquired: Confirmation["acquired"]) {
   return acquired && [acquired.acquisition.review_id, acquired.acquisition.snapshot_id, acquired.acquisition.repo, acquired.acquisition.path, acquired.revision];
 }
 
-function confirmation(parts: Omit<Confirmation, "key" | "destination">): Confirmation {
-  const { project, generation, engine, name, operation, acquired, candidate, warnings } = parts;
+function confirmation(place: Place, parts: Omit<Fields, "key" | "destination">): Confirmation {
+  const { generation, engine, name, operation, acquired, candidate, warnings } = parts;
   const { review_id, snapshot, repo, path, commit, tree } = candidate;
+  const reviewed = [review_id, snapshot, repo, path, commit, tree];
+  if (place.scope === "user") {
+    // A folder in the home folder belongs to no project selection, so the selection is not part of its identity.
+    return {
+      ...place,
+      ...parts,
+      destination: userWriteKey(engine, name),
+      key: JSON.stringify(["user", engine, name, operation, acquiredKey(acquired), reviewed, warnings]),
+    };
+  }
   return {
+    ...place,
     ...parts,
-    destination: writeKey(project, engine, name),
-    key: JSON.stringify([project, generation, engine, name, operation, acquiredKey(acquired), [review_id, snapshot, repo, path, commit, tree], warnings]),
+    destination: writeKey(place.project, engine, name),
+    key: JSON.stringify([place.project, generation, engine, name, operation, acquiredKey(acquired), reviewed, warnings]),
   };
 }
 
@@ -124,17 +147,52 @@ export function confirmInstall(selection: Selection, engine: ProjectSkillEngine,
   const name = result.record.frontmatter.name;
   const candidate = candidateOf(result);
   if (!name || candidate === null || !isInstallable(result) || !compatible(result, engine)) return null;
-  return confirmation({
-    project: selection.project,
-    generation: selection.generation,
-    engine,
-    name,
-    operation: "install",
-    acquired: null,
-    candidate,
-    warnings: needsAcknowledgement(result),
-    folder,
-  });
+  return confirmation(
+    { scope: "project", project: selection.project },
+    {
+      generation: selection.generation,
+      engine,
+      name,
+      operation: "install",
+      acquired: null,
+      candidate,
+      warnings: needsAcknowledgement(result),
+      folder,
+    },
+  );
+}
+
+/**
+ * An install of the reviewed candidate in `engine`'s user skills folder, or with `replaces` (the review the
+ * destinations probe found there) an update of it; `null` when this review cannot be written there.
+ */
+export function confirmUserInstall(
+  generation: number,
+  engine: ProjectSkillEngine,
+  folder: string,
+  result: ReviewResultDto,
+  replaces: string | null,
+): Confirmation | null {
+  const name = result.record.frontmatter.name;
+  const candidate = candidateOf(result);
+  if (!name || candidate === null || !isInstallable(result) || !compatible(result, engine)) return null;
+  return confirmation(
+    { scope: "user", project: null },
+    {
+      generation,
+      engine,
+      name,
+      operation: replaces === null ? "install" : "update",
+      // Core checks the expected review against its own receipt; the snapshot is not part of that request.
+      acquired:
+        replaces === null
+          ? null
+          : { acquisition: { review_id: replaces, snapshot_id: "", repo: candidate.repo, path: candidate.path }, revision: 0 },
+      candidate,
+      warnings: needsAcknowledgement(result),
+      folder,
+    },
+  );
 }
 
 /** Where an update check starts: the selected project and the exact receipt the newest inventory read showed at that folder. */
@@ -201,29 +259,31 @@ export function judgeUpdate(basis: UpdateBasis, result: ReviewResultDto): Update
   if (!compatible(result, basis.engine)) return { kind: "incompatible" };
   return {
     kind: "reviewed",
-    confirmation: confirmation({
-      project: basis.selection.project,
-      generation: basis.selection.generation,
-      engine: basis.engine,
-      name: basis.name,
-      operation: "update",
-      acquired: basis.acquired,
-      candidate,
-      warnings: needsAcknowledgement(result),
-      folder: basis.folder,
-    }),
+    confirmation: confirmation(
+      { scope: "project", project: basis.selection.project },
+      {
+        generation: basis.selection.generation,
+        engine: basis.engine,
+        name: basis.name,
+        operation: "update",
+        acquired: basis.acquired,
+        candidate,
+        warnings: needsAcknowledgement(result),
+        folder: basis.folder,
+      },
+    ),
   };
 }
 
-/** The native request, built from the confirmation alone. */
-export function requestFor(confirmation: Confirmation, acknowledged: boolean): ApplyProjectSkillReq {
-  return {
-    project: confirmation.project,
+/** The native request, built from the confirmation alone: the project's handle for a project folder, none for a user folder. */
+export function requestFor(confirmation: Confirmation, acknowledged: boolean): ApplyProjectSkillReq | ApplyUserSkillReq {
+  const request = {
     engine: confirmation.engine,
     review_id: confirmation.candidate.review_id,
     expected_review_id: confirmation.acquired?.acquisition.review_id ?? null,
     acknowledge_warnings: acknowledged,
   };
+  return confirmation.scope === "user" ? request : { project: confirmation.project, ...request };
 }
 
 function mismatch(message: string): ErrorDto {
@@ -253,9 +313,12 @@ export function checkResponse(confirmation: Confirmation, result: ApplyProjectSk
   }
 }
 
-export function successText(confirmation: Confirmation, result: ApplyProjectSkillDto): string {
+/** The message of a finished write, as one of the app's own sentences and its values. */
+export function successMessage(confirmation: Confirmation, result: ApplyProjectSkillDto): [MessageId, MessageParams?] {
   if (confirmation.operation === "install") {
-    return result.status === "unchanged" ? "Skill already installed; nothing changed." : "Skill installed in the project.";
+    if (result.status === "unchanged") return ["Skill already installed; nothing changed."];
+    return [confirmation.scope === "user" ? "Skill installed in your user skills." : "Skill installed in the project."];
   }
-  return result.status === "unchanged" ? `${confirmation.name} is already current.` : `Updated ${confirmation.name}.`;
+  const values = { name: confirmation.name };
+  return result.status === "unchanged" ? ["{name} is already current.", values] : ["Updated {name}.", values];
 }

@@ -301,6 +301,17 @@ class RunTest(unittest.TestCase):
                              timeout=30)
         self.assertEqual((result.returncode, result.stderr, result.timed_out), (3, "bad", False))
 
+    @unittest.skipUnless(os.name == "nt", "Windows console windows")
+    def test_windows_captured_command_has_no_console_window(self):
+        probe = (
+            "import ctypes\n"
+            "kernel = ctypes.WinDLL('kernel32')\n"
+            "kernel.GetConsoleWindow.restype = ctypes.c_void_p\n"
+            "print(bool(kernel.GetConsoleWindow()))\n"
+        )
+        result = run_command([sys.executable, "-c", probe], timeout=30)
+        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr), (0, "False", ""))
+
     def test_stdin_text_is_passed_as_utf8(self):
         echo = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
         result = run_command([sys.executable, "-c", echo], timeout=30, stdin_text="프롬프트 \U0001f600")

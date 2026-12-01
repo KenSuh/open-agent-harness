@@ -2,7 +2,8 @@
 //! The M1-S1, M1-S2 and M2-S1 commands of CONTRACTS C15, exactly: `app_info`, `project_open_dialog`,
 //! `project_current`, `start_refresh`, `task_cancel`, `tasks_list`, `settings_get`, `settings_set`, `agents_list`,
 //! `start_agents_probe`, `sections_show`, `stages_set`, `preset_apply`, `workflow_status`, `rules_check` and
-//! `rules_sync`, `project_tools_status`, `start_review`, `skills_installed` and `apply_project_skill`. Each
+//! `rules_sync`, `project_tools_status`, `start_review`, `start_skill_discovery`, `skills_installed`,
+//! `skill_destinations`, `apply_project_skill` and `apply_user_skill`. Each
 //! takes one argument named `req`; the `start_*` commands also take the task channel
 //! `on_event` (JS key `onEvent`, CONTRACTS C4). A command body converts arguments, makes one `oah-core` call and
 //! converts the result. The shell's own part is transport only: the native folder picker, the task channel, the
@@ -17,13 +18,14 @@ use std::sync::Arc;
 use oah_core::app::{self, Ctx, Session};
 use oah_core::dto::{
     AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto, ApplyProjectSkillDto,
-    ApplyProjectSkillReq, ApplyProjectSkillStatus, BannerDto, Empty, InstalledSkillDto,
-    InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq,
-    ProjectDto, ProjectToolsApplyDto, ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto,
-    ProjectToolsPlanReq, RefreshDto, RegisterSkillSourceReq, RemoveInstalledSkillReq,
-    RemovedSkillDto, ReviewOutcomeDto, ReviewReq, RulesStateDto, RulesSyncDto, SettingsDto,
-    SettingsSetReq, StagesSetDto, StagesSetReq, TaskCancelReq, TaskSnapshotDto, WorkflowDto,
-    WorkflowProjectReq,
+    ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq, BannerDto, DiscoverSkillsReq,
+    Empty, InstalledSkillDto, InstalledSkillManagementDto, InstalledSkillTarget,
+    LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto, ProjectToolsApplyReq,
+    ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RefreshDto, RegisterSkillSourceReq,
+    RemoveInstalledSkillReq, RemovedSkillDto, ReviewOutcomeDto, ReviewReq, RulesStateDto,
+    RulesSyncDto, RulesSyncReq, SettingsDto, SettingsSetReq, SkillCandidatesDto,
+    SkillDestinationDto, SkillDestinationsReq, StagesSetDto, StagesSetReq, TaskCancelReq,
+    TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
 };
 use oah_core::error::codes;
 use oah_core::paths::Env;
@@ -335,6 +337,43 @@ pub async fn remove_installed_skill(
     manage_skill(shell, move |ctx| app::remove_installed_skill(ctx, &req)).await
 }
 
+/// The places a stored review can be installed now, with what each holds (read).
+#[tauri::command]
+pub async fn skill_destinations(
+    req: SkillDestinationsReq,
+    shell: State<'_, Shell>,
+) -> Result<Vec<SkillDestinationDto>, ErrorDto> {
+    manage_skill(shell, move |ctx| app::skill_destinations(ctx, &req)).await
+}
+
+/// One confirmed install in an engine's user-level skill folder; `scan-changed` follows a write.
+#[tauri::command]
+pub async fn apply_user_skill(
+    req: ApplyUserSkillReq,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<ApplyProjectSkillDto, ErrorDto> {
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = shell.call(|ctx| app::apply_user_skill(ctx, &req))?;
+        match result.status {
+            ApplyProjectSkillStatus::Installed | ApplyProjectSkillStatus::Updated => {
+                emit_scan_changed(&app);
+            }
+            ApplyProjectSkillStatus::Unchanged => {}
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| ErrorDto {
+        code: "OAH_SKILL_APPLY_INTERRUPTED".to_owned(),
+        message: "The user skill operation stopped before reporting its result.".to_owned(),
+        hint: Some("Refresh Installed and retry the same confirmation if needed.".to_owned()),
+    })?
+}
+
 #[tauri::command]
 pub async fn apply_project_skill(
     req: ApplyProjectSkillReq,
@@ -455,6 +494,36 @@ pub fn start_review(
     shell.spawn_review(req, listener)
 }
 
+/// Starts listing a GitHub repository's skill folders, or joins the running listing of the same repository and
+/// ref. Its events go to `on_event`; the work runs on Tauri's blocking pool.
+#[tauri::command]
+pub fn start_skill_discovery(
+    req: DiscoverSkillsReq,
+    on_event: Channel<TaskEvent<SkillCandidatesDto>>,
+    shell: State<'_, Shell>,
+) -> Result<TaskId, ErrorDto> {
+    let listener: Listener<SkillCandidatesDto> =
+        Arc::new(move |event: &TaskEvent<SkillCandidatesDto>| {
+            let _ = on_event.send(event.clone());
+        });
+    let begun = shell
+        .session
+        .tasks()
+        .begin(app::discover_skills_key(&req), listener)
+        .map_err(|error| shell.to_dto(&error))?;
+    match begun {
+        Begin::Joined(id) => Ok(id),
+        Begin::Started(handle) => {
+            let id = handle.id().clone();
+            let session = Arc::clone(&shell.session);
+            tauri::async_runtime::spawn_blocking(move || {
+                app::run_task(&session, handle, |ctx| app::discover_skills(ctx, req))
+            });
+            Ok(id)
+        }
+    }
+}
+
 /// The Team Workflow page of the open project (M2-S1, read).
 #[tauri::command]
 pub fn sections_show(
@@ -497,7 +566,7 @@ pub fn rules_check(req: Empty, shell: State<'_, Shell>) -> Result<RulesStateDto,
 /// *Sync now*: the rules block and thin files written from the config (M2-S1, write-own).
 #[tauri::command]
 pub fn rules_sync(
-    req: WorkflowProjectReq,
+    req: WorkflowProjectReq<RulesSyncReq>,
     shell: State<'_, Shell>,
 ) -> Result<RulesSyncDto, ErrorDto> {
     shell.call(|ctx| app::rules_sync_for_project(ctx, req))

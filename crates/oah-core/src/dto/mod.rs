@@ -39,13 +39,14 @@ pub use project_tools_settings::{
     ToolsUpgradeDto,
 };
 pub use review::{
-    GateDecisionDto, GateReasonDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto, kind_name,
-    result_name,
+    DiscoverSkillsReq, GateDecisionDto, GateReasonDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
+    SkillCandidatesDto, UnavailableSkillDto, kind_name, result_name,
 };
 pub use skills::{
-    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, InstalledSkillDto,
-    InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto, ManagedSkillDto,
-    RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto, SkillScopeDto,
+    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
+    InstalledSkillDto, InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto,
+    ManagedSkillDto, RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto,
+    SkillDestinationDto, SkillDestinationState, SkillDestinationsReq, SkillScopeDto,
 };
 pub use task::{Progress, TaskCancelReq, TaskEvent, TaskId, TaskSnapshotDto, TaskState};
 pub use wiki::{
@@ -59,8 +60,8 @@ pub use workflow::{
     AdvancedDto, AgentOptionDto, BannerAgentDto, BannerDto, BannerPairDto, BannerSectionDto,
     ConfigFormatDto, DriftDto, IndependenceReq, PlannedWriteDto, PresetApplyReq, PresetDto,
     PresetStageDto, ProjectToolDto, ProjectToolIdDto, ProjectToolsDto, RulesStateDto, RulesSyncDto,
-    RulesWriteDto, SectionDto, StageChangeReq, StagesSetDto, StagesSetReq, ToolPathBaseDto,
-    ToolPathDto, WorkflowDto, WorkflowProjectReq,
+    RulesSyncReq, RulesWriteDto, SectionDto, StageChangeReq, StagesSetDto, StagesSetReq,
+    ToolPathBaseDto, ToolPathDto, WorkflowDto, WorkflowProjectReq,
 };
 
 use crate::paths::{Env, canonical_folder, user_home};
