@@ -98,13 +98,16 @@ provider = "typesafe"
 **연결 확인**으로 공식 TypeSafe 주소에 테스트 요청을 한 번 보낼 수 있다. 키를 교체하거나 삭제하면
 이 기기의 모든 프로젝트에 적용된다.
 
-영향 지도에서 결과 순서를 조정하려면 `[impact].rerank = true`도 설정한다. 프로젝트마다
-**프로젝트 도구 → Jev → 이 기기의 Jev 관리**에서 전송 내용을 검토하고 공식 주소로의 전송을 승인하거나 철회할 수 있다.
+**프로젝트 도구 → Jev**에서 **이 프로젝트에서 Jev 사용**을 켠다. **이 기기의 Jev 관리**를 열어 쓸 기능을 고른다.
+**선택한 기능 검토**에서 기능별로 보내는 정보, 한도, 전송 대상을 확인한 뒤 **이 기기에서 승인**을 누른다.
+영향 지도 순서를 바꾸려면 **Jev로 영향 지도 결과 순서 바꾸기**(`[impact].rerank = true`)도 켠다.
 
-OS에 저장한 TypeSafe 키는 공식 주소에서 승인받은 Impact Map 요청과 연결 테스트에 쓰인다. 기존에 OS에 키를 저장해
-스킬 순서, 난이도, 모델 선택 또는 다른 CLI 판단에 Jev를 쓰던 경우, 업데이트 후에는 환경 변수 `TYPESAFE_API_KEY`를
-설정한다. 이 기능들은 공식 주소와 로컬 주소를 지원한다. 이 기기에서 프로젝트 승인을 철회하면 해당 프로젝트의 CLI
-요청도 중단된다.
+저장한 키 하나로 공식 TypeSafe 주소에서 승인한 영향 지도 순서, 스킬 순서, 난이도 조언, 모델 선택 기능을 쓸 수 있다.
+기존 영향 지도 승인은 계속 유효하다. 다른 기능도 쓰려면 그 기능을 따로 검토하고 승인한다.
+**이 기기에서 끄기**를 누르면 해당 프로젝트의 CLI Jev 요청도 중단된다.
+
+CLI는 허용된 경우에 환경 변수 `TYPESAFE_API_KEY`를 우선 사용한다.
+그 밖의 CLI 판단에는 환경 변수와 해당 기능의 설정을 사용한다.
 
 패킷 계획, 지시문, 실행 기록과 영향 결과에 실행 상태가 표시된다.
 
@@ -112,7 +115,12 @@ OS에 저장한 TypeSafe 키는 공식 주소에서 승인받은 Impact Map 요�
 |---|---|
 | `rerank=used` | 재정렬기가 돌아 후보 순서를 다시 매겼다. 후보를 더하거나 빼지는 않는다. |
 | `rerank=unused(not-enabled)` | `[rerank] enabled`가 `true`가 아니다. 기본값이다. |
-| `rerank=unused(no key)` | 이 요청에 사용할 수 있는 키가 없다. 키 출처와 프로젝트 승인을 확인한다. |
+| `rerank=unused(no key)` | 이 요청에 사용할 키가 없다. **설정 → Jev API 키**에서 확인한다. |
+| `rerank=unused(no-consent)` | 이 기기에서 해당 프로젝트의 기능을 검토하고 승인한다. |
+| `rerank=unused(consent-stale)` | 승인 조건이 바뀌었다. 다시 검토하고 승인한다. |
+| `rerank=unused(consent-revoked)` | 이 기기에서 해당 프로젝트의 Jev를 껐다. |
+| `rerank=unused(key-locked)` 또는 `rerank=unused(key-denied)` | 키 저장소를 잠금 해제하거나 OAH의 접근을 허용한다. |
+| `rerank=unused(key-store-unavailable)` | 기기의 키 저장소를 쓸 수 없다. 설정에서 상태를 확인한다. |
 | `rerank=unused(disabled-by-brief)` | 명령에 `--no-rerank`를 줬거나 패킷에서 껐다. |
 
 CLI 연동에서 별도의 HTTPS 주소를 쓰려면 정확한 주소를 승인하고

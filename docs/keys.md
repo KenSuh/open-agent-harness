@@ -102,14 +102,17 @@ In Desktop, open **Settings → Jev API key** and paste the key. The app confirm
 the device key store. Use **Check connection** to send one test request to the official TypeSafe address.
 You can replace or remove the key here for all projects on this device.
 
-For Impact Map ordering, also set `[impact].rerank = true`. In each project, open **Project Tools →
-Jev → Manage Jev on this device** to review what the project sends, approve the official address, or revoke approval.
+In **Project Tools → Jev**, turn on **Use Jev in this project**. Open **Manage Jev on this device** and choose
+the features you want. Select **Review Selected Features** to see the data, limits and destination for each
+selected feature, then **Approve on This Device**. For Impact Map ordering, also enable **Re-order Impact Map
+results with Jev** (`[impact].rerank = true`).
 
-The OS-stored TypeSafe key is used at the official TypeSafe address for approved Impact Map requests and for
-the connection test. To keep using Jev for skills, difficulty, model selection, or other CLI judgements after
-upgrading from a key stored only in the OS, set `TYPESAFE_API_KEY` in the environment. These uses support the
-official address and local endpoints. Switching off a project's device approval also stops that project's CLI
-requests.
+The saved key works with the official TypeSafe address for approved Impact Map ordering, skill ordering,
+difficulty advice and model choice. An existing Impact approval covers Impact only until you review and
+approve other features. Choosing **Disable on this device** also stops the project's CLI Jev requests.
+
+The CLI still gives `TYPESAFE_API_KEY` from its environment precedence where that credential is permitted.
+Other CLI judgements use the environment and their own settings.
 
 Packet plans, briefs, run records and impact results report the outcome.
 
@@ -117,7 +120,12 @@ Packet plans, briefs, run records and impact results report the outcome.
 |---|---|
 | `rerank=used` | The re-ranker ran and re-ordered the candidates. It never adds or drops one. |
 | `rerank=unused(not-enabled)` | `[rerank] enabled` is not `true`. This is the default. |
-| `rerank=unused(no key)` | The request has no usable key. Check the key source and the project's approval. |
+| `rerank=unused(no key)` | No credential was available for the request. Check **Settings → Jev API key**. |
+| `rerank=unused(no-consent)` | Review and approve the feature for this project on this device. |
+| `rerank=unused(consent-stale)` | Review and approve again after the approval inputs changed. |
+| `rerank=unused(consent-revoked)` | Jev was switched off for this project on this device. |
+| `rerank=unused(key-locked)` or `rerank=unused(key-denied)` | Unlock the key store or allow OAH to access it. |
+| `rerank=unused(key-store-unavailable)` | The device key store is unavailable. Check its status in Settings. |
 | `rerank=unused(disabled-by-brief)` | The command ran with `--no-rerank`, or the packet turned it off. |
 
 In CLI integrations, a custom HTTPS destination requires approval for its exact address and a separate
