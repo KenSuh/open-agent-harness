@@ -48,6 +48,7 @@ const WORDS: Record<string, MessageId> = {
   scope: "That approval scope is not offered.",
   "key-locked": "The device key store is locked. Unlock it and try again.",
   "key-denied": "The device key store refused access. Allow OAH in its settings and try again.",
+  "key-store-unavailable": "The device key store is unavailable",
   "no-key": "No Jev key is available. Save one on this device first.",
   invalid: "That key was not accepted. Check that you copied it whole.",
   locked: "The device key store is locked. Unlock it and try again.",

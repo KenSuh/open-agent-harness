@@ -24,7 +24,7 @@ fixtures.
 | none | `oah` itself: leases, packets, gates, impact map, wiki, review, landing | everything works |
 | your Claude Code sign-in | Claude Code. `oah` checks it with `claude auth status` and never reads it. | `oah call claude` cannot run |
 | your Codex sign-in | Codex CLI. `oah` checks it with `codex login status` and never reads it. | `oah review` and `oah fix` cannot run |
-| `TYPESAFE_API_KEY` | the optional TypeSafe Jev re-ranker | `rerank=unused(no key)`: the fixed rules decide alone |
+| `TYPESAFE_API_KEY` | the optional TypeSafe Jev re-ranker | The fixed rules decide alone. The result reports why Jev was unused. |
 | `ARTIFICIAL_ANALYSIS_API_KEY` | optional scores from Artificial Analysis for choosing models; see [below](#artificial-analysis-scores) | Epoch AI's public scores choose, and nothing is sent to Artificial Analysis |
 | `CONTEXT7_API_KEY`, `OPENAI_API_KEY` | MCP servers from the toolkit's templates in `mcp/`, read by Claude Code or Codex when they start the server | that server does not start, or runs without the optional key; see [Toolkit](toolkit.md) |
 
@@ -54,7 +54,7 @@ rules below.
 2. **The OS keychain**, under the service `oah` and the account `<NAME>`:
    - macOS: the login keychain, through the built-in `security` tool.
    - Windows: Credential Manager, a generic credential with the target `oah:<NAME>`.
-3. **Nothing.** The feature stays off and reports `unused(no key)`.
+3. **Nothing.** An otherwise permitted request reports `unused(no key)`.
 
 ### Store a key in the environment
 
@@ -113,6 +113,8 @@ approve other features. Choosing **Disable on this device** also stops the proje
 
 The CLI still gives `TYPESAFE_API_KEY` from its environment precedence where that credential is permitted.
 Other CLI judgements use the environment and their own settings.
+Use OAH CLI v1.6.2 or later when a project has any of the new feature approvals. Older versions treat that
+project's device approval record as unreadable.
 
 Packet plans, briefs, run records and impact results report the outcome.
 

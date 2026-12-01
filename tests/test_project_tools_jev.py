@@ -913,7 +913,7 @@ class ConnectionCheckTest(unittest.TestCase):
 
     def test_no_key_and_key_store_refusals(self) -> None:
         for state, status in ((None, "no-key"), (secrets.LOCKED, "key-locked"), (secrets.DENIED, "key-denied"),
-                              (secrets.UNSUPPORTED, "no-key"), (secrets.FAILED, "no-key")):
+                              (secrets.UNSUPPORTED, "key-store-unavailable"), (secrets.FAILED, "key-store-unavailable")):
             with self.subTest(state=state):
                 self.store = RecordingStore(state=state)
                 result, recorder = self.check(AssertionError("nothing is sent"), env={})

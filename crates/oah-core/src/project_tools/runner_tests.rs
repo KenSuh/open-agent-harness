@@ -519,6 +519,51 @@ mod with_a_tool {
         }
     }
 
+    #[test]
+    fn jev_prepare_passes_the_selection_and_refuses_invalid_scopes_before_start() {
+        use crate::app::Session;
+        use crate::dto::JevInput;
+
+        let stand = Stand::new(&versioned(
+            "/bin/cat > \"$here/input\"\n/bin/cat \"$here/answer.json\"",
+        ));
+        stand.answer(&json!({
+            "schema": 1, "version": crate::VERSION, "tool": "jev", "action": "prepare",
+            "root": stand.root, "result": {"ok": true, "status": "ready"},
+        }));
+        let session = Session::new(Env::new(stand.dir.path()).unwrap());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &crate::tasks::NoProgress);
+        let prepare = |payload| {
+            let request: JevInput = serde_json::from_value(payload).unwrap();
+            stand.tools.jev(&ctx, &stand.root, &request)
+        };
+        let input = stand.bin("input");
+
+        for invalid in [
+            json!([]),
+            json!(["impact", "impact"]),
+            json!(["impact", "skills", "difficulty", "model", "impact"]),
+        ] {
+            assert!(matches!(
+                prepare(json!({"kind":"prepare","scopes":invalid})),
+                Err(RunnerError::Request)
+            ));
+            assert!(!input.exists());
+        }
+        assert!(
+            prepare(json!({"kind":"prepare","scopes":["impact","difficulty"]}))
+                .unwrap()
+                .ok
+        );
+        assert_eq!(
+            fs::read(&input).unwrap(),
+            br#"{"scopes":["impact","difficulty"]}"#
+        );
+        assert!(prepare(json!({"kind":"prepare"})).unwrap().ok);
+        assert!(fs::read(&input).unwrap().is_empty());
+    }
+
     /// Cancels once `file` exists, which the stand-in writes when it is running.
     fn cancel_once(file: PathBuf, cancel: &CancelToken) -> std::thread::JoinHandle<()> {
         let cancel = cancel.clone();

@@ -19,7 +19,7 @@ A provider runs only when every gate passes, checked in this order:
      for a project and use the user approved on this device (`oah.project_tools_jev`);
    - an environment variable keeps its documented precedence for that pair and for an address on this machine;
    - any other address or key name needs that device approval for the exact pair and reads the environment only;
-     the shared key name is never sent there (`unused(error:insecure-url)` when the environment holds it);
+     using the shared key name with a custom address reports `unused(destination)`;
    - Impact ordering needs the device approval whatever the key source, and a project the user switched off on
      this device sends nothing;
    - the approval belongs to the project a caller names with `root`, never to the current folder. A caller that
@@ -408,7 +408,7 @@ def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: 
         if kind == REFUSED or (kind == CUSTOM and key_name.upper() == DEFAULT_KEY_NAME):
             # Settled from the text: an address the transport would not open, or the shared key name with another
             # address. No key goes there, from the environment or from this device, and none is looked up. The
-            # status says what was held back: a key that exists, or none (the words these cases always had).
+            # Legacy admission status reflects whether a key was held back. The reported status carries the reason.
             value = (os.environ if env is None else env).get(key_name)
             return Admission(None, None, unused(f"error:{INSECURE_URL}") if value else unused("no key"),
                              INSECURE_URL if kind == REFUSED else DESTINATION)

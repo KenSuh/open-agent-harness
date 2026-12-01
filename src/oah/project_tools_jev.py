@@ -491,7 +491,7 @@ def run_test(*, ack: str, env: Mapping[str, str] | None = None, store: secrets.K
     """One fixed request to the official address with the environment key, else the key stored on this device.
 
     `ack` is the token of `prepare_test`; without it nothing is looked up or sent. `status` is `ok`, or one
-    of `ack-required`, `no-key`, `key-locked`, `key-denied` and the provider codes (`unauthorized`,
+    of `ack-required`, `no-key`, `key-locked`, `key-denied`, `key-store-unavailable` and the provider codes (`unauthorized`,
     `rate-limited`, `overloaded`, `timeout`, `network`, `bad-response`, `http-<code>`)."""
     key = value = None
     try:
@@ -505,7 +505,11 @@ def run_test(*, ack: str, env: Mapping[str, str] | None = None, store: secrets.K
         else:
             state, key = secrets.find(KEY_NAME, keychain=store)
             if key is None:
-                return _refused({secrets.LOCKED: rerank.KEY_LOCKED, secrets.DENIED: rerank.KEY_DENIED}.get(state, NO_KEY))
+                return _refused({
+                    secrets.MISSING: NO_KEY,
+                    secrets.LOCKED: rerank.KEY_LOCKED,
+                    secrets.DENIED: rerank.KEY_DENIED,
+                }.get(state, rerank.KEY_STORE_UNAVAILABLE))
         try:
             send = typesafe.post_official if transport is None else transport
             typesafe.validate_probe_response(send(payload, key=key, timeout=typesafe.PROBE_TIMEOUT))

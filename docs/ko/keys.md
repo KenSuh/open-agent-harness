@@ -22,7 +22,7 @@ API 키, 토큰, 비밀번호, 쿠키, OAuth 시크릿, 계정 식별자는 프�
 | 없음 | `oah` 자체. 리스, 패킷, 게이트, 영향 지도, 위키, 리뷰, 반영 | 모두 동작한다 |
 | Claude Code 로그인 | Claude Code. `oah`는 `claude auth status`로 확인만 하고 읽지 않는다. | `oah call claude`를 실행할 수 없다 |
 | Codex 로그인 | Codex CLI. `oah`는 `codex login status`로 확인만 하고 읽지 않는다. | `oah review`와 `oah fix`를 실행할 수 없다 |
-| `TYPESAFE_API_KEY` | 선택 기능인 TypeSafe Jev 재정렬기 | `rerank=unused(no key)`. 정해진 규칙만으로 판단한다 |
+| `TYPESAFE_API_KEY` | 선택 기능인 TypeSafe Jev 재정렬기 | 정해진 규칙으로 판단하고 Jev를 사용하지 못한 이유를 표시한다. |
 | `ARTIFICIAL_ANALYSIS_API_KEY` | 모델을 고를 때 쓰는 선택 기능인 Artificial Analysis 점수. [아래](#artificial-analysis-점수) 참고 | Epoch AI의 공개 점수로 고르고, Artificial Analysis에는 아무것도 보내지 않는다 |
 | `CONTEXT7_API_KEY`, `OPENAI_API_KEY` | 툴킷의 `mcp/` 템플릿으로 띄우는 MCP 서버. 서버를 띄울 때 Claude Code나 Codex가 읽는다 | 그 서버가 뜨지 않거나 선택 키 없이 돈다. [툴킷](toolkit.md) 참고 |
 
@@ -51,7 +51,7 @@ API 키, 토큰, 비밀번호, 쿠키, OAuth 시크릿, 계정 식별자는 프�
 2. **OS 키체인.** 서비스 `oah`, 계정 `<NAME>`으로 찾는다.
    - macOS는 내장 `security` 도구로 로그인 키체인을 읽는다.
    - Windows는 자격 증명 관리자에서 대상이 `oah:<NAME>`인 일반 자격 증명을 읽는다.
-3. **없음.** 그 기능은 꺼진 채로 있고 `unused(no key)`라고 알린다.
+3. **없음.** 요청에 필요한 승인 조건을 충족했다면 `unused(no key)`라고 알린다.
 
 ### 환경 변수에 두기
 
@@ -108,6 +108,7 @@ provider = "typesafe"
 
 CLI는 허용된 경우에 환경 변수 `TYPESAFE_API_KEY`를 우선 사용한다.
 그 밖의 CLI 판단에는 환경 변수와 해당 기능의 설정을 사용한다.
+프로젝트에 새 기능을 승인했다면 OAH CLI v1.6.2 이상을 사용한다. 이전 버전에서는 그 프로젝트의 기기 승인 기록을 읽을 수 없다.
 
 패킷 계획, 지시문, 실행 기록과 영향 결과에 실행 상태가 표시된다.
 

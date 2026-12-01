@@ -1,6 +1,6 @@
 
 # TypeSafe Jev re-orders the skills and impact results that oah's fixed rules chose; it never adds or
-# drops one. You consented to it in `oah init` on {{DATE}}.
+# drops one. You enabled TypeSafe in `oah init` on {{DATE}}.
 # Re-ranking sends the task kind, the query, and each candidate's name and description (up to 200
 # characters). To judge how hard a task is, oah sends the four axes (kind, intensity, reasoning, risk),
 # the task's Intent text (Problem, Desired outcome, Success conditions, Constraints, Non-goals), or the
@@ -8,9 +8,9 @@
 # 16,000 characters in all, never code, diffs or file contents. Text that looks like a key is not sent.
 # When Jev's confidence is at least difficulty_min_confidence (0.6 unless set below, from 0 to 1), its
 # tier sets the call's tier, never below the floor. TypeSafe may charge for each request.
-# The key is read at run time from ${TYPESAFE_API_KEY} or the OS keychain. Without it this stays off
-# and reports unused(no key). Never write the key in this file. To stop, set enabled = false here and
-# rerank = false under [impact].
+# OAH reads ${TYPESAFE_API_KEY} at run time where permitted. To use the OS key store for an approved
+# destination, review and approve the features for this project on the device. If Jev stays off, the
+# result explains why. Keep the key out of this file. To stop, set enabled = false here and rerank = false under [impact].
 [rerank]
 enabled = true
 provider = "typesafe"
