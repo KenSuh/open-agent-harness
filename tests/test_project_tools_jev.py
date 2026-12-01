@@ -234,11 +234,13 @@ class AdmitTest(unittest.TestCase):
 
     def test_key_store_refusals_are_named(self) -> None:
         for state, reason in ((secrets.LOCKED, rerank.KEY_LOCKED), (secrets.DENIED, rerank.KEY_DENIED),
-                              (secrets.MISSING, None), (secrets.UNSUPPORTED, None), (secrets.FAILED, None)):
+                              (secrets.MISSING, None), (secrets.UNSUPPORTED, rerank.KEY_STORE_UNAVAILABLE),
+                              (secrets.FAILED, rerank.KEY_STORE_UNAVAILABLE)):
             with self.subTest(state=state):
                 result = admit(settings(), env={}, keychain=RecordingStore(state=state), scopes=("skills",),
                                approval=Verdict(rerank.GRANTED))
                 self.assertEqual((result.key, result.status, result.reason), (None, "unused(no key)", reason))
+                self.assertEqual(result.reported_status, f"unused({reason or 'no key'})")
 
     def test_a_caller_that_names_no_scope_needs_them_all(self) -> None:
         approval = Verdict(rerank.GRANTED)
@@ -438,7 +440,7 @@ class ConsentTest(DeviceCase):
             "another project": json.dumps(dict(record, project=dict(record["project"], path="elsewhere"))),
             "an unknown state": json.dumps(dict(record, state="maybe")),
             "an unknown scope": json.dumps(dict(record, scopes={"everything": "0" * 64})),
-            "a scope no approval covers": json.dumps(dict(record, scopes=dict(record["scopes"], skills="0" * 64))),
+            "a scope no approval covers": json.dumps(dict(record, scopes=dict(record["scopes"], judgement="0" * 64))),
             "no scopes": json.dumps(dict(record, scopes={})),
             "a short digest": json.dumps(dict(record, scopes={"impact": "abc"})),
             "an extra destination field": json.dumps(dict(record, destination=dict(record["destination"], x="y"))),
@@ -495,7 +497,8 @@ class ConsentTest(DeviceCase):
         self.assertEqual(self.verdict(env=env), rerank.GRANTED)
 
     def test_refusals_of_a_preview(self) -> None:
-        for scopes in ((), ("everything",), ("impact", "Impact"), ("skills",), ("impact", "skills"), rerank.SCOPES):
+        for scopes in ((), ("everything",), ("impact", "Impact"), ("judgement",), ("impact", "judgement-design-text"),
+                       rerank.SCOPES):
             with self.subTest(scopes=scopes):
                 self.assertEqual(jev.prepare(self.repo, scopes=scopes, env=self.env), {"ok": False, "status": "scope"})
         for label, options in (("the shared key name elsewhere", {"url": ELSEWHERE}),
@@ -514,6 +517,8 @@ class ConsentTest(DeviceCase):
         write_config(self.repo, url=ELSEWHERE, key_name=OTHER_NAME)
         preview = jev.prepare(self.repo, env=self.env)
         self.assertEqual((preview["destination"]["kind"], preview["credential"]), ("custom", ["environment"]))
+        self.assertEqual(jev.prepare(self.repo, env=self.env, scopes=("impact", "skills")),
+                         {"ok": False, "status": "destination"})
 
     def test_status_preview_enable_and_disable_look_no_key_up(self) -> None:
         asked: list[str] = []
@@ -659,7 +664,7 @@ class DispatchTest(DeviceCase):
         self.assertEqual(self.call("status", "--root", self.root)[1]["consent"], "disabled")
         code, preview = self.call("prepare", "--root", self.root, "--scope", "impact")
         self.assertEqual((code, [item["scope"] for item in preview["scopes"]]), (0, ["impact"]))
-        for scope in ("skills", "everything"):
+        for scope in ("judgement", "everything"):
             self.assertEqual(self.call("prepare", "--root", self.root, "--scope", scope, "--scope", "impact"),
                              (1, {"ok": False, "status": "scope"}))
 

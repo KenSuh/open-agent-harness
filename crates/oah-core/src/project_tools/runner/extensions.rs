@@ -58,7 +58,18 @@ impl ProjectTools {
         root: &Path,
         request: &JevInput,
     ) -> Result<JevResult, RunnerError> {
+        let selection;
         let bytes = match request {
+            JevInput::Prepare {
+                scopes: Some(scopes),
+            } => {
+                if scopes.is_empty() || scopes.len() > 4 {
+                    return Err(RunnerError::Request);
+                }
+                selection = serde_json::to_vec(&serde_json::json!({ "scopes": scopes }))
+                    .map_err(|_| RunnerError::Request)?;
+                selection.as_slice()
+            }
             JevInput::StoreKey { key } => {
                 if key.is_empty()
                     || key.len() > 1024
@@ -74,7 +85,12 @@ impl ProjectTools {
                 }
                 token.as_bytes()
             }
-            _ => &[],
+            JevInput::Status
+            | JevInput::Prepare { scopes: None }
+            | JevInput::Disable
+            | JevInput::KeyState
+            | JevInput::DeleteKey
+            | JevInput::PrepareTest => &[],
         };
         let (result, ok): (JevResult, _) = self.extension(
             ctx,

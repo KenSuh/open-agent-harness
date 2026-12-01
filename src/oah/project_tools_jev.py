@@ -20,7 +20,7 @@ Approval. It lives on this device, in `<OAH_HOME, else the home folder's .oah>/s
 never in the project: a repository can ship configuration, and configuration alone sends nothing new. One record
 holds one project (the canonical path of its git common directory, so its worktrees share it, or the folder
 outside git), the exact destination the user saw (address, key name, model) and, per scope, the digest of what
-that scope sends. An approval covers Impact ordering alone (`POLICIES`): no other Jev use is offered the key stored
+that scope sends. The supported scopes are listed in `POLICIES`. Only a matching approval can use a key stored
 on this device. The project is always the folder a caller names; the current folder is never a stand-in for it.
 `oah.rerank.admit` asks `DeviceApproval.verdict` before any key lookup:
 
@@ -72,7 +72,7 @@ from oah.atomic import write_json_atomic
 from oah.config import ConfigError, load_config
 from oah.paths import GitMissing, RepoInfo, run_git, state_dir
 from oah.rerank import typesafe
-from oah.rerank.base import INSECURE_URL, ProviderError
+from oah.rerank.base import ProviderError
 from oah.toolkit.checks import CONTENT_RULES
 
 __all__ = ["COMMANDS", "IMPACT_FIELDS", "IMPACT_QUERY", "IMPACT_TASK", "POLICIES", "DeviceApproval", "delete_key",
@@ -101,8 +101,8 @@ LINE_LIMIT = 10_000_000
 _PATH_UNSAFE = re.compile(r"[\x00-\x1f\x7f\\:]")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _TOKEN = re.compile(r"v1:([a-z,-]{1,200}):([0-9a-f]{64})")
-_REASONS = (rerank.NO_CONSENT, rerank.REVOKED, rerank.STALE, rerank.DEVICE_STATE, rerank.DESTINATION,
-            rerank.KEY_LOCKED, rerank.KEY_DENIED)
+_CANDIDATE_BOUNDS = (("candidates in one request", rerank.CANDIDATE_LIMIT),
+                     ("seconds waited", int(rerank.TIMEOUT_LIMIT)))
 
 
 class Policy(NamedTuple):
@@ -123,7 +123,22 @@ POLICIES: dict[str, Policy] = {
         never=("the row detail", "the queried target", "file contents", "absolute paths"),
         bounds=(("rows in one request", rerank.CANDIDATE_LIMIT), ("requests in one run", 1),
                 ("seconds waited", int(rerank.TIMEOUT_LIMIT)), ("characters in one path", PATH_LIMIT))),
-}  # every scope an approval can cover. The other scopes of `rerank.SCOPES` have none, so they never get one.
+    "skills": Policy(
+        1, "Skill ordering", ("task kind, stage and risk", "candidate skill IDs and selection reasons"),
+        never=("skill file contents", "source code", "agent prompts"),
+        bounds=(*_CANDIDATE_BOUNDS, ("characters in one description", typesafe.DESCRIPTION_LIMIT))),
+    "difficulty": Policy(
+        1, "Difficulty advice", ("task kind, intensity, reasoning and risk",
+                                 "task Intent or request text and relative scope paths"),
+        never=("source code or diffs read from the project", "stored credentials"),
+        bounds=(("characters of task text and paths", typesafe.WORK_LIMIT),
+                ("seconds waited", int(rerank.TIMEOUT_LIMIT)))),
+    "model": Policy(
+        1, "Model choice", ("stage, difficulty tier, task kind, intensity, reasoning and risk",
+                            "candidate model names and reasoning effort levels"),
+        never=("task text", "file contents", "stored credentials"),
+        bounds=_CANDIDATE_BOUNDS),
+}
 
 
 def policy_digest(scope: str) -> str:
@@ -365,7 +380,7 @@ def prepare(root: pathlib.Path | str, *, scopes: Iterable[str] = ("impact",),
             env: Mapping[str, str] | None = None) -> dict:
     """The approval preview for `scopes`: the project, the destination, what each scope sends, and the token
     `enable` takes. Nothing is written and no key is looked up, in the environment or in the key store. A scope
-    without a policy (today every scope but `impact`) is refused with `scope`."""
+    without a policy is refused with `scope`."""
     wanted = tuple(dict.fromkeys(scopes))
     if not wanted or any(scope not in POLICIES for scope in wanted):
         return _refused(SCOPE)
@@ -376,6 +391,8 @@ def prepare(root: pathlib.Path | str, *, scopes: Iterable[str] = ("impact",),
     target, problem = _destination(found)
     if target is None:
         return _refused(problem)
+    if target["kind"] != typesafe.OFFICIAL and wanted != ("impact",):
+        return _refused(rerank.DESTINATION)
     return {"ok": True, "status": READY, "project": {"id": found.id, "kind": found.kind, "path": found.path},
             "destination": target,
             # By rule, not by looking: the key stored on this device goes to the official pair alone.
@@ -396,6 +413,8 @@ def enable(root: pathlib.Path | str, *, token: str, env: Mapping[str, str] | Non
     target, problem = _destination(found)
     if target is None:
         return _refused(problem)
+    if target["kind"] != typesafe.OFFICIAL and wanted != ("impact",):
+        return _refused(rerank.DESTINATION)
     if not hmac.compare_digest(token, _token(found, target, wanted)):
         return _refused(PREVIEW_CHANGED)
     fields = {"state": ENABLED, "destination": {name: target[name] for name in ("url", "key_name", "model")},
@@ -511,7 +530,7 @@ def dispatch(argv: Sequence[str], *, stdin: object = None, env: Mapping[str, str
     """(exit code, result) of one call from a packaged entry. It prints nothing and reports a failure as a word.
 
         status       --root <folder>
-        prepare      --root <folder> [--scope <scope>]...   `impact` when none is named, and the only one today
+        prepare      --root <folder> [--scope <scope>]...   `impact` when none is named
         enable       --root <folder>                        the token of `prepare`, one line on `stdin`
         disable      --root <folder>
         key-state
@@ -647,8 +666,8 @@ def order_impact(rows: Sequence, *, root: pathlib.Path | str, files: Mapping[str
     `files` holds the repository-relative paths the Impact map knows; a row of any other source is not sent.
     `config` replaces the project's `[rerank]` table. `status` is `used` or `unused(<reason>)`:
     `not-configured`, `offline`, `no-candidates`, `no-consent`, `consent-revoked`, `consent-stale`,
-    `device-state`, `destination`, `key-locked`, `key-denied`, `no key`, `unknown-provider`, the breaker's
-    words and `error:<code>`."""
+    `device-state`, `destination`, `key-locked`, `key-denied`, `key-store-unavailable`, `no key`,
+    `unknown-provider`, the breaker's words and `error:<code>`."""
     original = list(rows)
     try:
         return _order_impact(original, root=root, files=files, offline=offline, config=config, env=env,
@@ -684,9 +703,7 @@ def _order_impact(original: list, *, root, files, offline, config, env, keychain
                            state_dir=breaker_folder, scopes=("impact",), root=root,
                            approval=DeviceApproval(found, env) if approval is None else approval)
     if not result.used:
-        if result.reason == INSECURE_URL:
-            return original, rerank.unused(f"error:{INSECURE_URL}")
-        return original, rerank.unused(result.reason) if result.reason in _REASONS else result.status
+        return original, result.status
     scores = dict(result.scores)
     ordered = list(original)
     for binding in IMPACT_BINDINGS:

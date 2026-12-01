@@ -68,6 +68,8 @@ _CORRECTION_ENUMS = frozenset({
     "below-floor", "above-cap", "outside-score-bound", "superseded", "unknown-family", "unscored",
     "judge", "used", "unused(pinned)", "unused(floor-unresolved)", "unused(disabled-by-brief)",
     "unused(not-enabled)", "unused(not-configured)", "unused(unknown-provider)", "unused(no key)",
+    "unused(no-consent)", "unused(consent-revoked)", "unused(consent-stale)", "unused(device-state)",
+    "unused(destination)", "unused(key-locked)", "unused(key-denied)", "unused(key-store-unavailable)",
     "unused(no-candidates)", "unused(no-pool-for-tier)", "unused(one-candidate)", "unused(too-many-candidates)",
     "unused(tier-given)", "unused(secret)", "unused(no-text)", "unused(circuit-open)", "unused(daily-limit)",
     "unused(circuit-busy)",

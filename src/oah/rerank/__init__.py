@@ -16,8 +16,7 @@ A provider runs only when every gate passes, checked in this order:
    nothing. For TypeSafe, `admit` first settles from the configuration text and this device's state alone where
    the request would go and which credential may go there, and only then looks a key up:
    - the key stored on this device goes only to the official address under the name `TYPESAFE_API_KEY`, and only
-     for a project and use the user approved on this device (`oah.project_tools_jev`, which approves Impact
-     ordering alone);
+     for a project and use the user approved on this device (`oah.project_tools_jev`);
    - an environment variable keeps its documented precedence for that pair and for an address on this machine;
    - any other address or key name needs that device approval for the exact pair and reads the environment only;
      the shared key name is never sent there (`unused(error:insecure-url)` when the environment holds it);
@@ -27,8 +26,7 @@ A provider runs only when every gate passes, checked in this order:
      names none gets no device decision: nothing on this device is read, an environment key keeps its
      behaviour, and a use that needs the approval is refused (`no-consent`);
    - a use the approval admitted keeps the approval's bounds (`bounded`), whatever the configuration says.
-   `Admission.reason` names the exact refusal (`no-consent`, `consent-revoked`, `consent-stale`,
-   `device-state`, `destination`, `key-locked`, `key-denied`); the status keeps the words run records accept;
+   `Admission.reported_status` distinguishes project approval and device key store refusals from an absent key;
 5. `unused(circuit-open)` or `unused(daily-limit)`: given a state folder (`state_dir`), the breaker in
    `oah.rerank.circuit` is open after repeated timeout, network, 429 or 529 failures, or this UTC day's
    `[rerank] max_requests_per_day` is used up. Every use that sends a request records its outcome there.
@@ -115,6 +113,9 @@ TIMEOUT_LIMIT = 10.0  # seconds, the longest an approved request waits; [rerank]
 GRANTED, NO_CONSENT, REVOKED, STALE, DEVICE_STATE = ("granted", "no-consent", "consent-revoked", "consent-stale",
                                                      "device-state")
 DESTINATION, KEY_LOCKED, KEY_DENIED = "destination", "key-locked", "key-denied"
+KEY_STORE_UNAVAILABLE = "key-store-unavailable"
+_APPROVAL_REFUSALS = (NO_CONSENT, REVOKED, STALE, DEVICE_STATE, DESTINATION, KEY_LOCKED, KEY_DENIED,
+                      KEY_STORE_UNAVAILABLE)
 INTENT_PARTS = ("Problem", "Desired outcome", "Success conditions", "Constraints", "Non-goals")
 INTENT_TEXT, SCOPE_PATHS, REQUEST_TEXT = "the Intent text", "the Scope paths", "the request text"
 SCOPE_WIDENED = "OAH_RERANK_SCOPE_WIDENED"
@@ -338,6 +339,12 @@ class Admission(NamedTuple):
     reason: str | None = None  # the exact refusal behind `unused(no key)` or `unused(error:insecure-url)`
     consented: bool = False  # a device approval admitted this use, so its bounds apply
 
+    @property
+    def reported_status(self) -> str:
+        if self.reason == INSECURE_URL:
+            return unused(f"error:{INSECURE_URL}")
+        return unused(self.reason) if self.reason in _APPROVAL_REFUSALS else self.status
+
 
 def admit(config: Mapping, *, brief_disabled: bool = False, env: Mapping[str, str] | None = None,
           keychain: secrets.Keychain | None = None, providers: Mapping[str, Provider] | None = None,
@@ -398,14 +405,13 @@ def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: 
         if not required or any(scope not in SCOPES for scope in required):
             raise ValueError(f"a Jev use names its scopes from: {', '.join(SCOPES)}")
         kind, url, model = destination(config, key_name)
-        value = (os.environ if env is None else env).get(key_name)
         if kind == REFUSED or (kind == CUSTOM and key_name.upper() == DEFAULT_KEY_NAME):
             # Settled from the text: an address the transport would not open, or the shared key name with another
             # address. No key goes there, from the environment or from this device, and none is looked up. The
             # status says what was held back: a key that exists, or none (the words these cases always had).
+            value = (os.environ if env is None else env).get(key_name)
             return Admission(None, None, unused(f"error:{INSECURE_URL}") if value else unused("no key"),
                              INSECURE_URL if kind == REFUSED else DESTINATION)
-        device = kind == OFFICIAL and not value  # only the official pair may use the key stored on this device
         stored = keychain is None or isinstance(keychain, (secrets.MacKeychain, secrets.WindowsCredentials))
         if approval is not None:
             judge = approval
@@ -416,19 +422,22 @@ def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: 
         verdict = None if judge is None else judge.verdict(required, url=url, key_name=key_name, model=model)
         if verdict in (REVOKED, DEVICE_STATE):
             return Admission(None, None, unused("no key"), verdict)  # switched off here: no key source sends
-        needed = (kind == CUSTOM or any(scope in CONSENT_ALWAYS for scope in named)
-                  or (device and (stored or judge is not None)))
+        needed = kind == CUSTOM or any(scope in CONSENT_ALWAYS for scope in named)
         if needed and verdict != GRANTED:
             return Admission(None, None, unused("no key"), verdict or NO_CONSENT)
+        value = (os.environ if env is None else env).get(key_name)
         if value:
-            return Admission(provider, secrets.Secret(value), USED, None, needed)
-        if not device:
+            return Admission(provider, secrets.Secret(value), USED, None, verdict == GRANTED)
+        if kind != OFFICIAL:
             return Admission(None, None, unused("no key"))
+        if (stored or judge is not None) and verdict != GRANTED:
+            return Admission(None, None, unused("no key"), verdict or NO_CONSENT)
         state, key = secrets.find(key_name, keychain=keychain)
         if key is None:
-            return Admission(None, None, unused("no key"),
-                             {secrets.LOCKED: KEY_LOCKED, secrets.DENIED: KEY_DENIED}.get(state))
-        return Admission(provider, key, USED, None, needed)
+            reason = {secrets.LOCKED: KEY_LOCKED, secrets.DENIED: KEY_DENIED,
+                      secrets.UNSUPPORTED: KEY_STORE_UNAVAILABLE, secrets.FAILED: KEY_STORE_UNAVAILABLE}.get(state)
+            return Admission(None, None, unused("no key"), reason)
+        return Admission(provider, key, USED, None, verdict == GRANTED)
     finally:
         del provider, key_name, config, env, keychain, scopes, root, approval, value, key, judge
 
@@ -555,7 +564,7 @@ def rerank(kind: str, candidates: Sequence[Candidate], *, config: Mapping, query
         provider, key, status = admission[:3]
         env = keychain = providers = approval = None
         if provider is None:
-            return RerankResult(items, status, reason=admission.reason)
+            return RerankResult(items, admission.reported_status, reason=admission.reason)
         if admission.consented:
             config = bounded(config)
         provider_name, status = _call(lambda: _valid_text(provider.name))
@@ -623,6 +632,7 @@ def advise_difficulty(axes: Mapping[str, str] | routing.Axes, work: Work | str, 
         provider, key, status = admission[:3]
         env = keychain = providers = approval = None
         if provider is None:
+            status = admission.reported_status
             if implicit_config and status == unused("not-enabled"):
                 status = unused("not-configured")
             return Advice(rule_tier, None, None, status, truncated=work.truncated)
@@ -686,7 +696,7 @@ def judge_model(request: Mapping[str, object], candidates: Sequence[tuple[str, s
         provider, key, status = admission[:3]
         env = keychain = providers = approval = None
         if provider is None:
-            return ModelJudgement(status)
+            return ModelJudgement(admission.reported_status)
         if admission.consented:
             config = bounded(config)
         provider_name, status = _call(lambda: _valid_text(provider.name))

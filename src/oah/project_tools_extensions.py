@@ -56,7 +56,7 @@ def _status_reply(result: dict[str, Any]) -> dict[str, Any]:
     if not result.get("ok"):
         return _simple_jev(result)
     scopes = [{"scope": scope, "state": state} for scope, state in result.get("scopes", {}).items()
-              if scope == "impact" and state in ("granted", "consent-stale")]
+              if scope in jev.POLICIES and state in ("granted", "consent-stale")]
     consent = result["consent"]
     if any(scope["state"] == "consent-stale" for scope in scopes):
         consent = "consent-stale"
@@ -69,10 +69,12 @@ def _simple_jev(value: dict[str, Any]) -> dict[str, Any]:
     return {"ok": value.get("ok") is True, "status": status if isinstance(status, str) and _STATUS.fullmatch(status) else "error"}
 
 
-def _json_input(stream: BinaryIO) -> dict[str, Any]:
+def _json_input(stream: BinaryIO, *, allow_empty: bool = False) -> dict[str, Any]:
     body = stream.read(INPUT_LIMIT + 1)
     if len(body) > INPUT_LIMIT:
         raise ValueError("request too large")
+    if allow_empty and not body:
+        return {}
     value = json.loads(body)
     if not isinstance(value, dict):
         raise ValueError("an object is required")
@@ -83,6 +85,15 @@ def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]
     args = [_JEV_COMMANDS.get(action, action)]
     if action in _JEV_PROJECT_ACTIONS:
         args += ["--root", os.fspath(root)]
+    if action == "prepare":
+        request = _json_input(stream, allow_empty=True)
+        if request:
+            scopes = request.get("scopes")
+            if (request.keys() != {"scopes"} or not isinstance(scopes, list) or not 1 <= len(scopes) <= len(jev.POLICIES)
+                    or any(not isinstance(scope, str) or scope not in jev.POLICIES for scope in scopes)):
+                return {"ok": False, "status": "scope"}
+            for scope in scopes:
+                args.extend(("--scope", scope))
     code, value = jev.dispatch(args, stdin=stream, env={} if action in ("key-state", "test") else None)
     if code == 2:
         raise ValueError("invalid Jev request")
@@ -100,6 +111,8 @@ def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]
         result.update(token=value["token"], destination=destination,
                       scopes=[{name: scope[name] for name in ("scope", "title", "sends", "labels", "never", "bounds")}
                               for scope in value["scopes"]])
+    elif action == "enable":
+        result["scopes"] = [{"scope": scope, "state": "granted"} for scope in value["scopes"]]
     elif action == "prepare-test":
         result.update(token=value["token"], requests=value["requests"], timeout_seconds=value["timeout_seconds"],
                       destination={"kind": "official", "url": typesafe.OFFICIAL_URL,

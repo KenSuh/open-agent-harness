@@ -244,6 +244,8 @@ class FieldsTest(unittest.TestCase):
     def test_status_vocabulary_and_canaries(self):
         reasons = ("not-configured", "not-enabled", "tier-given", "no status", "secret", "pinned",
                    "floor-unresolved", "no-pool-for-tier", "disabled-by-brief", "unknown-provider", "no key",
+                   "no-consent", "consent-revoked", "consent-stale", "device-state", "destination",
+                   "key-locked", "key-denied", "key-store-unavailable",
                    "no-text", "no-candidates", "one-candidate", "too-many-candidates")
         for field in ("model_judge", "jev_status"):
             for reason in reasons:

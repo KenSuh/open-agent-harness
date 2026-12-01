@@ -5,21 +5,38 @@ use std::collections::BTreeMap;
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum JevInput {
     Status,
-    Prepare,
-    Enable { token: String },
+    Prepare {
+        scopes: Option<Vec<JevApprovalScope>>,
+    },
+    Enable {
+        token: String,
+    },
     Disable,
     KeyState,
-    StoreKey { key: String },
+    StoreKey {
+        key: String,
+    },
     DeleteKey,
     PrepareTest,
-    Test { token: String },
+    Test {
+        token: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum JevApprovalScope {
+    Impact,
+    Skills,
+    Difficulty,
+    Model,
 }
 
 impl JevInput {
     pub(crate) fn action(&self) -> &'static str {
         match self {
             Self::Status => "status",
-            Self::Prepare => "prepare",
+            Self::Prepare { .. } => "prepare",
             Self::Enable { .. } => "enable",
             Self::Disable => "disable",
             Self::KeyState => "key-state",

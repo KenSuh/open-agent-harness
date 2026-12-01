@@ -5,13 +5,17 @@ import ast
 import contextlib
 import inspect
 import io
+import json
 import pathlib
 import unittest
+from functools import cached_property
+from typing import NamedTuple
 from unittest import mock
 
 from oah import call, project_tools_jev as jev, rerank, routing, secrets, skillsel
 from oah.design.sources import assessment
 from oah.discovery import gateway
+from oah.project_tools_extensions import run_jev
 from oah.rerank import judge, typesafe
 from tests.helpers import make_git_repo, make_tmp_dir
 from tests.test_design_judgement import POLICY, FakeJudge, JudgementCase
@@ -23,6 +27,8 @@ AXES = {"kind": "implementation", "intensity": "medium", "reasoning": "high", "r
 WIDE = {"timeout_seconds": 999.0, "max_candidates": 99}  # more than an approval allows
 JUDGING = {"enabled": True, "send_design_text": False, "send_task_text": False}
 REFUSED = "unused(no key)"
+REVOKED = "unused(consent-revoked)"
+UNAPPROVED = "unused(no-consent)"
 
 
 class Recording(FakeJudge):
@@ -93,89 +99,101 @@ def ask_model(provider: Recording, **gate) -> str:
 ENTRIES = {"score": ask_order, "advise": ask_difficulty, "choose_model": ask_model}
 
 
-def two_projects(test: unittest.TestCase) -> None:
+class Projects(NamedTuple):
+    key: str
+    env: dict[str, str]
+    unkeyed: dict[str, str]
+    here: pathlib.Path
+    there: pathlib.Path
+
+
+def two_projects(test: unittest.TestCase) -> Projects:
     """Two repositories on one device. The process stands in `here`; `there` is another project a caller names."""
-    test.home = make_tmp_dir(test) / "device"
-    test.key = fake_key()
+    home = make_tmp_dir(test) / "device"
+    key = fake_key()
     folder = str(make_tmp_dir(test))
-    test.env = {"OAH_HOME": str(test.home), "HOME": folder, "USERPROFILE": folder, SHARED: test.key}
-    test.unkeyed = {name: value for name, value in test.env.items() if name != SHARED}
-    test.here, test.there = make_git_repo(test), make_git_repo(test)
-    for repo in (test.here, test.there):
+    env = {"OAH_HOME": str(home), "HOME": folder, "USERPROFILE": folder, SHARED: key}
+    unkeyed = {name: value for name, value in env.items() if name != SHARED}
+    here, there = make_git_repo(test), make_git_repo(test)
+    for repo in (here, there):
         write_config(repo)
     refuse = AssertionError("the real device key store is never read in these tests")
     test.enterContext(mock.patch.object(secrets, "system_keychain", side_effect=refuse))
-    test.enterContext(contextlib.chdir(test.here))
+    test.enterContext(contextlib.chdir(here))
+    return Projects(key, env, unkeyed, here, there)
 
 
-def approve(test: unittest.TestCase, repo: pathlib.Path) -> None:
-    preview = jev.prepare(repo, env=test.env)
-    test.assertEqual(jev.enable(repo, token=preview["token"], env=test.env)["status"], "enabled")
+def approve(test: unittest.TestCase, repo: pathlib.Path, env: dict[str, str]) -> None:
+    preview = jev.prepare(repo, env=env)
+    test.assertEqual(jev.enable(repo, token=preview["token"], env=env)["status"], "enabled")
 
 
-class BindingTest(unittest.TestCase):
+class ProjectFixture(unittest.TestCase):
+    @cached_property
+    def projects(self) -> Projects:
+        return two_projects(self)
+
+
+class BindingTest(ProjectFixture):
     """An approval and a switch-off belong to the project a caller names, wherever the process stands."""
 
-    def setUp(self) -> None:
-        two_projects(self)
-
     def test_a_project_switched_off_stays_off_wherever_the_process_stands(self) -> None:
-        self.assertEqual(jev.disable(self.there, env=self.env)["status"], "disabled")
-        for standing in (self.here, self.there):
+        self.assertEqual(jev.disable(self.projects.there, env=self.projects.env)["status"], "disabled")
+        for standing in (self.projects.here, self.projects.there):
             with contextlib.chdir(standing):
                 for name, ask in ENTRIES.items():
                     with self.subTest(entry=name, standing=standing.parent.name):
                         provider = Recording()
-                        self.assertEqual(ask(provider, config=settings(), env=self.env, root=self.there), REFUSED)
+                        self.assertEqual(ask(provider, config=settings(), env=self.projects.env, root=self.projects.there), REVOKED)
                         self.assertEqual(provider.seen, [], "nothing is sent for the project that was switched off")
-                        self.assertEqual(ask(provider, config=settings(), env=self.env, root=self.here), "used")
+                        self.assertEqual(ask(provider, config=settings(), env=self.projects.env, root=self.projects.here), "used")
                         self.assertEqual([what for what, *_bounds in provider.seen], [name])
 
     def test_task_advice_is_reachable_only_for_a_project_that_is_not_switched_off(self) -> None:
         table = settings(judgement=dict(JUDGING, send_task_text=True))
 
         def reachable(root: pathlib.Path | None) -> bool:
-            return gateway.reachable("dispatch", task_advice=True, config=table, env=self.env, root=root)
+            return gateway.reachable("dispatch", task_advice=True, config=table, env=self.projects.env, root=root)
 
-        self.assertEqual((reachable(self.here), reachable(self.there)), (True, True))
-        jev.disable(self.there, env=self.env)
-        self.assertEqual((reachable(self.here), reachable(self.there)), (True, False))
-        with contextlib.chdir(self.there):
-            self.assertEqual((reachable(self.here), reachable(self.there)), (True, False))
+        self.assertEqual((reachable(self.projects.here), reachable(self.projects.there)), (True, True))
+        jev.disable(self.projects.there, env=self.projects.env)
+        self.assertEqual((reachable(self.projects.here), reachable(self.projects.there)), (True, False))
+        with contextlib.chdir(self.projects.there):
+            self.assertEqual((reachable(self.projects.here), reachable(self.projects.there)), (True, False))
 
     def test_an_impact_approval_belongs_to_the_project_it_was_given_for(self) -> None:
-        approve(self, self.here)
+        approve(self, self.projects.here, self.projects.env)
         rows = [row("link", "lexical", "docs/a.md", 4, "doc"), row("link", "lexical", "src/b.py", 7)]
         files = {item.source: item.kind for item in rows}
-        for standing in (self.here, self.there):
+        for standing in (self.projects.here, self.projects.there):
             with contextlib.chdir(standing), self.subTest(standing=standing.parent.name):
                 provider, store = Recording(), DeviceStore(fake_key())
                 gate = {"files": files, "providers": {"typesafe": provider}}
-                self.assertEqual(jev.order_impact(rows, root=self.there, env=self.env, **gate),
+                self.assertEqual(jev.order_impact(rows, root=self.projects.there, env=self.projects.env, **gate),
                                  (rows, "unused(no-consent)"))
-                self.assertEqual(jev.order_impact(rows, root=self.there, env=self.unkeyed, keychain=store, **gate),
+                self.assertEqual(jev.order_impact(rows, root=self.projects.there, env=self.projects.unkeyed, keychain=store, **gate),
                                  (rows, "unused(no-consent)"))
                 self.assertEqual((provider.seen, store.calls), ([], []), "no request and no key lookup")
-                self.assertEqual(jev.order_impact(rows, root=self.here, env=self.env, **gate)[1], "used")
-                self.assertEqual(jev.order_impact(rows, root=self.here, env=self.unkeyed, keychain=store, **gate)[1],
+                self.assertEqual(jev.order_impact(rows, root=self.projects.here, env=self.projects.env, **gate)[1], "used")
+                self.assertEqual(jev.order_impact(rows, root=self.projects.here, env=self.projects.unkeyed, keychain=store, **gate)[1],
                                  "used")
-                self.assertEqual(provider.keys, [self.key, store.value])
+                self.assertEqual(provider.keys, [self.projects.key, store.value])
                 self.assertEqual(store.calls, [SHARED], "the stored key is read for the approved project alone")
 
     def test_the_gate_reads_the_approval_of_the_named_project(self) -> None:
-        approve(self, self.here)
-        for standing in (self.here, self.there):
+        approve(self, self.projects.here, self.projects.env)
+        for standing in (self.projects.here, self.projects.there):
             with contextlib.chdir(standing), self.subTest(standing=standing.parent.name):
-                given = rerank.admit(settings(), env=self.env, scopes=("impact",), root=self.here,
+                given = rerank.admit(settings(), env=self.projects.env, scopes=("impact",), root=self.projects.here,
                                      providers={"typesafe": Recording()})
                 self.assertEqual((given.status, given.consented), ("used", True))
-                other = rerank.admit(settings(), env=self.env, scopes=("impact",), root=self.there,
+                other = rerank.admit(settings(), env=self.projects.env, scopes=("impact",), root=self.projects.there,
                                      providers={"typesafe": Recording()})
                 self.assertEqual((other.provider, other.key, other.status, other.reason),
                                  (None, None, REFUSED, rerank.NO_CONSENT))
 
     def test_without_a_named_project_nothing_on_this_device_is_read(self) -> None:
-        approve(self, self.here)  # the folder the process stands in is approved, and that is not borrowed
+        approve(self, self.projects.here, self.projects.env)  # the folder the process stands in is approved, and that is not borrowed
         asked: list[str] = []
 
         class Watched(dict):
@@ -187,10 +205,10 @@ class BindingTest(unittest.TestCase):
         store = DeviceStore(fake_key())
         elsewhere = settings(url=ELSEWHERE, key_name=OTHER_NAME)
         cases = {
-            "Impact ordering": (settings(), {"env": Watched(self.env), "scopes": ("impact",)}),
-            "the key stored on this device": (settings(), {"env": Watched(self.unkeyed), "keychain": store,
+            "Impact ordering": (settings(), {"env": Watched(self.projects.env), "scopes": ("impact",)}),
+            "the key stored on this device": (settings(), {"env": Watched(self.projects.unkeyed), "keychain": store,
                                                            "scopes": ("skills",)}),
-            "another destination": (elsewhere, {"env": Watched(self.env, **{OTHER_NAME: fake_key()}),
+            "another destination": (elsewhere, {"env": Watched(self.projects.env, **{OTHER_NAME: fake_key()}),
                                                 "scopes": ("skills",)}),
         }
         with mock.patch.object(jev, "device_approval", refuse), mock.patch.object(jev, "project", refuse):
@@ -202,74 +220,91 @@ class BindingTest(unittest.TestCase):
             for name, ask in ENTRIES.items():
                 with self.subTest(entry=name):
                     provider = Recording()
-                    self.assertEqual(ask(provider, config=settings(), env=Watched(self.unkeyed), keychain=store),
-                                     REFUSED)
+                    self.assertEqual(ask(provider, config=settings(), env=Watched(self.projects.unkeyed), keychain=store),
+                                     UNAPPROVED)
                     self.assertEqual(provider.seen, [])
-            kept = rerank.admit(settings(), env=Watched(self.env), scopes=("skills",),
+            kept = rerank.admit(settings(), env=Watched(self.projects.env), scopes=("skills",),
                                 providers={"typesafe": Recording()})
-            self.assertEqual((kept.status, kept.key.reveal(), kept.consented), ("used", self.key, False),
+            self.assertEqual((kept.status, kept.key.reveal(), kept.consented), ("used", self.projects.key, False),
                              "an environment key keeps its behaviour")
         refuse.assert_not_called()
         self.assertEqual(store.calls, [], "the key stored on this device is not looked up")
-        self.assertEqual(set(asked), {SHARED, OTHER_NAME}, "the environment is read for the key name alone")
-        self.assertEqual(jev.DeviceApproval(None, self.env).verdict(("impact",), url=typesafe.OFFICIAL_URL,
+        self.assertEqual(set(asked), {SHARED}, "the unapproved custom address reads no environment key")
+        self.assertEqual(jev.DeviceApproval(None, self.projects.env).verdict(("impact",), url=typesafe.OFFICIAL_URL,
                                                                     key_name=SHARED, model=typesafe.DEFAULT_MODEL),
                          rerank.NO_CONSENT)
         with self.assertRaises(ValueError):
             jev.project(None)
 
-    def test_the_key_stored_on_this_device_is_never_used_outside_impact(self) -> None:
-        approve(self, self.here)
+    def test_an_impact_only_approval_leaves_the_other_scopes_unapproved(self) -> None:
+        approve(self, self.projects.here, self.projects.env)
         for name, ask in ENTRIES.items():
             with self.subTest(entry=name):
                 store, provider = DeviceStore(fake_key()), Recording()
-                self.assertEqual(ask(provider, config=settings(), env=self.unkeyed, keychain=store, root=self.here),
-                                 REFUSED)
+                self.assertEqual(ask(provider, config=settings(), env=self.projects.unkeyed, keychain=store, root=self.projects.here),
+                                 UNAPPROVED)
                 self.assertEqual((store.calls, provider.seen), ([], []))
 
+    def test_desktop_grant_lets_only_the_selected_feature_use_the_saved_key(self) -> None:
+        with mock.patch.dict("os.environ", self.projects.unkeyed, clear=True):
+            for scope, entry in (("skills", "score"), ("difficulty", "advise"), ("model", "choose_model")):
+                with self.subTest(scope=scope):
+                    selection = json.dumps({"scopes": ["impact", scope]}).encode("ascii")
+                    preview = run_jev("prepare", self.projects.here, io.BytesIO(selection))
+                    self.assertEqual({item["scope"] for item in preview["scopes"]}, {"impact", scope})
+                    confirmation = run_jev("enable", self.projects.here, io.BytesIO((preview["token"] + "\n").encode("ascii")))
+                    self.assertTrue(confirmation["ok"])
+                    status = run_jev("status", self.projects.here, io.BytesIO())
+                    self.assertEqual({item["scope"]: item["state"] for item in status["scopes"]},
+                                     {"impact": "granted", scope: "granted"})
+                    for name, ask in ENTRIES.items():
+                        store, provider = DeviceStore(fake_key()), Recording()
+                        result = ask(provider, config=settings(), env=self.projects.unkeyed, keychain=store, root=self.projects.here)
+                        if name == entry:
+                            self.assertEqual(result, "used")
+                            self.assertEqual((store.calls, provider.keys), ([SHARED], [store.value]))
+                        else:
+                            self.assertEqual(result, UNAPPROVED)
+                            self.assertEqual((store.calls, provider.seen), ([], []))
 
-class ProductPathTest(unittest.TestCase):
+
+class ProductPathTest(ProjectFixture):
     """The same through the paths `oah call` takes: each one asks for the project it was given."""
 
     def setUp(self) -> None:
-        two_projects(self)
         self.provider = Recording()
         self.enterContext(mock.patch.dict(rerank.PROVIDERS, {"typesafe": self.provider}))
-        self.assertEqual(jev.disable(self.there, env=self.env)["status"], "disabled")
+        self.assertEqual(jev.disable(self.projects.there, env=self.projects.env)["status"], "disabled")
         self.axes = routing.Axes("implementation", "low", "medium", "normal")
 
     def difficulty(self, root: pathlib.Path) -> str:
         with contextlib.redirect_stderr(io.StringIO()):
             return call.judge_difficulty(self.axes, section=None, request_text="Add a flag to the report.",
                                          scope=("src/a.py",), rule_tier="medium", floor_tier="low", root=root,
-                                         state_dir=make_tmp_dir(self), env=self.env).status
+                                         state_dir=make_tmp_dir(self), env=self.projects.env).status
 
     def advice(self, root: pathlib.Path) -> str:
         with contextlib.redirect_stderr(io.StringIO()):
-            return call.advise(self.axes, ("src/a.py",), root=root, state_dir=make_tmp_dir(self), env=self.env)
+            return call.advise(self.axes, ("src/a.py",), root=root, state_dir=make_tmp_dir(self), env=self.projects.env)
 
     def skills(self, root: pathlib.Path) -> str:
         return skillsel.choose(root, kind="docs", stage="initial", risk="normal", scope=("README.md",),
-                               state_dir=None, env=self.env)[1]
+                               state_dir=None, env=self.projects.env)[1]
 
     def test_difficulty_and_skill_order_follow_the_given_project(self) -> None:
-        for standing in (self.here, self.there):
+        for standing in (self.projects.here, self.projects.there):
             with contextlib.chdir(standing), self.subTest(standing=standing.parent.name):
                 self.provider.seen.clear()
-                self.assertEqual((self.difficulty(self.there), self.advice(self.there), self.skills(self.there)),
-                                 (REFUSED, REFUSED, REFUSED))
+                self.assertEqual((self.difficulty(self.projects.there), self.advice(self.projects.there), self.skills(self.projects.there)),
+                                 (REVOKED, REVOKED, REVOKED))
                 self.assertEqual(self.provider.seen, [], "nothing is sent for the project that was switched off")
-                self.assertEqual((self.difficulty(self.here), self.advice(self.here)), ("used", "used tier=medium"))
-                self.assertIn(self.skills(self.here), ("used", "unused(no-candidates)"))
+                self.assertEqual((self.difficulty(self.projects.here), self.advice(self.projects.here)), ("used", "used tier=medium"))
+                self.assertIn(self.skills(self.projects.here), ("used", "unused(no-candidates)"))
                 self.assertEqual([what for what, *_bounds in self.provider.seen][:2], ["advise", "advise"])
 
 
-class JudgementBindingTest(JudgementCase):
+class JudgementBindingTest(JudgementCase, ProjectFixture):
     """`judge` follows the named project too, and an approved judgement keeps the approval's bounds."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        two_projects(self)
 
     def ask(self, provider: Recording, **gate) -> str:
         request = judge.Request("source-change-impact", "source-change-impact/v2",
@@ -277,17 +312,17 @@ class JudgementBindingTest(JudgementCase):
         return judge.judge(request, policy=POLICY, sources=self.store, providers={"typesafe": provider}, **gate).status
 
     def test_a_judgement_follows_the_named_project(self) -> None:
-        jev.disable(self.there, env=self.env)
+        jev.disable(self.projects.there, env=self.projects.env)
         table = settings(judgement=JUDGING)
-        for standing in (self.here, self.there):
+        for standing in (self.projects.here, self.projects.there):
             with contextlib.chdir(standing), self.subTest(standing=standing.parent.name):
                 provider = Recording()
-                self.assertEqual(self.ask(provider, config=table, env=self.env, root=self.there), REFUSED)
+                self.assertEqual(self.ask(provider, config=table, env=self.projects.env, root=self.projects.there), REFUSED)
                 self.assertEqual(provider.seen, [])
-                self.assertEqual(self.ask(provider, config=table, env=self.env, root=self.here), "used")
+                self.assertEqual(self.ask(provider, config=table, env=self.projects.env, root=self.projects.here), "used")
                 self.assertEqual([what for what, *_bounds in provider.seen], ["judge"])
         store, provider = DeviceStore(fake_key()), Recording()
-        self.assertEqual(self.ask(provider, config=table, env=self.unkeyed, keychain=store), REFUSED)
+        self.assertEqual(self.ask(provider, config=table, env=self.projects.unkeyed, keychain=store), REFUSED)
         self.assertEqual((store.calls, provider.seen), ([], []), "no project named: the stored key is not used")
 
     def test_an_approved_judgement_keeps_the_bounds_of_the_approval(self) -> None:
