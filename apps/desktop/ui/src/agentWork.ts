@@ -152,14 +152,18 @@ export async function runCapabilityChecks(
 export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Capabilities): RowCheck | null {
   const own = work.checks[key];
   const listed = agent.capability_results?.[key];
+  const cached: RowCheck | null = listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
+  if (own?.status === "answered" && own.result.revision !== undefined && listed?.revision !== undefined) {
+    return listed.revision > own.result.revision ? cached : own;
+  }
   if (own?.status === "answered" || own?.status === "no-result") {
     if (agent.checked_at > own.checkedAt) {
-      return listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
+      return cached;
     }
     return own;
   }
   if (own) return own;
-  return listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
+  return cached;
 }
 
 type Channel = "update" | "models";

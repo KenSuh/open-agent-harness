@@ -10,7 +10,8 @@ use crate::dto::{
 };
 use crate::fsx::{publish_new, write_atomic_with_permissions};
 use crate::paths::Env;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, value::RawValue};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -137,14 +138,6 @@ fn list_models(probe: &dyn Probe, id: AgentId) -> Result<Vec<AgentModelDto>, ()>
                         let id = model["modelId"].as_str()?;
                         Some((id.to_owned(), id == "auto"))
                     })
-                    .collect()
-            } else if output
-                .lines()
-                .any(|line| line.contains("--model ") && line.contains("[string]"))
-            {
-                ["auto", "pro", "flash", "flash-lite"]
-                    .into_iter()
-                    .map(|alias| (alias.to_owned(), alias == "auto"))
                     .collect()
             } else {
                 return Ok(Vec::new());
@@ -298,13 +291,13 @@ fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
                 .map(str::to_owned))
         }
         Settings::Json(_, group) => {
-            let json: Value =
-                serde_json::from_str(original.trim_start_matches('\u{feff}')).map_err(|_| ())?;
-            let model = match group {
-                Some(name) => json.get(*name).and_then(|group| group.get("name")),
-                None => json.get("model"),
+            let root = original.strip_prefix('\u{feff}').unwrap_or(&original);
+            let model = json_model_fields(root)?.model;
+            let raw = match (group, model) {
+                (Some(_), Some(model)) => json_model_fields(model.get())?.name,
+                (_, model) => model,
             };
-            Ok(model.and_then(Value::as_str).map(str::to_owned))
+            Ok(raw.and_then(|raw| serde_json::from_str(raw.get()).ok()))
         }
     }
 }
@@ -328,33 +321,71 @@ fn model_bytes(settings: &Settings, original: Option<&str>, model: &str) -> Resu
             file.with_root_string("model", model).map_err(|_| ())?
         }
         Settings::Json(_, group) => {
-            let mut value = match original {
-                Some(text) => serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
-                    .map_err(|_| ())?,
-                None => serde_json::json!({}),
-            };
-            let root = value.as_object_mut().ok_or(())?;
-            match group {
-                Some(group) => {
-                    let model_group = root.entry(*group).or_insert_with(|| serde_json::json!({}));
-                    model_group
-                        .as_object_mut()
-                        .ok_or(())?
-                        .insert("name".to_owned(), Value::String(model.to_owned()));
-                }
-                None => {
-                    root.insert("model".to_owned(), Value::String(model.to_owned()));
-                }
-            }
-            let mut bytes = serde_json::to_vec_pretty(&value).map_err(|_| ())?;
-            bytes.push(b'\n');
-            if original.is_some_and(|s| s.starts_with('\u{feff}')) {
-                bytes.splice(..0, [0xef, 0xbb, 0xbf]);
-            }
-            bytes
+            edit_json_model(original.unwrap_or("{}\n"), group.is_some(), model)?
         }
     };
     (updated.len() <= 1024 * 1024).then_some(updated).ok_or(())
+}
+
+#[derive(Deserialize)]
+struct JsonModelFields<'a> {
+    #[serde(borrow, default, deserialize_with = "present_raw_field")]
+    model: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present_raw_field")]
+    name: Option<&'a RawValue>,
+}
+
+fn present_raw_field<'de, D: Deserializer<'de>>(de: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(de).map(Some)
+}
+
+fn json_model_fields(object: &str) -> Result<JsonModelFields<'_>, ()> {
+    if !object.trim_start().starts_with('{') {
+        return Err(());
+    }
+    serde_json::from_str(object).map_err(|_| ())
+}
+
+fn edit_json_model(original: &str, nested: bool, model: &str) -> Result<Vec<u8>, ()> {
+    let root = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let fields = json_model_fields(root)?;
+    let encoded = serde_json::to_string(model).map_err(|_| ())?;
+    let (object, existing, key, encoded) = match (nested, fields.model) {
+        (false, existing) => (root, existing, "model", encoded),
+        (true, Some(group)) => (
+            group.get(),
+            json_model_fields(group.get())?.name,
+            "name",
+            encoded,
+        ),
+        (true, None) => (root, None, "model", format!("{{\"name\": {encoded}}}")),
+    };
+    let offset = |slice: &str| -> Result<usize, ()> {
+        let start = slice
+            .as_ptr()
+            .addr()
+            .checked_sub(original.as_ptr().addr())
+            .ok_or(())?;
+        (original.get(start..start + slice.len()) == Some(slice))
+            .then_some(start)
+            .ok_or(())
+    };
+    let mut updated = original.to_owned();
+    if let Some(existing) = existing {
+        let text = existing.get();
+        let at = offset(text)?;
+        updated.replace_range(at..at + text.len(), &encoded);
+    } else {
+        let body = object.trim_start().strip_prefix('{').ok_or(())?;
+        let member = body.trim_start();
+        let prefix = &body[..body.len() - member.len()];
+        let empty = member.starts_with('}');
+        let at = offset(if empty { body } else { member })?;
+        let separator = if empty { "" } else { "," };
+        let space = if empty { "" } else { prefix };
+        updated.insert_str(at, &format!("\"{key}\": {encoded}{separator}{space}"));
+    }
+    Ok(updated.into_bytes())
 }
 
 fn save_model(settings: &Settings, model: &str) -> Result<(), ()> {

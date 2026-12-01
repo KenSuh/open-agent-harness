@@ -17,14 +17,14 @@ use std::sync::Arc;
 
 use oah_core::app::{self, Ctx, Session};
 use oah_core::dto::{
-    AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult, AgentMaintenanceState,
-    AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto, ApplyProjectSkillDto,
-    ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq, BannerDto, DiscoverSkillsReq,
-    Empty, InstalledSkillDto, InstalledSkillManagementDto, InstalledSkillTarget,
-    LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto, ProjectToolsApplyReq,
-    ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RefreshDto, RegisterSkillSourceReq,
-    RemoveInstalledSkillReq, RemovedSkillDto, ReviewOutcomeDto, ReviewReq, RulesStateDto,
-    RulesSyncDto, RulesSyncReq, SettingsDto, SettingsSetReq, SkillCandidatesDto,
+    AgentMaintenanceAction, AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult,
+    AgentMaintenanceState, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto,
+    ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
+    BannerDto, DiscoverSkillsReq, Empty, InstalledSkillDto, InstalledSkillManagementDto,
+    InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto,
+    ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RefreshDto,
+    RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto, ReviewOutcomeDto, ReviewReq,
+    RulesStateDto, RulesSyncDto, RulesSyncReq, SettingsDto, SettingsSetReq, SkillCandidatesDto,
     SkillDestinationDto, SkillDestinationsReq, StagesSetDto, StagesSetReq, TaskCancelReq,
     TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
 };
@@ -471,13 +471,19 @@ pub async fn agent_maintenance(
     shell: State<'_, Shell>,
 ) -> Result<AgentMaintenanceResult, ErrorDto> {
     let session = Arc::clone(&shell.session);
+    let action = req.action;
     let result =
         tauri::async_runtime::spawn_blocking(move || app::agent_maintenance(&session, req)).await;
     Ok(result.unwrap_or_else(|_| {
-        AgentMaintenanceResult::stopped(
-            AgentMaintenanceState::Failed,
-            AgentMaintenanceReason::InstallerFailed,
-        )
+        let reason = match action {
+            AgentMaintenanceAction::CheckUpdate => AgentMaintenanceReason::UpdateCheckFailed,
+            AgentMaintenanceAction::Install | AgentMaintenanceAction::Update => {
+                AgentMaintenanceReason::InstallerFailed
+            }
+            AgentMaintenanceAction::ListModels => AgentMaintenanceReason::ModelListFailed,
+            AgentMaintenanceAction::UseModel => AgentMaintenanceReason::ModelSaveFailed,
+        };
+        AgentMaintenanceResult::stopped(AgentMaintenanceState::Failed, reason)
     }))
 }
 

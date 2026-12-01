@@ -79,3 +79,26 @@ fn cursor_windows_diagnoses_the_user_installer_path() {
     );
     assert!(machine.ran().is_empty());
 }
+
+#[test]
+fn a_new_sign_out_check_replaces_the_older_signed_in_diagnostic() {
+    let state = session::session();
+    let mut explicit = session::req(&[AgentId::Claude], false, false);
+    explicit.capability_checks = Some(vec![Cap::SignIn]);
+    let checked = session::probe(
+        &state,
+        explicit,
+        &session::claude(session::CLAUDE_VERSION, true),
+    );
+    let previous = checked[0].capability_results[&Cap::SignIn];
+    assert_eq!(previous.reason, Reason::SignedIn);
+    let rescanned = session::probe(
+        &state,
+        session::req(&[AgentId::Claude], true, false),
+        &session::claude(session::CLAUDE_VERSION, false),
+    );
+    let latest = rescanned[0].capability_results[&Cap::SignIn];
+    assert_eq!(latest.reason, Reason::SignedOut);
+    assert_eq!(latest.state, State::Failed);
+    assert!(latest.revision.unwrap() > previous.revision.unwrap());
+}

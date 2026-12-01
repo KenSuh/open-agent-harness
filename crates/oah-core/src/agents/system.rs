@@ -7,7 +7,9 @@ use super::capability::Os;
 use super::probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 use crate::paths::Env;
 use crate::proc::resolve::{Rule, resolve, resolve_in};
+use crate::proc::tree::{TreeError, TreeRun, run_tree};
 use crate::proc::{self, ProcError};
+use crate::tasks::CancelToken;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::Duration;
@@ -55,32 +57,44 @@ impl<'a> SystemProbe<'a> {
         deadline: Duration,
         input: Option<&[u8]>,
     ) -> Result<RunOutput, RunError> {
-        let Some((first, fixed)) = program.argv.split_first() else {
-            return Err(RunError::Launch(String::from("there is no program to run")));
-        };
-        let all: Vec<&OsStr> = fixed
-            .iter()
-            .map(OsString::as_os_str)
-            .chain(args.iter().map(OsStr::new))
-            .collect();
+        let (command, all) = command_args(program, args)?;
         match proc::run_args_in(
             self.env,
-            Path::new(first),
+            command,
             &all,
             deadline,
             self.output_limit,
             self.directory,
             input,
         ) {
-            Ok(output) => Ok(RunOutput {
-                exit: output.status.code(),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }),
+            Ok(output) => Ok(decode_output(output)),
             Err(ProcError::Timeout) => Err(RunError::TimedOut),
             Err(ProcError::Spawn(error)) => Err(RunError::Launch(error.to_string())),
             Err(error) => Err(RunError::Launch(error.to_string())),
         }
+    }
+}
+
+fn command_args<'a>(
+    program: &'a Resolved,
+    args: &[&'a str],
+) -> Result<(&'a Path, Vec<&'a OsStr>), RunError> {
+    let Some((first, fixed)) = program.argv.split_first() else {
+        return Err(RunError::Launch(String::from("there is no program to run")));
+    };
+    let all = fixed
+        .iter()
+        .map(OsString::as_os_str)
+        .chain(args.iter().copied().map(OsStr::new))
+        .collect();
+    Ok((Path::new(first), all))
+}
+
+fn decode_output(output: proc::Output) -> RunOutput {
+    RunOutput {
+        exit: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 
@@ -118,6 +132,36 @@ impl Probe for SystemProbe<'_> {
         deadline: Duration,
     ) -> Result<RunOutput, RunError> {
         self.run_program(program, args, deadline, Some(input))
+    }
+
+    fn run_installer(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        let (program, args) = command_args(program, args)?;
+        let vars: Vec<_> = self
+            .env
+            .vars()
+            .map(|(name, value)| (name.to_os_string(), value.to_os_string()))
+            .collect();
+        let run = TreeRun {
+            program,
+            args: &args,
+            env: &vars,
+            cwd: self.directory.unwrap_or_else(|| self.env.cwd()),
+            deadline,
+            stdout_limit: self.output_limit,
+            stderr_limit: self.output_limit,
+            grace: Duration::from_secs(2),
+        };
+        run_tree(&run, &CancelToken::new())
+            .map(decode_output)
+            .map_err(|error| match error {
+                TreeError::Timeout => RunError::TimedOut,
+                _ => RunError::Launch("the installer process did not complete".to_owned()),
+            })
     }
 
     fn exists(&self, path: &Path) -> bool {

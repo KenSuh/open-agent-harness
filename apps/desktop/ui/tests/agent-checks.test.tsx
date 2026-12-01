@@ -174,6 +174,26 @@ describe("on-demand capability checks", () => {
     expect(rowResult("codex", "sign_in")?.getAttribute("data-result")).toBe("verified");
   });
 
+  it("uses the capability result's order even when two sign-in checks land in one second", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await click(rowButton("claude", "sign_in"));
+    const claude = syntheticAgents.claude;
+    const signedIn: AgentStatusDto = {
+      ...claude, capability_results: { sign_in: { state: "verified", reason: "signed-in", revision: 7 } },
+    };
+    await emit(() => t.emitProbe({ event: "done", data: [signedIn] }));
+    expect(rowResult("claude", "sign_in")?.getAttribute("data-result")).toBe("verified");
+    const signedOut: AgentStatusDto = {
+      ...claude, status: "not-signed-in", sign_in: "signed-out",
+      capability_results: { sign_in: { state: "failed", reason: "signed-out", revision: 8 } },
+    };
+    t.agents = t.agents.map((agent) => agent.id === "claude" ? signedOut : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+    expect(rowResult("claude", "sign_in")?.getAttribute("data-result")).toBe("failed");
+    expect(statusWords(cardOf("claude"))).toBe("Not signed in");
+  });
+
   it("keeps the keyboard focus on a check button while its check runs and after it answers", async () => {
     const t = await loaded();
     await openCard("claude");

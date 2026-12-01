@@ -126,11 +126,15 @@ esac
     let isolated_home = machine.home.join("gemini profile");
     let config = isolated_home.join(".gemini/settings.json");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(
-        &config,
-        r#"{"model":{"name":"auto","maxSessionTurns":10},"other":true}"#,
-    )
-    .unwrap();
+    let original = concat!(
+        "{\r\n",
+        "    \"zeta\": \"auto\",\r\n",
+        "    \"model\": { \"name\": \"auto\", \"maxSessionTurns\": 10 },\r\n",
+        "    \"other\": true, \"large\": 12345678901234567890123\r\n",
+        "}"
+    );
+    fs::write(&config, original).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     let state = Session::new(
         machine
             .session()
@@ -176,11 +180,36 @@ esac
         Some("gemini-3.5-flash"),
     );
     assert_eq!(saved.state, State::Done);
-    let config: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-    assert_eq!(config["model"]["name"], "gemini-3.5-flash");
-    assert_eq!(config["model"]["maxSessionTurns"], 10);
-    assert_eq!(config["other"], true);
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        original.replace(r#""name": "auto""#, r#""name": "gemini-3.5-flash""#)
+    );
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(!machine.home.join(".gemini/settings.json").exists());
+}
+
+#[test]
+fn older_gemini_without_a_catalog_does_not_offer_invented_models() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "gemini",
+        r#"
+case "$*" in
+  '--version') echo '0.70.0' ;;
+  '--help') echo ' --model Model [string]' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let state = machine.session();
+    let answer = care(&state, AgentId::Gemini, Action::ListModels, None);
+    assert_eq!(answer.reason, Some(Reason::ModelsUnavailable));
+    assert!(answer.models.is_empty());
+    assert!(!machine.home.join(".gemini").exists());
 }
 
 #[test]

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const QUERY: Duration = Duration::from_secs(25);
-const INSTALL: Duration = Duration::from_secs(300);
+const INSTALL: Duration = Duration::from_secs(900);
 const NPM_REGISTRY: &str = "--registry=https://registry.npmjs.org";
 const WINGET_NO_APPLICATIONS_FOUND: i32 = -1_978_335_212;
 
@@ -212,7 +212,7 @@ impl Manager {
                     args.push("--greedy");
                 }
                 args.push(token);
-                self.output(probe, &args, INSTALL)?;
+                run_installer(probe, &self.program, &args)?;
             }
             Package::Winget(id) => {
                 let mut args = vec![
@@ -230,7 +230,7 @@ impl Manager {
                 if let Some(version) = version {
                     args.extend(["--version", version]);
                 }
-                self.output(probe, &args, INSTALL)?;
+                run_installer(probe, &self.program, &args)?;
             }
             Package::Npm(package, registry) => {
                 let version = match version {
@@ -238,8 +238,9 @@ impl Manager {
                     None => self.npm_latest(probe, package, registry)?,
                 };
                 let target = format!("{package}@{version}");
-                self.output(
+                run_installer(
                     probe,
+                    &self.program,
                     &[
                         "install",
                         "--global",
@@ -250,12 +251,18 @@ impl Manager {
                         registry,
                         &target,
                     ],
-                    INSTALL,
                 )?;
             }
         }
         Ok(())
     }
+}
+
+fn run_installer(probe: &dyn Probe, program: &Resolved, args: &[&str]) -> Result<(), ()> {
+    let result = probe
+        .run_installer(program, args, INSTALL)
+        .map_err(|_| ())?;
+    (result.exit == Some(0)).then_some(()).ok_or(())
 }
 
 pub(super) fn package_action(
@@ -467,10 +474,7 @@ fn update_native_claude(
     if action == Action::Update
         && let Some(expected) = versions.available.as_deref()
     {
-        let Ok(result) = probe.run(program, &["install", expected], INSTALL) else {
-            return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
-        };
-        if result.exit != Some(0) {
+        if run_installer(probe, program, &["install", expected]).is_err() {
             return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
         }
         let after = maintenance_detection(AgentId::Claude, device);

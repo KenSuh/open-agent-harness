@@ -27,6 +27,14 @@ pub trait Probe: Sync {
         args: &[&str],
         deadline: Duration,
     ) -> Result<RunOutput, RunError>;
+    fn run_installer(
+        &self,
+        program: &Resolved,
+        args: &[&str],
+        deadline: Duration,
+    ) -> Result<RunOutput, RunError> {
+        self.run(program, args, deadline)
+    }
     fn run_with_input(
         &self,
         _program: &Resolved,

@@ -90,6 +90,8 @@ pub enum CapabilityCheckReason {
 pub struct CapabilityCheckDto {
     pub state: CapabilityCheckState,
     pub reason: CapabilityCheckReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 /// The sign-in state shown for an agent.

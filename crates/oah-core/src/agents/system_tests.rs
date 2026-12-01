@@ -235,6 +235,24 @@ mod system {
     }
 
     #[test]
+    fn a_timed_out_installer_stops_its_child_processes() {
+        let (dir, path) =
+            fake("(printf started > \"$1\"; /bin/sleep 3; printf leaked > \"$2\") & wait");
+        let started = dir.path().join("started");
+        let leaked = dir.path().join("leaked");
+        let args = [started.to_str().unwrap(), leaked.to_str().unwrap()];
+        let answer = SystemProbe::new(&env()).run_installer(
+            &resolved(&path, &[]),
+            &args,
+            Duration::from_secs(2),
+        );
+        assert_eq!(answer, Err(RunError::TimedOut));
+        assert!(started.exists());
+        std::thread::sleep(Duration::from_millis(1250));
+        assert!(!leaked.exists());
+    }
+
+    #[test]
     fn a_program_that_cannot_start_is_a_launch_failure() {
         let (dir, _) = fake("exit 0");
         let env = env();

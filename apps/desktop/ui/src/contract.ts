@@ -317,6 +317,7 @@ export type CapabilityCheckReason =
 export interface CapabilityCheckResult {
   state: CapabilityCheckState;
   reason: CapabilityCheckReason;
+  revision?: number;
 }
 
 /** What `agent_maintenance` is asked to do for one agent. Only `install`, `update` and `use-model` change anything. */

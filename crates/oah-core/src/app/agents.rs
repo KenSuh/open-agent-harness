@@ -247,10 +247,19 @@ pub(super) fn probe_with_commands(
                     id,
                     scope.spawn(move || {
                         let (check, signed_at) = probe_one(id, probe, command, req, run, names);
-                        let checked = agent_checks::check_capabilities(&check, probe, names)
-                            .into_iter()
-                            .map(|(name, result)| (name, (run.stamp, result)))
-                            .collect();
+                        let mut checked: BTreeMap<_, _> =
+                            agent_checks::check_capabilities(&check, probe, names)
+                                .into_iter()
+                                .map(|(name, result)| (name, (run.stamp, result)))
+                                .collect();
+                        if signed_at.is_some() {
+                            checked.entry(CapabilityName::SignIn).or_insert_with(|| {
+                                (
+                                    run.stamp,
+                                    agent_checks::check_one(&check, probe, CapabilityName::SignIn),
+                                )
+                            });
+                        }
                         (check, signed_at, checked)
                     }),
                 )
@@ -301,7 +310,15 @@ fn dto(ctx: &Ctx<'_>, held: &Held) -> AgentStatusDto {
     dto.capability_results = held
         .capability_results
         .iter()
-        .map(|(&name, &(_, result))| (name, result))
+        .map(|(&name, &(revision, result))| {
+            (
+                name,
+                CapabilityCheckDto {
+                    revision: Some(revision),
+                    ..result
+                },
+            )
+        })
         .collect();
     dto
 }

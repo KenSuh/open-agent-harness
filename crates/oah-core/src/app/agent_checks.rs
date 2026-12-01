@@ -38,7 +38,7 @@ pub(super) fn check_capabilities(
         .collect()
 }
 
-fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) -> ResultDto {
+pub(super) fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) -> ResultDto {
     use CapabilityName as Cap;
     let detection = &check.detection;
     let id = detection.agent;
@@ -91,7 +91,11 @@ fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) -> ResultDt
 }
 
 fn result(state: State, reason: Reason) -> ResultDto {
-    ResultDto { state, reason }
+    ResultDto {
+        state,
+        reason,
+        revision: None,
+    }
 }
 
 fn pack_update(probe: &dyn Probe, id: AgentId) -> ResultDto {
