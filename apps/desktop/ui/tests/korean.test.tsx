@@ -351,7 +351,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one('article.agent-card[data-agent="cursor"] a.install-url').textContent).toBe("공식 다운로드 페이지 (cursor.com)");
     await press('[data-action="install"]');
     await flush();
-    expect(one('[data-fact="operation"]').textContent).toBe("설치 프로그램이 끝났습니다. 다시 확인해 이 컴퓨터에서 Cursor을(를) 찾았습니다: 1.0.0.");
+    expect(one('[data-fact="operation"]').textContent).toBe("설치 프로그램이 끝났습니다. Cursor 1.0.0 설치를 확인했습니다.");
     expect(leftInEnglish(content()), "cursor installed").toEqual([]);
   });
 

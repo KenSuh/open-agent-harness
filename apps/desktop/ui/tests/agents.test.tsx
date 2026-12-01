@@ -263,7 +263,7 @@ describe("read-only Agents view and navigation", () => {
     const t = await loaded();
     await click(rosterButton("Copilot CLI"));
     const copilotCard = document.querySelector("article.agent-card")!;
-    expect(copilotCard.textContent).toMatch(/OAH cannot check sign-in for Copilot CLI\./);
+    expect(copilotCard.textContent).toMatch(/No sign-in confirmation for Copilot CLI yet\./);
     expect(copilotCard.querySelector("a.install-url")).toBeNull();
     await click(button("← All agents"));
     const cursor = Array.from(document.querySelectorAll("article.agent-card")).find((card) =>
@@ -561,7 +561,7 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
     expect(capability(gemini, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: 0.71.1" });
     expect(gemini?.querySelector('[data-capability="detect"]')?.getAttribute("data-recorded")).toBe("unknown");
     expect(capability(gemini, "sign_in")).toEqual({ state: "unknown", support: "Not verified", found: "No live result" });
-    expect(gemini?.querySelector('[data-fact="sign-in"]')?.textContent).toMatch(/^OAH cannot check sign-in for Gemini CLI\. It is installed/);
+    expect(gemini?.querySelector('[data-fact="sign-in"]')?.textContent).toBe("No sign-in confirmation for Gemini CLI yet.");
     expect(gemini?.querySelector(".capability-details summary")?.textContent).toBe("What OAH can do with Gemini CLI: 1 of 8 verified");
     expect(KEYS.map((key) => capability(gemini, key).support)).toEqual([
       "Verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified", "Not verified",

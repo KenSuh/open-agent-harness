@@ -129,7 +129,7 @@ describe("on-demand capability checks", () => {
     expect(rowResult("gemini", "sign_in")?.textContent)
       .toBe("Cannot be checked here. A sign-in method is set in the agent's settings. That alone is not a live sign-in.");
     expect(statusWords(cardOf("gemini"))).toBe("Sign-in unknown");
-    expect(fact("gemini", "sign-in")).toMatch(/^OAH cannot check sign-in for Gemini CLI./);
+    expect(fact("gemini", "sign-in")).toBe(rowResult("gemini", "sign_in")?.textContent);
 
     await openCard("opencode");
     await click(rowButton("opencode", "sign_in"));
