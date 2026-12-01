@@ -110,7 +110,7 @@ impl ConfigFile {
     pub(crate) fn with_string(&self, path: &[&str], text: &str) -> Result<Vec<u8>, ConfigError> {
         let value = Value::from(text);
         let updated = if let [key] = path
-            && !self.values.contains_key(*key)
+            && !self.values.contains_key(key)
         {
             let newline = if self
                 .text
