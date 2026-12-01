@@ -175,7 +175,8 @@ class ContentOwnershipTest(unittest.TestCase):
                     case.doCleanups()
 
     def test_own_record_fields_refuse_inside_the_reader_before_the_cli_can_continue(self):
-        from oah.discovery import records
+        from oah.design.sources.web import WebResult
+        from oah.discovery import providers, records
 
         reached = set()
         for ordinal, (command, pattern, field, value, code, exit_code) in enumerate(CONTENT_CASES):
@@ -196,9 +197,11 @@ class ContentOwnershipTest(unittest.TestCase):
                             review = next(data['bundle']['items'][0]['review']
                                 for path in case.storage.glob('runs/*/r*/skills.json')
                                 if (data := json.loads(path.read_bytes())).get('bundle'))
-                            need = cli_result(case.root, case.environment, 'skills', 'find', '--task', 't1',
-                                '--tech', 'database=postgresql', '--required', '--engine', 'claude',
-                                '--out', str(case.extra[0]), '--json')
+                            response = WebResult(200, 'https://skills.sh', {}, b'{"skills": []}')
+                            with mock.patch.object(providers, 'GETTER', return_value=response):
+                                need = cli_result(case.root, case.environment, 'skills', 'find', '--task', 't1',
+                                    '--tech', 'database=postgresql', '--required', '--engine', 'claude',
+                                    '--out', str(case.extra[0]), '--json')
                             self.assertEqual(need[0], 0, str(need))
                             selected = cli_result(case.root, case.environment, 'skills', 'select',
                                 '--needs', str(case.extra[0]), '--review', review, '--json')
