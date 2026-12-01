@@ -304,6 +304,9 @@ export type CapabilityCheckReason =
   | "broken-links"
   | "no-links"
   | "settings-verified"
+  | "model-settings-valid"
+  | "update-command-found"
+  | "pack-check-failed"
   | "no-configuration"
   | "invalid-configuration"
   | "read-failed"
@@ -354,6 +357,7 @@ export interface AgentMaintenanceResult {
   available_version?: string;
   models?: AgentModelDto[];
   current_model?: string;
+  model_configurable?: boolean;
 }
 
 /** The `agents-changed` event payload (C4). */

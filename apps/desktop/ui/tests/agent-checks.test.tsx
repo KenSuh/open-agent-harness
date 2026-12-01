@@ -309,7 +309,7 @@ describe("install, update and model choice", () => {
     expect(t.maintenanceRequests.at(-1)).toEqual({ agent: "codex", action: "use-model", model: "provider/model-large" });
     expect(fact("codex", "current-model")).toBe("Current model: provider/model-small");
     await emit(() => save.resolve({ state: "done", current_model: "provider/model-large" }));
-    expect(cardOf("codex")?.querySelector(".model-choice [role=status]")?.textContent).toBe("Saved. Codex now uses provider/model-large.");
+    expect(cardOf("codex")?.querySelector(".model-choice [role=status]")?.textContent).toBe("Saved provider/model-large in Codex's user settings.");
     expect(fact("codex", "current-model")).toBe("Current model: provider/model-large");
   });
 
@@ -332,6 +332,21 @@ describe("install, update and model choice", () => {
     expect(cardOf("opencode")?.querySelector(".model-choice [role=status]")?.textContent)
       .toBe("This agent has no supported setting OAH can save a model to.");
     expect(fact("opencode", "current-model")).toBe("OpenCode did not report a current model.");
+  });
+
+  it("shows the reported models when the agent cannot save a default", async () => {
+    const transport = await loaded(syntheticAgentList, (req) =>
+      req.action === "list-models"
+        ? { state: "ready", models: [{ id: "provider/model-large" }], model_configurable: false }
+        : { state: "up-to-date" },
+    );
+    await openCard("opencode");
+    await click(button("Show models"));
+    const card = cardOf("opencode")!;
+    expect(card.querySelector("label[for]")?.textContent).toBe("Models reported by OpenCode");
+    expect(card.querySelector("option[value='provider/model-large']")).not.toBeNull();
+    expect(Array.from(card.querySelectorAll("button")).some((node) => node.textContent === "Use this model")).toBe(false);
+    expect(transport.maintenanceRequests.some((req) => req.action === "use-model")).toBe(false);
   });
 
   it("drops an answer for an older request and never puts one agent's answer on another card", async () => {

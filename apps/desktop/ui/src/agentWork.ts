@@ -149,7 +149,9 @@ export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Cap
   const own = work.checks[key];
   const listed = agent.capability_results?.[key];
   if (own?.status === "answered" || own?.status === "no-result") {
-    if (listed && agent.checked_at > own.checkedAt) return { status: "answered", result: listed, checkedAt: agent.checked_at };
+    if (agent.checked_at > own.checkedAt) {
+      return listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
+    }
     return own;
   }
   if (own) return own;
@@ -252,12 +254,14 @@ export async function installOrUpdate(
     (work) => (work.operation?.action === action ? work.operation.state : undefined),
     (work, state) => ({ ...work, operation: { action, state, verifyFrom: null } }),
   );
-  if (value?.state !== "done") return;
+  if (value?.state !== "done" && !(action === "update" && value?.state === "up-to-date")) return;
   store.update(id, (work) => ({
     ...work,
     operation: work.operation ? { ...work.operation, verifyFrom: before } : work.operation,
     // The earlier update answer no longer describes the installed version.
-    update: action === "update" ? { status: "idle" } : work.update,
+    update: action === "update"
+      ? { status: "answered", value: { ...value, state: "up-to-date" } }
+      : work.update,
   }));
   verify(id);
   await listModels(store, transport, id);
@@ -270,10 +274,12 @@ export function nextAction(agent: AgentStatusDto, work: AgentWork): NextAction {
   const op = work.operation;
   if (op?.state.status === "running") return op.action === "install" ? "install" : "update";
   if (!agent.installed) return "install";
-  if (op?.action === "update" && op.state.status !== "idle" && !(op.state.status === "answered" && op.state.value.state === "done")) {
+  if (op?.action === "update" && op.state.status !== "idle"
+    && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"))) {
     return "update";
   }
   if (work.update.status === "answered" && work.update.value.state === "available") return "update";
-  if (work.models.status === "answered" && work.selection && work.selection !== work.models.value.current_model) return "use-model";
+  if (work.models.status === "answered" && work.models.value.model_configurable !== false
+    && work.selection && work.selection !== work.models.value.current_model) return "use-model";
   return "check-all";
 }

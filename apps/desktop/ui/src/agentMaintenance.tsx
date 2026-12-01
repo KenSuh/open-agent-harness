@@ -82,6 +82,9 @@ function OperationLine({ agent, action, state, verifyFrom }: {
   }
   if (state.status === "error") return <ErrorLine error={state.error} />;
   const result = state.value;
+  if (action === "update" && result.state === "up-to-date") {
+    return <>{t("This agent is already up to date.")}</>;
+  }
   if (result.state !== "done") {
     const lead = action === "install" ? t("The install did not finish.") : t("The update did not finish.");
     return <>{lead} {reasonText(result, t)}</>;
@@ -100,7 +103,8 @@ function OperationLine({ agent, action, state, verifyFrom }: {
 function operationTone(state: Pending<AgentMaintenanceResult> | undefined): string {
   if (!state || state.status === "idle" || state.status === "running") return "neutral";
   if (state.status === "error") return "bad";
-  return state.value.state === "done" ? "good" : state.value.state === "unavailable" ? "neutral" : "bad";
+  return state.value.state === "done" || state.value.state === "up-to-date"
+    ? "good" : state.value.state === "unavailable" ? "neutral" : "bad";
 }
 
 function ModelChoice({ agent, store, transport, primary }: {
@@ -146,14 +150,15 @@ function ModelChoice({ agent, store, transport, primary }: {
   const list = answer.models ?? [];
   const current = answer.current_model ?? "";
   const picked = work.selection;
-  const blocked = saving || picked === "" || picked === current;
+  const canSave = answer.model_configurable !== false;
+  const blocked = saving || picked === "" || picked === current || !canSave;
   const saveLine = (() => {
     if (!save) return null;
     if (save.state.status === "running") return t("Saving the model choice…");
     if (save.state.status === "error") return <ErrorLine error={save.state.error} />;
     if (save.state.status === "answered") {
       return save.state.value.state === "done"
-        ? rich(t("Saved. {name} now uses {model}."), { name: agent.name, model: <code translate="no">{save.state.value.current_model ?? save.model}</code> })
+        ? rich(t("Saved {model} in {name}'s user settings."), { name: agent.name, model: <code translate="no">{save.state.value.current_model ?? save.model}</code> })
         : reasonText(save.state.value, t);
     }
     return null;
@@ -169,7 +174,7 @@ function ModelChoice({ agent, store, transport, primary }: {
         <p>{t("{name} returned no models.", { name: agent.name })}</p>
       ) : (
         <div className="model-picker">
-          <label htmlFor={pickerId}>{t("Model for {name}", { name: agent.name })}</label>
+          <label htmlFor={pickerId}>{t(canSave ? "Model for {name}" : "Models reported by {name}", { name: agent.name })}</label>
           <select id={pickerId} value={picked} translate="no" disabled={saving}
             onChange={(event) => selectModel(store, agent.id, event.currentTarget.value)}>
             <option value="" disabled>{t("Choose a model")}</option>
@@ -179,16 +184,18 @@ function ModelChoice({ agent, store, transport, primary }: {
               </option>
             ))}
           </select>
-          <button type="button" className={primary ? "agent-primary" : undefined} aria-disabled={blocked ? "true" : undefined}
+          {canSave && <button type="button" className={primary ? "agent-primary" : undefined} aria-disabled={blocked ? "true" : undefined}
             onClick={() => {
               if (!blocked) void saveModel(store, transport, agent.id, picked);
             }}>
             {t("Use this model")}
-          </button>
+          </button>}
         </div>
       )}
       <p role="status" className="maintenance-line" data-tone={operationTone(save?.state)}>
-        {saveLine ?? (list.length > 0 && picked !== "" && picked === current ? t("This is the current model.") : "")}
+        {saveLine ?? (!canSave
+          ? t("This agent has no supported setting OAH can save a model to.")
+          : list.length > 0 && picked !== "" && picked === current ? t("This is the current model.") : "")}
       </p>
       <button type="button" className="link-button" onClick={read} disabled={saving}>{t("Read the models again")}</button>
     </div>
@@ -227,7 +234,8 @@ export function AgentMaintenance({ agent, store, transport, next, onVerify }: Ma
   };
   const update = work.update;
   const available = update.status === "answered" && update.value.state === "available" ? update.value.available_version : undefined;
-  const failedOp = op && op.state.status !== "running" && !(op.state.status === "answered" && op.state.value.state === "done");
+  const failedOp = op && op.state.status !== "running"
+    && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"));
 
   return (
     <section className="agent-maintenance" aria-labelledby={titleId} data-maintenance={agent.id}>
