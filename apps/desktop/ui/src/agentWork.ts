@@ -301,24 +301,34 @@ async function verifyInstallation(
 export async function installOrUpdate(
   store: AgentWorkStore,
   transport: Transport,
-  agent: AgentStatusDto,
-  action: "install" | "update",
+  req: Extract<AgentMaintenanceReq, { action: "install" | "update" }>,
   reload: () => void,
 ) {
-  const id = agent.id;
+  const { agent: id, action } = req;
   const pending = store.get(id).operation;
   if (pending?.state.status === "running" || pending?.verification?.status === "running") return;
   const value = await ask(
     store,
     transport,
-    { agent: id, action },
+    req,
     (work) => (work.operation?.action === action ? work.operation.state : undefined),
     (work, state) => ({ ...work, operation: { action, state, verification: null } }),
   );
-  if (value?.state !== "done" && !(action === "update" && value?.state === "up-to-date")) return;
+  if (value?.reason === "update-offer-stale" && req.action === "update") {
+    store.update(id, (work) => ({
+      ...work,
+      operation: null,
+      update: work.update.status === "answered" && work.update.value.update_offer?.id === req.update_offer
+        ? { status: "answered", value } : work.update,
+    }));
+    return;
+  }
+  if (value?.state !== "done") return;
   store.update(id, (work) => ({
     ...work,
-    ...(value.state === "done" ? { checks: {}, checkRun: null, lastRun: null } : {}),
+    checks: {},
+    checkRun: null,
+    lastRun: null,
     update: EMPTY.update,
     updateFor: null,
   }));
@@ -333,12 +343,9 @@ export function nextAction(agent: AgentStatusDto, work: AgentWork): NextAction {
   const op = work.operation;
   if (op?.state.status === "running" || op?.verification?.status === "running") return op.action;
   if (!agent.installed) return "install";
-  if (op?.action === "update" && op.state.status !== "idle"
-    && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"))) {
-    return "update";
-  }
   const update = currentUpdate(agent, work);
-  if (update.status === "answered" && update.value.state === "available") return "update";
+  if (update.status === "answered" && (update.value.reason === "update-offer-stale"
+    || (update.value.state === "available" && update.value.available_version && update.value.update_offer))) return "update";
   if (work.models.status === "answered" && work.models.value.model_configurable !== false
     && work.selection && work.selection !== work.models.value.current_model) return "use-model";
   return "check-all";

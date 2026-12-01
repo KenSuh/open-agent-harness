@@ -68,6 +68,7 @@ use crate::paths::{self, Env};
 use crate::project::{self, OpenProject};
 use crate::tasks::{CancelToken, ProgressSink, TaskHandle, TaskRegistry, TaskState};
 use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -83,6 +84,7 @@ pub struct Session {
     cli: Mutex<Option<CliCopy>>,
     agents: Mutex<agents::AgentCache>,
     agent_maintenance: Mutex<()>,
+    agent_update_key: RandomState,
     transport: TransportSlot,
 }
 
@@ -159,6 +161,7 @@ impl Session {
             cli: Mutex::new(None),
             agents: Mutex::default(),
             agent_maintenance: Mutex::default(),
+            agent_update_key: RandomState::new(),
             transport: TransportSlot::default(),
         }
     }

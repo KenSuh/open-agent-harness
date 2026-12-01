@@ -320,15 +320,12 @@ export interface CapabilityCheckResult {
   revision?: number;
 }
 
-/** What `agent_maintenance` is asked to do for one agent. Only `install`, `update` and `use-model` change anything. */
-export type AgentMaintenanceAction = "check-update" | "install" | "update" | "list-models" | "use-model";
-
-/** `agent_maintenance`'s request: one agent, one action, and the model only for `use-model`. */
-export interface AgentMaintenanceReq {
-  agent: AgentId;
-  action: AgentMaintenanceAction;
-  model?: string;
-}
+export type AgentMaintenanceReq = { readonly agent: AgentId } & (
+  | { readonly action: "check-update" | "list-models" }
+  | { readonly action: "install" }
+  | { readonly action: "update"; readonly update_offer: string }
+  | { readonly action: "use-model"; readonly model: string }
+);
 
 export type AgentMaintenanceState = "available" | "up-to-date" | "ready" | "done" | "unavailable" | "failed";
 
@@ -338,6 +335,7 @@ export type AgentMaintenanceReason =
   | "installed"
   | "not-installed"
   | "update-check-failed"
+  | "update-offer-stale"
   | "installer-failed"
   | "install-unconfirmed"
   | "models-unavailable"
@@ -351,16 +349,22 @@ export interface AgentModelDto {
   recommended?: boolean;
 }
 
+export interface AgentUpdateOffer {
+  readonly id: string;
+  readonly mode: "exact-version" | "homebrew-current";
+}
+
 /** `agent_maintenance`'s answer: bounded facts only, never command output or credentials. */
-export interface AgentMaintenanceResult {
-  state: AgentMaintenanceState;
+export type AgentMaintenanceResult = {
   reason?: AgentMaintenanceReason;
   current_version?: string;
-  available_version?: string;
   models?: AgentModelDto[];
   current_model?: string;
   model_configurable?: boolean;
-}
+} & (
+  | { state: "available"; current_version: string; available_version: string; update_offer: AgentUpdateOffer }
+  | { state: Exclude<AgentMaintenanceState, "available">; available_version?: never; update_offer?: never }
+);
 
 /** The `agents-changed` event payload (C4). */
 export interface AgentsChangedDto {

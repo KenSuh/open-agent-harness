@@ -195,20 +195,23 @@ export const syntheticCapabilityResults: Record<SyntheticAgent, Results> = {
 
 /** Models the made-up agents offer; neutral names, not a recommendation of any real model. */
 const MODELS = [{ id: "provider/model-large", recommended: true }, { id: "provider/model-small" }];
+const CLAUDE_UPDATE = { id: "synthetic-claude-offer", mode: "exact-version" } as const;
 
 /** `agent_maintenance` on the made-up machine: Claude Code has an update, Gemini CLI has no supported installer, and the two missing agents install. */
 export function syntheticMaintenance(req: AgentMaintenanceReq): AgentMaintenanceResult {
   const id = req.agent as SyntheticAgent;
   switch (req.action) {
     case "check-update":
-      if (id === "claude") return { state: "available", current_version: "2.1.332", available_version: "2.1.340" };
+      if (id === "claude") return { state: "available", current_version: "2.1.332", available_version: "2.1.340", update_offer: CLAUDE_UPDATE };
       if (id === "gemini") return { state: "unavailable", reason: "manager-unavailable" };
       if (id === "antigravity") return { state: "unavailable", reason: "distribution-unverified" };
       if (id === "copilot" || id === "cursor") return { state: "unavailable", reason: "not-installed" };
       return { state: "up-to-date", current_version: syntheticAgents[id].version ?? undefined };
     case "install":
-    case "update":
       return id === "gemini" ? { state: "unavailable", reason: "manager-unavailable" } : { state: "done" };
+    case "update":
+      return id === "claude" && req.update_offer === CLAUDE_UPDATE.id
+        ? { state: "done" } : { state: "unavailable", reason: "update-offer-stale" };
     case "list-models":
       if (id === "gemini" || id === "antigravity") return { state: "unavailable", reason: "models-unavailable" };
       return { state: "ready", models: MODELS, current_model: id === "claude" ? "provider/model-small" : undefined };

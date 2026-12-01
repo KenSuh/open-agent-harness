@@ -25,6 +25,10 @@ const statusWords = (scope: Element | null | undefined) => scope?.querySelector(
 const openCard = (id: string) => click(document.querySelector<HTMLButtonElement>(`.roster-item[data-agent="${id}"]`)!);
 const fact = (id: string, name: string) => cardOf(id)?.querySelector(`[data-fact="${name}"]`)?.textContent ?? "";
 const announced = (id: string) => document.querySelector(`[data-announce="${id}"]`)?.textContent ?? "";
+const updateAvailable = (current_version: string, available_version: string): AgentMaintenanceResult => ({
+  state: "available", current_version, available_version,
+  update_offer: { id: `offer-${available_version}`, mode: "exact-version" },
+});
 
 /** Mounts the app with `list` in the cache after its first probe; maintenance answers come from `answer`. */
 async function loaded(list: AgentStatusDto[] = syntheticAgentList, answer?: (req: AgentMaintenanceReq) => AgentMaintenanceResult | Promise<AgentMaintenanceResult>) {
@@ -267,12 +271,12 @@ describe("install, update and model choice", () => {
 
   it("reports an installer that ran but whose result could not be confirmed", async () => {
     await loaded(syntheticAgentList, (req) => req.action === "check-update"
-      ? { state: "available", current_version: "0.163.0", available_version: "0.170.0" }
+      ? updateAvailable("0.163.0", "0.170.0")
       : { state: "failed", reason: "install-unconfirmed" });
     await openCard("codex");
     await click(button("Update to 0.170.0"));
     expect(fact("codex", "operation")).toBe("The installer finished. OAH could not confirm the expected installation. Use Rescan agents to check again.");
-    expect(button("Try the update again")).toBeTruthy();
+    expect(button("Update to 0.170.0").disabled).toBe(false);
   });
 
   it("checks for an update once on opening, shows Update only when one is available, and updates on click", async () => {
@@ -280,7 +284,7 @@ describe("install, update and model choice", () => {
     const t = await loaded(syntheticAgentList, (req) => {
       if (req.action === "check-update" && req.agent === "claude") return updated
         ? { state: "up-to-date", current_version: "2.1.340" }
-        : { state: "available", current_version: "2.1.332", available_version: "2.1.340" };
+        : updateAvailable("2.1.332", "2.1.340");
       if (req.action === "check-update") return { state: "up-to-date", current_version: "0.163.0" };
       if (req.action === "update") {
         updated = true;
@@ -314,7 +318,9 @@ describe("install, update and model choice", () => {
     await click(rescan);
     expect(rescan.disabled).toBe(true);
     await click(cardOf("claude")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
-    expect(t.maintenanceRequests.slice(-2)).toEqual([{ agent: "claude", action: "update" }, { agent: "claude", action: "list-models" }]);
+    expect(t.maintenanceRequests.slice(-2)).toEqual([
+      { agent: "claude", action: "update", update_offer: "offer-2.1.340" }, { agent: "claude", action: "list-models" },
+    ]);
     expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false, sign_in: true, capability_checks: ["sign_in"] });
     const found: AgentStatusDto = { ...syntheticAgents.claude, version: "2.1.340", sign_in: "signed-in", status: "ok" };
     t.agents = syntheticAgentList.map((agent) => agent.id === "claude" ? found : agent);
@@ -363,7 +369,7 @@ describe("install, update and model choice", () => {
     expect(updates).toBe(2);
     expect(fact("codex", "update")).toBe("Checking for updates…");
 
-    await emit(() => newer.resolve({ state: "available", current_version: "0.162.0", available_version: "0.163.0" }));
+    await emit(() => newer.resolve(updateAvailable("0.162.0", "0.163.0")));
     expect(fact("codex", "update")).toBe("Update available: 0.163.0 (installed: 0.162.0).");
     expect(cardOf("codex")?.querySelector('[data-action="update"]')?.textContent).toBe("Update to 0.163.0");
   });
@@ -445,7 +451,7 @@ describe("install, update and model choice", () => {
     expect(fact("claude", "update")).toBe("Checking for updates…");
     await openCard("codex");
     // Claude Code's answer arrives while Codex is open: it stays Claude Code's.
-    await emit(() => answers.get("claude")![0]!.resolve({ state: "available", current_version: "2.1.332", available_version: "2.1.340" }));
+    await emit(() => answers.get("claude")![0]!.resolve(updateAvailable("2.1.332", "2.1.340")));
     expect(fact("codex", "update")).toBe("Checking for updates…");
     expect(cardOf("codex")?.textContent).not.toContain("2.1.340");
     await emit(() => answers.get("codex")![0]!.resolve({ state: "up-to-date", current_version: "0.163.0" }));
@@ -456,7 +462,7 @@ describe("install, update and model choice", () => {
     expect(button("Check again").disabled).toBe(true);
     await click(button("Check again"));
     expect(answers.get("codex")).toHaveLength(2);
-    await emit(() => answers.get("codex")![1]!.resolve({ state: "available", current_version: "0.163.0", available_version: "0.170.0" }));
+    await emit(() => answers.get("codex")![1]!.resolve(updateAvailable("0.163.0", "0.170.0")));
     expect(fact("codex", "update")).toBe("Update available: 0.170.0 (installed: 0.163.0).");
 
     await openCard("claude");
@@ -490,14 +496,15 @@ describe("the per-agent answer store", () => {
     const older = checkUpdate(store, t, syntheticAgents.codex);
     const newer = checkUpdate(store, t, syntheticAgents.codex);
     const other = checkUpdate(store, t, syntheticAgents.claude);
-    pending[1]!.resolve({ state: "available", available_version: "0.170.0" });
+    const offered = updateAvailable("0.163.0", "0.170.0");
+    pending[1]!.resolve(offered);
     await newer;
     pending[0]!.resolve({ state: "up-to-date" });
     expect(await older).toBeNull();
     pending[2]!.resolve({ state: "up-to-date", current_version: "2.1.332" });
     await other;
     const codex = store.get("codex").update;
-    expect(codex.status === "answered" && codex.value).toEqual({ state: "available", available_version: "0.170.0" });
+    expect(codex.status === "answered" && codex.value).toEqual(offered);
     const claude = store.get("claude").update;
     expect(claude.status === "answered" && claude.value).toEqual({ state: "up-to-date", current_version: "2.1.332" });
     expect(t.maintenanceRequests).toEqual([

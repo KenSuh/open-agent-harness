@@ -5,7 +5,7 @@ use oah_core::app::{self, Session};
 use oah_core::config::AgentId;
 use oah_core::dto::{
     AgentIdDto, AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
-    AgentMaintenanceReq, AgentMaintenanceResult, AgentMaintenanceState as State,
+    AgentMaintenanceReq, AgentMaintenanceResult, AgentMaintenanceState as State, AgentUpdateMode,
     CapabilityCheckReason as CheckReason, CapabilityCheckState as CheckState,
 };
 use oah_core::net::{RecordingTransport, Response};
@@ -25,7 +25,18 @@ fn care(
             agent: AgentIdDto(id),
             action,
             model: model.map(str::to_owned),
+            update_offer: None,
         },
+    )
+}
+
+fn confirm_update(session: &Session, id: AgentId, offer: &str) -> AgentMaintenanceResult {
+    app::agent_maintenance(
+        session,
+        serde_json::from_value(serde_json::json!({
+            "agent": AgentIdDto(id), "action": "update", "update_offer": offer,
+        }))
+        .unwrap(),
     )
 }
 
@@ -523,7 +534,7 @@ esac
 }
 
 #[test]
-fn the_native_claude_update_reads_only_the_configured_official_channel() {
+fn native_claude_checks_the_official_channel_and_requires_the_offered_distribution() {
     let machine = Machine::new();
     let bin = machine.home.join(".local").join("bin");
     let versions = machine
@@ -541,12 +552,23 @@ fn the_native_claude_update_reads_only_the_configured_official_channel() {
         r#"{"autoUpdatesChannel":"stable"}"#,
     )
     .unwrap();
-    machine.script(
-        &versions,
-        "2.1.330",
-        "test \"$1\" = --version || exit 70\necho '2.1.330 (Claude Code)'",
-    );
-    symlink(versions.join("2.1.330"), bin.join("claude")).unwrap();
+    let current = machine.home.join(".claude-version");
+    let launched = machine.home.join(".claude-installer-ran");
+    fs::write(&current, "2.1.330").unwrap();
+    let fixture = r#"
+case "$*" in
+  --version) printf '%s (Claude Code)\n' "$(/bin/cat "$HOME/.claude-version")" ;;
+  'install 2.1.333')
+    /usr/bin/touch "$HOME/.claude-installer-ran"
+    printf '%s' "$2" > "$HOME/.claude-version" ;;
+  install*) /usr/bin/touch "$HOME/.claude-installer-ran"; exit 71 ;;
+  *) exit 70 ;;
+esac
+"#;
+    machine.script(&versions, "install-a", fixture);
+    machine.script(&versions, "install-b", fixture);
+    let launcher = bin.join("claude");
+    symlink(versions.join("install-a"), &launcher).unwrap();
     let transport = Arc::new(RecordingTransport::new());
     let url = "https://downloads.claude.ai/claude-code-releases/stable";
     transport.answer(url, Response::new(200, "2.1.333\n"));
@@ -558,6 +580,12 @@ fn the_native_claude_update_reads_only_the_configured_official_channel() {
     assert_eq!(answer.state, State::Available);
     assert_eq!(answer.current_version.as_deref(), Some("2.1.330"));
     assert_eq!(answer.available_version.as_deref(), Some("2.1.333"));
+    let payload = serde_json::to_string(&answer).unwrap();
+    assert!(!payload.contains(machine.root.to_str().unwrap()));
+    let offered = answer.update_offer.unwrap();
+    assert_eq!(offered.mode, AgentUpdateMode::ExactVersion);
+    assert_eq!(offered.id.len(), 16);
+    assert!(offered.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let requests = transport.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url, url);
@@ -567,6 +595,34 @@ fn the_native_claude_update_reads_only_the_configured_official_channel() {
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
     );
+    fs::remove_file(&launcher).unwrap();
+    symlink(versions.join("install-b"), &launcher).unwrap();
+    let refused = confirm_update(&state, AgentId::Claude, &offered.id);
+    assert_eq!(refused.reason, Some(Reason::UpdateOfferStale));
+    assert!(!launched.exists());
+
+    fs::remove_file(&launcher).unwrap();
+    symlink(versions.join("install-a"), &launcher).unwrap();
+    fs::write(
+        directory.join("settings.json"),
+        r#"{"autoUpdatesChannel":"latest"}"#,
+    )
+    .unwrap();
+    transport.answer(
+        "https://downloads.claude.ai/claude-code-releases/latest",
+        Response::new(200, "2.1.333\n"),
+    );
+    let refused = confirm_update(&state, AgentId::Claude, &offered.id);
+    assert_eq!(refused.reason, Some(Reason::UpdateOfferStale));
+    assert!(!launched.exists());
+
+    let fresh = care(&state, AgentId::Claude, Action::CheckUpdate, None)
+        .update_offer
+        .unwrap();
+    let updated = confirm_update(&state, AgentId::Claude, &fresh.id);
+    assert_eq!(updated.state, State::Done);
+    assert!(launched.exists());
+    assert_eq!(fs::read_to_string(current).unwrap(), "2.1.333");
 }
 
 #[cfg(target_os = "macos")]
@@ -625,10 +681,13 @@ esac
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_brew_upgrade_is_verified_by_redetecting_the_agent_version() {
+fn brew_update_requires_the_current_offer_then_reports_the_installed_version() {
     let machine = Machine::new();
     let version = machine.home.join(".gemini-version");
+    let available = machine.home.join(".brew-version");
+    let launched = machine.home.join(".brew-installer-ran");
     fs::write(&version, "0.71.0").unwrap();
+    fs::write(&available, "0.71.1").unwrap();
     machine.script(
         &machine.bin,
         "gemini",
@@ -638,10 +697,12 @@ fn a_brew_upgrade_is_verified_by_redetecting_the_agent_version() {
 case "$*" in
   'info --json=v2 --formula gemini-cli')
     current=$(/bin/cat "$HOME/.gemini-version")
-    printf '{"formulae":[{"name":"gemini-cli","installed":[{"version":"%s_1"}],"versions":{"stable":"0.71.1"}}]}' "$current" ;;
+    available=$(/bin/cat "$HOME/.brew-version")
+    printf '{"formulae":[{"name":"gemini-cli","installed":[{"version":"%s_1"}],"versions":{"stable":"%s"}}]}' "$current" "$available" ;;
   'upgrade --formula gemini-cli')
+    /usr/bin/touch "$HOME/.brew-installer-ran"
     test "$(/bin/cat "$HOME/.gemini-version")" = 0.71.0 || exit 71
-    printf 0.71.1 > "$HOME/.gemini-version" ;;
+    printf 0.71.3 > "$HOME/.gemini-version" ;;
   *) exit 70 ;;
 esac
 "#);
@@ -650,10 +711,34 @@ esac
     assert_eq!(offered.state, State::Available);
     assert_eq!(offered.current_version.as_deref(), Some("0.71.0"));
     assert_eq!(offered.available_version.as_deref(), Some("0.71.1"));
+    let offered = offered.update_offer.unwrap();
+    assert_eq!(offered.mode, AgentUpdateMode::HomebrewCurrent);
+    let missing = care(&state, AgentId::Gemini, Action::Update, None);
+    assert_eq!(missing.reason, Some(Reason::UpdateOfferStale));
+    let incorrect = confirm_update(&state, AgentId::Gemini, "ffffffffffffffff");
+    assert_eq!(incorrect.reason, Some(Reason::UpdateOfferStale));
+    fs::write(&available, "0.71.2").unwrap();
+    let changed = confirm_update(&state, AgentId::Gemini, &offered.id);
+    assert_eq!(changed.reason, Some(Reason::UpdateOfferStale));
+    assert!(!launched.exists());
     assert_eq!(fs::read_to_string(&version).unwrap(), "0.71.0");
-    let updated = care(&state, AgentId::Gemini, Action::Update, None);
+
+    fs::write(&version, "0.70.9").unwrap();
+    fs::write(&available, "0.71.1").unwrap();
+    let changed = confirm_update(&state, AgentId::Gemini, &offered.id);
+    assert_eq!(changed.reason, Some(Reason::UpdateOfferStale));
+    assert!(!launched.exists());
+
+    fs::write(&version, "0.71.0").unwrap();
+    fs::write(&available, "0.71.2").unwrap();
+    let fresh = care(&state, AgentId::Gemini, Action::CheckUpdate, None)
+        .update_offer
+        .unwrap();
+    let updated = confirm_update(&state, AgentId::Gemini, &fresh.id);
     assert_eq!(updated.state, State::Done);
-    assert_eq!(updated.current_version.as_deref(), Some("0.71.1"));
-    let offered = care(&state, AgentId::Gemini, Action::Update, None);
+    assert_eq!(updated.current_version.as_deref(), Some("0.71.3"));
+    assert!(launched.exists());
+    let offered = care(&state, AgentId::Gemini, Action::CheckUpdate, None);
     assert_eq!(offered.state, State::UpToDate);
+    assert!(offered.update_offer.is_none());
 }

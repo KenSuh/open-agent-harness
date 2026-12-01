@@ -102,3 +102,123 @@ fn a_new_sign_out_check_replaces_the_older_signed_in_diagnostic() {
     assert_eq!(latest.state, State::Failed);
     assert!(latest.revision.unwrap() > previous.revision.unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn codex_model_read_matches_the_pickers_effective_legacy_setting() {
+    use crate::machine::{Machine, probe};
+    use oah_core::app::agent_maintenance;
+    use oah_core::dto::{AgentIdDto, AgentMaintenanceAction, AgentMaintenanceReq};
+    use std::fs;
+
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "codex",
+        r#"
+case "$*" in
+  '--version') echo 'codex-cli 0.128.0' ;;
+  'debug models') echo '{"models":[{"slug":"gpt-global","visibility":"list"},{"slug":"gpt-old","visibility":"list"}]}' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let directory = machine.home.join(".codex");
+    fs::create_dir(&directory).unwrap();
+    let config = directory.join("config.toml");
+    let state = machine.session();
+    let id = AgentId::Codex;
+    for (contents, expected) in [
+        ("model = \"gpt-global\"\n", "gpt-global"),
+        (
+            "profile = \"work\"\nmodel = \"gpt-global\"\n[profiles.work]\n",
+            "gpt-global",
+        ),
+        (
+            "profile = \"work\"\nmodel = \"gpt-global\"\n[profiles.work]\nmodel = \"gpt-old\"\n",
+            "gpt-old",
+        ),
+        (
+            "profile = \"work\"\n[profiles.work]\nmodel = \"gpt-old\"\n",
+            "gpt-old",
+        ),
+    ] {
+        fs::write(&config, contents).unwrap();
+        let picker = agent_maintenance(
+            &state,
+            AgentMaintenanceReq {
+                agent: AgentIdDto(id),
+                action: AgentMaintenanceAction::ListModels,
+                model: None,
+                update_offer: None,
+            },
+        );
+        assert_eq!(
+            picker.current_model.as_deref(),
+            Some(expected),
+            "{contents}"
+        );
+
+        let mut request = session::req(&[id], false, false);
+        request.capability_checks = Some(vec![Cap::ModelRead]);
+        let rows = probe(&machine, &state, request);
+        let result = rows[0].capability_results[&Cap::ModelRead];
+        assert_eq!(result.reason, Reason::SettingsVerified, "{contents}");
+        assert_eq!(result.state, State::Verified, "{contents}");
+    }
+}
+
+#[test]
+fn opencode_single_row_checks_run_only_the_selected_service_query() {
+    let id = AgentId::Opencode;
+    let version = "/bin/opencode --version";
+    let auth = "/bin/opencode auth list --format json --log-level error";
+    let model = "/bin/opencode api GET /api/model/default --log-level error";
+    let machine = |connections, default_model| {
+        FakeProbe::new(Os::Macos)
+            .program("opencode", "/bin/opencode")
+            .run(version, Some(0), "opencode v2.4.1", "")
+            .run(auth, Some(0), connections, "")
+            .run(model, Some(0), default_model, "")
+    };
+    for (capability, command, reason, expected_state) in [
+        (
+            Cap::SignIn,
+            auth,
+            Reason::NoSavedConnections,
+            State::Unavailable,
+        ),
+        (
+            Cap::ModelRead,
+            model,
+            Reason::SettingsVerified,
+            State::Verified,
+        ),
+    ] {
+        let state = session::session();
+        let mut request = session::req(&[id], false, false);
+        request.capability_checks = Some(vec![capability]);
+        let mut combined = session::req(&[id], false, false);
+        combined.opencode_details = Some(true);
+        let initial = machine(
+            r#"[{"connections":[{}]}]"#,
+            r#"{"data":{"providerID":"synthetic","modelID":"combined"}}"#,
+        );
+        let rows = session::probe(&state, combined, &initial);
+        let details = rows[0].opencode.as_ref().unwrap();
+        assert!(details.checked);
+        assert_eq!(details.saved_connections, Some(1));
+        assert_eq!(details.default_model.as_deref(), Some("synthetic/combined"));
+
+        let check = machine(
+            "[]",
+            r#"{"data":{"providerID":"synthetic","modelID":"row"}}"#,
+        );
+        let rows = session::probe(&state, request, &check);
+        assert_eq!(check.ran(), [version, command]);
+        let result = rows[0].capability_results[&capability];
+        assert_eq!(result.reason, reason);
+        assert_eq!(result.state, expected_state);
+        assert_eq!(session::list(&state)[0].opencode.as_ref(), Some(details));
+    }
+}

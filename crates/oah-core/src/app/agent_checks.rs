@@ -1,8 +1,11 @@
 use super::{
-    agent_models::valid_model_settings, agent_packages::version_word, installed::user_skill_paths,
+    agent_models::{read_model_setting, valid_model_settings},
+    agent_packages::version_word,
+    installed::user_skill_paths,
 };
 use crate::agents::{
-    CapabilityName, Check, Probe, Resolution, SignIn, SignInCheck, Status, installed,
+    CapabilityName, Check, OpenCodeDetails, OpenCodeQuery, Probe, Resolution, SignIn, SignInCheck,
+    Status, installed,
 };
 use crate::config::AgentId;
 use crate::dto::{
@@ -27,18 +30,12 @@ type SettingCheck = (
     fn(&Value) -> bool,
 );
 
-pub(super) fn check_capabilities(
+pub(super) fn check_one(
     check: &Check,
     probe: &dyn Probe,
-    names: &[CapabilityName],
-) -> Vec<(CapabilityName, ResultDto)> {
-    names
-        .iter()
-        .map(|&name| (name, check_one(check, probe, name)))
-        .collect()
-}
-
-pub(super) fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) -> ResultDto {
+    name: CapabilityName,
+    command: Option<&[String]>,
+) -> ResultDto {
     use CapabilityName as Cap;
     let detection = &check.detection;
     let id = detection.agent;
@@ -56,6 +53,16 @@ pub(super) fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) 
             result(State::Failed, Reason::DetectionFailed)
         };
     }
+    let scoped_details = if id == AgentId::Opencode && check.opencode.is_none() {
+        match name {
+            Cap::SignIn => check.read_opencode(probe, command, OpenCodeQuery::Connections),
+            Cap::ModelRead => check.read_opencode(probe, command, OpenCodeQuery::Model),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let opencode = check.opencode.as_ref().or(scoped_details.as_ref());
     match name {
         Cap::Detect if id == AgentId::Antigravity => {
             let Resolution::Found(program) = crate::agents::antigravity::resolve(probe) else {
@@ -69,9 +76,9 @@ pub(super) fn check_one(check: &Check, probe: &dyn Probe, name: CapabilityName) 
             }
         }
         Cap::Detect => result(State::Verified, Reason::Installed),
-        Cap::SignIn => sign_in(check, probe.env()),
+        Cap::SignIn => sign_in(check, probe.env(), opencode),
         Cap::SkillsLink => skill_links(probe.env(), id),
-        Cap::ModelRead if id == AgentId::Opencode => match check.opencode.as_ref() {
+        Cap::ModelRead if id == AgentId::Opencode => match opencode {
             Some(details) if details.default_model.is_some() => {
                 result(State::Verified, Reason::SettingsVerified)
             }
@@ -135,7 +142,7 @@ fn pack_update(probe: &dyn Probe, id: AgentId) -> ResultDto {
     }
 }
 
-fn sign_in(check: &Check, env: &Env) -> ResultDto {
+fn sign_in(check: &Check, env: &Env, opencode: Option<&OpenCodeDetails>) -> ResultDto {
     match &check.sign_in {
         SignInCheck::Checked(SignIn::SignedIn) => return result(State::Verified, Reason::SignedIn),
         SignInCheck::Checked(SignIn::SignedOut { .. }) => {
@@ -144,7 +151,7 @@ fn sign_in(check: &Check, env: &Env) -> ResultDto {
         SignInCheck::Failed(_) => return result(State::Failed, Reason::SignInFailed),
         SignInCheck::Checked(SignIn::Unknown) | SignInCheck::NotChecked => {}
     }
-    if let Some(details) = check.opencode.as_ref().filter(|details| details.checked) {
+    if let Some(details) = opencode.filter(|details| details.checked) {
         return match details.saved_connections {
             Some(0) => result(State::Unavailable, Reason::NoSavedConnections),
             Some(_) => result(State::Unavailable, Reason::SavedConnections),
@@ -247,32 +254,28 @@ fn inspect_setting(
 ) -> Result<Option<bool>, Reason> {
     use AgentId as Agent;
     use CapabilityName as Cap;
-    if id == Agent::Codex && matches!(capability, Cap::ModelRead | Cap::NativeSwitch) {
+    if id == Agent::Codex && capability == Cap::ModelRead {
+        return match read_model_setting(env, id)? {
+            Some(model) => valid_text(Some(&model)).map(Some),
+            None => Ok(Some(false)),
+        };
+    }
+    if id == Agent::Codex && capability == Cap::NativeSwitch {
         let path = config_home(env, "CODEX_HOME", &[".codex"])?.join("config.toml");
         let Some(contents) = read_config(&path)? else {
             return Ok(Some(false));
         };
         let document = ImDocument::parse(contents.strip_prefix('\u{feff}').unwrap_or(&contents))
             .map_err(|_| Reason::InvalidConfiguration)?;
-        return match capability {
-            Cap::ModelRead => document
-                .get("model")
-                .map(|item| valid_text(item.as_str()))
-                .transpose(),
-            Cap::NativeSwitch => {
-                let Some(skills) = document.get("skills") else {
-                    return Ok(Some(false));
-                };
-                let table = skills.as_table_like().ok_or(Reason::InvalidConfiguration)?;
-                match table.get("config") {
-                    Some(item) if item.is_array_of_tables() || item.is_array() => Ok(Some(true)),
-                    Some(_) => Err(Reason::InvalidConfiguration),
-                    None => Ok(Some(false)),
-                }
-            }
-            _ => unreachable!(),
-        }
-        .map(|present| Some(present.unwrap_or(false)));
+        let Some(skills) = document.get("skills") else {
+            return Ok(Some(false));
+        };
+        let table = skills.as_table_like().ok_or(Reason::InvalidConfiguration)?;
+        return match table.get("config") {
+            Some(item) if item.is_array_of_tables() || item.is_array() => Ok(Some(true)),
+            Some(_) => Err(Reason::InvalidConfiguration),
+            None => Ok(Some(false)),
+        };
     }
 
     if id == Agent::Opencode && capability == Cap::NativeSwitch {
@@ -439,9 +442,7 @@ pub(super) fn read_config(path: &Path) -> Result<Option<String>, Reason> {
     read_config_snapshot(path).map(|snapshot| snapshot.map(|(contents, _)| contents))
 }
 
-pub(super) fn read_config_snapshot(
-    path: &Path,
-) -> Result<Option<(String, fs::Permissions)>, Reason> {
+pub(super) fn read_config_snapshot(path: &Path) -> Result<Option<(String, fs::File)>, Reason> {
     let (file, metadata) = match open_regular(path) {
         Ok(file) => file,
         Err(RegularOpenError::Inspect(error) | RegularOpenError::Open(error))
@@ -455,13 +456,14 @@ pub(super) fn read_config_snapshot(
         return Err(Reason::ReadFailed);
     }
     let mut contents = String::new();
-    file.take(CONFIG_LIMIT + 1)
+    (&file)
+        .take(CONFIG_LIMIT + 1)
         .read_to_string(&mut contents)
         .map_err(|_| Reason::ReadFailed)?;
     if contents.len() as u64 > CONFIG_LIMIT {
         return Err(Reason::ReadFailed);
     }
-    Ok(Some((contents, metadata.permissions())))
+    Ok(Some((contents, file)))
 }
 
 fn text(value: &Value) -> bool {

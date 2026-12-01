@@ -28,6 +28,7 @@ pub use check::{Check, SignInCheck, check_sign_in, detect};
 pub use detection::{Detection, InstalledAgent, Kind, LoginHint, SignIn, Status, installed};
 pub use facts::{Fact, FactStatus, Facts, FactsError, facts};
 pub use opencode::OpenCodeDetails;
+pub(crate) use opencode::OpenCodeQuery;
 pub use probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 pub use problem::{AgentError, Failure};
 pub(crate) use steps::resolve_agent_command;

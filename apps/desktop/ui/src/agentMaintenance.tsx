@@ -24,6 +24,7 @@ const MAINTENANCE_REASON: Record<AgentMaintenanceReason, MessageId> = {
   installed: "The agent is already installed.",
   "not-installed": "The agent is not installed.",
   "update-check-failed": "Checking for an update did not finish.",
+  "update-offer-stale": "This update offer is no longer current. Choose Check again to see whether an update is available.",
   "installer-failed": "The installer did not finish, so nothing was confirmed.",
   "install-unconfirmed": "The installer finished. OAH could not confirm the expected installation. Use Rescan agents to check again.",
   "models-unavailable": "This agent does not offer a model list OAH can read.",
@@ -59,13 +60,18 @@ function UpdateLine({ agent, state }: { agent: AgentStatusDto; state: Pending<Ag
       const result = state.value;
       const current = result.current_version ?? agent.version;
       if (result.state === "available" && result.available_version) {
-        return current
-          ? <>{rich(t("Update available: {available} (installed: {current})."), { available: version(result.available_version), current: version(current) })}</>
-          : <>{rich(t("Update available: {available}."), { available: version(result.available_version) })}</>;
+        const available = version(result.available_version);
+        return <>
+          {current
+            ? rich(t("Update available: {available} (installed: {current})."), { available, current: version(current) })
+            : rich(t("Update available: {available}."), { available })}
+          {result.update_offer?.mode === "homebrew-current" && <> {t("Homebrew installs the version it offers when the update runs.")}</>}
+        </>;
       }
       if (result.state === "up-to-date") {
         return current ? <>{rich(t("Up to date ({current})."), { current: version(current) })}</> : <>{t("Up to date.")}</>;
       }
+      if (result.reason === "update-offer-stale") return <>{reasonText(result, t)}</>;
       if (result.state === "unavailable") return <>{t("Updates cannot be checked here.")} {reasonText(result, t)}</>;
       return <>{t("The update check did not finish.")} {reasonText(result, t)}</>;
     }
@@ -85,9 +91,6 @@ function OperationLine({ agent, action, state, verification }: {
   }
   if (state.status === "error") return <ErrorLine error={state.error} />;
   const result = state.value;
-  if (action === "update" && result.state === "up-to-date") {
-    return <>{t("This agent is already up to date.")}</>;
-  }
   if (result.reason === "install-unconfirmed") {
     return <>{reasonText(result, t)}</>;
   }
@@ -237,13 +240,12 @@ export function AgentMaintenance({ agent, store, transport, next, onChecked }: M
     }
   }, [agent, busy, store, transport]);
 
-  const run = (action: "install" | "update") => {
-    if (!busy) void installOrUpdate(store, transport, agent, action, onChecked);
-  };
   const update = currentUpdate(agent, work);
-  const available = update.status === "answered" && update.value.state === "available" ? update.value.available_version : undefined;
-  const failedOp = op && op.state.status !== "running"
-    && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"));
+  const available = update.status === "answered" && update.value.state === "available" ? update.value : null;
+  const offer = available?.available_version && available.update_offer
+    ? { ...available.update_offer, version: available.available_version } : null;
+  const failedInstall = op?.action === "install" && op.state.status !== "running"
+    && !(op.state.status === "answered" && op.state.value.state === "done");
 
   return (
     <section className="agent-maintenance" aria-labelledby={titleId} data-maintenance={agent.id}>
@@ -254,18 +256,17 @@ export function AgentMaintenance({ agent, store, transport, next, onChecked }: M
             <UpdateLine agent={agent} state={update} />
           </p>
           <div className="maintenance-actions">
-            {available ? (
+            {offer ? (
               <button type="button" className={next === "update" ? "agent-primary" : undefined} aria-disabled={busy ? "true" : undefined}
-                data-action="update" onClick={() => run("update")}>
-                {failedOp && op?.action === "update" ? t("Try the update again") : rich(t("Update to {version}"), { version: version(available) })}
-              </button>
-            ) : failedOp && op?.action === "update" ? (
-              <button type="button" className={next === "update" ? "agent-primary" : undefined} aria-disabled={busy ? "true" : undefined}
-                data-action="update" onClick={() => run("update")}>
-                {t("Try the update again")}
+                data-action="update"
+                onClick={() => void installOrUpdate(store, transport, { agent: agent.id, action: "update", update_offer: offer.id }, onChecked)}>
+                {offer.mode === "homebrew-current"
+                  ? t("Update using Homebrew")
+                  : rich(t("Update to {version}"), { version: version(offer.version) })}
               </button>
             ) : null}
-            <button type="button" disabled={update.status === "running" || busy} onClick={() => void checkUpdate(store, transport, agent)}>
+            <button type="button" className={next === "update" && !offer ? "agent-primary" : undefined}
+              disabled={update.status === "running" || busy} onClick={() => void checkUpdate(store, transport, agent)}>
               {update.status === "idle" ? t("Check for updates") : t("Check again")}
             </button>
           </div>
@@ -275,8 +276,9 @@ export function AgentMaintenance({ agent, store, transport, next, onChecked }: M
           <p className="muted">{t("OAH can run the official installer for {name} on this computer. It installs only when you choose Install.", { name: agent.name })}</p>
           <div className="maintenance-actions">
             <button type="button" className={next === "install" ? "agent-primary" : undefined} aria-disabled={busy ? "true" : undefined}
-              data-action="install" onClick={() => run("install")}>
-              {failedOp && op?.action === "install" ? t("Try installing again") : t("Install {name}", { name: agent.name })}
+              data-action="install"
+              onClick={() => void installOrUpdate(store, transport, { agent: agent.id, action: "install" }, onChecked)}>
+              {failedInstall ? t("Try installing again") : t("Install {name}", { name: agent.name })}
             </button>
           </div>
         </div>

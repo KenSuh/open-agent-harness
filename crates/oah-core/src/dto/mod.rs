@@ -24,7 +24,7 @@ mod workflow;
 
 pub use agent_maintenance::{
     AgentMaintenanceAction, AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult,
-    AgentMaintenanceState, AgentModelDto,
+    AgentMaintenanceState, AgentModelDto, AgentUpdateMode, AgentUpdateOffer,
 };
 pub use agents::{
     AgentIdDto, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, CapabilitiesDto,

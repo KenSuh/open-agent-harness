@@ -247,16 +247,23 @@ pub(super) fn probe_with_commands(
                     id,
                     scope.spawn(move || {
                         let (check, signed_at) = probe_one(id, probe, command, req, run, names);
-                        let mut checked: BTreeMap<_, _> =
-                            agent_checks::check_capabilities(&check, probe, names)
-                                .into_iter()
-                                .map(|(name, result)| (name, (run.stamp, result)))
-                                .collect();
+                        let mut checked: BTreeMap<_, _> = names
+                            .iter()
+                            .map(|&name| {
+                                let result = agent_checks::check_one(&check, probe, name, command);
+                                (name, (run.stamp, result))
+                            })
+                            .collect();
                         if signed_at.is_some() {
                             checked.entry(CapabilityName::SignIn).or_insert_with(|| {
                                 (
                                     run.stamp,
-                                    agent_checks::check_one(&check, probe, CapabilityName::SignIn),
+                                    agent_checks::check_one(
+                                        &check,
+                                        probe,
+                                        CapabilityName::SignIn,
+                                        command,
+                                    ),
                                 )
                             });
                         }
@@ -368,10 +375,7 @@ fn probe_one(
         return (check, Some(now));
     }
     let read_details = if id == AgentId::Opencode {
-        (req.opencode_details == Some(true) && !req.focus
-            || names.contains(&CapabilityName::SignIn)
-            || names.contains(&CapabilityName::ModelRead))
-            && check.supports_opencode_details()
+        req.opencode_details == Some(true) && !req.focus && check.supports_opencode_details()
     } else {
         (req.sign_in || names.contains(&CapabilityName::SignIn))
             && check.detection.status == Status::Ok

@@ -4,7 +4,7 @@
 
 use super::adapters::{adapter, profile};
 use super::detection::{Detection, SignIn, Status};
-use super::opencode::{self, OpenCodeDetails};
+use super::opencode::{self, OpenCodeDetails, OpenCodeQuery};
 use super::probe::Probe;
 use super::problem::AgentError;
 use super::system::Configured;
@@ -35,11 +35,24 @@ impl Check {
 
     pub(crate) fn read_details(&mut self, probe: &dyn Probe, command: Option<&[String]>) {
         let id = self.detection.agent;
-        if self.supports_opencode_details() {
-            self.opencode = Some(with_command(id, probe, command, opencode::read));
+        if let Some(details) = self.read_opencode(probe, command, OpenCodeQuery::Details) {
+            self.opencode = Some(details);
         } else {
             self.sign_in = check_sign_in(id, probe, command, &self.detection);
         }
+    }
+
+    pub(crate) fn read_opencode(
+        &self,
+        probe: &dyn Probe,
+        command: Option<&[String]>,
+        query: OpenCodeQuery,
+    ) -> Option<OpenCodeDetails> {
+        self.supports_opencode_details().then(|| {
+            with_command(self.detection.agent, probe, command, |probe| {
+                opencode::read(probe, query)
+            })
+        })
     }
 
     /// The status shown for the agent: the detection's, refined by the sign-in check of a usable detection.

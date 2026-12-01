@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { BannerDto, ReviewResultDto } from "../src/contract";
-import { click, emit, flush, mount, unmount } from "./support/dom";
+import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
 
 afterEach(async () => {
@@ -11,7 +11,7 @@ afterEach(async () => {
 
 /** Names that are the same in every language: products, formats, keys. Longest first. */
 const NAMES = [
-  "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity",
+  "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
   "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
   "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
   "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
@@ -353,6 +353,37 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await flush();
     expect(one('[data-fact="operation"]').textContent).toBe("설치 프로그램이 끝났습니다. Cursor 1.0.0 설치를 확인했습니다.");
     expect(leftInEnglish(content()), "cursor installed").toEqual([]);
+  });
+
+  it("Agents: a stale Homebrew offer requires an explicit recheck in Korean", async () => {
+    const t = await korean({ opened: true });
+    let checks = 0;
+    t.override.agentMaintenance = async (request) => {
+      if (request.action === "check-update") {
+        checks += 1;
+        return {
+          state: "available", current_version: "2.1.332",
+          available_version: checks === 1 ? "2.1.340" : "2.1.341",
+          update_offer: { id: checks === 1 ? "old-offer" : "fresh-offer", mode: "homebrew-current" },
+        };
+      }
+      return { state: "unavailable", reason: "update-offer-stale" };
+    };
+    await press('.roster-item[data-agent="claude"]');
+    expect(one('[data-action="update"]').textContent).toBe("Homebrew로 업데이트");
+    expect(one('[data-fact="update"]').textContent).toContain("Homebrew는 업데이트를 실행하는 시점에 제공하는 버전을 설치합니다.");
+    expect(leftInEnglish(content())).toEqual([]);
+
+    await press('[data-action="update"]');
+    expect(t.maintenanceRequests.at(-1)).toEqual({ agent: "claude", action: "update", update_offer: "old-offer" });
+    expect(document.querySelector('[data-action="update"]')).toBeNull();
+    expect(one('[data-fact="update"]').textContent).toContain("‘다시 확인’을 눌러 업데이트를 확인하세요.");
+    expect(checks).toBe(1);
+
+    await click(button("다시 확인"));
+    expect(one('[data-action="update"]').textContent).toBe("Homebrew로 업데이트");
+    expect(one('[data-fact="update"]').textContent).toContain("2.1.341");
+    expect(t.maintenanceRequests.map((request) => request.action)).toEqual(["check-update", "update", "check-update"]);
   });
 
   it("Settings: the language choice and the Jev API key", async () => {

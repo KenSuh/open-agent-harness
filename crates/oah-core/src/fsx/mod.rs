@@ -29,7 +29,7 @@ pub use atomic::{
     Fingerprint, WriteReceipt, publish_executable, publish_new, read_optional, write_atomic,
 };
 pub(crate) use atomic::{
-    RegularOpenError, open_regular, read_regular_optional, write_atomic_with_permissions,
+    RegularOpenError, open_regular, read_regular_optional, write_atomic_preserving_access,
 };
 pub use error::{FsxError, FsxErrorKind};
 pub use lock::{FileLock, LockOptions};

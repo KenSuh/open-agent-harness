@@ -1,4 +1,8 @@
-use super::{Session, agent_models::model_action, agent_packages::package_action};
+use super::{
+    Session,
+    agent_models::model_action,
+    agent_packages::{PackageProbes, package_action},
+};
 use crate::agents::SystemProbe;
 use crate::dto::{
     AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason, AgentMaintenanceReq as Req,
@@ -43,11 +47,12 @@ pub fn agent_maintenance(session: &Session, req: Req) -> ResultDto {
     }
     let package_env = package_env(source, clean);
     package_action(
-        req.action,
-        req.agent.0,
-        &SystemProbe::at_invocation_directory(&package_env),
-        &SystemProbe::at_invocation_directory(&agent_env),
-        session.transport().as_ref(),
+        &req,
+        PackageProbes {
+            manager: &SystemProbe::at_invocation_directory(&package_env),
+            device: &SystemProbe::at_invocation_directory(&agent_env),
+        },
+        session,
     )
 }
 

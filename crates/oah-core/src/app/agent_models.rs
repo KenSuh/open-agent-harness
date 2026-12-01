@@ -8,7 +8,7 @@ use crate::dto::{
     AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State, AgentModelDto,
     CapabilityCheckReason,
 };
-use crate::fsx::{publish_new, write_atomic_with_permissions};
+use crate::fsx::{publish_new, write_atomic_preserving_access};
 use crate::paths::Env;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
@@ -277,23 +277,40 @@ fn model_settings(env: &Env, id: AgentId) -> Result<Option<Settings>, Capability
     Ok(Some(Settings::Json(folder.join("settings.json"), table)))
 }
 
-fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
-    let Some(original) = read_config(settings.path()).map_err(|_| ())? else {
+pub(super) fn read_model_setting(
+    env: &Env,
+    id: AgentId,
+) -> Result<Option<String>, CapabilityCheckReason> {
+    let Some(settings) = model_settings(env, id)? else {
         return Ok(None);
     };
+    configured_model(&settings)
+}
+
+fn configured_model(settings: &Settings) -> Result<Option<String>, CapabilityCheckReason> {
+    let Some(original) = read_config(settings.path())? else {
+        return Ok(None);
+    };
+    let invalid = CapabilityCheckReason::InvalidConfiguration;
     match settings {
         Settings::Toml(path) => {
-            let doc = ConfigFile::from_bytes(path, Some(original.into_bytes())).map_err(|_| ())?;
-            let model = codex_profile_model(&doc)?
-                .map(|(_, model)| model)
-                .or_else(|| doc.values().get("model").and_then(TomlValue::as_str));
+            let doc =
+                ConfigFile::from_bytes(path, Some(original.into_bytes())).map_err(|_| invalid)?;
+            let model = match codex_profile_model(&doc).map_err(|_| invalid)? {
+                Some((_, model)) => Some(model),
+                None => doc
+                    .values()
+                    .get("model")
+                    .map(|model| model.as_str().ok_or(invalid))
+                    .transpose()?,
+            };
             Ok(model.map(str::to_owned))
         }
         Settings::Json(_, group) => {
             let root = original.strip_prefix('\u{feff}').unwrap_or(&original);
-            let model = json_model_fields(root)?.model;
+            let model = json_model_fields(root).map_err(|_| invalid)?.model;
             let raw = match (group, model) {
-                (Some(_), Some(model)) => json_model_fields(model.get())?.name,
+                (Some(_), Some(model)) => json_model_fields(model.get()).map_err(|_| invalid)?.name,
                 (_, model) => model,
             };
             Ok(raw.and_then(|raw| serde_json::from_str(raw.get()).ok()))
@@ -417,16 +434,14 @@ fn save_model(settings: &Settings, model: &str) -> Result<(), ()> {
         original.as_ref().map(|(contents, _)| contents.as_str()),
         model,
     )?;
-    if let Some((_, permissions)) = &original {
-        if read_config_snapshot(path).map_err(|_| ())? != original {
-            return Err(());
-        }
-        write_atomic_with_permissions(path, &updated, permissions).map_err(|_| ())?;
+    if let Some((contents, file)) = original {
+        write_atomic_preserving_access(path, &updated, (contents.as_bytes(), file))
+            .map_err(|_| ())?;
     } else {
         fs::create_dir_all(path.parent().ok_or(())?).map_err(|_| ())?;
         publish_new(path, &updated).map_err(|_| ())?;
     }
-    (configured_model(settings)?.as_deref() == Some(model))
+    (configured_model(settings).map_err(|_| ())?.as_deref() == Some(model))
         .then_some(())
         .ok_or(())
 }

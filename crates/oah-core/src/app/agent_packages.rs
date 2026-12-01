@@ -1,17 +1,24 @@
-use super::agent_checks::{config_home, read_config};
+use super::{
+    Session,
+    agent_checks::{config_home, read_config},
+};
 use crate::agents::{
     Detection, Os, Probe, Resolution, Resolved, RunOutput, Status, antigravity, detect, installed,
     profile,
 };
 use crate::config::AgentId;
 use crate::dto::{
-    AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
-    AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State,
+    AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason, AgentMaintenanceReq,
+    AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State, AgentUpdateMode,
+    AgentUpdateOffer,
 };
 use crate::net::{Client, Transport, claude_release_channel};
 use crate::paths::user_home;
 use serde_json::Value;
-use std::path::Path;
+use std::collections::hash_map::RandomState;
+use std::ffi::OsString;
+use std::hash::BuildHasher;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const QUERY: Duration = Duration::from_secs(25);
@@ -19,7 +26,7 @@ const INSTALL: Duration = Duration::from_secs(900);
 const NPM_REGISTRY: &str = "--registry=https://registry.npmjs.org";
 const WINGET_NO_APPLICATIONS_FOUND: i32 = -1_978_335_212;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 enum Package {
     Brew(&'static str, &'static str),
     Winget(&'static str),
@@ -265,20 +272,36 @@ fn run_installer(probe: &dyn Probe, program: &Resolved, args: &[&str]) -> Result
     (result.exit == Some(0)).then_some(()).ok_or(())
 }
 
+pub(super) struct PackageProbes<'a> {
+    pub(super) manager: &'a dyn Probe,
+    pub(super) device: &'a dyn Probe,
+}
+
 pub(super) fn package_action(
-    action: Action,
-    id: AgentId,
-    probe: &dyn Probe,
-    device: &dyn Probe,
-    transport: &dyn Transport,
+    req: &AgentMaintenanceReq,
+    probes: PackageProbes<'_>,
+    session: &Session,
 ) -> ResultDto {
+    let confirmation = if req.action == Action::Update {
+        let Some(offer) = req.update_offer.as_deref().filter(|id| id.len() == 16) else {
+            return stale_offer();
+        };
+        Some(offer)
+    } else {
+        None
+    };
+    let id = req.agent.0;
+    let PackageProbes {
+        manager: probe,
+        device,
+    } = probes;
     let detection = maintenance_detection(id, device);
     let managers: Vec<_> = packages(id, probe.os())
         .iter()
         .copied()
         .filter_map(|pkg| Manager::find(probe, pkg))
         .collect();
-    if action == Action::Install {
+    if req.action == Action::Install {
         return match detection.status {
             Status::Missing => match managers.first() {
                 Some(manager) => apply(manager, None, probe, device, id),
@@ -290,8 +313,14 @@ pub(super) fn package_action(
             _ => ResultDto::stopped(State::Done, Reason::Installed),
         };
     }
+    let update = UpdateCheck {
+        confirmation,
+        key: &session.agent_update_key,
+        detection: &detection,
+        device,
+    };
     if installed(&detection).is_none() {
-        return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
+        return update.stopped(State::Unavailable, Reason::NotInstalled);
     }
     let mut query_failed = false;
     for manager in &managers {
@@ -303,33 +332,24 @@ pub(super) fn package_action(
                 continue;
             }
         };
-        let available = versions
-            .available
-            .filter(|v| is_upgrade(&versions.installed, v));
-        if action == Action::Update
-            && let Some(version) = available.as_deref()
-        {
-            return apply(manager, Some(version), probe, device, id);
-        }
-        return ResultDto {
-            current_version: Some(versions.installed),
-            available_version: available.clone(),
-            ..ResultDto::new(if available.is_some() {
-                State::Available
-            } else {
-                State::UpToDate
-            })
-        };
+        return update.complete(
+            UpdateCandidate {
+                distribution: Distribution::Package(manager.package),
+                program: &manager.program,
+                versions,
+            },
+            |version| apply(manager, Some(version), probe, device, id),
+        );
     }
     if id == AgentId::Claude
         && let Some(program) = native_claude(probe)
     {
-        return update_native_claude(action, &program, probe, device, &detection, transport);
+        return update_native_claude(&update, &program, probe, session.transport().as_ref());
     }
     if query_failed {
-        return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
+        return update.stopped(State::Failed, Reason::UpdateCheckFailed);
     }
-    ResultDto::stopped(
+    update.stopped(
         State::Unavailable,
         if managers.is_empty() {
             Reason::ManagerUnavailable
@@ -337,6 +357,115 @@ pub(super) fn package_action(
             Reason::DistributionUnverified
         },
     )
+}
+
+#[derive(Hash)]
+enum Distribution {
+    Package(Package),
+    NativeClaude { stable: bool },
+}
+
+struct UpdateCandidate<'a> {
+    distribution: Distribution,
+    program: &'a Resolved,
+    versions: Versions,
+}
+
+struct UpdateCheck<'a> {
+    confirmation: Option<&'a str>,
+    key: &'a RandomState,
+    detection: &'a Detection,
+    device: &'a dyn Probe,
+}
+
+impl UpdateCheck<'_> {
+    fn stopped(&self, state: State, reason: Reason) -> ResultDto {
+        match self.confirmation {
+            Some(_) => stale_offer(),
+            None => ResultDto::stopped(state, reason),
+        }
+    }
+
+    fn complete(
+        &self,
+        candidate: UpdateCandidate<'_>,
+        apply: impl FnOnce(&str) -> ResultDto,
+    ) -> ResultDto {
+        let UpdateCandidate {
+            distribution,
+            program,
+            versions,
+        } = candidate;
+        let Some(available) = versions
+            .available
+            .filter(|v| is_upgrade(&versions.installed, v))
+        else {
+            return match self.confirmation {
+                Some(_) => stale_offer(),
+                None => ResultDto {
+                    current_version: Some(versions.installed),
+                    ..ResultDto::new(State::UpToDate)
+                },
+            };
+        };
+        let mode = match distribution {
+            Distribution::Package(Package::Brew(..)) => AgentUpdateMode::HomebrewCurrent,
+            Distribution::Package(Package::Winget(..) | Package::Npm(..))
+            | Distribution::NativeClaude { .. } => AgentUpdateMode::ExactVersion,
+        };
+        let agent = self.detection.agent;
+        let source = self.detection.source.as_deref().map(Path::new);
+        let launcher = agent_command(self.device, agent);
+        let id = format!(
+            "{:016x}",
+            self.key.hash_one((
+                agent,
+                distribution,
+                program_identity(program),
+                source,
+                source.and_then(|path| path.canonicalize().ok()),
+                launcher.as_ref().map(program_identity),
+                &versions.installed,
+                &available,
+            ))
+        );
+        match self.confirmation {
+            Some(confirmed) if confirmed == id => apply(&available),
+            Some(_) => stale_offer(),
+            None => ResultDto {
+                current_version: Some(versions.installed),
+                available_version: Some(available),
+                update_offer: Some(AgentUpdateOffer { id, mode }),
+                ..ResultDto::new(State::Available)
+            },
+        }
+    }
+}
+
+#[derive(Hash)]
+struct ProgramIdentity<'a> {
+    source: &'a Path,
+    target: Option<PathBuf>,
+    argv: &'a [OsString],
+    targets: Vec<Option<PathBuf>>,
+}
+
+fn program_identity(program: &Resolved) -> ProgramIdentity<'_> {
+    ProgramIdentity {
+        source: &program.source,
+        target: program.source.canonicalize().ok(),
+        argv: &program.argv,
+        targets: program
+            .argv
+            .iter()
+            .map(Path::new)
+            .map(|path| path.canonicalize().ok())
+            .collect(),
+    }
+}
+
+fn stale_offer() -> ResultDto {
+    ResultDto::stopped(State::Unavailable, Reason::UpdateOfferStale)
 }
 
 fn apply(
@@ -428,18 +557,16 @@ fn native_claude(probe: &dyn Probe) -> Option<Resolved> {
 }
 
 fn update_native_claude(
-    action: Action,
+    update: &UpdateCheck<'_>,
     program: &Resolved,
     probe: &dyn Probe,
-    device: &dyn Probe,
-    detection: &Detection,
     transport: &dyn Transport,
 ) -> ResultDto {
     fn versions(
         probe: &dyn Probe,
         detection: &Detection,
         transport: &dyn Transport,
-    ) -> Result<Versions, ()> {
+    ) -> Result<(bool, Versions), ()> {
         let installed = detection
             .version
             .as_deref()
@@ -468,34 +595,31 @@ fn update_native_claude(
         }
         let raw = std::str::from_utf8(&answer.body).map_err(|_| ())?;
         let available = stable_version(raw.trim()).ok_or(())?;
-        Ok(Versions {
-            installed: installed.to_owned(),
-            available: is_upgrade(installed, available).then(|| available.to_owned()),
-        })
+        Ok((
+            stable,
+            Versions {
+                installed: installed.to_owned(),
+                available: Some(available.to_owned()),
+            },
+        ))
     }
-    let Ok(versions) = versions(device, detection, transport) else {
-        return ResultDto::stopped(State::Failed, Reason::UpdateCheckFailed);
+    let Ok((stable, versions)) = versions(update.device, update.detection, transport) else {
+        return update.stopped(State::Failed, Reason::UpdateCheckFailed);
     };
-    if action == Action::Update
-        && let Some(expected) = versions.available.as_deref()
-    {
-        if run_installer(probe, program, &["install", expected]).is_err() {
-            return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
-        }
-        let after = maintenance_detection(AgentId::Claude, device);
-        return finish_install(&after, Some(expected), None);
-    }
-    ResultDto {
-        current_version: Some(versions.installed),
-        ..if let Some(available) = versions.available {
-            ResultDto {
-                available_version: Some(available),
-                ..ResultDto::new(State::Available)
+    update.complete(
+        UpdateCandidate {
+            distribution: Distribution::NativeClaude { stable },
+            program,
+            versions,
+        },
+        |expected| {
+            if run_installer(probe, program, &["install", expected]).is_err() {
+                return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
             }
-        } else {
-            ResultDto::new(State::UpToDate)
-        }
-    }
+            let after = maintenance_detection(AgentId::Claude, update.device);
+            finish_install(&after, Some(expected), None)
+        },
+    )
 }
 
 fn agent_command(probe: &dyn Probe, id: AgentId) -> Option<Resolved> {

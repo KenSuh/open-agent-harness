@@ -1,5 +1,6 @@
 // 원자적 바이트 쓰기: 같은 폴더의 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣고, 되읽어 같은지 확인한다.
 use super::error::{FsxError, FsxErrorKind};
+use access::{Access, file_identity};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -7,6 +8,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[path = "access.rs"]
+mod access;
 
 /// How long a replace or read retries a transient Windows sharing failure (another process has the file open).
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -218,22 +222,67 @@ fn open_without_following(_path: &Path) -> io::Result<fs::File> {
 /// untouched ([`FsxErrorKind::Io`]). A failure after the rename is [`FsxErrorKind::Unverified`]: the new bytes may
 /// or may not be in place, and nothing is rolled back.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError> {
-    replace_atomic(path, bytes, TempUse::Data)
+    let folder = parent_of(path)?;
+    let temp = write_temp(&folder, path, bytes)?;
+    install_replacement(path, &temp, || Ok(()))?;
+    verify(path, bytes, || fs::read(path))
 }
 
-pub(crate) fn write_atomic_with_permissions(
+pub(crate) fn write_atomic_preserving_access(
     path: &Path,
     bytes: &[u8],
-    permissions: &fs::Permissions,
+    original: (&[u8], fs::File),
 ) -> Result<WriteReceipt, FsxError> {
-    replace_atomic(path, bytes, TempUse::PreserveMode(permissions))
+    let folder = parent_of(path)?;
+    let (contents, original) = original;
+    let (identity, access) = file_identity(&original)
+        .and_then(|identity| Ok((identity, Access::read(&original)?)))
+        .map_err(|error| {
+            FsxError::io(
+                FsxErrorKind::Io,
+                path,
+                "cannot preserve the original file access",
+                error,
+            )
+        })?;
+    drop(original);
+    let temp = create_temp(&folder, path, bytes, TempUse::Protected(&access))?;
+    install_replacement(path, &temp, || {
+        let (current, metadata) = open_regular(path).map_err(|error| match error {
+            RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+        })?;
+        let len = u64::try_from(contents.len()).map_err(io::Error::other)?;
+        if metadata.len() == len
+            && identity == file_identity(&current)?
+            && access == Access::read(&current)?
+        {
+            let mut current_contents = Vec::new();
+            current
+                .take(len.saturating_add(1))
+                .read_to_end(&mut current_contents)?;
+            if current_contents == contents {
+                return Ok(());
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "original file or its access protection changed",
+        ))
+    })?;
+    verify(path, bytes, || read_regular(path))
 }
 
-fn replace_atomic(path: &Path, bytes: &[u8], usage: TempUse<'_>) -> Result<WriteReceipt, FsxError> {
+fn install_replacement(
+    path: &Path,
+    temp: &Path,
+    mut check_original: impl FnMut() -> io::Result<()>,
+) -> Result<(), FsxError> {
     let folder = parent_of(path)?;
-    let temp = create_temp(&folder, path, bytes, usage)?;
-    if let Err(error) = retry_sharing(|| fs::rename(&temp, path)) {
-        let _ = fs::remove_file(&temp);
+    if let Err(error) = retry_sharing(|| {
+        check_original()?;
+        fs::rename(temp, path)
+    }) {
+        let _ = fs::remove_file(temp);
         return Err(FsxError::io(
             FsxErrorKind::Io,
             path,
@@ -248,8 +297,7 @@ fn replace_atomic(path: &Path, bytes: &[u8], usage: TempUse<'_>) -> Result<Write
             "replaced, but the folder could not be synced",
             error,
         )
-    })?;
-    verify(path, bytes, || fs::read(path))
+    })
 }
 
 /// Writes a file that must not exist yet, never replacing one that does.
@@ -367,11 +415,10 @@ fn write_temp(folder: &Path, path: &Path, bytes: &[u8]) -> Result<PathBuf, FsxEr
     create_temp(folder, path, bytes, TempUse::Data)
 }
 
-/// What a temporary file is for: plain bytes, or an executable that is run before it is published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum TempUse<'a> {
     Data,
-    PreserveMode(&'a fs::Permissions),
+    Protected(&'a Access),
     Executable,
 }
 
@@ -379,7 +426,7 @@ impl TempUse<'_> {
     fn suffix(self) -> &'static str {
         match self {
             TempUse::Executable if cfg!(windows) => ".tmp.exe",
-            TempUse::Data | TempUse::PreserveMode(_) | TempUse::Executable => ".tmp",
+            TempUse::Data | TempUse::Protected(_) | TempUse::Executable => ".tmp",
         }
     }
 }
@@ -389,16 +436,12 @@ fn set_temp_mode(file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match usage {
         TempUse::Executable => file.set_permissions(fs::Permissions::from_mode(0o755)),
-        TempUse::PreserveMode(permissions) => file.set_permissions(permissions.clone()),
-        TempUse::Data => Ok(()),
+        TempUse::Data | TempUse::Protected(_) => Ok(()),
     }
 }
 
 #[cfg(not(unix))]
-fn set_temp_mode(_file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
-    if matches!(usage, TempUse::PreserveMode(permissions) if permissions.readonly()) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+fn set_temp_mode(_file: &fs::File, _usage: TempUse<'_>) -> io::Result<()> {
     Ok(())
 }
 
@@ -427,16 +470,21 @@ fn create_temp(
         ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)]
-        if let TempUse::PreserveMode(permissions) = usage {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            options.mode(permissions.mode() & 0o777);
+        if let TempUse::Protected(_) = usage {
+            Access::configure(&mut options);
         }
         match options.open(&temp) {
             Ok(mut file) => {
-                let written = file
-                    .write_all(bytes)
-                    .map_err(|error| ("cannot write the temporary file", error))
+                let prepared = match usage {
+                    TempUse::Protected(access) => access.prepare(&file),
+                    TempUse::Data | TempUse::Executable => Ok(()),
+                };
+                let written = prepared
+                    .map_err(|error| ("cannot match the temporary file access protection", error))
+                    .and_then(|()| {
+                        file.write_all(bytes)
+                            .map_err(|error| ("cannot write the temporary file", error))
+                    })
                     .and_then(|()| {
                         set_temp_mode(&file, usage)
                             .map_err(|error| ("cannot set the temporary file permissions", error))
@@ -528,6 +576,10 @@ fn is_transient_sharing(error: &io::Error) -> bool {
     // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
     error.kind() == io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33))
 }
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[path = "atomic_access_tests.rs"]
+mod access_tests;
 
 #[cfg(test)]
 mod tests {

@@ -17,6 +17,7 @@ pub struct AgentMaintenanceReq {
     pub agent: AgentIdDto,
     pub action: AgentMaintenanceAction,
     pub model: Option<String>,
+    pub update_offer: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,6 +39,7 @@ pub enum AgentMaintenanceReason {
     Installed,
     NotInstalled,
     UpdateCheckFailed,
+    UpdateOfferStale,
     InstallerFailed,
     InstallUnconfirmed,
     ModelsUnavailable,
@@ -54,6 +56,19 @@ pub struct AgentModelDto {
     pub recommended: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentUpdateMode {
+    ExactVersion,
+    HomebrewCurrent,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct AgentUpdateOffer {
+    pub id: String,
+    pub mode: AgentUpdateMode,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct AgentMaintenanceResult {
     pub state: AgentMaintenanceState,
@@ -63,6 +78,8 @@ pub struct AgentMaintenanceResult {
     pub current_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_offer: Option<AgentUpdateOffer>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<AgentModelDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +95,7 @@ impl AgentMaintenanceResult {
             reason: None,
             current_version: None,
             available_version: None,
+            update_offer: None,
             models: Vec::new(),
             current_model: None,
             model_configurable: None,

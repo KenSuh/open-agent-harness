@@ -10,6 +10,13 @@ const SERVICE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECTIONS: &[&str] = &["auth", "list", "--format", "json", "--log-level", "error"];
 const DEFAULT_MODEL: &[&str] = &["api", "GET", "/api/model/default", "--log-level", "error"];
 
+#[derive(Clone, Copy)]
+pub(crate) enum OpenCodeQuery {
+    Connections,
+    Model,
+    Details,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct OpenCodeDetails {
     pub checked: bool,
@@ -62,23 +69,34 @@ fn read_json<T: DeserializeOwned>(
     serde_json::from_str(&run.stdout).ok()
 }
 
-pub(super) fn read(probe: &dyn Probe) -> OpenCodeDetails {
+pub(super) fn read(probe: &dyn Probe, query: OpenCodeQuery) -> OpenCodeDetails {
     let Resolution::Found(program) = super::resolve_agent_command(probe, "opencode") else {
         return OpenCodeDetails {
             checked: true,
             ..OpenCodeDetails::default()
         };
     };
-    let saved_connections = read_json::<Vec<Integration>>(probe, &program, CONNECTIONS)
-        .map(|integrations| integrations.iter().map(|item| item.connections.len()).sum());
-    let default_model = read_json::<DefaultModel>(probe, &program, DEFAULT_MODEL).and_then(
-        |DefaultModel {
-             data: Model { provider, model },
-         }| {
-            (valid_identifier(&provider) && valid_identifier(&model))
-                .then(|| format!("{provider}/{model}"))
-        },
-    );
+    let saved_connections = match query {
+        OpenCodeQuery::Connections | OpenCodeQuery::Details => {
+            read_json::<Vec<Integration>>(probe, &program, CONNECTIONS)
+                .map(|integrations| integrations.iter().map(|item| item.connections.len()).sum())
+        }
+        OpenCodeQuery::Model => None,
+    };
+    let default_model = match query {
+        OpenCodeQuery::Model | OpenCodeQuery::Details => {
+            let model = read_json::<DefaultModel>(probe, &program, DEFAULT_MODEL);
+            model.and_then(
+                |DefaultModel {
+                     data: Model { provider, model },
+                 }| {
+                    (valid_identifier(&provider) && valid_identifier(&model))
+                        .then(|| format!("{provider}/{model}"))
+                },
+            )
+        }
+        OpenCodeQuery::Connections => None,
+    };
     OpenCodeDetails {
         checked: true,
         saved_connections,
