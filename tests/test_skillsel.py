@@ -11,7 +11,7 @@ import unittest
 import unittest.mock
 from importlib import resources
 
-from oah import rerank, skillsel
+from oah import rerank, secrets, skillsel
 from oah.config import load_config
 from tests.helpers import make_tmp_dir
 
@@ -544,7 +544,7 @@ class TaskSelectionTest(unittest.TestCase):
         (self.repo / ".oah" / "config.toml").write_text(text, encoding="utf-8")
 
     def choose(self, **kw):
-        kw.setdefault("keychain", __import__("oah.secrets", fromlist=["NoKeychain"]).NoKeychain())
+        kw.setdefault("keychain", secrets.NoKeychain())
         return skillsel.choose(self.repo, kind="implementation", stage="initial", risk="normal", scope=["src/app.py"],
                                state_dir=self.state, env=self.env, **kw)
 
@@ -626,7 +626,10 @@ class TaskSelectionTest(unittest.TestCase):
         self.env["FAKE_RERANK_KEY"] = fake_key()
         self.assertEqual(self.choose(providers={"fake": ReversingProvider()})[1], "unused(not-enabled)")
         self.config('[rerank]\nenabled = true\nprovider = "typesafe"\n')
-        self.assertEqual(self.choose()[1], "unused(no key)")
+        empty_store = unittest.mock.Mock(spec=secrets.Keychain)
+        empty_store.lookup.return_value = None
+        self.assertEqual(self.choose(keychain=empty_store)[1], "unused(no key)")
+        self.assertEqual(self.choose()[1], "unused(key-store-unavailable)")
         self.assertEqual(self.choose(brief_disabled=True)[1], "unused(disabled-by-brief)")
 
 

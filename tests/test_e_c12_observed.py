@@ -7,12 +7,14 @@ sweep is optional; focused finding regressions also live in test_e_c12_regressio
 """
 from __future__ import annotations
 
+import ast
 import dataclasses
 import builtins
 import contextlib
 import datetime as dt
 import fnmatch
 import hashlib
+import inspect
 import json
 import os
 import pathlib
@@ -21,6 +23,7 @@ import traceback
 import unittest
 from unittest import mock
 
+from oah import runs
 from tests.e_c12_matrix import (FAULTS, INPUT_MATRIX, OWNER_MATRIX, OWNER_RUN_MATRIX, OWNER_KEPT_MATRIX,
                                 AFTER_MATRIX, SUCCESS_DISPATCH, SUCCESS_RUN_MATRIX, SUCCESS_KEPT_RUN_FILES,
                                 OUTPUT_MATRIX)
@@ -418,6 +421,20 @@ METADATA_OPERATIONS = frozenset(('stat', 'lstat', 'exists', 'is_file', 'fstat'))
 BYTE_OPERATIONS = frozenset(('read', 'os.read'))
 
 
+def containment_link_site():
+    source, start = inspect.getsourcelines(runs._contained_path)
+    (line,) = (
+        node.lineno for node in ast.walk(ast.parse(''.join(source)))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == 'lstat' and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == 'current'
+    )
+    return f'runs.py:_contained_path:{start + line - 1}'
+
+
+CONTAINMENT_LINK_SITE = containment_link_site()
+
+
 def content_read_ordinal(accesses, ordinal):
     access = accesses[ordinal]
     if access.operation not in METADATA_OPERATIONS:
@@ -432,7 +449,7 @@ def presence_admission(access, fault):
 
 
 def output_row(access, owner):
-    strict = access.site == 'runs.py:_contained_path:538'
+    strict = access.site == CONTAINMENT_LINK_SITE
     if owner == 'B atomic append validation':
         return 'address-only'
     if owner == 'B correction optional output':
@@ -448,7 +465,7 @@ def output_reader_ordinal(accesses, ordinal, rule, owners, fault):
     access = accesses[ordinal]
     owner = owners[ordinal]
     if owner is None or owner[0] not in QUERY_PREFIX_OWNERS or \
-            fault != 'missing' and access.site == 'runs.py:_contained_path:538':
+            fault != 'missing' and access.site == CONTAINMENT_LINK_SITE:
         return None
     later = [index for index in range(ordinal + 1, len(accesses)) if accesses[index].path == access.path]
     if fault != 'missing':
@@ -456,7 +473,7 @@ def output_reader_ordinal(accesses, ordinal, rule, owners, fault):
             if accesses[index].owned and not rule.is_input(accesses[index]) or
             owners[index] is not None and owners[index][0] in OUTPUT_OWNERS
             and (owners[index][0] == 'review/fix publication'
-                 or accesses[index].site == 'runs.py:_contained_path:538')
+                 or accesses[index].site == CONTAINMENT_LINK_SITE)
             and OUTPUT_MATRIX[output_row(accesses[index], owners[index][0])][
                 ('missing', 'denied', 'eio').index(fault)] != ('', 0)), None)
     later = [index for index in later if accesses[index].owned and not rule.is_input(accesses[index])
@@ -554,7 +571,7 @@ def post_runner_output_accesses(accesses, *, platform=os.name):
         if recorded_path(row.path).name == 'result.json' and row.operation == operation
         and row.phase == 'after-runner' and 'runs.py:_write_result' in row.chain
         and 'runs.py:_contained_path' in row.chain
-        and (operation != 'stat' or row.site == 'runs.py:_contained_path:538'))
+        and (operation != 'stat' or row.site == CONTAINMENT_LINK_SITE))
         for operation in operations)
 
 
@@ -623,7 +640,7 @@ class ObservedAccessTest(unittest.TestCase):
         owners = [excluded_access(case.name, row, case.storage) for row in accesses]
         ordinal = next(index for index, row in enumerate(accesses)
             if recorded_path(row.path).name == 'result.json' and row.operation == 'stat'
-            and row.site == 'runs.py:_contained_path:538' and row.phase == 'after-runner'
+            and row.site == CONTAINMENT_LINK_SITE and row.phase == 'after-runner'
             and 'runs.py:_write_result' in row.chain and 'call.py:_launch_main' in row.chain)
         access, rule = accesses[ordinal], FileRule('runs/*/{new-run}/result.json')
         owner = excluded_access(case.name, access, case.storage)
