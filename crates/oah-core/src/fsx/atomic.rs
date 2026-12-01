@@ -121,19 +121,22 @@ pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, FsxError> {
 pub(crate) fn read_regular_optional(
     path: &Path,
 ) -> Result<Option<(Vec<u8>, fs::Metadata)>, FsxError> {
-    optional_read(path, || read_regular_with_metadata(path))
+    optional_read(path, || read_regular_with_metadata(path, u64::MAX))
 }
 
-fn read_regular(path: &Path) -> io::Result<Vec<u8>> {
-    read_regular_with_metadata(path).map(|(bytes, _)| bytes)
+fn read_regular(path: &Path, expected_len: usize) -> io::Result<Vec<u8>> {
+    let limit = u64::try_from(expected_len)
+        .map_err(io::Error::other)?
+        .saturating_add(1);
+    read_regular_with_metadata(path, limit).map(|(bytes, _)| bytes)
 }
 
-fn read_regular_with_metadata(path: &Path) -> io::Result<(Vec<u8>, fs::Metadata)> {
-    let (mut file, metadata) = open_regular(path).map_err(|error| match error {
+fn read_regular_with_metadata(path: &Path, limit: u64) -> io::Result<(Vec<u8>, fs::Metadata)> {
+    let (file, metadata) = open_regular(path).map_err(|error| match error {
         RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
     })?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.take(limit).read_to_end(&mut bytes)?;
     Ok((bytes, metadata))
 }
 
@@ -269,7 +272,7 @@ pub(crate) fn write_atomic_preserving_access(
             "original file or its access protection changed",
         ))
     })?;
-    verify(path, bytes, || read_regular(path))
+    verify(path, bytes, || read_regular(path, bytes.len()))
 }
 
 fn install_replacement(
@@ -374,7 +377,7 @@ pub fn publish_executable<E>(
             error,
         )
     })?;
-    verify(path, bytes, || read_regular(path)).map(Ok)
+    verify(path, bytes, || read_regular(path, bytes.len())).map(Ok)
 }
 
 fn write_exclusive(path: &Path, bytes: &[u8]) -> Result<(), FsxError> {
@@ -456,6 +459,12 @@ fn create_temp(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // On macOS exFAT gives a dot-prefixed file a native hidden flag at creation.
+    let prefix = if cfg!(target_os = "macos") && matches!(usage, TempUse::Protected(_)) {
+        "oah-"
+    } else {
+        "."
+    };
     let mut attempt = 0;
     loop {
         let nanos = SystemTime::now()
@@ -463,7 +472,7 @@ fn create_temp(
             .map(|elapsed| elapsed.subsec_nanos())
             .unwrap_or(0);
         let temp = folder.join(format!(
-            ".{name}.{}.{nanos:08x}{:04x}{}",
+            "{prefix}{name}.{}.{nanos:08x}{:04x}{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff,
             usage.suffix()

@@ -74,7 +74,7 @@ mod platform {
         group: u32,
         mode: u32,
         #[cfg(target_os = "macos")]
-        protection_class: i32,
+        protection_class: Option<i32>,
     }
 
     impl Protection {
@@ -116,7 +116,10 @@ mod platform {
     }
 
     #[cfg(target_os = "macos")]
-    fn darwin_protection_class(file: &File, metadata: &std::fs::Metadata) -> io::Result<i32> {
+    fn darwin_protection_class(
+        file: &File,
+        metadata: &std::fs::Metadata,
+    ) -> io::Result<Option<i32>> {
         use std::ffi::{c_int, c_void};
         use std::os::fd::AsRawFd;
         use std::os::macos::fs::MetadataExt;
@@ -160,10 +163,14 @@ mod platform {
 
         // SAFETY: the file handle is live, and F_GETPROTECTIONCLASS takes no third argument.
         let class = unsafe { fcntl(fd, F_GETPROTECTIONCLASS) };
-        if class < 0 {
-            Err(io::Error::last_os_error())
+        if class >= 0 {
+            return Ok(Some(class));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(Errno::NOTSUP.raw_os_error()) {
+            Ok(None)
         } else {
-            Ok(class)
+            Err(error)
         }
     }
 }
