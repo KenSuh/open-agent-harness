@@ -7,7 +7,7 @@ use crate::agents::{
     CapabilityName, Check, OpenCodeDetails, OpenCodeQuery, Probe, Resolution, SignIn, SignInCheck,
     Status, installed,
 };
-use crate::config::AgentId;
+use crate::config::{AgentId, ConfigFile, Value as TomlValue};
 use crate::dto::{
     CapabilityCheckDto as ResultDto, CapabilityCheckReason as Reason, CapabilityCheckState as State,
 };
@@ -19,7 +19,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use toml_edit::ImDocument;
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 type SettingCheck = (
@@ -265,17 +264,20 @@ fn inspect_setting(
         let Some(contents) = read_config(&path)? else {
             return Ok(Some(false));
         };
-        let document = ImDocument::parse(contents.strip_prefix('\u{feff}').unwrap_or(&contents))
+        let document = ConfigFile::from_bytes(&path, Some(contents.into_bytes()))
             .map_err(|_| Reason::InvalidConfiguration)?;
-        let Some(skills) = document.get("skills") else {
+        let Some(skills) = document.values().get("skills") else {
             return Ok(Some(false));
         };
-        let table = skills.as_table_like().ok_or(Reason::InvalidConfiguration)?;
-        return match table.get("config") {
-            Some(item) if item.is_array_of_tables() || item.is_array() => Ok(Some(true)),
-            Some(_) => Err(Reason::InvalidConfiguration),
-            None => Ok(Some(false)),
+        let skills = skills.as_table().ok_or(Reason::InvalidConfiguration)?;
+        let Some(config) = skills.get("config") else {
+            return Ok(Some(false));
         };
+        let entries = config.as_array().ok_or(Reason::InvalidConfiguration)?;
+        if entries.iter().all(valid_codex_skill_setting) {
+            return Ok(Some(true));
+        }
+        return Err(Reason::InvalidConfiguration);
     }
 
     if id == Agent::Opencode && capability == Cap::NativeSwitch {
@@ -468,6 +470,19 @@ pub(super) fn read_config_snapshot(path: &Path) -> Result<Option<(String, fs::Fi
 
 fn text(value: &Value) -> bool {
     valid_text(value.as_str()).is_ok()
+}
+
+fn valid_codex_skill_setting(value: &TomlValue) -> bool {
+    let Some(table) = value.as_table() else {
+        return false;
+    };
+    table
+        .get("path")
+        .and_then(TomlValue::as_str)
+        .is_some_and(|path| !path.trim().is_empty())
+        && table
+            .get("enabled")
+            .is_none_or(|enabled| enabled.as_bool().is_some())
 }
 
 fn valid_text(value: Option<&str>) -> Result<bool, Reason> {

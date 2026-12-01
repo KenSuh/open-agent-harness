@@ -76,6 +76,7 @@ pub enum CapabilityCheckReason {
     NoLinks,
     SettingsVerified,
     ModelSettingsValid,
+    ModelSettingsAccessUnverified,
     UpdateCommandFound,
     PackCheckFailed,
     NoConfiguration,

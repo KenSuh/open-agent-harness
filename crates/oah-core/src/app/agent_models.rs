@@ -8,7 +8,7 @@ use crate::dto::{
     AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State, AgentModelDto,
     CapabilityCheckReason,
 };
-use crate::fsx::{publish_new, write_atomic_preserving_access};
+use crate::fsx::{check_preservable_access, publish_new, write_atomic_preserving_access};
 use crate::paths::Env;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, value::RawValue};
@@ -73,11 +73,14 @@ pub(super) fn model_action(
     let current_model = settings
         .as_ref()
         .and_then(|settings| configured_model(settings).ok()?)
-        .filter(|current| models.iter().any(|model| &model.id == current));
+        .filter(|current| model_id(current));
+    let model_configurable = settings
+        .as_ref()
+        .is_some_and(|settings| check_model_settings(settings).is_ok());
     ResultDto {
         models,
         current_model,
-        model_configurable: Some(valid_model_settings(probe.env(), id) == Ok(true)),
+        model_configurable: Some(model_configurable),
         ..ResultDto::new(State::Ready)
     }
 }
@@ -340,9 +343,18 @@ pub(super) fn valid_model_settings(env: &Env, id: AgentId) -> Result<bool, Capab
     let Some(settings) = model_settings(env, id)? else {
         return Ok(false);
     };
-    let original = read_config(settings.path())?;
-    model_bytes(&settings, original.as_deref(), "auto")
-        .map(|_| true)
+    check_model_settings(&settings).map(|()| true)
+}
+
+fn check_model_settings(settings: &Settings) -> Result<(), CapabilityCheckReason> {
+    let original = read_config_snapshot(settings.path())?;
+    if let Some((_, file)) = &original {
+        check_preservable_access(file)
+            .map_err(|_| CapabilityCheckReason::ModelSettingsAccessUnverified)?;
+    }
+    let contents = original.as_ref().map(|(contents, _)| contents.as_str());
+    model_bytes(settings, contents, "auto")
+        .map(|_| ())
         .map_err(|_| CapabilityCheckReason::InvalidConfiguration)
 }
 

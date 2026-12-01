@@ -305,6 +305,7 @@ export type CapabilityCheckReason =
   | "no-links"
   | "settings-verified"
   | "model-settings-valid"
+  | "model-settings-access-unverified"
   | "update-command-found"
   | "pack-check-failed"
   | "no-configuration"

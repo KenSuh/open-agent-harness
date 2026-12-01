@@ -231,6 +231,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError>
     verify(path, bytes, || fs::read(path))
 }
 
+pub(crate) fn check_preservable_access(file: &fs::File) -> io::Result<()> {
+    Access::read(file).map(|_| ())
+}
+
 pub(crate) fn write_atomic_preserving_access(
     path: &Path,
     bytes: &[u8],

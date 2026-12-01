@@ -169,6 +169,44 @@ esac
 }
 
 #[test]
+fn codex_native_skill_check_requires_structured_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("config.toml");
+    let machine = FakeProbe::new(Os::Macos)
+        .env("CODEX_HOME", folder.path().to_str().unwrap())
+        .program("codex", "/bin/codex")
+        .run("/bin/codex --version", Some(0), "codex-cli 0.128.0", "");
+    let state = session::session();
+    let mut request = session::req(&[AgentId::Codex], false, false);
+    request.capability_checks = Some(vec![Cap::NativeSwitch]);
+
+    for (contents, expected) in [
+        (
+            "[[skills.config]]\npath = 'demo/SKILL.md'\nenabled = false\n",
+            (State::Verified, Reason::SettingsVerified),
+        ),
+        (
+            "[skills]\nconfig = [{ path = 'demo/SKILL.md', enabled = true }]\n",
+            (State::Verified, Reason::SettingsVerified),
+        ),
+        (
+            "[skills]\nconfig = [true]\n",
+            (State::Failed, Reason::InvalidConfiguration),
+        ),
+        (
+            "[[skills.config]]\npath = 'demo/SKILL.md'\nenabled = 'false'\n",
+            (State::Failed, Reason::InvalidConfiguration),
+        ),
+    ] {
+        std::fs::write(&config, contents).unwrap();
+        let rows = session::probe(&state, request.clone(), &machine);
+        let result = rows[0].capability_results[&Cap::NativeSwitch];
+        assert_eq!((result.state, result.reason), expected, "{contents}");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), contents);
+    }
+}
+
+#[test]
 fn opencode_single_row_checks_run_only_the_selected_service_query() {
     let id = AgentId::Opencode;
     let version = "/bin/opencode --version";

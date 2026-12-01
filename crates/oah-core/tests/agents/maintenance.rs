@@ -232,7 +232,7 @@ fn codex_reads_and_saves_an_existing_legacy_profile_model() {
         r#"
 case "$*" in
   '--version') echo 'codex-cli 0.128.0' ;;
-  'debug models') echo '{"models":[{"slug":"gpt-old","visibility":"list"},{"slug":"gpt-new","visibility":"list"}]}' ;;
+  'debug models') echo '{"models":[{"slug":"gpt-new","visibility":"list"}]}' ;;
   *) exit 70 ;;
 esac
 "#,
@@ -248,7 +248,10 @@ esac
     fs::write(&config, original).unwrap();
     let state = machine.session();
     let read = || care(&state, AgentId::Codex, Action::ListModels, None);
-    assert_eq!(read().current_model.as_deref(), Some("gpt-old"));
+    let initial = read();
+    assert_eq!(initial.current_model.as_deref(), Some("gpt-old"));
+    assert_eq!(initial.models.len(), 1);
+    assert_eq!(initial.models[0].id, "gpt-new");
 
     let saved = care(&state, AgentId::Codex, Action::UseModel, Some("gpt-new"));
     assert_eq!(saved.state, State::Done);
@@ -257,6 +260,50 @@ esac
         fs::read_to_string(&config).unwrap(),
         original.replace("gpt-old", "gpt-new"),
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn model_save_preflight_reports_unpreservable_file_access_without_writing() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "codex",
+        r#"
+case "$*" in
+  '--version') echo 'codex-cli 0.128.0' ;;
+  'debug models') echo '{"models":[{"slug":"gpt-new","visibility":"list"}]}' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let directory = machine.home.join(".codex");
+    fs::create_dir(&directory).unwrap();
+    let config = directory.join("config.toml");
+    let original = "model = 'gpt-old'\n";
+    fs::write(&config, original).unwrap();
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone deny write"])
+            .arg(&config)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let state = machine.session();
+    let mut request = req(&[AgentId::Codex], false, false);
+    request.capability_checks = Some(vec![Cap::ModelWrite]);
+    let rows = probe(&machine, &state, request);
+    let result = rows[0].capability_results[&Cap::ModelWrite];
+
+    assert_eq!(result.state, CheckState::Failed);
+    assert_eq!(result.reason, CheckReason::ModelSettingsAccessUnverified);
+    let picker = care(&state, AgentId::Codex, Action::ListModels, None);
+    assert_eq!(picker.state, State::Ready);
+    assert_eq!(picker.current_model.as_deref(), Some("gpt-old"));
+    assert_eq!(picker.model_configurable, Some(false));
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
 }
 
 #[test]
