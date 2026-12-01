@@ -286,8 +286,18 @@ class BinaryTest(unittest.TestCase):
         self.assertNotIn("key_name", preview["destination"])
         self.assertEqual(act("enable", b"not-the-decision")[:1], (69,))
         self.assertEqual(act("status")[1]["consent"], "none")
-        self.assertEqual(act("enable", token), (0, {"ok": True, "status": "enabled"}))
-        self.assertEqual(act("status")[1]["scopes"], [{"scope": "impact", "state": "granted"}])
+        impact_grant = [{"scope": "impact", "state": "granted"}]
+        self.assertEqual(act("enable", token), (0, {"ok": True, "status": "enabled", "scopes": impact_grant}))
+        self.assertEqual(act("status")[1]["scopes"], impact_grant)
+
+        selected = ["skills", "difficulty"]
+        code, preview = act("prepare", json.dumps({"scopes": selected}).encode("ascii"))
+        self.assertEqual((code, [scope["scope"] for scope in preview["scopes"]]), (0, selected))
+        self.assertEqual(act("status")[1]["scopes"], impact_grant)
+        grants = [{"scope": scope, "state": "granted"} for scope in sorted(selected)]
+        self.assertEqual(act("enable", preview["token"].encode("ascii")),
+                         (0, {"ok": True, "status": "enabled", "scopes": grants}))
+        self.assertEqual(act("status")[1]["scopes"], grants)
         self.assertEqual(act("disable"), (0, {"ok": True, "status": "disabled"}))
         self.assertEqual(act("status")[1]["consent"], "disabled")
         self.assertEqual(act("test", b"not-an-ack"), (69, {"ok": False, "status": "ack-required"}))
