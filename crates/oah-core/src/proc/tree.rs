@@ -85,10 +85,23 @@ pub(crate) fn run_tree(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output
     run_tree_input(run, cancel, &[])
 }
 
+pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
+    run_with_stdio(run, cancel, &[], Stdio::null)
+}
+
 pub(crate) fn run_tree_input(
     run: &TreeRun<'_>,
     cancel: &CancelToken,
     input: &[u8],
+) -> Result<Output, TreeError> {
+    run_with_stdio(run, cancel, input, Stdio::piped)
+}
+
+fn run_with_stdio(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: &[u8],
+    output: fn() -> Stdio,
 ) -> Result<Output, TreeError> {
     if !run.program.is_absolute() {
         return Err(TreeError::NotAbsolute);
@@ -105,8 +118,8 @@ pub(crate) fn run_tree_input(
         } else {
             Stdio::piped()
         })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(output())
+        .stderr(output());
     let mut tree = os::Tree::spawn(&mut command).map_err(TreeError::Spawn)?;
     let mut stdout = Pipe::new(tree.take_stdout(), run.stdout_limit);
     let mut stderr = Pipe::new(tree.take_stderr(), run.stderr_limit);

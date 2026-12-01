@@ -7,7 +7,7 @@ use super::capability::Os;
 use super::probe::{Probe, Resolution, Resolved, RunError, RunOutput};
 use crate::paths::Env;
 use crate::proc::resolve::{Rule, resolve, resolve_in};
-use crate::proc::tree::{TreeError, TreeRun, run_tree};
+use crate::proc::tree::{TreeError, TreeRun, run_tree_quiet};
 use crate::proc::{self, ProcError};
 use crate::tasks::CancelToken;
 use std::ffi::{OsStr, OsString};
@@ -156,7 +156,7 @@ impl Probe for SystemProbe<'_> {
             stderr_limit: self.output_limit,
             grace: Duration::from_secs(2),
         };
-        run_tree(&run, &CancelToken::new())
+        run_tree_quiet(&run, &CancelToken::new())
             .map(decode_output)
             .map_err(|error| match error {
                 TreeError::Timeout => RunError::TimedOut,

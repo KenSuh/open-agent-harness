@@ -45,6 +45,7 @@ export interface AgentWork {
   /** The rows of the latest check run, for the card's announcement. */
   lastRun: { keys: (keyof Capabilities)[]; done: boolean } | null;
   update: Pending<AgentMaintenanceResult>;
+  updateFor: string | null;
   operation: { action: "install" | "update"; state: Pending<AgentMaintenanceResult>; verification: InstallVerification | null } | null;
   models: Pending<AgentMaintenanceResult>;
   /** The model the person picked in the list; empty until they pick one. Picking saves nothing. */
@@ -57,6 +58,7 @@ const EMPTY: AgentWork = {
   checkRun: null,
   lastRun: null,
   update: { status: "idle" },
+  updateFor: null,
   operation: null,
   models: { status: "idle" },
   selection: "",
@@ -201,9 +203,20 @@ const channel = (name: Channel) => ({
 });
 
 /** Asks whether a newer version is available through the supported installation method. Reads only. */
-export function checkUpdate(store: AgentWorkStore, transport: Transport, agent: AgentId) {
+export function checkUpdate(store: AgentWorkStore, transport: Transport, agent: AgentStatusDto) {
   const { read, write } = channel("update");
-  return ask(store, transport, { agent, action: "check-update" }, read, write);
+  return ask(store, transport, { agent: agent.id, action: "check-update" }, read, (work, state) => ({
+    ...write(work, state),
+    updateFor: installationKey(agent),
+  }));
+}
+
+function installationKey(agent: AgentStatusDto): string {
+  return JSON.stringify([agent.installed, agent.version, agent.source]);
+}
+
+export function currentUpdate(agent: AgentStatusDto, work: AgentWork): Pending<AgentMaintenanceResult> {
+  return work.updateFor === installationKey(agent) ? work.update : EMPTY.update;
 }
 
 /** Lists the models the agent offers. Reads only; nothing is picked or saved. */
@@ -306,10 +319,8 @@ export async function installOrUpdate(
   store.update(id, (work) => ({
     ...work,
     ...(value.state === "done" ? { checks: {}, checkRun: null, lastRun: null } : {}),
-    // The earlier update answer no longer describes the installed version.
-    update: action === "update"
-      ? { status: "answered", value: { ...value, state: "up-to-date" } }
-      : work.update,
+    update: EMPTY.update,
+    updateFor: null,
   }));
   void verifyInstallation(store, transport, id, reload);
   await listModels(store, transport, id);
@@ -326,7 +337,8 @@ export function nextAction(agent: AgentStatusDto, work: AgentWork): NextAction {
     && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"))) {
     return "update";
   }
-  if (work.update.status === "answered" && work.update.value.state === "available") return "update";
+  const update = currentUpdate(agent, work);
+  if (update.status === "answered" && update.value.state === "available") return "update";
   if (work.models.status === "answered" && work.models.value.model_configurable !== false
     && work.selection && work.selection !== work.models.value.current_model) return "use-model";
   return "check-all";

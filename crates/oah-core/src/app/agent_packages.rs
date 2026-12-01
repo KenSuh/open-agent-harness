@@ -410,7 +410,12 @@ fn native_claude(probe: &dyn Probe) -> Option<Resolved> {
     let launcher = local
         .join("bin")
         .join(if windows { "claude.exe" } else { "claude" });
-    if program.source != launcher {
+    let is_launcher = program.source == launcher
+        || (windows
+            && std::fs::canonicalize(&program.source).is_ok_and(|source| {
+                std::fs::canonicalize(&launcher).is_ok_and(|launcher| source == launcher)
+            }));
+    if !is_launcher {
         return None;
     }
     let versions = local.join("share").join("claude").join("versions");
@@ -619,6 +624,37 @@ fn same_installed(versions: &Versions, detection: &Detection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_native_claude_recognizes_the_launcher_when_path_uses_different_case() {
+        use crate::{agents::SystemProbe, paths::Env};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Profile");
+        let bin = home.join(".local").join("bin");
+        let launcher = bin.join("claude.exe");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(
+            home.join(".local")
+                .join("share")
+                .join("claude")
+                .join("versions"),
+        )
+        .unwrap();
+        std::fs::write(&launcher, []).unwrap();
+        let path_bin = temp.path().join("profile").join(".local").join("bin");
+        let env = Env::new(&home)
+            .unwrap()
+            .with("USERPROFILE", &home)
+            .with("PATH", &path_bin);
+        let probe = SystemProbe::new(&env);
+        assert_eq!(
+            agent_command(&probe, AgentId::Claude).unwrap().source,
+            path_bin.join("claude.exe")
+        );
+        assert!(native_claude(&probe).is_some());
+    }
 
     #[test]
     fn winget_reports_unmanaged_installs_differently_from_a_broken_query() {

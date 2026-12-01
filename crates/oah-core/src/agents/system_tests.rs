@@ -253,6 +253,21 @@ mod system {
     }
 
     #[test]
+    fn installer_output_is_discarded_without_stopping_the_installation() {
+        let (_dir, path) = fake(
+            "/bin/dd if=/dev/zero bs=4096 count=128 2>/dev/null &&
+             /bin/dd if=/dev/zero bs=4096 count=128 >&2 2>/dev/null &&
+             exit 7",
+        );
+        let result = SystemProbe::new(&env())
+            .run_installer(&resolved(&path, &[]), &[], Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(result.exit, Some(7));
+        assert!(result.stdout.is_empty());
+        assert!(result.stderr.is_empty());
+    }
+
+    #[test]
     fn a_program_that_cannot_start_is_a_launch_failure() {
         let (dir, _) = fake("exit 0");
         let env = env();

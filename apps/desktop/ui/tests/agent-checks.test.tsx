@@ -266,11 +266,16 @@ describe("install, update and model choice", () => {
   });
 
   it("checks for an update once on opening, shows Update only when one is available, and updates on click", async () => {
+    let updated = false;
     const t = await loaded(syntheticAgentList, (req) => {
-      if (req.action === "check-update") return req.agent === "claude"
-        ? { state: "available", current_version: "2.1.332", available_version: "2.1.340" }
-        : { state: "up-to-date", current_version: "0.163.0" };
-      if (req.action === "update") return { state: "done", current_version: "2.1.340" };
+      if (req.action === "check-update" && req.agent === "claude") return updated
+        ? { state: "up-to-date", current_version: "2.1.340" }
+        : { state: "available", current_version: "2.1.332", available_version: "2.1.340" };
+      if (req.action === "check-update") return { state: "up-to-date", current_version: "0.163.0" };
+      if (req.action === "update") {
+        updated = true;
+        return { state: "done", current_version: "2.1.340" };
+      }
       return { state: "ready", models: [{ id: "provider/model-large", recommended: true }, { id: "provider/model-small" }], current_model: "provider/model-small" };
     });
     await openCard("codex");
@@ -305,6 +310,7 @@ describe("install, update and model choice", () => {
     t.agents = syntheticAgentList.map((agent) => agent.id === "claude" ? found : agent);
     await emit(() => t.emitProbe({ event: "done", data: [found] }));
     expect(fact("claude", "operation")).toBe("The update finished. A new check found Claude Code on this computer: 2.1.340.");
+    expect(fact("claude", "update")).toBe("Up to date (2.1.340).");
     expect(fact("claude", "sign-in")).toBe("Signed in. A live check on this computer confirmed it.");
     expect(rescan.disabled).toBe(true);
     const completeScan = await scanning.promise;
@@ -318,6 +324,38 @@ describe("install, update and model choice", () => {
     ]);
     expect(picker.value).toBe("provider/model-small");
     expect(t.maintenanceRequests.some((req) => req.action === "use-model")).toBe(false);
+  });
+
+  it("refreshes the update answer when a rescan finds a different installation", async () => {
+    const newer = deferred<AgentMaintenanceResult>();
+    let updates = 0;
+    const t = await loaded(syntheticAgentList, () => {
+      updates += 1;
+      return updates === 1
+        ? { state: "up-to-date", current_version: "0.163.0" }
+        : newer.promise;
+    });
+    await openCard("codex");
+    expect(fact("codex", "update")).toBe("Up to date (0.163.0).");
+
+    const codex = syntheticAgents.codex;
+    t.agents = syntheticAgentList.map((agent) => agent.id === "codex"
+      ? { ...codex, checked_at: "2026-11-30T09:11:00Z" }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["codex"] }));
+    expect(updates).toBe(1);
+
+    await click(button("↻ Rescan agents"));
+    t.agents = syntheticAgentList.map((agent) => agent.id === "codex"
+      ? { ...codex, version: "0.162.0", source: "~/.local/bin/codex" }
+      : agent);
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    expect(updates).toBe(2);
+    expect(fact("codex", "update")).toBe("Checking for updates…");
+
+    await emit(() => newer.resolve({ state: "available", current_version: "0.162.0", available_version: "0.163.0" }));
+    expect(fact("codex", "update")).toBe("Update available: 0.163.0 (installed: 0.162.0).");
+    expect(cardOf("codex")?.querySelector('[data-action="update"]')?.textContent).toBe("Update to 0.163.0");
   });
 
   it("saves a picked model only on Use this model and shows whether it was saved", async () => {
@@ -439,9 +477,9 @@ describe("the per-agent answer store", () => {
       return next.promise;
     };
     const store = createAgentWorkStore();
-    const older = checkUpdate(store, t, "codex");
-    const newer = checkUpdate(store, t, "codex");
-    const other = checkUpdate(store, t, "claude");
+    const older = checkUpdate(store, t, syntheticAgents.codex);
+    const newer = checkUpdate(store, t, syntheticAgents.codex);
+    const other = checkUpdate(store, t, syntheticAgents.claude);
     pending[1]!.resolve({ state: "available", available_version: "0.170.0" });
     await newer;
     pending[0]!.resolve({ state: "up-to-date" });

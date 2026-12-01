@@ -1,10 +1,11 @@
 // 한국어: 선택한 에이전트의 설치·업데이트·모델 선택 패널 — 사람이 누를 때만 설치·업데이트·모델 저장을 요청하고, 결과와 실패를 그 카드 안에 글자로 보인다. 명령 출력은 보이지 않는다.
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId } from "react";
 import type { AgentMaintenanceReason, AgentMaintenanceResult, AgentStatusDto, ErrorDto } from "./contract";
 import { rich, useT, type MessageId, type Translate } from "./i18n";
 import type { Transport } from "./transport/types";
 import {
   checkUpdate,
+  currentUpdate,
   installOrUpdate,
   listModels,
   saveModel,
@@ -219,28 +220,23 @@ export interface MaintenanceProps {
   onChecked: () => void;
 }
 
-/** Install, update and model choice for the selected agent. Opening the card checks for an update once; nothing else runs unasked. */
 export function AgentMaintenance({ agent, store, transport, next, onChecked }: MaintenanceProps) {
   const t = useT();
   const titleId = useId();
   const work = useAgentWork(store, agent.id);
-  const { id, installed } = agent;
-  // Whether the agent was installed when this card opened; an install finishing later does not start an update check.
-  const installedAtOpen = useRef(installed);
-
-  useEffect(() => {
-    // Once per opening, and only for an installed agent with no answer yet; Check again asks explicitly.
-    if (installedAtOpen.current && store.get(id).update.status === "idle" && store.get(id).operation?.state.status !== "running") {
-      void checkUpdate(store, transport, id);
-    }
-  }, [id, store, transport]);
-
+  const { installed } = agent;
   const op = work.operation;
   const busy = op?.state.status === "running" || op?.verification?.status === "running";
+  useEffect(() => {
+    if (agent.installed && !busy && currentUpdate(agent, store.get(agent.id)).status === "idle") {
+      void checkUpdate(store, transport, agent);
+    }
+  }, [agent, busy, store, transport]);
+
   const run = (action: "install" | "update") => {
     if (!busy) void installOrUpdate(store, transport, agent, action, onChecked);
   };
-  const update = work.update;
+  const update = currentUpdate(agent, work);
   const available = update.status === "answered" && update.value.state === "available" ? update.value.available_version : undefined;
   const failedOp = op && op.state.status !== "running"
     && !(op.state.status === "answered" && (op.state.value.state === "done" || op.state.value.state === "up-to-date"));
@@ -265,7 +261,7 @@ export function AgentMaintenance({ agent, store, transport, next, onChecked }: M
                 {t("Try the update again")}
               </button>
             ) : null}
-            <button type="button" disabled={update.status === "running" || busy} onClick={() => void checkUpdate(store, transport, id)}>
+            <button type="button" disabled={update.status === "running" || busy} onClick={() => void checkUpdate(store, transport, agent)}>
               {update.status === "idle" ? t("Check for updates") : t("Check again")}
             </button>
           </div>
