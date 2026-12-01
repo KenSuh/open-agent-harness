@@ -39,6 +39,7 @@ pub enum AgentMaintenanceReason {
     NotInstalled,
     UpdateCheckFailed,
     InstallerFailed,
+    InstallUnconfirmed,
     ModelsUnavailable,
     ModelListFailed,
     ModelWriteUnavailable,

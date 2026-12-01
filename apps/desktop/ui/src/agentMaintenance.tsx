@@ -25,6 +25,7 @@ const MAINTENANCE_REASON: Record<AgentMaintenanceReason, MessageId> = {
   "not-installed": "The agent is not installed.",
   "update-check-failed": "Checking for an update did not finish.",
   "installer-failed": "The installer did not finish, so nothing was confirmed.",
+  "install-unconfirmed": "The installer finished. OAH could not confirm the expected installation. Use Rescan agents to check again.",
   "models-unavailable": "This agent does not offer a model list OAH can read.",
   "model-list-failed": "Reading the model list did not finish.",
   "model-write-unavailable": "This agent has no supported setting OAH can save a model to.",
@@ -86,6 +87,9 @@ function OperationLine({ agent, action, state, verification }: {
   const result = state.value;
   if (action === "update" && result.state === "up-to-date") {
     return <>{t("This agent is already up to date.")}</>;
+  }
+  if (result.reason === "install-unconfirmed") {
+    return <>{reasonText(result, t)}</>;
   }
   if (result.state !== "done") {
     const lead = action === "install" ? t("The install did not finish.") : t("The update did not finish.");

@@ -368,7 +368,7 @@ fn finish_install(
     package_version: Option<String>,
 ) -> ResultDto {
     if installed(detection).is_none() {
-        return ResultDto::stopped(State::Unavailable, Reason::NotInstalled);
+        return ResultDto::stopped(State::Failed, Reason::InstallUnconfirmed);
     }
     let current_version = detection
         .version
@@ -381,7 +381,7 @@ fn finish_install(
             .as_deref()
             .is_none_or(|current| is_upgrade(current, expected))
     {
-        return ResultDto::stopped(State::Failed, Reason::InstallerFailed);
+        return ResultDto::stopped(State::Failed, Reason::InstallUnconfirmed);
     }
     ResultDto {
         current_version,
@@ -686,12 +686,12 @@ mod tests {
             "fixture".into(),
         );
         assert_eq!(
-            finish_install(&detection, Some("3.1.0"), None).state,
-            State::Failed
+            finish_install(&detection, Some("3.1.0"), None).reason,
+            Some(Reason::InstallUnconfirmed)
         );
         assert_eq!(
-            finish_install(&detection, Some("3.1.0"), Some("3.0.0".into())).state,
-            State::Failed
+            finish_install(&detection, Some("3.1.0"), Some("3.0.0".into())).reason,
+            Some(Reason::InstallUnconfirmed)
         );
         let installed = finish_install(&detection, Some("3.1.0"), Some("3.1.0".into()));
         assert_eq!(installed.state, State::Done);

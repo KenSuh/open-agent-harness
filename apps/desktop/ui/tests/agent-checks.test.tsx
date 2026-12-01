@@ -265,6 +265,16 @@ describe("install, update and model choice", () => {
     expect(t.probeRequests.filter((req) => req.agents?.includes("copilot"))).toEqual([]);
   });
 
+  it("reports an installer that ran but whose result could not be confirmed", async () => {
+    await loaded(syntheticAgentList, (req) => req.action === "check-update"
+      ? { state: "available", current_version: "0.163.0", available_version: "0.170.0" }
+      : { state: "failed", reason: "install-unconfirmed" });
+    await openCard("codex");
+    await click(button("Update to 0.170.0"));
+    expect(fact("codex", "operation")).toBe("The installer finished. OAH could not confirm the expected installation. Use Rescan agents to check again.");
+    expect(button("Try the update again")).toBeTruthy();
+  });
+
   it("checks for an update once on opening, shows Update only when one is available, and updates on click", async () => {
     let updated = false;
     const t = await loaded(syntheticAgentList, (req) => {

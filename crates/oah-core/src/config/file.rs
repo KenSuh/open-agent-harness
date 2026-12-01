@@ -107,15 +107,11 @@ impl ConfigFile {
         &self.values
     }
 
-    pub(crate) fn with_root_string(&self, key: &str, text: &str) -> Result<Vec<u8>, ConfigError> {
+    pub(crate) fn with_string(&self, path: &[&str], text: &str) -> Result<Vec<u8>, ConfigError> {
         let value = Value::from(text);
-        let updated = if self.values.contains_key(key) {
-            let edit = super::patch::Op::Set {
-                path: vec![key.to_owned()],
-                value,
-            };
-            super::patch::patch(&self.text, &self.values, &[edit], &self.where_)?
-        } else {
+        let updated = if let [key] = path
+            && !self.values.contains_key(*key)
+        {
             let newline = if self
                 .text
                 .split_inclusive('\n')
@@ -129,7 +125,7 @@ impl ConfigFile {
             let root_assignment = format!("{} = {}", value::encode_key(key), value.to_toml());
             let updated = format!("{root_assignment}{newline}{}", self.text);
             let mut expected = self.values.clone();
-            expected.insert(key, value);
+            expected.insert(*key, value);
             if parse_values(&updated, &self.where_)? != expected {
                 return Err(ConfigError::invalid(format!(
                     "{}: model edit changed other settings",
@@ -137,6 +133,12 @@ impl ConfigFile {
                 )));
             }
             updated
+        } else {
+            let edit = super::patch::Op::Set {
+                path: path.iter().map(|key| (*key).to_owned()).collect(),
+                value,
+            };
+            super::patch::patch(&self.text, &self.values, &[edit], &self.where_)?
         };
         let mut bytes = Vec::new();
         if self.bom {

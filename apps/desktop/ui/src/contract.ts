@@ -339,6 +339,7 @@ export type AgentMaintenanceReason =
   | "not-installed"
   | "update-check-failed"
   | "installer-failed"
+  | "install-unconfirmed"
   | "models-unavailable"
   | "model-list-failed"
   | "model-write-unavailable"

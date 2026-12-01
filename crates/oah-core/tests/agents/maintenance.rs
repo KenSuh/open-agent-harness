@@ -213,6 +213,42 @@ esac
 }
 
 #[test]
+fn codex_reads_and_saves_an_existing_legacy_profile_model() {
+    let machine = Machine::new();
+    machine.script(
+        &machine.bin,
+        "codex",
+        r#"
+case "$*" in
+  '--version') echo 'codex-cli 0.128.0' ;;
+  'debug models') echo '{"models":[{"slug":"gpt-old","visibility":"list"},{"slug":"gpt-new","visibility":"list"}]}' ;;
+  *) exit 70 ;;
+esac
+"#,
+    );
+    let directory = machine.home.join(".codex");
+    fs::create_dir_all(&directory).unwrap();
+    let config = directory.join("config.toml");
+    let original = concat!(
+        "\u{feff}profile = \"work.local\"\r\nmodel = \"gpt-global\"\r\n",
+        "[profiles.\"work.local\"]\r\nmodel = \"gpt-old\" # profile model\r\n",
+        "[profiles.other]\r\nmodel = \"gpt-other\"\r\n",
+    );
+    fs::write(&config, original).unwrap();
+    let state = machine.session();
+    let read = || care(&state, AgentId::Codex, Action::ListModels, None);
+    assert_eq!(read().current_model.as_deref(), Some("gpt-old"));
+
+    let saved = care(&state, AgentId::Codex, Action::UseModel, Some("gpt-new"));
+    assert_eq!(saved.state, State::Done);
+    assert_eq!(read().current_model.as_deref(), Some("gpt-new"));
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        original.replace("gpt-old", "gpt-new"),
+    );
+}
+
+#[test]
 fn codex_saves_a_first_model_in_missing_and_table_only_settings_without_widening_access() {
     let machine = Machine::new();
     machine.script(

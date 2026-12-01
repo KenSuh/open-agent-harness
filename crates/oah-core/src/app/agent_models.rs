@@ -2,7 +2,7 @@ use super::agent_checks::{
     config_home, gemini_home, opencode_config, read_config, read_config_snapshot,
 };
 use crate::agents::{Probe, Resolution, antigravity, copilot, detect, installed};
-use crate::config::{AgentId, ConfigFile};
+use crate::config::{AgentId, ConfigFile, Value as TomlValue};
 use crate::dto::{
     AgentMaintenanceAction as Action, AgentMaintenanceReason as Reason,
     AgentMaintenanceResult as ResultDto, AgentMaintenanceState as State, AgentModelDto,
@@ -284,11 +284,10 @@ fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
     match settings {
         Settings::Toml(path) => {
             let doc = ConfigFile::from_bytes(path, Some(original.into_bytes())).map_err(|_| ())?;
-            let toml = toml_edit::ImDocument::parse(doc.text()).map_err(|_| ())?;
-            Ok(toml
-                .get("model")
-                .and_then(toml_edit::Item::as_str)
-                .map(str::to_owned))
+            let model = codex_profile_model(&doc)?
+                .map(|(_, model)| model)
+                .or_else(|| doc.values().get("model").and_then(TomlValue::as_str));
+            Ok(model.map(str::to_owned))
         }
         Settings::Json(_, group) => {
             let root = original.strip_prefix('\u{feff}').unwrap_or(&original);
@@ -299,6 +298,24 @@ fn configured_model(settings: &Settings) -> Result<Option<String>, ()> {
             };
             Ok(raw.and_then(|raw| serde_json::from_str(raw.get()).ok()))
         }
+    }
+}
+
+fn codex_profile_model(file: &ConfigFile) -> Result<Option<(&str, &str)>, ()> {
+    let config = file.values();
+    let Some(profile) = config.get("profile") else {
+        return Ok(None);
+    };
+    let name = profile.as_str().ok_or(())?;
+    let active = config
+        .get("profiles")
+        .and_then(TomlValue::as_table)
+        .and_then(|profiles| profiles.get(name))
+        .and_then(TomlValue::as_table)
+        .ok_or(())?;
+    match active.get("model") {
+        Some(model) => Ok(Some((name, model.as_str().ok_or(())?))),
+        None => Ok(None),
     }
 }
 
@@ -318,7 +335,11 @@ fn model_bytes(settings: &Settings, original: Option<&str>, model: &str) -> Resu
         Settings::Toml(_) => {
             let file = ConfigFile::from_bytes(path, original.map(|s| s.as_bytes().to_vec()))
                 .map_err(|_| ())?;
-            file.with_root_string("model", model).map_err(|_| ())?
+            match codex_profile_model(&file)? {
+                Some((name, _)) => file.with_string(&["profiles", name, "model"], model),
+                None => file.with_string(&["model"], model),
+            }
+            .map_err(|_| ())?
         }
         Settings::Json(_, group) => {
             edit_json_model(original.unwrap_or("{}\n"), group.is_some(), model)?
