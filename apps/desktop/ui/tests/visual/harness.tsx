@@ -119,6 +119,19 @@ const SCENARIOS: Record<string, Scenario> = {
     steps: [...agent("opencode"), press(".agent-check button"), shown('[data-capability="sign_in"] .capability-evidence')],
   },
   settings: { opened: true, steps: [rail("settings")] },
+  "jev-features": {
+    opened: true,
+    steps: [...toTools, press("#project-tool-jev-manage"), shown(".jev-scopes")],
+    focus: "#project-tool-jev-controls",
+  },
+  "jev-preview": {
+    opened: true,
+    steps: [
+      ...toTools, press("#project-tool-jev-manage"), shown(".jev-scopes"),
+      press("#jev-scope-impact"), press("#jev-scope-difficulty"), press("#jev-review"), shown(".jev-preview"),
+    ],
+    focus: ".jev-preview",
+  },
 };
 
 async function run(): Promise<void> {

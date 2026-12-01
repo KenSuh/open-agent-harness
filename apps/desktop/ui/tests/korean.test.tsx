@@ -281,10 +281,16 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(document.querySelector("#project-tool-jev-controls")).not.toBeNull();
     expect(leftInEnglish(content()), "Jev on this device").toEqual([]);
     // What would be sent is core's own wording: shown word for word and marked as English, under Korean labels.
-    await press("#project-tool-jev-controls .tool-field button");
-    expect(one(".jev-preview h4").textContent).toBe("이 기기에서 영향 지도 순서 바꾸기 승인");
+    expect(one('#project-tool-jev-controls [data-scope="difficulty"] label').textContent).toBe("난이도 조언");
+    await press("#jev-scope-impact");
+    await press("#jev-scope-difficulty");
+    await press("#jev-review");
+    expect(one(".jev-preview h4").textContent).toBe("이 기기에서 이 Jev 기능 승인");
+    expect(one('.jev-preview [data-scope="impact"] strong').textContent).toBe("영향 지도 행 순서");
+    expect(one('.jev-preview [data-scope="difficulty"] strong').textContent).toBe("난이도 조언");
     expect(one(".jev-preview [data-scope] li").textContent).toBe("보내는 것: One request per run with at most 20 rows.");
     expect(one('.jev-preview [data-scope] li [lang="en"]').textContent).toBe("One request per run with at most 20 rows.");
+    expect(one(".jev-preview").textContent).toContain("요금이 들 수 있습니다");
     expect(leftInEnglish(content()), "Jev approval preview").toEqual([]);
   });
 

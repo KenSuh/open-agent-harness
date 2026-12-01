@@ -2,12 +2,15 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ErrorDto } from "./contract";
 import {
+  JEV_SCOPES,
   parseJevDeviceReply,
   parseJevReply,
+  recordedScopes,
   type JevDeviceReply,
   type JevEnvelope,
   type JevProjectInput,
   type JevReply,
+  type JevScopeName,
 } from "./jevContract";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -26,6 +29,8 @@ interface View {
   readonly status: JevEnvelope<"status"> | null;
   readonly keys: JevDeviceReply | null;
   readonly consentPreview: JevEnvelope<"prepare"> | null;
+  /** The features ticked for the next review. Opening starts from the features already approved, never more. */
+  readonly selected: readonly JevScopeName[];
   readonly busy: JevProjectInput["kind"] | "open" | null;
   readonly outcome: Outcome | null;
 }
@@ -73,6 +78,30 @@ const KEY_TEXT: Record<string, MessageId> = {
   error: "The device key store failed.",
 };
 
+/** The four features, as the person sees them. */
+const SCOPE_LABEL: Record<JevScopeName, MessageId> = {
+  impact: "Impact Map ordering",
+  skills: "Skill ordering",
+  difficulty: "Difficulty advice",
+  model: "Model choice",
+};
+
+const SCOPE_HELP: Record<JevScopeName, MessageId> = {
+  impact: "Reorders Impact Map rows. Also needs Re-order Impact Map results with Jev in the project settings.",
+  skills: "Orders matching skills when OAH picks skills for a task.",
+  difficulty: "Advises how difficult a task is, to guide model and effort advice.",
+  model: "Helps choose a model among the configured candidates.",
+};
+
+const SCOPE_STATE: Record<"granted" | "consent-stale" | "none", MessageId> = {
+  granted: "Approved on this device.",
+  "consent-stale": "Approved before, but what is sent changed. Approve again to use it.",
+  none: "Not approved on this device.",
+};
+
+const sameScopes = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((name) => b.includes(name)) && b.every((name) => a.includes(name));
+
 const CONSENT_TEXT: Record<string, MessageId> = {
   none: "Not approved on this device.",
   enabled: "Approved on this device.",
@@ -90,8 +119,10 @@ interface Controls {
   readonly view: View | null;
   open(): void;
   close(): void;
-  run(input: JevProjectInput, after?: (reply: JevReply) => Partial<View>): void;
+  run(input: JevProjectInput, after?: (reply: JevReply, now: View) => Partial<View>): void;
   patch(change: Partial<View>): void;
+  /** Changes the ticked features. A pending preview no longer matches them, so it is dropped. */
+  select(selected: readonly JevScopeName[], discarded: Outcome): void;
 }
 
 /**
@@ -124,7 +155,7 @@ function useJev(transport: Transport, projectId: string): Controls {
   const open = async () => {
     const ticket = ++step.current;
     setState({
-      projectId, status: null, keys: null, consentPreview: null, busy: "open",
+      projectId, status: null, keys: null, consentPreview: null, selected: [], busy: "open",
       outcome: { state: "loading", text: t("Reading Jev settings for this project…") },
     });
     try {
@@ -132,7 +163,11 @@ function useJev(transport: Transport, projectId: string): Controls {
       if (ticket !== step.current) return;
       if (status.action !== "status") return;
       setState((now) =>
-        now ? { ...now, status, keys: keys?.action === "key-state" && keys.ok ? keys : null, busy: null, outcome: status.ok ? null : { state: "refusal", text: wordText(status, t), word: status.status } } : now,
+        now ? {
+          ...now, status, keys: keys?.action === "key-state" && keys.ok ? keys : null, busy: null,
+          selected: JEV_SCOPES.filter((name) => recordedScopes(status.scopes).get(name) === "granted"),
+          outcome: status.ok ? null : { state: "refusal", text: wordText(status, t), word: status.status },
+        } : now,
       );
     } catch (raw) {
       if (ticket !== step.current) return;
@@ -140,15 +175,14 @@ function useJev(transport: Transport, projectId: string): Controls {
     }
   };
 
-  const run = async (input: JevProjectInput, after?: (reply: JevReply) => Partial<View>) => {
+  const run = async (input: JevProjectInput, after?: (reply: JevReply, now: View) => Partial<View>) => {
     if (!view || view.busy) return;
     const ticket = ++step.current;
     setState({ ...view, busy: input.kind, outcome: { state: "loading", text: t("Working…") } });
     try {
       const reply = await call(input);
       if (ticket !== step.current) return;
-      const change = after?.(reply) ?? {};
-      setState((now) => (now ? { ...now, busy: null, ...change } : now));
+      setState((now) => (now ? { ...now, busy: null, ...(after?.(reply, now) ?? {}) } : now));
     } catch (raw) {
       if (ticket !== step.current) return;
       setState((now) => (now ? { ...now, busy: null, outcome: unavailable(raw) } : now));
@@ -167,6 +201,11 @@ function useJev(transport: Transport, projectId: string): Controls {
       if (!view || view.busy) return;
       step.current += 1;
       setState({ ...view, ...change });
+    },
+    select(selected, discarded) {
+      if (!view || view.busy) return;
+      step.current += 1;
+      setState({ ...view, selected, ...(view.consentPreview ? { consentPreview: null, outcome: discarded } : {}) });
     },
   };
 }
@@ -231,16 +270,19 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
   const busy = view.busy !== null;
   const dest = status?.destination;
   const consent = status?.consent ?? "none";
-  const active = consent === "enabled" || consent === "consent-stale";
+  const recorded = recordedScopes(status?.scopes);
+  const active = consent === "enabled" || consent === "consent-stale" || recorded.size > 0;
   const custom = dest?.kind === "custom";
   const refused = dest !== undefined && dest.kind === "refused";
+  // A custom or unusable destination stays refused here: nothing can be reviewed or approved for it.
+  const usable = status !== null && !custom && !refused;
   const deviceKey = keys?.key_state?.device;
   return (
     <div className="tool-jev tool-settings" id="project-tool-jev-controls" data-phase={view.busy ?? "idle"} ref={panel} tabIndex={-1} role="group" aria-label={t("Jev on this device")} aria-busy={busy}>
       <h4>{t("Jev on this device")}</h4>
       <p className="tool-boundary">
         {rich(
-          t("Jev reorders Impact Map results only when this device has approved it {strong|and} the project settings above turn it on (Use Jev in this project and Re-order Impact Map results with Jev). Either one alone sends nothing."),
+          t("A feature uses the saved key only when this device has approved it {strong|and} Jev is on for the project (Use Jev in this project, or Jev enabled in the CLI configuration) and an operation that uses it runs. Impact Map ordering also needs Re-order Impact Map results with Jev. A saved key or opening these controls approves nothing."),
           { strong: (words) => <strong>{words}</strong> },
         )}
       </p>
@@ -248,6 +290,12 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
       <p ref={feedback} tabIndex={-1} className="tool-settings-feedback" role="status" data-state={view.outcome?.state ?? "idle"}>
         {view.outcome ? view.outcome.text : ""}
       </p>
+
+      {!status && !busy ? (
+        <div className="tool-actions">
+          <button type="button" onClick={jev.open}>{t("Read Jev Settings Again")}</button>
+        </div>
+      ) : null}
 
       {status ? (
         <dl className="jev-status">
@@ -285,24 +333,67 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
         </p>
       ) : null}
 
-      {status && !custom && !refused && !view.consentPreview ? (
-        <div className="tool-field">
-          <h4>{t("Impact Map opt-in")}</h4>
-          <p className="muted">{t("Nothing is sent until you review what would be sent and approve it.")}</p>
-          <button type="button" aria-disabled={busy} onClick={() => {
-            if (busy) return;
-            jev.run({ kind: "prepare" }, (reply) =>
-              reply.action === "prepare" && reply.ok && reply.status === "ready" && reply.token
-                ? { consentPreview: reply, outcome: { state: "ready", text: t("Review what would be sent. Nothing is sent or saved yet.") } }
-                : { outcome: refusal(reply, t) },
+      {status ? (
+        <div className="tool-field jev-scopes" role="group" aria-labelledby="jev-scopes-title" aria-describedby="jev-scopes-help">
+          <h4 id="jev-scopes-title">{t("Features this project may use")}</h4>
+          <p id="jev-scopes-help" className="muted">
+            {usable
+              ? t("Nothing is sent until you review what would be sent and approve it.")
+              : t("Approval is not offered while this destination is blocked.")}
+          </p>
+          {JEV_SCOPES.map((name) => {
+            const state = recorded.get(name) ?? "none";
+            const id = "jev-scope-" + name;
+            return (
+              <div key={name} className="tool-field" data-scope={name} data-state={state}>
+                <label className="tool-check" htmlFor={id}>
+                  <input
+                    id={id}
+                    type="checkbox"
+                    checked={view.selected.includes(name)}
+                    disabled={!usable}
+                    aria-disabled={busy || undefined}
+                    aria-describedby={id + "-help " + id + "-state"}
+                    onChange={(event) => {
+                      if (busy) return;
+                      const on = event.target.checked;
+                      jev.select(
+                        JEV_SCOPES.filter((other) => (other === name ? on : view.selected.includes(other))),
+                        { state: "ready", text: t("The selection changed, so the earlier preview was discarded. Nothing was approved. Review again.") },
+                      );
+                    }}
+                  />
+                  {t(SCOPE_LABEL[name])}
+                </label>
+                <span id={id + "-help"} className="muted">{t(SCOPE_HELP[name])}</span>
+                <span id={id + "-state"} className="muted" data-scope-state={state}>{t(SCOPE_STATE[state])}</span>
+              </div>
             );
-          }}>{active ? t("Review Impact Opt-in Again") : t("Review Impact Opt-in")}</button>
+          })}
+          {usable && !view.consentPreview ? (
+            <div className="tool-field">
+              <button type="button" id="jev-review" aria-disabled={busy || view.selected.length === 0} aria-describedby={view.selected.length === 0 ? "jev-review-empty" : undefined} onClick={() => {
+                if (busy || view.selected.length === 0) return;
+                const asked = [...view.selected];
+                jev.run({ kind: "prepare", scopes: asked }, (reply) => {
+                  if (!(reply.action === "prepare" && reply.ok && reply.status === "ready" && reply.token)) return { outcome: refusal(reply, t) };
+                  if (!sameScopes(asked, (reply.scopes ?? []).map((s) => s.scope))) {
+                    return { outcome: { state: "refusal", text: t("The preview did not cover exactly the selected features, so it is not used. Review again."), word: "preview-scopes" } };
+                  }
+                  return { consentPreview: reply, outcome: { state: "ready", text: t("Review what would be sent. Nothing is sent or saved yet.") } };
+                });
+              }}>{t("Review Selected Features")}</button>
+              {view.selected.length === 0 ? (
+                <span id="jev-review-empty" className="muted">{t("Choose at least one feature to review. To remove every approval, use Disable on this device.")}</span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
       {view.consentPreview ? (
         <Preview
-          title={t("Approve Impact reordering on this device")}
+          title={t("Approve these Jev features on this device")}
           regionRef={consentRegion}
           busy={busy}
           approveLabel={t("Approve on This Device")}
@@ -310,20 +401,34 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
           onApprove={() => {
             const token = view.consentPreview?.token;
             if (!token) return;
-            jev.run({ kind: "enable", token }, (reply) =>
-              reply.ok && reply.status === "enabled"
-                ? {
-                    consentPreview: null,
-                    status: { ...(status as JevEnvelope<"status">), consent: "enabled" },
-                    outcome: { state: "saved", text: t("Approved on this device. Jev also needs the project settings turned on before it reorders anything.") },
-                  }
-                : { consentPreview: null, outcome: refusal(reply, t) },
-            );
+            jev.run({ kind: "enable", token }, (reply, now) => {
+              if (!(reply.ok && reply.status === "enabled")) return { consentPreview: null, outcome: refusal(reply, t) };
+              // The answer names what was saved; only that is shown as approved.
+              const saved = recordedScopes(reply.scopes);
+              const granted = JEV_SCOPES.filter((name) => saved.get(name) === "granted");
+              const base = now.status ?? (status as JevEnvelope<"status">);
+              const next = { ...base, consent: "enabled" as const, scopes: granted.map((scope) => ({ scope, state: "granted" as const })) };
+              if (granted.length === 0) {
+                return {
+                  consentPreview: null, status: { ...base, scopes: [] }, selected: [],
+                  outcome: { state: "refusal", text: t("The answer named no approved feature, so none is shown as approved. Read the settings again to check."), word: "enable-unconfirmed" },
+                };
+              }
+              return {
+                consentPreview: null, status: next, selected: granted,
+                outcome: {
+                  state: "saved",
+                  text: t("Approved on this device: {features}. Each feature still needs Jev turned on for the project before anything is sent.", {
+                    features: granted.map((name) => t(SCOPE_LABEL[name])).join(", "),
+                  }),
+                },
+              };
+            });
           }}
         >
           {view.consentPreview.destination ? (
             <p>
-              {rich(t("Sends to {url}, model {model}. At most one request per run."), {
+              {rich(t("Sends to {url}, model {model}."), {
                 url: <code translate="no">{view.consentPreview.destination.url}</code>,
                 model: <code translate="no">{view.consentPreview.destination.model}</code>,
               })}
@@ -335,7 +440,7 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
               <strong><CoreText text={scope.title ?? scope.scope} /></strong>
               <ul>
                 {(scope.sends ?? []).map((line) => <li key={line}>{t("Sends:")} <CoreText text={line} /></li>)}
-                {scope.labels && scope.labels.length > 0 ? <li>{t("Fields per row:")} <CoreText text={scope.labels.join(", ")} /></li> : null}
+                {scope.labels && scope.labels.length > 0 ? <li>{t("Fields:")} <CoreText text={scope.labels.join(", ")} /></li> : null}
                 {(scope.never ?? []).map((line) => <li key={line}>{t("Never:")} <CoreText text={line} /></li>)}
                 {Object.entries(scope.bounds ?? {}).map(([name, value]) => (
                   <li key={name}>{rich(t("Limit {name}:"), { name: <CoreText text={name} /> })} {value}</li>
@@ -343,18 +448,19 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
               </ul>
             </div>
           ))}
-          <p className="muted">{t("The provider may charge for the request. No file contents, search text or row details are sent.")}</p>
+          <p className="muted">{t("Each approved feature may send its own requests to this destination, within the limits shown. Provider requests may cost money.")}</p>
         </Preview>
       ) : null}
 
       {status && active ? (
         <button type="button" id="jev-disable" aria-disabled={busy} onClick={() => {
           if (busy) return;
-          jev.run({ kind: "disable" }, (reply) =>
+          jev.run({ kind: "disable" }, (reply, now) =>
             reply.ok && reply.status === "disabled"
               ? {
                   consentPreview: null,
-                  status: { ...(status as JevEnvelope<"status">), consent: "disabled" },
+                  selected: [],
+                  status: { ...(now.status ?? (status as JevEnvelope<"status">)), consent: "disabled", scopes: [] },
                   outcome: { state: "disabled", text: t("Jev is switched off on this device. Nothing is sent for this project.") },
                 }
               : { outcome: refusal(reply, t) },

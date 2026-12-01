@@ -43,7 +43,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
-import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../../src/jevContract";
+import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
@@ -151,8 +151,25 @@ export function samplePlan(projectId: string, edits: ProjectToolsEdit[], extra: 
   };
 }
 
-/** What core answers for each Jev action by default: an official destination, nothing approved, no stored key. */
-export function sampleJevReply(project_id: string, kind: JevAction): JevReply {
+/** Synthetic previews of the four features, worded as core words them. No real field list or limit is implied. */
+export const sampleJevScopes: Record<JevScopeName, JevScope> = {
+  impact: {
+    scope: "impact", title: "Impact row order", sends: ["One request per run with at most 20 rows."],
+    labels: ["project-relative path", "line", "binding", "kind/layer"], never: ["file contents", "the query", "row details"], bounds: { requests: 1 },
+  },
+  skills: { scope: "skills", title: "Skill ordering", sends: ["The request text and up to 20 candidate skill names."], bounds: { candidates: 20 } },
+  difficulty: { scope: "difficulty", title: "Difficulty advice", sends: ["The Intent and request text, cut to 4000 characters."], bounds: { characters: 4000 } },
+  model: { scope: "model", title: "Model choice", sends: ["The request text and the candidate model names."], bounds: { candidates: 8 } },
+};
+
+/** The features a fake preview token covers: `v1:<a,b>:fake-token`. */
+const tokenScopes = (token: string) => (token.split(":")[1] ?? "").split(",").filter(Boolean) as JevScopeName[];
+
+/**
+ * What core answers for each Jev action by default: an official destination, nothing approved, no stored key. A
+ * prepare answers for the features it names (Impact alone when it names none); an enable saves what its token covers.
+ */
+export function sampleJevReply(project_id: string, kind: JevAction, input?: JevActionReq["input"]): JevReply {
   const destination = { kind: "official" as const, url: "https://api.typesafe.ai/v1/systemone", model: "example-model" };
   const base = { project_id, ok: true };
   switch (kind) {
@@ -160,16 +177,17 @@ export function sampleJevReply(project_id: string, kind: JevAction): JevReply {
       return { ...base, action: "status", status: "ok", destination, consent: "none", scopes: [] };
     case "key-state":
       return { ...base, action: "key-state", status: "ok", key_state: { environment: false, device: "missing" } };
-    case "prepare":
+    case "prepare": {
+      const asked: readonly JevScopeName[] = input?.kind === "prepare" && input.scopes ? input.scopes : ["impact"];
       return {
-        ...base, action: "prepare", status: "ready", destination, token: "v1:impact:fake-token",
-        scopes: [{
-          scope: "impact", title: "Impact ordering", sends: ["One request per run with at most 20 rows."],
-          labels: ["project-relative path", "line", "binding", "kind/layer"], never: ["file contents", "the query", "row details"], bounds: { requests: 1 },
-        }],
+        ...base, action: "prepare", status: "ready", destination, token: "v1:" + asked.join(",") + ":fake-token",
+        scopes: asked.map((name) => sampleJevScopes[name]),
       };
-    case "enable":
-      return { ...base, action: "enable", status: "enabled" };
+    }
+    case "enable": {
+      const saved = input?.kind === "enable" ? tokenScopes(input.token) : ["impact" as const];
+      return { ...base, action: "enable", status: "enabled", scopes: saved.map((scope) => ({ scope, state: "granted" as const })) };
+    }
     case "disable":
       return { ...base, action: "disable", status: "disabled" };
     case "store-key":
@@ -599,7 +617,7 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     async projectJevAction(req) {
       fake.calls.push("project_jev_action:" + req.input.kind);
       fake.jevRequests.push(req);
-      return fake.override.projectJevAction ? fake.override.projectJevAction(req) : sampleJevReply(req.project_id, req.input.kind);
+      return fake.override.projectJevAction ? fake.override.projectJevAction(req) : sampleJevReply(req.project_id, req.input.kind, req.input);
     },
     wikiIndexRequests: [],
     async startWikiIndex(req, onEvent) {

@@ -8,10 +8,23 @@ export type JevAction = JevPlainKind | JevTokenKind | "store-key";
 /** `project_jev_action`'s `input`. Only `store-key` can carry a key, and only that invocation ever does. */
 export type JevInput =
   | { kind: JevPlainKind }
+  | { kind: "prepare"; scopes?: readonly JevScopeName[] }
   | { kind: JevTokenKind; token: string }
   | { kind: "store-key"; key: string };
 
-export type JevProjectInput = { kind: "status" | "prepare" | "disable" } | { kind: "enable"; token: string };
+/** The four features a project can approve. The app's review action always names its selection. */
+export type JevScopeName = "impact" | "skills" | "difficulty" | "model";
+export const JEV_SCOPES: readonly JevScopeName[] = ["impact", "skills", "difficulty", "model"];
+export const isJevScopeName = (value: string): value is JevScopeName => (JEV_SCOPES as readonly string[]).includes(value);
+
+/**
+ * `prepare` without `scopes` keeps its old Impact-only meaning; the app always passes its selection. No project
+ * input can carry a key.
+ */
+export type JevProjectInput =
+  | { kind: "status" | "disable" }
+  | { kind: "prepare"; scopes?: readonly JevScopeName[] }
+  | { kind: "enable"; token: string };
 export type JevDeviceInput = { kind: "key-state" | "delete-key" | "prepare-test" }
   | { kind: "test"; token: string }
   | { kind: "store-key"; key: string };
@@ -161,6 +174,19 @@ export function parseJevReply(raw: unknown): JevReply | null {
   const { project_id, ...fields } = raw;
   const reply = parseResult(fields);
   return reply ? { ...reply, project_id } as JevReply : null;
+}
+
+/**
+ * The features an answer records as approved or out of date, each once and in the app's order. An unknown feature
+ * name is left out; a feature that is absent is not approved.
+ */
+export function recordedScopes(scopes: readonly JevScope[] | undefined): ReadonlyMap<JevScopeName, "granted" | "consent-stale"> {
+  const out = new Map<JevScopeName, "granted" | "consent-stale">();
+  for (const name of JEV_SCOPES) {
+    const found = (scopes ?? []).find((s) => s.scope === name && s.state !== undefined);
+    if (found?.state) out.set(name, found.state);
+  }
+  return out;
 }
 
 export function parseJevDeviceReply(raw: unknown): JevDeviceReply | null {

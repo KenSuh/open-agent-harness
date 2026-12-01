@@ -25,6 +25,15 @@ const kinds = (t: { jevRequests: { input: { kind: string } }[] }) => t.jevReques
 const panel = () => document.getElementById("project-tool-jev-controls");
 const feedback = () => panel()?.querySelector(".tool-settings-feedback");
 const has = (text: string | RegExp) => byText("button", text) !== null;
+const box = (scope: string) => document.getElementById("jev-scope-" + scope) as HTMLInputElement;
+const ticked = () => ["impact", "skills", "difficulty", "model"].filter((s) => box(s)?.checked);
+const scopeState = (scope: string) => panel()?.querySelector(`[data-scope="${scope}"][data-state]`)?.getAttribute("data-state");
+const withStatus = (t: ReturnType<typeof createFakeTransport>, change: Partial<JevReply>) => {
+  t.override.projectJevAction = async (req) =>
+    req.input.kind === "status"
+      ? ({ ...sampleJevReply(req.project_id, "status"), ...change } as JevReply)
+      : sampleJevReply(req.project_id, req.input.kind, req.input);
+};
 
 describe("Jev device controls (fake transport, no real key or network)", () => {
   it("reads project approval and shared key state when opened", async () => {
@@ -43,35 +52,155 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     expect(has("Disable on this device")).toBe(false);
   });
 
-  it("sends nothing to approve until the preview is confirmed, and shows success only for the matching answer", async () => {
+  it("shows the four features with no box ticked for a project that approved none, and opening approves nothing", async () => {
     const t = await manage();
-    await click(button("Review Impact Opt-in"));
-    expect(kinds(t)).toEqual(["status", "prepare"]);
+    const labels = Array.from(panel()!.querySelectorAll(".jev-scopes label")).map((l) => l.textContent);
+    expect(labels).toEqual(["Impact Map ordering", "Skill ordering", "Difficulty advice", "Model choice"]);
+    expect(ticked()).toEqual([]);
+    expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "none", "none", "none"]);
+    expect(button("Review Selected Features").getAttribute("aria-disabled")).toBe("true");
+    await click(button("Review Selected Features"));
+    expect(kinds(t)).toEqual(["status"]);
+  });
+
+  it("an Impact-only grant from before the upgrade stays approved and ticks only Impact; a stale one is not ticked", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    withStatus(t, { consent: "enabled", scopes: [{ scope: "impact", state: "granted" }, { scope: "model", state: "consent-stale" }] });
+    await manage(t);
+    expect(ticked()).toEqual(["impact"]);
+    expect(scopeState("impact")).toBe("granted");
+    expect(scopeState("skills")).toBe("none");
+    expect(scopeState("difficulty")).toBe("none");
+    expect(scopeState("model")).toBe("consent-stale");
+    expect(panel()?.querySelector('[data-scope="model"] [data-scope-state]')?.textContent).toMatch(/Approve again/);
+    expect(has("Disable on this device")).toBe(true);
+  });
+
+  it("reviews exactly the ticked features, shows the preview, and confirms only that preview", async () => {
+    const t = await manage();
+    await click(box("skills"));
+    await click(box("difficulty"));
+    expect(kinds(t)).toEqual(["status"]);
+    await click(button("Review Selected Features"));
+    expect(t.jevRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { kind: "prepare", scopes: ["skills", "difficulty"] } });
+    expect(JSON.stringify(t.jevRequests)).not.toMatch(/key/i);
     const region = document.querySelector<HTMLElement>(".jev-preview")!;
     expect(document.activeElement).toBe(region);
     expect(region.textContent).toContain("https://api.typesafe.ai/v1/systemone");
-    expect(region.textContent).toContain("At most one request");
-    expect(region.textContent).toContain("may charge");
-    expect(region.textContent).toContain("No file contents");
+    expect(region.textContent).toContain("example-model");
+    expect(Array.from(region.querySelectorAll("[data-scope] strong")).map((s) => s.textContent)).toEqual(["Skill ordering", "Difficulty advice"]);
+    expect(region.textContent).toContain("The Intent and request text, cut to 4000 characters.");
+    expect(region.textContent).toContain("Limit characters: 4000");
+    expect(region.textContent).toContain("may cost money");
+    expect(region.textContent).not.toMatch(/one request per (run|workflow)/i);
     expect(region.querySelector("a")).toBeNull();
     await click(button("Approve on This Device"));
-    expect(t.jevRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { kind: "enable", token: "v1:impact:fake-token" } });
+    expect(t.jevRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { kind: "enable", token: "v1:skills,difficulty:fake-token" } });
     expect(feedback()?.getAttribute("data-state")).toBe("saved");
-    expect(has("Disable on this device")).toBe(true);
+    expect(feedback()?.textContent).toContain("Skill ordering, Difficulty advice");
     expect(document.activeElement).toBe(feedback());
+    expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "granted", "granted", "none"]);
+    expect(ticked()).toEqual(["skills", "difficulty"]);
+    expect(has("Disable on this device")).toBe(true);
+  });
+
+  it("shows as approved only what the enable answer saved", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectJevAction = async (req) =>
+      req.input.kind === "enable"
+        ? ({ ...sampleJevReply(req.project_id, "enable"), scopes: [{ scope: "impact", state: "granted" }] } as JevReply)
+        : sampleJevReply(req.project_id, req.input.kind, req.input);
+    await manage(t);
+    await click(box("impact"));
+    await click(box("model"));
+    await click(button("Review Selected Features"));
+    await click(button("Approve on This Device"));
+    expect(scopeState("impact")).toBe("granted");
+    expect(scopeState("model")).toBe("none");
+    expect(ticked()).toEqual(["impact"]);
+  });
+
+  it("changing the ticked features drops a pending preview, so it cannot be confirmed", async () => {
+    const t = await manage();
+    await click(box("impact"));
+    await click(button("Review Selected Features"));
+    expect(document.querySelector(".jev-preview")).not.toBeNull();
+    await click(box("model"));
+    expect(document.querySelector(".jev-preview")).toBeNull();
+    expect(has("Approve on This Device")).toBe(false);
+    expect(feedback()?.textContent).toMatch(/preview was discarded/);
+    expect(kinds(t)).toEqual(["status", "prepare"]);
+    await click(button("Review Selected Features"));
+    expect(t.jevRequests.at(-1)?.input).toEqual({ kind: "prepare", scopes: ["impact", "model"] });
+  });
+
+  it("refuses a preview that does not cover exactly the ticked features", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectJevAction = async (req) => sampleJevReply(req.project_id, req.input.kind);
+    await manage(t);
+    await click(box("impact"));
+    await click(box("skills"));
+    await click(button("Review Selected Features"));
+    expect(document.querySelector(".jev-preview")).toBeNull();
+    expect(feedback()?.getAttribute("data-state")).toBe("refusal");
+    expect(kinds(t)).toEqual(["status", "prepare"]);
+  });
+
+  it("a refused confirm grants nothing and leaves review available", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectJevAction = async (req) =>
+      req.input.kind === "enable"
+        ? ({ project_id: req.project_id, action: "enable", ok: false, status: "preview-changed" } as JevReply)
+        : sampleJevReply(req.project_id, req.input.kind, req.input);
+    await manage(t);
+    await click(box("difficulty"));
+    await click(button("Review Selected Features"));
+    await click(button("Approve on This Device"));
+    expect(feedback()?.getAttribute("data-state")).toBe("refusal");
+    expect(feedback()?.textContent).toMatch(/Review again/);
+    expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "none", "none", "none"]);
+    expect(has("Disable on this device")).toBe(false);
+    expect(has("Review Selected Features")).toBe(true);
+  });
+
+  it("a project change drops a pending preview, and the new project starts with nothing ticked", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectOpenDialog = async () => secondProject;
+    await manage(t);
+    await click(box("skills"));
+    await click(button("Review Selected Features"));
+    await click(projectButton());
+    expect(document.querySelector(".jev-preview")).toBeNull();
+    await click(button("Manage Jev on this device"));
+    expect(t.jevRequests.at(-1)).toEqual({ project_id: secondProject.id, input: { kind: "status" } });
+    expect(ticked()).toEqual([]);
+    expect(kinds(t)).not.toContain("enable");
+  });
+
+  it("an unavailable answer offers reading the settings again", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    let fail = true;
+    t.override.projectJevAction = async (req) => {
+      if (fail) { fail = false; throw { code: "FAKE_DOWN", message: "The core did not answer.", hint: null }; }
+      return sampleJevReply(req.project_id, req.input.kind, req.input);
+    };
+    await manage(t);
+    expect(feedback()?.getAttribute("data-state")).toBe("unavailable");
+    await click(button("Read Jev Settings Again"));
+    expect(kinds(t)).toEqual(["status", "status"]);
+    expect(panel()?.querySelector(".jev-scopes")).not.toBeNull();
   });
 
   it("Disable on this device is available for an active approval and sends only disable", async () => {
     const t = createFakeTransport({ project: sampleProject });
-    t.override.projectJevAction = async (req) =>
-      req.input.kind === "status"
-        ? { ...(sampleJevReply(req.project_id, "status") as JevReply), consent: "enabled" } as JevReply
-        : sampleJevReply(req.project_id, req.input.kind);
+    withStatus(t, { consent: "enabled", scopes: [{ scope: "impact", state: "granted" }, { scope: "skills", state: "granted" }] });
     await manage(t);
     await click(button("Disable on this device"));
     expect(kinds(t)).toEqual(["status", "disable"]);
     expect(feedback()?.getAttribute("data-state")).toBe("disabled");
     expect(has("Disable on this device")).toBe(false);
+    expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "none", "none", "none"]);
+    expect(ticked()).toEqual([]);
   });
 
   it("opens the single app Settings page from project controls", async () => {
@@ -91,7 +220,8 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     await manage(t);
     expect(panel()?.querySelector("[role=note]")?.textContent).toMatch(/never sent there/);
     expect(panel()?.querySelector("a")).toBeNull();
-    expect(has("Review Impact Opt-in")).toBe(false);
+    expect(has("Review Selected Features")).toBe(false);
+    expect(box("impact").disabled).toBe(true);
     expect(has("Manage Jev API key in Settings")).toBe(true);
     expect(has("Review Connection Test")).toBe(false);
   });
