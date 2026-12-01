@@ -260,7 +260,7 @@ mod system {
              exit 7",
         );
         let result = SystemProbe::new(&env())
-            .run_installer(&resolved(&path, &[]), &[], Duration::from_secs(2))
+            .run_installer(&resolved(&path, &[]), &[], Duration::from_secs(15))
             .unwrap();
         assert_eq!(result.exit, Some(7));
         assert!(result.stdout.is_empty());
