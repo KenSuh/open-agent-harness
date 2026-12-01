@@ -6,6 +6,9 @@
 //! 1. `GET https://api.github.com/repos/{owner}/{repo}/commits/HEAD` with `Accept: application/vnd.github.sha`:
 //!    the default branch's commit as 40 hex digits. An empty repository (409) or a `HEAD` GitHub cannot
 //!    resolve (422) is blocked as `ref-missing`, as the local collector blocks an unborn `HEAD`.
+//!    When a pasted link named a branch, tag or commit, `GET .../commits/{ref}` with the same `Accept` must answer
+//!    that same commit before anything else is read; another commit fails as `ref-mismatch` and an unknown name
+//!    as `ref-missing` ([`Cause::is_reference`]).
 //! 2. `GET https://api.github.com/repos/{owner}/{repo}/git/commits/{commit}` resolves the pinned commit to its
 //!    root tree. The returned commit ID must match the pin and the root must be a canonical SHA-1 ID.
 //! 3. `GET https://api.github.com/repos/{owner}/{repo}/git/trees/{tree}?recursive=1` lists that root tree.
@@ -113,6 +116,30 @@ fn invalid(detail: impl Into<String>) -> Cause {
     }
 }
 
+/// The failure of a link's branch, tag or commit that is not at the default branch's commit.
+const REF_MISMATCH: &str = "ref-mismatch";
+/// The failure of a link's branch, tag or commit GitHub does not know, or of a repository with no commit to list.
+const REF_MISSING: &str = "ref-missing";
+
+impl Cause {
+    /// Whether this refuses the ref a link named (or a repository with no default branch commit), which a caller
+    /// reports as an unsupported source rather than as a network failure.
+    pub fn is_reference(&self) -> bool {
+        matches!(self, Cause::Invalid { failure, .. } if *failure == REF_MISMATCH || *failure == REF_MISSING)
+    }
+}
+
+/// What one listing of a repository found, for [`GitHub::discover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    /// The default branch's commit that was listed.
+    pub commit: String,
+    /// The folder of every regular `SKILL.md` file, in listing order; empty for one at the repository root.
+    pub folders: Vec<String>,
+    /// GitHub truncated the listing, so `folders` may miss some.
+    pub truncated: bool,
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -122,6 +149,7 @@ pub struct GitHub<'a> {
     client: Client<'a>,
     token: Option<Token>,
     cancel: Option<&'a CancelToken>,
+    reference: Option<String>,
     cause: Mutex<Option<Cause>>,
 }
 
@@ -140,12 +168,21 @@ impl<'a> GitHub<'a> {
             client: Client::new(transport),
             token,
             cancel: None,
+            reference: None,
             cause: Mutex::new(None),
         }
     }
 
     pub(crate) fn with_cancel(mut self, cancel: &'a CancelToken) -> Self {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Requires the branch, tag or commit a link named to be at the default branch's commit before anything else
+    /// is read, so an observation never reads another commit than the link shows. `None` reads the default
+    /// branch as before. The caller checks the name's characters.
+    pub(crate) fn with_reference(mut self, reference: Option<&str>) -> Self {
+        self.reference = reference.map(str::to_owned);
         self
     }
 
@@ -205,25 +242,15 @@ impl<'a> GitHub<'a> {
         self.send(&request).map_err(|cause| self.fail(cause))
     }
 
-    fn attempt(&self, spec: &SourceSpec) -> Result<Observation, CollectError> {
-        let until = Instant::now() + OBSERVE_DEADLINE;
-        let Some((owner, repo)) = repository(&spec.locator) else {
-            return Err(self.fail(Cause::Invalid {
-                failure: "attempt-failed",
-                detail: format!(
-                    "{:?} is not a GitHub repository address this collector reads",
-                    spec.locator
-                ),
-            }));
-        };
-        let base = format!("https://api.github.com/repos/{owner}/{repo}");
+    /// The default branch's commit, or `None` for an empty repository (409) or a `HEAD` GitHub cannot resolve (422).
+    fn default_commit(&self, base: &str, until: Instant) -> Result<Option<String>, CollectError> {
         let answer = self.api(
             format!("{base}/commits/HEAD"),
             "application/vnd.github.sha",
             HEAD_LIMIT,
             until,
         )?;
-        let commit = match answer.status {
+        match answer.status {
             200 => {
                 let text = std::str::from_utf8(&answer.body).unwrap_or_default().trim();
                 if !is_sha1(text) {
@@ -231,20 +258,69 @@ impl<'a> GitHub<'a> {
                         "GitHub answered the commit of HEAD with something that is not a commit id",
                     )));
                 }
-                text.to_string()
+                Ok(Some(text.to_string()))
             }
-            409 | 422 => {
-                return Ok(Observation::Blocked {
-                    problems: vec!["ref-missing".to_string()],
-                });
-            }
-            status => {
-                return Err(self.fail(Cause::Net(NetError::Status {
-                    host: GITHUB_API.host,
-                    status,
-                })));
-            }
+            409 | 422 => Ok(None),
+            status => Err(self.fail(Cause::Net(NetError::Status {
+                host: GITHUB_API.host,
+                status,
+            }))),
+        }
+    }
+
+    /// When a link named a branch, tag or commit, requires GitHub to resolve it to `commit`, the default branch's
+    /// commit. It is checked after the default branch is pinned, so the commit read is the one the name had.
+    fn check_reference(
+        &self,
+        base: &str,
+        commit: &str,
+        until: Instant,
+    ) -> Result<(), CollectError> {
+        let Some(reference) = &self.reference else {
+            return Ok(());
         };
+        let answer = self.api(
+            format!("{base}/commits/{reference}"),
+            "application/vnd.github.sha",
+            HEAD_LIMIT,
+            until,
+        )?;
+        match answer.status {
+            200 => {
+                let named = std::str::from_utf8(&answer.body).unwrap_or_default().trim();
+                if !is_sha1(named) {
+                    return Err(self.fail(invalid(format!(
+                        "GitHub answered the commit of {reference:?} with something that is not a commit id"
+                    ))));
+                }
+                if named == commit {
+                    return Ok(());
+                }
+                Err(self.fail(Cause::Invalid {
+                    failure: REF_MISMATCH,
+                    detail: format!(
+                        "{reference:?} is at commit {}, but the default branch is at {}. OAH reviews only the \
+                         default branch's current commit, so paste the default branch's link",
+                        &named[..7],
+                        &commit[..7]
+                    ),
+                }))
+            }
+            404 | 422 => Err(self.fail(Cause::Invalid {
+                failure: REF_MISSING,
+                detail: format!(
+                    "GitHub has no branch, tag or commit named {reference:?} in this repository"
+                ),
+            })),
+            status => Err(self.fail(Cause::Net(NetError::Status {
+                host: GITHUB_API.host,
+                status,
+            }))),
+        }
+    }
+
+    /// The root tree of the pinned `commit`, from GitHub's commit metadata.
+    fn root_tree(&self, base: &str, commit: &str, until: Instant) -> Result<String, CollectError> {
         let answer = self.api(
             format!("{base}/git/commits/{commit}"),
             "application/vnd.github+json",
@@ -266,6 +342,85 @@ impl<'a> GitHub<'a> {
         if !is_sha1(&root) {
             return Err(self.fail(invalid("the commit metadata names no root tree id")));
         }
+        Ok(root)
+    }
+
+    /// Lists `locator`'s default branch at its current commit and finds every folder with a regular `SKILL.md`. It
+    /// sends the HEAD, named ref, commit metadata and recursive listing requests of an observation, with the same
+    /// limits and token rule, and reads no file. A listing GitHub truncated is returned with `truncated`.
+    pub fn discover(&self, locator: &str) -> Result<Discovery, CollectError> {
+        *lock(&self.cause) = None;
+        let until = Instant::now() + OBSERVE_DEADLINE;
+        let Some((owner, repo)) = repository(locator) else {
+            return Err(self.fail(Cause::Invalid {
+                failure: "attempt-failed",
+                detail: format!(
+                    "{locator:?} is not a GitHub repository address this collector reads"
+                ),
+            }));
+        };
+        let base = format!("https://api.github.com/repos/{owner}/{repo}");
+        let Some(commit) = self.default_commit(&base, until)? else {
+            return Err(self.fail(Cause::Invalid {
+                failure: REF_MISSING,
+                detail: "GitHub reports no commit on the default branch of this repository"
+                    .to_string(),
+            }));
+        };
+        self.check_reference(&base, &commit, until)?;
+        let root = self.root_tree(&base, &commit, until)?;
+        let answer = self.api(
+            format!("{base}/git/trees/{root}?recursive=1"),
+            "application/vnd.github+json",
+            LISTING_LIMIT,
+            until,
+        )?;
+        if answer.status != 200 {
+            return Err(self.fail(Cause::Net(NetError::Status {
+                host: GITHUB_API.host,
+                status: answer.status,
+            })));
+        }
+        let listing: TreeAnswer = serde_json::from_slice(&answer.body)
+            .map_err(|_| self.fail(invalid("the tree listing is not GitHub's tree answer")))?;
+        if listing.sha != root {
+            return Err(self.fail(invalid("the tree listing names a different root tree")));
+        }
+        let folders = listing
+            .tree
+            .into_iter()
+            .filter(|item| item.kind == "blob" && matches!(item.mode.as_str(), "100644" | "100755"))
+            .filter_map(|item| match item.path.as_str() {
+                "SKILL.md" => Some(String::new()),
+                path => path.strip_suffix("/SKILL.md").map(str::to_owned),
+            })
+            .collect();
+        Ok(Discovery {
+            commit,
+            folders,
+            truncated: listing.truncated,
+        })
+    }
+
+    fn attempt(&self, spec: &SourceSpec) -> Result<Observation, CollectError> {
+        let until = Instant::now() + OBSERVE_DEADLINE;
+        let Some((owner, repo)) = repository(&spec.locator) else {
+            return Err(self.fail(Cause::Invalid {
+                failure: "attempt-failed",
+                detail: format!(
+                    "{:?} is not a GitHub repository address this collector reads",
+                    spec.locator
+                ),
+            }));
+        };
+        let base = format!("https://api.github.com/repos/{owner}/{repo}");
+        let Some(commit) = self.default_commit(&base, until)? else {
+            return Ok(Observation::Blocked {
+                problems: vec!["ref-missing".to_string()],
+            });
+        };
+        self.check_reference(&base, &commit, until)?;
+        let root = self.root_tree(&base, &commit, until)?;
 
         let answer = self.api(
             format!("{base}/git/trees/{root}?recursive=1"),
@@ -816,6 +971,11 @@ impl Recorded {
     /// The commit request's address.
     pub fn commit_url(&self) -> String {
         format!("{}/commits/HEAD", self.api_base())
+    }
+
+    /// The request's address that resolves a link's branch, tag or commit `reference`.
+    pub fn reference_url(&self, reference: &str) -> String {
+        format!("{}/commits/{reference}", self.api_base())
     }
 
     /// The pinned commit metadata request's address.

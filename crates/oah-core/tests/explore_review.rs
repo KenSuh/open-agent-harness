@@ -1163,7 +1163,9 @@ fn the_review_operation_refuses_what_this_increment_does_not_review() {
     let (_home, session) = session(transport.clone());
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    for req in [spec(Some("main"), None), spec(None, Some("tidy"))] {
+    // A plain ref such as "main" is checked against the default branch's commit (tests/skill_links.rs); a ref
+    // that is not one plain name is refused before any request.
+    for req in [spec(Some("feature/x"), None), spec(None, Some("tidy"))] {
         let error = app::review(&ctx, req).expect_err("unsupported");
         assert_eq!(error.code(), "OAH_SKILL_SOURCE_UNSUPPORTED");
     }

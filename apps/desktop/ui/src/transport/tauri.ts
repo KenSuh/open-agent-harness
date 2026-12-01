@@ -21,6 +21,8 @@ import type {
   RefreshDto,
   ReviewResultDto,
   RulesStateDto,
+  SkillCandidatesDto,
+  SkillDestinationDto,
   RulesSyncDto,
   SettingsDto,
   SettingsEdit,
@@ -80,6 +82,13 @@ export function createTauriTransport(): Transport {
     registerSkillSource: (req) => call<LinkedSkillSourceDto>("register_skill_source", req),
     removeInstalledSkill: (req) => call<RemovedSkillDto>("remove_installed_skill", req),
     applyProjectSkill: (req) => call<ApplyProjectSkillDto>("apply_project_skill", req),
+    startSkillDiscovery(req, onEvent) {
+      const channel = new Channel<TaskEvent<SkillCandidatesDto>>();
+      channel.onmessage = onEvent;
+      return call<TaskId>("start_skill_discovery", req, { onEvent: channel });
+    },
+    skillDestinations: (req) => call<SkillDestinationDto[]>("skill_destinations", req),
+    applyUserSkill: (req) => call<ApplyProjectSkillDto>("apply_user_skill", req),
     sectionsShow: (req) => call<WorkflowDto>("sections_show", req),
     stagesSet: (req) => call<StagesSetDto>("stages_set", req),
     presetApply: (req) => call<StagesSetDto>("preset_apply", req),

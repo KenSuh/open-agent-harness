@@ -4336,7 +4336,7 @@ def _run_prepared(prepared: Prepared, env: Mapping[str, str], prompt: str, *, si
     if is_batch(prepared.argv[0]):
         raise UnsupportedBatchShim(prepared.argv[0], "batch files are never launched directly")
     job = _WindowsJob() if os.name == "nt" else None
-    options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 0x4} if job is not None else
+    options = ({"creationflags": job.capture_flags()} if job is not None else
                {"start_new_session": True})
     child = None
     communicator = None
@@ -4475,13 +4475,15 @@ def start_background(prepared: Prepared, *, base_env: Mapping[str, str] | None =
     """
     run = prepared.run
     from oah.atomic import write_json_atomic
+    from oah.engines.proc import CREATE_NO_WINDOW
 
     check_prepared(prepared)
     write_json_atomic(run.launch_path, dict(prepared.to_json(), require_detach=require_detach))
     run.result(status="queued")
     env = dict(os.environ if base_env is None else base_env)
     launched = subprocess.run(_boot_argv("launch_main", prepared.run_dir), stdin=subprocess.DEVNULL,
-                              capture_output=True, cwd=prepared.cwd, env=env, timeout=LAUNCH_TIMEOUT)
+                              capture_output=True, cwd=prepared.cwd, env=env, timeout=LAUNCH_TIMEOUT,
+                              creationflags=CREATE_NO_WINDOW)
     text = launched.stdout.decode("utf-8", errors="replace").strip()
     detail = launched.stderr.decode("utf-8", errors="replace").strip()
     if launched.returncode != 0 or not text.isdigit():

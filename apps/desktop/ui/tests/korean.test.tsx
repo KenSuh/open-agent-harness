@@ -1,7 +1,7 @@
 // 한국어: 한국어 화면 점검 — 합성 사례로 다루는 흐름(셸·팀 워크플로·프로젝트 도구·에이전트·설정)을 한국어로 띄우고, 보이는 글자와 접근성 이름에 번역되지 않은 영어 문장이 남지 않았는지 훑는다.
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { BannerDto } from "../src/contract";
+import type { BannerDto, ReviewResultDto } from "../src/contract";
 import { click, emit, flush, mount, unmount } from "./support/dom";
 import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
 
@@ -323,5 +323,92 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one("#language-title").textContent).toBe("언어");
     expect(one("#jev-key-title").textContent).toBe("Jev API 키");
     expect(leftInEnglish(content())).toEqual([]);
+  });
+
+  it("Explore: a link, a repository's folders, the review, a user install and core's refusals", async () => {
+    const t = await korean({ opened: false });
+    const commit = "89abcdef0123456789abcdef0123456789abcdef";
+    const submitForm = () => emit(() => document.querySelector<HTMLFormElement>("form.review-form")!.requestSubmit());
+    await page("explore");
+    expect(leftInEnglish(content()), "empty").toEqual([]);
+
+    await type('input[type="text"]', "example/skills");
+    await submitForm();
+    expect(one('[role="alert"]').textContent).toContain("형식으로 입력하거나");
+    expect(leftInEnglish(content()), "shape").toEqual([]);
+
+    await type('input[type="text"]', "https://github.com/example/skills/tree/v2");
+    expect(one("[data-source-reading]").textContent).toContain("기본 브랜치의 현재 커밋일 때만 진행합니다.");
+    expect(leftInEnglish(content()), "reading").toEqual([]);
+    await submitForm();
+    expect(leftInEnglish(content()), "looking").toEqual([]);
+    const mismatch =
+      '"v2" is at commit 1111111, but the default branch is at 89abcde. OAH reviews only the default branch\'s current commit, so paste the default branch\'s link';
+    await emit(() =>
+      t.emitDiscovery({
+        event: "failed",
+        data: { code: "OAH_SKILL_SOURCE_UNSUPPORTED", message: mismatch, hint: "Give a public GitHub repository as OWNER/REPO and the skill folder inside it." },
+      }),
+    );
+    expect(one('.error-box[role="alert"]').textContent).toContain("기본 브랜치의 현재 커밋만 검토하므로");
+    expect(leftInEnglish(content()), "branch refused").toEqual([]);
+
+    await type('input[type="text"]', "https://github.com/example/skills");
+    await submitForm();
+    await emit(() =>
+      t.emitDiscovery({
+        event: "done",
+        data: {
+          repo: "example/skills",
+          commit,
+          candidates: ["skills/tidy", "skills/neat"],
+          unavailable: [{ path: "", reason: "SKILL.md is at the repository root. OAH reviews a skill in its own folder." }],
+          incomplete: true,
+          limited: false,
+        },
+      }),
+    );
+    expect(one('[aria-label="찾은 스킬 폴더"] h2').textContent).toBe("example/skills 저장소의 스킬 폴더");
+    expect(leftInEnglish(content()), "folders").toEqual([]);
+    await click(document.querySelectorAll<HTMLButtonElement>("[data-candidate] button")[0]!);
+    expect(leftInEnglish(content()), "reviewing").toEqual([]);
+    const reviewed = {
+      record: {
+        version: 1,
+        id: "rec-ko",
+        source: { provider: "github", locator: "https://github.com/example/skills", commit, tree: null, path: "skills/tidy", snapshot: "snap-ko" },
+        frontmatter: { name: "tidy", description: "Tidies things." },
+        license: { verdict: "recognized", expression: "MIT", eligibility: "eligible" },
+        status: "reviewed",
+        reason: null,
+        checked_at: "2026-11-22T00:00:00Z",
+      },
+      gate: { gate: "oah-install-gate/v1", result: "warn", reasons: [{ kind: "screening", detail: "Runs a shell snippet.", lines: [4] }], compatible: ["claude", "codex"] },
+      unchanged: false,
+    } as ReviewResultDto;
+    await emit(() => t.emitReview({ event: "done", data: reviewed }));
+    expect(one('[aria-label="스킬 설치"] h3').textContent).toBe("설치");
+    expect(leftInEnglish(content()), "review and install panel").toEqual([]);
+
+    await click(one('[aria-label="스킬 설치"] input[type="checkbox"]'));
+    await click(one('[aria-label="스킬 설치"] button:not([type="submit"])'));
+    expect(t.userApplyRequests).toHaveLength(1);
+    expect(one('[aria-label="스킬 설치"] [role="status"]').textContent).toBe("tidy 스킬을 설치했습니다. 이제 ‘설치됨’에 표시됩니다.");
+    expect(leftInEnglish(content()), "installed").toEqual([]);
+    expect(leftInEnglish(document.querySelector(".toast")), "toast").toEqual([]);
+
+    t.override.applyUserSkill = async () => {
+      throw {
+        code: "OAH_SKILL_DESTINATION_OCCUPIED",
+        message: "A skill folder with this name already exists in the user skills folder. OAH did not change it.",
+        hint: "OAH never replaces a skill it did not install. Check the existing skill in Installed.",
+      };
+    };
+    await click(one('[data-engine="codex"] input'));
+    expect(one("[data-shared-folder]").textContent).toContain("다른 에이전트도 이 스킬을 불러올 수 있습니다.");
+    await click(one('[aria-label="스킬 설치"] input[type="checkbox"]'));
+    await click(one('[aria-label="스킬 설치"] button:not([type="submit"])'));
+    expect(one('[aria-label="스킬 설치"] .error-box').textContent).toContain("사용자 스킬 폴더에 같은 이름의 스킬 폴더가 이미 있습니다.");
+    expect(leftInEnglish(content()), "refused").toEqual([]);
   });
 });

@@ -226,7 +226,14 @@ impl ProjectRoot {
         engine: Engine,
         leaf: &SkillLeaf,
     ) -> Result<Option<Acquisition>, PublishError> {
-        self.with_project(|dir| transaction::installed(dir, engine, leaf))
+        self.with_project(|dir| {
+            transaction::installed(dir, &transaction::PROJECT_STATE, engine, leaf)
+        })
+    }
+
+    /// Whether anything holds the live name of `leaf` now. Advisory: [`Self::apply`] checks again under its lock.
+    pub fn occupied(&self, engine: Engine, leaf: &SkillLeaf) -> Result<bool, PublishError> {
+        self.with_project(|dir| transaction::occupied(dir, engine, leaf))
     }
 
     /// With no expected revision, installs into a vacant location or verifies an exact duplicate.
@@ -241,7 +248,15 @@ impl ProjectRoot {
         expected_review_id: Option<&str>,
     ) -> Result<PublishStatus, PublishError> {
         self.with_project(|dir| {
-            transaction::apply(dir, engine, leaf, binding, files, expected_review_id)
+            transaction::apply(
+                dir,
+                &transaction::PROJECT_STATE,
+                engine,
+                leaf,
+                binding,
+                files,
+                expected_review_id,
+            )
         })
     }
 
@@ -257,9 +272,96 @@ impl ProjectRoot {
     }
 }
 
+/// Keep the session home's identity across confirmation, for installs in the agents' user-level skill folders:
+/// `~/.claude/skills` for Claude Code and `~/.agents/skills` for Codex. Receipts stay in `~/.oah/user-skills-v1`,
+/// outside both folders, with the same transaction and checks as a project install.
+#[derive(Clone, Debug)]
+pub struct UserRoot {
+    #[cfg(any(target_os = "macos", windows))]
+    home: native::Selection,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl UserRoot {
+    /// Qualifies the absolute session home path without writing.
+    pub fn open(session_home: &Path) -> Result<Self, PublishError> {
+        let (home, _) = native::Selection::open(session_home)?;
+        Ok(Self { home })
+    }
+
+    fn with_home<T>(
+        &self,
+        operation: impl FnOnce(&native::Dir) -> Result<T, PublishError>,
+    ) -> Result<T, PublishError> {
+        operation(&self.home.pin()?)
+    }
+
+    /// Returns a managed acquisition only after verifying the receipt, live object and complete inventory.
+    pub fn installed(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+    ) -> Result<Option<Acquisition>, PublishError> {
+        self.with_home(|dir| transaction::installed(dir, &transaction::USER_STATE, engine, leaf))
+    }
+
+    /// Whether anything holds the live name of `leaf` now. Advisory: [`Self::apply`] checks again under its lock.
+    pub fn occupied(&self, engine: Engine, leaf: &SkillLeaf) -> Result<bool, PublishError> {
+        self.with_home(|dir| transaction::occupied(dir, engine, leaf))
+    }
+
+    /// As [`ProjectRoot::apply`], in the engine's user-level skill folder.
+    pub fn apply(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+        expected_review_id: Option<&str>,
+    ) -> Result<PublishStatus, PublishError> {
+        self.with_home(|dir| {
+            transaction::apply(
+                dir,
+                &transaction::USER_STATE,
+                engine,
+                leaf,
+                binding,
+                files,
+                expected_review_id,
+            )
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+impl UserRoot {
+    pub fn open(_: &Path) -> Result<Self, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub fn installed(&self, _: Engine, _: &SkillLeaf) -> Result<Option<Acquisition>, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub fn occupied(&self, _: Engine, _: &SkillLeaf) -> Result<bool, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub fn apply(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+        _: Option<&str>,
+    ) -> Result<PublishStatus, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 impl ProjectRoot {
     pub fn open(_: &Path, _: &Path) -> Result<Self, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub fn occupied(&self, _: Engine, _: &SkillLeaf) -> Result<bool, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub(crate) fn verify_selection(&self) -> Result<(), PublishError> {

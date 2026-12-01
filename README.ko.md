@@ -19,14 +19,14 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성합니다.** Git 프로젝트를 열고 **팀 워크플로**에서 설계·구현·리뷰·수정을 맡을 에이전트를 고른 뒤 프로젝트 규칙을 동기화합니다.
 
-**OAH 데스크톱 v1.6.0 다운로드**
+**OAH 데스크톱 v1.6.1 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/OAH_1.6.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/OAH_1.6.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/OAH_1.6.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/OAH_1.6.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.0) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/SHA256SUMS) · [소스 CLI](#소스-cli)
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.1) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-ko-dark.svg">
@@ -40,7 +40,7 @@
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.6.0 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.6.1 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
@@ -59,6 +59,8 @@ OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이�
 
 [Git 2.31 이상](https://git-scm.com/downloads)을 설치해 PATH에 등록하고, 내 컴퓨터에 Git 작업 폴더를 준비한다.
 터미널에서 `git --version`을 실행해 설치를 확인할 수 있다.
+Windows에서 이전 버전의 Git을 감지하면 OAH는 설치된 버전과 필요한 버전을 안내한 뒤 종료한다.
+Git for Windows를 업데이트하고 OAH를 다시 연다.
 
 **설정 → 앱 언어**에서 한국어, 영어 또는 시스템 언어에 맞춤을 고른다. 앱을 다시 열어도 선택이 유지된다.
 
@@ -109,6 +111,11 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 앱은 macOS에서 `~/.oah`, Windows에서 `%USERPROFILE%\.oah` 아래에 `settings.toml`과 `bin/`의 동봉 도구를 저장한다.
 이 번들 명령은 데스크톱 설정과 함께 작동한다.
 
+프로젝트 카드에 **OAH 0.4 형식의 설정 파일**이 표시되면 **팀 워크플로**에서 **설정 업그레이드 후 동기화**를
+누른다. 앱은 원본을 `.oah/config.toml.v0.4.bak`에 보관하고 규칙을 동기화한다. 동봉 CLI에서는
+`oah sections show --json`으로 호환성 안내와 `config_sha256`을 확인한 뒤, 그 지문을
+`oah rules sync --approve-upgrade SHA256`에 넣어 실행한다.
+
 ### 프로젝트 도구 설정하기
 
 Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고른다. 상단에 도구가 적용되는 현재 프로젝트가 표시된다.
@@ -133,11 +140,17 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
 ### 데스크톱에서 스킬 찾기, 설치, 갱신
 
 1. **스킬 폴더를 찾는다.** [OAH 툴킷 목록](docs/ko/toolkit.md)에서 저장소와 라이선스를 확인하거나, GitHub에서
-   `SKILL.md`가 들어 있는 폴더를 찾는다. Ponytail(MIT)을 써 보려면 **탐색**의 **GitHub skill folder**에
-   `dietrichgebert/ponytail/skills/ponytail`을 붙여 넣는다. `owner/repo/folder` 형식에서 `folder`는 저장소 안의 전체 폴더 경로다.
-2. **검토하고 설치한다.** **Review**를 누르면 출처와 고정된 커밋, 라이선스, 검토 결과를 볼 수 있다. 설치 가능한
-   스킬이면 설치할 프로젝트를 열거나 전환한 뒤, 설치된 호환 에이전트를 골라 대상 경로를 확인한다. 프로젝트 안에서
-   Claude Code는 `.claude/skills/`, Codex는 `.agents/skills/`를 쓴다. 경고가 있으면 읽고 확인한 뒤 **Confirm install**을 누른다.
+   `SKILL.md`가 들어 있는 폴더를 찾는다. Ponytail(MIT)을 써 보려면 **탐색**의 **GitHub 스킬 폴더 또는 링크**에
+   `dietrichgebert/ponytail/skills/ponytail`을 붙여 넣는다. GitHub 저장소, 스킬 폴더, `SKILL.md`의 링크를 붙여 넣어도 된다.
+   저장소 링크는 기본 브랜치의 현재 커밋에서 스킬 폴더를 찾고, 여러 개면 하나를 고르게 한다. 폴더를 직접 입력할 때는
+   `owner/repo/folder` 형식에서 `folder`에 저장소 안의 전체 폴더 경로를 쓴다.
+2. **검토하고 설치한다.** **검토**를 누르면 출처와 고정된 커밋, 라이선스, 검토 결과를 볼 수 있다. 설치 가능한
+   스킬이면 설치할 곳을 고른다. **이 프로젝트만**은 프로젝트를 열어야 하고, **내 사용자 스킬(모든 프로젝트)**은
+   프로젝트 없이도 고를 수 있다. 설치된 호환 에이전트를 골라 대상 경로를 확인한다. Claude Code는 프로젝트의
+   `.claude/skills/`나 홈 폴더의 `~/.claude/skills/`를, Codex는 `.agents/skills/`나 `~/.agents/skills/`를 쓴다.
+   `~/.agents/skills/`를 읽는 다른 에이전트도 그 스킬을 불러올 수 있다. OAH는 검토한 폴더만 복사하고 그 폴더를 둘러싼
+   플러그인이나 저장소는 설치하지 않는다. 경고가 있으면 읽고 확인한 뒤 **설치 확인**을 누른다.
+   [탐색에서 검토한 스킬 설치](docs/ko/skills-and-capabilities.md#탐색에서-검토한-스킬-설치)
 
    [![macOS용 OAH v1.5.0의 탐색 화면에서 공개 Ponytail 스킬 폴더를 검토한 결과. 검토 통과 여부, MIT 라이선스, 고정된 커밋이 보인다.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
 3. **설치된 스킬과 갱신 여부를 확인한다.** **설치됨**에는 열어 둔 프로젝트와 사용자 폴더의 스킬이 각각 에이전트,
@@ -168,18 +181,18 @@ Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고�
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.0/open-agent-harness-v1.6.0.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/open-agent-harness-v1.6.1.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.6.1/open-agent-harness-v1.6.1.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.6.0
+oah 1.6.1
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기
@@ -228,7 +241,7 @@ oah skills install ponytail --project --target codex
 `oah skills update --project --check`로 갱신할 내용을 확인하고 `oah skills update --project`로 프로젝트가 추적하는
 OAH 툴킷 사본을 갱신한다. 설치 대상은 `claude`, `codex`, `both`다. [툴킷 명령](docs/ko/toolkit.md#명령)
 
-v1.6.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스트 프로필이 없다. `oah skills select --needs FILE --review REVIEW_ID`에
+v1.6.1에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스트 프로필이 없다. `oah skills select --needs FILE --review REVIEW_ID`에
 쓰는 파일을 `oah skills find --task`로 만들려면 해당 프로필이 필요하다.
 [관리형 전달 요구 사항](docs/ko/skills-and-capabilities.md#필수-관리-전달)
 

@@ -29,7 +29,7 @@ pub struct WorkflowDto {
     pub rules: RulesStateDto,
     pub config_format: ConfigFormatDto,
     /// SHA-256 of the config file as read, lowercase hex; `null` when it does not exist. The upgrade approval
-    /// of `stages_set` names it, so an approval is valid only for the bytes the warning was shown for.
+    /// of `stages_set` or `rules_sync` names it, binding the approval to the displayed config version.
     pub config_sha256: Option<String>,
     /// The one-time upgrade warning, verbatim (`config::UPGRADE_WARNING`), when the file is in v0.4.0 format.
     pub upgrade_warning: Option<String>,
@@ -284,10 +284,19 @@ pub struct RulesWriteDto {
     pub status: ItemStatus,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesSyncReq {
+    /// Approves upgrading the legacy config with this exact SHA-256 before syncing rules.
+    pub approve_upgrade: Option<String>,
+}
+
 /// `rules_sync`: every file written, and why it stopped, if it did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RulesSyncDto {
     pub synced: bool,
     pub written: Vec<RulesWriteDto>,
     pub error: Option<ErrorDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_backup: Option<String>,
 }

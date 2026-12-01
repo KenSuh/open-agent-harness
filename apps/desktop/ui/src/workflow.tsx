@@ -35,6 +35,8 @@ type Pending = { kind: "stages"; req: StagesSetReq } | { kind: "preset"; req: Pr
 
 /** A short line under the banner after an action; errors keep their code and hint. */
 type Status = { level: "info" | "error"; text: string; hint?: string | null } | null;
+type ConfigUpgraded = (projectId: string, status: NonNullable<Status>) => void;
+const CONFIG_BACKUP = ".oah/config.toml.v0.4.bak";
 
 function optionLabel(option: AgentOptionDto, t: Translate): string {
   if (option.installed === false) return t("{name} (not installed)", { name: option.name });
@@ -135,9 +137,15 @@ function DriftMessage({ line }: { line: DriftDto }) {
   return <CoreText text={line.message} />;
 }
 
-function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () => void; busy: boolean }) {
+function RulesTile({ rules, upgrade, onSync, busy }: {
+  rules: RulesStateDto;
+  upgrade: boolean;
+  onSync: () => void;
+  busy: boolean;
+}) {
   const t = useT();
-  if (rules.synced) {
+  const warningId = useId();
+  if (rules.synced && !upgrade) {
     return (
       <section className="rules-tile rules-synced" aria-label={t("Rules")}>
         <span>{t("Rules: in sync")}</span>
@@ -147,8 +155,8 @@ function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () =
   // Core says which files a sync would write: a first Gemini CLI install shows up here as GEMINI.md to create.
   const createsGeminiRules = rules.writes.some((write) => write.path === GEMINI_RULES_FILE && write.action === "create");
   return (
-    <section className="rules-tile rules-not-synced" aria-label={t("Rules")} role="alert">
-      <strong>{t("Rules: not synced")}</strong>
+    <section className={rules.synced ? "rules-tile rules-synced" : "rules-tile rules-not-synced"} aria-label={t("Rules")} role={rules.synced ? undefined : "alert"}>
+      <strong>{t(rules.synced ? "Rules: in sync" : "Rules: not synced")}</strong>
       {rules.error ? (
         <p>
           <span translate="no">{rules.error.code}</span>: <CoreText text={rules.error.message} />
@@ -159,7 +167,7 @@ function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () =
             </span>
           ) : null}
         </p>
-      ) : (
+      ) : rules.drift.length > 0 ? (
         <ul>
           {rules.drift.map((line) => (
             <li key={`${line.path}:${line.message}`}>
@@ -167,16 +175,25 @@ function RulesTile({ rules, onSync, busy }: { rules: RulesStateDto; onSync: () =
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
       {createsGeminiRules ? (
         <p className="muted" data-rules-help="gemini">
-          {rich(t("Gemini CLI reads its rules from {file}. Sync now creates it."), {
+          {rich(t(upgrade
+            ? "Gemini CLI reads its rules from {file}. Sync creates it."
+            : "Gemini CLI reads its rules from {file}. Sync now creates it."), {
             file: <code translate="no">{GEMINI_RULES_FILE}</code>,
           })}
         </p>
       ) : null}
-      <button type="button" onClick={onSync} disabled={busy}>
-        {t("Sync now")}
+      {upgrade ? (
+        <p id={warningId}>
+          {rich(t("Sync will upgrade the settings and keep the original at {backup}. The OAH 0.4 CLI cannot read the updated settings and can overwrite the rules."), {
+            backup: <code translate="no">{CONFIG_BACKUP}</code>,
+          })}
+        </p>
+      ) : null}
+      <button type="button" onClick={onSync} disabled={busy} aria-describedby={upgrade ? warningId : undefined}>
+        {t(upgrade ? "Upgrade settings and sync" : "Sync now")}
       </button>
     </section>
   );
@@ -489,7 +506,11 @@ function RolePresets({
   );
 }
 
-function Assignments({ transport, projectId }: { transport: Transport; projectId: string }) {
+function Assignments({ transport, projectId, onConfigUpgraded }: {
+  transport: Transport;
+  projectId: string;
+  onConfigUpgraded: ConfigUpgraded;
+}) {
   const t = useT();
   const [page, setPage] = useState<PageLoad>({ status: "loading" });
   const [busy, setBusy] = useState(false);
@@ -575,26 +596,43 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
     [transport, projectId, settle, load, t],
   );
 
-  const syncNow = useCallback(async () => {
+  const syncNow = useCallback(async (approveUpgrade: string | null) => {
     setBusy(true);
     try {
-      const result = await transport.rulesSync({ project_id: projectId, input: {} });
-      setStatus(
-        result.synced
-          ? { level: "info", text: t("Rules synced.") }
+      const result = await transport.rulesSync({
+        project_id: projectId,
+        input: approveUpgrade ? { approve_upgrade: approveUpgrade } : {},
+      });
+      const reason = `${result.error?.code ?? ""} ${result.error?.message ?? ""}`.trim();
+      const feedback: NonNullable<Status> = result.synced
+          ? {
+              level: "info",
+              text: result.config_backup
+                ? t("Project settings upgraded and rules synced. Backup saved at {backup}.", { backup: result.config_backup })
+                : t("Rules synced."),
+            }
           : {
               level: "error",
-              text: t("Rules not synced: {reason}", { reason: `${result.error?.code ?? ""} ${result.error?.message ?? ""}`.trim() }),
-            },
-      );
+              text: t(result.config_backup ? "Project settings upgraded. Rule sync failed ({reason})." : "Rules not synced: {reason}", { reason }),
+            };
+      if (result.config_backup) onConfigUpgraded(projectId, feedback);
+      else setStatus(feedback);
     } catch (raw) {
       const error = toErrorDto(raw);
-      setStatus({ level: "error", text: `${error.code}: ${error.message}`, hint: error.hint });
+      if (error.code === "OAH_CONFIG_BACKUP_CONFLICT") {
+        setStatus({
+          level: "error",
+          text: t("A different backup already exists at {backup}. Move it to a different name and try again.", { backup: CONFIG_BACKUP }),
+          hint: error.code,
+        });
+      } else {
+        setStatus({ level: "error", text: `${error.code}: ${error.message}`, hint: error.hint });
+      }
     } finally {
       await load();
       setBusy(false);
     }
-  }, [transport, projectId, load, t]);
+  }, [transport, projectId, load, onConfigUpgraded, t]);
 
   if (page.status === "loading") return <p className="muted">{t("Loading the team workflow…")}</p>;
   if (page.status === "error") {
@@ -617,6 +655,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
   }
   const view = page.value;
   const controlsDisabled = busy || pending !== null;
+  const syncUpgrade = view.config_format === "legacy" && view.upgrade_warning ? view.config_sha256 : null;
 
   return (
     <>
@@ -637,7 +676,7 @@ function Assignments({ transport, projectId }: { transport: Transport; projectId
           onCancel={() => setPending(null)}
         />
       ) : null}
-      <RulesTile rules={view.rules} onSync={() => void syncNow()} busy={controlsDisabled} />
+      <RulesTile rules={view.rules} upgrade={syncUpgrade !== null} onSync={() => void syncNow(syncUpgrade)} busy={controlsDisabled} />
       {view.notices.length > 0 ? (
         <ul className="notices" aria-label={t("Workflow notices")}>
           {view.notices.map((notice) => (
@@ -1278,12 +1317,13 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
  * The Team Workflow page of one project, in two levels: (1) the whole project's guided design, handed to an agent the
  * person picks; (2) the feature workflow, where each stage has an agent and the rules files agree.
  */
-export function TeamWorkflow({ transport, projectId, agents, onOpenExplore }: {
+export function TeamWorkflow({ transport, projectId, agents, onOpenExplore, onConfigUpgraded }: {
   transport: Transport;
   projectId: string;
   /** The whole roster the app knows, command-line tools and apps alike; empty before any check. */
   agents: readonly AgentStatusDto[];
   onOpenExplore: () => void;
+  onConfigUpgraded: ConfigUpgraded;
 }) {
   const t = useT();
   return (
@@ -1294,7 +1334,7 @@ export function TeamWorkflow({ transport, projectId, agents, onOpenExplore }: {
         <p className="muted">
           {t("For each feature, in order: feature design and work packet, implementation, review, then fixes. Each stage below has its own agent.")}
         </p>
-        <Assignments transport={transport} projectId={projectId} />
+        <Assignments transport={transport} projectId={projectId} onConfigUpgraded={onConfigUpgraded} />
       </section>
     </div>
   );

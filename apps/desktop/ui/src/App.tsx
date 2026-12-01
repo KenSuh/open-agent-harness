@@ -334,6 +334,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
                     transport={transport} projectId={project.id} agents={agentRows}
+                    onConfigUpgraded={c.notifyConfigUpgrade}
                     onOpenExplore={() => setView({ page: "explore" })} />
                 ) : (
                   <NoProject
@@ -356,6 +357,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 )
               ) : page === "explore" ? (
                 <ExploreView
+                  transport={transport}
                   review={review}
                   project={project}
                   agents={agents.agents.status === "ready" ? agents.agents.value : null}

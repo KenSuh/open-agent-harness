@@ -66,9 +66,26 @@ enum Stream {
 
 type Drained = (Stream, Result<Vec<u8>, ProcError>);
 
+#[cfg(all(test, windows))]
+mod tests;
+
 /// Runs `run.program` with `run.args` and the variables of `env`, and returns its exit status and output.
 pub(crate) fn run(env: &Env, run: &Run<'_>) -> Result<Output, ProcError> {
     run_args(env, run.program, run.args, run.deadline, run.limit)
+}
+
+pub(crate) fn background_command(program: &Path) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    command
 }
 
 /// [`run`] with arguments that need not be UTF-8: an npm shim's script path, or a configured command's own.
@@ -83,7 +100,7 @@ pub(crate) fn run_args<A: AsRef<std::ffi::OsStr>>(
         return Err(ProcError::NotAbsolute);
     }
     let deadline = Instant::now() + deadline;
-    let mut child = Command::new(program)
+    let mut child = background_command(program)
         .args(args)
         .env_clear()
         .envs(env.vars())

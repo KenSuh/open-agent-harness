@@ -2,9 +2,18 @@
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { ApplyProjectSkillDto, InstalledSkillDto, LinkedSkillSourceDto, ProjectDto, RegisterSkillSourceReq, ReviewResultDto } from "../src/contract";
+import type {
+  AgentStatusDto,
+  ApplyProjectSkillDto,
+  InstalledSkillDto,
+  LinkedSkillSourceDto,
+  ProjectDto,
+  RegisterSkillSourceReq,
+  ReviewResultDto,
+  SkillDestinationDto,
+} from "../src/contract";
 import { button, byText, click, emit, flush, mount, projectButton, unmount } from "./support/dom";
-import { createFakeTransport, deferred, sampleAgents, sampleProject, type FakeTransport } from "./support/fakeTransport";
+import { createFakeTransport, deferred, sampleAgents, sampleDestinations, sampleProject, type FakeTransport } from "./support/fakeTransport";
 
 afterEach(unmount);
 
@@ -62,7 +71,7 @@ async function exploreApp(opts: { project?: ProjectDto | null; agents?: ReturnTy
   return t;
 }
 
-const panel = () => document.querySelector('[aria-label="Install in project"]');
+const panel = () => document.querySelector('[aria-label="Install skill"]');
 const alertText = () => document.querySelector('[role="alert"]')?.textContent ?? "";
 
 it("registers a pasted GitHub SKILL.md link only after showing the reviewed source", async () => {
@@ -130,7 +139,8 @@ describe("Explore install", () => {
   it("offers the Codex destination when chosen and only compatible installed engines", async () => {
     const t = await exploreApp({ agents: [agent("claude", false), agent("codex")] });
     await review(t, { ...pass, gate: { ...pass.gate, compatible: ["claude", "codex"] } });
-    expect(panel()?.querySelectorAll('input[type="radio"]')).toHaveLength(1);
+    expect(panel()?.querySelectorAll('input[name="install-engine"]:not(:disabled)')).toHaveLength(1);
+    expect(panel()?.querySelector('[data-engine="claude"]')?.textContent?.trim()).toBe("Claude Code — Claude Code is not installed on this computer.");
     expect(panel()?.textContent).toContain(".agents/skills/tidy");
     await click(button("Confirm install"));
     expect(t.applyRequests[0]?.engine).toBe("codex");
@@ -153,15 +163,31 @@ describe("Explore install", () => {
     expect(t.applyRequests[0]?.acknowledge_warnings).toBe(true);
   });
 
-  it("offers no install for a blocked review or without an open project", async () => {
+  it("offers no install for a blocked review and asks core for no destination", async () => {
     const t = await exploreApp();
     await review(t, block);
     expect(panel()).toBeNull();
-    await unmount();
-    const t2 = await exploreApp({ project: null });
-    await review(t2, pass);
-    expect(panel()).toBeNull();
-    expect(document.body.textContent).toContain("Open a project to install");
+    expect(t.calls).not.toContain("skill_destinations");
+  });
+
+  it("installs in the chosen agent's user skills when no project is open, after showing where", async () => {
+    const t = await exploreApp({ project: null });
+    await review(t, pass);
+    const scopes = Array.from(panel()!.querySelectorAll<HTMLInputElement>('input[name="install-scope"]'));
+    expect(scopes.map((input) => [input.checked, input.disabled])).toEqual([
+      [false, true],
+      [true, false],
+    ]);
+    expect(panel()?.textContent).toContain("Open a project to install this skill in it.");
+    expect(panel()?.textContent).toContain("~/.claude/skills/tidy");
+    expect(panel()?.textContent).toContain("Your user skills (all projects)");
+    expect(t.destinationRequests).toEqual([{ review_id: "rec-new" }]);
+    expect(t.userApplyRequests).toHaveLength(0);
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests).toEqual([{ engine: "claude", review_id: "rec-new", expected_review_id: null, acknowledge_warnings: false }]);
+    expect(t.applyRequests).toHaveLength(0);
+    expect(panel()?.textContent).toContain("Installed tidy");
+    expect(document.querySelector(".toast")?.textContent).toContain("Skill installed in your user skills.");
   });
 
   it("shows a failure, keeps the confirmation, and retries", async () => {
@@ -1160,7 +1186,7 @@ describe("Confirmation identity invariant: both entry points (G38)", () => {
 
   it("install: each engine has its own acknowledgement", async () => {
     const t = await opened("install");
-    const radios = () => Array.from(panel()?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? []);
+    const radios = () => Array.from(panel()?.querySelectorAll<HTMLInputElement>('input[name="install-engine"]') ?? []);
     await click(radios()[1]!);
     expect(ackBox().checked).toBe(false);
     expect(button("Confirm install").disabled).toBe(true);
@@ -1274,7 +1300,7 @@ describe("C5 guard: one current announcement (G35)", () => {
 
   it("install: exactly one line while installing and after", async () => {
     const t = await exploreApp();
-    const region = '[aria-label="Install in project"] [role="status"]';
+    const region = '[aria-label="Install skill"] [role="status"]';
     const pending = deferred<ApplyProjectSkillDto>();
     t.override.applyProjectSkill = () => pending.promise;
     await review(t, pass);
@@ -1283,5 +1309,186 @@ describe("C5 guard: one current announcement (G35)", () => {
     expect(lines(region)).toEqual(["Installing tidy…"]);
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
     expect(lines(region)).toEqual(["Installed tidy. It now appears in Installed."]);
+  });
+});
+
+describe("Explore user install and destinations", () => {
+  const engines = () => Array.from(panel()?.querySelectorAll<HTMLInputElement>('input[name="install-engine"]') ?? []);
+  const scopes = () => Array.from(panel()?.querySelectorAll<HTMLInputElement>('input[name="install-scope"]') ?? []);
+  const ack = () => panel()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const announcement = () => panel()?.querySelector('[role="status"]')?.textContent ?? "";
+  const notOpen = { code: "OAH_PROJECT_NOT_OPEN", message: "Open a project to apply a reviewed skill.", hint: "Open a project folder first." };
+  const projectRows: SkillDestinationDto[] = [
+    { scope: "project", engine: "claude", state: "unavailable", reason: notOpen },
+    { scope: "project", engine: "codex", state: "unavailable", reason: notOpen },
+  ];
+
+  it("installs in the user's skills with a project open when that place is chosen", async () => {
+    const t = await exploreApp();
+    await review(t, pass);
+    expect(scopes().map((input) => input.checked)).toEqual([true, false]);
+    expect(panel()?.textContent).toContain(`${sampleProject.root}/.claude/skills/tidy`);
+    await click(scopes()[1]!);
+    expect(panel()?.textContent).toContain("~/.claude/skills/tidy");
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests).toEqual([{ engine: "claude", review_id: "rec-new", expected_review_id: null, acknowledge_warnings: false }]);
+    expect(t.applyRequests).toHaveLength(0);
+    expect(document.querySelector(".toast")?.textContent).toContain("Skill installed in your user skills.");
+  });
+
+  it("copies only the reviewed folder, and says other agents can read Codex's folder", async () => {
+    const t = await exploreApp({ project: null });
+    await review(t, pass);
+    expect(panel()?.querySelector("[data-install-copy]")?.textContent).toBe(
+      "OAH copies only the reviewed folder skills/tidy and the files in it. It does not install the plugin or repository around that folder, or any program the skill asks you to install.",
+    );
+    expect(panel()?.querySelector("[data-shared-folder]")).toBeNull();
+    await click(engines()[1]!);
+    expect(panel()?.textContent).toContain("~/.agents/skills/tidy");
+    expect(panel()?.querySelector("[data-shared-folder]")?.textContent).toBe(
+      "Codex reads ~/.agents/skills, and other agents that read that folder can load the skill too.",
+    );
+  });
+
+  it("explains each destination it cannot use: the review's, core's, and agents it does not install for", async () => {
+    const t = createFakeTransport({ project: null });
+    const gemini = { ...agent("codex"), id: "gemini", name: "Gemini CLI" } as unknown as AgentStatusDto;
+    t.agents = [agent("claude"), agent("codex"), gemini];
+    t.override.skillDestinations = async () => [
+      {
+        scope: "user",
+        engine: "claude",
+        path: "~/.claude/skills/tidy",
+        state: "occupied",
+        reason: {
+          code: "OAH_SKILL_DESTINATION_OCCUPIED",
+          message: "A skill folder with this name already exists in the user skills folder. OAH did not change it.",
+          hint: "OAH never replaces a skill it did not install. Check the existing skill in Installed.",
+        },
+      },
+      { scope: "user", engine: "codex", path: "~/.agents/skills/tidy", state: "vacant" },
+      ...projectRows,
+    ];
+    await mount(<App transport={t} />);
+    await review(t, { ...pass, gate: { ...pass.gate, compatible: ["claude"] } });
+    expect(panel()?.querySelector("[data-install-agents]")?.textContent).toBe(
+      "OAH installs skills for Claude Code and Codex, whose skills folders it can check. It does not install skills for Gemini CLI.",
+    );
+    expect(panel()?.querySelector('[data-engine="claude"]')?.textContent?.trim()).toBe(
+      "Claude Code — A skill folder with this name already exists in the user skills folder. OAH did not change it.",
+    );
+    expect(panel()?.querySelector('[data-engine="codex"]')?.textContent?.trim()).toBe("Codex — This review does not list Codex as compatible.");
+    expect(engines().map((input) => input.disabled)).toEqual([true, true]);
+    expect(button("Confirm install").disabled).toBe(true);
+    expect(t.userApplyRequests).toHaveLength(0);
+  });
+
+  it("updates an older review in the user's folder only with the installed review named", async () => {
+    const t = await exploreApp({ project: null });
+    t.override.skillDestinations = async () => [
+      { scope: "user", engine: "claude", path: "~/.claude/skills/tidy", state: "update", installed_review_id: "rec-old" },
+      { scope: "user", engine: "codex", path: "~/.agents/skills/tidy", state: "vacant" },
+      ...projectRows,
+    ];
+    await review(t, pass);
+    expect(panel()?.textContent).toContain("An older review of this skill is installed here. Confirming replaces it with this review.");
+    await click(button("Confirm update"));
+    expect(t.userApplyRequests).toEqual([{ engine: "claude", review_id: "rec-new", expected_review_id: "rec-old", acknowledge_warnings: false }]);
+    expect(announcement()).toBe("Updated tidy.");
+    expect(document.querySelector(".toast")?.textContent).toContain("Updated tidy.");
+  });
+
+  it("shows a failed destination check with core's code and hint, and checks again on request", async () => {
+    const t = await exploreApp({ project: null });
+    let failing = true;
+    t.override.skillDestinations = async () => {
+      if (failing) {
+        throw { code: "OAH_SKILL_HOME_UNVERIFIED", message: "OAH could not find your home folder.", hint: "Check that your home folder is accessible, then try again." };
+      }
+      return sampleDestinations(pass, null);
+    };
+    await review(t, pass);
+    expect(alertText()).toContain("OAH_SKILL_HOME_UNVERIFIED");
+    expect(alertText()).toContain("Check that your home folder is accessible");
+    expect(byText("button", "Confirm install")).toBeNull();
+    failing = false;
+    await click(button("Check again"));
+    expect(button("Confirm install").disabled).toBe(false);
+    expect(t.userApplyRequests).toHaveLength(0);
+  });
+
+  it("keeps a failed user write's error and retries it with the warnings still acknowledged", async () => {
+    const t = await exploreApp({ project: null });
+    t.override.applyUserSkill = async () => {
+      throw { code: "OAH_SKILL_WRITER_BUSY", message: "Another OAH operation is writing user skills.", hint: "Wait for the other skill operation to finish, then try again." };
+    };
+    await review(t, warn);
+    expect(button("Confirm install").disabled).toBe(true);
+    await click(ack());
+    await click(button("Confirm install"));
+    expect(alertText()).toContain("OAH_SKILL_WRITER_BUSY");
+    expect(alertText()).toContain("Wait for the other skill operation to finish, then try again.");
+    t.override.applyUserSkill = undefined;
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests.map((request) => request.acknowledge_warnings)).toEqual([true, true]);
+    expect(panel()?.textContent).toContain("Installed tidy");
+  });
+
+  it("after a success, another place needs its own confirmation and nothing is written by itself", async () => {
+    const t = await exploreApp({ project: null });
+    await review(t, warn);
+    await click(ack());
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests.map((request) => request.engine)).toEqual(["claude"]);
+    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(button("Confirm install").disabled).toBe(true);
+    expect(engines().map((input) => input.closest("fieldset")!.disabled)).toEqual([false, false]);
+    await click(engines()[1]!);
+    expect(t.userApplyRequests).toHaveLength(1);
+    expect(announcement()).toBe("");
+    expect(ack().checked).toBe(false);
+    expect(button("Confirm install").disabled).toBe(true);
+    await click(ack());
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests.map((request) => request.engine)).toEqual(["claude", "codex"]);
+    await click(engines()[0]!);
+    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(button("Confirm install").disabled).toBe(true);
+  });
+
+  it("retires an earlier outcome when the same folder is reviewed again, and sends nothing until confirmed", async () => {
+    const t = await exploreApp({ project: null });
+    t.override.applyUserSkill = async (req) => ({ status: req.review_id === "rec-new" && t.userApplyRequests.length > 1 ? "unchanged" : "installed", review_id: req.review_id });
+    await review(t, pass);
+    await click(button("Confirm install"));
+    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    await review(t, pass);
+    expect(announcement()).toBe("");
+    expect(panel()?.textContent).toContain("This review is already installed here.");
+    expect(button("Confirm install").disabled).toBe(false);
+    expect(t.userApplyRequests).toHaveLength(1);
+    await click(button("Confirm install"));
+    expect(announcement()).toBe("Already installed; nothing changed.");
+    expect(t.userApplyRequests).toHaveLength(2);
+  });
+
+  it("keeps an outcome across pages while the folder holds the review, and offers the place again once it is removed", async () => {
+    const t = await exploreApp({ project: null });
+    await review(t, pass);
+    await click(button("Confirm install"));
+    await click(button("Installed"));
+    await click(button("Explore"));
+    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(button("Confirm install").disabled).toBe(true);
+    // Removed in Installed: core now finds the folder empty, so the finished write no longer stands.
+    await click(button("Installed"));
+    t.override.skillDestinations = async () => sampleDestinations(pass, null);
+    await click(button("Explore"));
+    expect(announcement()).toBe("");
+    expect(button("Confirm install").disabled).toBe(false);
+    expect(t.userApplyRequests).toHaveLength(1);
+    await click(button("Confirm install"));
+    expect(t.userApplyRequests).toHaveLength(2);
+    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
   });
 });

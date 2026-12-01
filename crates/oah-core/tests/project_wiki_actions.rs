@@ -412,6 +412,28 @@ fn a_changed_folder_or_settings_file_refuses_the_approval_before_any_file_is_mad
 }
 
 #[test]
+fn a_configured_wiki_can_be_set_up_without_upgrading_legacy_settings() {
+    let legacy = format!("{V04}\n[wiki]\ndir = \"wiki\"\n");
+    let fixture = Fixture::with(|project| {
+        write(project, ".oah/config.toml", legacy.as_bytes());
+        fs::create_dir(project.join("wiki")).unwrap();
+    });
+    let request = setup(None);
+    let plan = fixture.plan(&request).unwrap();
+    assert!(plan.settings.is_none());
+
+    let done = fixture.apply(&request, &plan).unwrap();
+
+    assert!(done.complete);
+    assert!(fixture.project.join("wiki/index.md").is_file());
+    assert_eq!(
+        fs::read(fixture.project.join(".oah/config.toml")).unwrap(),
+        legacy.as_bytes()
+    );
+    assert!(!fixture.project.join(".oah/config.toml.v0.4.bak").exists());
+}
+
+#[test]
 fn a_v04_settings_file_needs_the_upgrade_approved_before_any_wiki_file_is_made() {
     let fixture = Fixture::with(|project| {
         write(project, ".oah/config.toml", V04.as_bytes());
