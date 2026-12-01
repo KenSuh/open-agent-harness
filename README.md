@@ -114,6 +114,11 @@ When you need them, [install skills](#find-install-and-update-skills-in-desktop)
 The desktop app uses `~/.oah` on macOS or `%USERPROFILE%\.oah` on Windows. It writes `settings.toml`
 and places its helper in `bin/`. These bundled commands work with the desktop configuration.
 
+If the project card shows **Settings file in the OAH 0.4 format**, open **Team Workflow** and choose
+**Upgrade settings and sync**. This keeps the original settings in `.oah/config.toml.v0.4.bak` and syncs
+the rules. From the bundled CLI, preview with `oah project-tools plan`, then run
+`oah rules sync --approve-upgrade SHA256` with the upgrade fingerprint shown in the preview.
+
 ### Configure project tools
 
 Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar shows which project the cards describe.

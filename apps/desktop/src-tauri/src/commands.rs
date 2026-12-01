@@ -21,9 +21,9 @@ use oah_core::dto::{
     InstalledSkillManagementDto, InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq,
     ProjectDto, ProjectToolsApplyDto, ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto,
     ProjectToolsPlanReq, RefreshDto, RegisterSkillSourceReq, RemoveInstalledSkillReq,
-    RemovedSkillDto, ReviewOutcomeDto, ReviewReq, RulesStateDto, RulesSyncDto, SettingsDto,
-    SettingsSetReq, StagesSetDto, StagesSetReq, TaskCancelReq, TaskSnapshotDto, WorkflowDto,
-    WorkflowProjectReq,
+    RemovedSkillDto, ReviewOutcomeDto, ReviewReq, RulesStateDto, RulesSyncDto, RulesSyncReq,
+    SettingsDto, SettingsSetReq, StagesSetDto, StagesSetReq, TaskCancelReq, TaskSnapshotDto,
+    WorkflowDto, WorkflowProjectReq,
 };
 use oah_core::error::codes;
 use oah_core::paths::Env;
@@ -497,7 +497,7 @@ pub fn rules_check(req: Empty, shell: State<'_, Shell>) -> Result<RulesStateDto,
 /// *Sync now*: the rules block and thin files written from the config (M2-S1, write-own).
 #[tauri::command]
 pub fn rules_sync(
-    req: WorkflowProjectReq,
+    req: WorkflowProjectReq<RulesSyncReq>,
     shell: State<'_, Shell>,
 ) -> Result<RulesSyncDto, ErrorDto> {
     shell.call(|ctx| app::rules_sync_for_project(ctx, req))

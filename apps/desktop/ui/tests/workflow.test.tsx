@@ -206,15 +206,49 @@ describe("Team Workflow page (standalone test transport)", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(t.workflowRequests).toHaveLength(1);
 
-    await click(button("Sync now"));
+    await click(button("Upgrade settings and sync"));
     await click(button("Preview Default role assignment"));
     await click(button("Apply Default role assignment"));
     await choose("review", "codex");
     expect(t.workflowRequests.slice(1)).toEqual([
-      { project_id: secondProject.id, input: {} },
+      { project_id: secondProject.id, input: { approve_upgrade: page.config_sha256 } },
       { project_id: secondProject.id, input: { preset: "balanced" } },
       { project_id: secondProject.id, input: { stages: [{ section: "review", agent: "codex" }] } },
     ]);
+  });
+
+  it("can upgrade a legacy project whose rules already match and updates the project card", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    const before = { ...sampleWorkflow.legacy, rules: sampleWorkflow.upgraded.workflow.rules };
+    t.override.sectionsShow = async () => before;
+    await openPage(t);
+    expect(document.querySelector("[data-config]")?.getAttribute("data-config")).toBe("legacy");
+    expect(t.workflowRequests).toEqual([]);
+    const backup = ".oah/config.toml.v0.4.bak";
+    t.override.rulesSync = async () => {
+      t.override.projectCurrent = async () => ({ ...sampleProject, config: { state: "current" } });
+      t.override.sectionsShow = async () => sampleWorkflow.upgraded.workflow;
+      return { synced: true, written: [], error: null, config_backup: backup };
+    };
+
+    await click(button("Upgrade settings and sync"));
+
+    expect(t.workflowRequests).toEqual([{ project_id: sampleProject.id, input: { approve_upgrade: before.config_sha256 } }]);
+    expect(document.querySelector("[data-config]")?.getAttribute("data-config")).toBe("current");
+    expect(document.querySelector(".workflow-status")?.textContent).toContain(backup);
+    expect(document.querySelector('[aria-label="Rules"] button')).toBeNull();
+  });
+
+  it("shows a backup conflict and leaves the legacy project available for retry", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.rulesSync = async () => {
+      throw { code: "OAH_CONFIG_BACKUP_CONFLICT", message: "Another backup already exists.", hint: null };
+    };
+    await openPage(t);
+    await click(button("Upgrade settings and sync"));
+    expect(document.querySelector(".workflow-status")?.textContent).toContain("OAH_CONFIG_BACKUP_CONFLICT");
+    expect(document.querySelector("[data-config]")?.getAttribute("data-config")).toBe("legacy");
+    expect(button("Upgrade settings and sync").disabled).toBe(false);
   });
 
   it("a project switch ignores the previous workflow read when it resolves last", async () => {
@@ -404,7 +438,7 @@ describe("the rules tile before Gemini CLI has a rules file", () => {
   const geminiRulesHelp = () => document.querySelector<HTMLElement>('[data-rules-help="gemini"]');
   const missing = (path: string) => ({ code: "OAH_RULES_DRIFT", path, message: path + " is missing" });
   const notSynced = (writes: WorkflowDto["rules"]["writes"]): WorkflowDto => ({
-    ...sampleWorkflow.legacy,
+    ...sampleWorkflow.upgraded.workflow,
     rules: { synced: false, drift: writes.map((write) => missing(write.path)), writes, error: null },
   });
 

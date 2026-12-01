@@ -16,6 +16,7 @@ import type {
   ToolSettingValue,
   RefreshDto,
   ReviewResultDto,
+  RulesSyncReq,
   SettingsDto,
   SettingsEdit,
   StagesSetDto,
@@ -212,7 +213,7 @@ export interface FakeTransport extends Transport {
   emitAgentsChanged(change: AgentsChangedDto): void;
   /** Whether an agents-changed subscription is live. */
   agentsSubscribed(): boolean;
-  workflowRequests: WorkflowProjectReq<StagesSetReq | PresetApplyReq | Record<string, never>>[];
+  workflowRequests: WorkflowProjectReq<StagesSetReq | PresetApplyReq | RulesSyncReq>[];
   /** Every `start_review` request, in order. */
   reviewRequests: StartReviewReq[];
   /** Every `project_tools_plan` and `project_tools_apply` request, in order. */

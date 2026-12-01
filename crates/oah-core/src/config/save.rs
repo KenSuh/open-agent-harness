@@ -152,22 +152,26 @@ pub fn plan_project_save(
     edits: &[Edit],
 ) -> Result<SavePlan, ConfigError> {
     check_owned(snapshot.file(), edits, &PROJECT_TABLES)?;
-    plan_edits(snapshot, edits)
+    plan_edits(snapshot, edits, false)
 }
 
 /// [`plan_project_save`] without the check of which tables the edits name; each caller makes its own.
-fn plan_edits(snapshot: &ProjectConfig, edits: &[Edit]) -> Result<SavePlan, ConfigError> {
+fn plan_edits(
+    snapshot: &ProjectConfig,
+    edits: &[Edit],
+    upgrade_legacy: bool,
+) -> Result<SavePlan, ConfigError> {
     let file = snapshot.file();
     let ops: Vec<Op> = edits.iter().map(Edit::op).collect();
     let values = file.values();
     let changed = patch::apply_to_tree(values, &ops).map_err(ConfigError::invalid)? != *values;
-    if !changed {
+    let upgrade = snapshot.format() == Format::Legacy && (changed || upgrade_legacy);
+    if !changed && !upgrade {
         return Ok(SavePlan {
             bytes: None,
             upgrade: false,
         });
     }
-    let upgrade = snapshot.format() == Format::Legacy;
     let mut text = file.text().to_string();
     let mut current = file.clone();
     if upgrade {
@@ -631,7 +635,7 @@ fn tools_plan_id(
 /// `config.toml` are read without following a link, a junction or another reparse point; one of those, or a
 /// non-regular entry, is `OAH_FILE_IO`. A file that cannot be read as a valid configuration, including its tools
 /// tables, is `OAH_CONFIG_INVALID`: OAH does not edit what it cannot read. A v0.4.0 file is planned as its
-/// one-way upgrade, with the warning to approve and the state of its backup.
+/// one-way upgrade even without settings edits, with the warning to approve and the state of its backup.
 pub fn plan_tools_save(
     binding: &ToolsBinding,
     changes: &[ToolsChange],
@@ -703,7 +707,7 @@ fn build_tools_plan(
             ));
         }
     }
-    let save = plan_edits(&snapshot, &edits)?;
+    let save = plan_edits(&snapshot, &edits, true)?;
     let (tools_after, key_changes) = match &save.bytes {
         None => (current.clone(), Vec::new()),
         Some(bytes) => {

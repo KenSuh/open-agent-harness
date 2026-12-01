@@ -353,6 +353,11 @@ export interface RulesSyncDto {
   synced: boolean;
   written: { path: string; action: PlanAction; status: ItemStatus }[];
   error: ErrorDto | null;
+  readonly config_backup?: string;
+}
+
+export interface RulesSyncReq {
+  readonly approve_upgrade?: string;
 }
 
 /** One project tool card of `project_tools_status` (core `dto::workflow`). The UI shows the text as core wrote it. */

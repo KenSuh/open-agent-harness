@@ -138,21 +138,24 @@ export function useController(transport: Transport) {
   );
   const agents = useAgents(transport, agentNotify);
 
-  const applyProject = useCallback((project: ProjectDto | null, projectRevision: number) => {
+  const applyProject = useCallback((project: ProjectDto | null, projectRevision: number | null) => {
     // A new project ID (including A to B to A) is a new selection; a same-project refresh keeps its generation.
     if (projectRef.current?.id !== project?.id) {
       selectionRef.current += 1;
       setSelectionGeneration(selectionRef.current);
     }
     projectRef.current = project;
-    setProjectRead({ project, projectRevision });
+    setProjectRead((previous) => ({ project, projectRevision: projectRevision ?? previous.projectRevision }));
   }, []);
 
-  const readProject = useCallback(() => {
+  const readProject = useCallback((metadataOnlyFor?: string) => {
+    if (metadataOnlyFor !== undefined && projectRef.current?.id !== metadataOnlyFor) return;
     const revision = ++projectReads.current;
     transport.projectCurrent().then(
       (next) => {
-        if (revision === projectReads.current) applyProject(next, revision);
+        if (revision !== projectReads.current) return;
+        if (metadataOnlyFor === undefined) applyProject(next, revision);
+        else if (next?.id === metadataOnlyFor) applyProject(next, null);
       },
       (error) => {
         if (revision === projectReads.current) toastError(toErrorDto(error));
@@ -396,6 +399,7 @@ export function useController(transport: Transport) {
     agents,
     reloadInfo: loadInfo,
     reloadSettings: loadSettings,
+    readProject,
     openProject,
     startRefresh,
     cancelRefresh,

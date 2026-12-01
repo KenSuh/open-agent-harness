@@ -87,6 +87,60 @@ fn json(out: &Output) -> serde_json::Value {
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
+    let machine = Machine::new();
+    let config = machine.work().join(".oah/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let legacy = b"# v0.4 fixture\n[stages]\ninitial = \"claude\"\nreview = \"codex\"\ncorrection = \"codex\"\n\n[wiki]\ndir = \"docs/notes\"\n\n[impact]\nwiki_dirs = [\"docs/notes\"]\nrerank = true\n\n[rerank]\nenabled = true\nprovider = \"typesafe\"\n";
+    fs::write(&config, legacy).unwrap();
+    assert!(machine.oah(&["rules", "sync"]).status.success());
+    let before = json(&machine.oah(&["sections", "show", "--json"]));
+    assert_eq!(before["config_format"], "legacy");
+    assert_eq!(before["rules"]["synced"], true);
+    let hash = before["config_sha256"].as_str().unwrap();
+    let tools = json(&machine.oah(&["project-tools", "plan", "--json"]));
+
+    let migrated = machine.oah(&["rules", "sync", "--approve-upgrade", hash, "--json"]);
+    assert!(
+        migrated.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&migrated.stderr),
+        String::from_utf8_lossy(&migrated.stdout)
+    );
+    assert_eq!(tools["changes"], serde_json::json!([]));
+    assert_eq!(tools["upgrade"]["fingerprint"], hash);
+    let synced = json(&migrated);
+    assert_eq!(synced["synced"], true);
+    assert_eq!(synced["config_backup"], ".oah/config.toml.v0.4.bak");
+    assert_eq!(
+        fs::read(machine.work().join(".oah/config.toml.v0.4.bak")).unwrap(),
+        legacy
+    );
+
+    let after = json(&machine.oah(&["sections", "show", "--json"]));
+    assert_eq!(after["config_format"], "current");
+    for (previous, current) in before["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["sections"].as_array().unwrap())
+    {
+        assert_eq!(
+            (&previous["id"], &previous["agent"]),
+            (&current["id"], &current["agent"])
+        );
+    }
+    assert_eq!(
+        json(&machine.oah(&["project-tools", "plan", "--json"]))["settings"],
+        tools["settings"]
+    );
+    let tree_after = tree(&machine.work());
+    assert!(machine.oah(&["rules", "sync"]).status.success());
+    assert_eq!(tree(&machine.work()), tree_after);
+}
+
 #[test]
 fn sections_show_json_is_the_app_page_and_writes_nothing() {
     let machine = Machine::new();

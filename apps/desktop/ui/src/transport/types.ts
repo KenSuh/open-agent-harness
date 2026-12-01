@@ -30,6 +30,7 @@ import type {
   ApplyProjectSkillDto,
   ApplyProjectSkillReq,
   RulesSyncDto,
+  RulesSyncReq,
   SettingsDto,
   SettingsEdit,
   StagesSetDto,
@@ -83,7 +84,7 @@ export interface Transport {
   presetApply(req: WorkflowProjectReq<PresetApplyReq>): Promise<StagesSetDto>;
   workflowStatus(): Promise<BannerDto>;
   rulesCheck(): Promise<RulesStateDto>;
-  rulesSync(req: WorkflowProjectReq): Promise<RulesSyncDto>;
+  rulesSync(req: WorkflowProjectReq<RulesSyncReq>): Promise<RulesSyncDto>;
   projectToolsStatus(req: WorkflowProjectReq): Promise<ProjectToolsDto>;
   startImpactMap(
     req: WorkflowProjectReq<ImpactMapRunReq>,

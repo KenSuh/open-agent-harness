@@ -109,6 +109,10 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 앱은 macOS에서 `~/.oah`, Windows에서 `%USERPROFILE%\.oah` 아래에 `settings.toml`과 `bin/`의 동봉 도구를 저장한다.
 이 번들 명령은 데스크톱 설정과 함께 작동한다.
 
+프로젝트 카드에 **OAH 0.4 형식의 설정 파일**이 표시되면 **팀 워크플로**에서 **설정 업그레이드 후 동기화**를
+누른다. 앱은 원본을 `.oah/config.toml.v0.4.bak`에 보관하고 규칙을 동기화한다. 동봉 CLI에서는
+`oah project-tools plan`으로 미리 본 뒤, 표시된 지문을 넣어 `oah rules sync --approve-upgrade SHA256`을 실행한다.
+
 ### 프로젝트 도구 설정하기
 
 Git 작업 폴더를 연 뒤 사이드바에서 **프로젝트 도구**를 고른다. 상단에 도구가 적용되는 현재 프로젝트가 표시된다.
