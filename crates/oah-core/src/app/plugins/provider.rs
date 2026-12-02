@@ -97,7 +97,7 @@ fn prepare(probe: &dyn Probe, agent: AgentId) -> Result<(Resolved, String), Prob
         _ => &["--version"],
     };
     let output = probe
-        .run(&program, version_args, Duration::from_secs(3))
+        .run(&program, version_args, READ_DEADLINE)
         .map_err(run_problem)?;
     if output.exit != Some(0) {
         return Err(Problem::Failed("The agent’s version could not be read."));

@@ -164,7 +164,7 @@ fn list(
             Err(Problem::Unsupported(repository_guidance(agent)))
         }
         (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
-            provider.read_repository(repo, view)
+            provider.read_repository(repo, view, None)
         }),
         (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
     };
@@ -224,9 +224,10 @@ impl Provider<'_> {
         &self,
         repository: GitHubRepositoryName<'_>,
         view: Read,
+        approved_install: Option<&Entry>,
     ) -> Result<Entries, Problem> {
         let entries = match self.agent {
-            AgentId::Claude => claude::repository(self, repository, view),
+            AgentId::Claude => claude::repository(self, repository, view, approved_install),
             AgentId::Codex => codex::repository(self, repository, view),
             AgentId::Gemini | AgentId::Copilot => local::repository(self, repository, view),
             AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor => {

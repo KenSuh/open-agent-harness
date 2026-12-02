@@ -5,6 +5,7 @@ use crate::config::AgentId;
 use crate::dto::PluginAction;
 use crate::net::trending::GitHubRepositoryName;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
@@ -65,7 +66,7 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
     let (rows, notice) = match (provider.agent, view) {
         (AgentId::Gemini, Read::Installed) => (gemini(provider)?, None),
         (AgentId::Antigravity, Read::Installed) => (antigravity(provider)?, None),
-        (AgentId::Copilot, Read::Installed) => (copilot(provider)?, None),
+        (AgentId::Copilot, Read::Installed) => (copilot(provider, None)?, None),
         (AgentId::Gemini, Read::Catalog) => return catalogs::gemini(provider, gemini(provider)?),
         (AgentId::Antigravity, Read::Catalog) => {
             return catalogs::antigravity(provider, antigravity(provider)?);
@@ -91,19 +92,12 @@ pub(super) fn repository(
             Ok(catalogs::gemini(provider, rows)?.matching(repository, view))
         }
         AgentId::Copilot if repository.as_str().eq_ignore_ascii_case(COPILOT_REPOSITORY) => {
-            verify_copilot_marketplace(provider)?;
-            let mut rows = copilot(provider)?;
+            let origin = verify_copilot_marketplace(provider)?;
+            let rows = copilot(provider, Some(origin))?;
             if view == Read::Installed {
-                for entry in &mut rows {
-                    if entry.repository.is_none()
-                        && entry.row.source.as_deref() == Some(COPILOT_MARKETPLACE)
-                    {
-                        entry.repository = Some(COPILOT_REPOSITORY.to_owned());
-                    }
-                }
                 return Ok(Entries { rows, notice: None }.matching(repository, Read::Installed));
             }
-            let catalog = browse_copilot(provider, &rows)?.matching(repository, view);
+            let catalog = browse_copilot(provider, &rows, origin)?.matching(repository, view);
             let mut installed = Entries {
                 rows,
                 notice: catalog.notice,
@@ -196,8 +190,12 @@ fn antigravity(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
         .collect()
 }
 
-fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
+fn copilot(
+    provider: &Provider<'_>,
+    verified_default: Option<GitHubRepositoryName<'_>>,
+) -> Result<Vec<Entry>, Problem> {
     let records: Vec<CopilotPlugin> = provider.json(&["plugin", "list", "--json"])?;
+    let mut seen = HashSet::new();
     records
         .into_iter()
         .map(|plugin| {
@@ -209,6 +207,9 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                 || plugin.name.clone(),
                 |market| format!("{}@{market}", plugin.name),
             );
+            if !seen.insert(id.clone()) {
+                return Err(BAD_DATA);
+            }
             let mut entry = Entry::new(id, plugin.name);
             entry.row.enabled = Some(plugin.enabled);
             entry.row.version = plugin.version.as_deref().and_then(|value| text(value, 120));
@@ -218,11 +219,13 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                 &plugin.root_path,
             ));
             if let Some(market) = market {
-                entry.repository = plugin
-                    .installed_from
-                    .as_deref()
-                    .and_then(github_origin)
-                    .map(|repo| repo.as_str().to_owned());
+                let verified_origin = verified_default.filter(|_| market == COPILOT_MARKETPLACE);
+                let origin = match plugin.installed_from.as_deref() {
+                    None => verified_origin,
+                    Some(source) => github_origin(source)
+                        .or_else(|| verified_origin.and_then(|_| copilot_display_origin(source))),
+                };
+                entry.repository = origin.map(|repo| repo.as_str().to_owned());
                 entry.row.source = Some(market);
                 entry.row.scope = Some("user".to_owned());
                 entry
@@ -242,11 +245,18 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
 }
 
 fn copilot_catalog(provider: &Provider<'_>) -> Result<Entries, Problem> {
-    verify_copilot_marketplace(provider)?;
-    browse_copilot(provider, &copilot(provider)?)
+    let origin = verify_copilot_marketplace(provider)?;
+    browse_copilot(provider, &copilot(provider, Some(origin))?, origin)
 }
 
-fn verify_copilot_marketplace(provider: &Provider<'_>) -> Result<(), Problem> {
+fn copilot_display_origin(source: &str) -> Option<GitHubRepositoryName<'_>> {
+    GitHubRepositoryName::parse(source.strip_prefix("GitHub: ")?)
+}
+
+fn verify_copilot_marketplace(
+    provider: &Provider<'_>,
+) -> Result<GitHubRepositoryName<'static>, Problem> {
+    let canonical = GitHubRepositoryName::parse(COPILOT_REPOSITORY).ok_or(BAD_DATA)?;
     let marketplaces: Vec<CopilotMarketplace> =
         provider.json(&["plugin", "marketplace", "list", "--json"])?;
     let mut default = marketplaces
@@ -254,18 +264,23 @@ fn verify_copilot_marketplace(provider: &Provider<'_>) -> Result<(), Problem> {
         .filter(|market| market.name == COPILOT_MARKETPLACE);
     if default
         .next()
-        .is_none_or(|market| market.source != "GitHub: github/awesome-copilot")
+        .and_then(|market| copilot_display_origin(&market.source))
+        .is_none_or(|origin| !origin.as_str().eq_ignore_ascii_case(canonical.as_str()))
         || default.next().is_some()
     {
         return Err(Problem::Unsupported(
             "The default GitHub Copilot marketplace is not registered for this profile.",
         ));
     }
-    Ok(())
+    Ok(canonical)
 }
 
-fn browse_copilot(provider: &Provider<'_>, installed: &[Entry]) -> Result<Entries, Problem> {
-    let installed: std::collections::HashSet<_> = installed
+fn browse_copilot(
+    provider: &Provider<'_>,
+    installed: &[Entry],
+    origin: GitHubRepositoryName<'_>,
+) -> Result<Entries, Problem> {
+    let installed: HashSet<_> = installed
         .iter()
         .map(|entry| entry.row.id.as_str())
         .collect();
@@ -285,7 +300,7 @@ fn browse_copilot(provider: &Provider<'_>, installed: &[Entry]) -> Result<Entrie
         if !installed.contains(id.as_str()) {
             let mut entry = Entry::new(id, record.name);
             entry.row.source = Some(record.marketplace);
-            entry.repository = Some(COPILOT_REPOSITORY.to_owned());
+            entry.repository = Some(origin.as_str().to_owned());
             entry.row.scope = Some("user".to_owned());
             entry.row.description = record
                 .description

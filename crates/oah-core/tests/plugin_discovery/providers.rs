@@ -6,6 +6,7 @@ use oah_core::dto::{
 };
 use oah_core::net::{RecordingTransport, Response};
 use oah_core::paths::Env;
+use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -22,6 +23,34 @@ fn write_executable(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn plugin_inventory_accepts_a_version_response_within_the_read_budget() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') /bin/sleep 3.2; printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') printf '%s\n' '[{"id":"native@fixture","scope":"user","enabled":true,"version":"1.0.0"}]' ;;
+    *) exit 2 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let result = plugins_installed(
+        &session,
+        PluginsInstalledReq {
+            agent: AgentIdDto(AgentId::Claude),
+        },
+    );
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
+    let [row] = result.plugins.as_slice() else {
+        panic!("expected one installed plugin: {result:?}");
+    };
+    assert_eq!(row.id, "native@fixture:user");
 }
 
 #[test]
@@ -237,9 +266,22 @@ fn copilot_accepts_the_official_version_line_for_inventory_and_catalog() {
         r#"#!/bin/sh
 case "$*" in
     'version') printf 'GitHub Copilot CLI 1.0.117.\n' ;;
-    'plugin list --json') printf '[{"name":"installed","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"https://github.com/github/awesome-copilot.git","version":"1.2.0","enabled":true}]\n' ;;
+    'plugin list --json') printf '%s\n' '[
+        {"name":"installed","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"https://github.com/github/awesome-copilot.git","version":"1.2.0","enabled":true},
+        {"name":"no-origin","source":"marketplace","marketplace":"awesome-copilot","installedFrom":null,"enabled":true},
+        {"name":"display-origin","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"GitHub: github/awesome-copilot","enabled":false},
+        {"name":"different-origin","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"https://github.com/other/awesome-copilot.git","enabled":true},
+        {"name":"different-display","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"GitHub: other/awesome-copilot","enabled":true}
+    ]' ;;
     'plugin marketplace list --json') printf '[{"name":"awesome-copilot","source":"GitHub: github/awesome-copilot"}]\n' ;;
-    'plugin marketplace browse awesome-copilot --json') printf '[{"name":"installed","marketplace":"awesome-copilot"},{"name":"available","marketplace":"awesome-copilot"}]\n' ;;
+    'plugin marketplace browse awesome-copilot --json') printf '%s\n' '[
+        {"name":"installed","marketplace":"awesome-copilot"},
+        {"name":"no-origin","marketplace":"awesome-copilot"},
+        {"name":"display-origin","marketplace":"awesome-copilot"},
+        {"name":"different-origin","marketplace":"awesome-copilot"},
+        {"name":"different-display","marketplace":"awesome-copilot"},
+        {"name":"available","marketplace":"awesome-copilot"}
+    ]' ;;
     *) exit 1 ;;
 esac
 "#,
@@ -248,7 +290,7 @@ esac
     let agent = AgentIdDto(AgentId::Copilot);
     let installed = plugins_installed(&session, PluginsInstalledReq { agent });
     assert_eq!(installed.status, PluginListStatus::Ready);
-    assert_eq!(installed.plugins.len(), 1);
+    assert_eq!(installed.plugins.len(), 5);
     assert_eq!(installed.plugins[0].id, "installed@awesome-copilot");
 
     let catalog = plugins_discover(
@@ -273,13 +315,118 @@ esac
         },
     );
     assert_eq!(scoped.status, PluginListStatus::Ready);
-    let [installed, available] = scoped.plugins.as_slice() else {
-        panic!("expected installed and available entries")
+    let [direct, absent, display, available] = scoped.plugins.as_slice() else {
+        panic!("expected verified installed and available entries: {scoped:?}")
     };
-    assert_eq!(installed.installation, Some(PluginInstallation::Installed));
-    assert!(installed.actions.is_empty());
+    assert_eq!(direct.id, "installed@awesome-copilot");
+    assert_eq!(absent.id, "no-origin@awesome-copilot");
+    assert_eq!(display.id, "display-origin@awesome-copilot");
+    assert_eq!(display.enabled, Some(false));
+    for row in [direct, absent, display] {
+        assert_eq!(row.installation, Some(PluginInstallation::Installed));
+        assert!(row.actions.is_empty());
+    }
     assert_eq!(available.id, "available@awesome-copilot");
     assert_eq!(available.actions, [PluginAction::Install]);
+}
+
+#[test]
+fn copilot_repository_install_requires_an_unambiguous_market_and_matching_read_back() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "copilot",
+        r#"#!/bin/sh
+case "$*" in
+    'version') printf 'GitHub Copilot CLI 1.0.117.\n' ;;
+    'plugin marketplace list --json') /bin/cat "$HOME/markets.json" ;;
+    'plugin marketplace browse awesome-copilot --json')
+        printf '%s\n' '[{"name":"helper","marketplace":"awesome-copilot"}]' ;;
+    'plugin list --json') /bin/cat "$HOME/installed.json" ;;
+    'plugin install helper@awesome-copilot') /bin/cp "$HOME/after.json" "$HOME/installed.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Copilot);
+    let repository = Some("github/awesome-copilot".to_owned());
+    let discover = || {
+        plugins_discover(
+            &session,
+            PluginsDiscoverReq {
+                agent,
+                query: String::new(),
+                repository: repository.clone(),
+            },
+        )
+    };
+    let markets = fixture.path().join("markets.json");
+    let inventory = fixture.path().join("installed.json");
+    let market = json!({"name":"awesome-copilot","source":"GitHub: github/awesome-copilot"});
+    fs::write(&inventory, "[]").unwrap();
+    for unverified in [
+        json!([]),
+        json!([{"name":"awesome-copilot","source":"GitHub: other/awesome-copilot"}]),
+        json!([market, market]),
+    ] {
+        fs::write(&markets, unverified.to_string()).unwrap();
+        let result = discover();
+        assert_eq!(result.status, PluginListStatus::Unsupported);
+        assert!(result.plugins.is_empty());
+    }
+    fs::write(&markets, json!([market]).to_string()).unwrap();
+    let result = discover();
+    let [candidate] = result.plugins.as_slice() else {
+        panic!("expected a verified candidate: {result:?}");
+    };
+    let request = PluginApplyReq {
+        agent,
+        id: candidate.id.clone(),
+        action: PluginAction::Install,
+        revision: candidate.revision.clone(),
+        repository,
+    };
+    for (origins, expected) in [
+        (&[None][..], PluginApplyStatus::Applied),
+        (
+            &[Some("GitHub: github/awesome-copilot")],
+            PluginApplyStatus::Applied,
+        ),
+        (
+            &[Some("https://github.com/other/awesome-copilot.git")],
+            PluginApplyStatus::Error,
+        ),
+        (
+            &[Some("GitHub: other/awesome-copilot")],
+            PluginApplyStatus::Error,
+        ),
+        (
+            &[Some("https://example.org/plugin.git")],
+            PluginApplyStatus::Error,
+        ),
+        (
+            &[None, Some("https://github.com/other/awesome-copilot.git")],
+            PluginApplyStatus::Error,
+        ),
+    ] {
+        fs::write(&inventory, "[]").unwrap();
+        let rows: Vec<_> = origins
+            .iter()
+            .map(|origin| {
+                json!({
+                    "name":"helper", "marketplace":"awesome-copilot", "source":"marketplace",
+                    "installedFrom":origin, "enabled":true
+                })
+            })
+            .collect();
+        fs::write(fixture.path().join("after.json"), json!(rows).to_string()).unwrap();
+        assert_eq!(
+            plugin_apply(&session, request.clone()).status,
+            expected,
+            "installedFrom: {origins:?}"
+        );
+    }
 }
 
 #[test]
@@ -469,14 +616,25 @@ case "$*" in
     'plugin list --json') printf '%s\n' '[
         {"id":"known@ponytail","scope":"user","version":"1.0.0"},
         {"id":"unverified@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"elsewhere@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"candidate@ponytail","scope":"project","projectPath":"/some/other/project","version":"1.0.0"},
         {"id":"app@local","scope":"user","version":"1.0.0"}
     ]' ;;
-    'plugin list --json --available') printf '%s\n' '{"available":[
+    'plugin list --json --available') printf '%s\n' '{"installed":[
+        {"id":"known@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"unverified@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"elsewhere@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"candidate@ponytail","scope":"project","projectPath":"/some/other/project","version":"1.0.0"},
+        {"id":"app@local","scope":"user","version":"1.0.0"}
+    ],"available":[
         {"pluginId":"known@ponytail","marketplaceName":"ponytail","name":"known","source":"."},
         {"pluginId":"candidate@ponytail","marketplaceName":"ponytail","name":"candidate","source":"./plugins/candidate"},
         {"pluginId":"elsewhere@ponytail","marketplaceName":"ponytail","name":"elsewhere","source":{"source":"github","repo":"elsewhere/ponytail"}},
+        {"pluginId":"external@other","marketplaceName":"other","name":"external","source":{"source":"github","repo":"DietrichGebert/ponytail","sha":"0123456789abcdef0123456789abcdef01234567"}},
         {"pluginId":"same-name@local","marketplaceName":"local","name":"same-name","source":"."},
-        {"pluginId":"same-name@other","marketplaceName":"other","name":"same-name","source":"."}
+        {"pluginId":"same-name@other","marketplaceName":"other","name":"same-name","source":"."},
+        {"pluginId":"invalid-path@ponytail","marketplaceName":"ponytail","name":"invalid-path","source":"./../outside"},
+        {"pluginId":"pseudo@builtin","marketplaceName":"builtin","name":"pseudo","source":{"source":"github","repo":"DietrichGebert/ponytail"}}
     ]}' ;;
     *) exit 1 ;;
 esac
@@ -492,15 +650,348 @@ esac
         },
     );
     assert_eq!(result.status, PluginListStatus::Ready);
-    let [installed, candidate] = result.plugins.as_slice() else {
+    let [installed, candidate, external] = result.plugins.as_slice() else {
         panic!("expected exact installed and catalog rows: {result:?}")
     };
     assert_eq!(installed.id, "known@ponytail:user");
     assert_eq!(installed.installation, Some(PluginInstallation::Installed));
     assert!(installed.actions.is_empty());
     assert_eq!(candidate.id, "candidate@ponytail:user");
+    assert!(candidate.actions.is_empty());
+    assert!(candidate.revision.is_none());
+    assert_eq!(external.id, "external@other:user");
+    assert_eq!(external.actions, [PluginAction::Install]);
+}
+
+#[test]
+fn claude_verifies_explicit_catalog_sources_without_market_registration() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin marketplace list --json') printf '[]\n' ;;
+    'plugin list --json --available') /bin/cat "$HOME/catalog.json" ;;
+    'plugin install --json --scope user superpowers@anthropic-plugin-directory')
+        /bin/cp "$HOME/after.json" "$HOME/catalog.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let repository = Some("obra/superpowers".to_owned());
+    let discover = || {
+        plugins_discover(
+            &session,
+            PluginsDiscoverReq {
+                agent,
+                query: String::new(),
+                repository: repository.clone(),
+            },
+        )
+    };
+    let target = "superpowers@anthropic-plugin-directory";
+    let exact = "https://github.com/obra/superpowers.git";
+    let sha = "22f0b463e7a5e579904dd6211a520321035526f7";
+    let available = |id: &str, url: &str, sha: &str| {
+        json!({
+            "pluginId":id, "name":"Superpowers", "marketplaceName":"anthropic-plugin-directory",
+            "source":{"source":"url","url":url,"sha":sha}
+        })
+    };
+    let catalog = fixture.path().join("catalog.json");
+    fs::write(&catalog, r#"{"installed":[],"available":[]}"#).unwrap();
+    let empty = discover();
+    assert_eq!(empty.status, PluginListStatus::Ready);
+    assert!(empty.plugins.is_empty());
+    let before = json!({"installed":[],"available":[available(target, exact, sha)]}).to_string();
+    fs::write(&catalog, &before).unwrap();
+    let result = discover();
+    let [candidate] = result.plugins.as_slice() else {
+        panic!("expected the explicit catalog match: {result:?}");
+    };
+    assert_eq!(candidate.id, format!("{target}:user"));
     assert_eq!(candidate.actions, [PluginAction::Install]);
-    assert!(candidate.revision.is_some());
+    let request = PluginApplyReq {
+        agent,
+        id: candidate.id.clone(),
+        action: PluginAction::Install,
+        revision: candidate.revision.clone(),
+        repository: repository.clone(),
+    };
+    for (after, installed_sha, expected) in [
+        (json!([]), Some(sha), PluginApplyStatus::Applied),
+        (
+            json!([available(
+                target,
+                "https://github.com/other/superpowers.git",
+                sha
+            )]),
+            Some(sha),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([available(
+                "unrelated@anthropic-plugin-directory",
+                exact,
+                sha
+            )]),
+            None,
+            PluginApplyStatus::Error,
+        ),
+        (json!([]), None, PluginApplyStatus::Error),
+        (json!([]), Some("22f0b46"), PluginApplyStatus::Error),
+        (
+            json!([]),
+            Some("0123456789abcdef0123456789abcdef01234567"),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([available(target, exact, sha)]),
+            Some(sha),
+            PluginApplyStatus::Applied,
+        ),
+    ] {
+        fs::write(&catalog, &before).unwrap();
+        fs::write(
+            fixture.path().join("after.json"),
+            json!({
+                "installed":[{
+                    "id":target,"scope":"user","version":"7.0.2","enabled":true,"gitCommitSha":installed_sha
+                }],
+                "available":after
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let result = plugin_apply(&session, request.clone());
+        assert_eq!(
+            result.status, expected,
+            "{after}, {installed_sha:?}: {result:?}"
+        );
+    }
+    let result = discover();
+    let [installed] = result.plugins.as_slice() else {
+        panic!("expected the verified installed entry: {result:?}");
+    };
+    assert_eq!(installed.id, request.id);
+    assert_eq!(installed.installation, Some(PluginInstallation::Installed));
+    assert!(installed.actions.is_empty());
+    fs::write(
+        &catalog,
+        json!({"installed":[],"available":[available(target, exact, "22f0b46")]}).to_string(),
+    )
+    .unwrap();
+    let result = discover();
+    let [unpinned] = result.plugins.as_slice() else {
+        panic!("expected the verified source without install confirmation: {result:?}");
+    };
+    assert_eq!(unpinned.id, request.id);
+    assert!(unpinned.actions.is_empty());
+    assert!(unpinned.revision.is_none());
+    fs::write(&catalog, "unreadable").unwrap();
+    assert_eq!(discover().status, PluginListStatus::Error);
+}
+
+#[test]
+fn claude_corroborates_an_omitted_installed_target_with_its_marketplace_manifest() {
+    let fixture = TempDir::new().unwrap();
+    let profile = fixture.path().join("custom-claude-profile");
+    let market = profile.join("plugins/marketplaces/fixture");
+    let manifest = market.join(".claude-plugin/marketplace.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin marketplace list --json') /bin/cat "$HOME/markets.json" ;;
+    'plugin list --json') /bin/cat "$HOME/installed.json" ;;
+    'plugin list --json --available') /bin/cat "$HOME/catalog.json" ;;
+    'plugin install --json --scope user alpha@fixture')
+        /bin/cp "$HOME/after-manifest.json" "$CLAUDE_CONFIG_DIR/plugins/marketplaces/fixture/.claude-plugin/marketplace.json" &&
+        /bin/cp "$HOME/after.json" "$HOME/catalog.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    )
+    .with("CLAUDE_CONFIG_DIR", &profile);
+    fs::write(
+        fixture.path().join("markets.json"),
+        json!([{
+            "name":"fixture","source":"github","repo":"example/fixture","installLocation":market
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let installed = json!([{
+        "id":"alpha@fixture","scope":"user","version":"1.0.0","enabled":false,
+        "installPath":profile.join("plugins/cache/fixture/alpha/1.0.0")
+    }]);
+    fs::write(fixture.path().join("installed.json"), installed.to_string()).unwrap();
+    let exact = json!({"name":"alpha","source":"./alpha"});
+    let before_manifest = json!({"name":"fixture","plugins":[exact]}).to_string();
+    fs::write(&manifest, &before_manifest).unwrap();
+    let elsewhere = json!({"source":"url","url":"https://github.com/other/fixture.git"});
+    let catalog = fixture.path().join("catalog.json");
+    let before = json!({"installed":[],"available":[{
+        "pluginId":"alpha@fixture","marketplaceName":"fixture","name":"alpha","source":"./alpha"
+    }]})
+    .to_string();
+    fs::write(&catalog, &before).unwrap();
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let repository = Some("example/fixture".to_owned());
+    let discover = || {
+        plugins_discover(
+            &session,
+            PluginsDiscoverReq {
+                agent,
+                query: String::new(),
+                repository: repository.clone(),
+            },
+        )
+    };
+    let result = discover();
+    let [candidate] = result.plugins.as_slice() else {
+        panic!("expected the relative catalog match: {result:?}");
+    };
+    assert_eq!(candidate.id, "alpha@fixture:user");
+    let request = PluginApplyReq {
+        agent,
+        id: candidate.id.clone(),
+        action: PluginAction::Install,
+        revision: candidate.revision.clone(),
+        repository: repository.clone(),
+    };
+    for (plugins, catalog_rows, expected) in [
+        (
+            json!([{"name":"alpha","source":elsewhere},{"name":"sibling","source":"./sibling"}]),
+            json!([]),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([{"name":"sibling","source":"./sibling"}]),
+            json!([]),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([exact, {"name":"alpha","source":elsewhere}]),
+            json!([]),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([exact]),
+            json!([{
+                "pluginId":"alpha@fixture","marketplaceName":"fixture","name":"alpha","source":elsewhere
+            }]),
+            PluginApplyStatus::Error,
+        ),
+        (json!([exact]), json!([]), PluginApplyStatus::Applied),
+    ] {
+        fs::write(&catalog, &before).unwrap();
+        fs::write(&manifest, &before_manifest).unwrap();
+        fs::write(
+            fixture.path().join("after-manifest.json"),
+            json!({"name":"fixture","plugins":plugins}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            fixture.path().join("after.json"),
+            json!({"installed":installed,"available":catalog_rows}).to_string(),
+        )
+        .unwrap();
+        let result = plugin_apply(&session, request.clone());
+        assert_eq!(result.status, expected, "{plugins}: {result:?}");
+        assert_ne!(fs::read_to_string(&catalog).unwrap(), before);
+    }
+    let result = discover();
+    let [installed] = result.plugins.as_slice() else {
+        panic!("expected the manifest-verified installed entry: {result:?}");
+    };
+    assert_eq!(installed.id, request.id);
+    assert_eq!(installed.installation, Some(PluginInstallation::Installed));
+    assert_eq!(installed.enabled, Some(false));
+    assert!(installed.actions.is_empty());
+
+    let outside = fixture.path().join("outside-marketplace.json");
+    fs::rename(&manifest, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, manifest).unwrap();
+    let unverifiable = discover();
+    assert_eq!(unverifiable.status, PluginListStatus::Ready);
+    assert!(unverifiable.plugins.is_empty());
+}
+
+#[test]
+fn claude_catalog_withholds_user_installs_and_revalidates_scope_on_apply() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json --available') /bin/cat "$HOME/catalog.json" ;;
+    'plugin list --json') /bin/cat "$HOME/installed.json" ;;
+    'plugin install --json --scope user candidate@fixture')
+        printf '%s\n' '[{"id":"candidate@fixture","scope":"user","enabled":true}]' > "$HOME/installed.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let catalog = fixture.path().join("catalog.json");
+    let snapshot = |scope: &str| {
+        json!({
+            "installed":[
+                {"id":"existing@fixture","scope":"user"},
+                {"id":"candidate@fixture","scope":scope,"projectPath":"/some/other/project"}
+            ],
+            "available":[
+                {"pluginId":"existing@fixture","marketplaceName":"fixture","name":"Existing","source":"."},
+                {"pluginId":"candidate@fixture","marketplaceName":"fixture","name":"Candidate","source":"./candidate"}
+            ]
+        })
+        .to_string()
+    };
+    fs::write(&catalog, snapshot("project")).unwrap();
+    let result = plugins_discover(
+        &session,
+        PluginsDiscoverReq {
+            agent,
+            query: String::new(),
+            repository: None,
+        },
+    );
+    let [candidate] = result.plugins.as_slice() else {
+        panic!("expected only the user-installable candidate: {result:?}");
+    };
+    assert_eq!(candidate.id, "candidate@fixture:user");
+    assert_eq!(candidate.actions, [PluginAction::Install]);
+    let request = PluginApplyReq {
+        agent,
+        id: candidate.id.clone(),
+        action: PluginAction::Install,
+        revision: candidate.revision.clone(),
+        repository: None,
+    };
+    fs::write(&catalog, snapshot("user")).unwrap();
+    assert_eq!(
+        plugin_apply(&session, request.clone()).status,
+        PluginApplyStatus::Error
+    );
+    assert!(!fixture.path().join("installed.json").exists());
+
+    fs::write(&catalog, snapshot("local")).unwrap();
+    assert_eq!(
+        plugin_apply(&session, request).status,
+        PluginApplyStatus::Applied
+    );
 }
 
 #[test]
