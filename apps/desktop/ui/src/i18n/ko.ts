@@ -243,6 +243,7 @@ export const ko = {
   "Project preparation": "프로젝트 준비",
   "Prepare This Project": "이 프로젝트 준비",
   "Preparation: {state}": "준비: {state}",
+  "Using OAH's default settings": "OAH 기본 설정 사용",
   "Open Project Tools": "프로젝트 도구 열기",
   "Wiki": "위키",
   "Waiting": "대기",

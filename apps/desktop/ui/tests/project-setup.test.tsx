@@ -64,12 +64,12 @@ describe("Project preparation (standalone test transport)", () => {
       project_id: sampleProject.id,
       input: { request: { action: "setup", selected: null, today: sampleWiki.planSetup.today }, plan_id: sampleWiki.planSetup.plan_id },
     }]);
-    expect(titlebar()).toBe("…Preparation: Preparing…");
+    expect(titlebar()).toBe("…Preparing…");
     expect(maps.runs).toHaveLength(0);
     await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }));
     expect(maps.runs.map((run) => run.req)).toEqual([{ project_id: sampleProject.id, input: { action: "refresh" } }]);
     await emit(() => maps.done(0, true));
-    expect(titlebar()).toBe("✓Preparation: Prepared");
+    expect(titlebar()).toBe("✓Prepared");
     // Opening a project leaves the person where they were.
     expect(pageTitle()).toBe("Find Skills & Plugins");
     await click(document.querySelector<HTMLElement>(".prep-status")!);
@@ -97,7 +97,7 @@ describe("Project preparation (standalone test transport)", () => {
     expect(detail("impact-map")).toBe("The Impact Map was already current. Nothing was rebuilt.");
     expect(t.wikiPlanRequests).toEqual([]);
     expect(t.wikiApplyRequests).toEqual([]);
-    expect(titlebar()).toBe("✓Preparation: Prepared");
+    expect(titlebar()).toBe("✓Prepared");
   });
 
   it("never starts on mount, page changes, Check Again, a scan reread or a cancelled picker", async () => {
@@ -113,7 +113,7 @@ describe("Project preparation (standalone test transport)", () => {
     t.override.projectOpenDialog = async () => null;
     await click(projectButton());
     expect(autoCalls(t)).toEqual([]);
-    expect(titlebar()).toBe("○Preparation: Not prepared yet");
+    expect(titlebar()).toBe("○Not prepared yet");
     expect(status("wiki")).toBe("Waiting");
     // An explicit Prepare is the other way to start it.
     await click(button("Prepare This Project"));
@@ -153,7 +153,7 @@ describe("Project preparation (standalone test transport)", () => {
     expect(detail("wiki")).toBe("More than one folder looks like the wiki. Choose one in the wiki panel.");
     expect(status("impact-map")).toBe("Waiting");
     expect(detail("impact-map")).toBe("Waits until the wiki step is resolved.");
-    expect(titlebar()).toBe("!Preparation: Needs attention");
+    expect(titlebar()).toBe("!Needs attention");
     await click(button("Open the Wiki Panel"));
     const more = document.querySelector<HTMLDetailsElement>(".project-tools-more")!;
     expect(more.open).toBe(true);
@@ -305,7 +305,7 @@ describe("Project preparation (standalone test transport)", () => {
     }));
     expect(status("wiki")).toBe("Needs attention");
     expect(detail("wiki")).toBe("Setup did not finish. Files already written stay. Review what is left in the wiki panel.");
-    expect(titlebar()).toBe("!Preparation: Needs attention");
+    expect(titlebar()).toBe("!Needs attention");
     expect(button("Open the Wiki Panel")).toBeTruthy();
     expect(maps.runs).toHaveLength(0);
   });
@@ -346,7 +346,7 @@ describe("Project preparation (standalone test transport)", () => {
     expect(autoCalls(t)).toEqual(["start_impact_map"]);
     await emit(() => maps.done(1));
     expect(status("impact-map")).toBe("Complete");
-    expect(titlebar()).toBe("✓Preparation: Prepared");
+    expect(titlebar()).toBe("✓Prepared");
   });
 
   it("is honest about a plain folder and an empty Git repository, and stays usable", async () => {
@@ -357,7 +357,7 @@ describe("Project preparation (standalone test transport)", () => {
     await openApp(t);
     await click(projectButton());
     expect(maps.runs).toHaveLength(0);
-    expect(titlebar()).toBe("✓Preparation: Prepared without an Impact Map");
+    expect(titlebar()).toBe("✓Prepared without an Impact Map");
     await click(button("Project Tools"));
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("This folder is not a Git repository, so it has no Impact Map. The wiki works without one.");
@@ -376,7 +376,7 @@ describe("Project preparation (standalone test transport)", () => {
     await click(button("Project Tools"));
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("Make the first commit to build an Impact Map.");
-    expect(titlebar()).toBe("✓Preparation: Prepared without an Impact Map");
+    expect(titlebar()).toBe("✓Prepared without an Impact Map");
     expect(button("Try Again")).toBeTruthy();
   });
 
@@ -396,11 +396,11 @@ describe("Project preparation (standalone test transport)", () => {
     // A's late completion is not taken as this selection's, and A's map is never started.
     expect(maps.runs.map((run) => run.req.project_id)).toEqual([secondProject.id]);
     await emit(() => maps.done(0));
-    expect(titlebar()).toBe("✓Preparation: Prepared");
+    expect(titlebar()).toBe("✓Prepared");
     // Back on A without a pick (a scan reread reports A): its superseded run shows as stopped, not as complete.
     t.override.projectCurrent = async () => sampleProject;
     await emit(() => t.emitScan({ scope: "root", keys: [] }));
-    expect(titlebar()).toBe("○Preparation: Stopped");
+    expect(titlebar()).toBe("○Stopped");
     await click(button("Project Tools"));
     expect(status("wiki")).toBe("Waiting");
     expect(detail("wiki")).toBe("Stopped when another project was opened.");
@@ -454,6 +454,15 @@ describe("Project preparation (standalone test transport)", () => {
     expect(status("impact-map")).toBe("Complete");
   });
 
+  it("calls a project without its own settings file one that uses the defaults on Project Tools only", async () => {
+    const t = createFakeTransport({ project: { ...sampleProject, config: { state: "missing" } } });
+    await openApp(t);
+    await click(button("Project Tools"));
+    expect(document.querySelector(".project-card [data-config]")?.textContent).toBe("Using OAH's default settings");
+    await click(button("Team Workflow"));
+    expect(document.querySelector(".project-card [data-config]")?.textContent).toBe("No OAH settings file yet");
+  });
+
   it("shows the steps and the title bar status in Korean", async () => {
     const t = createFakeTransport();
     t.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "dark", quick_start_dismissed: true, language: "ko" } });
@@ -462,7 +471,8 @@ describe("Project preparation (standalone test transport)", () => {
     await openApp(t);
     await click(projectButton());
     await emit(() => maps.done(0, false));
-    expect(titlebar()).toBe("✓준비: 준비 완료");
+    expect(titlebar()).toBe("✓준비 완료");
+    expect(document.querySelector(".prep-status")?.getAttribute("aria-label")).toBe("준비: 준비 완료");
     await click(document.querySelector<HTMLElement>(".prep-status")!);
     expect(document.getElementById("project-prep-title")?.textContent).toBe("프로젝트 준비");
     expect(status("wiki")).toBe("완료");

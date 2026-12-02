@@ -100,9 +100,16 @@ export function PreparationStatus({ setup, projectId, onOpen }: { setup: Project
   const t = useT();
   const overall = overallOf(usePreparation(setup, projectId));
   return (
-    <button type="button" className="prep-status" data-prep={overall} onClick={onOpen} title={t("Open Project Tools")}>
+    <button
+      type="button"
+      className="prep-status"
+      data-prep={overall}
+      onClick={onOpen}
+      title={t("Open Project Tools")}
+      aria-label={t("Preparation: {state}", { state: t(OVERALL[overall]) })}
+    >
       <span className="prep-sign" aria-hidden="true">{OVERALL_SIGN[overall]}</span>
-      {t("Preparation: {state}", { state: t(OVERALL[overall]) })}
+      {t(OVERALL[overall])}
     </button>
   );
 }

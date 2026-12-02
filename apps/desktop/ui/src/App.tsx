@@ -323,7 +323,12 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               <p className="project-card-facts">
                 <span className="chip">{t(PROJECT_KIND[project.kind])}</span>
                 <code translate="no">{project.root}</code>
-                <span className="muted" data-config={project.config.state}>{t(CONFIG_STATE[project.config.state])}</span>
+                <span className="muted" data-config={project.config.state}>
+                  {/* On Project Tools a project without its own settings file runs on the defaults, which is fine there. */}
+                  {page === "project-tools" && project.config.state === "missing"
+                    ? t("Using OAH's default settings")
+                    : t(CONFIG_STATE[project.config.state])}
+                </span>
               </p>
               {project.config.state === "invalid" ? <ErrorBox error={project.config.error} /> : null}
             </section>
