@@ -6,9 +6,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::ErrorKind;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::path::Path;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const LIMIT: usize = 200;
+const PROJECT_SCOPE: &str = "project";
 const READ_FAILED: Problem = Problem::Failed("OpenCode’s plugin declarations could not be read.");
 const PASSIVE_NOTICE: &str = "These are OpenCode configuration declarations. Installation and enablement could not be verified without loading the plugin runtime.";
 
@@ -51,10 +56,8 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
     let mut known = Declarations::new();
     read_directory(&mut known, &global, "user")?;
     if let Some(project) = provider.selected_project() {
-        for name in ["opencode.json", "opencode.jsonc", "tui.json", "tui.jsonc"] {
-            read_file(&mut known, &project.join(name), "project")?;
-        }
-        read_directory(&mut known, &project.join(".opencode"), "project")?;
+        read_configs(&mut known, project, PROJECT_SCOPE)?;
+        read_directory(&mut known, &project.join(".opencode"), PROJECT_SCOPE)?;
     }
     if let Some(path) = env.non_empty("OPENCODE_CONFIG") {
         read_file(&mut known, &provider.directory().join(path), "profile")?;
@@ -94,11 +97,12 @@ fn read_directory(
     directory: &Path,
     scope: &'static str,
 ) -> Result<(), Problem> {
-    for name in ["opencode.json", "opencode.jsonc", "tui.json", "tui.jsonc"] {
-        read_file(known, &directory.join(name), scope)?;
-    }
+    read_configs(known, directory, scope)?;
     for name in ["plugin", "plugins"] {
         let folder = directory.join(name);
+        if scope == PROJECT_SCOPE && !project_directory_present(&folder)? {
+            continue;
+        }
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -138,7 +142,39 @@ fn read_directory(
     Ok(())
 }
 
+fn project_directory_present(path: &Path) -> Result<bool, Problem> {
+    // Inspect parents first because symlink_metadata only avoids following the last component.
+    let ancestors: Vec<_> = path.ancestors().collect();
+    for directory in ancestors.into_iter().rev() {
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => {
+                #[cfg(windows)]
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(READ_FAILED);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            _ => return Err(READ_FAILED),
+        }
+    }
+    Ok(true)
+}
+
+fn read_configs(
+    known: &mut Declarations,
+    directory: &Path,
+    scope: &'static str,
+) -> Result<(), Problem> {
+    for name in ["opencode.json", "opencode.jsonc", "tui.json", "tui.jsonc"] {
+        read_file(known, &directory.join(name), scope)?;
+    }
+    Ok(())
+}
+
 fn read_file(known: &mut Declarations, path: &Path, scope: &'static str) -> Result<(), Problem> {
+    if scope == PROJECT_SCOPE && !project_directory_present(path.parent().ok_or(READ_FAILED)?)? {
+        return Ok(());
+    }
     let Some(contents) = read_config(path).map_err(|_| READ_FAILED)? else {
         return Ok(());
     };

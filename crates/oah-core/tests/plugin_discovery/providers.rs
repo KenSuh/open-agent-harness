@@ -1,14 +1,15 @@
-use oah_core::app::{Session, plugin_apply, plugins_discover, plugins_installed};
+use oah_core::app::{Session, plugin_apply, plugins_discover, plugins_installed, project_open};
 use oah_core::config::AgentId;
 use oah_core::dto::{
-    AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginInstallation,
+    AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginInstallation, PluginListDto,
     PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
 };
 use oah_core::net::{RecordingTransport, Response};
 use oah_core::paths::Env;
+use oah_core::tasks::{CancelToken, NoProgress};
 use serde_json::json;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -56,31 +57,71 @@ esac
 #[test]
 fn opencode_reads_jsonc_and_local_declarations_without_starting_the_plugin_runtime() {
     let fixture = TempDir::new().unwrap();
-    let config = fixture.path().join("configured");
+    let root = fixture.path();
+    let config = root.join("configured");
+    let override_dir = root.join("config-link");
     fs::create_dir_all(config.join("plugins/local-tools")).unwrap();
+    symlink(&config, &override_dir).unwrap();
     fs::write(
         config.join("opencode.jsonc"),
         "{ // user configuration\n \"plugins\": [\"@example/format@1.2.3\",],\n}",
     )
     .unwrap();
-    let env = executable(fixture.path(), "opencode", "#!/bin/sh\nif [ \"$1\" = '--version' ]; then printf 'opencode v2.4.3\\n'; else printf started > \"$HOME/runtime-started\"; exit 1; fi\n")
-        .with("OPENCODE_CONFIG_DIR", &config);
-    let session = Session::new(env);
-    let result = plugins_installed(
-        &session,
-        PluginsInstalledReq {
-            agent: AgentIdDto(AgentId::Opencode),
-        },
-    );
+    fs::write(
+        config.join("profile.json"),
+        r#"{"plugin":["profile-file"]}"#,
+    )
+    .unwrap();
+    let project = root.join("project");
+    let project_config = project.join(".opencode");
+    fs::create_dir_all(project_config.join("plugin")).unwrap();
+    fs::create_dir(project_config.join("plugins")).unwrap();
+    fs::write(
+        project.join("opencode.json"),
+        r#"{"plugin":["root-addon"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        project_config.join("tui.jsonc"),
+        r#"{"plugin":["tui-addon"]}"#,
+    )
+    .unwrap();
+    fs::write(project_config.join("plugin/local.ts"), "// inert fixture").unwrap();
+    symlink(
+        config.join("plugins/local-tools"),
+        project_config.join("plugins/local-link"),
+    )
+    .unwrap();
+    let env = opencode_env(root)
+        .with("OPENCODE_CONFIG_DIR", &override_dir)
+        .with("OPENCODE_CONFIG", "../config-link/profile.json")
+        .with(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"plugin":["profile-inline"]}"#,
+        );
+
+    let result = opencode_project_inventory(env, &project);
+
     assert_eq!(result.status, PluginListStatus::Ready);
     assert!(result.message.is_some());
+    let mut declarations: Vec<_> = result
+        .plugins
+        .iter()
+        .map(|row| (row.scope.as_deref().unwrap(), row.name.as_str()))
+        .collect();
+    declarations.sort_unstable();
     assert_eq!(
-        result
-            .plugins
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>(),
-        ["local-tools", "@example/format"]
+        declarations,
+        [
+            ("profile", "profile-file"),
+            ("profile", "profile-inline"),
+            ("project", "local-link"),
+            ("project", "local.ts"),
+            ("project", "root-addon"),
+            ("project", "tui-addon"),
+            ("user", "@example/format"),
+            ("user", "local-tools"),
+        ]
     );
     assert!(
         result
@@ -91,7 +132,88 @@ fn opencode_reads_jsonc_and_local_declarations_without_starting_the_plugin_runti
                 && p.version.is_none()
                 && p.actions.is_empty())
     );
-    assert!(!fixture.path().join("runtime-started").exists());
+    assert!(!root.join("runtime-started").exists());
+}
+
+#[test]
+fn opencode_rejects_linked_project_declaration_directories() {
+    for relative in [".opencode", ".opencode/plugin", ".opencode/plugins"] {
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path();
+        let project = root.join("project");
+        let linked = project.join(relative);
+        fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(
+            outside.join("opencode.json"),
+            r#"{"plugin":["outside-addon"]}"#,
+        )
+        .unwrap();
+        fs::write(outside.join("outside.ts"), "// inert fixture").unwrap();
+        symlink(&outside, &linked).unwrap();
+
+        let result = opencode_project_inventory(opencode_env(root), &project);
+
+        assert_eq!(
+            result.status,
+            PluginListStatus::Error,
+            "{relative}: {result:?}"
+        );
+        assert!(result.plugins.is_empty(), "{relative}: {result:?}");
+    }
+}
+
+#[test]
+fn opencode_reads_project_root_config_when_declaration_directories_are_missing() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("opencode.json"),
+        r#"{"plugin":["root-addon"]}"#,
+    )
+    .unwrap();
+
+    let result = opencode_project_inventory(opencode_env(root), &project);
+
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
+    let [row] = result.plugins.as_slice() else {
+        panic!("expected one project plugin: {result:?}");
+    };
+    assert_eq!(row.name, "root-addon");
+    assert_eq!(row.scope.as_deref(), Some("project"));
+}
+
+fn opencode_env(root: &Path) -> Env {
+    write_executable(
+        &root.join("bin/git"),
+        "#!/bin/sh\nprintf 'fatal: not a git repository\\n' >&2\nexit 128\n",
+    );
+    executable(
+        root,
+        "opencode",
+        r#"#!/bin/sh
+if [ "$*" = '--version' ]; then
+    printf 'opencode v2.4.3\n'
+else
+    printf started > "$HOME/runtime-started"
+    exit 1
+fi
+"#,
+    )
+}
+
+fn opencode_project_inventory(env: Env, project: &Path) -> PluginListDto {
+    let session = Session::with_transport(env, Arc::new(RecordingTransport::new()));
+    project_open(&session.ctx(&CancelToken::new(), &NoProgress), project).unwrap();
+    plugins_installed(
+        &session,
+        PluginsInstalledReq {
+            agent: AgentIdDto(AgentId::Opencode),
+        },
+    )
 }
 
 #[test]
@@ -1141,9 +1263,6 @@ esac
 
 #[test]
 fn user_plugin_action_explains_when_the_open_project_pin_is_unverifiable() {
-    use oah_core::app::project_open;
-    use oah_core::tasks::{CancelToken, NoProgress};
-
     let fixture = TempDir::new().unwrap();
     let env = executable(
         fixture.path(),
