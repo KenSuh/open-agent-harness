@@ -1,0 +1,632 @@
+// 한국어: 플러그인 관리와 플러그인 찾기 — 일곱 에이전트 고정 순서로 고른 에이전트의 실제 플러그인 목록·카탈로그 검색을 보여 주고, 설치·켜기·끄기·업데이트·제거는 확인을 받은 뒤 그 에이전트의 지원 방식으로만 요청하고 목록을 다시 읽는다.
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { AgentId, AgentStatusDto, ErrorDto } from "./contract";
+import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
+import { placed } from "./explore";
+import { CoreText, useI18n, useT, type Locale, type MessageId } from "./i18n";
+import type { PluginAction, PluginApplyDto, PluginDto, PluginListDto, PluginListStatus } from "./pluginContract";
+import { toErrorDto, type Transport } from "./transport/types";
+
+function clock(locale: Locale, at: number): string {
+  return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(at);
+}
+
+/** The agent to start with: the one asked for, else the first installed one in the fixed order, else the first. */
+export function firstAgent(agents: readonly AgentStatusDto[], wanted?: AgentId): AgentId {
+  if (wanted) return wanted;
+  return AGENT_ORDER.find((id) => agents.some((agent) => agent.id === id && agent.installed)) ?? AGENT_ORDER[0]!;
+}
+
+/** The seven agents in their fixed order, one pressed. An agent the roster found missing says so in text. */
+export function AgentPicker({
+  label,
+  selected,
+  agents,
+  disabled,
+  onSelect,
+}: {
+  label: string;
+  selected: AgentId;
+  agents: readonly AgentStatusDto[];
+  disabled?: boolean;
+  onSelect: (agent: AgentId) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="installed-filters agent-picker" role="group" aria-label={label}>
+      {AGENT_ORDER.map((id) => {
+        const status = agents.find((agent) => agent.id === id);
+        const missing = status !== undefined && !status.installed;
+        return (
+          <button key={id} type="button" data-agent={id} aria-pressed={selected === id} disabled={disabled} onClick={() => onSelect(id)}>
+            <span translate="no">{AGENT_LABELS[id]}</span>
+            {missing ? <span className="agent-picker-note"> · {t("not installed")}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const ACTION_BUTTON: Record<PluginAction, MessageId> = {
+  install: "Install…",
+  enable: "Turn on…",
+  disable: "Turn off…",
+  update: "Update…",
+  remove: "Remove…",
+};
+
+const ACTION_CONFIRM: Record<PluginAction, MessageId> = {
+  install: "Install",
+  enable: "Turn on",
+  disable: "Turn off",
+  update: "Update",
+  remove: "Remove",
+};
+
+const ACTION_QUESTION: Record<PluginAction, MessageId> = {
+  install: "Install {name} for {agent}?",
+  enable: "Turn on {name} in {agent}?",
+  disable: "Turn off {name} in {agent}?",
+  update: "Update {name} in {agent}?",
+  remove: "Remove {name} from {agent}?",
+};
+
+const OUTCOME: Record<PluginApplyDto["status"], MessageId> = {
+  applied: "{agent} applied the change.",
+  unchanged: "Nothing changed: {agent} reports it was already that way.",
+  unsupported: "{agent} does not support this action through OAH. Nothing was changed.",
+  unavailable: "{agent} cannot be asked right now. Nothing was changed.",
+  error: "{agent} reported an error. Check the plugin list below.",
+};
+
+const KNOWN_SCOPE: Readonly<Record<string, MessageId>> = { user: "User", project: "Project" };
+
+function Scope({ scope }: { scope: string | null }) {
+  const t = useT();
+  if (scope === null) return <>{t("Not reported")}</>;
+  const id = Object.hasOwn(KNOWN_SCOPE, scope) ? KNOWN_SCOPE[scope] : undefined;
+  return id ? <>{t(id)}</> : <span translate="no">{scope}</span>;
+}
+
+/** Enablement as words beside its mark, never colour alone. */
+function Enabled({ enabled }: { enabled: boolean | null }) {
+  const t = useT();
+  if (enabled === null) return <span className="plugin-state" data-enabled="unknown">{t("Not reported")}</span>;
+  return (
+    <span className={enabled ? "plugin-state status-ok" : "plugin-state"} data-enabled={enabled ? "on" : "off"}>
+      <span aria-hidden="true">{enabled ? "● " : "○ "}</span>
+      {enabled ? t("On") : t("Off")}
+    </span>
+  );
+}
+
+type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string | null };
+
+function PluginConfirm({
+  plugin,
+  agent,
+  action,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  plugin: PluginDto;
+  agent: AgentId;
+  action: PluginAction;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelRef.current?.focus();
+  }, []);
+  return (
+    <div className="plugin-confirm" role="group" aria-label={t("Confirm plugin action")}>
+      <p>
+        <strong>{placed(t, ACTION_QUESTION[action], { name: plugin.name, agent: AGENT_LABELS[agent] })}</strong>
+      </p>
+      <p className="muted">{placed(t, "OAH asks {agent} to do this with its own plugin command. Nothing else is changed.", { agent: AGENT_LABELS[agent] })}</p>
+      <div className="plugin-actions">
+        <button type="button" className={action === "remove" ? "skill-remove" : "tool-save"} disabled={busy} onClick={onConfirm}>
+          {busy ? t("Applying…") : t(ACTION_CONFIRM[action])}
+        </button>
+        <button type="button" ref={cancelRef} disabled={busy} onClick={onCancel}>
+          {t("Cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PluginRow({
+  plugin,
+  agent,
+  catalog,
+  pending,
+  busy,
+  onAsk,
+  onConfirm,
+  onCancel,
+}: {
+  plugin: PluginDto;
+  agent: AgentId;
+  /** A catalog result: installation is not known from the row, and only install is offered. */
+  catalog: boolean;
+  pending: Pending | null;
+  busy: boolean;
+  onAsk: (pending: Pending) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const nameId = useId();
+  const actions = plugin.actions.filter((action) => (catalog ? action === "install" : action !== "install"));
+  const asking = pending !== null && pending.id === plugin.id ? pending : null;
+  return (
+    <li className="agent-card plugin-row" data-plugin={plugin.id}>
+      <div className="installed-heading">
+        <strong id={nameId} translate="no">
+          {plugin.name}
+        </strong>
+        {plugin.id !== plugin.name ? <code className="muted">{plugin.id}</code> : null}
+      </div>
+      {plugin.description ? <p className="plugin-description" translate="no">{plugin.description}</p> : null}
+      <dl className="agent-facts plugin-facts">
+        {catalog ? null : (
+          <>
+            <dt>{t("Installed")}</dt>
+            <dd data-installed="">{t("Yes")}</dd>
+            <dt>{t("Enabled")}</dt>
+            <dd>
+              <Enabled enabled={plugin.enabled} />
+            </dd>
+          </>
+        )}
+        <dt>{t("Version")}</dt>
+        <dd>{plugin.version ? <span translate="no">{plugin.version}</span> : t("Not reported")}</dd>
+        <dt>{t("Source")}</dt>
+        <dd>{plugin.source ? <span translate="no">{plugin.source}</span> : t("Not reported")}</dd>
+        <dt>{t("Scope")}</dt>
+        <dd>
+          <Scope scope={plugin.scope} />
+        </dd>
+      </dl>
+      {asking ? (
+        <PluginConfirm plugin={plugin} agent={agent} action={asking.action} busy={busy} onConfirm={onConfirm} onCancel={onCancel} />
+      ) : actions.length > 0 ? (
+        <div className="plugin-actions">
+          {actions.map((action) => (
+            <button
+              key={action}
+              type="button"
+              data-action={action}
+              aria-describedby={nameId}
+              className={action === "remove" ? "skill-remove" : undefined}
+              disabled={busy}
+              onClick={() => onAsk({ id: plugin.id, action, revision: plugin.revision ?? null })}
+            >
+              {t(ACTION_BUTTON[action])}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="muted plugin-no-actions">
+          {catalog
+            ? placed(t, "{agent} offers no install of this plugin through OAH.", { agent: AGENT_LABELS[agent] })
+            : placed(t, "{agent} offers no changes to this plugin through OAH.", { agent: AGENT_LABELS[agent] })}
+        </p>
+      )}
+    </li>
+  );
+}
+
+type Read =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly value: PluginListDto; readonly readAt: number }
+  | { readonly status: "failed"; readonly error: ErrorDto };
+
+type Outcome =
+  | { readonly agent: AgentId; readonly name: string; readonly action: PluginAction; readonly kind: "answer"; readonly answer: PluginApplyDto }
+  | { readonly agent: AgentId; readonly name: string; readonly action: PluginAction; readonly kind: "failed"; readonly error: ErrorDto };
+
+function ErrorLines({ error, onRetry }: { error: ErrorDto; onRetry?: () => void }) {
+  const t = useT();
+  return (
+    <div className="error-box" role="alert">
+      <strong translate="no">{error.code}</strong>
+      <p>
+        <CoreText text={error.message} />
+      </p>
+      {error.hint ? (
+        <p className="muted">
+          <CoreText text={error.hint} />
+        </p>
+      ) : null}
+      {onRetry ? (
+        <button type="button" onClick={onRetry}>
+          {t("Retry")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function OutcomeLine({ outcome }: { outcome: Outcome }) {
+  const t = useT();
+  const agent = AGENT_LABELS[outcome.agent];
+  if (outcome.kind === "failed") {
+    return (
+      <div className="error-box" data-outcome="failed">
+        <p>{placed(t, "{agent} could not be asked to change {name}.", { agent, name: outcome.name })}</p>
+        <p>
+          <strong translate="no">{outcome.error.code}</strong> <CoreText text={outcome.error.message} />
+        </p>
+      </div>
+    );
+  }
+  const { status, message } = outcome.answer;
+  const bad = status === "error" || status === "unsupported" || status === "unavailable";
+  return (
+    <div className={bad ? "notice notice-warning plugin-outcome" : "notice plugin-outcome"} data-outcome={status}>
+      <p>
+        <strong translate="no">{outcome.name}</strong> {placed(t, OUTCOME[status], { agent })}
+      </p>
+      {message ? (
+        <p className="muted">
+          <CoreText text={message} />
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** What a read told about one agent: words for each list status, so empty, unsupported and failed never look alike. */
+function ListState({
+  agent,
+  read,
+  catalog,
+  onRetry,
+  onFind,
+}: {
+  agent: AgentId;
+  read: Read;
+  catalog: boolean;
+  onRetry: () => void;
+  onFind?: () => void;
+}) {
+  const t = useT();
+  const name = AGENT_LABELS[agent];
+  if (read.status === "loading") return null;
+  if (read.status === "failed") return <ErrorLines error={read.error} onRetry={onRetry} />;
+  const { status, message, plugins } = read.value;
+  const note = message ? (
+    <p className="muted">
+      <CoreText text={message} />
+    </p>
+  ) : null;
+  const STATE: Record<Exclude<PluginListStatus, "ready">, MessageId> = catalog
+    ? {
+        unsupported: "OAH has no verified way to search {agent}'s plugin catalog.",
+        unavailable: "{agent}'s plugin catalog cannot be searched right now.",
+        error: "Searching {agent}'s plugin catalog failed.",
+      }
+    : {
+        unsupported: "OAH has no verified way to read {agent}'s plugins.",
+        unavailable: "{agent}'s plugins cannot be read right now.",
+        error: "Reading {agent}'s plugins failed.",
+      };
+  if (status === "error") {
+    return (
+      <div className="error-box" role="alert" data-list-state="error">
+        <p>{placed(t, STATE.error, { agent: name })}</p>
+        {note}
+        <button type="button" onClick={onRetry}>
+          {t("Retry")}
+        </button>
+      </div>
+    );
+  }
+  if (status !== "ready") {
+    return (
+      <div className="notice" data-list-state={status}>
+        <p>{placed(t, STATE[status], { agent: name })}</p>
+        {note}
+      </div>
+    );
+  }
+  if (plugins.length > 0) return note;
+  return (
+    <div className="empty-state" data-list-state="empty">
+      <p className="empty" role="status">
+        {catalog ? placed(t, "{agent}'s catalog has no plugins that match.", { agent: name }) : placed(t, "{agent} reports no installed plugins.", { agent: name })}
+      </p>
+      {note}
+      {onFind ? (
+        <button type="button" onClick={onFind}>
+          {t("Find plugins")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read. */
+function usePluginApply(transport: Transport, agent: AgentId, after: () => void) {
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const ask = (next: Pending) => {
+    setOutcome(null);
+    setPending(next);
+  };
+  const cancel = () => setPending(null);
+  const confirm = (plugin: PluginDto) => {
+    if (pending === null || busy) return;
+    const sent = pending;
+    setBusy(true);
+    transport.pluginApply({ agent, id: sent.id, action: sent.action, revision: sent.revision }).then(
+      (answer) => setOutcome({ agent, name: plugin.name, action: sent.action, kind: "answer", answer }),
+      (error: unknown) => setOutcome({ agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) }),
+    ).finally(() => {
+      setBusy(false);
+      setPending(null);
+      after();
+    });
+  };
+  return { pending, busy, outcome, ask, cancel, confirm, clearOutcome: () => setOutcome(null) };
+}
+
+/** Plugin management: the chosen agent's real plugin inventory, its state, and confirmed actions. */
+export function PluginManagement({
+  transport,
+  agents,
+  initialAgent,
+  onFindPlugins,
+}: {
+  transport: Transport;
+  agents: readonly AgentStatusDto[];
+  initialAgent?: AgentId;
+  onFindPlugins: (agent: AgentId) => void;
+}) {
+  const { t, locale } = useI18n();
+  const [agent, setAgent] = useState<AgentId>(() => firstAgent(agents, initialAgent));
+  const [reads, setReads] = useState<Partial<Record<AgentId, Read>>>({});
+  const [attempt, setAttempt] = useState(0);
+  const [reading, setReading] = useState(false);
+  const reread = () => setAttempt((n) => n + 1);
+  const apply = usePluginApply(transport, agent, reread);
+
+  useEffect(() => {
+    let current = true;
+    setReading(true);
+    setReads((previous) => (previous[agent] ? previous : { ...previous, [agent]: { status: "loading" } }));
+    transport.pluginsInstalled({ agent }).then(
+      (value) => {
+        if (!current) return;
+        setReading(false);
+        setReads((previous) => ({ ...previous, [agent]: { status: "ready", value, readAt: Date.now() } }));
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setReading(false);
+        setReads((previous) => ({ ...previous, [agent]: { status: "failed", error: toErrorDto(error) } }));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [transport, agent, attempt]);
+
+  const read: Read = reads[agent] ?? { status: "loading" };
+  const plugins = read.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
+  const name = AGENT_LABELS[agent];
+  const choose = (next: AgentId) => {
+    if (next === agent) return;
+    apply.cancel();
+    apply.clearOutcome();
+    setAgent(next);
+  };
+
+  return (
+    <div className="installed plugins" data-agent={agent}>
+      <div className="installed-controls">
+        <p className="muted">{t("Plugins that each agent manages itself, read from the agent. Choose an agent.")}</p>
+        <div className="plugin-actions">
+          <button type="button" onClick={() => onFindPlugins(agent)}>
+            {t("Find plugins")}
+          </button>
+          <button type="button" onClick={reread} disabled={reading || apply.busy}>
+            {t("Read again")}
+          </button>
+        </div>
+      </div>
+      <AgentPicker label={t("Show plugins of one agent")} selected={agent} agents={agents} disabled={apply.busy} onSelect={choose} />
+      <div className="apply-status" role="status" aria-live="polite" aria-atomic="true">
+        {reading ? <p className="muted">{placed(t, "Reading {agent} plugins…", { agent: name })}</p> : null}
+        {!reading && read.status === "ready" ? (
+          <p className="muted" data-read-at="">
+            {placed(t, "{agent} plugin list read at {time}.", { agent: name, time: clock(locale, read.readAt) })}
+          </p>
+        ) : null}
+      </div>
+      {apply.outcome && apply.outcome.agent === agent ? <OutcomeLine outcome={apply.outcome} /> : null}
+      <ListState agent={agent} read={read} catalog={false} onRetry={reread} onFind={() => onFindPlugins(agent)} />
+      {plugins.length > 0 ? (
+        <ul className="installed-list" aria-label={t("Installed plugins of {agent}", { agent: name })}>
+          {plugins.map((plugin) => (
+            <PluginRow
+              key={plugin.id}
+              plugin={plugin}
+              agent={agent}
+              catalog={false}
+              pending={apply.pending}
+              busy={apply.busy}
+              onAsk={apply.ask}
+              onConfirm={() => apply.confirm(plugin)}
+              onCancel={apply.cancel}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** What the app has seen each provider do, in words: nothing is claimed before the provider answered. */
+function ProviderCapabilities({ agent, search }: { agent: AgentId; search: Read | undefined }) {
+  const t = useT();
+  const name = AGENT_LABELS[agent];
+  let searchText: ReactNode;
+  if (search === undefined || search.status === "loading") {
+    searchText = placed(t, "Not checked yet. Search to see whether OAH can search {agent}'s catalog.", { agent: name });
+  } else if (search.status === "failed") {
+    searchText = t("The last search failed before the agent answered.");
+  } else {
+    const STATUS: Record<PluginListStatus, MessageId> = {
+      ready: "Supported: results come from {agent}'s own catalog.",
+      unsupported: "Not supported: OAH has no verified way to search it.",
+      unavailable: "Unavailable now: {agent} could not be asked.",
+      error: "The agent answered with an error.",
+    };
+    searchText = placed(t, STATUS[search.value.status], { agent: name });
+  }
+  const offered = search?.status === "ready" ? search.value.plugins.filter((plugin) => plugin.actions.includes("install")).length : null;
+  return (
+    <dl className="agent-facts provider-capabilities" aria-label={t("What OAH can do with {agent} plugins", { agent: name })}>
+      <dt>{t("Catalog search")}</dt>
+      <dd data-capability="search">{searchText}</dd>
+      <dt>{t("Install from OAH")}</dt>
+      <dd data-capability="install">
+        {offered === null
+          ? t("Shown per result after a search.")
+          : offered > 0
+            ? placed(t, "Offered for {count} of these results, each after a confirmation.", { count: offered })
+            : t("Not offered for these results.")}
+      </dd>
+      <dt>{t("Management")}</dt>
+      <dd>{placed(t, "Turning plugins on or off, updating and removing them happen in Plugin Management, as {agent} allows.", { agent: name })}</dd>
+    </dl>
+  );
+}
+
+/** Plugin discovery: search one agent's own catalog, see where each result comes from, install only after confirming. */
+export function PluginDiscovery({
+  transport,
+  agents,
+  initialAgent,
+  onOpenManagement,
+}: {
+  transport: Transport;
+  agents: readonly AgentStatusDto[];
+  initialAgent?: AgentId;
+  onOpenManagement: (agent: AgentId) => void;
+}) {
+  const t = useT();
+  const [agent, setAgent] = useState<AgentId>(() => firstAgent(agents, initialAgent));
+  const [input, setInput] = useState("");
+  const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; read: Read }>>>({});
+  const tokens = useRef(0);
+  const inputId = useId();
+  const hintId = useId();
+  const name = AGENT_LABELS[agent];
+
+  const search = (target: AgentId, query: string) => {
+    const token = ++tokens.current;
+    setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "loading" } } }));
+    transport.pluginsDiscover({ agent: target, query }).then(
+      (value) => {
+        if (tokens.current === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "ready", value, readAt: Date.now() } } }));
+      },
+      (error: unknown) => {
+        if (tokens.current === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "failed", error: toErrorDto(error) } } }));
+      },
+    );
+  };
+  const current = searches[agent];
+  const apply = usePluginApply(transport, agent, () => {
+    if (current) search(agent, current.query);
+  });
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    apply.clearOutcome();
+    search(agent, input.trim());
+  };
+  const choose = (next: AgentId) => {
+    if (next === agent) return;
+    apply.cancel();
+    apply.clearOutcome();
+    setAgent(next);
+  };
+  const results = current?.read.status === "ready" && current.read.value.status === "ready" ? current.read.value.plugins : [];
+  const searching = current?.read.status === "loading";
+  const installed = apply.outcome?.agent === agent && apply.outcome.kind === "answer" && apply.outcome.action === "install" &&
+    (apply.outcome.answer.status === "applied" || apply.outcome.answer.status === "unchanged");
+
+  return (
+    <div className="plugin-discovery" data-agent={agent}>
+      <AgentPicker label={t("Search the plugins of one agent")} selected={agent} agents={agents} disabled={apply.busy} onSelect={choose} />
+      <ProviderCapabilities agent={agent} search={current?.read} />
+      <form className="review-form" aria-label={t("Search {agent} plugins", { agent: name })} onSubmit={onSubmit} noValidate>
+        <label htmlFor={inputId}>{placed(t, "Search {agent}'s plugin catalog", { agent: name })}</label>
+        <div className="review-form-row">
+          <input
+            id={inputId}
+            type="search"
+            value={input}
+            placeholder={t("Plugin name or keyword")}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            aria-describedby={hintId}
+            onChange={(event) => setInput(event.target.value)}
+          />
+          <button type="submit" disabled={searching || apply.busy}>
+            {searching ? t("Searching…") : t("Search")}
+          </button>
+        </div>
+        <p id={hintId} className="muted">
+          {t("Searching only reads the agent's catalog. Installing needs a separate confirmation.")}
+        </p>
+      </form>
+      <div className="apply-status" role="status" aria-live="polite" aria-atomic="true">
+        {searching ? <p className="muted">{placed(t, "Searching {agent}'s catalog…", { agent: name })}</p> : null}
+        {!searching && current?.read.status === "ready" && current.read.value.status === "ready" ? (
+          <p className="muted" data-result-count="">
+            {placed(t, "{count} results from {agent}'s catalog.", { count: results.length, agent: name })}
+          </p>
+        ) : null}
+      </div>
+      {apply.outcome && apply.outcome.agent === agent ? <OutcomeLine outcome={apply.outcome} /> : null}
+      {installed ? (
+        <button type="button" className="link-button" onClick={() => onOpenManagement(agent)}>
+          {placed(t, "See {agent} plugins in Plugin Management", { agent: name })}
+        </button>
+      ) : null}
+      {current ? (
+        <ListState agent={agent} read={current.read} catalog onRetry={() => search(agent, current.query)} />
+      ) : (
+        <p className="empty">{placed(t, "Search {agent}'s catalog to see plugins. Nothing to show yet.", { agent: name })}</p>
+      )}
+      {results.length > 0 ? (
+        <ul className="installed-list" aria-label={t("Plugins found in {agent}'s catalog", { agent: name })}>
+          {results.map((plugin) => (
+            <PluginRow
+              key={plugin.id}
+              plugin={plugin}
+              agent={agent}
+              catalog
+              pending={apply.pending}
+              busy={apply.busy}
+              onAsk={apply.ask}
+              onConfirm={() => apply.confirm(plugin)}
+              onCancel={apply.cancel}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

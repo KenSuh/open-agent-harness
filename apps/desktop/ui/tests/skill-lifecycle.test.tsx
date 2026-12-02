@@ -91,7 +91,7 @@ it("registers a pasted GitHub SKILL.md link only after showing the reviewed sour
   };
 
   await mount(<App transport={t} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
   await click(button("Manage…"));
   await click(button("Register Git source"));
   const input = document.querySelector<HTMLInputElement>('.installed input[aria-invalid]')!;
@@ -250,7 +250,7 @@ async function installedApp() {
   let inventory = rows;
   t.override.skillsInstalled = async () => inventory;
   await mount(<App transport={t} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
   return { t, setInventory: (next: InstalledSkillDto[]) => (inventory = next) };
 }
 
@@ -421,12 +421,12 @@ describe("C2 guards: write lock above the views (G31)", () => {
     t.override.applyProjectSkill = () => pending.promise;
     await review(t, pass);
     await click(button("Confirm install"));
-    await click(button("Installed"));
+    await click(button("Skill Management"));
     const before = reads;
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
     expect(reads).toBeGreaterThan(before);
     expect(document.querySelector(".toast")?.textContent).toContain("installed");
-    await click(button("Explore"));
+    await click(button("Find Skills & Plugins"));
     expect(button("Confirm install").disabled).toBe(true);
     expect(t.applyRequests).toHaveLength(1);
   });
@@ -814,7 +814,7 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     t.override.skillsInstalled = async () => status === "unchanged" ? [updatedRow] : [];
     await review(t, pass);
     await click(button("Confirm install"));
-    await click(button("Installed"));
+    await click(button("Skill Management"));
 
     t.override.skillsInstalled = async () => [updatedRow];
     await emit(() => pending.resolve({ status, review_id: "rec-new" }));
@@ -833,8 +833,8 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     await click(button("Confirm install"));
     expect(alertText()).toContain(retryable.code);
 
-    await click(button("Installed"));
-    await click(button("Explore"));
+    await click(button("Skill Management"));
+    await click(button("Find Skills & Plugins"));
     expect(panel()?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
     t.override.applyProjectSkill = undefined;
     await click(button("Confirm install"));
@@ -897,7 +897,7 @@ describe("C2/C5/C6 guards from review R2 (G32 G35 G37)", () => {
     t.override.projectOpenDialog = async () => otherProject;
     await click(projectButton());
     t.override.skillsInstalled = async () => [bRow];
-    await click(button("Installed"));
+    await click(button("Skill Management"));
     expect(document.querySelector('[data-skill="b-only"]')).not.toBeNull();
 
     t.override.projectOpenDialog = async () => sampleProject;
@@ -938,7 +938,7 @@ describe("C2/C5/C6 guards from review R3 (G32 G35 G37)", () => {
     let inventory = initial;
     t.override.skillsInstalled = async () => inventory;
     await mount(<App transport={t} />);
-    if (page === "Installed") await click(button("Installed"));
+    if (page === "Installed") await click(button("Skill Management"));
     return { t, setRows: (next: InstalledSkillDto[]) => (inventory = next) };
   }
 
@@ -1035,8 +1035,8 @@ describe("C2/C5/C6 guards from review R3 (G32 G35 G37)", () => {
     await click(checkbox());
     expect(checkbox().checked).toBe(false);
     expect(button("Confirm install").disabled).toBe(true);
-    await click(button("Installed"));
-    await click(button("Explore"));
+    await click(button("Skill Management"));
+    await click(button("Find Skills & Plugins"));
     const retry = button("Confirm install");
     if (!retry.disabled) await click(retry);
     expect(t.applyRequests.map((request) => request.acknowledge_warnings)).toEqual([true]);
@@ -1308,7 +1308,7 @@ describe("C5 guard: one current announcement (G35)", () => {
     await click(button("Confirm install"));
     expect(lines(region)).toEqual(["Installing tidy…"]);
     await emit(() => pending.resolve({ status: "installed", review_id: "rec-new" }));
-    expect(lines(region)).toEqual(["Installed tidy. It now appears in Installed."]);
+    expect(lines(region)).toEqual(["Installed tidy. It now appears in Skill Management."]);
   });
 });
 
@@ -1440,7 +1440,7 @@ describe("Explore user install and destinations", () => {
     await click(ack());
     await click(button("Confirm install"));
     expect(t.userApplyRequests.map((request) => request.engine)).toEqual(["claude"]);
-    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(announcement()).toBe("Installed tidy. It now appears in Skill Management.");
     expect(button("Confirm install").disabled).toBe(true);
     expect(engines().map((input) => input.closest("fieldset")!.disabled)).toEqual([false, false]);
     await click(engines()[1]!);
@@ -1452,7 +1452,7 @@ describe("Explore user install and destinations", () => {
     await click(button("Confirm install"));
     expect(t.userApplyRequests.map((request) => request.engine)).toEqual(["claude", "codex"]);
     await click(engines()[0]!);
-    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(announcement()).toBe("Installed tidy. It now appears in Skill Management.");
     expect(button("Confirm install").disabled).toBe(true);
   });
 
@@ -1461,7 +1461,7 @@ describe("Explore user install and destinations", () => {
     t.override.applyUserSkill = async (req) => ({ status: req.review_id === "rec-new" && t.userApplyRequests.length > 1 ? "unchanged" : "installed", review_id: req.review_id });
     await review(t, pass);
     await click(button("Confirm install"));
-    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(announcement()).toBe("Installed tidy. It now appears in Skill Management.");
     await review(t, pass);
     expect(announcement()).toBe("");
     expect(panel()?.textContent).toContain("This review is already installed here.");
@@ -1476,19 +1476,19 @@ describe("Explore user install and destinations", () => {
     const t = await exploreApp({ project: null });
     await review(t, pass);
     await click(button("Confirm install"));
-    await click(button("Installed"));
-    await click(button("Explore"));
-    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    await click(button("Skill Management"));
+    await click(button("Find Skills & Plugins"));
+    expect(announcement()).toBe("Installed tidy. It now appears in Skill Management.");
     expect(button("Confirm install").disabled).toBe(true);
     // Removed in Installed: core now finds the folder empty, so the finished write no longer stands.
-    await click(button("Installed"));
+    await click(button("Skill Management"));
     t.override.skillDestinations = async () => sampleDestinations(pass, null);
-    await click(button("Explore"));
+    await click(button("Find Skills & Plugins"));
     expect(announcement()).toBe("");
     expect(button("Confirm install").disabled).toBe(false);
     expect(t.userApplyRequests).toHaveLength(1);
     await click(button("Confirm install"));
     expect(t.userApplyRequests).toHaveLength(2);
-    expect(announcement()).toBe("Installed tidy. It now appears in Installed.");
+    expect(announcement()).toBe("Installed tidy. It now appears in Skill Management.");
   });
 });

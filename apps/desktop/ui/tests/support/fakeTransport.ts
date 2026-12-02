@@ -46,6 +46,7 @@ import type {
 } from "../../src/contract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
+import type { GithubTrendingDto, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
 import project from "../../../../../crates/oah-core/tests/dto_samples/project/git_legacy.json";
@@ -271,7 +272,17 @@ export interface FakeTransport extends Transport {
   destinationRequests: SkillDestinationsReq[];
   /** Every `apply_user_skill` request, in order. */
   userApplyRequests: ApplyUserSkillReq[];
+  /** Every `plugin_apply` request, in order. Without an override each one answers `unavailable`. */
+  pluginApplyRequests: PluginApplyReq[];
+  /** Every repository `open_github_repository` was asked to open, in order. */
+  openedRepositories: string[];
 }
+
+/** An empty but successful plugin read: the agent answered and reports no plugins. */
+export const emptyPlugins: PluginListDto = { status: "ready", message: null, plugins: [] };
+
+/** What the fake answers for the GitHub ranking unless a test says otherwise: a live, empty list. */
+export const emptyTrending: GithubTrendingDto = { status: "live", fetched_at_ms: Date.UTC(2026, 11, 2, 1, 0, 0), message: null, repositories: [] };
 
 const SKILL_FOLDERS = { claude: ".claude/skills", codex: ".agents/skills" } as const;
 
@@ -679,6 +690,30 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       return fake.override.projectWikiSearch
         ? fake.override.projectWikiSearch(req)
         : { ...sampleWiki.search, project_id: req.project_id };
+    },
+    async pluginsInstalled(req) {
+      fake.calls.push(`plugins_installed:${req.agent}`);
+      return fake.override.pluginsInstalled ? fake.override.pluginsInstalled(req) : emptyPlugins;
+    },
+    async pluginsDiscover(req) {
+      fake.calls.push(`plugins_discover:${req.agent}`);
+      return fake.override.pluginsDiscover ? fake.override.pluginsDiscover(req) : emptyPlugins;
+    },
+    pluginApplyRequests: [],
+    async pluginApply(req) {
+      fake.calls.push(`plugin_apply:${req.agent}:${req.action}`);
+      fake.pluginApplyRequests.push(req);
+      return fake.override.pluginApply ? fake.override.pluginApply(req) : { status: "unavailable", message: null };
+    },
+    async githubTrending() {
+      fake.calls.push("github_trending");
+      return fake.override.githubTrending ? fake.override.githubTrending() : emptyTrending;
+    },
+    openedRepositories: [],
+    async openGithubRepository(req) {
+      fake.calls.push(`open_github_repository:${req.full_name}`);
+      fake.openedRepositories.push(req.full_name);
+      if (fake.override.openGithubRepository) await fake.override.openGithubRepository(req);
     },
     emitProbe: (event) => probeSink?.(event),
     emitAgentsChanged: (change) => agentsSink?.(change),

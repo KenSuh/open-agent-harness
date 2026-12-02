@@ -1784,3 +1784,200 @@ code {
 .wiki-index-feedback {
   overflow-wrap: anywhere;
 }
+
+/* 1.7.1: discovery of skills and plugins, plugin management and today's GitHub ranking. */
+.discovery {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 16px 24px;
+  align-items: start;
+}
+
+/* A narrow window stacks the ranking under the search; the order in the page and the tab order stay the same. */
+@media (max-width: 1099px) {
+  .discovery {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.discovery-main,
+.plugin-discovery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.discovery-kind {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.discovery-kind p,
+.plugin-confirm p,
+.plugin-outcome p,
+.provider-capabilities,
+.ranking p {
+  margin: 0;
+}
+
+.provider-capabilities {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.agent-picker-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.installed-filters button[aria-pressed="true"] .agent-picker-note {
+  color: inherit;
+}
+
+.plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugin-description {
+  margin: 4px 0 0;
+}
+
+.plugin-facts {
+  margin: 8px 0;
+}
+
+.plugin-state[data-enabled="off"],
+.plugin-state[data-enabled="unknown"] {
+  color: var(--muted);
+}
+
+.plugin-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.plugin-no-actions {
+  margin: 0;
+}
+
+.ranking {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ranking-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ranking-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.ranking-source,
+.ranking-updated,
+.ranking-facts {
+  font-size: 12px;
+}
+
+.ranking-stale {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+
+.ranking-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The whole row opens the repository through its one link; the link's focus ring outlines the row. */
+.ranking-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  gap: 2px 8px;
+  padding: 8px 6px;
+  border-top: 1px solid var(--border);
+}
+
+.ranking-row:first-child {
+  border-top: 0;
+}
+
+.ranking-row:hover {
+  background: var(--bg);
+}
+
+.ranking-rank {
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ranking-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ranking-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.ranking-link:hover {
+  text-decoration: underline;
+}
+
+.ranking-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+
+.ranking-link:focus-visible {
+  outline: none;
+}
+
+.ranking-link:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.ranking-description {
+  font-size: 13px;
+}
+
+/* Nothing here moves; a list that changes order is redrawn in place, never animated. */
+@media (prefers-reduced-motion: reduce) {
+  .ranking-row,
+  .ranking-link,
+  .plugin-confirm {
+    transition: none;
+    animation: none;
+  }
+}

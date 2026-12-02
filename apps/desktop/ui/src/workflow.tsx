@@ -1217,10 +1217,10 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
       ? t("Open the project folder in {name}, then paste the request into its agent chat.", { name: agent.name })
       : t("Start {name} in a terminal opened at the project folder, then paste the request.", { name: agent.name });
   const skills = !agent
-    ? t("Explore installs reviewed skills for Claude Code and Codex. For another agent, add the reviewed skill through its own install path, or point the agent at the reviewed skill in the project.")
+    ? t("Find Skills & Plugins installs reviewed skills for Claude Code and Codex. For another agent, add the reviewed skill through its own install path, or point the agent at the reviewed skill in the project.")
     : exploreInstalls(agent.id)
-      ? t("Explore reviews a skill folder from GitHub and can install it for {name}.", { name: agent.name })
-      : t("Explore installs reviewed skills for Claude Code and Codex only. For {name}, add the reviewed skill through its own install path, or point it at the reviewed skill in the project.", { name: agent.name });
+      ? t("Find Skills & Plugins reviews a skill folder from GitHub and can install it for {name}.", { name: agent.name })
+      : t("Find Skills & Plugins installs reviewed skills for Claude Code and Codex only. For {name}, add the reviewed skill through its own install path, or point it at the reviewed skill in the project.", { name: agent.name });
 
   const copy = async (which: "start" | "resume") => {
     try {

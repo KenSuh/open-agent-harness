@@ -13,7 +13,7 @@ afterEach(async () => {
 const NAMES = [
   "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
   "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
-  "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
+  "Windows", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
   "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
 ];
 
@@ -127,10 +127,57 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
   });
 
+  it("discovery: skill and plugin routes, a plugin search and its confirmation, and today's GitHub ranking", async () => {
+    await korean({ opened: true });
+    expect(title()).toBe("스킬/플러그인 찾기");
+    expect(one(".ranking h2").textContent).toBe("오늘의 GitHub 인기 저장소");
+    expect(one('[data-repo="example-org/agent-kit"] .ranking-rank').textContent).toBe("1위");
+    expect(leftInEnglish(content()), "skills").toEqual([]);
+    await press('[data-kind="plugin"]');
+    expect(leftInEnglish(content()), "plugins idle").toEqual([]);
+    await press('.plugin-discovery [data-agent="codex"]');
+    await type('.plugin-discovery input[type="search"]', "doc");
+    await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    expect(one('[data-capability="search"]').textContent).toBe("지원됨: 결과는 Codex 자체의 카탈로그에서 옵니다.");
+    await press('.plugin-discovery [data-action="install"]');
+    expect(one(".plugin-confirm").textContent).toContain("Codex에 doc-writer 플러그인을 설치할까요?");
+    expect(leftInEnglish(content()), "plugin results").toEqual([]);
+    await press('.plugin-discovery [data-agent="gemini"]');
+    await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    expect(leftInEnglish(content()), "unsupported search").toEqual([]);
+    await unmount();
+
+    for (const ranking of ["stale", "unavailable", "loading"] as const) {
+      await korean({ opened: true, ranking });
+      expect(leftInEnglish(document.querySelector(".ranking")), ranking).toEqual([]);
+      await unmount();
+    }
+  });
+
+  it("skill and plugin management, with every plugin list state and an applied change", async () => {
+    await korean({ opened: true });
+    await page("installed");
+    expect(title()).toBe("스킬 관리");
+    expect(leftInEnglish(content()), "skills").toEqual([]);
+    await page("plugins");
+    expect(title()).toBe("플러그인 관리");
+    for (const agent of ["claude", "codex", "gemini", "copilot", "opencode", "antigravity", "cursor"]) {
+      await press('.plugins [data-agent="' + agent + '"]');
+      expect(leftInEnglish(content()), agent).toEqual([]);
+    }
+    await press('.plugins [data-agent="codex"]');
+    await press('[data-plugin="ponytail@ponytail"] [data-action="disable"]');
+    expect(leftInEnglish(content()), "confirm").toEqual([]);
+    await press(".plugin-confirm .tool-save");
+    expect(one('[data-plugin="ponytail@ponytail"] [data-enabled]').textContent).toBe("○ 꺼짐");
+    expect(one("[data-outcome]").textContent).toContain("Codex가 변경을 적용했습니다.");
+    expect(leftInEnglish(content()), "applied").toEqual([]);
+  });
+
   it("Team Workflow, with the Gemini sign-in help", async () => {
     await korean({ opened: true });
     await page("team-workflow");
-    expect(title()).toBe("팀 워크플로");
+    expect(title()).toBe("팀워크플로우");
     expect(document.querySelectorAll("[data-section]").length).toBeGreaterThan(0);
     expect(one('[data-help="gemini-sign-in"]').textContent).toContain("Code Assist 라이선스");
     expect(leftInEnglish(content())).toEqual([]);
@@ -463,7 +510,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await click(one('[aria-label="스킬 설치"] input[type="checkbox"]'));
     await click(one('[aria-label="스킬 설치"] button:not([type="submit"])'));
     expect(t.userApplyRequests).toHaveLength(1);
-    expect(one('[aria-label="스킬 설치"] [role="status"]').textContent).toBe("tidy 스킬을 설치했습니다. 이제 ‘설치됨’에 표시됩니다.");
+    expect(one('[aria-label="스킬 설치"] [role="status"]').textContent).toBe("tidy 스킬을 설치했습니다. 이제 ‘스킬 관리’에 표시됩니다.");
     expect(leftInEnglish(content()), "installed").toEqual([]);
     expect(leftInEnglish(document.querySelector(".toast")), "toast").toEqual([]);
 

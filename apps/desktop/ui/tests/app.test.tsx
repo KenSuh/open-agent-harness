@@ -17,12 +17,12 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Project Tools", "Settings"]);
-    expect(document.querySelector("h1")?.textContent).toBe("Explore");
+    expect(rail).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"]);
+    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
     expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
-    await click(button("Installed"));
-    expect(document.querySelector("h1")?.textContent).toBe("Installed");
-    expect(document.querySelector("nav.rail .active")?.textContent).toBe("Installed");
+    await click(button("Skill Management"));
+    expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
+    expect(document.querySelector("nav.rail .active")?.textContent).toBe("Skill Management");
     await click(button("Team Workflow"));
     expect(document.querySelector("h1")?.textContent).toBe("Team Workflow");
     expect(document.body.textContent).not.toMatch(/Safety Checks|simulat/i);
@@ -181,7 +181,7 @@ describe("refresh task and Cmd/Ctrl+R", () => {
     expect(document.querySelector(".task-bar")?.textContent).toMatch(/read-project\) 1 \/ 1/);
     await emit(() => t.emitRefresh({ event: "done", data: { projects: 1, notices: 0 } }));
     expect(document.querySelector(".task-bar")).toBeNull();
-    expect(document.querySelector('[role="status"][aria-live="polite"]')?.textContent).toMatch(
+    expect(document.querySelector('.toast-stack[role="status"][aria-live="polite"]')?.textContent).toMatch(
       /Refreshed: 1 project\(s\), 0 notice\(s\)\./,
     );
   });

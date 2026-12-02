@@ -26,7 +26,7 @@ it("asks before removing a shared path and keeps a separately installed copy vis
   };
 
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
   await click(button("Manage…"));
   await click(button("Remove…"));
   const confirmation = document.querySelector('[aria-label="Confirm skill removal"]');
@@ -52,7 +52,7 @@ it("reloads the local inventory and renders skill names as text", async () => {
   let skills: InstalledSkillDto[] = [];
   transport.override.skillsInstalled = async () => skills;
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
   await click(button("Codex 0"));
   expect(document.querySelector("main .empty")?.textContent).toBe("No Codex skills found in your user folders.");
 
@@ -83,7 +83,7 @@ it("shows an agent's own skills first and identifies shared skills while keeping
     { name: "gravity-skill", engine: "antigravity", scope: "user", location: gravity },
   ];
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
 
   const filterGroup = document.querySelector('[role="group"][aria-label="Filter installed skills by agent"]');
   const all = button("All 5");
@@ -110,7 +110,7 @@ it("shows an agent's own skills first and identifies shared skills while keeping
   expect(document.querySelector(".installed-list")?.textContent).not.toContain("Shared from");
 });
 
-it("offers installed agents that have no skills for the open project or user", async () => {
+it("keeps all seven agents as filters in core's order, with or without skills or an installation", async () => {
   const transport = createFakeTransport({ project: sampleProject });
   transport.agents = [
     { ...sampleAgents.codexSignedOut, id: "copilot", installed: true },
@@ -120,8 +120,12 @@ it("offers installed agents that have no skills for the open project or user", a
     { name: "gravity-skill", engine: "antigravity", scope: "user", location: "~/.gemini/config/skills/gravity-skill" },
   ];
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
-  expect(document.querySelector(".installed-filters")?.textContent).not.toContain("Cursor");
+  await click(button("Skill Management"));
+  const filters = [...document.querySelectorAll(".installed-filters button")].map((node) => node.textContent);
+  expect(filters).toEqual(["All 1", "Claude Code 0", "Codex 0", "Gemini CLI 0", "Copilot CLI 0", "OpenCode 0", "Antigravity 1", "Cursor 0"]);
+  await click(button("Cursor 0"));
+  expect(document.querySelector("main [role=status].empty")?.textContent)
+    .toBe("No Cursor skills found in this project or your user folders.");
   await click(button("Copilot CLI 0"));
   expect(document.querySelector("main [role=status].empty")?.textContent)
     .toBe("No Copilot CLI skills found in this project or your user folders.");
@@ -135,7 +139,7 @@ it("shows an inventory failure and retries from the same control", async () => {
   const pending = deferred<InstalledSkillDto[]>();
   transport.override.skillsInstalled = () => pending.promise;
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
   expect(button("Refresh inventory").disabled).toBe(true);
 
   await emit(() => pending.reject({ code: "OAH_FILE_IO", message: "Skill folder unavailable.", hint: null }));
@@ -153,7 +157,7 @@ it("ignores an older inventory response when the selected project changes", asyn
   const pending = deferred<InstalledSkillDto[]>();
   transport.override.skillsInstalled = () => pending.promise;
   await mount(<App transport={transport} />);
-  await click(button("Installed"));
+  await click(button("Skill Management"));
 
   transport.override.skillsInstalled = async () => [
     { name: "chosen-project-skill", engine: "claude", scope: "project", location: `${sampleProject.root}/.claude/skills/chosen-project-skill` },

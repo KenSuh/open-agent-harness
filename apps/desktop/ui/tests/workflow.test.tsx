@@ -770,7 +770,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     await openWithRoster([rosterAgent("codex", "Codex", "cli"), rosterAgent("opencode", "OpenCode", "cli")]);
     await pickDesignAgent("codex");
     expect(text("[data-design-where]")).toBe("Start Codex in a terminal opened at the project folder, then paste the request.");
-    expect(text("[data-design-skills]")).toBe("Explore reviews a skill folder from GitHub and can install it for Codex.");
+    expect(text("[data-design-skills]")).toBe("Find Skills & Plugins reviews a skill folder from GitHub and can install it for Codex.");
     await pickDesignAgent("opencode");
     expect(text("[data-design-skills]")).toContain("For OpenCode, add the reviewed skill through its own install path, or point it at the reviewed skill in the project.");
     expect(document.querySelector("[data-design-missing]")).toBeNull();
@@ -817,7 +817,7 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const action = document.querySelector<HTMLButtonElement>("[data-design-explore]")!;
     expect(action.textContent).toBe("Review external skills");
     await click(action);
-    expect(document.querySelector("h1")?.textContent).toBe("Explore");
+    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
     expect(document.querySelector('.rail-item[data-page="explore"]')?.getAttribute("aria-current")).toBe("page");
     expect(t.workflowRequests).toEqual([]);
   });

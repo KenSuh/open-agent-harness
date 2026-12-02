@@ -5,8 +5,9 @@ import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow } from "./workflow";
 import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
-import { ExploreView } from "./explore";
+import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
+import { PluginManagement } from "./plugins";
 import { AppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
 import { LanguageSettings } from "./language-settings";
@@ -15,14 +16,18 @@ import { useReview } from "./useReview";
 import { createAgentWorkStore } from "./agentWork";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
-type Page = "explore" | "installed" | "team-workflow" | "project-tools" | "settings";
+/** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
+type Page = "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
-type View = { page: Page; skillsAgent?: AgentId } | { page: "agents"; agent: string | null };
+type View =
+  | { page: Page; skillsAgent?: AgentId; pluginAgent?: AgentId; discoverKind?: DiscoverKind }
+  | { page: "agents"; agent: string | null };
 
 const PAGES: ReadonlyArray<{ id: Page; label: MessageId }> = [
-  { id: "explore", label: "Explore" },
-  { id: "installed", label: "Installed" },
+  { id: "explore", label: "Find Skills & Plugins" },
+  { id: "installed", label: "Skill Management" },
+  { id: "plugins", label: "Plugin Management" },
   { id: "team-workflow", label: "Team Workflow" },
   { id: "project-tools", label: "Project Tools" },
   { id: "settings", label: "Settings" },
@@ -361,12 +366,23 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   />
                 )
               ) : page === "explore" ? (
-                <ExploreView
+                <DiscoveryView
                   transport={transport}
                   review={review}
                   project={project}
                   agents={agents.agents.status === "ready" ? agents.agents.value : null}
                   confirmations={c.confirmations}
+                  initialKind={view.page === "explore" ? view.discoverKind : undefined}
+                  initialAgent={view.page === "explore" ? view.pluginAgent : undefined}
+                  onOpenPluginManagement={(agent) => setView({ page: "plugins", pluginAgent: agent })}
+                />
+              ) : page === "plugins" ? (
+                <PluginManagement
+                  key={view.page === "plugins" ? (view.pluginAgent ?? "") : ""}
+                  transport={transport}
+                  agents={agentRows}
+                  initialAgent={view.page === "plugins" ? view.pluginAgent : undefined}
+                  onFindPlugins={(agent) => setView({ page: "explore", discoverKind: "plugin", pluginAgent: agent })}
                 />
               ) : (
                 <InstalledView
@@ -374,9 +390,10 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   transport={transport}
                   confirmations={c.confirmations}
                   agents={agentRows}
-                  initialAgent={view.skillsAgent}
+                  initialAgent={view.page === "installed" ? view.skillsAgent : undefined}
                   projectRevision={c.projectRevision}
                   inventoryRevision={c.inventoryRevision}
+                  onFindSkills={() => setView({ page: "explore", discoverKind: "skill" })}
                 />
               )}
             </section>

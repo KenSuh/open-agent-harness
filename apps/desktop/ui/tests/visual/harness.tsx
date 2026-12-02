@@ -69,6 +69,7 @@ interface Scenario {
   steps: Step[];
   /** What the capture should start at. */
   focus?: string;
+  ranking?: "live" | "stale" | "unavailable" | "loading";
 }
 
 const SCENARIOS: Record<string, Scenario> = {
@@ -134,6 +135,44 @@ const SCENARIOS: Record<string, Scenario> = {
     focus: ".agent-maintenance",
   },
   settings: { opened: true, steps: [rail("settings")] },
+  explore: { opened: true, steps: [shown(".ranking-row")] },
+  installed: { opened: true, steps: [rail("installed")] },
+  "explore-unopened": { opened: false, steps: [shown(".ranking-row")] },
+  "ranking-stale": { opened: true, ranking: "stale", steps: [shown("[data-stale]")], focus: ".discovery-ranking" },
+  "ranking-error": { opened: true, ranking: "unavailable", steps: [shown('.ranking [role="alert"]')], focus: ".discovery-ranking" },
+  "ranking-loading": { opened: true, ranking: "loading", steps: [], focus: ".discovery-ranking" },
+  "discover-plugins": { opened: true, steps: [press('[data-kind="plugin"]'), shown(".plugin-discovery")] },
+  "discover-results": {
+    opened: true,
+    steps: [press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown(".plugin-discovery [data-plugin]")],
+  },
+  "discover-confirm": {
+    opened: true,
+    steps: [
+      press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"),
+      press('.plugin-discovery [data-action="install"]'), shown(".plugin-confirm"),
+    ],
+    focus: ".plugin-discovery",
+  },
+  "discover-unsupported": {
+    opened: true,
+    steps: [press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="gemini"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown('.plugin-discovery [data-list-state]')],
+  },
+  plugins: { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="codex"]'), shown('[data-plugin="ponytail@ponytail"]')] },
+  "plugins-confirm": {
+    opened: true,
+    steps: [rail("plugins"), press('.plugins [data-agent="codex"]'), press('[data-plugin="ponytail@ponytail"] [data-action="disable"]'), shown(".plugin-confirm")],
+  },
+  "plugins-applied": {
+    opened: true,
+    steps: [
+      rail("plugins"), press('.plugins [data-agent="codex"]'), press('[data-plugin="ponytail@ponytail"] [data-action="disable"]'),
+      press(".plugin-confirm .tool-save"), shown("[data-outcome]"),
+    ],
+  },
+  "plugins-unsupported": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="gemini"]'), shown('[data-list-state="unsupported"]')] },
+  "plugins-empty": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="opencode"]'), shown('[data-list-state="empty"]')] },
+  "plugins-error": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="antigravity"]'), shown('[data-list-state="error"]')] },
   "jev-features": {
     opened: true,
     steps: [...toTools, press("#project-tool-jev-manage"), shown(".jev-scopes")],
@@ -165,6 +204,7 @@ async function run(): Promise<void> {
           opened: scenario.opened,
           map: scenario.map,
           holdMap: scenario.holdMap,
+          ranking: scenario.ranking,
           theme,
           language,
         })}

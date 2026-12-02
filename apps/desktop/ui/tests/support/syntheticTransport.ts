@@ -4,6 +4,9 @@ import type { LanguageChoice } from "../../src/i18n";
 import { createFakeTransport, sampleSettings, type FakeTransport } from "./fakeTransport";
 import {
   syntheticAgentList,
+  syntheticCatalog,
+  syntheticPlugins,
+  syntheticTrending,
   syntheticCapabilityResults,
   syntheticInstalled,
   syntheticMaintenance,
@@ -27,6 +30,8 @@ export interface SyntheticCase {
   holdMap?: boolean;
   theme?: Theme;
   language?: LanguageChoice;
+  /** How GitHub's ranking answers; `loading` never answers. */
+  ranking?: "live" | "stale" | "unavailable" | "loading";
 }
 
 export function createSyntheticTransport({
@@ -35,6 +40,7 @@ export function createSyntheticTransport({
   holdMap = false,
   theme = "auto",
   language = "auto",
+  ranking = "live",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   // The picker answers with the other work tree of the same made-up project.
@@ -85,5 +91,24 @@ export function createSyntheticTransport({
     queueMicrotask(() => onEvent({ event: "done", data }));
     return "wiki-index";
   };
+  // An applied turn-on or turn-off shows on the next read, like a real agent's list.
+  const plugins = { ...syntheticPlugins };
+  t.override.pluginsInstalled = async (req) => plugins[req.agent];
+  t.override.pluginsDiscover = async (req) => syntheticCatalog(req.agent);
+  t.override.pluginApply = async (req) => {
+    if (req.action === "enable" || req.action === "disable") {
+      const list = plugins[req.agent];
+      plugins[req.agent] = {
+        ...list,
+        plugins: list.plugins.map((plugin) =>
+          plugin.id === req.id
+            ? { ...plugin, enabled: req.action === "enable", actions: plugin.actions.map((action) => (action === req.action ? (req.action === "enable" ? "disable" : "enable") : action)) }
+            : plugin,
+        ),
+      };
+    }
+    return { status: "applied", message: null };
+  };
+  t.override.githubTrending = ranking === "loading" ? () => new Promise(() => undefined) : async () => syntheticTrending[ranking];
   return t;
 }
