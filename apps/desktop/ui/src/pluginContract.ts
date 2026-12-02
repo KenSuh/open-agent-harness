@@ -74,8 +74,15 @@ export interface RepositoryDto {
 export interface GithubTrendingDto {
   readonly status: "live" | "stale" | "unavailable";
   readonly fetched_at_ms: number | null;
+  /** When the next automatic read is due, in epoch milliseconds; `null` when core names no time. */
+  readonly next_refresh_at_ms: number | null;
   readonly message: string | null;
   readonly repositories: readonly RepositoryDto[];
+}
+
+/** `force_refresh` is `true` only for the visible refresh or retry button; opening and automatic reads send `false`. */
+export interface GithubTrendingReq {
+  readonly force_refresh: boolean;
 }
 
 export interface OpenGithubRepositoryReq {

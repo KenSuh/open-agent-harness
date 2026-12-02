@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { PluginApplyReq, PluginDto, PluginListDto } from "../src/pluginContract";
 import { button, click, emit, mount, unmount } from "./support/dom";
-import { createFakeTransport, deferred, sampleAgents } from "./support/fakeTransport";
+import { createFakeTransport, deferred, sampleAgents, sampleProject } from "./support/fakeTransport";
 
 afterEach(unmount);
 
@@ -374,5 +374,98 @@ describe("between discovery and management", () => {
     expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
     expect(document.querySelector('[data-kind="skill"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector('[data-panel="skill"] form')).not.toBeNull();
+  });
+});
+
+describe("plugin screens follow the open project", () => {
+  const secondProject = { ...sampleProject, id: "second-project", root: "/example/second" };
+  const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
+  const confirming = () => document.querySelector('[aria-label="Confirm plugin action"]');
+
+  async function switchProject(t: ReturnType<typeof withAgents>) {
+    t.override.projectOpenDialog = async () => secondProject;
+    await click(button("Switch Project…"));
+  }
+
+  it("reads the inventory again for a newly opened project, drops the old list and clears a pending confirmation", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.agents = [sampleAgents.codexSignedOut, sampleAgents.cursorMissing];
+    const second = deferred<PluginListDto>();
+    let reads = 0;
+    t.override.pluginsInstalled = (req) => {
+      reads += 1;
+      if (req.agent !== "codex") return Promise.resolve(ready([]));
+      return reads === 1 ? Promise.resolve(ready([ponytail])) : second.promise;
+    };
+    await mount(<App transport={t} />);
+    await click(button("Plugin Management"));
+    await click(row("ponytail@ponytail")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
+    expect(confirming()).not.toBeNull();
+
+    await switchProject(t);
+    expect(reads).toBe(2);
+    expect(confirming()).toBeNull();
+    expect(row("ponytail@ponytail")).toBeNull();
+    expect(pressed()).toBe("codex");
+    await emit(() => second.resolve(ready([{ ...ponytail, id: "other@market", name: "other" }])));
+    expect(row("other@market")).not.toBeNull();
+    expect(row("ponytail@ponytail")).toBeNull();
+    expect(t.pluginApplyRequests).toEqual([]);
+  });
+
+  it("never reuses a pending answer or a confirmation from the old project in plugin search", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.agents = [sampleAgents.codexSignedOut, sampleAgents.cursorMissing];
+    const late = deferred<PluginListDto>();
+    let searches = 0;
+    t.override.pluginsDiscover = () => {
+      searches += 1;
+      return searches === 1 ? Promise.resolve(ready([found])) : searches === 2 ? late.promise : Promise.resolve(ready([]));
+    };
+    await mount(<App transport={t} />);
+    await click(button("Find Skills & Plugins"));
+    await click(button("Plugins"));
+    const submit = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    await submit();
+    await click(button("Install…"));
+    expect(confirming()).not.toBeNull();
+
+    await switchProject(t);
+    expect(confirming()).toBeNull();
+    expect(row("lint@market")).toBeNull();
+    expect(document.querySelector(".plugin-discovery .empty")?.textContent).toContain("Nothing to show yet");
+    expect(document.querySelector('.plugin-discovery .agent-picker [aria-pressed=true]')?.getAttribute("data-agent")).toBe("codex");
+
+    // A search started under the second project is dropped when a third project replaces it before it answers.
+    await submit();
+    expect(searches).toBe(2);
+    t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "third-project", root: "/example/third" });
+    await click(button("Switch Project…"));
+    await emit(() => late.resolve(ready([found])));
+    expect(row("lint@market")).toBeNull();
+    expect(document.querySelector(".plugin-discovery .empty")?.textContent).toContain("Nothing to show yet");
+    expect(t.pluginApplyRequests).toEqual([]);
+    // Search stays usable for the new project.
+    await submit();
+    expect(searches).toBe(3);
+  });
+
+  it("drops the answer of an install confirmed under the old project instead of showing it for the new one", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.agents = [sampleAgents.codexSignedOut, sampleAgents.cursorMissing];
+    const answer = deferred<{ status: "applied"; message: null }>();
+    t.override.pluginsDiscover = async () => ready([found]);
+    t.override.pluginApply = () => answer.promise;
+    await mount(<App transport={t} />);
+    await click(button("Find Skills & Plugins"));
+    await click(button("Plugins"));
+    await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    await click(button("Install…"));
+    await click(button("Install"));
+    expect(t.pluginApplyRequests).toHaveLength(1);
+    await switchProject(t);
+    await emit(() => answer.resolve({ status: "applied", message: null }));
+    expect(document.querySelector(".plugin-outcome")).toBeNull();
+    expect(confirming()).toBeNull();
   });
 });

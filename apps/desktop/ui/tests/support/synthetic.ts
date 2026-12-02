@@ -402,7 +402,7 @@ const RANKED: RepositoryDto[] = [
 
 /** Today's ranking as GitHub can answer it: live, kept from an earlier read, or not at all. */
 export const syntheticTrending: Record<"live" | "stale" | "unavailable", GithubTrendingDto> = {
-  live: { status: "live", fetched_at_ms: Date.parse("2026-12-02T01:00:00Z"), message: null, repositories: RANKED },
-  stale: { status: "stale", fetched_at_ms: Date.parse("2026-12-02T00:42:00Z"), message: "GitHub did not answer in time.", repositories: RANKED },
-  unavailable: { status: "unavailable", fetched_at_ms: null, message: "GitHub did not answer in time.", repositories: [] },
+  live: { status: "live", fetched_at_ms: Date.parse("2026-12-02T01:00:00Z"), next_refresh_at_ms: null, message: null, repositories: RANKED },
+  stale: { status: "stale", fetched_at_ms: Date.parse("2026-12-02T00:42:00Z"), next_refresh_at_ms: null, message: "GitHub did not answer in time.", repositories: RANKED },
+  unavailable: { status: "unavailable", fetched_at_ms: null, next_refresh_at_ms: null, message: "GitHub did not answer in time.", repositories: [] },
 };

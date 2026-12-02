@@ -66,7 +66,7 @@ export function DiscoveryView({
           <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} />
         </div>
         <div className="discovery-panel" data-panel="plugin" hidden={kind !== "plugin"}>
-          <PluginDiscovery transport={transport} agents={agents ?? []} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} />
+          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} />
         </div>
       </div>
       <aside className="discovery-ranking" aria-label={t("Today on GitHub")}>

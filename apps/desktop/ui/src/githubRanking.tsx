@@ -1,4 +1,4 @@
-// 한국어: GitHub 오늘의 인기 저장소 순위 — 화면을 열 때 읽고, 보이는 동안 1분마다 다시 읽고, 실패하면 마지막 성공 목록을 오래된 것으로 표시해 둔다. 행을 누르면 검증한 github.com 저장소만 시스템 브라우저로 연다.
+// 한국어: GitHub 오늘의 인기 저장소 순위 — 화면을 열 때 읽고(코어 캐시가 하루 한 번만 실제 요청), 보이는 동안 코어가 알려 준 시각에 한 번만 자동으로 다시 읽으며, 버튼은 즉시 새로 읽는다. 실패하면 마지막 성공 목록을 오래된 것으로 표시해 두고, 행을 누르면 검증한 github.com 저장소만 시스템 브라우저로 연다.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ErrorDto } from "./contract";
 import { placed } from "./explore";
@@ -6,8 +6,11 @@ import { CoreText, useI18n, type Locale } from "./i18n";
 import type { GithubTrendingDto, RepositoryDto } from "./pluginContract";
 import { toErrorDto, type Transport } from "./transport/types";
 
-/** How often the list is read again while the screen is visible. */
-export const RANKING_REFRESH_MS = 60_000;
+/** How long the next automatic read waits when core gave no usable deadline or the call failed before core answered. */
+export const RANKING_FALLBACK_MS = 24 * 60 * 60 * 1000;
+
+/** The longest delay a timer accepts; a farther deadline is armed again when this one fires. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 const OWNER = /^[A-Za-z\d](?:[A-Za-z\d]|-(?=[A-Za-z\d])){0,38}$/;
 const NAME = /^[A-Za-z\d._-]{1,100}$/;
@@ -56,8 +59,11 @@ function failRanking(previous: Ranking, error: ErrorDto): Ranking {
 }
 
 /**
- * Reads the ranking when mounted, then every minute while the document is visible. A hidden document stops the
- * timer; showing it again reads at once when a minute has passed. Unmounting stops everything. One read at a time.
+ * Reads the ranking when mounted (core's cache answers without a request unless a day has passed), then once at the
+ * deadline core returns while the document is visible: one timeout at a time, no polling. A hidden document or an
+ * unmounted screen holds no timer; showing the document again reads once if the deadline has passed. A failed call, or
+ * an answer without a future deadline, defers the next automatic read by a day. Only the button forces a fresh read.
+ * One read at a time.
  */
 export function useGithubRanking(transport: Transport): { ranking: Ranking; refresh: () => void } {
   const [ranking, setRanking] = useState<Ranking>(INITIAL);
@@ -65,43 +71,57 @@ export function useGithubRanking(transport: Transport): { ranking: Ranking; refr
   useEffect(() => {
     let alive = true;
     let busy = false;
-    let lastAttempt = 0;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const run = () => {
-      if (!alive || busy) return;
-      busy = true;
-      lastAttempt = Date.now();
-      setRanking((previous) => (previous.loading ? previous : { ...previous, loading: true }));
-      transport.githubTrending().then(
-        (answer) => {
-          busy = false;
-          if (alive) setRanking((previous) => settleRanking(previous, answer, Date.now()));
-        },
-        (error: unknown) => {
-          busy = false;
-          if (alive) setRanking((previous) => failRanking(previous, toErrorDto(error)));
-        },
-      );
-    };
+    /** When the next automatic read is due; `null` while a read is running or before the first answer. */
+    let deadline: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
-      if (timer !== undefined) clearInterval(timer);
+      if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
     };
-    const start = () => {
+    const arm = () => {
       stop();
-      if (document.visibilityState !== "hidden") timer = setInterval(run, RANKING_REFRESH_MS);
+      if (!alive || busy || deadline === null || document.visibilityState === "hidden") return;
+      timer = setTimeout(due, Math.min(Math.max(0, deadline - Date.now()), MAX_TIMEOUT_MS));
+    };
+    const due = () => {
+      timer = undefined;
+      if (deadline !== null && Date.now() < deadline) arm();
+      else run(false);
+    };
+    const finish = (next: number | null | undefined) => {
+      busy = false;
+      const now = Date.now();
+      deadline = typeof next === "number" && next > now ? next : now + RANKING_FALLBACK_MS;
+      arm();
+    };
+    const run = (force: boolean) => {
+      if (!alive || busy) return;
+      busy = true;
+      stop();
+      setRanking((previous) => (previous.loading ? previous : { ...previous, loading: true }));
+      transport.githubTrending({ force_refresh: force }).then(
+        (answer) => {
+          if (!alive) return;
+          finish(answer.next_refresh_at_ms);
+          setRanking((previous) => settleRanking(previous, answer, Date.now()));
+        },
+        (error: unknown) => {
+          if (!alive) return;
+          finish(null);
+          setRanking((previous) => failRanking(previous, toErrorDto(error)));
+        },
+      );
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
         stop();
         return;
       }
-      if (Date.now() - lastAttempt >= RANKING_REFRESH_MS) run();
-      start();
+      if (deadline !== null && Date.now() >= deadline) run(false);
+      else arm();
     };
-    refreshRef.current = run;
-    run();
-    start();
+    refreshRef.current = () => run(true);
+    run(false);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
@@ -181,7 +201,7 @@ export function GithubRanking({ transport }: { transport: Transport }) {
         </button>
       </div>
       <p className="muted ranking-source">
-        {placed(t, "Source: {source}, today's public repositories, read without an account. Refreshes every minute while this screen is open.", {
+        {placed(t, "Source: {source}, today's public repositories, read without an account. Refreshes automatically once a day, and Refresh now updates it immediately.", {
           source: "GitHub Trending",
         })}
       </p>

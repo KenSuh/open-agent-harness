@@ -60,6 +60,7 @@ import type {
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
 import type {
   GithubTrendingDto,
+  GithubTrendingReq,
   OpenGithubRepositoryReq,
   PluginApplyDto,
   PluginApplyReq,
@@ -137,7 +138,7 @@ export interface Transport {
   /** One confirmed plugin action through the agent's own mechanism; re-read the inventory afterwards. */
   pluginApply(req: PluginApplyReq): Promise<PluginApplyDto>;
   /** Reads only, without an account: GitHub's public daily trending repositories. */
-  githubTrending(): Promise<GithubTrendingDto>;
+  githubTrending(req: GithubTrendingReq): Promise<GithubTrendingDto>;
   /** Opens https://github.com/owner/name in the system browser; core refuses anything but a valid owner/name. */
   openGithubRepository(req: OpenGithubRepositoryReq): Promise<void>;
   onNotice(handler: (notice: NoticeDto) => void): Promise<Unlisten>;

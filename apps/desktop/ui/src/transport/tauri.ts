@@ -124,7 +124,7 @@ export function createTauriTransport(): Transport {
     pluginsInstalled: (req) => call<PluginListDto>("plugins_installed", req),
     pluginsDiscover: (req) => call<PluginListDto>("plugins_discover", req),
     pluginApply: (req) => call<PluginApplyDto>("plugin_apply", req),
-    githubTrending: () => call<GithubTrendingDto>("github_trending"),
+    githubTrending: (req) => call<GithubTrendingDto>("github_trending", req),
     openGithubRepository: async (req) => {
       await call<unknown>("open_github_repository", req);
     },
