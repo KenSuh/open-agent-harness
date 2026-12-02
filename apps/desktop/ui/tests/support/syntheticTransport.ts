@@ -17,6 +17,7 @@ import {
   syntheticRepositoryListing,
   syntheticTools,
   syntheticWikiIndexStatus,
+  syntheticWikiChoice,
   syntheticWikiOverview,
   syntheticWikiSearch,
   syntheticWorkflow,
@@ -37,6 +38,8 @@ export interface SyntheticCase {
   ranking?: "live" | "stale" | "unavailable" | "loading";
   /** How the exact-repository plugin checks of the pasted example repository answer; `hold` never answers, `fail` refuses Codex's. */
   pluginChecks?: "answer" | "hold" | "fail";
+  /** What the wiki overview finds: a wiki in use, or two folders to choose between. */
+  wiki?: "ready" | "choose";
 }
 
 export function createSyntheticTransport({
@@ -47,6 +50,7 @@ export function createSyntheticTransport({
   language = "auto",
   ranking = "live",
   pluginChecks = "answer",
+  wiki = "ready",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   // The picker answers with the other work tree of the same made-up project.
@@ -90,7 +94,7 @@ export function createSyntheticTransport({
   t.override.workflowStatus = async () => syntheticWorkflow.banner;
   t.override.rulesCheck = async () => syntheticWorkflow.rules;
   t.override.projectToolsStatus = async (req) => ({ ...syntheticTools[map], project_id: req.project_id });
-  t.override.projectWikiOverview = async (req) => ({ ...syntheticWikiOverview, project_id: req.project_id });
+  t.override.projectWikiOverview = async (req) => ({ ...(wiki === "choose" ? syntheticWikiChoice : syntheticWikiOverview), project_id: req.project_id });
   t.override.projectWikiSearch = async (req) => ({ ...syntheticWikiSearch, project_id: req.project_id });
   t.override.startWikiIndex = async (req, onEvent) => {
     const data = { ...syntheticWikiIndexStatus, project_id: req.project_id, action: req.input.action };

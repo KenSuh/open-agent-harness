@@ -279,6 +279,16 @@ export const syntheticWikiOverview: ProjectWikiDto = {
   target: { ...sampleWiki.overviewReady.target, dir: "docs/wiki" },
 };
 
+/** Two folders that both look like the wiki, so preparation waits for a choice. */
+export const syntheticWikiChoice: ProjectWikiDto = {
+  ...sampleWiki.overviewChoose,
+  candidates: [
+    { dir: "docs/wiki", standard: true, obsidian: false, index: true, log: true },
+    { dir: "메모", standard: false, obsidian: true, index: false, log: false },
+  ],
+  problems: [],
+};
+
 export const syntheticWikiSearch: WikiSearchDto = {
   project_id: syntheticProjects.web.id,
   dir: "docs/wiki",

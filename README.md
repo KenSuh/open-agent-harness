@@ -148,17 +148,21 @@ Use that fingerprint with `oah rules sync --approve-upgrade SHA256`.
 
 ### Configure project tools
 
-Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar shows which project the cards describe.
-**Check Again** only reads the project. Settings and wiki files are written only after you review the exact changes.
+Choose a folder with **Open Project…**. OAH then prepares it on this computer: first the wiki, then the Impact Map.
+It adds only the standard wiki files that are missing, never replaces a note, and reuses a wiki and a map that are
+already current. Folder choices, settings upgrades and copies still wait for your review. The **Preparation** status in
+the toolbar opens **Project Tools**, which lists both steps and the one action a step needs. The full cards are under
+**More tools**, and **Check Again** there only reads the project.
 
 [![OAH v1.5.0 Project Tools for field-notes. Project Wiki found docs/wiki, the local Impact Map was built, the optional Graphify file is absent, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.5.0.png)](docs/assets/readme-v1/project-tools-1.5.0.png)
 
-- **Project Wiki.** Open **Wiki Setup & Search** to select an existing Markdown folder or create a wiki. Use the
+- **Project Wiki.** Open **Wiki Setup & Search**, or **Search the Wiki** once the wiki step is complete, to choose a
+  Markdown folder, review a setup or create a wiki. Use the
   text search in that panel to find notes. To search by meaning, commit your notes to Git and install gbrain.
   Run Ollama and download `bge-m3` or the model configured for your project. In **Local Wiki Index**, select
   **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
-- **Impact Map.** Use **Build Impact Map** after the worktree has its first commit. When the checkout changes,
-  use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
+- **Impact Map.** Preparation builds or refreshes it once the worktree has its first commit. A plain folder has no
+  Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
   To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
 - **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or

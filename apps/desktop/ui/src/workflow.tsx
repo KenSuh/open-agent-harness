@@ -26,6 +26,8 @@ import { ProjectWikiIndex } from "./project-wiki-index";
 import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project-tools-settings";
 import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
 import { ImpactMapActions, useMapRun, type MapRuns } from "./project-impact-map";
+import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
+import type { ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type PageLoad = { status: "loading" } | { status: "ready"; value: WorkflowDto } | { status: "error"; error: ErrorDto };
@@ -906,17 +908,22 @@ function OpenWork({
 type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { kind: "text"; text: string } | null;
 
 /**
- * The Project Tools page of one project: the Project Wiki, Impact Map and Jev cards. Reading them changes and starts
- * nothing. A card's settings are read only after its Edit button is pressed, and saved only after a preview of the
- * exact changes is confirmed; a step this app cannot do yet is described in the card's text and has no button. The
- * wiki's folders are read only after its Wiki Setup & Search button is pressed, and a map is built only on request.
+ * The Project Tools page of one project: first the short, ordered preparation (wiki, then Impact Map), then under
+ * "More tools" the Project Wiki, Impact Map and Jev cards. Mounting or reading the page starts nothing: only the
+ * folder picker, Prepare or a step's own action runs preparation. A card's settings are read only after its Edit
+ * button is pressed, and saved only after a preview of the exact changes is confirmed; a step this app cannot do yet
+ * is described in the card's text and has no button.
  */
-export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpenSettings }: {
+export function ProjectTools({ transport, projectId, projectName, mapRuns, setup, onPrepare, onOpenSettings }: {
   transport: Transport;
   projectId: string;
   projectName: string;
   /** Every project's Impact Map run; this page shows and changes only this project's. */
   mapRuns: MapRuns;
+  /** The window's preparation flow; this page shows the current project's and offers its actions. */
+  setup: ProjectSetup;
+  /** Prepares the current project, the way the folder picker does. */
+  onPrepare: () => void;
   onOpenSettings: () => void;
 }) {
   const { locale, t, loose } = useI18n();
@@ -931,7 +938,11 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
   const wikiReturn = useRef<string | null>(null);
   const wikiPanel = useRef<WikiPanelHandle>(null);
   const wikiOpen = wikiFor === projectId;
+  /** Which button opened the wiki panel, so focus goes back to it when the panel closes. */
+  const wikiOpener = useRef(WIKI_OPEN_ID);
+  const [moreOpen, setMoreOpen] = useState(false);
   const mapRun = useMapRun(mapRuns, projectId);
+  const prep = usePreparation(setup, projectId);
 
   const check = useCallback(
     async (announce: boolean) => {
@@ -1010,23 +1021,49 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
     if (wikiFor !== null) setWikiFor(null);
     if (wikiReturn.current !== null) {
       // The panel closed: focus goes back to the button that opened it, unless the project changed meanwhile.
-      if (wikiReturn.current === projectId) document.getElementById(WIKI_OPEN_ID)?.focus();
+      if (wikiReturn.current === projectId) {
+        (document.getElementById(wikiOpener.current) ?? document.getElementById(WIKI_OPEN_ID))?.focus();
+      }
       wikiReturn.current = null;
     }
   }, [wikiOpen, wikiFor, projectId]);
 
+  // Files the preparation wrote change what the cards say: they are read once more after a setup that wrote.
+  const wikiWrote = prep?.wiki.status === "done" && prep.wiki.note === "created" ? prep.run : null;
+  const seenWrite = useRef(wikiWrote);
+  useEffect(() => {
+    if (seenWrite.current === wikiWrote) return;
+    seenWrite.current = wikiWrote;
+    if (wikiWrote !== null) void check(false);
+  }, [wikiWrote, check]);
+
   const wiki = {
     open: wikiOpen,
-    show: () => setWikiFor(projectId),
+    show: () => {
+      wikiOpener.current = WIKI_OPEN_ID;
+      setWikiFor(projectId);
+    },
     panel: wikiOpen ? (
       <ProjectWikiPanel
         ref={wikiPanel}
         transport={transport}
         projectId={projectId}
         onChanged={() => void check(false)}
+        onApplied={(result) => setup.resume(projectId, result)}
         onClose={() => setWikiFor(null)}
       />
     ) : null,
+  };
+  /** The preparation's way into the wiki panel: the cards open with it, and focus returns to the step. */
+  const openWikiFromPrep = () => {
+    if (settings.editor) {
+      setMoreOpen(true);
+      showOpenWork();
+      return;
+    }
+    wikiOpener.current = PREP_WIKI_ACTION_ID;
+    setMoreOpen(true);
+    setWikiFor(projectId);
   };
 
   /** Brings the open editor or wiki panel into view and moves keyboard focus into it. */
@@ -1052,7 +1089,23 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
     : null;
 
   return (
+    <>
+    <ProjectPreparation
+      setup={setup}
+      runs={mapRuns}
+      transport={transport}
+      projectId={projectId}
+      wikiOpen={wikiOpen}
+      onPrepare={onPrepare}
+      onOpenWiki={openWikiFromPrep}
+    />
     <section className="project-tools" ref={root} aria-labelledby="project-tools-title">
+      <details
+        className="project-tools-more"
+        open={moreOpen}
+        onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+      >
+      <summary>{t("More tools: wiki panel, settings, local index, Graphify and Jev")}</summary>
       <div className="project-tools-head">
         <h2 id="project-tools-title">{t("This project's tools")}</h2>
         {/* aria-disabled keeps keyboard focus on the button while a check runs. */}
@@ -1067,7 +1120,7 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
         </button>
       </div>
       <p className="muted">
-        {t("What this project has for its wiki, impact map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings and wiki files are written only after you review the exact changes.")}
+        {t("What this project has for its wiki, Impact Map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings changes, upgrades and copies are written only after you review the exact changes.")}
       </p>
       <p className="visually-hidden" role="status">
         {announced}
@@ -1147,7 +1200,9 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, onOpe
       ) : tools.checking ? (
         <p className="muted">{t("Checking the project tools…")}</p>
       ) : null}
+      </details>
     </section>
+    </>
   );
 }
 

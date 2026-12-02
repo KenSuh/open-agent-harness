@@ -11,7 +11,7 @@ const GRAPH_STATUS: Record<ImpactGraphState, MessageId> = {
   unproven: "OAH could not verify which checkout produced the Graphify file.",
 };
 
-const REFUSALS: Partial<Record<string, MessageId>> = {
+export const REFUSALS: Partial<Record<string, MessageId>> = {
   OAH_IMPACT_NO_COMMIT: "Make the first commit to build an Impact Map.",
   OAH_PROJECT_TOOLS_GIT_LAYOUT: "Open a local Git working tree to build its Impact Map.",
   OAH_PROJECT_TOOLS_GIT_UNSUPPORTED: "The installed Git does not support this Impact Map operation.",
@@ -94,6 +94,22 @@ export function createMapRuns(): MapRuns {
   };
 }
 
+/** Resolves once no run of the project is in progress. */
+export function whenMapIdle(runs: MapRuns, projectId: string): Promise<void> {
+  return new Promise((resolve) => {
+    const idle = () => !(runs.snapshot().get(projectId)?.action);
+    if (idle()) {
+      resolve();
+      return;
+    }
+    const stop = runs.subscribe(() => {
+      if (!idle()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
 export function useMapRun(runs: MapRuns, projectId: string): MapRun {
   return useSyncExternalStore(runs.subscribe, runs.snapshot).get(projectId) ?? IDLE;
 }
@@ -116,6 +132,136 @@ export function OtherProjectRuns({ runs, projectId }: { runs: MapRuns; projectId
       })}
     </p>
   );
+}
+
+/** How a Build, Refresh or Graphify check of one run ended, for whoever started it. */
+export type MapEnd =
+  | { readonly kind: "done"; readonly changed: boolean }
+  | { readonly kind: "refused"; readonly code: string; readonly message: MessageId }
+  | { readonly kind: "failed"; readonly error: ErrorDto }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "mismatch" };
+
+/**
+ * Starts one Impact Map run of one project, unless a run of that project is in progress (then it says false and
+ * starts nothing). The run is written to `runs` under the project that asked, so the Impact Map card shows it
+ * wherever it was started from, and `onEnd` hears how this run, and no other, ended.
+ */
+export function startMapRun(
+  transport: Transport,
+  runs: MapRuns,
+  projectId: string,
+  projectName: string,
+  action: ImpactMapAction,
+  onEnd?: (end: MapEnd) => void,
+): boolean {
+  const now = runs.snapshot().get(projectId) ?? IDLE;
+  if (now.action) return false;
+  const token = runs.nextToken();
+  const current = () => runs.snapshot().get(projectId) ?? IDLE;
+  const mine = () => current().token === token;
+  const end = (change: Partial<MapRun>, settled: boolean, outcome: MapEnd) => {
+    runs.patch(projectId, {
+      action: null,
+      taskId: null,
+      cancelling: false,
+      ...change,
+      settles: current().settles + (settled ? 1 : 0),
+    });
+    onEnd?.(outcome);
+  };
+  runs.patch(projectId, {
+    projectName,
+    token,
+    action,
+    taskId: null,
+    cancelling: false,
+    problem: null,
+    message: action === "refresh" ? "Preparing to build the map…" : "Checking the map and Graphify file…",
+    // A Graphify check says nothing about the map, so it leaves what the last Build or Refresh found.
+    ...(action === "refresh" ? { result: null } : null),
+  });
+  void (async () => {
+    try {
+      const id = await transport.startImpactMap({ project_id: projectId, input: { action } }, (event) => {
+        if (!mine() || current().action === null) return;
+        if (event.event === "progress") {
+          if (current().cancelling) return;
+          runs.patch(projectId, {
+            message: event.data.done === 0
+              ? "Checking the local Impact Map runner…"
+              : action === "refresh" ? "Building the map locally…" : "Checking the Graphify file…",
+          });
+          return;
+        }
+        if (event.event === "failed") {
+          end({ message: null, problem: { error: event.data } }, true, { kind: "failed", error: event.data });
+          return;
+        }
+        if (event.event === "cancelled") {
+          end({ message: "The run stopped. OAH is checking the current map.", problem: null }, true, { kind: "cancelled" });
+          return;
+        }
+        if (event.data.project_id !== projectId || event.data.action !== action) {
+          end({
+            message: null,
+            problem: {
+              error: { code: "UI_PROJECT_CHANGED", message: "The runner answered for a different project or action.", hint: "Try the action again from this project." },
+              message: "The runner answered for a different project or action.",
+              hint: "Try the action again from this project.",
+            },
+          }, false, { kind: "mismatch" });
+          return;
+        }
+        if (event.data.refusal) {
+          const known = REFUSALS[event.data.refusal];
+          const message: MessageId = known ?? "OAH could not complete the Impact Map operation.";
+          end({
+            graph: event.data.graph,
+            message: null,
+            problem: {
+              error: { code: event.data.refusal, message, hint: null },
+              message,
+            },
+          }, false, { kind: "refused", code: event.data.refusal, message });
+          return;
+        }
+        end({
+          graph: event.data.graph,
+          problem: null,
+          message: action === "status"
+            ? "Checked the local map and graph."
+            : event.data.changed ? "Impact Map built." : "The Impact Map was already current.",
+          ...(action === "refresh" ? { result: { changed: event.data.changed, at: Date.now() } } : null),
+        }, true, { kind: "done", changed: event.data.changed });
+      });
+      if (mine() && current().action !== null) runs.patch(projectId, { taskId: id });
+    } catch (err) {
+      if (!mine() || current().action === null) return;
+      const error = toErrorDto(err);
+      end({ message: null, problem: { error } }, false, { kind: "failed", error });
+    }
+  })();
+  return true;
+}
+
+/** Asks the runner of the project's run in progress to stop; its own terminal event still ends the run. */
+export async function cancelMapRun(transport: Transport, runs: MapRuns, projectId: string): Promise<void> {
+  const now = runs.snapshot().get(projectId) ?? IDLE;
+  if (!now.action || !now.taskId || now.cancelling) return;
+  const { token, taskId } = now;
+  runs.patch(projectId, { cancelling: true, problem: null, message: "Stopping the Impact Map runner…" });
+  try {
+    await transport.taskCancel(taskId);
+  } catch (err) {
+    const after = runs.snapshot().get(projectId) ?? IDLE;
+    if (after.token !== token || after.action === null) return;
+    runs.patch(projectId, {
+      cancelling: false,
+      message: "The Impact Map job is still running.",
+      problem: { error: toErrorDto(err) },
+    });
+  }
 }
 
 export function ImpactMapActions({
@@ -147,108 +293,10 @@ export function ImpactMapActions({
     onSettled();
   }, [run.settles, onSettled]);
 
-  async function start(action: ImpactMapAction) {
-    const now = runs.snapshot().get(projectId) ?? IDLE;
-    if (now.action) return;
-    const token = runs.nextToken();
-    const current = () => runs.snapshot().get(projectId) ?? IDLE;
-    const mine = () => current().token === token;
-    const end = (change: Partial<MapRun>, settled: boolean) => {
-      runs.patch(projectId, {
-        action: null,
-        taskId: null,
-        cancelling: false,
-        ...change,
-        settles: current().settles + (settled ? 1 : 0),
-      });
-    };
-    runs.patch(projectId, {
-      projectName,
-      token,
-      action,
-      taskId: null,
-      cancelling: false,
-      problem: null,
-      message: action === "refresh" ? "Preparing to build the map…" : "Checking the map and Graphify file…",
-      // A Graphify check says nothing about the map, so it leaves what the last Build or Refresh found.
-      ...(action === "refresh" ? { result: null } : null),
-    });
-    try {
-      const id = await transport.startImpactMap({ project_id: projectId, input: { action } }, (event) => {
-        if (!mine() || current().action === null) return;
-        if (event.event === "progress") {
-          if (current().cancelling) return;
-          runs.patch(projectId, {
-            message: event.data.done === 0
-              ? "Checking the local Impact Map runner…"
-              : action === "refresh" ? "Building the map locally…" : "Checking the Graphify file…",
-          });
-          return;
-        }
-        if (event.event === "failed") {
-          end({ message: null, problem: { error: event.data } }, true);
-          return;
-        }
-        if (event.event === "cancelled") {
-          end({ message: "The run stopped. OAH is checking the current map.", problem: null }, true);
-          return;
-        }
-        if (event.data.project_id !== projectId || event.data.action !== action) {
-          end({
-            message: null,
-            problem: {
-              error: { code: "UI_PROJECT_CHANGED", message: "The runner answered for a different project or action.", hint: "Try the action again from this project." },
-              message: "The runner answered for a different project or action.",
-              hint: "Try the action again from this project.",
-            },
-          }, false);
-          return;
-        }
-        if (event.data.refusal) {
-          const known = REFUSALS[event.data.refusal];
-          end({
-            graph: event.data.graph,
-            message: null,
-            problem: {
-              error: { code: event.data.refusal, message: known ?? "OAH could not complete the Impact Map operation.", hint: null },
-              message: known ?? "OAH could not complete the Impact Map operation.",
-            },
-          }, false);
-          return;
-        }
-        end({
-          graph: event.data.graph,
-          problem: null,
-          message: action === "status"
-            ? "Checked the local map and graph."
-            : event.data.changed ? "Impact Map built." : "The Impact Map was already current.",
-          ...(action === "refresh" ? { result: { changed: event.data.changed, at: Date.now() } } : null),
-        }, true);
-      });
-      if (mine() && current().action !== null) runs.patch(projectId, { taskId: id });
-    } catch (err) {
-      if (!mine() || current().action === null) return;
-      end({ message: null, problem: { error: toErrorDto(err) } }, false);
-    }
-  }
-
-  async function cancel() {
-    const now = runs.snapshot().get(projectId) ?? IDLE;
-    if (!now.action || !now.taskId || now.cancelling) return;
-    const { token, taskId } = now;
-    runs.patch(projectId, { cancelling: true, problem: null, message: "Stopping the Impact Map runner…" });
-    try {
-      await transport.taskCancel(taskId);
-    } catch (err) {
-      const after = runs.snapshot().get(projectId) ?? IDLE;
-      if (after.token !== token || after.action === null) return;
-      runs.patch(projectId, {
-        cancelling: false,
-        message: "The Impact Map job is still running.",
-        problem: { error: toErrorDto(err) },
-      });
-    }
-  }
+  const start = (action: ImpactMapAction) => {
+    startMapRun(transport, runs, projectId, projectName, action);
+  };
+  const cancel = () => cancelMapRun(transport, runs, projectId);
 
   const problem = run.problem;
   return (

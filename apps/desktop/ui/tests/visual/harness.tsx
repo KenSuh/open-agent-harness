@@ -71,6 +71,7 @@ interface Scenario {
   focus?: string;
   ranking?: "live" | "stale" | "unavailable" | "loading";
   pluginChecks?: "answer" | "hold" | "fail";
+  wiki?: "ready" | "choose";
 }
 
 const pasteRepository = fill('.explore input[type="text"]', "https://github.com/example-org/agent-kit");
@@ -108,6 +109,18 @@ const SCENARIOS: Record<string, Scenario> = {
     focus: ".project-tools",
   },
   switched: { opened: true, steps: [...toTools, press("#project-open"), shown(".project-tools .tool-card")] },
+  "tools-unprepared": { opened: true, steps: [...toTools, shown('.project-prep[data-prep="none"]')], focus: ".project-prep" },
+  prepared: {
+    opened: true,
+    steps: [press("#project-open"), shown('.prep-status[data-prep="ready"]'), ...toTools, shown('.project-prep[data-prep="ready"]')],
+    focus: ".project-prep",
+  },
+  "prep-attention": {
+    opened: true,
+    wiki: "choose",
+    steps: [press("#project-open"), shown('.prep-status[data-prep="attention"]'), ...toTools, shown('.project-prep[data-prep="attention"]')],
+    focus: ".project-prep",
+  },
   "other-project-run": {
     opened: true,
     map: "noMap",
@@ -221,6 +234,7 @@ async function run(): Promise<void> {
           holdMap: scenario.holdMap,
           ranking: scenario.ranking,
           pluginChecks: scenario.pluginChecks,
+          wiki: scenario.wiki,
           theme,
           language,
         })}

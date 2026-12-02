@@ -290,13 +290,16 @@ export function useController(transport: Transport) {
     };
   }, [transport, readProject, pushToast, toastError]);
 
-  const openProject = useCallback(async () => {
+  /** Opens the folder picker; resolves the project it opened, or `null` when it was cancelled or failed. */
+  const openProject = useCallback(async (): Promise<ProjectDto | null> => {
     setProjectBusy(true);
     try {
       const opened = await transport.projectOpenDialog();
       if (opened) applyProject(opened, ++projectReads.current);
+      return opened ?? null;
     } catch (error) {
       toastError(toErrorDto(error));
+      return null;
     } finally {
       setProjectBusy(false);
     }

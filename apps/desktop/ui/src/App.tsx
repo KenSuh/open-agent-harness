@@ -5,6 +5,8 @@ import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow } from "./workflow";
 import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
+import { PreparationStatus } from "./project-setup";
+import { createProjectSetup } from "./projectSetup";
 import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
 import { PluginManagement } from "./plugins";
@@ -165,6 +167,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [view, setView] = useState<View>({ page: "explore" });
   // One per window: a run started under one project stays that project's while another project is open.
   const [mapRuns] = useState(createMapRuns);
+  // One per window: the preparation a folder pick starts, bound to the project selected now.
+  const [setup] = useState(() => createProjectSetup(transport, mapRuns));
   // One per window: capability checks and install, update and model answers, kept per agent across card switches.
   const [agentWork] = useState(createAgentWorkStore);
   // One per window: the exact-repository plugin checks behind the plugin choices of a pasted repository.
@@ -202,7 +206,23 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
   const quickStartVisible = page !== "settings" && c.settings.status === "ready"
     && !c.settings.value.ui.quick_start_dismissed;
-  const openProject = () => void c.openProject();
+  const shownProjectId = project?.id ?? null;
+  // Another project, or the same one again after another, is a new selection: an older run starts nothing more.
+  useLayoutEffect(() => {
+    setup.select(shownProjectId);
+  }, [setup, shownProjectId]);
+  // Only a folder the picker returned starts preparation; a cancelled picker returns nothing and starts nothing. The
+  // run starts once the picked project is the one on screen, so nothing is rendered ahead of that selection.
+  const [picked, setPicked] = useState<ProjectDto | null>(null);
+  const openProject = () =>
+    void c.openProject().then((opened) => {
+      if (opened) setPicked(opened);
+    });
+  useEffect(() => {
+    if (!picked || picked.id !== shownProjectId) return;
+    setPicked(null);
+    setup.pick(picked);
+  }, [picked, shownProjectId, setup]);
 
   return (
     <div className="app">
@@ -219,6 +239,9 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
             <span className="project-name">{t("No project open")}</span>
           )}
         </div>
+        {project ? (
+          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "project-tools" })} />
+        ) : null}
         <div className="titlebar-actions">
           <button
             type="button"
@@ -286,7 +309,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
           {c.settings.status === "error" ? <ErrorBox error={c.settings.error} onRetry={c.reloadSettings} /> : null}
           {quickStartVisible ? (
             <section className="quick-start" aria-label={t("Quick start")}>
-              <span>{t("Quick start: open a project folder with “Open Project…”, then press Cmd/Ctrl+R to re-read it.")}</span>
+              <span>{t("Quick start: choose “Open Project…”. OAH then prepares the project’s wiki, then its Impact Map, on this computer. Cmd/Ctrl+R re-reads the project at any time.")}</span>
               <button type="button" onClick={() => void c.dismissQuickStart()}>
                 {t("Dismiss")}
               </button>
@@ -366,7 +389,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 project ? (
                   <ProjectTools key={`${project.id}:${c.projectRevision}`}
                     transport={transport} projectId={project.id} projectName={projectName(project)}
-                    mapRuns={mapRuns} onOpenSettings={() => setView({ page: "settings" })} />
+                    mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(project)}
+                    onOpenSettings={() => setView({ page: "settings" })} />
                 ) : (
                   <NoProject
                     text={t("Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.")}

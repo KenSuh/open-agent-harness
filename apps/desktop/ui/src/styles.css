@@ -2045,3 +2045,157 @@ code {
   align-items: flex-start;
   gap: 6px;
 }
+
+/*
+ * Project preparation: the selected project's two ordered steps (wiki, then Impact Map), each a sign, a name with a
+ * text status, one short sentence and at most one action. The sign and the status word carry the state; colour only
+ * repeats it.
+ */
+.prep-status {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.prep-status[data-prep="attention"] {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.prep-status[data-prep="ready"],
+.prep-status[data-prep="ready-no-map"] {
+  border-color: var(--good);
+}
+
+.prep-sign {
+  display: inline-block;
+  width: 1.2em;
+  text-align: center;
+  font-weight: 700;
+}
+
+.project-prep {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.project-prep:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.project-prep-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.project-prep-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.project-prep-head .tool-save {
+  margin-left: auto;
+}
+
+.prep-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.prep-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.prep-step > .prep-sign {
+  align-self: start;
+  line-height: 1.45;
+}
+
+.prep-step[data-status="done"] > .prep-sign {
+  color: var(--good);
+}
+
+.prep-step[data-status="attention"] {
+  border-color: var(--danger);
+}
+
+.prep-step[data-status="attention"] > .prep-sign,
+.prep-step-error {
+  color: var(--danger);
+}
+
+.prep-step-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.prep-step-body p {
+  margin: 0;
+}
+
+.prep-step-status {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.prep-step[data-status="attention"] .prep-step-status {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.prep-step-detail {
+  color: var(--muted);
+}
+
+.prep-step-error {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* The full tool cards are one press away under the preparation. */
+.project-tools-more > summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+
+.project-tools-more[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .prep-step {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .prep-step > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+}

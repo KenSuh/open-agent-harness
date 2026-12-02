@@ -791,6 +791,7 @@ export function ProjectWikiPanel({
   transport,
   projectId,
   onChanged,
+  onApplied,
   onClose,
   ref,
 }: {
@@ -798,6 +799,8 @@ export function ProjectWikiPanel({
   projectId: string;
   /** Files or settings may have changed: the cards are checked again. */
   onChanged: () => void;
+  /** An apply of the reviewed plan finished for this project; `complete` says whether everything is in place. */
+  onApplied?: (result: WikiApplyDto) => void;
   onClose: () => void;
   ref?: Ref<WikiPanelHandle>;
 }) {
@@ -920,6 +923,7 @@ export function ProjectWikiPanel({
           }));
         } else {
           setState((now) => ({ ...now, failure: null, phase: { name: "result", review, result } }));
+          onApplied?.(result);
         }
         onChanged();
       } else if (event.event === "failed") {
