@@ -60,6 +60,8 @@ pub struct SkillCandidatesDto {
     pub repo: String,
     pub commit: String,
     pub candidates: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugin_agents: Vec<AgentIdDto>,
     pub unavailable: Vec<UnavailableSkillDto>,
     pub incomplete: bool,
     pub limited: bool,

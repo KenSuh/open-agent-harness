@@ -1,8 +1,8 @@
 use oah_core::app::{Session, plugin_apply, plugins_discover, plugins_installed};
 use oah_core::config::AgentId;
 use oah_core::dto::{
-    AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginListDto, PluginListStatus,
-    PluginsDiscoverReq, PluginsInstalledReq,
+    AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginInstallation, PluginListDto,
+    PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
 };
 use oah_core::paths::Env;
 use serde_json::json;
@@ -144,6 +144,7 @@ fn codex_catalog_keeps_unique_plugins_actionable_when_remote_ids_are_ambiguous()
         PluginsDiscoverReq {
             agent: AgentIdDto(AgentId::Codex),
             query: String::new(),
+            repository: None,
         },
     );
     assert_eq!(catalog.status, PluginListStatus::Ready);
@@ -171,6 +172,7 @@ fn native_remove_refuses_unsafe_unconfirmed_and_stale_targets_then_verifies_the_
         id: row.id.clone(),
         action: PluginAction::Remove,
         revision: row.revision.clone(),
+        repository: None,
     };
     for request in [
         PluginApplyReq {
@@ -215,4 +217,110 @@ fn native_remove_refuses_unsafe_unconfirmed_and_stale_targets_then_verifies_the_
     let removed = replica.inventory(AgentId::Codex);
     assert_eq!(removed.status, PluginListStatus::Ready);
     assert!(removed.plugins.is_empty());
+}
+
+#[test]
+fn repository_links_use_codex_git_sources_and_revalidate_before_install() {
+    let replica = Replica::new(
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf 'codex-cli 0.172.0\n' ;;
+    'plugin list --json'|'plugin list --json --available')
+        printf '%s\n' "$*" >> "$CODEX_HOME/reads"
+        /bin/cat "$CODEX_HOME/native.json" ;;
+    'plugin add ponytail@ponytail')
+        printf 'added' > "$CODEX_HOME/applied"
+        /bin/cp "$CODEX_HOME/after.json" "$CODEX_HOME/native.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let exact = "https://github.com/DietrichGebert/ponytail.git";
+    let other = "https://github.com/elsewhere/ponytail.git";
+    let plugin = |name: &str, url: &str, installed: bool| {
+        json!({
+            "pluginId": format!("{name}@ponytail"), "name": name, "marketplaceName": "ponytail",
+            "version": "5.3.3", "installed": installed, "enabled": installed,
+            "installPolicy": "AVAILABLE", "source": {"source": "git", "url": url},
+            "marketplaceSource": {"source": exact}
+        })
+    };
+    let snapshot = |url| {
+        json!({ "installed": [], "available": [
+        plugin("ponytail", url, false), plugin("lookalike", other, false),
+        plugin("ambiguous", exact, false), plugin("ambiguous", other, false),
+    ] })
+        .to_string()
+    };
+    replica.native(&snapshot(exact));
+    let discover = |repository: &str| {
+        plugins_discover(
+            &replica.session,
+            PluginsDiscoverReq {
+                agent: AgentIdDto(AgentId::Codex),
+                query: String::new(),
+                repository: Some(repository.to_owned()),
+            },
+        )
+    };
+    let found = discover("dietrichgebert/ponytail");
+    assert_eq!(found.status, PluginListStatus::Ready);
+    assert_eq!(found.plugins.len(), 1);
+    assert_eq!(found.plugins[0].id, "ponytail@ponytail");
+    assert_eq!(found.plugins[0].actions, [PluginAction::Install]);
+    assert_eq!(
+        fs::read_to_string(replica.profile.join("reads")).unwrap(),
+        "plugin list --json --available\n"
+    );
+
+    let request = PluginApplyReq {
+        agent: AgentIdDto(AgentId::Codex),
+        id: found.plugins[0].id.clone(),
+        action: PluginAction::Install,
+        revision: found.plugins[0].revision.clone(),
+        repository: Some("DietrichGebert/Ponytail".to_owned()),
+    };
+    for forged in [
+        PluginApplyReq {
+            repository: None,
+            ..request.clone()
+        },
+        PluginApplyReq {
+            id: "lookalike@ponytail".to_owned(),
+            ..request.clone()
+        },
+        PluginApplyReq {
+            repository: Some("elsewhere/ponytail".to_owned()),
+            ..request.clone()
+        },
+    ] {
+        assert_eq!(
+            plugin_apply(&replica.session, forged).status,
+            PluginApplyStatus::Error
+        );
+    }
+    replica.native(&snapshot(other));
+    assert_eq!(
+        plugin_apply(&replica.session, request.clone()).status,
+        PluginApplyStatus::Error
+    );
+    assert!(!replica.profile.join("applied").exists());
+
+    replica.native(&snapshot(exact));
+    fs::write(replica.profile.join("after.json"), json!({
+        "installed": [plugin("ponytail", exact, true), plugin("lookalike", other, true)], "available": []
+    }).to_string()).unwrap();
+    assert_eq!(
+        plugin_apply(&replica.session, request).status,
+        PluginApplyStatus::Applied
+    );
+    let found = discover("dietrichgebert/ponytail");
+    assert_eq!(found.plugins.len(), 1);
+    assert_eq!(found.plugins[0].id, "ponytail@ponytail");
+    assert_eq!(
+        found.plugins[0].installation,
+        Some(PluginInstallation::Installed)
+    );
+    assert!(found.plugins[0].actions.is_empty());
+    assert!(found.plugins[0].revision.is_none());
 }

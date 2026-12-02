@@ -3,6 +3,7 @@ use crate::net::{Client, GITHUB_RAW, Request};
 use serde::Deserialize;
 use std::time::Duration;
 
+pub(super) const REPOSITORY: &str = "cursor/plugins";
 const MARKETPLACE: &str =
     "https://raw.githubusercontent.com/cursor/plugins/main/.cursor-plugin/marketplace.json";
 
@@ -41,7 +42,7 @@ pub(super) fn catalog(session: &Session) -> Result<Entries, Problem> {
             return Err(BAD_DATA);
         }
         let mut entry = Entry::new(plugin.name.clone(), plugin.name);
-        entry.row.source = Some("github.com/cursor/plugins".to_owned());
+        entry.row.source = Some(format!("github.com/{REPOSITORY}"));
         entry.row.description = plugin
             .description
             .as_deref()

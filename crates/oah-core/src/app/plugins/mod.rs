@@ -12,9 +12,10 @@ pub use actions::plugin_apply;
 use super::Session;
 use crate::config::AgentId;
 use crate::dto::{
-    PluginAction, PluginDto, PluginListDto, PluginListStatus, PluginsDiscoverReq,
-    PluginsInstalledReq,
+    PluginAction, PluginDto, PluginInstallation, PluginListDto, PluginListStatus,
+    PluginsDiscoverReq, PluginsInstalledReq,
 };
+use crate::net::trending::GitHubRepositoryName;
 use provider::Provider;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
@@ -50,11 +51,28 @@ impl Problem {
 }
 
 const BAD_DATA: Problem = Problem::Failed("The agent returned unreadable plugin data.");
+const STALE: Problem = Problem::Failed(
+    "This plugin or its scope changed. Refresh the list and confirm the action again.",
+);
 
 #[derive(Debug, Default)]
 struct Entries {
     rows: Vec<Entry>,
     notice: Option<&'static str>,
+}
+
+impl Entries {
+    fn matching(mut self, repository: GitHubRepositoryName<'_>, view: Read) -> Self {
+        self.rows
+            .retain(|entry| entry.matches_repository(repository));
+        if view == Read::Installed {
+            for entry in &mut self.rows {
+                entry.row.installation = Some(PluginInstallation::Installed);
+                entry.row.actions.clear();
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -63,6 +81,7 @@ struct Entry {
     target: String,
     receipt: u64,
     content_revision: Option<String>,
+    repository: Option<String>,
 }
 
 impl Entry {
@@ -71,6 +90,7 @@ impl Entry {
             target: id.clone(),
             receipt: 0,
             content_revision: None,
+            repository: None,
             row: PluginDto {
                 id,
                 name,
@@ -91,10 +111,16 @@ impl Entry {
             self.row.actions.push(PluginAction::Update);
         }
     }
+
+    fn matches_repository(&self, repository: GitHubRepositoryName<'_>) -> bool {
+        self.repository
+            .as_deref()
+            .is_some_and(|source| source.eq_ignore_ascii_case(repository.as_str()))
+    }
 }
 
 pub fn plugins_installed(session: &Session, req: PluginsInstalledReq) -> PluginListDto {
-    list(session, req.agent.0, Read::Installed, "")
+    list(session, req.agent.0, Read::Installed, "", None)
 }
 
 pub fn plugins_discover(session: &Session, req: PluginsDiscoverReq) -> PluginListDto {
@@ -104,13 +130,43 @@ pub fn plugins_discover(session: &Session, req: PluginsDiscoverReq) -> PluginLis
         )
         .list();
     }
-    list(session, req.agent.0, Read::Catalog, req.query.trim())
+    let repository = match req.repository.as_deref() {
+        Some(value) => match GitHubRepositoryName::parse(value) {
+            Some(repository) => Some(repository),
+            None => return Problem::Failed("Enter a GitHub repository as owner/name.").list(),
+        },
+        None => None,
+    };
+    list(
+        session,
+        req.agent.0,
+        Read::Catalog,
+        req.query.trim(),
+        repository,
+    )
 }
 
-fn list(session: &Session, agent: AgentId, view: Read, query: &str) -> PluginListDto {
-    let result = match (agent, view) {
-        (AgentId::Cursor, Read::Catalog) => cursor::catalog(session),
-        _ => provider::with_provider(session, agent, |provider| provider.read(view)),
+fn list(
+    session: &Session,
+    agent: AgentId,
+    view: Read,
+    query: &str,
+    repository: Option<GitHubRepositoryName<'_>>,
+) -> PluginListDto {
+    let result = match (agent, view, repository) {
+        (AgentId::Cursor, Read::Catalog, None) => cursor::catalog(session),
+        (AgentId::Cursor, Read::Catalog, Some(repo))
+            if repo.as_str().eq_ignore_ascii_case(cursor::REPOSITORY) =>
+        {
+            cursor::catalog(session)
+        }
+        (AgentId::Cursor | AgentId::Antigravity | AgentId::Opencode, _, Some(_)) => {
+            Err(Problem::Unsupported(repository_guidance(agent)))
+        }
+        (_, _, Some(repo)) => provider::with_provider(session, agent, |provider| {
+            provider.read_repository(repo, view)
+        }),
+        (_, _, None) => provider::with_provider(session, agent, |provider| provider.read(view)),
     };
     let entries = match result {
         Ok(entries) => entries,
@@ -122,7 +178,8 @@ fn list(session: &Session, agent: AgentId, view: Read, query: &str) -> PluginLis
         .into_iter()
         .map(|entry| entry.row)
         .filter(|row| {
-            query.is_empty()
+            repository.is_some()
+                || query.is_empty()
                 || [
                     Some(row.name.as_str()),
                     Some(row.id.as_str()),
@@ -133,20 +190,25 @@ fn list(session: &Session, agent: AgentId, view: Read, query: &str) -> PluginLis
                 .flatten()
                 .any(|text| text.to_lowercase().contains(&query))
         });
-    let plugins = match view {
+    let plugins: Vec<_> = match view {
         Read::Installed => plugins.collect(),
         Read::Catalog => plugins.take(RESULT_LIMIT).collect(),
     };
+    let notice = if repository.is_some() && plugins.is_empty() {
+        Some(repository_guidance(agent))
+    } else {
+        entries.notice
+    };
     PluginListDto {
         status: PluginListStatus::Ready,
-        message: entries.notice.map(str::to_owned),
+        message: notice.map(str::to_owned),
         plugins,
     }
 }
 
 impl Provider<'_> {
     fn read(&self, view: Read) -> Result<Entries, Problem> {
-        let mut entries = match self.agent {
+        let entries = match self.agent {
             AgentId::Claude => claude::read(self, view),
             AgentId::Codex => codex::read(self, view),
             AgentId::Gemini | AgentId::Copilot | AgentId::Antigravity => local::read(self, view),
@@ -155,6 +217,31 @@ impl Provider<'_> {
                 "Cursor’s installed plugin state is managed in Cursor. OAH has no verified read interface for it.",
             )),
         }?;
+        self.bind(entries, None)
+    }
+
+    fn read_repository(
+        &self,
+        repository: GitHubRepositoryName<'_>,
+        view: Read,
+    ) -> Result<Entries, Problem> {
+        let entries = match self.agent {
+            AgentId::Claude => claude::repository(self, repository, view),
+            AgentId::Codex => codex::repository(self, repository, view),
+            AgentId::Gemini | AgentId::Copilot => local::repository(self, repository, view),
+            AgentId::Opencode | AgentId::Antigravity | AgentId::Cursor => {
+                Err(Problem::Unsupported(repository_guidance(self.agent)))
+            }
+        }?;
+        self.bind(entries, Some(repository))
+    }
+
+    fn bind(
+        &self,
+        mut entries: Entries,
+        repository: Option<GitHubRepositoryName<'_>>,
+    ) -> Result<Entries, Problem> {
+        let repository = repository.map(|repo| repo.as_str().to_ascii_lowercase());
         let mut seen = HashSet::new();
         for entry in &mut entries.rows {
             if !seen.insert(entry.row.id.clone()) {
@@ -173,12 +260,30 @@ impl Provider<'_> {
                     entry.row.enabled,
                     &entry.row.actions,
                     entry.receipt,
+                    &repository,
                 ));
                 entry.row.revision = Some(format!("{key:016x}"));
             }
         }
         Ok(entries)
     }
+}
+
+fn repository_guidance(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "Check this repository in Claude Code’s plugin marketplace.",
+        AgentId::Codex => "Check this repository in the Codex plugin marketplace.",
+        AgentId::Gemini => "Check this repository in the Gemini CLI Extensions gallery.",
+        AgentId::Copilot => "Check this repository in GitHub Copilot CLI’s plugin marketplaces.",
+        AgentId::Opencode => "Check the repository’s OpenCode plugin installation instructions.",
+        AgentId::Antigravity => "Check this repository in the Google Antigravity Marketplace.",
+        AgentId::Cursor => "Check this repository in Cursor’s Marketplace.",
+    }
+}
+
+fn github_origin(url: &str) -> Option<GitHubRepositoryName<'_>> {
+    let name = url.strip_prefix("https://github.com/")?;
+    GitHubRepositoryName::parse(name.strip_suffix(".git").unwrap_or(name))
 }
 
 fn part(value: &str) -> bool {

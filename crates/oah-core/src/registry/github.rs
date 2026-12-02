@@ -136,6 +136,7 @@ pub struct Discovery {
     pub commit: String,
     /// The folder of every regular `SKILL.md` file, in listing order; empty for one at the repository root.
     pub folders: Vec<String>,
+    pub plugin_agents: Vec<crate::config::AgentId>,
     /// GitHub truncated the listing, so `folders` may miss some.
     pub truncated: bool,
 }
@@ -386,18 +387,45 @@ impl<'a> GitHub<'a> {
         if listing.sha != root {
             return Err(self.fail(invalid("the tree listing names a different root tree")));
         }
-        let folders = listing
+        use crate::config::AgentId;
+        let mut folders = Vec::new();
+        let mut agents = HashSet::new();
+        for item in listing
             .tree
             .into_iter()
             .filter(|item| item.kind == "blob" && matches!(item.mode.as_str(), "100644" | "100755"))
-            .filter_map(|item| match item.path.as_str() {
-                "SKILL.md" => Some(String::new()),
-                path => path.strip_suffix("/SKILL.md").map(str::to_owned),
-            })
-            .collect();
+        {
+            match item.path.as_str() {
+                ".claude-plugin/plugin.json" | ".claude-plugin/marketplace.json" => {
+                    agents.insert(AgentId::Claude);
+                }
+                ".codex-plugin/plugin.json" | ".agents/plugins/marketplace.json" => {
+                    agents.insert(AgentId::Codex);
+                }
+                "gemini-extension.json" => {
+                    agents.insert(AgentId::Gemini);
+                }
+                ".github/plugin/plugin.json" | ".github/plugin/marketplace.json" => {
+                    agents.insert(AgentId::Copilot);
+                }
+                ".cursor-plugin/plugin.json" | ".cursor-plugin/marketplace.json" => {
+                    agents.insert(AgentId::Cursor);
+                }
+                "SKILL.md" => folders.push(String::new()),
+                path => {
+                    if let Some(folder) = path.strip_suffix("/SKILL.md") {
+                        folders.push(folder.to_owned());
+                    }
+                }
+            }
+        }
         Ok(Discovery {
             commit,
             folders,
+            plugin_agents: AgentId::ALL
+                .into_iter()
+                .filter(|agent| agents.contains(agent))
+                .collect(),
             truncated: listing.truncated,
         })
     }

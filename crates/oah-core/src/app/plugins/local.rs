@@ -1,4 +1,6 @@
-use super::{BAD_DATA, Entries, Entry, Problem, Provider, Read, catalogs, part, text};
+use super::{
+    BAD_DATA, Entries, Entry, Problem, Provider, Read, catalogs, github_origin, part, text,
+};
 use crate::config::AgentId;
 use crate::dto::PluginAction;
 use crate::net::trending::GitHubRepositoryName;
@@ -56,6 +58,9 @@ struct CopilotMarketplace {
     source: String,
 }
 
+const COPILOT_MARKETPLACE: &str = "awesome-copilot";
+const COPILOT_REPOSITORY: &str = "github/awesome-copilot";
+
 pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Problem> {
     let (rows, notice) = match (provider.agent, view) {
         (AgentId::Gemini, Read::Installed) => (gemini(provider)?, None),
@@ -69,6 +74,49 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
         _ => return Err(BAD_DATA),
     };
     Ok(Entries { rows, notice })
+}
+
+pub(super) fn repository(
+    provider: &Provider<'_>,
+    repository: GitHubRepositoryName<'_>,
+    view: Read,
+) -> Result<Entries, Problem> {
+    match provider.agent {
+        AgentId::Gemini => {
+            let rows = gemini(provider)?;
+            if view == Read::Installed || rows.iter().any(|row| row.matches_repository(repository))
+            {
+                return Ok(Entries { rows, notice: None }.matching(repository, Read::Installed));
+            }
+            Ok(catalogs::gemini(provider, rows)?.matching(repository, view))
+        }
+        AgentId::Copilot if repository.as_str().eq_ignore_ascii_case(COPILOT_REPOSITORY) => {
+            verify_copilot_marketplace(provider)?;
+            let mut rows = copilot(provider)?;
+            if view == Read::Installed {
+                for entry in &mut rows {
+                    if entry.repository.is_none()
+                        && entry.row.source.as_deref() == Some(COPILOT_MARKETPLACE)
+                    {
+                        entry.repository = Some(COPILOT_REPOSITORY.to_owned());
+                    }
+                }
+                return Ok(Entries { rows, notice: None }.matching(repository, Read::Installed));
+            }
+            let catalog = browse_copilot(provider, &rows)?.matching(repository, view);
+            let mut installed = Entries {
+                rows,
+                notice: catalog.notice,
+            }
+            .matching(repository, Read::Installed);
+            installed.rows.extend(catalog.rows);
+            Ok(installed)
+        }
+        AgentId::Copilot => Err(Problem::Unsupported(super::repository_guidance(
+            provider.agent,
+        ))),
+        _ => Err(BAD_DATA),
+    }
 }
 
 fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
@@ -95,15 +143,8 @@ fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                 .actions
                 .extend([PluginAction::Remove, toggle(extension.is_active)]);
             if let Some(metadata) = extension.install_metadata {
-                let source = metadata
-                    .source
-                    .as_deref()
-                    .and_then(|value| value.strip_prefix("https://github.com/"))
-                    .and_then(|name| {
-                        GitHubRepositoryName::parse(name.strip_suffix(".git").unwrap_or(name))
-                    })
-                    .map(GitHubRepositoryName::https_url);
-                entry.row.source = source.or_else(|| {
+                let source = metadata.source.as_deref().and_then(github_origin);
+                entry.row.source = source.map(GitHubRepositoryName::https_url).or_else(|| {
                     Some(match metadata.kind.as_str() {
                         "link" => "Linked directory".to_owned(),
                         "local" => "Local extension".to_owned(),
@@ -112,6 +153,7 @@ fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                     })
                 });
                 if matches!(metadata.kind.as_str(), "git" | "github-release") {
+                    entry.repository = source.map(|repo| repo.as_str().to_owned());
                     entry.offer_update_if_verifiable();
                 }
                 entry.receipt = provider.session.agent_update_key.hash_one((
@@ -176,6 +218,11 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                 &plugin.root_path,
             ));
             if let Some(market) = market {
+                entry.repository = plugin
+                    .installed_from
+                    .as_deref()
+                    .and_then(github_origin)
+                    .map(|repo| repo.as_str().to_owned());
                 entry.row.source = Some(market);
                 entry.row.scope = Some("user".to_owned());
                 entry
@@ -195,31 +242,50 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
 }
 
 fn copilot_catalog(provider: &Provider<'_>) -> Result<Entries, Problem> {
-    const MARKETPLACE: &str = "awesome-copilot";
+    verify_copilot_marketplace(provider)?;
+    browse_copilot(provider, &copilot(provider)?)
+}
+
+fn verify_copilot_marketplace(provider: &Provider<'_>) -> Result<(), Problem> {
     let marketplaces: Vec<CopilotMarketplace> =
         provider.json(&["plugin", "marketplace", "list", "--json"])?;
-    if !marketplaces.iter().any(|market| {
-        market.name == MARKETPLACE && market.source == "GitHub: github/awesome-copilot"
-    }) {
+    let mut default = marketplaces
+        .iter()
+        .filter(|market| market.name == COPILOT_MARKETPLACE);
+    if default
+        .next()
+        .is_none_or(|market| market.source != "GitHub: github/awesome-copilot")
+        || default.next().is_some()
+    {
         return Err(Problem::Unsupported(
             "The default GitHub Copilot marketplace is not registered for this profile.",
         ));
     }
-    let installed: std::collections::HashSet<_> = copilot(provider)?
-        .into_iter()
-        .map(|entry| entry.row.id)
+    Ok(())
+}
+
+fn browse_copilot(provider: &Provider<'_>, installed: &[Entry]) -> Result<Entries, Problem> {
+    let installed: std::collections::HashSet<_> = installed
+        .iter()
+        .map(|entry| entry.row.id.as_str())
         .collect();
-    let records: Vec<CopilotCatalogPlugin> =
-        provider.json(&["plugin", "marketplace", "browse", MARKETPLACE, "--json"])?;
+    let records: Vec<CopilotCatalogPlugin> = provider.json(&[
+        "plugin",
+        "marketplace",
+        "browse",
+        COPILOT_MARKETPLACE,
+        "--json",
+    ])?;
     let mut rows = Vec::new();
     for record in records {
-        if !part(&record.name) || record.marketplace != MARKETPLACE {
+        if !part(&record.name) || record.marketplace != COPILOT_MARKETPLACE {
             return Err(BAD_DATA);
         }
-        let id = format!("{}@{MARKETPLACE}", record.name);
-        if !installed.contains(&id) {
+        let id = format!("{}@{COPILOT_MARKETPLACE}", record.name);
+        if !installed.contains(id.as_str()) {
             let mut entry = Entry::new(id, record.name);
             entry.row.source = Some(record.marketplace);
+            entry.repository = Some(COPILOT_REPOSITORY.to_owned());
             entry.row.scope = Some("user".to_owned());
             entry.row.description = record
                 .description

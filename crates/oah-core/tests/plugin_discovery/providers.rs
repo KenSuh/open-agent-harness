@@ -95,6 +95,7 @@ esac
             PluginsDiscoverReq {
                 agent,
                 query: "formatter".to_owned(),
+                repository: None,
             },
         )
     };
@@ -106,11 +107,28 @@ esac
         row.source.as_deref(),
         Some("https://github.com/example/format")
     );
+    let discover_repository = |repository: &str| {
+        plugins_discover(
+            &session,
+            PluginsDiscoverReq {
+                agent,
+                query: String::new(),
+                repository: Some(repository.to_owned()),
+            },
+        )
+    };
+    let before = discover_repository("Example/Format");
+    assert_eq!(before.status, PluginListStatus::Ready);
+    assert_eq!(before.plugins.len(), 1);
+    let matching = &before.plugins[0];
+    assert_eq!(matching.id, row.id);
+    assert_ne!(matching.revision, row.revision);
     let request = PluginApplyReq {
         agent,
-        id: row.id,
+        id: matching.id.clone(),
         action: PluginAction::Install,
-        revision: row.revision,
+        revision: matching.revision.clone(),
+        repository: Some("example/format".to_owned()),
     };
     assert_eq!(
         plugin_apply(&session, request).status,
@@ -118,6 +136,16 @@ esac
     );
     let installed = plugins_installed(&session, PluginsInstalledReq { agent });
     assert_eq!(installed.plugins[0].version.as_deref(), Some("1.4.0"));
+    let requests = transport.requests().len();
+    let linked = discover_repository("example/format");
+    assert_eq!(linked.plugins.len(), 1);
+    assert_eq!(linked.plugins[0].id, installed.plugins[0].id);
+    assert_eq!(
+        linked.plugins[0].installation,
+        Some(PluginInstallation::Installed)
+    );
+    assert!(linked.plugins[0].actions.is_empty());
+    assert_eq!(transport.requests().len(), requests);
     assert!(discover().plugins.is_empty());
     assert!(
         transport
@@ -158,6 +186,7 @@ esac
             PluginsDiscoverReq {
                 agent,
                 query: "Format files".to_owned(),
+                repository: None,
             },
         )
     };
@@ -170,6 +199,7 @@ esac
         id: row.id,
         action: PluginAction::Install,
         revision: row.revision,
+        repository: None,
     };
     transport.answer(
         url,
@@ -207,7 +237,7 @@ fn copilot_accepts_the_official_version_line_for_inventory_and_catalog() {
         r#"#!/bin/sh
 case "$*" in
     'version') printf 'GitHub Copilot CLI 1.0.117.\n' ;;
-    'plugin list --json') printf '[{"name":"installed","source":"marketplace","marketplace":"awesome-copilot","version":"1.2.0","enabled":true}]\n' ;;
+    'plugin list --json') printf '[{"name":"installed","source":"marketplace","marketplace":"awesome-copilot","installedFrom":"https://github.com/github/awesome-copilot.git","version":"1.2.0","enabled":true}]\n' ;;
     'plugin marketplace list --json') printf '[{"name":"awesome-copilot","source":"GitHub: github/awesome-copilot"}]\n' ;;
     'plugin marketplace browse awesome-copilot --json') printf '[{"name":"installed","marketplace":"awesome-copilot"},{"name":"available","marketplace":"awesome-copilot"}]\n' ;;
     *) exit 1 ;;
@@ -226,12 +256,30 @@ esac
         PluginsDiscoverReq {
             agent,
             query: String::new(),
+            repository: None,
         },
     );
     assert_eq!(catalog.status, PluginListStatus::Ready);
     assert_eq!(catalog.plugins.len(), 1);
     assert_eq!(catalog.plugins[0].id, "available@awesome-copilot");
     assert_eq!(catalog.plugins[0].actions, [PluginAction::Install]);
+
+    let scoped = plugins_discover(
+        &session,
+        PluginsDiscoverReq {
+            agent,
+            query: String::new(),
+            repository: Some("GitHub/awesome-copilot".to_owned()),
+        },
+    );
+    assert_eq!(scoped.status, PluginListStatus::Ready);
+    let [installed, available] = scoped.plugins.as_slice() else {
+        panic!("expected installed and available entries")
+    };
+    assert_eq!(installed.installation, Some(PluginInstallation::Installed));
+    assert!(installed.actions.is_empty());
+    assert_eq!(available.id, "available@awesome-copilot");
+    assert_eq!(available.actions, [PluginAction::Install]);
 }
 
 #[test]
@@ -332,6 +380,7 @@ esac
                 id: unknown.id.clone(),
                 action: PluginAction::Update,
                 revision: unknown.revision.clone(),
+                repository: None,
             },
         )
         .status,
@@ -350,9 +399,156 @@ esac
                 id: revisioned.id.clone(),
                 action: PluginAction::Update,
                 revision: revisioned.revision.clone(),
+                repository: None,
             },
         )
         .status,
         PluginApplyStatus::Applied
     );
+}
+
+#[test]
+fn claude_builtin_and_inline_plugins_are_read_only_and_refuse_forged_actions() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') printf '%s\n' '[{"id":"cc-plugin-privacy@builtin","scope":"user","enabled":true,"version":"unknown"},{"id":"inline-demo@inline","scope":"user","version":"1.0.0","enabled":true}]' ;;
+    *) printf 'unexpected mutation' > "$HOME/applied" ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let inventory = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(inventory.status, PluginListStatus::Ready);
+    assert_eq!(inventory.plugins.len(), 2);
+    assert_eq!(inventory.plugins[0].version, None);
+    for row in inventory.plugins {
+        assert_eq!(row.enabled, Some(true));
+        assert!(row.actions.is_empty());
+        assert!(row.revision.is_none());
+        for action in [
+            PluginAction::Update,
+            PluginAction::Remove,
+            PluginAction::Disable,
+        ] {
+            let result = plugin_apply(
+                &session,
+                PluginApplyReq {
+                    agent,
+                    id: row.id.clone(),
+                    action,
+                    revision: Some("0000000000000000".to_owned()),
+                    repository: None,
+                },
+            );
+            assert_eq!(result.status, PluginApplyStatus::Unsupported);
+        }
+    }
+    assert!(!fixture.path().join("applied").exists());
+}
+
+#[test]
+fn claude_repository_search_requires_exact_github_market_and_plugin_sources() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin marketplace list --json') printf '%s\n' '[
+        {"name":"ponytail","source":"github","repo":"DietrichGebert/ponytail"},
+        {"name":"local","source":"directory","repo":"dietrichgebert/ponytail"},
+        {"name":"other","source":"github","repo":"elsewhere/ponytail"}
+    ]' ;;
+    'plugin list --json') printf '%s\n' '[
+        {"id":"known@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"unverified@ponytail","scope":"user","version":"1.0.0"},
+        {"id":"app@local","scope":"user","version":"1.0.0"}
+    ]' ;;
+    'plugin list --json --available') printf '%s\n' '{"available":[
+        {"pluginId":"known@ponytail","marketplaceName":"ponytail","name":"known","source":"."},
+        {"pluginId":"candidate@ponytail","marketplaceName":"ponytail","name":"candidate","source":"./plugins/candidate"},
+        {"pluginId":"elsewhere@ponytail","marketplaceName":"ponytail","name":"elsewhere","source":{"source":"github","repo":"elsewhere/ponytail"}},
+        {"pluginId":"same-name@local","marketplaceName":"local","name":"same-name","source":"."},
+        {"pluginId":"same-name@other","marketplaceName":"other","name":"same-name","source":"."}
+    ]}' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let result = plugins_discover(
+        &session,
+        PluginsDiscoverReq {
+            agent: AgentIdDto(AgentId::Claude),
+            query: "ignored fuzzy search".to_owned(),
+            repository: Some("dietrichgebert/ponytail".to_owned()),
+        },
+    );
+    assert_eq!(result.status, PluginListStatus::Ready);
+    let [installed, candidate] = result.plugins.as_slice() else {
+        panic!("expected exact installed and catalog rows: {result:?}")
+    };
+    assert_eq!(installed.id, "known@ponytail:user");
+    assert_eq!(installed.installation, Some(PluginInstallation::Installed));
+    assert!(installed.actions.is_empty());
+    assert_eq!(candidate.id, "candidate@ponytail:user");
+    assert_eq!(candidate.actions, [PluginAction::Install]);
+    assert!(candidate.revision.is_some());
+}
+
+#[test]
+fn user_plugin_action_explains_when_the_open_project_pin_is_unverifiable() {
+    use oah_core::app::project_open;
+    use oah_core::tasks::{CancelToken, NoProgress};
+
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') printf '%s\n' '[{"id":"native@fixture","scope":"user","enabled":true,"version":"1.0.0"}]' ;;
+    *) printf 'unexpected mutation' > "$HOME/applied" ;;
+esac
+"#,
+    );
+    write_executable(
+        &fixture.path().join("bin/git"),
+        "#!/bin/sh\nprintf 'fatal: not a git repository\\n' >&2\nexit 128\n",
+    );
+    let session = Session::new(env);
+    project_open(
+        &session.ctx(&CancelToken::new(), &NoProgress),
+        fixture.path(),
+    )
+    .unwrap();
+    let agent = AgentIdDto(AgentId::Claude);
+    let inventory = plugins_installed(&session, PluginsInstalledReq { agent });
+    let row = &inventory.plugins[0];
+    let result = plugin_apply(
+        &session,
+        PluginApplyReq {
+            agent,
+            id: row.id.clone(),
+            action: PluginAction::Remove,
+            revision: row.revision.clone(),
+            repository: None,
+        },
+    );
+    assert_eq!(result.status, PluginApplyStatus::Error);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("cannot verify the open project"))
+    );
+    assert!(!fixture.path().join("applied").exists());
 }
