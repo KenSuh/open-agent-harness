@@ -1,9 +1,10 @@
 // 한국어: 스킬/플러그인 찾기 화면 — 먼저 찾을 종류(스킬·플러그인)를 고르고 그 종류의 검색 경로를 쓰며, 검색 아래에 본문 전체 너비로 GitHub 오늘의 인기 저장소 순위를 둔다. 종류를 바꿔도 다른 쪽의 입력과 결과는 남는다.
 import { useEffect, useId, useRef, useState } from "react";
-import type { AgentId, AgentStatusDto, ProjectDto } from "./contract";
+import type { AgentId, AgentStatusDto, ProjectDto, SkillCandidatesDto } from "./contract";
 import { ExploreView } from "./explore";
 import { GithubRanking } from "./githubRanking";
 import { useT, type MessageId } from "./i18n";
+import type { PluginAvailabilityStore } from "./pluginAvailability";
 import { PluginDiscovery } from "./plugins";
 import type { Transport } from "./transport/types";
 import type { SkillConfirmations } from "./useApply";
@@ -11,10 +12,12 @@ import type { useReview } from "./useReview";
 
 export type DiscoverKind = "skill" | "plugin";
 
-/** One explicit click on an agent of a plugin repository; `id` tells a second click on the same agent from the first. */
+/** One explicit click on a verified agent of a plugin repository; `id` tells a second click on the same agent from the first. */
 export interface PluginScope {
   readonly agent: AgentId;
   readonly repository: string;
+  /** The submitted repository listing the choice was verified for; its exact-repository answers are the ones shown. */
+  readonly listing: SkillCandidatesDto;
   readonly id: number;
 }
 
@@ -39,6 +42,7 @@ export function DiscoveryView({
   confirmations,
   initialKind,
   initialAgent,
+  pluginChecks,
   onOpenPluginManagement,
 }: {
   transport: Transport;
@@ -48,6 +52,8 @@ export function DiscoveryView({
   confirmations: SkillConfirmations;
   initialKind?: DiscoverKind;
   initialAgent?: AgentId;
+  /** The window's exact-repository plugin checks, kept across pages so a verified choice is not asked for again. */
+  pluginChecks: PluginAvailabilityStore;
   onOpenPluginManagement: (agent: AgentId) => void;
 }) {
   const t = useT();
@@ -57,9 +63,9 @@ export function DiscoveryView({
   const skillPanel = useRef<HTMLDivElement>(null);
   const [returned, setReturned] = useState<{ agent: AgentId; n: number } | null>(null);
   const aboutId = useId();
-  const openPlugin = (agent: AgentId, repository: string) => {
+  const openPlugin = (agent: AgentId, listing: SkillCandidatesDto) => {
     clicks.current += 1;
-    setScope({ agent, repository, id: clicks.current });
+    setScope({ agent, repository: listing.repo, listing, id: clicks.current });
     setKind("plugin");
   };
   const backToSkills = () => {
@@ -68,10 +74,18 @@ export function DiscoveryView({
     setKind("skill");
     if (opener) setReturned((previous) => ({ agent: opener, n: (previous?.n ?? 0) + 1 }));
   };
-  // Back from a scoped result, focus lands on the very agent button that opened it instead of falling to the page.
+  // Back from a scoped result, focus lands on the very agent button that opened it instead of falling to the page. When a
+  // read again left that agent with nothing to offer, its button is gone: focus goes to another choice, else the choice
+  // heading, else the skill folders heading.
   useEffect(() => {
     if (returned === null) return;
-    skillPanel.current?.querySelector<HTMLElement>(`[data-plugin-agent="${returned.agent}"]`)?.focus();
+    const panel = skillPanel.current;
+    const target =
+      panel?.querySelector<HTMLElement>(`[data-plugin-agent="${returned.agent}"]`) ??
+      panel?.querySelector<HTMLElement>("[data-plugin-agent]") ??
+      panel?.querySelector<HTMLElement>("[data-plugin-choice] h2") ??
+      panel?.querySelector<HTMLElement>(".skill-folders h2");
+    target?.focus();
   }, [returned]);
   const current = KINDS.find((item) => item.id === kind) ?? KINDS[0]!;
   return (
@@ -90,10 +104,10 @@ export function DiscoveryView({
           </p>
         </div>
         <div className="discovery-panel" data-panel="skill" hidden={kind !== "skill"} ref={skillPanel}>
-          <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} onOpenPlugin={openPlugin} />
+          <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} pluginChecks={pluginChecks} onOpenPlugin={openPlugin} />
         </div>
         <div className="discovery-panel" data-panel="plugin" hidden={kind !== "plugin"}>
-          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} scope={scope} onClearScope={() => setScope(null)} onBackToSkills={backToSkills} />
+          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} pluginChecks={pluginChecks} scope={scope} onClearScope={() => setScope(null)} onBackToSkills={backToSkills} />
         </div>
       </div>
       <aside className="discovery-ranking" aria-label={t("Today on GitHub")}>

@@ -1,11 +1,12 @@
 // 한국어: 플러그인 관리와 플러그인 찾기 — 일곱 에이전트 고정 순서로 고른 에이전트의 실제 플러그인 목록·카탈로그 검색을 보여 주고, 설치·켜기·끄기·업데이트·제거는 확인을 받은 뒤 그 에이전트의 지원 방식으로만 요청하고 목록을 다시 읽는다.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AgentId, AgentStatusDto, ErrorDto } from "./contract";
+import type { AgentId, AgentStatusDto, ErrorDto, SkillCandidatesDto } from "./contract";
 import type { PluginScope } from "./discovery";
 import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
 import { placed } from "./explore";
 import { CoreText, useI18n, useT, type Locale, type MessageId } from "./i18n";
 import type { PluginAction, PluginApplyDto, PluginDto, PluginListDto, PluginListStatus } from "./pluginContract";
+import { offersPlugin, usePluginAvailability, type PluginAvailabilityStore } from "./pluginAvailability";
 import { toErrorDto, type Transport } from "./transport/types";
 
 function clock(locale: Locale, at: number): string {
@@ -614,6 +615,7 @@ export function PluginDiscovery({
   projectId,
   initialAgent,
   onOpenManagement,
+  pluginChecks,
   scope = null,
   onClearScope,
   onBackToSkills,
@@ -624,6 +626,8 @@ export function PluginDiscovery({
   projectId: string | null;
   initialAgent?: AgentId;
   onOpenManagement: (agent: AgentId) => void;
+  /** The window's exact-repository checks: a verified choice opens with the answer that verified it, and a read again updates that choice. */
+  pluginChecks: PluginAvailabilityStore;
   /** One explicit click on an agent of a plugin repository: the result is scoped to that agent and exact repository. */
   scope?: PluginScope | null;
   onClearScope?: () => void;
@@ -635,14 +639,14 @@ export function PluginDiscovery({
   const repository = scope?.repository ?? null;
   const [input, setInput] = useState("");
   const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; scope: string | null; read: Read }>>>({});
-  const [scoped, setScoped] = useState<{ id: number; agent: AgentId; repository: string; project: string | null; read: Read } | null>(null);
+  // The repository choice on screen and the project it was opened or last read under; the answer itself lives in pluginChecks.
+  const [opened, setOpened] = useState<{ id: number; project: string | null } | null>(null);
+  usePluginAvailability(pluginChecks);
   const [openProblem, setOpenProblem] = useState<ErrorDto | null>(null);
   const scopeRef = useRef(projectId);
   scopeRef.current = projectId;
   // The latest search of each agent; an older answer for the same agent is dropped, another agent's never is.
   const tokens = useRef<Partial<Record<AgentId, number>>>({});
-  // The latest repository-scoped read; leaving the scope or reading again retires every earlier one.
-  const scopedToken = useRef(0);
   const handledScope = useRef<number | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const inputId = useId();
@@ -666,54 +670,56 @@ export function PluginDiscovery({
       },
     );
   };
-  /** One read of one agent for one exact repository choice; it runs on the explicit click and on "Read again", never by itself. */
+  /**
+   * Reads one agent again for one exact repository choice under the open project; it runs on "Read again" and after an
+   * install, never by itself. The answer replaces the choice's earlier one, so a choice it no longer supports is not offered again.
+   */
   const readScoped = useCallback(
-    (click: number, target: AgentId, source: string) => {
-      const token = ++scopedToken.current;
-      const project = projectId;
-      const live = () => scopedToken.current === token && scopeRef.current === project;
+    (click: number, target: AgentId, listing: SkillCandidatesDto) => {
       setOpenProblem(null);
-      setScoped({ id: click, agent: target, repository: source, project, read: { status: "loading" } });
-      transport.pluginsDiscover({ agent: target, query: "", repository: source }).then(
-        (value) => {
-          if (live()) setScoped({ id: click, agent: target, repository: source, project, read: { status: "ready", value, readAt: Date.now() } });
-        },
-        (error: unknown) => {
-          if (live()) setScoped({ id: click, agent: target, repository: source, project, read: { status: "failed", error: toErrorDto(error) } });
-        },
-      );
+      setOpened({ id: click, project: projectId });
+      pluginChecks.check(transport, listing, projectId, target);
     },
-    [transport, projectId],
+    [pluginChecks, transport, projectId],
   );
   useEffect(() => {
     setSearches({});
   }, [projectId]);
   useEffect(() => {
     if (scope === null) {
-      // Leaving the scope drops whatever was still being read for it.
       handledScope.current = null;
-      scopedToken.current += 1;
-      setScoped(null);
+      setOpened(null);
       return;
     }
-    // Identity guard: only a new explicit click reads. A changed project or transport re-runs this effect but never reads again.
+    // Identity guard: only a new explicit click opens. A changed project or transport re-runs this effect but never reads again.
     if (handledScope.current === scope.id) return;
     handledScope.current = scope.id;
-    readScoped(scope.id, scope.agent, scope.repository);
+    setOpenProblem(null);
+    setOpened({ id: scope.id, project: projectId });
+    // A verified choice opens with the very answer that verified it; only a choice with no answer at all is read here.
+    if (pluginChecks.get(scope.listing, projectId, scope.agent) === undefined) pluginChecks.check(transport, scope.listing, projectId, scope.agent);
     headingRef.current?.focus();
-  }, [scope, readScoped]);
+  }, [scope, projectId, pluginChecks, transport]);
   const found = searches[agent];
   const current = found !== undefined && found.scope === projectId ? found : undefined;
-  // The read of the choice on screen. A choice not read yet is loading; the stale notice is only for a result read under an earlier project.
-  const entry = scope !== null && scoped !== null && scoped.id === scope.id ? scoped : null;
-  const scopedStale = entry !== null && entry.project !== projectId;
+  // The answer of the choice on screen. Until the effect above records the opening, the choice belongs to the open project;
+  // the stale notice is only for a choice opened or read under an earlier project.
+  const openedProject = scope !== null && opened !== null && opened.id === scope.id ? opened.project : projectId;
+  const scopedStale = openedProject !== projectId;
+  const check = scope !== null ? pluginChecks.get(scope.listing, openedProject, scope.agent) : undefined;
+  const scopedRead: Read =
+    check === undefined || check.status === "checking"
+      ? { status: "loading" }
+      : check.status === "failed"
+        ? { status: "failed", error: check.error }
+        : { status: "ready", value: check.value, readAt: check.readAt };
   const bindingKey = scope !== null ? `scope:${scope.id}` : "search";
   const apply = usePluginApply(
     transport,
     agent,
     projectId,
     () => {
-      if (scope !== null) readScoped(scope.id, scope.agent, scope.repository);
+      if (scope !== null) readScoped(scope.id, scope.agent, scope.listing);
       else if (current) search(agent, current.query);
     },
     repository,
@@ -736,15 +742,16 @@ export function PluginDiscovery({
     (apply.outcome.answer.status === "applied" || apply.outcome.answer.status === "unchanged");
 
   if (scope !== null) {
-    const read: Read | undefined = scopedStale ? undefined : (entry?.read ?? { status: "loading" });
+    const read: Read | undefined = scopedStale ? undefined : scopedRead;
     const reading = read?.status === "loading";
     const results = read?.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
-    // An install is offered only for an ordinary row with a revision; an installed row goes to Plugin Management.
-    const usable = results.some((plugin) => plugin.installation === "installed" || (plugin.installation === undefined && typeof plugin.revision === "string" && plugin.revision !== "" && plugin.actions.includes("install")));
+    // An install is offered only for an ordinary row with a revision; an installed row goes to Plugin Management. The plugin
+    // choices use the same rule, so a choice offered there always leads to one of these rows.
+    const usable = results.some(offersPlugin);
     const reread = () => {
       apply.cancel();
       apply.clearOutcome();
-      readScoped(scope.id, scope.agent, scope.repository);
+      readScoped(scope.id, scope.agent, scope.listing);
     };
     const openRepository = () => {
       setOpenProblem(null);
