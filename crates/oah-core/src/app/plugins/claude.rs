@@ -1,11 +1,14 @@
+mod marketplaces;
+
 use super::{
     BAD_DATA, Entries, Entry, Problem, Provider, Read, github_origin, part, qualified, text,
 };
 use crate::dto::PluginAction;
 use crate::net::trending::GitHubRepositoryName;
+use marketplaces::RepositorySources;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 
@@ -35,21 +38,24 @@ struct Available {
 
 #[derive(Deserialize)]
 struct Catalog {
+    installed: Vec<Installed>,
     available: Vec<Available>,
 }
 
-#[derive(Deserialize)]
-struct Marketplace {
-    name: String,
-    source: String,
-    repo: Option<String>,
-}
-
 pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Problem> {
-    match view {
-        Read::Installed => installed(provider),
-        Read::Catalog => catalog(provider, None),
-    }
+    let rows = match view {
+        Read::Installed => {
+            let records: Vec<Installed> = provider.json(&["plugin", "list", "--json"])?;
+            installed_rows(provider, &records)?
+        }
+        Read::Catalog => {
+            let catalog = read_catalog(provider)?;
+            let mut rows = catalog_rows(provider, &catalog.available, None)?;
+            exclude_user_installs(&mut rows, &catalog.installed);
+            rows
+        }
+    };
+    Ok(Entries { rows, notice: None })
 }
 
 pub(super) fn repository(
@@ -57,71 +63,65 @@ pub(super) fn repository(
     repo: GitHubRepositoryName<'_>,
     view: Read,
 ) -> Result<Entries, Problem> {
-    let markets: Vec<Marketplace> = provider.json(&["plugin", "marketplace", "list", "--json"])?;
-    let mut seen = HashSet::new();
-    let mut matched = HashSet::new();
-    for market in markets {
-        if !part(&market.name) || !seen.insert(market.name.clone()) {
-            return Err(BAD_DATA);
-        }
-        if market.source == "github"
-            && market
-                .repo
-                .as_deref()
-                .and_then(GitHubRepositoryName::parse)
-                .is_some_and(|origin| origin.as_str().eq_ignore_ascii_case(repo.as_str()))
-        {
-            matched.insert(market.name);
-        }
-    }
-    if matched.is_empty() {
-        return Ok(Entries::default());
-    }
-    let mut installed = installed(provider)?;
-    let catalog = match view {
-        Read::Installed => None,
-        Read::Catalog => Some(catalog(provider, Some((&matched, repo)))?),
+    let sources = RepositorySources::read(provider, repo)?;
+    let catalog = read_catalog(provider)?;
+    let mut available = catalog_rows(provider, &catalog.available, Some(&sources))?;
+    let installed = Entries {
+        rows: repository_installs(provider, &catalog.installed, &available, &sources)?,
+        notice: None,
     };
-    let known_targets: HashSet<_> = catalog
+    let mut matches = installed.matching(repo, Read::Installed);
+    if view == Read::Catalog {
+        exclude_user_installs(&mut available, &catalog.installed);
+        matches.rows.extend(
+            available
+                .into_iter()
+                .filter(|entry| entry.matches_repository(repo)),
+        );
+    }
+    Ok(matches)
+}
+
+fn repository_installs(
+    provider: &Provider<'_>,
+    installed: &[Installed],
+    available: &[Entry],
+    sources: &RepositorySources<'_>,
+) -> Result<Vec<Entry>, Problem> {
+    let catalog_proof: HashMap<_, _> = available
         .iter()
-        .flat_map(|catalog| &catalog.rows)
-        .filter(|entry| entry.matches_repository(repo))
-        .map(|entry| entry.target.as_str())
+        .map(|entry| {
+            (
+                entry.target.as_str(),
+                entry.matches_repository(sources.repository),
+            )
+        })
         .collect();
-    for entry in &mut installed.rows {
-        if entry
-            .row
-            .source
-            .as_ref()
-            .is_some_and(|market| mutable_source(market) && matched.contains(market))
-            && (view == Read::Installed || known_targets.contains(entry.target.as_str()))
-        {
-            entry.repository = Some(repo.as_str().to_owned());
+    let mut manifests = HashMap::new();
+    let mut rows = installed_rows(provider, installed)?;
+    for entry in &mut rows {
+        let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
+        let verified = match catalog_proof.get(entry.target.as_str()) {
+            Some(&matches) => matches,
+            None => manifests
+                .entry(market.to_owned())
+                .or_insert_with(|| sources.manifest(provider, market))
+                .as_ref()
+                .and_then(|manifest| manifest.source(name))
+                .is_some_and(|source| sources.matches(market, source)),
+        };
+        if verified {
+            entry.repository = Some(sources.repository.as_str().to_owned());
         }
     }
-    let Some(catalog) = catalog else {
-        return Ok(installed.matching(repo, Read::Installed));
-    };
-    let labeled: HashSet<_> = installed
-        .rows
-        .iter()
-        .map(|entry| entry.row.id.as_str())
-        .collect();
-    let mut matches = catalog.matching(repo, Read::Catalog);
-    matches
-        .rows
-        .retain(|entry| !labeled.contains(entry.row.id.as_str()));
-    let mut installed = installed.matching(repo, Read::Installed);
-    installed.rows.extend(matches.rows);
-    Ok(installed)
+    Ok(rows)
 }
 
 fn mutable_source(market: &str) -> bool {
     !matches!(market, "builtin" | "inline" | "synced" | "skills-dir")
 }
 
-fn installed(provider: &Provider<'_>) -> Result<Entries, Problem> {
-    let records: Vec<Installed> = provider.json(&["plugin", "list", "--json"])?;
+fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<Entry>, Problem> {
     let mut rows = Vec::new();
     for record in records {
         let project_scope = matches!(record.scope.as_str(), "local" | "project");
@@ -169,19 +169,32 @@ fn installed(provider: &Provider<'_>) -> Result<Entries, Problem> {
         ));
         rows.push(entry);
     }
-    Ok(Entries { rows, notice: None })
+    Ok(rows)
 }
 
-fn catalog(
+fn read_catalog(provider: &Provider<'_>) -> Result<Catalog, Problem> {
+    provider.json(&["plugin", "list", "--json", "--available"])
+}
+
+fn exclude_user_installs(rows: &mut Vec<Entry>, installed: &[Installed]) {
+    let installed_users: HashSet<_> = installed
+        .iter()
+        .filter(|record| record.scope == "user")
+        .map(|record| record.id.as_str())
+        .collect();
+    rows.retain(|entry| !installed_users.contains(entry.target.as_str()));
+}
+
+fn catalog_rows(
     provider: &Provider<'_>,
-    repository: Option<(&HashSet<String>, GitHubRepositoryName<'_>)>,
-) -> Result<Entries, Problem> {
-    let catalog: Catalog = provider.json(&["plugin", "list", "--json", "--available"])?;
+    records: &[Available],
+    repository: Option<&RepositorySources<'_>>,
+) -> Result<Vec<Entry>, Problem> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
-    for record in catalog.available {
+    for record in records {
         let (_, source) = qualified(&record.plugin_id).ok_or(BAD_DATA)?;
-        if source != record.marketplace_name || !seen.insert(record.plugin_id.clone()) {
+        if source != record.marketplace_name || !seen.insert(record.plugin_id.as_str()) {
             return Err(BAD_DATA);
         }
         let mut entry = Entry::new(
@@ -198,11 +211,10 @@ fn catalog(
         if mutable_source(&record.marketplace_name) {
             entry.row.actions.push(PluginAction::Install);
         }
-        if let Some((markets, repo)) = repository
-            && markets.contains(&record.marketplace_name)
-            && uses_market_repository(&record.source, repo)
+        if let Some(sources) = repository
+            && sources.matches(&record.marketplace_name, &record.source)
         {
-            entry.repository = Some(repo.as_str().to_owned());
+            entry.repository = Some(sources.repository.as_str().to_owned());
         }
         entry.receipt = provider
             .session
@@ -210,27 +222,5 @@ fn catalog(
             .hash_one(record.source.get());
         rows.push(entry);
     }
-    Ok(Entries { rows, notice: None })
-}
-
-fn uses_market_repository(source: &RawValue, repository: GitHubRepositoryName<'_>) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(source.get()) else {
-        return false;
-    };
-    if let Some(path) = value.as_str() {
-        if matches!(path, "." | "./") {
-            return true;
-        }
-        let path = path.strip_prefix("./").unwrap_or(path);
-        return !path.is_empty()
-            && !path.contains(['\\', ':'])
-            && !path.chars().any(char::is_control)
-            && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
-    }
-    let origin = match value["source"].as_str() {
-        Some("github") => value["repo"].as_str().and_then(GitHubRepositoryName::parse),
-        Some("url") => value["url"].as_str().and_then(github_origin),
-        _ => None,
-    };
-    origin.is_some_and(|origin| origin.as_str().eq_ignore_ascii_case(repository.as_str()))
+    Ok(rows)
 }
