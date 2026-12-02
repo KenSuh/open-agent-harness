@@ -220,12 +220,12 @@ def _read_skill(root: SkillRoot, folder: pathlib.Path) -> InstalledSkill | str |
         return f"OAH_SKILL_UNREADABLE: {label} is not UTF-8; save it as UTF-8 to use it"
     meta = parse_frontmatter(text)
     name = (meta.get("name") or folder.name).strip()
+    skill_id = f"{root.plugin}:{name}" if root.plugin else name
     if root.switches:
         path_selector = pathlib.Path(os.path.realpath(path))
-        enabled = next((on for selector, on in reversed(root.switches) if selector in (name, path_selector)), True)
+        enabled = next((on for selector, on in reversed(root.switches) if selector in (skill_id, path_selector)), True)
         if not enabled:
             return None
-    skill_id = f"{root.plugin}:{name}" if root.plugin else name
     return InstalledSkill(id=skill_id, name=name, description=meta.get("description", ""), path=path,
                           label=label, origin=root.origin, digest=hashlib.sha256(data).hexdigest()[:16],
                           text=text)

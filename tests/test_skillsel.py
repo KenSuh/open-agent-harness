@@ -432,6 +432,32 @@ class DefaultRootsTest(unittest.TestCase):
         roots = skillsel.default_roots(base / "repo", home=base / "home", env={})
         self.assertEqual([root for root in roots if root.origin == "plugin"], [])
 
+    def test_codex_plugin_switches_match_qualified_names_and_ordered_path_rules(self) -> None:
+        base = make_tmp_dir(self)
+        home = base / "home"
+        config = home / ".codex" / "config.toml"
+        plugin = config.parent / "plugins" / "cache" / "fixture" / "helper" / "1.0"
+        manifest = plugin / ".codex-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{"name":"helper"}', encoding="utf-8")
+        skill = make_skill(plugin / "skills", "visual-qa")
+        active = '[plugins."helper@fixture"]\nenabled = true\n'
+        bare = '[[skills.config]]\nname = "visual-qa"\n'
+        qualified = '[[skills.config]]\nname = "helper:visual-qa"\n'
+        path_off = f'[[skills.config]]\npath = {json.dumps(str(skill))}\nenabled = false\n'
+        for rules, allowed in (
+            (bare + "enabled = false\n", True),
+            (qualified + "enabled = false\n", False),
+            (path_off, False),
+            (path_off + bare + "enabled = true\n", False),
+            (path_off + qualified + "enabled = true\n", True),
+            (path_off + 'note = "ignored field"\n', False),
+        ):
+            with self.subTest(rules=rules):
+                config.write_text(active + rules, encoding="utf-8")
+                roots = skillsel.default_roots(base / "repo", home=home, env={}, engine="codex")
+                self.assertEqual("helper:visual-qa" in skillsel.installed(roots).skills, allowed)
+
     def test_codex_plugin_cache_is_read_only_when_turned_on_and_comes_last(self) -> None:
         base = make_tmp_dir(self)
         repo, home = base / "repo", base / "home"

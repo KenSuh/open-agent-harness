@@ -1916,7 +1916,8 @@ class LeaseBindingTest(unittest.TestCase):
         with self.assertRaisesRegex(EngineError, r"OAH_SKILL_NOT_DELIVERABLE\(changed\)"):
             call.execute(prepared, base_env=self.project.env)
         self.assertEqual(self.project.record.read_bytes(), called)
-        write(home / "config.toml", enabled + disabled_by_path + '\n[[skills.config]]\nname = "visual-qa"\nenabled = true\n')
+        write(home / "config.toml", enabled + disabled_by_path
+              + '\n[[skills.config]]\nname = "visual-toolkit:visual-qa"\nenabled = true\n')
         self.assertIn("visual-toolkit:visual-qa", picked())
         (repo / "src" / "pricing.tsx").unlink()
         write(home / "config.toml", enabled)

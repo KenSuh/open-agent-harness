@@ -135,9 +135,9 @@ def codex_skill_switches(settings: Mapping[str, object], config: pathlib.Path, h
         if not isinstance(enabled, bool):
             continue
         name, path = entry.get("name"), entry.get("path")
-        if set(entry) == {"name", "enabled"} and isinstance(name, str) and name.strip():
+        if path is None and isinstance(name, str) and name.strip():
             switches.append((name.strip(), enabled))
-        elif set(entry) == {"path", "enabled"} and isinstance(path, str) and path.strip() and "\0" not in path:
+        elif name is None and isinstance(path, str) and path.strip() and "\0" not in path:
             relative = pathlib.Path(path)
             absolute = home.joinpath(*relative.parts[1:]) if relative.parts[:1] == ("~",) else config / relative
             switches.append((pathlib.Path(os.path.realpath(absolute)), enabled))
