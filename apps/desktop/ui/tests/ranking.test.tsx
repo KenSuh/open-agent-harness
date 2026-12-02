@@ -259,6 +259,55 @@ describe("today's GitHub ranking", () => {
     expect(vi.getTimerCount()).toBeLessThanOrEqual(otherTimers);
   });
 
+  it("reads once on window focus when the wall clock passed a pending deadline during sleep, not before it, and stops listening on unmount", async () => {
+    const t = createFakeTransport();
+    t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
+    await mount(<App transport={t} />);
+    const focus = async () => {
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await flush();
+    };
+    // Focus before the live deadline reads nothing.
+    await focus();
+    expect(reads(t)).toBe(1);
+    // Sleep: the wall clock jumps past the deadline while the pending timer never fired.
+    vi.setSystemTime(NOW + DAY + MINUTE);
+    // A hidden view keeps holding off.
+    visibility = "hidden";
+    await focus();
+    expect(reads(t)).toBe(1);
+    visibility = "visible";
+    // Focus and visibility together make one request while it is running.
+    const pending = deferred<GithubTrendingDto>();
+    t.override.githubTrending = () => pending.promise;
+    await focus();
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await focus();
+    expect(reads(t)).toBe(2);
+    expect(t.trendingRequests.at(-1)).toEqual({ force_refresh: false });
+    await act(async () => pending.resolve(live([repo(1, "beta/two")], NOW + DAY + MINUTE, NOW + DAY * 2 + MINUTE)));
+    await flush();
+    expect(names()).toEqual(["beta/two"]);
+    // Cleanup: a due deadline plus a focus after unmount makes no request.
+    vi.setSystemTime(NOW + DAY * 3);
+    await unmount();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(reads(t)).toBe(2);
+  });
+
+  it("shows the date with the last successful refresh time", async () => {
+    const t = createFakeTransport();
+    t.override.githubTrending = async () => live([repo(1, "alpha/one")], Date.UTC(2026, 10, 30, 12, 0, 0));
+    await mount(<App transport={t} />);
+    expect(document.querySelector(".ranking-updated")?.textContent).toMatch(/2026/);
+  });
+
   it("reads again, once, when the screen is opened again", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);

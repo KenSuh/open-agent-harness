@@ -61,7 +61,7 @@ function failRanking(previous: Ranking, error: ErrorDto): Ranking {
 /**
  * Reads the ranking when mounted (core's cache answers without a request unless a day has passed), then once at the
  * deadline core returns while the document is visible: one timeout at a time, no polling. A hidden document or an
- * unmounted screen holds no timer; showing the document again reads once if the deadline has passed. A failed call, or
+ * unmounted screen holds no timer; showing the document or focusing the window reads once if the deadline has passed (a sleeping Mac pauses the timer). A failed call, or
  * an answer without a future deadline, defers the next automatic read by a day. Only the button forces a fresh read.
  * One read at a time.
  */
@@ -112,7 +112,8 @@ export function useGithubRanking(transport: Transport): { ranking: Ranking; refr
         },
       );
     };
-    const onVisibility = () => {
+    // Visibility and window focus both mean "the user is back": a Mac that slept leaves the timer paused past its deadline.
+    const onReturn = () => {
       if (document.visibilityState === "hidden") {
         stop();
         return;
@@ -122,11 +123,13 @@ export function useGithubRanking(transport: Transport): { ranking: Ranking; refr
     };
     refreshRef.current = () => run(true);
     run(false);
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
     return () => {
       alive = false;
       stop();
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
       refreshRef.current = () => undefined;
     };
   }, [transport]);
@@ -134,7 +137,7 @@ export function useGithubRanking(transport: Transport): { ranking: Ranking; refr
 }
 
 function clock(locale: Locale, at: number): string {
-  return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(at);
+  return new Intl.DateTimeFormat(locale === "ko" ? "ko-KR" : "en-US", { dateStyle: "medium", timeStyle: "medium" }).format(at);
 }
 
 function RankingRow({ repository, onOpen }: { repository: RepositoryDto; onOpen: (fullName: string) => void }) {
