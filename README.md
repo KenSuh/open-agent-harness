@@ -37,7 +37,8 @@
 
 ## Skills, plugins and GitHub Trending in v1.7.1
 
-- **Find Skills & Plugins** brings skill search, plugin discovery and today's GitHub Trending repositories together. The ranking refreshes every minute while the page is visible. Select a repository to open it in your browser. The page shows the last successful refresh and marks the list as stale if a refresh fails.
+- **Find Skills & Plugins** brings skill and plugin discovery together. Paste a repository link to see its skill folders and any recognized plugin choices. Choose an agent to look for a plugin from that exact repository, or choose a skill folder to review.
+- **Today's GitHub Trending** appears below search. OAH caches each result and makes at most one automatic request every 24 hours, including across restarts. **Refresh now** fetches immediately. Select a repository to open it in your browser. The page shows the last successful refresh and marks the list as stale if a refresh fails.
 - **Skill Management** lists standalone skill folders. **Plugin Management** uses the same seven agent choices and shows the status and actions each agent supports. Select **Codex** in **Plugin Management** to find Ponytail when it is installed as a Codex plugin.
 - Plugin actions require confirmation. Available actions depend on the agent, the plugin and its scope. Follow the provider guidance shown in OAH for operations the agent handles in its own interface.
 
@@ -173,7 +174,8 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
    a GitHub folder containing `SKILL.md`. In **Find Skills & Plugins** under **Skills**, paste `dietrichgebert/ponytail/skills/ponytail` into
    **GitHub skill folder or link** to try Ponytail (MIT). You can also paste a GitHub link to a repository, a skill
    folder or its `SKILL.md`. A repository link lists the skill folders at the default branch's current commit, and you
-   choose one when there are several. When you type a folder, use `owner/repo/folder` with the full folder path.
+   choose one when there are several. A repository with a recognized plugin manifest also offers agent-specific plugin choices.
+   When you type a folder, use `owner/repo/folder` with the full folder path.
 2. **Review and install.** Select **Review** to see the source pinned to a commit, the license and the review decision.
    To install an eligible skill, choose a place. **This project only** needs an open project, and **Your user skills
    (all projects)** works without one. Choose an installed, compatible agent and check the destination. Claude Code uses
