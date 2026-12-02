@@ -145,9 +145,11 @@ describe("a repository that is also a plugin", () => {
     Object.defineProperty(window.navigator, "languages", { configurable: true, get: () => ["ko-KR"] });
     try {
       const { t } = await open();
-      t.override.pluginsDiscover = async () => ready([]);
+      t.override.pluginsDiscover = async () => ({ ...ready([]), message: "Check this repository in the Codex plugin marketplace." });
       await paste(t, "https://github.com/dietrichgebert/ponytail", listing(["skills/a"], ["codex"]));
       await click(agentButton("codex"));
+      expect(document.querySelector(".plugin-scoped")?.textContent).toContain("이 저장소를 Codex 플러그인 마켓플레이스에서 확인하세요.");
+      expect(document.querySelector(".plugin-scoped")?.textContent).not.toContain("Check this repository");
       expect(document.querySelector("[data-scope-guidance] p")?.textContent).toBe("dietrichgebert/ponytail의 설치 안내를 Codex 또는 GitHub에서 확인한 뒤 다시 읽으세요.");
     } finally {
       delete (window.navigator as { languages?: readonly string[] }).languages;
