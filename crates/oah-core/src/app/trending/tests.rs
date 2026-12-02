@@ -1,7 +1,7 @@
 use super::*;
 use crate::net::{RecordingTransport, Response};
-use crate::paths::Env;
 use std::sync::Arc;
+use tempfile::TempDir;
 
 const FIRST: &str = r#"<article class='Box-row'>
 <div><h2 class='f5'>Sorry, something went wrong.</h2><a href='/sponsors/oah'>Sponsor</a></div>
@@ -16,28 +16,36 @@ fn page(rows: &str) -> String {
     format!("<main><h1>Trending</h1><div class='Box'><div>{rows}</div></div></main>")
 }
 
-fn session(transport: &Arc<RecordingTransport>) -> Session {
-    let path = std::env::temp_dir();
+fn session(transport: &Arc<RecordingTransport>, path: &Path) -> Session {
     Session::with_transport(
         Env::new(path)
             .unwrap()
+            .with("OAH_HOME", path)
             .with("GITHUB_TOKEN", "fixture-secret"),
         transport.clone(),
     )
 }
 
+fn at(session: &Session, force_refresh: bool, now: Instant, wall: SystemTime) -> GitHubTrendingDto {
+    refresh(session, GitHubTrendingReq { force_refresh }, || (now, wall))
+}
+
 #[test]
-fn trending_tracks_upstream_order_and_retains_the_last_success_on_failure() {
+fn daily_attempts_survive_restarts_and_a_forced_refresh_recovers_stale_rows() {
+    let home = TempDir::new().unwrap();
     let transport = Arc::new(RecordingTransport::new());
-    let session = session(&transport);
     let t = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let day = Duration::from_secs(86_400);
+    let tick = Duration::from_millis(1);
     transport.answer(
         trending::DAILY_URL,
         Response::new(200, page(&format!("{FIRST}{SECOND}"))),
     );
-    let live = refresh_at(&session, t);
+    let live = at(&session(&transport, home.path()), false, t, wall);
     assert_eq!(live.status, TrendingStatus::Live);
-    assert!(live.fetched_at_ms.is_some());
+    assert_eq!(live.fetched_at_ms, Some(1_800_000_000_000));
+    assert_eq!(live.next_refresh_at_ms, Some(1_800_086_400_000));
     assert_eq!(
         live.repositories,
         vec![
@@ -62,20 +70,34 @@ fn trending_tracks_upstream_order_and_retains_the_last_success_on_failure() {
     assert_eq!(request.header_value("cookie"), None);
 
     transport.answer(trending::DAILY_URL, Response::new(429, Vec::new()));
-    assert_eq!(refresh_at(&session, t + Duration::from_secs(1)), live);
+    let restarted = session(&transport, home.path());
+    assert_eq!(
+        at(&restarted, false, t + day - tick, wall + day - tick),
+        live
+    );
     assert_eq!(transport.requests().len(), 1);
-    let stale = refresh_at(&session, t + MIN_INTERVAL);
+    let stale = at(&restarted, false, t + day, wall + day);
     assert_eq!(stale.status, TrendingStatus::Stale);
     assert_eq!(stale.fetched_at_ms, live.fetched_at_ms);
     assert_eq!(stale.repositories, live.repositories);
+    assert_eq!(stale.next_refresh_at_ms, Some(1_800_172_800_000));
     assert!(stale.message.is_some());
+    let after_failure = session(&transport, home.path());
+    assert_eq!(
+        at(&after_failure, false, t + day + tick, wall + day + tick),
+        stale
+    );
+    assert_eq!(transport.requests().len(), 2);
 
     transport.answer(
         trending::DAILY_URL,
         Response::new(200, page(&format!("{SECOND}{FIRST}"))),
     );
-    let updated = refresh_at(&session, t + 2 * MIN_INTERVAL);
+    let updated = at(&after_failure, true, t + day + tick, wall + day + tick);
+    assert_eq!(transport.requests().len(), 3);
     assert_eq!(updated.status, TrendingStatus::Live);
+    assert_eq!(updated.fetched_at_ms, Some(1_800_086_400_001));
+    assert_eq!(updated.next_refresh_at_ms, Some(1_800_172_800_001));
     assert!(updated.message.is_none());
     assert_eq!(
         updated
@@ -91,6 +113,77 @@ fn trending_tracks_upstream_order_and_retains_the_last_success_on_failure() {
 }
 
 #[test]
+fn clock_changes_move_the_reported_deadline_without_resetting_the_running_cooldown() {
+    let home = TempDir::new().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let t = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let day = Duration::from_secs(86_400);
+    let hour = Duration::from_secs(3600);
+    transport.answer(trending::DAILY_URL, Response::new(200, page(FIRST)));
+    let live = at(&session(&transport, home.path()), false, t, wall);
+
+    let restarted = session(&transport, home.path());
+    let rolled_back = at(&restarted, false, t + hour, wall - 2 * day);
+    assert_eq!(rolled_back.fetched_at_ms, live.fetched_at_ms);
+    assert_eq!(rolled_back.next_refresh_at_ms, unix_ms(wall - day));
+    let jumped_forward = at(&restarted, false, t + 2 * hour, wall + 3 * day);
+    assert_eq!(
+        jumped_forward.next_refresh_at_ms,
+        unix_ms(wall + 4 * day - hour)
+    );
+    assert_eq!(transport.requests().len(), 1);
+
+    let expired = at(&restarted, false, t + hour + day, wall + 3 * day);
+    assert_eq!(expired.fetched_at_ms, unix_ms(wall + 3 * day));
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test]
+fn invalid_and_oversized_cache_files_fall_back_to_fresh_data() {
+    let home = TempDir::new().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let state = home.path().join("state");
+    fs::create_dir(&state).unwrap();
+    let path = state.join(CACHE_FILE);
+    fs::write(&path, b"{").unwrap();
+    transport.answer(trending::DAILY_URL, Response::new(200, page(FIRST)));
+    let original = github_trending(
+        &session(&transport, home.path()),
+        GitHubTrendingReq::default(),
+    );
+    assert_eq!(original.status, TrendingStatus::Live);
+
+    let mut valid_with_padding = fs::read(&path).unwrap();
+    valid_with_padding.resize(usize::try_from(CACHE_LIMIT).unwrap() + 1, b' ');
+    fs::write(path, valid_with_padding).unwrap();
+    transport.answer(trending::DAILY_URL, Response::new(200, page(SECOND)));
+    let fresh = github_trending(
+        &session(&transport, home.path()),
+        GitHubTrendingReq::default(),
+    );
+    assert_eq!(fresh.status, TrendingStatus::Live);
+    assert_eq!(fresh.repositories[0].full_name, "other/second");
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test]
+fn unavailable_state_directory_preserves_the_in_memory_throttle() {
+    let home = TempDir::new().unwrap();
+    fs::write(home.path().join("state"), b"occupied").unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let session = session(&transport, home.path());
+    let t = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    transport.answer(trending::DAILY_URL, Response::new(200, page(FIRST)));
+
+    let live = at(&session, false, t, wall);
+    assert_eq!(live.status, TrendingStatus::Live);
+    assert_eq!(at(&session, false, t, wall), live);
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[test]
 fn unrelated_or_changed_markup_does_not_create_a_live_ranking() {
     for content in [
         page("<div>Please sign in</div>"),
@@ -100,11 +193,18 @@ fn unrelated_or_changed_markup_does_not_create_a_live_ranking() {
             FIRST.replace("First_Repo", "first_repo")
         )),
     ] {
+        let home = TempDir::new().unwrap();
         let transport = Arc::new(RecordingTransport::new());
         transport.answer(trending::DAILY_URL, Response::new(200, content));
-        let output = github_trending(&session(&transport));
+        let t = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let output = at(&session(&transport, home.path()), false, t, wall);
         assert_eq!(output.status, TrendingStatus::Unavailable);
         assert_eq!(output.fetched_at_ms, None);
+        assert_eq!(output.next_refresh_at_ms, Some(1_800_086_400_000));
         assert!(output.repositories.is_empty());
+        let reopened = at(&session(&transport, home.path()), false, t, wall);
+        assert_eq!(reopened, output);
+        assert_eq!(transport.requests().len(), 1);
     }
 }

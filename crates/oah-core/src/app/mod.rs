@@ -90,7 +90,7 @@ pub struct Session {
     agent_maintenance: Mutex<()>,
     agent_update_key: RandomState,
     transport: TransportSlot,
-    github_trending: Mutex<trending::Cache>,
+    github_trending: Mutex<Option<trending::Cache>>,
 }
 
 /// The transport the session's network operations send through: the one [`Session::with_transport`] gave, else the

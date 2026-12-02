@@ -6,6 +6,13 @@ pub struct OpenGitHubRepositoryReq {
     pub full_name: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubTrendingReq {
+    #[serde(default)]
+    pub force_refresh: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrendingStatus {
@@ -18,6 +25,7 @@ pub enum TrendingStatus {
 pub struct GitHubTrendingDto {
     pub status: TrendingStatus,
     pub fetched_at_ms: Option<u64>,
+    pub next_refresh_at_ms: Option<u64>,
     pub message: Option<String>,
     pub repositories: Vec<GitHubRepositoryDto>,
 }

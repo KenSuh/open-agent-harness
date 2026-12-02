@@ -14,11 +14,14 @@ use tempfile::TempDir;
 
 fn executable(root: &Path, command: &str, script: &str) -> Env {
     let bin = root.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let path = bin.join(command);
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&bin.join(command), script);
     Env::new(root).unwrap().with("HOME", root).with("PATH", bin)
+}
+
+fn write_executable(path: &Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
@@ -127,9 +130,11 @@ esac
 #[test]
 fn antigravity_catalog_binds_confirmed_install_to_the_published_marketplace() {
     let fixture = TempDir::new().unwrap();
-    let env = executable(
-        fixture.path(),
-        "agy",
+    let env = Env::new(fixture.path())
+        .unwrap()
+        .with("HOME", fixture.path());
+    write_executable(
+        &fixture.path().join(".local/bin/agy"),
         r#"#!/bin/sh
 case "$*" in
     '--version') printf '1.5.21\n' ;;
@@ -156,7 +161,9 @@ esac
             },
         )
     };
-    let row = discover().plugins.pop().unwrap();
+    let mut catalog = discover();
+    assert_eq!(catalog.status, PluginListStatus::Ready);
+    let row = catalog.plugins.pop().unwrap();
     assert_eq!(row.source.as_deref(), Some("antigravity-plugins-partners"));
     let request = PluginApplyReq {
         agent,
@@ -189,4 +196,163 @@ esac
         PluginApplyStatus::Applied
     );
     assert!(discover().plugins.is_empty());
+}
+
+#[test]
+fn copilot_accepts_the_official_version_line_for_inventory_and_catalog() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "copilot",
+        r#"#!/bin/sh
+case "$*" in
+    'version') printf 'GitHub Copilot CLI 1.0.117.\n' ;;
+    'plugin list --json') printf '[{"name":"installed","source":"marketplace","marketplace":"awesome-copilot","version":"1.2.0","enabled":true}]\n' ;;
+    'plugin marketplace list --json') printf '[{"name":"awesome-copilot","source":"GitHub: github/awesome-copilot"}]\n' ;;
+    'plugin marketplace browse awesome-copilot --json') printf '[{"name":"installed","marketplace":"awesome-copilot"},{"name":"available","marketplace":"awesome-copilot"}]\n' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Copilot);
+    let installed = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(installed.status, PluginListStatus::Ready);
+    assert_eq!(installed.plugins.len(), 1);
+    assert_eq!(installed.plugins[0].id, "installed@awesome-copilot");
+
+    let catalog = plugins_discover(
+        &session,
+        PluginsDiscoverReq {
+            agent,
+            query: String::new(),
+        },
+    );
+    assert_eq!(catalog.status, PluginListStatus::Ready);
+    assert_eq!(catalog.plugins.len(), 1);
+    assert_eq!(catalog.plugins[0].id, "available@awesome-copilot");
+    assert_eq!(catalog.plugins[0].actions, [PluginAction::Install]);
+}
+
+#[test]
+fn gemini_update_requires_a_reported_installed_version() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "gemini",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '0.71.1\n' ;;
+    'extensions list --output-format json') printf '%s\n' '[
+        {"id":"1","name":"unknown","isActive":true,"installMetadata":{"type":"git"}},
+        {"id":"2","name":"blank","version":" ","isActive":true,"installMetadata":{"type":"github-release"}},
+        {"id":"3","name":"versioned","version":"1.0.0","isActive":true,"installMetadata":{"type":"github-release"}},
+        {"id":"4","name":"linked","version":"1.0.0","isActive":true,"installMetadata":{"type":"link"}}
+    ]' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let result = plugins_installed(
+        &Session::new(env),
+        PluginsInstalledReq {
+            agent: AgentIdDto(AgentId::Gemini),
+        },
+    );
+    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.plugins.len(), 4);
+    for plugin in result.plugins {
+        assert_eq!(
+            plugin.actions.contains(&PluginAction::Update),
+            plugin.id == "versioned",
+            "{}",
+            plugin.id
+        );
+        assert!(plugin.actions.contains(&PluginAction::Remove));
+        assert!(plugin.actions.contains(&PluginAction::Disable));
+    }
+}
+
+#[test]
+fn claude_update_accepts_a_version_or_a_verifiable_content_revision() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') /bin/cat "$HOME/installed.json" ;;
+    'plugin update --json --scope user revisioned@fixture') /bin/cp "$HOME/after.json" "$HOME/installed.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::write(
+        fixture.path().join("installed.json"),
+        r#"[
+            {"id":"unknown@fixture","scope":"user","enabled":true},
+            {"id":"blank@fixture","scope":"user","gitCommitSha":" "},
+            {"id":"versioned@fixture","scope":"user","version":"1.0.0"},
+            {"id":"revisioned@fixture","scope":"user","gitCommitSha":"1234567890abcdef01234567890abcdef01234567"},
+            {"id":"synced@synced","scope":"user","version":"1.0.0"}
+        ]"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("after.json"),
+        r#"[{"id":"revisioned@fixture","scope":"user","gitCommitSha":"2234567890abcdef01234567890abcdef01234567"}]"#,
+    )
+    .unwrap();
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let result = plugins_installed(&session, PluginsInstalledReq { agent });
+    assert_eq!(result.status, PluginListStatus::Ready);
+    assert_eq!(result.plugins.len(), 5);
+    for plugin in &result.plugins {
+        assert_eq!(
+            plugin.actions.contains(&PluginAction::Update),
+            matches!(plugin.name.as_str(), "versioned" | "revisioned"),
+            "{}",
+            plugin.id
+        );
+    }
+    let unknown = result
+        .plugins
+        .iter()
+        .find(|row| row.name == "unknown")
+        .unwrap();
+    assert!(unknown.actions.contains(&PluginAction::Remove));
+    assert!(unknown.actions.contains(&PluginAction::Disable));
+    assert_eq!(
+        plugin_apply(
+            &session,
+            PluginApplyReq {
+                agent,
+                id: unknown.id.clone(),
+                action: PluginAction::Update,
+                revision: unknown.revision.clone(),
+            },
+        )
+        .status,
+        PluginApplyStatus::Unsupported
+    );
+    let revisioned = result
+        .plugins
+        .iter()
+        .find(|row| row.name == "revisioned")
+        .unwrap();
+    assert_eq!(
+        plugin_apply(
+            &session,
+            PluginApplyReq {
+                agent,
+                id: revisioned.id.clone(),
+                action: PluginAction::Update,
+                revision: revisioned.revision.clone(),
+            },
+        )
+        .status,
+        PluginApplyStatus::Applied
+    );
 }

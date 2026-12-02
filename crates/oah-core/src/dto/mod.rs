@@ -38,7 +38,8 @@ pub use app::{
     SettingsSetReq, UiDto,
 };
 pub use discovery::{
-    GitHubRepositoryDto, GitHubTrendingDto, OpenGitHubRepositoryReq, TrendingStatus,
+    GitHubRepositoryDto, GitHubTrendingDto, GitHubTrendingReq, OpenGitHubRepositoryReq,
+    TrendingStatus,
 };
 pub use impact_map::{ImpactGraphState, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq};
 pub use notice::{NoticeDto, NoticeLevel};

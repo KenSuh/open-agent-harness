@@ -7,7 +7,7 @@ use std::time::Duration;
 pub(crate) const DAILY_URL: &str = "https://github.com/trending?since=daily";
 pub(crate) const BODY_LIMIT: u64 = 2 * 1024 * 1024;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
-const MAX_ROWS: u32 = 25;
+pub(crate) const MAX_ROWS: u32 = 25;
 
 /// A two-component GitHub repository name. URLs, dot segments and encoded characters never enter it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

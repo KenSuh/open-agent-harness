@@ -58,16 +58,18 @@ fn installed(provider: &Provider<'_>) -> Result<Entries, Problem> {
         entry.row.id.push_str(&record.scope);
         entry.row.source = Some(source.to_owned());
         entry.row.version = record.version.as_deref().and_then(|value| text(value, 120));
+        entry.content_revision = record
+            .git_commit_sha
+            .as_deref()
+            .and_then(|value| text(value, 120));
         entry.row.enabled = if project_scope {
             record.project_enabled.or(record.enabled)
         } else {
             record.enabled
         };
         if (project_scope || record.scope == "user") && !matches!(source, "synced" | "skills-dir") {
-            entry
-                .row
-                .actions
-                .extend([PluginAction::Update, PluginAction::Remove]);
+            entry.offer_update_if_verifiable();
+            entry.row.actions.push(PluginAction::Remove);
             if let Some(enabled) = entry.row.enabled {
                 entry.row.actions.push(if enabled {
                     PluginAction::Disable
@@ -82,7 +84,6 @@ fn installed(provider: &Provider<'_>) -> Result<Entries, Problem> {
             &record.installed_at,
             &record.git_commit_sha,
         ));
-        entry.content_revision = record.git_commit_sha;
         rows.push(entry);
     }
     Ok(Entries { rows, notice: None })

@@ -1,6 +1,7 @@
 use super::{BAD_DATA, Problem, Session};
 use crate::agents::{
-    Probe, Resolution, Resolved, RunError, SystemProbe, first_line, profile, resolve_agent_command,
+    Probe, Resolution, Resolved, RunError, SystemProbe, antigravity, first_line, profile,
+    resolve_agent_command,
 };
 use crate::config::AgentId;
 use crate::paths::{Env, user_home};
@@ -54,15 +55,27 @@ pub(super) fn with_provider<T>(
         },
     };
     let probe = SystemProbe::in_directory(env, &location.directory);
-    let command = profile(agent).command.unwrap_or("cursor-agent");
-    let program = match resolve_agent_command(&probe, command) {
+    let (program, version) = prepare(&probe, agent)?;
+    work(&Provider {
+        session,
+        location,
+        agent,
+        program,
+        version,
+    })
+}
+
+fn prepare(probe: &dyn Probe, agent: AgentId) -> Result<(Resolved, String), Problem> {
+    let resolution = if agent == AgentId::Antigravity {
+        antigravity::resolve(probe)
+    } else {
+        resolve_agent_command(probe, profile(agent).command.unwrap_or("cursor-agent"))
+    };
+    let program = match resolution {
         Resolution::Found(program) => program,
         Resolution::Missing
             if agent == AgentId::Cursor
-                && crate::agents::adapter(agent)
-                    .detect(&probe)
-                    .source
-                    .is_some() =>
+                && crate::agents::adapter(agent).detect(probe).source.is_some() =>
         {
             return Err(Problem::Unsupported(
                 "Cursor’s installed plugin state is managed in Cursor. OAH has no verified read interface for it.",
@@ -97,13 +110,7 @@ pub(super) fn with_provider<T>(
             "This agent version has no verified plugin interface in OAH.",
         ));
     }
-    work(&Provider {
-        session,
-        location,
-        agent,
-        program,
-        version,
-    })
+    Ok((program, version))
 }
 
 fn supported_version(agent: AgentId, version: &str) -> bool {
@@ -115,7 +122,8 @@ fn supported_version(agent: AgentId, version: &str) -> bool {
         AgentId::Copilot => (
             version
                 .strip_prefix("GitHub Copilot CLI ")
-                .and_then(|v| v.split_whitespace().next()),
+                .and_then(|v| v.split_whitespace().next())
+                .map(|token| token.strip_suffix('.').unwrap_or(token)),
             [1, 0, 85],
         ),
         AgentId::Opencode | AgentId::Cursor => return true,
@@ -240,6 +248,57 @@ fn run_problem(error: RunError) -> Problem {
         RunError::TimedOut => TIMEOUT,
         RunError::Launch(_) => {
             Problem::Failed("The agent’s plugin command could not be completed.")
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/fake_agents.rs"]
+mod fake_agents;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::Os;
+    use fake_agents::FakeProbe;
+
+    #[test]
+    fn antigravity_prepares_the_windows_default_executable_outside_path() {
+        let local = std::env::temp_dir().join("oah-provider-fixture");
+        let bin = local.join("agy").join("bin");
+        let executable = bin.join("agy.exe");
+        let probe = FakeProbe::new(Os::Windows)
+            .env("LOCALAPPDATA", &local.to_string_lossy())
+            .located("agy", &bin, &executable.to_string_lossy())
+            .run(
+                &format!("{} --version", executable.display()),
+                Some(0),
+                "1.5.21",
+                "",
+            );
+        let (program, version) = prepare(&probe, AgentId::Antigravity).unwrap();
+        assert_eq!(program.source, executable);
+        assert_eq!(version, "1.5.21");
+    }
+
+    #[test]
+    fn copilot_windows_version_accepts_one_period_and_enforces_the_floor() {
+        for (line, supported) in [
+            ("GitHub Copilot CLI 1.0.85.\r\n", true),
+            ("GitHub Copilot CLI 1.0.117\r\n", true),
+            ("GitHub Copilot CLI 1.0.84.\r\n", false),
+            ("GitHub Copilot CLI 1.0.117..\r\n", false),
+            ("Some other tool 1.0.117.\r\n", false),
+        ] {
+            let probe = FakeProbe::new(Os::Windows)
+                .program("copilot", "C:\\native\\copilot.exe")
+                .run("C:\\native\\copilot.exe version", Some(0), line, "");
+            let result = prepare(&probe, AgentId::Copilot);
+            if supported {
+                assert!(result.is_ok(), "{line:?}: {result:?}");
+            } else {
+                assert!(matches!(result, Err(Problem::Unsupported(_))), "{line:?}");
+            }
         }
     }
 }
