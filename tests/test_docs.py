@@ -876,9 +876,9 @@ class BannerTest(unittest.TestCase):
         text_elements = {f"{SVG}{name}" for name in ("title", "desc", "text")}
         ui = {
             "": ("Agents", "Open Project…", "Team Workflow", "planning, coding, review and fixes", "Rules",
-                 "Sync now", "Explore · Installed", "Project Tools", "Project Wiki", "Impact Map", "Jev"),
-            "-ko": ("에이전트", "프로젝트 열기…", "팀 워크플로", "설계·구현·리뷰·수정", "규칙", "지금 동기화",
-                    "탐색 · 설치됨", "프로젝트 도구", "위키", "영향 지도", "Jev"),
+                 "Sync now", "Skill Management", "Plugin Management", "Project Tools", "Project Wiki", "Impact Map", "Jev"),
+            "-ko": ("에이전트", "프로젝트 열기…", "팀워크플로우", "설계·구현·리뷰·수정", "규칙", "지금 동기화",
+                    "스킬 관리", "플러그인 관리", "프로젝트 도구", "위키", "영향 지도", "Jev"),
         }
         for language in ("", "-ko"):
             for theme in ("light", "dark"):

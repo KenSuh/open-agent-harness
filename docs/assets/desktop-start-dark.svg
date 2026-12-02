@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 540 964" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="desktop-start-dark-title desktop-start-dark-desc" data-diagram-type="Process" data-size="fit" id="desktop-start-dark-root">
 <title id="desktop-start-dark-title">Start in OAH Desktop</title>
-<desc id="desktop-start-dark-desc">Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills.</desc>
+<desc id="desktop-start-dark-desc">Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Manage skills and plugins from their sidebar pages.</desc>
 <defs>
       <style>#desktop-start-dark-root { font-family: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; color: #f5f5f5; }
       #desktop-start-dark-root .diagram-container { width: 100%; overflow-x: auto; }
@@ -73,16 +73,16 @@
 <text x="300" y="408" class="sub" text-anchor="start">the AGENTS.md change</text>
 <text x="300" y="426" class="sub" text-anchor="start">before you commit it.</text>
 </g>
-<g data-node-id="skills" data-source-label="Explore · Installed Manage skills Review a skill folder, then Confirm install. Installed lists copies and checks for updates.">
+<g data-node-id="skills" data-source-label="Skill Management · Plugin Management Skills and plugins have separate sidebar pages. Open each page to review its inventory and available actions.">
 <rect x="40" y="496" width="216" height="168" rx="6" fill="#2d3142"/>
 <rect x="40" y="496" width="216" height="168" rx="6" fill="#2d3142" stroke="#bfc0c0" stroke-width="1"/>
-<text x="56" y="524" class="label" text-anchor="start">Explore ·</text>
-<text x="56" y="542" class="label" text-anchor="start">Installed</text>
-<text x="56" y="566" class="node" text-anchor="start">Manage skills</text>
-<text x="56" y="586" class="sub" text-anchor="start">Review a skill folder,</text>
-<text x="56" y="604" class="sub" text-anchor="start">then Confirm install.</text>
-<text x="56" y="622" class="sub" text-anchor="start">Installed lists copies</text>
-<text x="56" y="640" class="sub" text-anchor="start">and checks for updates.</text>
+<text x="56" y="524" class="label" text-anchor="start">Skill Management</text>
+<text x="56" y="542" class="label" text-anchor="start">Plugin Management</text>
+<text x="56" y="566" class="node" text-anchor="start">Skills and plugins</text>
+<text x="56" y="586" class="sub" text-anchor="start">Open each sidebar page.</text>
+<text x="56" y="604" class="sub" text-anchor="start">See what is installed.</text>
+<text x="56" y="622" class="sub" text-anchor="start">Review the actions your</text>
+<text x="56" y="640" class="sub" text-anchor="start">agent supports.</text>
 </g>
 <g data-node-id="tools" data-source-label="Project Tools Wiki and Impact Map Search the Project Wiki. Build the Impact Map. Optional Jev requires project approval.">
 <rect x="284" y="496" width="216" height="168" rx="6" fill="#2d3142"/>
