@@ -254,7 +254,7 @@ export const ko = {
   "Not prepared yet": "아직 준비 안 됨",
   "Preparing…": "준비 중…",
   "Prepared": "준비 완료",
-  "Prepared without an Impact Map": "준비 완료(영향 지도 없음)",
+  "Wiki ready": "위키 준비 완료",
   "Stopped": "멈춤",
   "Open the Wiki Panel": "위키 패널 열기",
   "Try Again": "다시 시도",

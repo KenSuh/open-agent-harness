@@ -357,7 +357,7 @@ describe("Project preparation (standalone test transport)", () => {
     await openApp(t);
     await click(projectButton());
     expect(maps.runs).toHaveLength(0);
-    expect(titlebar()).toBe("✓Prepared without an Impact Map");
+    expect(titlebar()).toBe("✓Wiki ready");
     await click(button("Project Tools"));
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("This folder is not a Git repository, so it has no Impact Map. The wiki works without one.");
@@ -376,7 +376,7 @@ describe("Project preparation (standalone test transport)", () => {
     await click(button("Project Tools"));
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("Make the first commit to build an Impact Map.");
-    expect(titlebar()).toBe("✓Prepared without an Impact Map");
+    expect(titlebar()).toBe("✓Wiki ready");
     expect(button("Try Again")).toBeTruthy();
   });
 

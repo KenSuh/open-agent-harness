@@ -153,6 +153,14 @@ strong.project-name {
   white-space: nowrap;
 }
 
+/* In a compact window the name keeps the room: the current-project card shows the label and the kind in full. */
+@media (max-width: 960px) {
+  .project-context-label,
+  .project-context .chip {
+    display: none;
+  }
+}
+
 .titlebar-actions {
   display: flex;
   flex-shrink: 0;

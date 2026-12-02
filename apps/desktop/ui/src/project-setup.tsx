@@ -21,7 +21,7 @@ const OVERALL: Record<Overall, MessageId> = {
   running: "Preparing…",
   attention: "Needs attention",
   ready: "Prepared",
-  "ready-no-map": "Prepared without an Impact Map",
+  "ready-no-map": "Wiki ready",
   stopped: "Stopped",
 };
 
