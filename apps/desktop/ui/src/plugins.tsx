@@ -101,7 +101,9 @@ function Enabled({ enabled }: { enabled: boolean | null }) {
   );
 }
 
-type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string | null };
+type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string };
+/** A confirmation belongs to the agent whose row opened it; it never shows or applies under another agent. */
+type BoundPending = Pending & { readonly agent: AgentId };
 
 function PluginConfirm({
   plugin,
@@ -163,8 +165,28 @@ function PluginRow({
 }) {
   const t = useT();
   const nameId = useId();
-  const actions = plugin.actions.filter((action) => (catalog ? action === "install" : action !== "install"));
+  // Core accepts a write only with the row's revision, so a row without one offers no action.
+  const revision = typeof plugin.revision === "string" && plugin.revision !== "" ? plugin.revision : null;
+  const actions = revision === null ? [] : plugin.actions.filter((action) => (catalog ? action === "install" : action !== "install"));
   const asking = pending !== null && pending.id === plugin.id ? pending : null;
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const askedRef = useRef<PluginAction | null>(null);
+  useEffect(() => {
+    if (asking) {
+      askedRef.current = asking.action;
+      return;
+    }
+    const asked = askedRef.current;
+    if (asked === null) return;
+    askedRef.current = null;
+    // The confirmation held focus. When it closes, focus goes back to the button that opened it, or to the
+    // row's first action, instead of falling to the page; focus that has already moved elsewhere is left alone.
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected) return;
+    const box = actionsRef.current;
+    const target = box?.querySelector<HTMLButtonElement>(`[data-action="${asked}"]`) ?? box?.querySelector<HTMLButtonElement>("button");
+    target?.focus();
+  }, [asking]);
   return (
     <li className="agent-card plugin-row" data-plugin={plugin.id}>
       <div className="installed-heading">
@@ -178,7 +200,11 @@ function PluginRow({
         {catalog ? null : (
           <>
             <dt>{t("Installed")}</dt>
-            <dd data-installed="">{t("Yes")}</dd>
+            {plugin.installation === "configured" ? (
+              <dd data-installed="configured">{t("Configured; installation not known")}</dd>
+            ) : (
+              <dd data-installed="">{t("Yes")}</dd>
+            )}
             <dt>{t("Enabled")}</dt>
             <dd>
               <Enabled enabled={plugin.enabled} />
@@ -197,7 +223,7 @@ function PluginRow({
       {asking ? (
         <PluginConfirm plugin={plugin} agent={agent} action={asking.action} busy={busy} onConfirm={onConfirm} onCancel={onCancel} />
       ) : actions.length > 0 ? (
-        <div className="plugin-actions">
+        <div className="plugin-actions" ref={actionsRef}>
           {actions.map((action) => (
             <button
               key={action}
@@ -206,7 +232,9 @@ function PluginRow({
               aria-describedby={nameId}
               className={action === "remove" ? "skill-remove" : undefined}
               disabled={busy}
-              onClick={() => onAsk({ id: plugin.id, action, revision: plugin.revision ?? null })}
+              onClick={() => {
+                if (revision !== null) onAsk({ id: plugin.id, action, revision });
+              }}
             >
               {t(ACTION_BUTTON[action])}
             </button>
@@ -214,7 +242,9 @@ function PluginRow({
         </div>
       ) : (
         <p className="muted plugin-no-actions">
-          {catalog
+          {revision === null && plugin.actions.length > 0
+            ? placed(t, "{agent} gave no revision for this plugin, so OAH offers no changes to it.", { agent: AGENT_LABELS[agent] })
+            : catalog
             ? placed(t, "{agent} offers no install of this plugin through OAH.", { agent: AGENT_LABELS[agent] })
             : placed(t, "{agent} offers no changes to this plugin through OAH.", { agent: AGENT_LABELS[agent] })}
         </p>
@@ -355,21 +385,23 @@ function ListState({
 
 /** One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read. */
 function usePluginApply(transport: Transport, agent: AgentId, after: () => void) {
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [stored, setPending] = useState<BoundPending | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const pending = stored !== null && stored.agent === agent ? stored : null;
   const ask = (next: Pending) => {
     setOutcome(null);
-    setPending(next);
+    setPending({ ...next, agent });
   };
   const cancel = () => setPending(null);
   const confirm = (plugin: PluginDto) => {
     if (pending === null || busy) return;
     const sent = pending;
     setBusy(true);
-    transport.pluginApply({ agent, id: sent.id, action: sent.action, revision: sent.revision }).then(
-      (answer) => setOutcome({ agent, name: plugin.name, action: sent.action, kind: "answer", answer }),
-      (error: unknown) => setOutcome({ agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) }),
+    // The opaque id and revision go to core exactly as the agent reported them.
+    transport.pluginApply({ agent: sent.agent, id: sent.id, action: sent.action, revision: sent.revision }).then(
+      (answer) => setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "answer", answer }),
+      (error: unknown) => setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) }),
     ).finally(() => {
       setBusy(false);
       setPending(null);
@@ -531,20 +563,22 @@ export function PluginDiscovery({
   const agent = chosen ?? firstAgent(agents);
   const [input, setInput] = useState("");
   const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; read: Read }>>>({});
-  const tokens = useRef(0);
+  // The latest search of each agent; an older answer for the same agent is dropped, another agent's never is.
+  const tokens = useRef<Partial<Record<AgentId, number>>>({});
   const inputId = useId();
   const hintId = useId();
   const name = AGENT_LABELS[agent];
 
   const search = (target: AgentId, query: string) => {
-    const token = ++tokens.current;
+    const token = (tokens.current[target] ?? 0) + 1;
+    tokens.current[target] = token;
     setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "loading" } } }));
     transport.pluginsDiscover({ agent: target, query }).then(
       (value) => {
-        if (tokens.current === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "ready", value, readAt: Date.now() } } }));
+        if (tokens.current[target] === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "ready", value, readAt: Date.now() } } }));
       },
       (error: unknown) => {
-        if (tokens.current === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "failed", error: toErrorDto(error) } } }));
+        if (tokens.current[target] === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "failed", error: toErrorDto(error) } } }));
       },
     );
   };
@@ -554,6 +588,8 @@ export function PluginDiscovery({
   });
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
+    // A restarted search can change the results, so no confirmation from the old results stays open.
+    apply.cancel();
     apply.clearOutcome();
     search(agent, input.trim());
   };
@@ -609,7 +645,15 @@ export function PluginDiscovery({
         </button>
       ) : null}
       {current ? (
-        <ListState agent={agent} read={current.read} catalog onRetry={() => search(agent, current.query)} />
+        <ListState
+          agent={agent}
+          read={current.read}
+          catalog
+          onRetry={() => {
+            apply.cancel();
+            search(agent, current.query);
+          }}
+        />
       ) : (
         <p className="empty">{placed(t, "Search {agent}'s catalog to see plugins. Nothing to show yet.", { agent: name })}</p>
       )}

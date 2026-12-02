@@ -210,6 +210,147 @@ describe("between discovery and management", () => {
     expect(pressed()).toBe("codex");
   });
 
+  it("keeps a slower search for one agent when another agent searched in between", async () => {
+    const t = withAgents();
+    const codex = deferred<PluginListDto>();
+    const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
+    t.override.pluginsDiscover = (req) => (req.agent === "codex" ? codex.promise : Promise.resolve(ready([])));
+    await mount(<App transport={t} />);
+    await click(button("Plugins"));
+    const submit = () => document.querySelector<HTMLButtonElement>('.plugin-discovery button[type="submit"]')!;
+    const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    const pick = (agent: string) => click(document.querySelector<HTMLButtonElement>(`.plugin-discovery [data-agent="${agent}"]`)!);
+
+    expect(document.querySelector(".plugin-discovery")?.getAttribute("data-agent")).toBe("codex");
+    await search();
+    expect(submit().textContent).toBe("Searching…");
+    await pick("claude");
+    await search();
+    expect(document.querySelector(".plugin-discovery [data-result-count]")?.textContent).toBe("0 results from Claude Code's catalog.");
+    await pick("codex");
+    expect(submit().textContent).toBe("Searching…");
+    expect(submit().disabled).toBe(true);
+
+    await emit(() => codex.resolve(ready([found])));
+    expect(submit().textContent).toBe("Search");
+    expect(submit().disabled).toBe(false);
+    expect(row("lint@market")).not.toBeNull();
+    expect(document.querySelector(".plugin-discovery [data-result-count]")?.textContent).toBe("1 results from Codex's catalog.");
+    expect(t.calls.filter((call) => call.startsWith("plugins_discover:"))).toEqual(["plugins_discover:codex", "plugins_discover:claude"]);
+  });
+
+  it("shows only the latest of two searches for the same agent, whichever answers first", async () => {
+    const t = withAgents();
+    const answers: Array<ReturnType<typeof deferred<PluginListDto>>> = [];
+    t.override.pluginsDiscover = () => {
+      const answer = deferred<PluginListDto>();
+      answers.push(answer);
+      return answer.promise;
+    };
+    await mount(<App transport={t} />);
+    await click(button("Plugins"));
+    const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    const older: PluginDto = { ...ponytail, id: "old@market", name: "old", enabled: null, actions: ["install"] };
+    const newer: PluginDto = { ...ponytail, id: "new@market", name: "new", enabled: null, actions: ["install"] };
+
+    await search();
+    await search();
+    expect(answers).toHaveLength(2);
+    await emit(() => answers[1]!.resolve(ready([newer])));
+    expect(row("new@market")).not.toBeNull();
+    await emit(() => answers[0]!.resolve(ready([older])));
+    expect(row("old@market")).toBeNull();
+    expect(row("new@market")).not.toBeNull();
+
+    // The other order: the older answer arriving first is not shown as the result, and the search stays in progress.
+    await search();
+    await search();
+    await emit(() => answers[2]!.resolve(ready([older])));
+    expect(row("old@market")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('.plugin-discovery button[type="submit"]')!.textContent).toBe("Searching…");
+    await emit(() => answers[3]!.resolve(ready([newer])));
+    expect(row("new@market")).not.toBeNull();
+    expect(row("old@market")).toBeNull();
+  });
+
+  it("returns focus to the action that opened a confirmation when it is canceled", async () => {
+    const t = withAgents();
+    const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
+    t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([ponytail]) : ready([]));
+    t.override.pluginsDiscover = async () => ready([found]);
+    await mount(<App transport={t} />);
+
+    await click(button("Plugin Management"));
+    await click(row("ponytail@ponytail")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
+    expect(document.activeElement).toBe(button("Cancel"));
+    await click(button("Cancel"));
+    expect(document.querySelector('[aria-label="Confirm plugin action"]')).toBeNull();
+    expect(document.activeElement).toBe(row("ponytail@ponytail")!.querySelector('[data-action="update"]'));
+
+    await click(button("Find plugins"));
+    await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+    await click(button("Install…"));
+    expect(document.activeElement).toBe(button("Cancel"));
+    await click(button("Cancel"));
+    expect(document.activeElement).toBe(row("lint@market")!.querySelector('[data-action="install"]'));
+    expect(t.pluginApplyRequests).toEqual([]);
+  });
+
+  it("offers no action on a row without a revision, and sends a scoped id and its revision exactly as read", async () => {
+    const t = withAgents();
+    const unrevised: PluginDto = { ...ponytail, id: "bare@market", name: "bare", revision: null };
+    const scoped: PluginDto = { ...ponytail, id: "@acme/tools@acme-market", name: "tools", revision: "opaque/rev:7 " };
+    t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([unrevised, scoped]) : ready([]));
+    t.override.pluginApply = async () => ({ status: "applied", message: null });
+    await mount(<App transport={t} />);
+    await click(button("Plugin Management"));
+    expect(row("bare@market")!.querySelectorAll("[data-action]")).toHaveLength(0);
+    expect(row("bare@market")!.textContent).toContain("Codex gave no revision for this plugin, so OAH offers no changes to it.");
+    await click(row("@acme/tools@acme-market")!.querySelector<HTMLButtonElement>('[data-action="disable"]')!);
+    await click(document.querySelector<HTMLButtonElement>(".plugin-confirm .tool-save")!);
+    expect(t.pluginApplyRequests).toEqual([{ agent: "codex", id: "@acme/tools@acme-market", action: "disable", revision: "opaque/rev:7 " }]);
+  });
+
+  it("shows a configured row as configured with installation unknown, never as installed", async () => {
+    const t = withAgents();
+    const configured: PluginDto = { ...ponytail, id: "passive@opencode", name: "passive", installation: "configured" };
+    t.override.pluginsInstalled = async (req) => (req.agent === "opencode" ? ready([configured, ponytail]) : ready([]));
+    await mount(<App transport={t} />);
+    await click(button("Plugin Management"));
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="opencode"]')!);
+    const facts = (id: string) =>
+      Object.fromEntries([...row(id)!.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]));
+    expect(facts("passive@opencode").Installed).toBe("Configured; installation not known");
+    expect(facts("ponytail@ponytail").Installed).toBe("Yes");
+  });
+
+  it("closes an open install confirmation when the search is run again, and keeps a confirmation with its agent", async () => {
+    const t = createFakeTransport();
+    const roster = deferred<typeof t.agents>();
+    t.override.agentsList = () => roster.promise;
+    const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
+    t.override.pluginsDiscover = async () => ready([found]);
+    await mount(<App transport={t} />);
+    await click(button("Plugins"));
+    const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
+
+    expect(document.querySelector(".plugin-discovery")?.getAttribute("data-agent")).toBe("claude");
+    await search();
+    await click(button("Install…"));
+    expect(document.querySelector(".plugin-confirm")).not.toBeNull();
+    await search();
+    expect(document.querySelector(".plugin-confirm")).toBeNull();
+
+    // A confirmation opened under Claude does not follow the screen when the roster moves it to Codex.
+    await click(button("Install…"));
+    await emit(() => roster.resolve([sampleAgents.codexSignedOut]));
+    expect(document.querySelector(".plugin-discovery")?.getAttribute("data-agent")).toBe("codex");
+    await search();
+    expect(row("lint@market")).not.toBeNull();
+    expect(document.querySelector(".plugin-confirm")).toBeNull();
+    expect(t.pluginApplyRequests).toEqual([]);
+  });
+
   it("explains a provider that cannot search plugins", async () => {
     const t = withAgents();
     t.override.pluginsDiscover = async () => ({ status: "unsupported", message: "This agent has no plugin catalog.", plugins: [] });

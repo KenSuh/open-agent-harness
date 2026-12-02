@@ -1127,6 +1127,8 @@ export const ko = {
   // 1.7.1: discovery of skills and plugins, plugin management, GitHub ranking, skill management labels.
   "Find Skills & Plugins": "스킬/플러그인 찾기",
   "GitHub's ranking could not be read.": "GitHub 순위를 읽지 못했습니다.",
+  "Configured; installation not known": "설정됨, 설치 여부는 알 수 없음",
+  "{agent} gave no revision for this plugin, so OAH offers no changes to it.": "{agent}이(가) 이 플러그인의 리비전을 알려 주지 않아 OAH는 변경을 제공하지 않습니다.",
   "Skill Management": "스킬 관리",
   "Plugin Management": "플러그인 관리",
   "Skills are SKILL.md folders on GitHub. OAH reviews a folder first and installs it for Claude Code or Codex only after you confirm.": "스킬은 GitHub의 SKILL.md 폴더입니다. OAH가 먼저 폴더를 검토하고, 확인을 받은 뒤에만 Claude Code나 Codex에 설치합니다.",

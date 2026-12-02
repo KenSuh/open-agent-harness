@@ -15,8 +15,10 @@ export interface PluginDto {
   readonly enabled: boolean | null;
   readonly description: string | null;
   readonly actions: readonly PluginAction[];
-  /** Binds the shown row to an action, so an action never applies to a row that changed since it was read. */
+  /** Binds the shown row to an action, so an action never applies to a row that changed since it was read. Core refuses a write without it. */
   readonly revision?: string | null;
+  /** `configured`: the agent's settings name the plugin, but whether it is installed is not known (passive OpenCode rows). Absent for ordinary installed rows. */
+  readonly installation?: "configured";
 }
 
 /**
