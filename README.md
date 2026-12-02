@@ -37,7 +37,7 @@
 
 ## Skills, plugins and GitHub Trending in v1.7.1
 
-- **Find Skills & Plugins** brings skill and plugin discovery together. Paste a repository link to see its skill folders and any recognized plugin choices. Choose an agent to look for a plugin from that exact repository, or choose a skill folder to review.
+- **Find Skills & Plugins** brings skill and plugin discovery together. Paste a repository link to see its skill folders and verified plugin choices. OAH shows an agent when it confirms an installed plugin or an available install from that exact repository. You can review each skill folder independently.
 - **Today's GitHub Trending** appears below search. OAH caches each result and makes at most one automatic request every 24 hours, including across restarts. **Refresh now** fetches immediately. Select a repository to open it in your browser. The page shows the last successful refresh and marks the list as stale if a refresh fails.
 - **Skill Management** lists standalone skill folders. **Plugin Management** uses the same seven agent choices and shows the status and actions each agent supports. Select **Codex** in **Plugin Management** to find Ponytail when it is installed as a Codex plugin.
 - Plugin actions require confirmation. Available actions depend on the agent, the plugin and its scope. Follow the provider guidance shown in OAH for operations the agent handles in its own interface.
