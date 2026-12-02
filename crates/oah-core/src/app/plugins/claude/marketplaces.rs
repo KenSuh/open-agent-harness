@@ -1,4 +1,4 @@
-use super::{BAD_DATA, Problem, Provider, github_origin, mutable_source, part};
+use super::{BAD_DATA, Problem, Provider, full_git_sha, github_origin, mutable_source, part};
 use crate::app::agent_checks::config_home;
 use crate::fsx;
 use crate::net::trending::GitHubRepositoryName;
@@ -39,14 +39,6 @@ struct Manifest {
 struct ManifestPlugin {
     name: String,
     source: Box<RawValue>,
-}
-
-impl Manifest {
-    fn source(&self, target: &str) -> Option<&RawValue> {
-        let mut plugins = self.plugins.iter().filter(|plugin| plugin.name == target);
-        let plugin = plugins.next()?;
-        plugins.next().is_none().then_some(plugin.source.as_ref())
-    }
 }
 
 pub(super) struct SourceProof {
@@ -104,29 +96,28 @@ impl<'a> RepositorySources<'a> {
             .then(|| SourceProof {
                 git_sha: value["sha"]
                     .as_str()
-                    .filter(|sha| {
-                        sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
+                    .filter(|sha| full_git_sha(sha))
                     .map(str::to_owned),
             })
     }
 
-    pub(super) fn manifest_matches(
+    pub(super) fn manifest_match(
         &mut self,
         provider: &Provider<'_>,
         market: &str,
         target: &str,
-    ) -> bool {
+    ) -> Option<bool> {
         if !self.manifests.contains_key(market) {
             let manifest = self.read_manifest(provider, market);
             self.manifests.insert(market.to_owned(), manifest);
         }
-        self.manifests
-            .get(market)
-            .and_then(Option::as_ref)
-            .and_then(|manifest| manifest.source(target))
-            .and_then(|source| self.proof(market, source))
-            .is_some()
+        let manifest = self.manifests.get(market)?.as_ref()?;
+        let mut matches = manifest
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.name == target);
+        let plugin = matches.next()?;
+        Some(matches.next().is_none() && self.proof(market, &plugin.source).is_some())
     }
 
     fn read_manifest(&self, provider: &Provider<'_>, market: &str) -> Option<Manifest> {

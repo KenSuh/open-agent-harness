@@ -1,3 +1,4 @@
+mod installed_profile;
 mod marketplaces;
 
 use super::{
@@ -74,13 +75,15 @@ pub(super) fn repository(
     let mut rows = installed_rows(provider, &catalog.installed)?;
     for entry in &mut rows {
         let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
-        let pin = installed_pin(approved_install, entry, &catalog.installed);
+        let pin = installed_pin(provider, approved_install, entry, &catalog.installed);
         if pin == Some(false) {
             continue;
         }
         let verified = match catalog_proof.get(entry.target.as_str()) {
             Some(&matches) => matches,
-            None => pin == Some(true) || sources.manifest_matches(provider, market, name),
+            None => sources
+                .manifest_match(provider, market, name)
+                .unwrap_or(pin == Some(true)),
         };
         if verified {
             entry.repository = Some(repo.as_str().to_owned());
@@ -92,7 +95,8 @@ pub(super) fn repository(
         exclude_user_installs(&mut available, &catalog.installed);
         for entry in &mut available {
             let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
-            if entry.content_revision.is_none() && !sources.manifest_matches(provider, market, name)
+            if entry.content_revision.is_none()
+                && sources.manifest_match(provider, market, name) != Some(true)
             {
                 entry.row.actions.clear();
             }
@@ -103,18 +107,32 @@ pub(super) fn repository(
 }
 
 fn installed_pin(
+    provider: &Provider<'_>,
     approved_install: Option<&Entry>,
     entry: &Entry,
     installed: &[Installed],
 ) -> Option<bool> {
     let approval = approved_install.filter(|approved| approved.row.id == entry.row.id)?;
-    let expected = approval.content_revision.as_deref()?;
-    let actual = installed
+    let expected = approval
+        .content_revision
+        .as_deref()
+        .filter(|sha| full_git_sha(sha))?;
+    let record = installed
         .iter()
-        .find(|record| record.id == entry.target && record.scope == "user")?
+        .find(|record| record.id == entry.target && record.scope == "user")?;
+    if record
         .git_commit_sha
-        .as_deref()?;
-    Some(expected.eq_ignore_ascii_case(actual))
+        .as_deref()
+        .is_some_and(|sha| full_git_sha(sha) && !expected.eq_ignore_ascii_case(sha))
+    {
+        return Some(false);
+    }
+    let actual = installed_profile::revision(provider.env(), record)?;
+    Some(expected.eq_ignore_ascii_case(&actual))
+}
+
+fn full_git_sha(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn mutable_source(market: &str) -> bool {
