@@ -106,8 +106,8 @@ function Enabled({ enabled }: { enabled: boolean | null }) {
 }
 
 type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string };
-/** A confirmation belongs to the agent whose row opened it; it never shows or applies under another agent. */
-type BoundPending = Pending & { readonly agent: AgentId };
+/** A confirmation belongs to the agent and the project whose row opened it; it never shows or applies under another agent or project. */
+type BoundPending = Pending & { readonly agent: AgentId; readonly scope: string | null };
 
 function PluginConfirm({
   plugin,
@@ -388,14 +388,21 @@ function ListState({
 }
 
 /** One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read. */
-function usePluginApply(transport: Transport, agent: AgentId, after: () => void) {
+function usePluginApply(transport: Transport, agent: AgentId, scope: string | null, after: () => void) {
   const [stored, setPending] = useState<BoundPending | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const pending = stored !== null && stored.agent === agent ? stored : null;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  // A confirmation or answer from another project never shows, even for the frame before the effect below clears it.
+  const pending = stored !== null && stored.agent === agent && stored.scope === scope ? stored : null;
+  useEffect(() => {
+    setPending(null);
+    setOutcome(null);
+  }, [scope]);
   const ask = (next: Pending) => {
     setOutcome(null);
-    setPending({ ...next, agent });
+    setPending({ ...next, agent, scope });
   };
   const cancel = () => setPending(null);
   const confirm = (plugin: PluginDto) => {
@@ -404,12 +411,17 @@ function usePluginApply(transport: Transport, agent: AgentId, after: () => void)
     setBusy(true);
     // The opaque id and revision go to core exactly as the agent reported them.
     transport.pluginApply({ agent: sent.agent, id: sent.id, action: sent.action, revision: sent.revision }).then(
-      (answer) => setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "answer", answer }),
-      (error: unknown) => setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) }),
+      (answer) => {
+        if (scopeRef.current === sent.scope) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "answer", answer });
+      },
+      (error: unknown) => {
+        if (scopeRef.current === sent.scope) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) });
+      },
     ).finally(() => {
       setBusy(false);
       setPending(null);
-      after();
+      // The project changed while the agent worked: the new project reads its own list, not a re-read for the old one.
+      if (scopeRef.current === sent.scope) after();
     });
   };
   return { pending, busy, outcome, ask, cancel, confirm, clearOutcome: () => setOutcome(null) };
@@ -419,11 +431,14 @@ function usePluginApply(transport: Transport, agent: AgentId, after: () => void)
 export function PluginManagement({
   transport,
   agents,
+  projectId,
   initialAgent,
   onFindPlugins,
 }: {
   transport: Transport;
   agents: readonly AgentStatusDto[];
+  /** The open project; plugin lists can differ per project, so a change reads the list again for the new one. */
+  projectId: string | null;
   initialAgent?: AgentId;
   onFindPlugins: (agent: AgentId) => void;
 }) {
@@ -435,12 +450,16 @@ export function PluginManagement({
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState(false);
   const reread = () => setAttempt((n) => n + 1);
-  const apply = usePluginApply(transport, agent, reread);
+  const apply = usePluginApply(transport, agent, projectId, reread);
+  const readScope = useRef(projectId);
 
   useEffect(() => {
     let current = true;
+    // Lists read under another project are dropped, not shown while the new one loads.
+    const moved = readScope.current !== projectId;
+    readScope.current = projectId;
     setReading(true);
-    setReads((previous) => (previous[agent] ? previous : { ...previous, [agent]: { status: "loading" } }));
+    setReads((previous) => (moved ? { [agent]: { status: "loading" } } : previous[agent] ? previous : { ...previous, [agent]: { status: "loading" } }));
     transport.pluginsInstalled({ agent }).then(
       (value) => {
         if (!current) return;
@@ -456,7 +475,7 @@ export function PluginManagement({
     return () => {
       current = false;
     };
-  }, [transport, agent, attempt]);
+  }, [transport, agent, attempt, projectId]);
 
   const read: Read = reads[agent] ?? { status: "loading" };
   const plugins = read.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
@@ -554,11 +573,14 @@ function ProviderCapabilities({ agent, search }: { agent: AgentId; search: Read 
 export function PluginDiscovery({
   transport,
   agents,
+  projectId,
   initialAgent,
   onOpenManagement,
 }: {
   transport: Transport;
   agents: readonly AgentStatusDto[];
+  /** The open project; results found and confirmations opened under one project are never reused under another. */
+  projectId: string | null;
   initialAgent?: AgentId;
   onOpenManagement: (agent: AgentId) => void;
 }) {
@@ -566,7 +588,9 @@ export function PluginDiscovery({
   const [chosen, setAgent] = useState<AgentId | null>(initialAgent ?? null);
   const agent = chosen ?? firstAgent(agents);
   const [input, setInput] = useState("");
-  const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; read: Read }>>>({});
+  const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; scope: string | null; read: Read }>>>({});
+  const scopeRef = useRef(projectId);
+  scopeRef.current = projectId;
   // The latest search of each agent; an older answer for the same agent is dropped, another agent's never is.
   const tokens = useRef<Partial<Record<AgentId, number>>>({});
   const inputId = useId();
@@ -576,18 +600,25 @@ export function PluginDiscovery({
   const search = (target: AgentId, query: string) => {
     const token = (tokens.current[target] ?? 0) + 1;
     tokens.current[target] = token;
-    setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "loading" } } }));
+    const scope = projectId;
+    // An answer is kept only while it is still the latest search of its agent and the project has not changed.
+    const live = () => tokens.current[target] === token && scopeRef.current === scope;
+    setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "loading" } } }));
     transport.pluginsDiscover({ agent: target, query }).then(
       (value) => {
-        if (tokens.current[target] === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "ready", value, readAt: Date.now() } } }));
+        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "ready", value, readAt: Date.now() } } }));
       },
       (error: unknown) => {
-        if (tokens.current[target] === token) setSearches((previous) => ({ ...previous, [target]: { query, read: { status: "failed", error: toErrorDto(error) } } }));
+        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "failed", error: toErrorDto(error) } } }));
       },
     );
   };
-  const current = searches[agent];
-  const apply = usePluginApply(transport, agent, () => {
+  useEffect(() => {
+    setSearches({});
+  }, [projectId]);
+  const found = searches[agent];
+  const current = found !== undefined && found.scope === projectId ? found : undefined;
+  const apply = usePluginApply(transport, agent, projectId, () => {
     if (current) search(agent, current.query);
   });
   const onSubmit = (event: FormEvent) => {

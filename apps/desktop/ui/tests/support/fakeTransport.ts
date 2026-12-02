@@ -46,7 +46,7 @@ import type {
 } from "../../src/contract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
-import type { GithubTrendingDto, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
+import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
 import project from "../../../../../crates/oah-core/tests/dto_samples/project/git_legacy.json";
@@ -274,6 +274,8 @@ export interface FakeTransport extends Transport {
   userApplyRequests: ApplyUserSkillReq[];
   /** Every `plugin_apply` request, in order. Without an override each one answers `unavailable`. */
   pluginApplyRequests: PluginApplyReq[];
+  /** Every `github_trending` request, in order. */
+  trendingRequests: GithubTrendingReq[];
   /** Every repository `open_github_repository` was asked to open, in order. */
   openedRepositories: string[];
 }
@@ -282,7 +284,7 @@ export interface FakeTransport extends Transport {
 export const emptyPlugins: PluginListDto = { status: "ready", message: null, plugins: [] };
 
 /** What the fake answers for the GitHub ranking unless a test says otherwise: a live, empty list. */
-export const emptyTrending: GithubTrendingDto = { status: "live", fetched_at_ms: Date.UTC(2026, 11, 2, 1, 0, 0), message: null, repositories: [] };
+export const emptyTrending: GithubTrendingDto = { status: "live", fetched_at_ms: Date.UTC(2026, 11, 2, 1, 0, 0), next_refresh_at_ms: null, message: null, repositories: [] };
 
 const SKILL_FOLDERS = { claude: ".claude/skills", codex: ".agents/skills" } as const;
 
@@ -705,9 +707,11 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       fake.pluginApplyRequests.push(req);
       return fake.override.pluginApply ? fake.override.pluginApply(req) : { status: "unavailable", message: null };
     },
-    async githubTrending() {
+    trendingRequests: [],
+    async githubTrending(req) {
       fake.calls.push("github_trending");
-      return fake.override.githubTrending ? fake.override.githubTrending() : emptyTrending;
+      fake.trendingRequests.push(req);
+      return fake.override.githubTrending ? fake.override.githubTrending(req) : emptyTrending;
     },
     openedRepositories: [],
     async openGithubRepository(req) {

@@ -1140,7 +1140,7 @@ export const ko = {
   "#{rank}": "{rank}위",
   "(not a GitHub repository name; no link)": "(GitHub 저장소 이름이 아니어서 링크가 없습니다)",
   "Refresh now": "지금 새로 고침",
-  "Source: {source}, today's public repositories, read without an account. Refreshes every minute while this screen is open.": "출처: {source}의 오늘 공개 저장소 순위이며, 계정 없이 읽습니다. 이 화면이 열려 있는 동안 1분마다 새로 고칩니다.",
+  "Source: {source}, today's public repositories, read without an account. Refreshes automatically once a day, and Refresh now updates it immediately.": "출처: {source}의 오늘 공개 저장소 순위이며, 계정 없이 읽습니다. 하루에 한 번 자동으로 새로 고치고, 「지금 새로 고침」을 누르면 바로 새로 읽습니다.",
   "Last successful refresh: {time}": "마지막 성공 새로 고침: {time}",
   "Loading today's ranking…": "오늘의 순위를 불러오는 중…",
   "No successful refresh yet.": "아직 성공한 새로 고침이 없습니다.",

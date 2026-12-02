@@ -381,6 +381,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   key={view.page === "plugins" ? (view.pluginAgent ?? "") : ""}
                   transport={transport}
                   agents={agentRows}
+                  projectId={project?.id ?? null}
                   initialAgent={view.page === "plugins" ? view.pluginAgent : undefined}
                   onFindPlugins={(agent) => setView({ page: "explore", discoverKind: "plugin", pluginAgent: agent })}
                 />

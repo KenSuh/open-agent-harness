@@ -1,18 +1,24 @@
-// 한국어: GitHub 오늘의 인기 저장소 순위 테스트 — 열 때 읽기, 1분 주기 새로 고침과 순서 변경, 실패 시 마지막 목록 유지와 다시 시도, 숨김·이탈 시 중지, 정확한 저장소 링크 (가짜 전송 계층만 사용).
+// 한국어: GitHub 오늘의 인기 저장소 순위 테스트 — 열 때 forceRefresh=false 로 한 번 읽기, 하루 주기(코어가 준 시각의 단발 타이머) 자동 읽기, 버튼의 즉시 읽기, 숨김·이탈 시 중지, 실패 시 마지막 목록 유지와 하루 미룸, 정확한 저장소 링크 (가짜 시계·가짜 전송 계층만 사용).
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { RANKING_REFRESH_MS, repositoryUrl } from "../src/githubRanking";
+import { RANKING_FALLBACK_MS, repositoryUrl } from "../src/githubRanking";
 import type { GithubTrendingDto, RepositoryDto } from "../src/pluginContract";
 import { button, click, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred } from "./support/fakeTransport";
 
 let visibility: DocumentVisibilityState = "visible";
 
+const NOW = Date.UTC(2026, 11, 2, 1, 0, 0);
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
 beforeEach(() => {
   visibility = "visible";
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(NOW);
 });
 
 afterEach(async () => {
@@ -29,11 +35,21 @@ const repo = (rank: number, full_name: string, extra: Partial<RepositoryDto> = {
   ...extra,
 });
 
-const live = (repositories: RepositoryDto[], at = Date.UTC(2026, 11, 2, 1, 0, 0)): GithubTrendingDto => ({
+/** A live answer read at `at`; core says the next automatic read is due a day after it unless a test says otherwise. */
+const live = (repositories: RepositoryDto[], at = NOW, next: number | null = at + DAY): GithubTrendingDto => ({
   status: "live",
   fetched_at_ms: at,
+  next_refresh_at_ms: next,
   message: null,
   repositories,
+});
+
+const unavailable = (message: string, next: number | null = null): GithubTrendingDto => ({
+  status: "unavailable",
+  fetched_at_ms: null,
+  next_refresh_at_ms: next,
+  message,
+  repositories: [],
 });
 
 const names = () => [...document.querySelectorAll(".ranking-row")].map((node) => node.getAttribute("data-repo"));
@@ -42,6 +58,14 @@ const reads = (t: ReturnType<typeof createFakeTransport>) => t.calls.filter((cal
 async function tick(ms: number) {
   await act(async () => {
     vi.advanceTimersByTime(ms);
+  });
+  await flush();
+}
+
+async function setVisibility(next: DocumentVisibilityState) {
+  visibility = next;
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
   });
   await flush();
 }
@@ -58,14 +82,17 @@ describe("today's GitHub ranking", () => {
     expect(ranking.parentElement).toBe(document.querySelector(".discovery"));
   });
 
-  it("reads on opening and shows source, last successful refresh, rank and details", async () => {
+  it("reads once on opening without forcing, and shows source, last successful refresh, rank and details", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one"), repo(2, "beta/two", { language: null, stars_today: null })]);
     await mount(<App transport={t} />);
     expect(reads(t)).toBe(1);
+    expect(t.trendingRequests).toEqual([{ force_refresh: false }]);
     const ranking = document.querySelector(".ranking")!;
     expect(ranking.querySelector("h2")?.textContent).toBe("Today on GitHub");
     expect(ranking.querySelector(".ranking-source")?.textContent).toContain("GitHub Trending");
+    expect(ranking.querySelector(".ranking-source")?.textContent).toContain("automatically once a day");
+    expect(ranking.querySelector(".ranking-source")?.textContent).toContain("Refresh now updates it immediately");
     expect(ranking.querySelector(".ranking-updated")?.textContent).toMatch(/^Last successful refresh: /);
     expect(names()).toEqual(["alpha/one", "beta/two"]);
     const first = document.querySelector('[data-repo="alpha/one"]')!;
@@ -74,23 +101,50 @@ describe("today's GitHub ranking", () => {
     expect(document.querySelector('[data-repo="beta/two"] .ranking-facts')).toBeNull();
   });
 
-  it("shows a changed upstream order after the next minute, keeping each row's element", async () => {
+  it("makes no call during the old minute window or the day, then reads once at core's deadline and shows the changed order", async () => {
     const t = createFakeTransport();
     let answer = live([repo(1, "alpha/one"), repo(2, "beta/two"), repo(3, "gamma/three")]);
     t.override.githubTrending = async () => answer;
     await mount(<App transport={t} />);
     const beta = document.querySelector('[data-repo="beta/two"]');
-    answer = live([repo(1, "gamma/three"), repo(2, "beta/two"), repo(3, "delta/four")], Date.UTC(2026, 11, 2, 1, 1, 0));
-    await tick(RANKING_REFRESH_MS - 1);
+    answer = live([repo(1, "gamma/three"), repo(2, "beta/two"), repo(3, "delta/four")], NOW + DAY);
+    await tick(MINUTE * 5);
+    expect(reads(t)).toBe(1);
+    await tick(DAY - MINUTE * 5 - 1);
     expect(reads(t)).toBe(1);
     await tick(1);
     expect(reads(t)).toBe(2);
+    expect(t.trendingRequests).toEqual([{ force_refresh: false }, { force_refresh: false }]);
     expect(names()).toEqual(["gamma/three", "beta/two", "delta/four"]);
     expect(document.querySelector('[data-repo="gamma/three"] .ranking-rank')?.textContent).toBe("#1");
     expect(document.querySelector('[data-repo="beta/two"]')).toBe(beta);
+    // The new deadline is another day away.
+    await tick(DAY - 1);
+    expect(reads(t)).toBe(2);
+    await tick(1);
+    expect(reads(t)).toBe(3);
   });
 
-  it("keeps the last successful list on a failure, marks it stale, and recovers on retry", async () => {
+  it("refreshes at once on the button before the limit, forcing the read, and restarts the day from its answer", async () => {
+    const t = createFakeTransport();
+    let answer = live([repo(1, "alpha/one")]);
+    t.override.githubTrending = async () => answer;
+    await mount(<App transport={t} />);
+    await tick(HOUR);
+    answer = live([repo(1, "beta/two")], NOW + HOUR, NOW + HOUR + DAY);
+    await click(button("Refresh now"));
+    expect(reads(t)).toBe(2);
+    expect(t.trendingRequests.at(-1)).toEqual({ force_refresh: true });
+    expect(names()).toEqual(["beta/two"]);
+    // The first deadline (NOW + DAY) no longer fires; the new one does.
+    await tick(DAY - HOUR);
+    expect(reads(t)).toBe(2);
+    await tick(HOUR);
+    expect(reads(t)).toBe(3);
+    expect(t.trendingRequests.at(-1)).toEqual({ force_refresh: false });
+  });
+
+  it("keeps the last successful list on a failure, marks it stale, defers the next automatic read a day, and recovers on retry", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
     await mount(<App transport={t} />);
@@ -99,27 +153,46 @@ describe("today's GitHub ranking", () => {
     t.override.githubTrending = async () => {
       throw { code: "OAH_GITHUB_UNREACHABLE", message: "GitHub did not answer.", hint: null };
     };
-    await tick(RANKING_REFRESH_MS);
+    await tick(DAY);
+    expect(reads(t)).toBe(2);
     expect(names()).toEqual(["alpha/one"]);
     expect(document.querySelector("[data-stale]")?.textContent).toContain("Stale");
     expect(document.querySelector(".ranking-status")?.textContent).toContain("GitHub did not answer.");
     expect(document.querySelector(".ranking-updated")?.textContent).toBe(updated);
+    // No retry loop: the call failed before core could name a deadline, so the next automatic read is a day away.
+    await tick(DAY - 1);
+    expect(reads(t)).toBe(2);
 
-    t.override.githubTrending = async () => ({ status: "unavailable", fetched_at_ms: null, message: "Rate limited.", repositories: [] });
-    await tick(RANKING_REFRESH_MS);
+    t.override.githubTrending = async () => unavailable("Rate limited.");
+    await click(button("Retry"));
+    expect(reads(t)).toBe(3);
+    expect(t.trendingRequests.at(-1)).toEqual({ force_refresh: true });
     expect(names()).toEqual(["alpha/one"]);
     expect(document.querySelector(".ranking-status")?.textContent).toContain("Rate limited.");
 
-    t.override.githubTrending = async () => live([repo(1, "beta/two")], Date.UTC(2026, 11, 2, 1, 5, 0));
+    t.override.githubTrending = async () => live([repo(1, "beta/two")], NOW + DAY * 2);
     await click(button("Retry"));
     expect(names()).toEqual(["beta/two"]);
     expect(document.querySelector("[data-stale]")).toBeNull();
     expect(button("Refresh now").disabled).toBe(false);
   });
 
+  it("waits a day, with no tight timer loop, when the answer names no deadline or one that has already passed", async () => {
+    for (const next of [null, NOW - 1, NOW]) {
+      const t = createFakeTransport();
+      t.override.githubTrending = async () => live([repo(1, "alpha/one")], NOW, next);
+      await mount(<App transport={t} />);
+      await tick(RANKING_FALLBACK_MS - 1);
+      expect(reads(t), String(next)).toBe(1);
+      await tick(1);
+      expect(reads(t), String(next)).toBe(2);
+      await unmount();
+    }
+  });
+
   it("uses core's stale rows when it has nothing newer on screen, and shows an error with retry when it has no rows at all", async () => {
     const t = createFakeTransport();
-    t.override.githubTrending = async () => ({ status: "unavailable", fetched_at_ms: null, message: "GitHub could not be reached.", repositories: [] });
+    t.override.githubTrending = async () => unavailable("GitHub could not be reached.");
     await mount(<App transport={t} />);
     expect(names()).toEqual([]);
     expect(document.querySelector('.ranking [role="alert"]')?.textContent).toContain("GitHub could not be reached.");
@@ -127,6 +200,7 @@ describe("today's GitHub ranking", () => {
     t.override.githubTrending = async () => ({
       status: "stale",
       fetched_at_ms: Date.UTC(2026, 11, 1, 23, 0, 0),
+      next_refresh_at_ms: NOW + HOUR,
       message: "Showing the cached list.",
       repositories: [repo(1, "cached/repo")],
     });
@@ -134,6 +208,11 @@ describe("today's GitHub ranking", () => {
     expect(names()).toEqual(["cached/repo"]);
     expect(document.querySelector("[data-stale]")?.textContent).toContain("Showing the cached list.");
     expect(document.querySelector('.ranking [role="alert"]')).toBeNull();
+    // Core's own deadline for the stale answer is followed.
+    await tick(HOUR - 1);
+    expect(reads(t)).toBe(2);
+    await tick(1);
+    expect(reads(t)).toBe(3);
   });
 
   it("shows a loading state first and keeps one read at a time", async () => {
@@ -143,37 +222,51 @@ describe("today's GitHub ranking", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector(".ranking-updated")?.textContent).toBe("Loading today's ranking…");
     expect(document.querySelector(".ranking")?.getAttribute("aria-busy")).toBe("true");
-    await tick(RANKING_REFRESH_MS);
+    expect(button("Refreshing…").disabled).toBe(true);
+    await tick(DAY * 2);
     expect(reads(t)).toBe(1);
     await act(async () => pending.resolve(live([])));
     await flush();
     expect(document.querySelector(".ranking .empty")?.textContent).toBe("GitHub listed no repositories for today.");
   });
 
-  it("stops while the window is hidden, reads again on showing once a minute has passed, and stops when the screen is left", async () => {
+  it("holds no timer while hidden, reads once on showing after the due time, and stops when the screen is left", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
     await mount(<App transport={t} />);
     expect(reads(t)).toBe(1);
-    visibility = "hidden";
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await tick(RANKING_REFRESH_MS * 3);
+    const visibleTimers = vi.getTimerCount();
+    await setVisibility("hidden");
+    // Whatever else the app keeps, the ranking's one timeout is gone while hidden.
+    const otherTimers = vi.getTimerCount();
+    expect(otherTimers).toBe(visibleTimers - 1);
+    await tick(DAY * 3);
     expect(reads(t)).toBe(1);
 
-    visibility = "visible";
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await flush();
+    await setVisibility("visible");
     expect(reads(t)).toBe(2);
-    await tick(RANKING_REFRESH_MS);
-    expect(reads(t)).toBe(3);
+    expect(t.trendingRequests.at(-1)).toEqual({ force_refresh: false });
+    // Hidden and shown again before the next deadline: nothing to read.
+    await setVisibility("hidden");
+    await setVisibility("visible");
+    expect(reads(t)).toBe(2);
+    await tick(DAY - 1);
+    expect(reads(t)).toBe(2);
 
     await click(button("Skill Management"));
-    await tick(RANKING_REFRESH_MS * 2);
-    expect(reads(t)).toBe(3);
+    await tick(DAY * 3);
+    expect(reads(t)).toBe(2);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(otherTimers);
+  });
+
+  it("reads again, once, when the screen is opened again", async () => {
+    const t = createFakeTransport();
+    t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
+    await mount(<App transport={t} />);
+    await click(button("Skill Management"));
+    await click(button("Find Skills & Plugins"));
+    expect(reads(t)).toBe(2);
+    expect(t.trendingRequests).toEqual([{ force_refresh: false }, { force_refresh: false }]);
   });
 
   it("links each row to its exact GitHub repository and opens it through the app", async () => {

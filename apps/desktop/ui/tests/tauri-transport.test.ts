@@ -197,4 +197,16 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     args.onEvent.onmessage({ event: "cancelled" });
     expect(received).toEqual([{ event: "cancelled" }]);
   });
+
+  it("calls github_trending with one req holding the force_refresh boolean", async () => {
+    const answer = { status: "live", fetched_at_ms: 1, next_refresh_at_ms: 2, message: null, repositories: [] };
+    invoke.mockResolvedValue(answer);
+    const t = createTauriTransport();
+    expect(await t.githubTrending({ force_refresh: false })).toEqual(answer);
+    expect(await t.githubTrending({ force_refresh: true })).toEqual(answer);
+    expect(invoke.mock.calls).toEqual([
+      ["github_trending", { req: { force_refresh: false } }],
+      ["github_trending", { req: { force_refresh: true } }],
+    ]);
+  });
 });
