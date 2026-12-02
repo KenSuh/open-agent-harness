@@ -109,7 +109,14 @@ function Enabled({ enabled }: { enabled: boolean | null }) {
 
 type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string };
 /** A confirmation belongs to the agent and the project whose row opened it; it never shows or applies under another agent or project. */
-type BoundPending = Pending & { readonly agent: AgentId; readonly scope: string | null; readonly repository: string | null; readonly binding: string };
+type BoundPending = Pending & {
+  readonly agent: AgentId;
+  readonly scope: string | null;
+  readonly repository: string | null;
+  readonly binding: string;
+  /** The answer that showed the row; once it is replaced or withdrawn, the confirmation is gone with it. */
+  readonly answer: PluginListDto | null;
+};
 
 function PluginConfirm({
   plugin,
@@ -419,8 +426,17 @@ function ListState({
  * One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read.
  * `binding` names the exact selection the screen shows (one repository choice, the regular search, or the management list).
  * A confirmation, the busy mark, the answer and the re-read belong to that binding and never show or run under another.
+ * `settled` runs for every finished write, even one whose selection or page is gone.
  */
-function usePluginApply(transport: Transport, agent: AgentId, scope: string | null, after: () => void, repository: string | null = null, binding = "list") {
+function usePluginApply(
+  transport: Transport,
+  agent: AgentId,
+  scope: string | null,
+  after: () => void,
+  repository: string | null = null,
+  binding = "list",
+  { answer = null, settled, lapsed }: { answer?: PluginListDto | null; settled?: (sent: BoundPending) => void; lapsed?: () => void } = {},
+) {
   const [stored, setPending] = useState<BoundPending | null>(null);
   const [busyOn, setBusyOn] = useState<string | null>(null);
   const [storedOutcome, setOutcome] = useState<(Outcome & { readonly binding: string }) | null>(null);
@@ -431,7 +447,22 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
   const afterRef = useRef(after);
   afterRef.current = after;
   // A confirmation or answer from another project, repository choice or search never shows, even for the frame before the effect below clears it.
-  const pending = stored !== null && stored.agent === agent && stored.scope === scope && stored.repository === repository && stored.binding === binding ? stored : null;
+  const pending = stored !== null && stored.agent === agent && stored.scope === scope && stored.repository === repository && stored.binding === binding && stored.answer === answer ? stored : null;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const lapsedRef = useRef(lapsed);
+  lapsedRef.current = lapsed;
+  const withdrawn = stored !== null && stored.binding === binding && stored.answer !== answer;
+  useEffect(() => {
+    if (!withdrawn) return;
+    setPending(null);
+    lapsedRef.current?.();
+  }, [withdrawn]);
   const outcome = storedOutcome !== null && storedOutcome.binding === binding ? storedOutcome : null;
   const busy = busyOn === binding;
   useEffect(() => {
@@ -440,7 +471,7 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
   }, [scope, binding]);
   const ask = (next: Pending) => {
     setOutcome(null);
-    setPending({ ...next, agent, scope, repository, binding });
+    setPending({ ...next, agent, scope, repository, binding, answer });
   };
   const cancel = () => setPending(null);
   const confirm = (plugin: PluginDto) => {
@@ -459,8 +490,9 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
     ).finally(() => {
       setBusyOn((now) => (now === sent.binding ? null : now));
       setPending((now) => (now === sent ? null : now));
-      // The project or the repository choice changed while the agent worked: the new selection reads for itself, never a re-read of the old one.
-      if (current()) afterRef.current();
+      settled?.(sent);
+      // The page, the project or the repository choice changed while the agent worked: the new selection reads for itself, never a re-read of the old one.
+      if (mounted.current && current()) afterRef.current();
     });
   };
   return { pending, busy, outcome, ask, cancel, confirm, clearOutcome: () => setOutcome(null) };
@@ -724,6 +756,17 @@ export function PluginDiscovery({
     },
     repository,
     bindingKey,
+    {
+      answer: scope !== null ? (check?.status === "answered" ? check.value : null) : current?.read.status === "ready" ? current.read.value : null,
+      // The window's checks outlive this page and this choice, so the write retires them whatever is on screen by now.
+      settled: (sent) => {
+        if (sent.repository !== null) pluginChecks.written(sent.agent, sent.repository);
+      },
+      // The confirmation held focus; when its row is withdrawn, focus goes to the result heading instead of the page.
+      lapsed: () => {
+        if (document.activeElement === document.body) headingRef.current?.focus();
+      },
+    },
   );
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();

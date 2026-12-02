@@ -87,6 +87,9 @@ export function DiscoveryView({
       panel?.querySelector<HTMLElement>(".skill-folders h2");
     target?.focus();
   }, [returned]);
+  // A choice lives only as long as the listing it was verified for: a new review, even of the same link, retires it with
+  // its confirmation. Listings are never reused, so a retired choice cannot come back.
+  const liveScope = scope !== null && review.discovery.phase === "done" && review.discovery.found === scope.listing ? scope : null;
   const current = KINDS.find((item) => item.id === kind) ?? KINDS[0]!;
   return (
     <div className="discovery">
@@ -107,7 +110,7 @@ export function DiscoveryView({
           <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} pluginChecks={pluginChecks} onOpenPlugin={openPlugin} />
         </div>
         <div className="discovery-panel" data-panel="plugin" hidden={kind !== "plugin"}>
-          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} pluginChecks={pluginChecks} scope={scope} onClearScope={() => setScope(null)} onBackToSkills={backToSkills} />
+          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} pluginChecks={pluginChecks} scope={liveScope} onClearScope={() => setScope(null)} onBackToSkills={backToSkills} />
         </div>
       </div>
       <aside className="discovery-ranking" aria-label={t("Today on GitHub")}>

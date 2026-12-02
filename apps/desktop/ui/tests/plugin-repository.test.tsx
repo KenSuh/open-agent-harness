@@ -386,3 +386,217 @@ describe("a repository that is also a plugin", () => {
     expect(document.querySelector('[aria-label="Confirm plugin action"]')).toBeNull();
   });
 });
+
+describe("a finished write and a new repository review", () => {
+  const url = "https://github.com/dietrichgebert/ponytail";
+  const two = (agents: AgentId[]) => listing(["skills/a", "skills/b"], agents);
+  const tab = (kind: string) => document.querySelector<HTMLButtonElement>(`[data-kind="${kind}"]`)!;
+  const confirmation = () => document.querySelector('[data-panel="plugin"]:not([hidden]) [aria-label="Confirm plugin action"]');
+  const offered = () => document.querySelector('[data-panel="plugin"]:not([hidden]) [data-action="install"]');
+  const second = { ...sampleProject, id: "second-project", root: "/example/second" };
+  const rail = (name: string) => click(button(name));
+
+  /** Opens the Codex choice, confirms the install and leaves the write unanswered. */
+  async function installing(project: typeof sampleProject | null = null, agents: AgentId[] = ["claude", "codex"]) {
+    const harness = await open(undefined, project);
+    const write = deferred<{ status: "applied"; message: null }>();
+    harness.t.override.pluginApply = () => write.promise;
+    await paste(harness.t, url, two(agents));
+    await click(agentButton("codex"));
+    await click(button("Install…"));
+    await click(button("Install"));
+    expect(harness.t.pluginApplyRequests).toHaveLength(1);
+    const finish = () => emit(() => write.resolve({ status: "applied", message: null }));
+    const installedAfterwards: Answer = async (req) => (req.agent === "codex" ? ready([installedRow]) : ready([catalogRow]));
+    return { ...harness, finish, installedAfterwards, codexReads: () => harness.discovers.filter((req) => req.agent === "codex").length };
+  }
+
+  it("does not revive an old confirmation through Plugins after the same repo is reviewed again", async () => {
+    const { t, state, discovers } = await open();
+    await paste(t, url, two(["codex"]));
+    await click(agentButton("codex"));
+    await click(button("Install…"));
+    expect(confirmation()).not.toBeNull();
+    await click(tab("skill"));
+    await click(tab("plugin"));
+    // An ordinary round trip keeps the choice and its confirmation.
+    expect(confirmation()).not.toBeNull();
+    await click(tab("skill"));
+    state.answer = async () => ready([]);
+    await paste(t, url, two(["codex"]));
+    expect(discovers).toHaveLength(2);
+    expect(choices()).toEqual([]);
+    await click(tab("plugin"));
+    expect(scope()).toBeNull();
+    expect(confirmation()).toBeNull();
+    expect(t.pluginApplyRequests).toHaveLength(0);
+  });
+
+  it("retires the choice as soon as the new review starts, before it has listed anything", async () => {
+    const { t } = await open();
+    await paste(t, url, two(["codex"]));
+    await click(agentButton("codex"));
+    await click(tab("skill"));
+    await act(async () => document.querySelector<HTMLFormElement>("form.review-form")!.requestSubmit());
+    await flush();
+    await click(tab("plugin"));
+    expect(scope()).toBeNull();
+  });
+
+  it("rechecks a finished install when its verified choice remains reachable after opening another provider", async () => {
+    const run = await installing();
+    await click(tab("skill"));
+    await click(agentButton("claude"));
+    await click(button("Install…"));
+    run.state.answer = run.installedAfterwards;
+    await run.finish();
+    // The other provider's result and confirmation stay as they were.
+    expect(scope()?.textContent).toContain("in Claude Code");
+    expect(confirmation()).not.toBeNull();
+    expect(document.querySelector("[data-outcome]")).toBeNull();
+    expect(run.codexReads()).toBe(2);
+    expect(run.discovers.filter((req) => req.agent === "claude")).toHaveLength(1);
+    await click(button("Back to skill choices"));
+    await click(agentButton("codex"));
+    expect(scope()?.textContent).toContain("in Codex");
+    expect(run.codexReads()).toBe(2);
+    expect(offered()).toBeNull();
+  });
+
+  it("drops a confirmation opened on the pre-write answer of a reopened choice", async () => {
+    const run = await installing();
+    await click(tab("skill"));
+    await click(agentButton("claude"));
+    await click(button("Back to skill choices"));
+    await click(agentButton("codex"));
+    await click(button("Install…"));
+    run.state.answer = run.installedAfterwards;
+    await run.finish();
+    expect(scope()?.textContent).toContain("in Codex");
+    expect(confirmation()).toBeNull();
+    expect(offered()).toBeNull();
+    expect(run.codexReads()).toBe(2);
+    expect(run.t.pluginApplyRequests).toHaveLength(1);
+    expect(document.activeElement?.closest("[data-scope]")).not.toBeNull();
+  });
+
+  it("never keeps a read that began before the write finished, on a fresh listing of the same repository", async () => {
+    const run = await installing(null, ["codex"]);
+    const early = deferred<PluginListDto>();
+    run.state.answer = () => early.promise;
+    await click(tab("skill"));
+    await paste(run.t, url, two(["codex"]));
+    expect(run.codexReads()).toBe(2);
+    run.state.answer = run.installedAfterwards;
+    await run.finish();
+    expect(run.codexReads()).toBe(3);
+    await emit(() => early.resolve(ready([catalogRow])));
+    await click(agentButton("codex"));
+    expect(offered()).toBeNull();
+    expect(run.codexReads()).toBe(3);
+  });
+
+  it("does not read another repository when the written one is no longer listed", async () => {
+    const run = await installing(null, ["codex"]);
+    await click(tab("skill"));
+    await paste(run.t, "https://github.com/other/second", listing(["skills/a"], ["codex"], "other/second"));
+    const reads = run.discovers.length;
+    await run.finish();
+    expect(run.discovers).toHaveLength(reads);
+  });
+
+  it("reads again only under the open project after the page was left and the project switched", async () => {
+    const run = await installing(sampleProject, ["codex"]);
+    await rail("Settings");
+    run.t.override.projectOpenDialog = async () => second;
+    await click(button("Switch Project…"));
+    run.state.answer = run.installedAfterwards;
+    await run.finish();
+    // Nothing on screen asks about the repository, so nothing is read.
+    expect(run.codexReads()).toBe(1);
+    await rail("Find Skills & Plugins");
+    expect(run.codexReads()).toBe(2);
+    await click(agentButton("codex"));
+    expect(offered()).toBeNull();
+  });
+
+  it("keeps four native checks active at once across successive listings", async () => {
+    const answers: Array<ReturnType<typeof deferred<PluginListDto>>> = [];
+    let settled = 0;
+    const { t, discovers } = await open(() => {
+      const pending = deferred<PluginListDto>();
+      answers.push(pending);
+      return pending.promise;
+    });
+    const active = () => discovers.length - settled;
+    const settle = async (index: number, value: PluginListDto) => {
+      settled += 1;
+      await emit(() => answers[index]!.resolve(value));
+    };
+    const candidates: AgentId[] = ["claude", "codex", "gemini"];
+    await paste(t, url, two(candidates));
+    expect(discovers).toHaveLength(3);
+    await paste(t, url, two(candidates));
+    expect(active()).toBe(4);
+    await paste(t, url, two(candidates));
+    expect(active()).toBe(4);
+    expect(checking()).not.toBeNull();
+    // Each freed slot goes to the listing on screen; calls queued for replaced listings are never made.
+    await settle(0, ready([]));
+    await settle(1, ready([]));
+    await settle(2, ready([]));
+    expect(discovers).toHaveLength(7);
+    expect(active()).toBe(4);
+    await settle(3, ready([]));
+    await settle(4, { status: "error", message: null, plugins: [] });
+    await settle(5, ready([catalogRow]));
+    await settle(6, ready([]));
+    expect(discovers).toHaveLength(7);
+  });
+
+  it("holds an explicit recheck until a slot is free", async () => {
+    const answers: Array<ReturnType<typeof deferred<PluginListDto>>> = [];
+    const pendingAnswer: Answer = () => {
+      answers.push(deferred<PluginListDto>());
+      return answers.at(-1)!.promise;
+    };
+    const { t, discovers, state } = await open(pendingAnswer);
+    await paste(t, url, two(["claude", "codex", "gemini"]));
+    // Three slots stay taken by the replaced listing.
+    state.answer = async (req) => (req.agent === "codex" ? ready([catalogRow]) : req.agent === "claude" ? { status: "error", message: null, plugins: [] } : ready([]));
+    await paste(t, url, two(["claude", "codex"]));
+    expect(choices()).toEqual(["codex"]);
+    state.answer = pendingAnswer;
+    await click(agentButton("codex"));
+    await click(button("Read again"));
+    expect(discovers).toHaveLength(6);
+    await click(button("Back to skill choices"));
+    await click(button("Check again"));
+    expect(discovers).toHaveLength(6);
+    expect(checking()).not.toBeNull();
+    await emit(() => answers[0]!.resolve(ready([])));
+    expect(discovers).toHaveLength(7);
+    expect(discovers.at(-1)?.agent).toBe("claude");
+    await emit(() => answers.forEach((answer) => answer.resolve(ready([]))));
+  });
+
+  it("never makes a queued call of a project that is no longer open", async () => {
+    const answers: Array<ReturnType<typeof deferred<PluginListDto>>> = [];
+    const { t, discovers } = await open(() => {
+      answers.push(deferred<PluginListDto>());
+      return answers.at(-1)!.promise;
+    }, sampleProject);
+    const candidates: AgentId[] = ["claude", "codex", "gemini"];
+    await paste(t, url, two(candidates));
+    await paste(t, url, two(candidates));
+    expect(discovers).toHaveLength(4);
+    await rail("Settings");
+    t.override.projectOpenDialog = async () => second;
+    await click(button("Switch Project…"));
+    await emit(() => answers.slice(0, 4).forEach((answer) => answer.resolve(ready([]))));
+    expect(discovers).toHaveLength(4);
+    await rail("Find Skills & Plugins");
+    expect(discovers).toHaveLength(7);
+    await emit(() => answers.forEach((answer) => answer.resolve(ready([]))));
+  });
+});

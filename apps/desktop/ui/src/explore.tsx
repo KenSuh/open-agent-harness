@@ -524,15 +524,16 @@ function PluginChoice({
 }) {
   const t = useT();
   const headingId = useId();
-  usePluginAvailability(store);
+  const version = usePluginAvailability(store);
   const repository = found.repo;
   const candidates = checkCandidates(found.plugin_agents, agents);
   const asked = candidates.join(",");
   // One check per candidate for this listing and project; re-renders, the Skill/Plugin tabs, returning to the page and
-  // focus never ask again. A new submission of the repository is a new listing and is checked afresh.
+  // focus never ask again. A new submission of the repository is a new listing and is checked afresh, and a finished write
+  // makes an earlier answer missing again.
   useEffect(() => {
     if (asked !== "") store.verify(transport, found, projectId, asked.split(",") as AgentId[]);
-  }, [store, transport, found, projectId, asked]);
+  }, [store, transport, found, projectId, asked, version]);
   const states = candidates.map((id) => ({ id, state: availability(store.get(found, projectId, id)) }));
   const verified = states.filter((item) => item.state === "verified").map((item) => item.id);
   const checking = states.some((item) => item.state === "checking");

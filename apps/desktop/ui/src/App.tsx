@@ -1,5 +1,5 @@
 // 한국어: 레이아웃 A(타이틀 바 + 레일 + 본문 + 토스트) 최상위 화면. 이번 슬라이스에 없는 기능의 컨트롤은 만들지 않는다.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
@@ -191,6 +191,12 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
+  const shownListing = review.discovery.phase === "done" ? review.discovery.found : null;
+  const shownProject = project?.id ?? null;
+  // A layout effect, so waiting checks of an earlier listing or project are gone before the page asks for the new ones.
+  useLayoutEffect(() => {
+    pluginChecks.show(shownListing, shownProject);
+  }, [pluginChecks, shownListing, shownProject]);
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
