@@ -922,6 +922,14 @@ export const ko = {
   "Run gemini; it asks you to sign in on first run": "gemini를 실행하세요. 처음 실행하면 로그인하라고 안내합니다.",
   "Open opencode and run /connect": "opencode를 열고 /connect를 실행하세요.",
   "Open agy and sign in in the browser": "agy를 열고 브라우저에서 로그인하세요.",
+  // Core's provider-specific repository hints (exact sentences from repository_guidance)
+  "Check this repository in Claude Code’s plugin marketplace.": "이 저장소를 Claude Code의 플러그인 마켓플레이스에서 확인하세요.",
+  "Check this repository in the Codex plugin marketplace.": "이 저장소를 Codex 플러그인 마켓플레이스에서 확인하세요.",
+  "Check this repository in the Gemini CLI Extensions gallery.": "이 저장소를 Gemini CLI 확장 프로그램 갤러리에서 확인하세요.",
+  "Check this repository in GitHub Copilot CLI’s plugin marketplaces.": "이 저장소를 GitHub Copilot CLI의 플러그인 마켓플레이스에서 확인하세요.",
+  "Check the repository’s OpenCode plugin installation instructions.": "이 저장소의 OpenCode 플러그인 설치 안내를 확인하세요.",
+  "Check this repository in the Google Antigravity Marketplace.": "이 저장소를 Google Antigravity 마켓플레이스에서 확인하세요.",
+  "Check this repository in Cursor’s Marketplace.": "이 저장소를 Cursor 마켓플레이스에서 확인하세요.",
   // Core's card sentences for the less common states (exact sentences)
   "Replace the link with the folder itself, or correct dir under [wiki] in .oah/config.toml. Then check again.": "링크를 실제 폴더로 바꾸거나 .oah/config.toml의 [wiki] 아래 dir 값을 바로잡은 뒤 다시 확인하세요.",
   "Replace the link with the folder itself, or set dir under [wiki] in .oah/config.toml to the real folder. Then check again.": "링크를 실제 폴더로 바꾸거나 .oah/config.toml의 [wiki] 아래 dir을 실제 폴더로 설정한 뒤 다시 확인하세요.",
