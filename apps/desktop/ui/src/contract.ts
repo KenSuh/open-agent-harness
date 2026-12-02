@@ -221,6 +221,8 @@ export interface SkillCandidatesDto {
   incomplete: boolean;
   /** More folders than one answer carries; only the first are listed. */
   limited: boolean;
+  /** Agents whose plugin manifest this commit's tree holds at its exact root-relative path, in the standard agent order. Absent when core found none. */
+  plugin_agents?: AgentId[];
 }
 
 /** §4.2 statuses: v0.4.0's plus `sign-in-unknown`. */

@@ -27,7 +27,7 @@ export const SOURCE_PROBLEMS = {
   shape: "Enter a GitHub skill folder as {format}, or paste a GitHub link to a repository, a folder or a SKILL.md file.",
   link: "OAH reads GitHub links to a repository, a folder ({tree}) or a SKILL.md file ({blob}).",
   https: "Paste the GitHub link as it is, starting with {prefix}.",
-  file: "A file link must end in SKILL.md. Paste the link of the skill's folder or of its SKILL.md.",
+  file: "A file link must end in SKILL.md or be a plugin manifest at the repository root. Paste the link of the skill's folder, its SKILL.md or the manifest.",
   root: "SKILL.md is at the repository root. OAH reviews a skill in its own folder.",
 } as const satisfies Record<string, MessageId>;
 
@@ -36,6 +36,19 @@ export type SourceProblem = (typeof SOURCE_PROBLEMS)[keyof typeof SOURCE_PROBLEM
 export type ParsedSource =
   | { readonly ok: true; readonly source: GitHubSource }
   | { readonly ok: false; readonly message: SourceProblem };
+
+/** The root-relative plugin manifests core recognizes; a blob link to one of them names the repository, not a folder. */
+const PLUGIN_MANIFESTS: ReadonlySet<string> = new Set([
+  ".claude-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
+  ".codex-plugin/plugin.json",
+  ".agents/plugins/marketplace.json",
+  "gemini-extension.json",
+  ".github/plugin/plugin.json",
+  ".github/plugin/marketplace.json",
+  ".cursor-plugin/plugin.json",
+  ".cursor-plugin/marketplace.json",
+]);
 
 const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 const BARE_HOST = /^(?:www\.)?github\.com(?:\/|$)/i;
@@ -52,7 +65,7 @@ function found(source: GitHubSource): ParsedSource {
 /**
  * Reads `owner/repo/folder` (the folder may be nested) or an https://github.com link to a repository
  * (`owner/repo`, `.git` allowed), a folder (`/tree/<ref>/<folder>`, or `/tree/<ref>` for the whole repository) or a
- * skill file (`/blob/<ref>/<folder>/SKILL.md`). A `tree` link always names a folder, even one literally named
+ * skill file (`/blob/<ref>/<folder>/SKILL.md`) or a recognized root plugin manifest (the repository is then listed). A `tree` link always names a folder, even one literally named
  * `SKILL.md`; only a `blob` link names the file, whose folder is reviewed. A link's ref is the single path segment
  * after `tree` or `blob`; `HEAD` means the default branch. The query and the fragment of a link are not part of what
  * it names.
@@ -98,6 +111,7 @@ function parseLink(text: string): ParsedSource {
   if (kind === "tree") {
     return found(rest.length > 0 ? { kind: "folder", repo, path: rest.join("/"), ref: named } : { kind: "repository", repo, ref: named });
   }
+  if (PLUGIN_MANIFESTS.has(rest.join("/"))) return found({ kind: "repository", repo, ref: named });
   if (rest.at(-1) !== "SKILL.md") return problem("file");
   if (rest.length === 1) return problem("root");
   return found({ kind: "folder", repo, path: rest.slice(0, -1).join("/"), ref: named });

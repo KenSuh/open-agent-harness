@@ -1,5 +1,5 @@
 // 한국어: 스킬/플러그인 찾기 화면 — 먼저 찾을 종류(스킬·플러그인)를 고르고 그 종류의 검색 경로를 쓰며, 검색 아래에 본문 전체 너비로 GitHub 오늘의 인기 저장소 순위를 둔다. 종류를 바꿔도 다른 쪽의 입력과 결과는 남는다.
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AgentId, AgentStatusDto, ProjectDto } from "./contract";
 import { ExploreView } from "./explore";
 import { GithubRanking } from "./githubRanking";
@@ -10,6 +10,13 @@ import type { SkillConfirmations } from "./useApply";
 import type { useReview } from "./useReview";
 
 export type DiscoverKind = "skill" | "plugin";
+
+/** One explicit click on an agent of a plugin repository; `id` tells a second click on the same agent from the first. */
+export interface PluginScope {
+  readonly agent: AgentId;
+  readonly repository: string;
+  readonly id: number;
+}
 
 const KINDS: ReadonlyArray<{ id: DiscoverKind; label: MessageId; about: MessageId }> = [
   {
@@ -45,7 +52,27 @@ export function DiscoveryView({
 }) {
   const t = useT();
   const [kind, setKind] = useState<DiscoverKind>(initialKind ?? "skill");
+  const [scope, setScope] = useState<PluginScope | null>(null);
+  const clicks = useRef(0);
+  const skillPanel = useRef<HTMLDivElement>(null);
+  const [returned, setReturned] = useState<{ agent: AgentId; n: number } | null>(null);
   const aboutId = useId();
+  const openPlugin = (agent: AgentId, repository: string) => {
+    clicks.current += 1;
+    setScope({ agent, repository, id: clicks.current });
+    setKind("plugin");
+  };
+  const backToSkills = () => {
+    const opener = scope?.agent;
+    setScope(null);
+    setKind("skill");
+    if (opener) setReturned((previous) => ({ agent: opener, n: (previous?.n ?? 0) + 1 }));
+  };
+  // Back from a scoped result, focus lands on the very agent button that opened it instead of falling to the page.
+  useEffect(() => {
+    if (returned === null) return;
+    skillPanel.current?.querySelector<HTMLElement>(`[data-plugin-agent="${returned.agent}"]`)?.focus();
+  }, [returned]);
   const current = KINDS.find((item) => item.id === kind) ?? KINDS[0]!;
   return (
     <div className="discovery">
@@ -62,11 +89,11 @@ export function DiscoveryView({
             {t(current.about)}
           </p>
         </div>
-        <div className="discovery-panel" data-panel="skill" hidden={kind !== "skill"}>
-          <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} />
+        <div className="discovery-panel" data-panel="skill" hidden={kind !== "skill"} ref={skillPanel}>
+          <ExploreView transport={transport} review={review} project={project} agents={agents} confirmations={confirmations} onOpenPlugin={openPlugin} />
         </div>
         <div className="discovery-panel" data-panel="plugin" hidden={kind !== "plugin"}>
-          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} />
+          <PluginDiscovery transport={transport} agents={agents ?? []} projectId={project?.id ?? null} initialAgent={initialAgent} onOpenManagement={onOpenPluginManagement} scope={scope} onClearScope={() => setScope(null)} onBackToSkills={backToSkills} />
         </div>
       </div>
       <aside className="discovery-ranking" aria-label={t("Today on GitHub")}>

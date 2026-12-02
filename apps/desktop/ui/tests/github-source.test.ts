@@ -20,6 +20,9 @@ describe("parseSource", () => {
     ["a folder literally named SKILL.md", "https://github.com/owner/repo/tree/main/skills/SKILL.md", folder("owner/repo", "skills/SKILL.md", "main")],
     ["a SKILL.md file", "https://github.com/owner/repo/blob/main/skills/a/SKILL.md", folder("owner/repo", "skills/a", "main")],
     ["a SKILL.md file with a query and a fragment", "https://github.com/owner/repo/blob/HEAD/a/SKILL.md?plain=1#L2", folder("owner/repo", "a")],
+    ["a Claude plugin manifest file", "https://github.com/owner/repo/blob/main/.claude-plugin/plugin.json", repository("owner/repo", "main")],
+    ["a Codex marketplace manifest at HEAD", "https://github.com/owner/repo/blob/HEAD/.agents/plugins/marketplace.json?plain=1", repository("owner/repo")],
+    ["a Gemini extension manifest", "https://github.com/owner/repo/blob/main/gemini-extension.json", repository("owner/repo", "main")],
     ["an encoded folder name", "https://github.com/owner/repo/tree/main/skills/my%20skill", folder("owner/repo", "skills/my skill", "main")],
   ])("reads %s", (_label, input, expected) => {
     expect(parseSource(input)).toEqual(expected);
@@ -40,6 +43,8 @@ describe("parseSource", () => {
     ["an issue link", "https://github.com/owner/repo/issues/3", "link"],
     ["a tree link without a ref", "https://github.com/owner/repo/tree", "link"],
     ["an encoded slash", "https://github.com/owner/repo/tree/main/a%2Fb", "link"],
+    ["a nested lookalike manifest", "https://github.com/owner/repo/blob/main/pkg/.claude-plugin/plugin.json", "file"],
+    ["a generic plugin.json", "https://github.com/owner/repo/blob/main/plugin.json", "file"],
     ["a file that is not SKILL.md", "https://github.com/owner/repo/blob/main/a/README.md", "file"],
     ["a SKILL.md at the root", "https://github.com/owner/repo/blob/main/SKILL.md", "root"],
   ] as const)("explains %s", (_label, input, kind) => {

@@ -1,6 +1,7 @@
 // 한국어: Explore 화면 — GitHub 스킬 폴더·저장소·SKILL.md 링크를 읽어 저장소에서는 스킬 폴더를 고르게 하고, 검토 결과(고정 커밋·라이선스·게이트 사유)와 설치 위치(사용자 스킬·프로젝트)·대상 폴더·검토한 출처를 보여 준 뒤 확인을 받아서만 쓴다. 검토 데이터는 전부 텍스트로만 그린다.
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import type {
+  AgentId,
   AgentStatusDto,
   ErrorDto,
   GateReasonDto,
@@ -21,6 +22,7 @@ import {
   writeKey,
   type Confirmation,
 } from "./confirmation";
+import { AGENT_LABELS } from "./agentIdentity";
 import { parseSource, shortRef, type GitHubSource, type SourceProblem } from "./githubSource";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -499,6 +501,44 @@ function ProgressText({ progress }: { progress: Progress | null }) {
   return <span translate="no">{` ${progress.phase} ${progress.done}${progress.total === null ? "" : ` / ${progress.total}`}`}</span>;
 }
 
+/** The agents whose plugin manifest the repository's tree holds; choosing one opens that agent's exact-repository read. */
+function PluginChoice({
+  found,
+  agents,
+  onOpen,
+}: {
+  found: SkillCandidatesDto;
+  agents: readonly AgentStatusDto[] | null;
+  onOpen: (agent: AgentId, repository: string) => void;
+}) {
+  const t = useT();
+  const headingId = useId();
+  const choices = found.plugin_agents ?? [];
+  if (choices.length === 0) return null;
+  return (
+    <section className="plugin-choice" data-plugin-choice="" aria-labelledby={headingId}>
+      <h2 id={headingId}>{placed(t, "Open {repo} as a plugin", { repo: found.repo })}</h2>
+      <p className="muted">
+        {t("This repository has plugin manifests for the agents below. Choosing an agent only reads that agent's own plugins and catalog for this exact repository. Nothing is installed or changed until you confirm.")}
+      </p>
+      <div className="plugin-actions" role="group" aria-label={t("Agents with a plugin manifest in this repository")}>
+        {choices.map((id) => {
+          const missing = agents?.some((agent) => agent.id === id && !agent.installed) === true;
+          return (
+            <button key={id} type="button" data-plugin-agent={id} aria-describedby={headingId} onClick={() => onOpen(id, found.repo)}>
+              <span translate="no">{AGENT_LABELS[id]}</span>
+              {missing ? <span className="agent-picker-note"> · {t("not installed")}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+      {found.candidates.length > 0 ? (
+        <p className="muted">{t("This repository also has skill folders. Choose a plugin above, or review one skill folder below.")}</p>
+      ) : null}
+    </section>
+  );
+}
+
 function SkillFolders({ found, review, onChoose }: { found: SkillCandidatesDto; review: Review; onChoose: (path: string) => void }) {
   const t = useT();
   const baseId = useId();
@@ -581,12 +621,15 @@ export function ExploreView({
   agents,
   confirmations,
   transport,
+  onOpenPlugin,
 }: {
   review: Review;
   project: ProjectDto | null;
   agents: readonly AgentStatusDto[] | null;
   confirmations: SkillConfirmations;
   transport: Transport;
+  /** One explicit click on an agent of a plugin repository: the Plugins tab reads that agent for the exact repository. */
+  onOpenPlugin: (agent: AgentId, repository: string) => void;
 }) {
   const t = useT();
   const { state, discovery, submit, discover, cancel, cancelError } = review;
@@ -711,6 +754,7 @@ export function ExploreView({
         </p>
       ) : null}
       {discovery.phase === "failed" && !invalid ? <ErrorBox error={discovery.error} /> : null}
+      {discovery.phase === "done" ? <PluginChoice found={discovery.found} agents={agents} onOpen={onOpenPlugin} /> : null}
       {discovery.phase === "done" ? (
         <SkillFolders found={discovery.found} review={review} onChoose={(path) => choose(discovery.found, path)} />
       ) : null}

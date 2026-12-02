@@ -1,6 +1,7 @@
 // 한국어: 플러그인 관리와 플러그인 찾기 — 일곱 에이전트 고정 순서로 고른 에이전트의 실제 플러그인 목록·카탈로그 검색을 보여 주고, 설치·켜기·끄기·업데이트·제거는 확인을 받은 뒤 그 에이전트의 지원 방식으로만 요청하고 목록을 다시 읽는다.
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AgentId, AgentStatusDto, ErrorDto } from "./contract";
+import type { PluginScope } from "./discovery";
 import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
 import { placed } from "./explore";
 import { CoreText, useI18n, useT, type Locale, type MessageId } from "./i18n";
@@ -107,12 +108,13 @@ function Enabled({ enabled }: { enabled: boolean | null }) {
 
 type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string };
 /** A confirmation belongs to the agent and the project whose row opened it; it never shows or applies under another agent or project. */
-type BoundPending = Pending & { readonly agent: AgentId; readonly scope: string | null };
+type BoundPending = Pending & { readonly agent: AgentId; readonly scope: string | null; readonly repository: string | null; readonly binding: string };
 
 function PluginConfirm({
   plugin,
   agent,
   action,
+  repository,
   busy,
   onConfirm,
   onCancel,
@@ -120,6 +122,8 @@ function PluginConfirm({
   plugin: PluginDto;
   agent: AgentId;
   action: PluginAction;
+  /** The GitHub repository a link named; core checks the plugin's actual source against it again before installing. */
+  repository: string | null;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -135,6 +139,9 @@ function PluginConfirm({
         <strong>{placed(t, ACTION_QUESTION[action], { name: plugin.name, agent: AGENT_LABELS[agent] })}</strong>
       </p>
       <p className="muted">{placed(t, action === "install" ? INSTALL_CONSENT : "OAH asks {agent} to make this change with its own plugin command.", { agent: AGENT_LABELS[agent] })}</p>
+      {repository !== null && action === "install" ? (
+        <p className="muted">{placed(t, "Before installing, OAH checks again that this plugin comes from {repository}.", { repository })}</p>
+      ) : null}
       <div className="plugin-actions">
         <button type="button" className={action === "remove" ? "skill-remove" : "tool-save"} disabled={busy} onClick={onConfirm}>
           {busy ? t("Applying…") : t(ACTION_CONFIRM[action])}
@@ -153,6 +160,8 @@ function PluginRow({
   catalog,
   pending,
   busy,
+  repository = null,
+  onOpenManagement,
   onAsk,
   onConfirm,
   onCancel,
@@ -161,6 +170,10 @@ function PluginRow({
   agent: AgentId;
   /** A catalog result: installation is not known from the row, and only install is offered. */
   catalog: boolean;
+  /** Set in a repository-scoped result. */
+  repository?: string | null;
+  /** Offered on a catalog row the agent reports as already installed. */
+  onOpenManagement?: (agent: AgentId) => void;
   pending: Pending | null;
   busy: boolean;
   onAsk: (pending: Pending) => void;
@@ -171,7 +184,12 @@ function PluginRow({
   const nameId = useId();
   // Core accepts a write only with the row's revision, so a row without one offers no action.
   const revision = typeof plugin.revision === "string" && plugin.revision !== "" ? plugin.revision : null;
-  const actions = revision === null ? [] : plugin.actions.filter((action) => (catalog ? action === "install" : action !== "install"));
+  // A catalog row the agent reports as installed or configured is managed, not installed again.
+  const alreadyInstalled = catalog && plugin.installation === "installed";
+  const actions =
+    revision === null || (catalog && plugin.installation !== undefined)
+      ? []
+      : plugin.actions.filter((action) => (catalog ? action === "install" : action !== "install"));
   const asking = pending !== null && pending.id === plugin.id ? pending : null;
   const actionsRef = useRef<HTMLDivElement>(null);
   const askedRef = useRef<PluginAction | null>(null);
@@ -201,7 +219,7 @@ function PluginRow({
       </div>
       {plugin.description ? <p className="plugin-description" translate="no">{plugin.description}</p> : null}
       <dl className="agent-facts plugin-facts">
-        {catalog ? null : (
+        {catalog && !alreadyInstalled ? null : (
           <>
             <dt>{t("Installed")}</dt>
             {plugin.installation === "configured" ? (
@@ -225,7 +243,16 @@ function PluginRow({
         </dd>
       </dl>
       {asking ? (
-        <PluginConfirm plugin={plugin} agent={agent} action={asking.action} busy={busy} onConfirm={onConfirm} onCancel={onCancel} />
+        <PluginConfirm plugin={plugin} agent={agent} action={asking.action} repository={repository} busy={busy} onConfirm={onConfirm} onCancel={onCancel} />
+      ) : alreadyInstalled ? (
+        <div className="plugin-actions" data-already-installed="">
+          <p className="muted plugin-no-actions">{placed(t, "{agent} already has this plugin installed, so OAH offers no install. Manage it in Plugin Management.", { agent: AGENT_LABELS[agent] })}</p>
+          {onOpenManagement ? (
+            <button type="button" aria-describedby={nameId} onClick={() => onOpenManagement(agent)}>
+              {placed(t, "See {agent} plugins in Plugin Management", { agent: AGENT_LABELS[agent] })}
+            </button>
+          ) : null}
+        </div>
       ) : actions.length > 0 ? (
         <div className="plugin-actions" ref={actionsRef}>
           {actions.map((action) => (
@@ -387,41 +414,52 @@ function ListState({
   );
 }
 
-/** One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read. */
-function usePluginApply(transport: Transport, agent: AgentId, scope: string | null, after: () => void) {
+/**
+ * One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read.
+ * `binding` names the exact selection the screen shows (one repository choice, the regular search, or the management list).
+ * A confirmation, the busy mark, the answer and the re-read belong to that binding and never show or run under another.
+ */
+function usePluginApply(transport: Transport, agent: AgentId, scope: string | null, after: () => void, repository: string | null = null, binding = "list") {
   const [stored, setPending] = useState<BoundPending | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busyOn, setBusyOn] = useState<string | null>(null);
+  const [storedOutcome, setOutcome] = useState<(Outcome & { readonly binding: string }) | null>(null);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
-  // A confirmation or answer from another project never shows, even for the frame before the effect below clears it.
-  const pending = stored !== null && stored.agent === agent && stored.scope === scope ? stored : null;
+  const bindingRef = useRef(binding);
+  bindingRef.current = binding;
+  const afterRef = useRef(after);
+  afterRef.current = after;
+  // A confirmation or answer from another project, repository choice or search never shows, even for the frame before the effect below clears it.
+  const pending = stored !== null && stored.agent === agent && stored.scope === scope && stored.repository === repository && stored.binding === binding ? stored : null;
+  const outcome = storedOutcome !== null && storedOutcome.binding === binding ? storedOutcome : null;
+  const busy = busyOn === binding;
   useEffect(() => {
     setPending(null);
     setOutcome(null);
-  }, [scope]);
+  }, [scope, binding]);
   const ask = (next: Pending) => {
     setOutcome(null);
-    setPending({ ...next, agent, scope });
+    setPending({ ...next, agent, scope, repository, binding });
   };
   const cancel = () => setPending(null);
   const confirm = (plugin: PluginDto) => {
     if (pending === null || busy) return;
     const sent = pending;
-    setBusy(true);
+    const current = () => scopeRef.current === sent.scope && bindingRef.current === sent.binding;
+    setBusyOn(sent.binding);
     // The opaque id and revision go to core exactly as the agent reported them.
-    transport.pluginApply({ agent: sent.agent, id: sent.id, action: sent.action, revision: sent.revision }).then(
+    transport.pluginApply({ agent: sent.agent, id: sent.id, action: sent.action, revision: sent.revision, ...(sent.repository !== null ? { repository: sent.repository } : {}) }).then(
       (answer) => {
-        if (scopeRef.current === sent.scope) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "answer", answer });
+        if (current()) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "answer", answer, binding: sent.binding });
       },
       (error: unknown) => {
-        if (scopeRef.current === sent.scope) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error) });
+        if (current()) setOutcome({ agent: sent.agent, name: plugin.name, action: sent.action, kind: "failed", error: toErrorDto(error), binding: sent.binding });
       },
     ).finally(() => {
-      setBusy(false);
-      setPending(null);
-      // The project changed while the agent worked: the new project reads its own list, not a re-read for the old one.
-      if (scopeRef.current === sent.scope) after();
+      setBusyOn((now) => (now === sent.binding ? null : now));
+      setPending((now) => (now === sent ? null : now));
+      // The project or the repository choice changed while the agent worked: the new selection reads for itself, never a re-read of the old one.
+      if (current()) afterRef.current();
     });
   };
   return { pending, busy, outcome, ask, cancel, confirm, clearOutcome: () => setOutcome(null) };
@@ -576,6 +614,9 @@ export function PluginDiscovery({
   projectId,
   initialAgent,
   onOpenManagement,
+  scope = null,
+  onClearScope,
+  onBackToSkills,
 }: {
   transport: Transport;
   agents: readonly AgentStatusDto[];
@@ -583,18 +624,30 @@ export function PluginDiscovery({
   projectId: string | null;
   initialAgent?: AgentId;
   onOpenManagement: (agent: AgentId) => void;
+  /** One explicit click on an agent of a plugin repository: the result is scoped to that agent and exact repository. */
+  scope?: PluginScope | null;
+  onClearScope?: () => void;
+  onBackToSkills?: () => void;
 }) {
   const t = useT();
   const [chosen, setAgent] = useState<AgentId | null>(initialAgent ?? null);
-  const agent = chosen ?? firstAgent(agents);
+  const agent = scope?.agent ?? chosen ?? firstAgent(agents);
+  const repository = scope?.repository ?? null;
   const [input, setInput] = useState("");
   const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; scope: string | null; read: Read }>>>({});
+  const [scoped, setScoped] = useState<{ id: number; agent: AgentId; repository: string; project: string | null; read: Read } | null>(null);
+  const [openProblem, setOpenProblem] = useState<ErrorDto | null>(null);
   const scopeRef = useRef(projectId);
   scopeRef.current = projectId;
   // The latest search of each agent; an older answer for the same agent is dropped, another agent's never is.
   const tokens = useRef<Partial<Record<AgentId, number>>>({});
+  // The latest repository-scoped read; leaving the scope or reading again retires every earlier one.
+  const scopedToken = useRef(0);
+  const handledScope = useRef<number | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const inputId = useId();
   const hintId = useId();
+  const scopeId = useId();
   const name = AGENT_LABELS[agent];
 
   const search = (target: AgentId, query: string) => {
@@ -613,14 +666,59 @@ export function PluginDiscovery({
       },
     );
   };
+  /** One read of one agent for one exact repository choice; it runs on the explicit click and on "Read again", never by itself. */
+  const readScoped = useCallback(
+    (click: number, target: AgentId, source: string) => {
+      const token = ++scopedToken.current;
+      const project = projectId;
+      const live = () => scopedToken.current === token && scopeRef.current === project;
+      setOpenProblem(null);
+      setScoped({ id: click, agent: target, repository: source, project, read: { status: "loading" } });
+      transport.pluginsDiscover({ agent: target, query: "", repository: source }).then(
+        (value) => {
+          if (live()) setScoped({ id: click, agent: target, repository: source, project, read: { status: "ready", value, readAt: Date.now() } });
+        },
+        (error: unknown) => {
+          if (live()) setScoped({ id: click, agent: target, repository: source, project, read: { status: "failed", error: toErrorDto(error) } });
+        },
+      );
+    },
+    [transport, projectId],
+  );
   useEffect(() => {
     setSearches({});
   }, [projectId]);
+  useEffect(() => {
+    if (scope === null) {
+      // Leaving the scope drops whatever was still being read for it.
+      handledScope.current = null;
+      scopedToken.current += 1;
+      setScoped(null);
+      return;
+    }
+    // Identity guard: only a new explicit click reads. A changed project or transport re-runs this effect but never reads again.
+    if (handledScope.current === scope.id) return;
+    handledScope.current = scope.id;
+    readScoped(scope.id, scope.agent, scope.repository);
+    headingRef.current?.focus();
+  }, [scope, readScoped]);
   const found = searches[agent];
   const current = found !== undefined && found.scope === projectId ? found : undefined;
-  const apply = usePluginApply(transport, agent, projectId, () => {
-    if (current) search(agent, current.query);
-  });
+  // The read of the choice on screen. A choice not read yet is loading; the stale notice is only for a result read under an earlier project.
+  const entry = scope !== null && scoped !== null && scoped.id === scope.id ? scoped : null;
+  const scopedStale = entry !== null && entry.project !== projectId;
+  const bindingKey = scope !== null ? `scope:${scope.id}` : "search";
+  const apply = usePluginApply(
+    transport,
+    agent,
+    projectId,
+    () => {
+      if (scope !== null) readScoped(scope.id, scope.agent, scope.repository);
+      else if (current) search(agent, current.query);
+    },
+    repository,
+    bindingKey,
+  );
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     // A restarted search can change the results, so no confirmation from the old results stays open.
@@ -634,11 +732,109 @@ export function PluginDiscovery({
     apply.clearOutcome();
     setAgent(next);
   };
-  const results = current?.read.status === "ready" && current.read.value.status === "ready" ? current.read.value.plugins : [];
-  const searching = current?.read.status === "loading";
   const installed = apply.outcome?.agent === agent && apply.outcome.kind === "answer" && apply.outcome.action === "install" &&
     (apply.outcome.answer.status === "applied" || apply.outcome.answer.status === "unchanged");
 
+  if (scope !== null) {
+    const read: Read | undefined = scopedStale ? undefined : (entry?.read ?? { status: "loading" });
+    const reading = read?.status === "loading";
+    const results = read?.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
+    // An install is offered only for an ordinary row with a revision; an installed row goes to Plugin Management.
+    const usable = results.some((plugin) => plugin.installation === "installed" || (plugin.installation === undefined && typeof plugin.revision === "string" && plugin.revision !== "" && plugin.actions.includes("install")));
+    const reread = () => {
+      apply.cancel();
+      apply.clearOutcome();
+      readScoped(scope.id, scope.agent, scope.repository);
+    };
+    const openRepository = () => {
+      setOpenProblem(null);
+      transport.openGithubRepository({ full_name: scope.repository }).catch((error: unknown) => setOpenProblem(toErrorDto(error)));
+    };
+    const noOffer = read !== undefined && !reading && !usable;
+    return (
+      <div className="plugin-discovery plugin-scoped" data-agent={agent} data-repository={scope.repository}>
+        <section className="plugin-scope" data-scope="" aria-labelledby={scopeId}>
+          <h2 id={scopeId} tabIndex={-1} ref={headingRef}>
+            {placed(t, "Plugin results for {repository} in {agent}", { repository: scope.repository, agent: name })}
+          </h2>
+          <p className="muted">{placed(t, "Only what {agent} reports for this exact GitHub repository is shown. This is not a regular catalog search.", { agent: name })}</p>
+          <div className="plugin-actions">
+            <button type="button" data-scope-back="skills" disabled={apply.busy} onClick={onBackToSkills}>
+              {t("Back to skill choices")}
+            </button>
+            <button type="button" data-scope-back="search" disabled={apply.busy} onClick={() => {
+              apply.cancel();
+              apply.clearOutcome();
+              setAgent(scope.agent);
+              onClearScope?.();
+            }}>
+              {t("Regular plugin search")}
+            </button>
+            <button type="button" disabled={reading || apply.busy} onClick={reread}>
+              {t("Read again")}
+            </button>
+          </div>
+        </section>
+        <div className="apply-status" role="status" aria-live="polite" aria-atomic="true">
+          {reading ? <p className="muted">{placed(t, "Reading {agent} for {repository}…", { agent: name, repository: scope.repository })}</p> : null}
+          {!reading && read?.status === "ready" && read.value.status === "ready" ? (
+            <p className="muted" data-result-count="">
+              {placed(t, "{count} results for {repository} from {agent}.", { count: results.length, repository: scope.repository, agent: name })}
+            </p>
+          ) : null}
+        </div>
+        {apply.outcome && apply.outcome.agent === agent ? <OutcomeLine outcome={apply.outcome} /> : null}
+        {installed ? (
+          <button type="button" className="link-button" onClick={() => onOpenManagement(agent)}>
+            {placed(t, "See {agent} plugins in Plugin Management", { agent: name })}
+          </button>
+        ) : null}
+        {read === undefined ? (
+          <div className="notice" data-scope-stale="">
+            <p>{t("The open project changed, so this result is no longer current. Read again to see it for this project.")}</p>
+          </div>
+        ) : (
+          <ListState agent={agent} read={read} catalog onRetry={reread} />
+        )}
+        {results.length > 0 ? (
+          <ul className="installed-list" aria-label={t("Plugins of {agent} for the repository {repository}", { agent: name, repository: scope.repository })}>
+            {results.map((plugin) => (
+              <PluginRow
+                key={plugin.id}
+                plugin={plugin}
+                agent={agent}
+                catalog
+                repository={scope.repository}
+                onOpenManagement={onOpenManagement}
+                pending={apply.pending}
+                busy={apply.busy}
+                onAsk={apply.ask}
+                onConfirm={() => apply.confirm(plugin)}
+                onCancel={apply.cancel}
+              />
+            ))}
+          </ul>
+        ) : null}
+        {noOffer ? (
+          <div className="notice" data-scope-guidance="">
+            <p>
+              {placed(t, "{agent} did not offer an install of {repository} through OAH. Open the repository, or use {agent}'s own plugin installation path, then read again.", {
+                agent: name,
+                repository: scope.repository,
+              })}
+            </p>
+            <button type="button" onClick={openRepository}>
+              {t("Open {repository} on GitHub", { repository: scope.repository })}
+            </button>
+          </div>
+        ) : null}
+        {openProblem ? <ErrorLines error={openProblem} /> : null}
+      </div>
+    );
+  }
+
+  const results = current?.read.status === "ready" && current.read.value.status === "ready" ? current.read.value.plugins : [];
+  const searching = current?.read.status === "loading";
   return (
     <div className="plugin-discovery" data-agent={agent}>
       <AgentPicker label={t("Search the plugins of one agent")} selected={agent} agents={agents} disabled={apply.busy} onSelect={choose} />
