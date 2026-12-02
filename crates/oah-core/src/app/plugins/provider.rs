@@ -1,0 +1,245 @@
+use super::{BAD_DATA, Problem, Session};
+use crate::agents::{
+    Probe, Resolution, Resolved, RunError, SystemProbe, first_line, profile, resolve_agent_command,
+};
+use crate::config::AgentId;
+use crate::paths::{Env, user_home};
+use crate::proc::Output;
+use crate::proc::tree::{TreeError, TreeRun, run_tree};
+use crate::tasks::CancelToken;
+use serde::de::DeserializeOwned;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const READ_DEADLINE: Duration = Duration::from_secs(12);
+const WRITE_DEADLINE: Duration = Duration::from_secs(75);
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+pub(super) const TIMEOUT: Problem =
+    Problem::Failed("The agent’s plugin command did not finish in time.");
+
+#[derive(Debug, Hash)]
+pub(super) struct Location {
+    directory: PathBuf,
+    selection: Option<u64>,
+}
+
+pub(super) struct Provider<'a> {
+    pub(super) session: &'a Session,
+    pub(super) location: Location,
+    pub(super) agent: AgentId,
+    pub(super) program: Resolved,
+    pub(super) version: String,
+}
+
+pub(super) fn with_provider<T>(
+    session: &Session,
+    agent: AgentId,
+    work: impl FnOnce(&Provider<'_>) -> Result<T, Problem>,
+) -> Result<T, Problem> {
+    let env = session.env();
+    let home = user_home(env)
+        .map_err(|_| Problem::Unavailable("The user profile could not be located."))?;
+    let location = match project_scope_applies(agent)
+        .then(|| session.project_pin())
+        .flatten()
+    {
+        Some(pin) => Location {
+            directory: pin.root,
+            selection: Some(pin.selection),
+        },
+        None => Location {
+            directory: home,
+            selection: None,
+        },
+    };
+    let probe = SystemProbe::in_directory(env, &location.directory);
+    let command = profile(agent).command.unwrap_or("cursor-agent");
+    let program = match resolve_agent_command(&probe, command) {
+        Resolution::Found(program) => program,
+        Resolution::Missing
+            if agent == AgentId::Cursor
+                && crate::agents::adapter(agent)
+                    .detect(&probe)
+                    .source
+                    .is_some() =>
+        {
+            return Err(Problem::Unsupported(
+                "Cursor’s installed plugin state is managed in Cursor. OAH has no verified read interface for it.",
+            ));
+        }
+        Resolution::Missing => {
+            return Err(Problem::Unavailable(
+                "The agent’s executable is not installed or available to OAH.",
+            ));
+        }
+        Resolution::UnsupportedShim { .. } => {
+            return Err(Problem::Unsupported(
+                "OAH cannot run this agent’s launcher without a shell.",
+            ));
+        }
+    };
+    let version_args: &[&str] = match agent {
+        AgentId::Copilot => &["version"],
+        _ => &["--version"],
+    };
+    let output = probe
+        .run(&program, version_args, Duration::from_secs(3))
+        .map_err(run_problem)?;
+    if output.exit != Some(0) {
+        return Err(Problem::Failed("The agent’s version could not be read."));
+    }
+    let version = first_line(&output.stdout)
+        .or_else(|| first_line(&output.stderr))
+        .ok_or(Problem::Failed("The agent did not report a version."))?;
+    if !supported_version(agent, &version) {
+        return Err(Problem::Unsupported(
+            "This agent version has no verified plugin interface in OAH.",
+        ));
+    }
+    work(&Provider {
+        session,
+        location,
+        agent,
+        program,
+        version,
+    })
+}
+
+fn supported_version(agent: AgentId, version: &str) -> bool {
+    let (version, minimum) = match agent {
+        AgentId::Codex => (version.strip_prefix("codex-cli "), [0, 172, 0]),
+        AgentId::Claude => (version.strip_suffix(" (Claude Code)"), [2, 1, 285]),
+        AgentId::Gemini => (Some(version), [0, 71, 1]),
+        AgentId::Antigravity => (Some(version), [1, 5, 21]),
+        AgentId::Copilot => (
+            version
+                .strip_prefix("GitHub Copilot CLI ")
+                .and_then(|v| v.split_whitespace().next()),
+            [1, 0, 85],
+        ),
+        AgentId::Opencode | AgentId::Cursor => return true,
+    };
+    let Some(version) = version else {
+        return false;
+    };
+    let version = version.split(['-', '+']).next().unwrap_or_default();
+    let mut parts = version
+        .trim_start_matches('v')
+        .split('.')
+        .map(str::parse::<u64>);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => {
+            [major, minor, patch] >= minimum
+        }
+        _ => false,
+    }
+}
+
+fn project_scope_applies(agent: AgentId) -> bool {
+    !matches!(agent, AgentId::Gemini | AgentId::Antigravity)
+}
+
+impl Provider<'_> {
+    pub(super) fn env(&self) -> &Env {
+        self.session.env()
+    }
+
+    pub(super) fn selected_project(&self) -> Option<&Path> {
+        self.location
+            .selection
+            .map(|_| self.location.directory.as_path())
+    }
+
+    pub(super) fn directory(&self) -> &Path {
+        &self.location.directory
+    }
+
+    pub(super) fn selection_is_current(&self) -> bool {
+        if !project_scope_applies(self.agent) {
+            return true;
+        }
+        match (self.location.selection, self.session.project_pin()) {
+            (None, None) => true,
+            (Some(selection), Some(current)) if selection == current.selection => current
+                .pin
+                .is_ok_and(|root| root.verify_selection().is_ok()),
+            _ => false,
+        }
+    }
+
+    pub(super) fn json<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, Problem> {
+        self.json_output(args, READ_DEADLINE, false)
+    }
+
+    pub(super) fn json_output<T: DeserializeOwned>(
+        &self,
+        args: &[&str],
+        deadline: Duration,
+        json_on_stderr: bool,
+    ) -> Result<T, Problem> {
+        let output = self.run(args, deadline)?;
+        let body = if json_on_stderr && output.stdout.iter().all(u8::is_ascii_whitespace) {
+            &output.stderr
+        } else {
+            &output.stdout
+        };
+        serde_json::from_slice(body).map_err(|_| BAD_DATA)
+    }
+
+    pub(super) fn apply(&self, args: &[&str]) -> Result<(), Problem> {
+        self.run(args, WRITE_DEADLINE).map(drop)
+    }
+
+    pub(super) fn run(&self, args: &[&str], deadline: Duration) -> Result<Output, Problem> {
+        let (program, fixed) = self.program.argv.split_first().ok_or(BAD_DATA)?;
+        let args: Vec<_> = fixed
+            .iter()
+            .map(OsString::as_os_str)
+            .chain(args.iter().map(OsStr::new))
+            .collect();
+        let env: Vec<_> = self
+            .env()
+            .vars()
+            .map(|(key, val)| (key.to_os_string(), val.to_os_string()))
+            .collect();
+        let command = TreeRun {
+            program: Path::new(program),
+            args: &args,
+            env: &env,
+            cwd: self.directory(),
+            deadline,
+            stdout_limit: MAX_OUTPUT,
+            stderr_limit: MAX_OUTPUT,
+            grace: Duration::from_secs(1),
+        };
+        let output = run_tree(&command, &CancelToken::new()).map_err(|error| match error {
+            TreeError::Timeout => TIMEOUT,
+            TreeError::TooLarge => {
+                Problem::Failed("The agent returned more plugin data than OAH can read.")
+            }
+            TreeError::NotAbsolute
+            | TreeError::Spawn(_)
+            | TreeError::Cancelled
+            | TreeError::Wait(_) => {
+                Problem::Failed("The agent’s plugin command could not be completed.")
+            }
+        })?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(Problem::Failed(
+                "The agent’s plugin command reported a failure.",
+            ))
+        }
+    }
+}
+
+fn run_problem(error: RunError) -> Problem {
+    match error {
+        RunError::TimedOut => TIMEOUT,
+        RunError::Launch(_) => {
+            Problem::Failed("The agent’s plugin command could not be completed.")
+        }
+    }
+}

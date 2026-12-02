@@ -11,9 +11,11 @@
 mod agent_maintenance;
 mod agents;
 mod app;
+mod discovery;
 mod impact_map;
 mod notice;
 mod plan;
+mod plugins;
 mod project;
 mod project_tools_settings;
 mod review;
@@ -35,9 +37,16 @@ pub use app::{
     AppInfoDto, CliDto, CliState, RefreshDto, SettingEdit, SettingValue, SettingsDto,
     SettingsSetReq, UiDto,
 };
+pub use discovery::{
+    GitHubRepositoryDto, GitHubTrendingDto, OpenGitHubRepositoryReq, TrendingStatus,
+};
 pub use impact_map::{ImpactGraphState, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq};
 pub use notice::{NoticeDto, NoticeLevel};
 pub use plan::{ApplyReportDto, BasisDto, ChangePlanDto, ItemResultDto, PlanItemDto};
+pub use plugins::{
+    PluginAction, PluginApplyDto, PluginApplyReq, PluginApplyStatus, PluginDto, PluginInstallation,
+    PluginListDto, PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
+};
 pub use project::{ConfigStateDto, ProjectDto, ProjectKindDto};
 pub use project_tools_settings::{
     ProjectToolsApplyDto, ProjectToolsApplyReq, ProjectToolsPlanDto, ProjectToolsPlanReq,

@@ -1,0 +1,145 @@
+use super::{
+    BAD_DATA, Entries, Entry, Problem, Provider, Read, part, provider::TIMEOUT, qualified, text,
+};
+use crate::dto::PluginAction;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::collections::BTreeSet;
+use std::hash::BuildHasher;
+use std::time::{Duration, Instant};
+
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(12);
+const LOCAL_BUDGET: Duration = Duration::from_secs(12);
+const LOCAL_NOTICE: &str =
+    "Only configured local Codex marketplaces were read. The full plugin registry did not respond.";
+
+#[derive(Deserialize)]
+struct List {
+    installed: Vec<Plugin>,
+    available: Vec<Plugin>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Plugin {
+    plugin_id: String,
+    name: String,
+    marketplace_name: String,
+    version: Option<String>,
+    installed: bool,
+    enabled: bool,
+    install_policy: String,
+    source: Box<RawValue>,
+    marketplace_source: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+struct Markets {
+    marketplaces: Vec<Market>,
+}
+
+#[derive(Deserialize)]
+struct Market {
+    name: String,
+}
+
+pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Problem> {
+    let mut args = vec!["plugin", "list", "--json"];
+    if view == Read::Catalog {
+        args.push("--available");
+    }
+    let timeout = match view {
+        Read::Installed => Duration::from_secs(4),
+        Read::Catalog => CATALOG_TIMEOUT,
+    };
+    match provider.run(&args, timeout) {
+        Ok(output) => {
+            let list: List = serde_json::from_slice(&output.stdout).map_err(|_| BAD_DATA)?;
+            let rows = entries(provider, list, view)?;
+            let incomplete = output.stderr.split(|&byte| byte == b'\n').any(|line| {
+                line.starts_with(b"Warning: failed to list remote marketplace plugins")
+            });
+            if incomplete && rows.is_empty() {
+                return Err(Problem::Failed(LOCAL_NOTICE));
+            }
+            Ok(Entries {
+                rows,
+                notice: incomplete.then_some(LOCAL_NOTICE),
+            })
+        }
+        Err(TIMEOUT) => local_markets(provider, args, view),
+        Err(error) => Err(error),
+    }
+}
+
+fn local_markets(provider: &Provider<'_>, args: Vec<&str>, view: Read) -> Result<Entries, Problem> {
+    let deadline = Instant::now() + LOCAL_BUDGET;
+    let markets: Markets = provider.json_output(
+        &["plugin", "marketplace", "list", "--json"],
+        Duration::from_secs(3),
+        false,
+    )?;
+    let names: BTreeSet<_> = markets
+        .marketplaces
+        .iter()
+        .map(|market| market.name.as_str())
+        .collect();
+    if names.len() > 16 {
+        return Err(TIMEOUT);
+    }
+    let mut rows = Vec::new();
+    for name in names {
+        if !part(name) {
+            return Err(BAD_DATA);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(TIMEOUT);
+        }
+        let mut market_args = args.clone();
+        market_args.extend(["--marketplace", name]);
+        let list = provider.json_output(&market_args, remaining, false)?;
+        rows.extend(entries(provider, list, view)?);
+    }
+    if rows.is_empty() {
+        return Err(TIMEOUT);
+    }
+    Ok(Entries {
+        rows,
+        notice: Some(LOCAL_NOTICE),
+    })
+}
+
+fn entries(provider: &Provider<'_>, list: List, view: Read) -> Result<Vec<Entry>, Problem> {
+    let plugins = match view {
+        Read::Installed => list.installed,
+        Read::Catalog => list.available,
+    };
+    plugins
+        .into_iter()
+        .map(|plugin| {
+            let (_, market) = qualified(&plugin.plugin_id).ok_or(BAD_DATA)?;
+            if market != plugin.marketplace_name || plugin.installed != (view == Read::Installed) {
+                return Err(BAD_DATA);
+            }
+            let mut entry = Entry::new(plugin.plugin_id, text(&plugin.name, 120).ok_or(BAD_DATA)?);
+            entry.row.source = Some(plugin.marketplace_name);
+            entry.row.version = plugin.version.as_deref().and_then(|value| text(value, 120));
+            entry.row.scope = Some("user".to_owned());
+            if plugin.installed {
+                entry.row.enabled = Some(plugin.enabled);
+            }
+            if plugin.install_policy == "AVAILABLE" {
+                entry.row.actions.push(match view {
+                    Read::Installed => PluginAction::Remove,
+                    Read::Catalog => PluginAction::Install,
+                });
+            }
+            entry.receipt = provider.session.agent_update_key.hash_one((
+                plugin.source.get(),
+                plugin.marketplace_source.as_deref().map(RawValue::get),
+            ));
+            Ok(entry)
+        })
+        .collect()
+}

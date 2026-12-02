@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 caseless = "=0.2.2"
+dom_query = { version = "=0.29.0", default-features = false }
+jsonc-parser = { version = "=0.34.0", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha1 = { version = "=0.11.0", default-features = false }
