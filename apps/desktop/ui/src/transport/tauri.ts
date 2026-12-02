@@ -38,6 +38,7 @@ import type {
   WorkflowDto,
 } from "../contract";
 import type { JevDeviceReply, JevReply } from "../jevContract";
+import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
 
 /** Every command takes exactly one argument named `req` (CONTRACTS C3). */
@@ -119,6 +120,13 @@ export function createTauriTransport(): Transport {
       const channel = new Channel<TaskEvent<WikiIndexReply>>();
       channel.onmessage = onEvent;
       return call<TaskId>("start_wiki_index", req, { onEvent: channel });
+    },
+    pluginsInstalled: (req) => call<PluginListDto>("plugins_installed", req),
+    pluginsDiscover: (req) => call<PluginListDto>("plugins_discover", req),
+    pluginApply: (req) => call<PluginApplyDto>("plugin_apply", req),
+    githubTrending: () => call<GithubTrendingDto>("github_trending"),
+    openGithubRepository: async (req) => {
+      await call<unknown>("open_github_repository", req);
     },
     onNotice: (handler) => listen<NoticeDto>("notice", (event) => handler(event.payload)),
     onScanChanged: (handler) =>

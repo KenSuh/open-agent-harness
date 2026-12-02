@@ -4,6 +4,9 @@ import { isManagedProjectSkill, judgeUpdate, updateBasis, writeKey, type Managed
 import { HEADLINE, Reason, SourceFacts, WarningList } from "./explore";
 import { InstalledSkillActions } from "./installedManagement";
 import { reviewOnce } from "./reviewOnce";
+import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
+import { placed } from "./explore";
+import { rich, useT } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { Load } from "./useController";
 import type { Operation, SkillConfirmations } from "./useApply";
@@ -17,16 +20,7 @@ type Check =
 
 const IDLE: Check = { phase: "idle" };
 
-const AGENT_LABELS: Record<AgentId, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini CLI",
-  copilot: "Copilot CLI",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  cursor: "Cursor",
-};
-const AGENT_FILTERS = Object.entries(AGENT_LABELS) as [AgentId, string][];
+const AGENT_FILTERS = AGENT_ORDER.map((id) => [id, AGENT_LABELS[id]] as const);
 
 function ErrorLines({ error }: { error: ErrorDto }) {
   return (
@@ -208,19 +202,23 @@ function InstalledRow({ skill, children }: { skill: InstalledSkillDto; children:
 export function InstalledView({
   transport,
   confirmations,
-  agents,
   initialAgent,
   projectRevision,
   inventoryRevision,
+  onFindSkills,
 }: {
   transport: Transport;
   confirmations: SkillConfirmations;
+  /** The roster; every one of the seven agents has its filter whatever it says, so the list keeps one shape. */
   agents: readonly AgentStatusDto[];
   initialAgent?: AgentId;
   projectRevision: number;
   /** Bumped by the controller after a confirmed install or update; a bump re-reads the real inventory. */
   inventoryRevision: number;
+  /** Opens discovery on skills. */
+  onFindSkills?: () => void;
 }) {
+  const t = useT();
   const [load, setLoad] = useState<Load<InstalledSkillDto[]>>({ status: "loading" });
   const [read, setRead] = useState(0);
   const [filter, setFilter] = useState<AgentId | "all">(initialAgent ?? "all");
@@ -256,54 +254,65 @@ export function InstalledView({
 
   const refresh = () => setRead((previous) => previous + 1);
   const inventory = load.status === "ready" ? load.value : [];
-  const agentFilters = AGENT_FILTERS.flatMap(([id, label]) => {
-    const rows = inventory.filter((skill) => skill.engine === id || skill.compatible_agents?.includes(id));
-    return rows.length > 0 || agents.some((agent) => agent.id === id && agent.installed) ? [{ id, label, rows }] : [];
-  });
-  const all = { id: "all", label: "All", rows: inventory } as const;
+  const agentFilters = AGENT_FILTERS.map(([id, label]) => ({
+    id,
+    label,
+    rows: inventory.filter((skill) => skill.engine === id || skill.compatible_agents?.includes(id)),
+  }));
+  const all = { id: "all", label: t("All"), rows: inventory } as const;
   const selected = agentFilters.find(({ id }) => id === filter) ?? all;
   const visibleRows = selected.id === "all" ? selected.rows : [
     ...selected.rows.filter((skill) => skill.engine === selected.id),
     ...selected.rows.filter((skill) => skill.engine !== selected.id),
   ];
   if (load.status === "ready" && selected.id !== filter) setFilter(selected.id);
-  const scope = projectOpen ? "this project or your user folders" : "your user folders";
 
   return (
     <div className="installed">
       <div className="installed-controls">
         <p className="muted">
           {projectOpen
-            ? "Showing skills in this project and your user folders."
-            : "Showing user skills. Open a project to see its skills."}
+            ? t("Showing skills in this project and your user folders.")
+            : t("Showing user skills. Open a project to see its skills.")}
         </p>
-        <button type="button" onClick={refresh} disabled={load.status === "loading" || reading}>
-          Refresh inventory
-        </button>
+        <div className="plugin-actions">
+          {onFindSkills ? (
+            <button type="button" onClick={onFindSkills}>
+              {t("Find skills")}
+            </button>
+          ) : null}
+          <button type="button" onClick={refresh} disabled={load.status === "loading" || reading}>
+            {t("Refresh inventory")}
+          </button>
+        </div>
       </div>
       {managementNotice?.generation === generation ? <p className="muted" role="status">{managementNotice.text}</p> : null}
       <details className="agent-card installed-help">
-        <summary>Manage skills with the source CLI</summary>
+        <summary>{t("Manage skills with the source CLI")}</summary>
         <p>
-          Get the full Python CLI with <code>install.sh</code> (macOS) or <code>install.ps1</code> (Windows) from the OAH release.
-          Run the commands below from your project folder. Updates apply to OAH toolkit copies.
+          {rich(
+            t("Get the full Python CLI with {sh} (macOS) or {ps} (Windows) from the OAH release. Run the commands below from your project folder. Updates apply to OAH toolkit copies."),
+            { sh: <code>install.sh</code>, ps: <code>install.ps1</code> },
+          )}
         </p>
         <dl className="agent-facts">
-          <dt>Install in this project</dt>
+          <dt>{t("Install in this project")}</dt>
           <dd><code>oah skills install NAME</code></dd>
-          <dt>Install for your user</dt>
+          <dt>{t("Install for your user")}</dt>
           <dd><code>oah skills install NAME --global</code></dd>
-          <dt>Update project copies</dt>
+          <dt>{t("Update project copies")}</dt>
           <dd><code>oah skills update --project</code></dd>
-          <dt>Update user copies</dt>
+          <dt>{t("Update user copies")}</dt>
           <dd><code>oah skills update --global</code></dd>
         </dl>
         <p>
-          If <code>oah</code> runs the desktop helper, use <code>uv tool run --from "/path/to/open-agent-harness" oah</code>
-          {" "}in place of <code>oah</code>. Use the absolute path to your OAH source checkout or unpacked source archive.
+          {rich(
+            t("If {oah} runs the desktop helper, use {uv} in place of {oah}. Use the absolute path to your OAH source checkout or unpacked source archive."),
+            { oah: <code>oah</code>, uv: <code>uv tool run --from "/path/to/open-agent-harness" oah</code> },
+          )}
         </p>
       </details>
-      {load.status === "loading" || (reading && load.status === "ready") ? <p className="muted" role="status">Reading installed skills…</p> : null}
+      {load.status === "loading" || (reading && load.status === "ready") ? <p className="muted" role="status">{t("Reading installed skills…")}</p> : null}
       {load.status === "error" ? (
         <div className="error-box" role="alert">
           <strong>{load.error.code}</strong>
@@ -313,7 +322,7 @@ export function InstalledView({
       ) : null}
       {load.status === "ready" ? (
         <>
-          <div className="installed-filters" role="group" aria-label="Filter installed skills by agent">
+          <div className="installed-filters" role="group" aria-label={t("Filter installed skills by agent")}>
             {[all, ...agentFilters].map(({ id, label, rows }) => (
               <button key={id} type="button" aria-pressed={selected.id === id} onClick={() => setFilter(id)}>
                 <span translate="no">{label}</span> {rows.length.toLocaleString()}
@@ -322,10 +331,12 @@ export function InstalledView({
           </div>
           {selected.rows.length === 0 ? (
             <p className="empty" role="status">
-              {selected.id === "all" ? `No skills installed in ${scope}.` : `No ${selected.label} skills found in ${scope}.`}
+              {selected.id === "all"
+                ? projectOpen ? t("No skills installed in this project or your user folders.") : t("No skills installed in your user folders.")
+                : placed(t, projectOpen ? "No {agent} skills found in this project or your user folders." : "No {agent} skills found in your user folders.", { agent: selected.label })}
             </p>
           ) : (
-            <ul className="installed-list" aria-label="Installed skills">
+            <ul className="installed-list" aria-label={t("Installed skills")}>
               {visibleRows.map((skill) => (
                 <InstalledRow key={JSON.stringify([skill.scope, skill.engine, skill.location])} skill={skill}>
                   {(nameId) => (
@@ -333,8 +344,8 @@ export function InstalledView({
                       <div className="installed-heading">
                         <strong id={nameId}>{skill.name}</strong>
                         <span className="muted">
-                          {selected.id !== "all" && selected.id !== skill.engine ? "Shared from " : ""}
-                          {AGENT_LABELS[skill.engine]} · {skill.scope === "project" ? "Project" : "User"}
+                          {selected.id !== "all" && selected.id !== skill.engine ? `${t("Shared from")} ` : ""}
+                          {AGENT_LABELS[skill.engine]} · {skill.scope === "project" ? t("Project") : t("User")}
                         </span>
                       </div>
                       <code className="muted">{skill.location}</code>
@@ -345,12 +356,12 @@ export function InstalledView({
                         name={skill.name} transport={transport} labels={AGENT_LABELS}
                         onRegistered={(source) => {
                           setManagementNotice({ generation, text: source.updates_in_oah
-                            ? `Git source registered for ${skill.name}. You can now check for updates.`
-                            : `Git source registered for ${skill.name}.` });
+                            ? t("Git source registered for {name}. You can now check for updates.", { name: skill.name })
+                            : t("Git source registered for {name}.", { name: skill.name }) });
                           refresh();
                         }}
                         onRemoved={(archive) => {
-                          setManagementNotice({ generation, text: `Removed ${skill.name}. Recover it from ${archive}.` });
+                          setManagementNotice({ generation, text: t("Removed {name}. Recover it from {archive}.", { name: skill.name, archive }) });
                           refresh();
                         }} />
                     </>

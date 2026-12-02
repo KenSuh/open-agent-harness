@@ -110,7 +110,7 @@ describe("initial load", () => {
     }
     expect(reachedNavigationBoundary).toBe(true);
     expect(t.calls.length).toBe(callsBefore);
-    expect(document.querySelector("h1")?.textContent).toBe("Explore");
+    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
   });
 
   it("waits quietly for agents-changed when the same request is already running (native focus probe)", async () => {
@@ -239,9 +239,9 @@ describe("read-only Agents view and navigation", () => {
     expect(tables[1]?.querySelector("summary")?.textContent).toBe("What OAH can do with Codex: 2 of 8 verified");
     expect(rosterButton("Agents").getAttribute("aria-current")).toBe("page");
     expect(rosterButton("Codex").getAttribute("aria-current")).toBeNull();
-    await click(button("Explore"));
-    expect(document.querySelector("h1")?.textContent).toBe("Explore");
-    expect(document.querySelector("nav.rail .active")?.textContent).toBe("Explore");
+    await click(button("Find Skills & Plugins"));
+    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
+    expect(document.querySelector("nav.rail .active")?.textContent).toBe("Find Skills & Plugins");
     expect(roster()?.querySelector('[aria-current="page"]')).toBeNull();
   });
 
@@ -378,7 +378,7 @@ describe("read-only Agents view and navigation", () => {
       document.removeEventListener("click", onDocumentClick);
     }
     expect(t.calls.length).toBe(callsBefore);
-    expect(document.querySelector("h1")?.textContent).toBe("Explore");
+    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
   });
 
   it("refuses to render an interactive link when a synthetic missing agent has a non-HTTPS install URL", async () => {
@@ -638,9 +638,9 @@ describe("existing pages keep working beside the roster", () => {
   it("keeps the section buttons and their pages", async () => {
     await loaded();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Explore", "Installed", "Team Workflow", "Project Tools", "Settings"]);
-    await click(button("Installed"));
-    expect(document.querySelector("h1")?.textContent).toBe("Installed");
+    expect(rail).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"]);
+    await click(button("Skill Management"));
+    expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
     expect(byText("p", /No skills installed in your user folders/)).not.toBeNull();
   });
 });

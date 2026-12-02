@@ -222,8 +222,8 @@ describe("Explore review", () => {
     await emit(() => t.emitReview({ event: "done", data: passed }));
     await act(async () => start.resolve("review-early"));
     await flush();
-    await click(button("Installed"));
-    await click(button("Explore"));
+    await click(button("Skill Management"));
+    await click(button("Find Skills & Plugins"));
     expect(document.querySelector('[aria-label="Review result"]')?.textContent).toMatch(/Review passed/);
   });
 });

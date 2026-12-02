@@ -30,7 +30,7 @@ import type { useReview } from "./useReview";
 type Review = ReturnType<typeof useReview>;
 
 /** A sentence of the app in the current language, its values in place; a value is shown as it came and never translated. */
-function placed(t: Translate, id: MessageId, values: Readonly<Record<string, ReactNode>> = {}): ReactNode[] {
+export function placed(t: Translate, id: MessageId, values: Readonly<Record<string, ReactNode>> = {}): ReactNode[] {
   return rich(
     t(id),
     Object.fromEntries(
@@ -204,7 +204,7 @@ function writeAnnouncement(t: Translate, name: string, operation: Operation | un
   if (operation.result.status === "unchanged") {
     return update ? placed(t, "{name} is already current.", { name }) : t("Already installed; nothing changed.");
   }
-  return update ? placed(t, "Updated {name}.", { name }) : placed(t, "Installed {name}. It now appears in Installed.", { name });
+  return update ? placed(t, "Updated {name}.", { name }) : placed(t, "Installed {name}. It now appears in Skill Management.", { name });
 }
 
 type Destinations =
@@ -313,7 +313,7 @@ function InstallPanel({
     }
     // A project copy is updated from Installed, where its receipt is read with the project's inventory.
     if (row.state === "update" && scope === "project") {
-      return t("An older review of this skill is installed in this project. Update it from Installed.");
+      return t("An older review of this skill is installed in this project. Update it from Skill Management.");
     }
     return null;
   };

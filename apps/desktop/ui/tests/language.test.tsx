@@ -8,8 +8,8 @@ import { ko, koAround } from "../src/i18n/ko";
 import { click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleSettings, type Deferred, type FakeTransport } from "./support/fakeTransport";
 
-const EN_RAIL = ["Explore", "Installed", "Team Workflow", "Project Tools", "Settings"];
-const KO_RAIL = ["탐색", "설치됨", "팀 워크플로", "프로젝트 도구", "설정"];
+const EN_RAIL = ["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"];
+const KO_RAIL = ["스킬/플러그인 찾기", "스킬 관리", "플러그인 관리", "팀워크플로우", "프로젝트 도구", "설정"];
 
 /** What the system asks for, as the webview reports it. */
 function systemAsks(...languages: string[]) {

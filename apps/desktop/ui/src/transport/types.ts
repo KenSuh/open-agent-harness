@@ -58,6 +58,15 @@ import type {
   WorkflowProjectReq,
 } from "../contract";
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
+import type {
+  GithubTrendingDto,
+  OpenGithubRepositoryReq,
+  PluginApplyDto,
+  PluginApplyReq,
+  PluginListDto,
+  PluginsDiscoverReq,
+  PluginsInstalledReq,
+} from "../pluginContract";
 
 export interface ScanChanged {
   scope: "skill" | "root" | "config" | "rules" | "all";
@@ -121,6 +130,16 @@ export interface Transport {
   deviceJevAction(input: JevDeviceInput): Promise<JevDeviceReply>;
   /** One explicit local wiki index action (status, probe, build or search); progress and the answer arrive on the channel. */
   startWikiIndex(req: WorkflowProjectReq<WikiIndexInput>, onEvent: (event: TaskEvent<WikiIndexReply>) => void): Promise<TaskId>;
+  /** Reads only: the plugins one agent reports as installed, with its own enablement, version, source and scope. */
+  pluginsInstalled(req: PluginsInstalledReq): Promise<PluginListDto>;
+  /** Reads only: one agent's own plugin catalog searched for `query`. */
+  pluginsDiscover(req: PluginsDiscoverReq): Promise<PluginListDto>;
+  /** One confirmed plugin action through the agent's own mechanism; re-read the inventory afterwards. */
+  pluginApply(req: PluginApplyReq): Promise<PluginApplyDto>;
+  /** Reads only, without an account: GitHub's public daily trending repositories. */
+  githubTrending(): Promise<GithubTrendingDto>;
+  /** Opens https://github.com/owner/name in the system browser; core refuses anything but a valid owner/name. */
+  openGithubRepository(req: OpenGithubRepositoryReq): Promise<void>;
   onNotice(handler: (notice: NoticeDto) => void): Promise<Unlisten>;
   onScanChanged(handler: (change: ScanChanged) => void): Promise<Unlisten>;
   onAgentsChanged(handler: (change: AgentsChangedDto) => void): Promise<Unlisten>;

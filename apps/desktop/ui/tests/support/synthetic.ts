@@ -14,6 +14,7 @@ import type {
   WikiSearchDto,
   WorkflowDto,
 } from "../../src/contract";
+import type { GithubTrendingDto, PluginListDto, RepositoryDto } from "../../src/pluginContract";
 import { sampleAgents, sampleProjectTools, sampleWiki, sampleWorkflow } from "./fakeTransport";
 
 const CHECKED_AT = "2026-11-30T09:00:00Z";
@@ -302,4 +303,106 @@ export const syntheticWikiIndexStatus: WikiIndexReply = {
   ok: true,
   state: "not_built",
   mode: "none",
+};
+
+/** Plugins as each agent can report them on one machine: Codex holds Ponytail (on) and a turned-off plugin; the others show every list state. */
+export const syntheticPlugins: Record<SyntheticAgent, PluginListDto> = {
+  claude: {
+    status: "ready",
+    message: null,
+    plugins: [
+      {
+        id: "review-helper@example-market",
+        name: "review-helper",
+        source: "example-market",
+        version: "1.2.0",
+        scope: "user",
+        enabled: true,
+        description: "Adds review commands to Claude Code.",
+        actions: ["disable", "update", "remove"],
+        revision: "claude-r1",
+      },
+    ],
+  },
+  codex: {
+    status: "ready",
+    message: null,
+    plugins: [
+      {
+        id: "ponytail@ponytail",
+        name: "ponytail",
+        source: "ponytail (marketplace)",
+        version: "5.3.3",
+        scope: "user",
+        enabled: true,
+        description: "Workflow skills and hooks for Codex.",
+        actions: ["disable", "update", "remove"],
+        revision: "codex-r1",
+      },
+      {
+        id: "lint-kit@example-market",
+        name: "lint-kit",
+        source: null,
+        version: null,
+        scope: "project",
+        enabled: false,
+        description: null,
+        actions: ["enable", "remove"],
+        revision: "codex-r2",
+      },
+    ],
+  },
+  gemini: { status: "unsupported", message: "Gemini CLI has no documented plugin list.", plugins: [] },
+  copilot: { status: "unavailable", message: "Copilot CLI did not answer.", plugins: [] },
+  opencode: { status: "ready", message: null, plugins: [] },
+  antigravity: { status: "error", message: "The plugin list could not be read.", plugins: [] },
+  cursor: { status: "unavailable", message: "Cursor is not installed.", plugins: [] },
+};
+
+/** What Codex's own catalog answers for a search; the other agents cannot be searched here. */
+export function syntheticCatalog(agent: AgentId): PluginListDto {
+  if (agent !== "codex") return { status: "unsupported", message: "OAH has no verified catalog search for this agent.", plugins: [] };
+  return {
+    status: "ready",
+    message: null,
+    plugins: [
+      {
+        id: "doc-writer@example-market",
+        name: "doc-writer",
+        source: "example-market",
+        version: "0.4.1",
+        scope: "user",
+        enabled: null,
+        description: "Drafts release notes from merged changes.",
+        actions: ["install"],
+        revision: "cat-1",
+      },
+      {
+        id: "ponytail@ponytail",
+        name: "ponytail",
+        source: "ponytail (marketplace)",
+        version: "5.3.3",
+        scope: "user",
+        enabled: null,
+        description: "Workflow skills and hooks for Codex.",
+        actions: [],
+        revision: "cat-2",
+      },
+    ],
+  };
+}
+
+const RANKED: RepositoryDto[] = [
+  { rank: 1, full_name: "example-org/agent-kit", description: "A toolkit for running coding agents side by side.", language: "TypeScript", stars_today: 1284 },
+  { rank: 2, full_name: "sample-lab/fast-index", description: "Local full-text index for large repositories.", language: "Rust", stars_today: 932 },
+  { rank: 3, full_name: "demo-team/notes-sync", description: null, language: "Go", stars_today: 610 },
+  { rank: 4, full_name: "example-org/ui-tokens", description: "Design tokens shared by desktop and web apps.", language: null, stars_today: 455 },
+  { rank: 5, full_name: "sample-lab/very-long-repository-name-for-wrapping-checks", description: "Checks how a long name wraps in a narrow window.", language: "Python", stars_today: null },
+];
+
+/** Today's ranking as GitHub can answer it: live, kept from an earlier read, or not at all. */
+export const syntheticTrending: Record<"live" | "stale" | "unavailable", GithubTrendingDto> = {
+  live: { status: "live", fetched_at_ms: Date.parse("2026-12-02T01:00:00Z"), message: null, repositories: RANKED },
+  stale: { status: "stale", fetched_at_ms: Date.parse("2026-12-02T00:42:00Z"), message: "GitHub did not answer in time.", repositories: RANKED },
+  unavailable: { status: "unavailable", fetched_at_ms: null, message: "GitHub did not answer in time.", repositories: [] },
 };
