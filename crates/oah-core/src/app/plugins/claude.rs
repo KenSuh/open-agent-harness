@@ -62,59 +62,59 @@ pub(super) fn repository(
     provider: &Provider<'_>,
     repo: GitHubRepositoryName<'_>,
     view: Read,
+    approved_install: Option<&Entry>,
 ) -> Result<Entries, Problem> {
-    let sources = RepositorySources::read(provider, repo)?;
+    let mut sources = RepositorySources::read(provider, repo)?;
     let catalog = read_catalog(provider)?;
     let mut available = catalog_rows(provider, &catalog.available, Some(&sources))?;
-    let installed = Entries {
-        rows: repository_installs(provider, &catalog.installed, &available, &sources)?,
-        notice: None,
-    };
-    let mut matches = installed.matching(repo, Read::Installed);
+    let catalog_proof: HashMap<_, _> = available
+        .iter()
+        .map(|entry| (entry.target.as_str(), entry.matches_repository(repo)))
+        .collect();
+    let mut rows = installed_rows(provider, &catalog.installed)?;
+    for entry in &mut rows {
+        let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
+        let pin = installed_pin(approved_install, entry, &catalog.installed);
+        if pin == Some(false) {
+            continue;
+        }
+        let verified = match catalog_proof.get(entry.target.as_str()) {
+            Some(&matches) => matches,
+            None => pin == Some(true) || sources.manifest_matches(provider, market, name),
+        };
+        if verified {
+            entry.repository = Some(repo.as_str().to_owned());
+        }
+    }
+    let mut matches = Entries { rows, notice: None }.matching(repo, Read::Installed);
     if view == Read::Catalog {
+        available.retain(|entry| entry.matches_repository(repo));
         exclude_user_installs(&mut available, &catalog.installed);
-        matches.rows.extend(
-            available
-                .into_iter()
-                .filter(|entry| entry.matches_repository(repo)),
-        );
+        for entry in &mut available {
+            let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
+            if entry.content_revision.is_none() && !sources.manifest_matches(provider, market, name)
+            {
+                entry.row.actions.clear();
+            }
+        }
+        matches.rows.extend(available);
     }
     Ok(matches)
 }
 
-fn repository_installs(
-    provider: &Provider<'_>,
+fn installed_pin(
+    approved_install: Option<&Entry>,
+    entry: &Entry,
     installed: &[Installed],
-    available: &[Entry],
-    sources: &RepositorySources<'_>,
-) -> Result<Vec<Entry>, Problem> {
-    let catalog_proof: HashMap<_, _> = available
+) -> Option<bool> {
+    let approval = approved_install.filter(|approved| approved.row.id == entry.row.id)?;
+    let expected = approval.content_revision.as_deref()?;
+    let actual = installed
         .iter()
-        .map(|entry| {
-            (
-                entry.target.as_str(),
-                entry.matches_repository(sources.repository),
-            )
-        })
-        .collect();
-    let mut manifests = HashMap::new();
-    let mut rows = installed_rows(provider, installed)?;
-    for entry in &mut rows {
-        let (name, market) = qualified(&entry.target).ok_or(BAD_DATA)?;
-        let verified = match catalog_proof.get(entry.target.as_str()) {
-            Some(&matches) => matches,
-            None => manifests
-                .entry(market.to_owned())
-                .or_insert_with(|| sources.manifest(provider, market))
-                .as_ref()
-                .and_then(|manifest| manifest.source(name))
-                .is_some_and(|source| sources.matches(market, source)),
-        };
-        if verified {
-            entry.repository = Some(sources.repository.as_str().to_owned());
-        }
-    }
-    Ok(rows)
+        .find(|record| record.id == entry.target && record.scope == "user")?
+        .git_commit_sha
+        .as_deref()?;
+    Some(expected.eq_ignore_ascii_case(actual))
 }
 
 fn mutable_source(market: &str) -> bool {
@@ -123,6 +123,7 @@ fn mutable_source(market: &str) -> bool {
 
 fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<Entry>, Problem> {
     let mut rows = Vec::new();
+    let mut seen = HashSet::new();
     for record in records {
         let project_scope = matches!(record.scope.as_str(), "local" | "project");
         if project_scope {
@@ -132,6 +133,9 @@ fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<
             }
         }
         let (name, source) = qualified(&record.id).ok_or(BAD_DATA)?;
+        if !seen.insert((record.id.as_str(), record.scope.as_str())) {
+            return Err(BAD_DATA);
+        }
         let mut entry = Entry::new(record.id.clone(), name.to_owned());
         entry.row.id.push(':');
         entry.row.id.push_str(&record.scope);
@@ -212,9 +216,10 @@ fn catalog_rows(
             entry.row.actions.push(PluginAction::Install);
         }
         if let Some(sources) = repository
-            && sources.matches(&record.marketplace_name, &record.source)
+            && let Some(proof) = sources.proof(&record.marketplace_name, &record.source)
         {
             entry.repository = Some(sources.repository.as_str().to_owned());
+            entry.content_revision = proof.git_sha;
         }
         entry.receipt = provider
             .session

@@ -73,7 +73,7 @@ fn apply(
         Action::Enable | Action::Disable | Action::Update | Action::Remove => Read::Installed,
     };
     let before = match repository {
-        Some(repo) => provider.read_repository(repo, view)?,
+        Some(repo) => provider.read_repository(repo, view, None)?,
         None => provider.read(view)?,
     };
     let entry = before
@@ -93,7 +93,7 @@ fn apply(
     let args = arguments(provider.agent, entry, req.action)?;
     provider.apply(&args)?;
     let after = match repository {
-        Some(repo) => provider.read_repository(repo, Read::Installed),
+        Some(repo) => provider.read_repository(repo, Read::Installed, Some(entry)),
         None => provider.read(Read::Installed),
     };
     let after = after.map_err(|_| {

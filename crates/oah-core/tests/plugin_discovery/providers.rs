@@ -630,7 +630,7 @@ case "$*" in
         {"pluginId":"known@ponytail","marketplaceName":"ponytail","name":"known","source":"."},
         {"pluginId":"candidate@ponytail","marketplaceName":"ponytail","name":"candidate","source":"./plugins/candidate"},
         {"pluginId":"elsewhere@ponytail","marketplaceName":"ponytail","name":"elsewhere","source":{"source":"github","repo":"elsewhere/ponytail"}},
-        {"pluginId":"external@other","marketplaceName":"other","name":"external","source":{"source":"github","repo":"DietrichGebert/ponytail"}},
+        {"pluginId":"external@other","marketplaceName":"other","name":"external","source":{"source":"github","repo":"DietrichGebert/ponytail","sha":"0123456789abcdef0123456789abcdef01234567"}},
         {"pluginId":"same-name@local","marketplaceName":"local","name":"same-name","source":"."},
         {"pluginId":"same-name@other","marketplaceName":"other","name":"same-name","source":"."},
         {"pluginId":"invalid-path@ponytail","marketplaceName":"ponytail","name":"invalid-path","source":"./../outside"},
@@ -657,8 +657,8 @@ esac
     assert_eq!(installed.installation, Some(PluginInstallation::Installed));
     assert!(installed.actions.is_empty());
     assert_eq!(candidate.id, "candidate@ponytail:user");
-    assert_eq!(candidate.actions, [PluginAction::Install]);
-    assert!(candidate.revision.is_some());
+    assert!(candidate.actions.is_empty());
+    assert!(candidate.revision.is_none());
     assert_eq!(external.id, "external@other:user");
     assert_eq!(external.actions, [PluginAction::Install]);
 }
@@ -695,10 +695,11 @@ esac
     };
     let target = "superpowers@anthropic-plugin-directory";
     let exact = "https://github.com/obra/superpowers.git";
-    let available = |id: &str, url: &str| {
+    let sha = "22f0b463e7a5e579904dd6211a520321035526f7";
+    let available = |id: &str, url: &str, sha: &str| {
         json!({
             "pluginId":id, "name":"Superpowers", "marketplaceName":"anthropic-plugin-directory",
-            "source":{"source":"url","url":url}
+            "source":{"source":"url","url":url,"sha":sha}
         })
     };
     let catalog = fixture.path().join("catalog.json");
@@ -706,7 +707,7 @@ esac
     let empty = discover();
     assert_eq!(empty.status, PluginListStatus::Ready);
     assert!(empty.plugins.is_empty());
-    let before = json!({"installed":[],"available":[available(target, exact)]}).to_string();
+    let before = json!({"installed":[],"available":[available(target, exact, sha)]}).to_string();
     fs::write(&catalog, &before).unwrap();
     let result = discover();
     let [candidate] = result.plugins.as_slice() else {
@@ -721,26 +722,56 @@ esac
         revision: candidate.revision.clone(),
         repository: repository.clone(),
     };
-    for (after, expected) in [
+    for (after, installed_sha, expected) in [
+        (json!([]), Some(sha), PluginApplyStatus::Applied),
         (
-            available(target, "https://github.com/other/superpowers.git"),
+            json!([available(
+                target,
+                "https://github.com/other/superpowers.git",
+                sha
+            )]),
+            Some(sha),
             PluginApplyStatus::Error,
         ),
         (
-            available("unrelated@anthropic-plugin-directory", exact),
+            json!([available(
+                "unrelated@anthropic-plugin-directory",
+                exact,
+                sha
+            )]),
+            None,
             PluginApplyStatus::Error,
         ),
-        (available(target, exact), PluginApplyStatus::Applied),
+        (json!([]), None, PluginApplyStatus::Error),
+        (json!([]), Some("22f0b46"), PluginApplyStatus::Error),
+        (
+            json!([]),
+            Some("0123456789abcdef0123456789abcdef01234567"),
+            PluginApplyStatus::Error,
+        ),
+        (
+            json!([available(target, exact, sha)]),
+            Some(sha),
+            PluginApplyStatus::Applied,
+        ),
     ] {
         fs::write(&catalog, &before).unwrap();
         fs::write(
             fixture.path().join("after.json"),
-            json!({"installed":[{"id":target,"scope":"user","enabled":true}],"available":[after]})
-                .to_string(),
+            json!({
+                "installed":[{
+                    "id":target,"scope":"user","version":"7.0.2","enabled":true,"gitCommitSha":installed_sha
+                }],
+                "available":after
+            })
+            .to_string(),
         )
         .unwrap();
         let result = plugin_apply(&session, request.clone());
-        assert_eq!(result.status, expected, "{after}: {result:?}");
+        assert_eq!(
+            result.status, expected,
+            "{after}, {installed_sha:?}: {result:?}"
+        );
     }
     let result = discover();
     let [installed] = result.plugins.as_slice() else {
@@ -749,6 +780,18 @@ esac
     assert_eq!(installed.id, request.id);
     assert_eq!(installed.installation, Some(PluginInstallation::Installed));
     assert!(installed.actions.is_empty());
+    fs::write(
+        &catalog,
+        json!({"installed":[],"available":[available(target, exact, "22f0b46")]}).to_string(),
+    )
+    .unwrap();
+    let result = discover();
+    let [unpinned] = result.plugins.as_slice() else {
+        panic!("expected the verified source without install confirmation: {result:?}");
+    };
+    assert_eq!(unpinned.id, request.id);
+    assert!(unpinned.actions.is_empty());
+    assert!(unpinned.revision.is_none());
     fs::write(&catalog, "unreadable").unwrap();
     assert_eq!(discover().status, PluginListStatus::Error);
 }
@@ -770,6 +813,7 @@ case "$*" in
     'plugin list --json') /bin/cat "$HOME/installed.json" ;;
     'plugin list --json --available') /bin/cat "$HOME/catalog.json" ;;
     'plugin install --json --scope user alpha@fixture')
+        /bin/cp "$HOME/after-manifest.json" "$CLAUDE_CONFIG_DIR/plugins/marketplaces/fixture/.claude-plugin/marketplace.json" &&
         /bin/cp "$HOME/after.json" "$HOME/catalog.json" ;;
     *) exit 1 ;;
 esac
@@ -790,6 +834,8 @@ esac
     }]);
     fs::write(fixture.path().join("installed.json"), installed.to_string()).unwrap();
     let exact = json!({"name":"alpha","source":"./alpha"});
+    let before_manifest = json!({"name":"fixture","plugins":[exact]}).to_string();
+    fs::write(&manifest, &before_manifest).unwrap();
     let elsewhere = json!({"source":"url","url":"https://github.com/other/fixture.git"});
     let catalog = fixture.path().join("catalog.json");
     let before = json!({"installed":[],"available":[{
@@ -848,8 +894,9 @@ esac
         (json!([exact]), json!([]), PluginApplyStatus::Applied),
     ] {
         fs::write(&catalog, &before).unwrap();
+        fs::write(&manifest, &before_manifest).unwrap();
         fs::write(
-            &manifest,
+            fixture.path().join("after-manifest.json"),
             json!({"name":"fixture","plugins":plugins}).to_string(),
         )
         .unwrap();
@@ -860,6 +907,7 @@ esac
         .unwrap();
         let result = plugin_apply(&session, request.clone());
         assert_eq!(result.status, expected, "{plugins}: {result:?}");
+        assert_ne!(fs::read_to_string(&catalog).unwrap(), before);
     }
     let result = discover();
     let [installed] = result.plugins.as_slice() else {

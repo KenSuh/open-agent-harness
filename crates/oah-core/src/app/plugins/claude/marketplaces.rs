@@ -30,7 +30,7 @@ impl Marketplace {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Manifest {
+struct Manifest {
     name: String,
     plugins: Vec<ManifestPlugin>,
 }
@@ -42,16 +42,21 @@ struct ManifestPlugin {
 }
 
 impl Manifest {
-    pub(super) fn source(&self, target: &str) -> Option<&RawValue> {
+    fn source(&self, target: &str) -> Option<&RawValue> {
         let mut plugins = self.plugins.iter().filter(|plugin| plugin.name == target);
         let plugin = plugins.next()?;
         plugins.next().is_none().then_some(plugin.source.as_ref())
     }
 }
 
+pub(super) struct SourceProof {
+    pub(super) git_sha: Option<String>,
+}
+
 pub(super) struct RepositorySources<'a> {
     pub(super) repository: GitHubRepositoryName<'a>,
     markets: HashMap<String, Marketplace>,
+    manifests: HashMap<String, Option<Manifest>>,
 }
 
 impl<'a> RepositorySources<'a> {
@@ -70,19 +75,18 @@ impl<'a> RepositorySources<'a> {
         Ok(Self {
             repository,
             markets,
+            manifests: HashMap::new(),
         })
     }
 
-    pub(super) fn matches(&self, market: &str, source: &RawValue) -> bool {
+    pub(super) fn proof(&self, market: &str, source: &RawValue) -> Option<SourceProof> {
         if !mutable_source(market) {
-            return false;
+            return None;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(source.get()) else {
-            return false;
-        };
+        let value = serde_json::from_str::<serde_json::Value>(source.get()).ok()?;
         let origin = if let Some(path) = value.as_str() {
             if !relative_path(path) {
-                return false;
+                return None;
             }
             self.markets
                 .get(market)
@@ -93,15 +97,39 @@ impl<'a> RepositorySources<'a> {
                 Some("url") => value["url"].as_str().and_then(github_origin),
                 _ => None,
             }
-        };
-        origin.is_some_and(|origin| {
-            origin
-                .as_str()
-                .eq_ignore_ascii_case(self.repository.as_str())
-        })
+        }?;
+        origin
+            .as_str()
+            .eq_ignore_ascii_case(self.repository.as_str())
+            .then(|| SourceProof {
+                git_sha: value["sha"]
+                    .as_str()
+                    .filter(|sha| {
+                        sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned),
+            })
     }
 
-    pub(super) fn manifest(&self, provider: &Provider<'_>, market: &str) -> Option<Manifest> {
+    pub(super) fn manifest_matches(
+        &mut self,
+        provider: &Provider<'_>,
+        market: &str,
+        target: &str,
+    ) -> bool {
+        if !self.manifests.contains_key(market) {
+            let manifest = self.read_manifest(provider, market);
+            self.manifests.insert(market.to_owned(), manifest);
+        }
+        self.manifests
+            .get(market)
+            .and_then(Option::as_ref)
+            .and_then(|manifest| manifest.source(target))
+            .and_then(|source| self.proof(market, source))
+            .is_some()
+    }
+
+    fn read_manifest(&self, provider: &Provider<'_>, market: &str) -> Option<Manifest> {
         if !mutable_source(market) {
             return None;
         }
