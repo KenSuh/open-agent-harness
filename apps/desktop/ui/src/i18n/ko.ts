@@ -1010,7 +1010,7 @@ export const ko = {
   "This folder is empty and is not a Git repository.": "이 폴더는 비어 있으며 Git 저장소가 아닙니다.",
   "An Impact Map needs a Git repository with at least one commit. Add your files, run git init here and make the first commit. Then check again. OAH does not run Git for you.": "영향 지도에는 커밋이 하나 이상 있는 Git 저장소가 필요합니다. 파일을 추가하고 여기서 git init을 실행해 첫 커밋을 만든 뒤 다시 확인하세요. OAH는 Git을 대신 실행하지 않습니다.",
   "Git's list of tracked files could not be read directly.": "Git이 추적하는 파일 목록을 직접 읽을 수 없습니다.",
-  "graphify-out/graph.json exists. OAH has not verified it and does not use it for this status.": "graphify-out/graph.json 파일이 있습니다. OAH는 이 파일을 검증하지 않았으며 이 상태를 판단하는 데 쓰지 않습니다.",
+  "Found a Graphify file at graphify-out/graph.json.": "Graphify 파일이 graphify-out/graph.json에 있습니다.",
   "Fix .oah/config.toml, then check again.": ".oah/config.toml 파일을 고친 뒤 다시 확인하세요.",
   "Under [rerank] in .oah/config.toml, set enabled to true or false and provider to \"typesafe\". Then check again.": ".oah/config.toml의 [rerank] 아래에서 enabled를 true 또는 false로, provider를 \"typesafe\"로 설정한 뒤 다시 확인하세요.",
   "enabled under [rerank] is not true or false.": "[rerank] 아래 enabled 값이 true 또는 false가 아닙니다.",

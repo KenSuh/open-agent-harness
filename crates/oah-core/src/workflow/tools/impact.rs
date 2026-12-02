@@ -276,9 +276,7 @@ pub(super) fn card(root: &Path, found: &Git, state: Option<&Path>) -> ProjectToo
         Git::Unqualified(reason) => unknown(reason),
     };
     let card = if has_graphify_file(root) {
-        card.note(
-            "graphify-out/graph.json exists. OAH has not verified it and does not use it for this status.",
-        )
+        card.note("Found a Graphify file at graphify-out/graph.json.")
     } else {
         card
     };

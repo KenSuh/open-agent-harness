@@ -272,7 +272,7 @@ fn a_committed_repository_is_ready_and_an_existing_map_file_is_named_without_a_f
         impact
             .notes
             .iter()
-            .any(|note| note.contains("has not verified it"))
+            .any(|note| note.contains("Found a Graphify file"))
     );
     let json = serde_json::to_string(&tools).unwrap();
     for whole in [&fixture.base, &root] {
