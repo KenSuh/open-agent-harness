@@ -95,7 +95,7 @@ def _name_list(value: object) -> set[str]:
 def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
                       classes: Mapping[str, str]) -> tuple[list[dict], bool]:
     """(entries, complete) from Claude's documented configuration files for this working folder."""
-    config_dir = root / (env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    config_dir = plugins_state.profile_directory("claude", root=root, home=home, env=env)
     global_path = config_dir / ".claude.json" if env.get("CLAUDE_CONFIG_DIR") else root / home / ".claude.json"
     target = digest({"engine": "claude", "config": str(config_dir), "root": str(root)})
     layers, settings_readable = plugins_state.claude_settings(config_dir, root)
@@ -171,7 +171,7 @@ def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathl
 def configured_codex(*, root: pathlib.Path, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
                      classes: Mapping[str, str]) -> tuple[list[dict], bool]:
     """(entries, complete) from the child's Codex home settings and local plugin installations."""
-    codex_home = root / (env.get("CODEX_HOME") or home / ".codex")
+    codex_home = plugins_state.profile_directory("codex", root=root, home=home, env=env)
     target = digest({"engine": "codex", "home": str(codex_home)})
     data, readable = plugins_state.codex_config(codex_home)
     if not readable:

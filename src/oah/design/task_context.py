@@ -20,6 +20,7 @@ import pathlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 
+from oah import plugins_state
 from oah.design.binding import TaskDesign
 from oah.design.model import DesignError
 
@@ -1391,13 +1392,12 @@ def collect_process_policy(root: pathlib.Path, env: Mapping[str, str], *, operat
     reasons: list[str] = []
     denied = False
     budget = [0]
-    config_dir = pathlib.Path(env.get("CLAUDE_CONFIG_DIR") or pathlib.Path(env.get("HOME") or "~").expanduser()
-                              / ".claude")
+    root = pathlib.Path(root).absolute()
+    config_dir = plugins_state.profile_directory("claude", root=root, env=env)
     try:
         user = user or getpass.getuser()
     except (KeyError, OSError):
         user = None
-    root = pathlib.Path(root).absolute()
     ancestors = [root, *root.parents]
     for index, ancestor in enumerate(ancestors[:64]):
         try:
@@ -1847,7 +1847,7 @@ def _collect_codex_policy(root, env, *, operation, data_paths, argv, cli_version
 
     platform = platform or sys.platform
     root = pathlib.Path(root).absolute()
-    home = pathlib.Path(env.get("CODEX_HOME") or pathlib.Path(env.get("HOME") or "~").expanduser() / ".codex")
+    home = plugins_state.profile_directory("codex", root=root, env=env)
     sources, reasons, contributions, bracketed = [], [], [], []
     denied, total = False, 0
     if cli_version != CODEX_PIN:

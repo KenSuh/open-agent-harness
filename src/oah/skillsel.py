@@ -368,8 +368,8 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
     only its enabled plugin skill roots."""
     repo_root, home = pathlib.Path(repo_root), pathlib.Path(home)
     profile_base = repo_root.absolute() if engine is not None else pathlib.Path()
-    claude_home = profile_base / (env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
-    codex_home = profile_base / (env.get("CODEX_HOME") or home / ".codex")
+    claude_home = plugins_state.profile_directory("claude", root=profile_base, home=home, env=env)
+    codex_home = plugins_state.profile_directory("codex", root=profile_base, home=home, env=env)
     home = profile_base / home
     roots = [
         SkillRoot(repo_root / ".claude" / "skills", "project", ".claude/skills"),

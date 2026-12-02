@@ -774,7 +774,7 @@ class CodexPolicyTest(unittest.TestCase):
                 raise AssertionError("an observed unforced preference must not be adopted")
             return self.value
 
-    def collect(self, *, user=b'', preferences=None, argv=(), files=None):
+    def collect(self, *, user=b'', preferences=None, argv=(), files=None, profile_home=None):
         sources = {str(pathlib.Path(path).absolute()): raw for path, raw in
                    {"/users/fixture/.codex/config.toml": user, **(files or {})}.items()}
 
@@ -785,9 +785,12 @@ class CodexPolicyTest(unittest.TestCase):
         def directory(path):
             return tc._source("managed-directory", path, "absent", None, None), []
 
+        env = {'HOME': '/users/fixture'}
+        if profile_home is not None:
+            env["CODEX_HOME"] = profile_home
         with mock.patch.object(tc, "_read_bracketed", side_effect=read), \
                 mock.patch.object(tc, "_policy_directory", side_effect=directory):
-            return tc.collect_process_policy(pathlib.Path('/workspace'), {'HOME': '/users/fixture'},
+            return tc.collect_process_policy(pathlib.Path('/workspace'), env,
                         operation='work', data_paths=['/workspace/.oah-design-data/aa/bb'], engine='codex',
                         argv=['codex', *argv], cli_version='0.166.0', platform='darwin',
                         native_preferences=preferences or self.Preferences())
@@ -800,6 +803,12 @@ class CodexPolicyTest(unittest.TestCase):
         self.assertEqual(found['reference_profile'], tc.CODEX_REFERENCE_PENDING_CODE)
         self.assertEqual([x['presence'] for x in found['sources'] if x['kind'] == 'forced-preference'],
                          ['observed-unforced', 'observed-unforced'])
+
+    def test_relative_codex_profile_keeps_worktree_read_restrictions(self):
+        files = {"/workspace/relative-profile/config.toml": b'deny_read = ["**"]\n'}
+        result = self.collect(profile_home="relative-profile", files=files)
+        self.assertEqual(result["local_policy"], "denied")
+        self.assertFalse(result["launch_eligible"])
 
     def test_forced_deny_error_stale_and_selectors_drive_actual_reader(self):
         deny = base64.b64encode(b'deny_read = ["**"]\n').decode()
@@ -3074,11 +3083,11 @@ class PolicyCollectorTest(unittest.TestCase):
         self.root = make_git_repo(self)
         self.paths = [str(self.root / tc.DATA_DIR / ("a" * 64) / ("b" * 64))]
 
-    def collect(self):
+    def collect(self, overrides=None):
         native = {"files": [], "values": [], "sources": [], "problems": [],
                   "managed_dir": self.home / "managed-settings.d"}
         with mock.patch.object(tc._WindowsPolicy, "collect", return_value=native):
-            return tc.collect_process_policy(self.root, {"HOME": str(self.home)}, operation="work",
+            return tc.collect_process_policy(self.root, {"HOME": str(self.home), **(overrides or {})}, operation="work",
                                              data_paths=self.paths)
 
     def settings(self, where: pathlib.Path, value) -> None:
@@ -3090,6 +3099,17 @@ class PolicyCollectorTest(unittest.TestCase):
         self.assertEqual(found["local_policy"], "verified")
         self.assertTrue(found["launch_eligible"])
         self.assertEqual(found["remote_policy"], "cli-enforced-unobserved")
+
+    def test_relative_claude_profile_keeps_worktree_read_restrictions(self):
+        relative = "relative-profile"
+        profile = self.root / relative
+        self.settings(profile / "settings.json", {"permissions": {"deny": ["Read(**)"]}})
+        with contextlib.chdir(self.home):
+            for path in (str(profile), relative):
+                with self.subTest(path=path):
+                    result = self.collect({"CLAUDE_CONFIG_DIR": path})
+                    self.assertEqual(result["local_policy"], "denied")
+                    self.assertFalse(result["launch_eligible"])
 
     def test_local_denials_unknowns_and_irrelevant_hooks(self):
         user = self.home / ".claude" / "settings.json"

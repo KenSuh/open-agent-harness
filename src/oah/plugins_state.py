@@ -10,6 +10,7 @@ import stat
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 FILE_LIMIT = 1 << 20
 SKILL_WALK_LIMIT = 10000
@@ -29,6 +30,17 @@ class Plugin:
     @property
     def name(self) -> str:
         return self.id.partition("@")[0]
+
+
+def profile_directory(engine: Literal["claude", "codex"], *, root: pathlib.Path, env: Mapping[str, str],
+                      home: pathlib.Path | None = None) -> pathlib.Path:
+    option, default = ("CLAUDE_CONFIG_DIR", ".claude") if engine == "claude" else ("CODEX_HOME", ".codex")
+    override = env.get(option)
+    if override:
+        return root / override
+    if home is None:
+        home = pathlib.Path(env.get("HOME") or "~").expanduser()
+    return root / home / default
 
 
 def read_json(path: pathlib.Path) -> tuple[object, bool]:
