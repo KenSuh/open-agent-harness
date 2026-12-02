@@ -188,6 +188,15 @@ describe("Project preparation (standalone test transport)", () => {
       ["truncated", (t) => {
         t.override.projectWikiOverview = overview({ ...sampleWiki.overviewNone, truncated: true });
       }, "The project has too many folders to be sure there is no wiki. Choose the folder in the wiki panel."],
+      ["truncated incomplete without an explicit setting", (t) => {
+        t.override.projectWikiOverview = overview({
+          ...sampleWiki.overviewNone,
+          truncated: true,
+          configured: { dir: "docs/wiki", explicit: false },
+          candidates: [{ dir: "docs/wiki", standard: true, obsidian: false, index: true, log: false }],
+          target: { state: "incomplete", dir: "docs/wiki", creates: 3, sets_dir: true, error: null },
+        });
+      }, "The project has too many folders to be sure there is no wiki. Choose the folder in the wiki panel."],
     ];
     for (const [name, arrange, text] of cases) {
       const t = createFakeTransport();
@@ -202,6 +211,56 @@ describe("Project preparation (standalone test transport)", () => {
       expect(count(t, "start_impact_map"), name).toBe(0);
       await unmount();
     }
+  });
+
+  it("sets up a truncated search's incomplete folder when the settings name it explicitly", async () => {
+    const t = createFakeTransport();
+    t.override.projectWikiOverview = overview({
+      ...sampleWiki.overviewNone,
+      truncated: true,
+      configured: { dir: "docs/wiki", explicit: true },
+      target: { state: "incomplete", dir: "docs/wiki", creates: 3, sets_dir: false, error: null },
+    });
+    t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
+    heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    expect(autoCalls(t)).toEqual(["project_wiki_overview", "project_wiki_plan", "start_project_wiki_apply"]);
+  });
+
+  it("checks the wiki again after a manual copy before it goes on to the map", async () => {
+    const t = createFakeTransport();
+    const incomplete: ProjectWikiDto = {
+      ...sampleWiki.overviewNone,
+      configured: { dir: "docs/wiki", explicit: true },
+      candidates: [{ dir: "docs/wiki", standard: true, obsidian: false, index: false, log: false }],
+      target: { state: "incomplete", dir: "docs/wiki", creates: 4, sets_dir: false, error: null },
+    };
+    let copied = false;
+    t.override.projectWikiOverview = async ({ project_id }) => ({ ...(copied ? incomplete : sampleWiki.overviewChoose), project_id });
+    const copyPlan = { ...sampleWiki.planCopy, settings: null, blocked: [], blocked_total: 0 };
+    t.override.projectWikiPlan = async ({ project_id, input }) =>
+      input.action === "copy" ? { ...copyPlan, project_id } : planWithoutUpgrade(project_id);
+    const maps = heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    await click(button("Project Tools"));
+    await click(button("Open the Wiki Panel"));
+    await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="notes"]')!);
+    await click(button("Preview Copy to docs/wiki"));
+    await click(button(/^Copy \d+ Files?$/));
+    copied = true;
+    t.calls.length = 0;
+    // The copy certifies only the files it copied: the wiki is read again, and its missing standard files are set up.
+    await emit(() => t.emitWikiApply({
+      event: "done",
+      data: { ...sampleWiki.applyDone, project_id: sampleProject.id, plan_id: copyPlan.plan_id, action: "copy", complete: true },
+    }));
+    expect(autoCalls(t)).toEqual(["project_wiki_overview", "project_wiki_plan", "start_project_wiki_apply"]);
+    expect(maps.runs).toHaveLength(0);
+    expect(t.wikiPlanRequests.at(-1)?.input).toEqual({ action: "setup", selected: null, today: null });
+    await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }));
+    expect(maps.runs.map((run) => run.req.input.action)).toEqual(["refresh"]);
   });
 
   it("never shows a partial wiki setup as complete and leaves what is left to the wiki panel", async () => {

@@ -93,7 +93,10 @@ export interface ProjectSetup {
   start(project: ProjectDto): void;
   /** Try the map step again after the wiki step is complete. */
   retryMap(projectId: string): void;
-  /** The manual wiki panel finished a setup: a run that waited on the wiki goes on to the map, once. */
+  /**
+   * The manual wiki panel finished an apply: a run that waited on the wiki goes on, once. A setup that completed
+   * leads to the map; a copy only certifies the files it copied, so the wiki is checked again first.
+   */
   resume(projectId: string, result: WikiApplyDto): void;
 }
 
@@ -213,6 +216,8 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
           break;
         case "incomplete":
           if (target.dir === null) return attention("unavailable", target.error);
+          // Found by a search that stopped early and named by no setting: another folder may be the wiki.
+          if (overview.truncated && overview.configured?.explicit !== true) return attention("truncated");
           break;
       }
       wiki({ status: "running", note: "planning", error: null });
@@ -374,6 +379,10 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
       const now = entries.get(projectId);
       if (!now || busy(now) || selection.projectId !== projectId || now.wiki.status !== "attention") return;
       if (result.project_id !== projectId || !result.complete) return;
+      if (result.action !== "setup") {
+        begin(again(now), "wiki");
+        return;
+      }
       begin(again(now), "map", { ...now, wiki: { status: "done", note: "created", error: null, created: result.counts.created } });
     },
   };
