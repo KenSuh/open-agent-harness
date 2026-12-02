@@ -141,6 +141,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one('[data-capability="search"]').textContent).toBe("지원됨: 결과는 Codex 자체의 카탈로그에서 옵니다.");
     await press('.plugin-discovery [data-action="install"]');
     expect(one(".plugin-confirm").textContent).toContain("Codex에 doc-writer 플러그인을 설치할까요?");
+    expect(one(".plugin-confirm").textContent).toContain("코드와 훅을 실행할 수 있습니다");
     expect(leftInEnglish(content()), "plugin results").toEqual([]);
     await press('.plugin-discovery [data-agent="gemini"]');
     await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());

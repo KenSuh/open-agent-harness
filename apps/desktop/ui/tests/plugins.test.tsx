@@ -201,6 +201,10 @@ describe("between discovery and management", () => {
     expect(result.textContent).not.toContain("Enabled");
     await click(button("Install…"));
     expect(document.querySelector('[aria-label="Confirm plugin action"]')?.textContent).toContain("Install lint for Codex?");
+    const consent = document.querySelector('[aria-label="Confirm plugin action"]')!.textContent!;
+    expect(consent).toContain("allow Codex to install this plugin from the source and into the scope listed above");
+    expect(consent).toContain("may run its code and hooks");
+    expect(consent).not.toContain("Nothing else is changed");
     expect(t.pluginApplyRequests).toEqual([]);
     await click(button("Install"));
     expect(t.pluginApplyRequests).toEqual([{ agent: "codex", id: "lint@market", action: "install", revision: "cat-1" }]);

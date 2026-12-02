@@ -72,6 +72,10 @@ const ACTION_QUESTION: Record<PluginAction, MessageId> = {
   remove: "Remove {name} from {agent}?",
 };
 
+/** Install grants more than a setting change: the agent may run the package's code and hooks, so the grant is spelled out against the source and scope shown in the row. */
+const INSTALL_CONSENT: MessageId =
+  "By confirming, you allow {agent} to install this plugin from the source and into the scope listed above. {agent} may run its code and hooks when it loads the plugin.";
+
 const OUTCOME: Record<PluginApplyDto["status"], MessageId> = {
   applied: "{agent} applied the change.",
   unchanged: "Nothing changed: {agent} reports it was already that way.",
@@ -130,7 +134,7 @@ function PluginConfirm({
       <p>
         <strong>{placed(t, ACTION_QUESTION[action], { name: plugin.name, agent: AGENT_LABELS[agent] })}</strong>
       </p>
-      <p className="muted">{placed(t, "OAH asks {agent} to do this with its own plugin command. Nothing else is changed.", { agent: AGENT_LABELS[agent] })}</p>
+      <p className="muted">{placed(t, action === "install" ? INSTALL_CONSENT : "OAH asks {agent} to make this change with its own plugin command.", { agent: AGENT_LABELS[agent] })}</p>
       <div className="plugin-actions">
         <button type="button" className={action === "remove" ? "skill-remove" : "tool-save"} disabled={busy} onClick={onConfirm}>
           {busy ? t("Applying…") : t(ACTION_CONFIRM[action])}
