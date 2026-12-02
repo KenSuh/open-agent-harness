@@ -207,8 +207,6 @@ def _codex_copy(cache: pathlib.Path, plugin: str, market: str) -> tuple[pathlib.
             data, readable = _manifest(path, "claude")
         if not readable or not isinstance(data, Mapping) or data.get("name") != plugin:
             return None, ()
-        if data.get("version", version.name) != version.name:
-            return None, ()
         return path, _skill_dirs(path, data.get("skills", "skills"))
     except (OSError, RuntimeError, ValueError):
         return None, ()

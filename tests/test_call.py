@@ -1882,12 +1882,18 @@ class LeaseBindingTest(unittest.TestCase):
         override.unlink()
         (plugin / ".codex-plugin" / "plugin.json").unlink()
         private_skill.unlink()
-        write(plugin / "instructions" / "web" / "visual-qa" / "SKILL.md", content)
+        guidance = "Review spacing in the pricing view."
+        write(plugin / "instructions" / "web" / "visual-qa" / "SKILL.md", content + guidance + "\n")
         write(plugin / ".claude-plugin" / "plugin.json", json.dumps({
             "name": "visual-toolkit", "version": "1.0.0", "skills": ["./instructions/web/visual-qa"],
         }))
         self.assertIn("visual-toolkit:visual-qa", picked())
         self.assertFalse(set(picked(axes={"kind": "docs"})) & {"frontend", "visual-toolkit:visual-qa"})
+        with (repo / ".oah" / "config.toml").open("a", encoding="utf-8") as stream:
+            stream.write('\n[skills]\nmode = "attach"\n')
+        result = call.execute(self.prepare(), base_env=self.project.env)
+        self.assertEqual(result["status"], "finished", result)
+        self.assertIn(guidance, self.project.recorded()["stdin"])
         write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = false\n')
         self.assertNotIn("visual-toolkit:visual-qa", picked())
         (repo / "src" / "pricing.tsx").unlink()

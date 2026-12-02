@@ -115,10 +115,13 @@ class InventoryTest(unittest.TestCase):
 
         codex = self.home / ".codex"
         write(codex / "config.toml", '[plugins."one@market"]\nenabled = true\n'
-              '[plugins."off@market"]\nenabled = false\n[plugins."missing@market"]\nenabled = true\n')
+              '[plugins."off@market"]\nenabled = false\n[plugins."missing@market"]\nenabled = true\n'
+              '[plugins."revision@market"]\nenabled = true\n')
         for name in ("one", "off", "uncataloged"):
             write(codex / "plugins" / "cache" / "market" / name / "1.0" / ".codex-plugin" / "plugin.json",
                   {"name": name, "version": "1.0"})
+        write(codex / "plugins/cache/market/revision/1b0e9da2/.codex-plugin/plugin.json",
+              {"name": "revision", "version": "2.1"})
         claude_home(self.home, self.root)
         foreign = self.home / ".claude" / "plugins" / "foreign"
         write(foreign / ".mcp.json", {"mcpServers": {"foreign": {}}})
@@ -138,7 +141,8 @@ class InventoryTest(unittest.TestCase):
                                             "plugin:off": ("yes", "no", "unknown")})
         self.assertEqual(plugins("codex"), {"plugin:one@market": ("yes", "yes", "unknown"),
                                            "plugin:off@market": ("yes", "no", "unknown"),
-                                           "plugin:missing@market": ("unknown", "yes", "unknown")})
+                                           "plugin:missing@market": ("unknown", "yes", "unknown"),
+                                           "plugin:revision@market": ("yes", "yes", "unknown")})
         write(codex / "plugins" / "cache" / "market" / "one" / "2.0" / ".codex-plugin" / "plugin.json",
               {"name": "one", "version": "2.0"})
         self.assertEqual(plugins("codex")["plugin:one@market"], ("unknown", "yes", "unknown"))
