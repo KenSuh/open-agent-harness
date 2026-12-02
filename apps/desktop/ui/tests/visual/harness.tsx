@@ -70,7 +70,10 @@ interface Scenario {
   /** What the capture should start at. */
   focus?: string;
   ranking?: "live" | "stale" | "unavailable" | "loading";
+  pluginChecks?: "answer" | "hold" | "fail";
 }
+
+const pasteRepository = fill('.explore input[type="text"]', "https://github.com/example-org/agent-kit");
 
 const SCENARIOS: Record<string, Scenario> = {
   unopened: { opened: false, steps: [] },
@@ -170,6 +173,18 @@ const SCENARIOS: Record<string, Scenario> = {
       press(".plugin-confirm .tool-save"), shown("[data-outcome]"),
     ],
   },
+  "plugin-repository-checking": {
+    opened: true,
+    pluginChecks: "hold",
+    steps: [pasteRepository, shown("[data-plugin-checking]")],
+    focus: ".explore",
+  },
+  "plugin-repository": { opened: true, steps: [pasteRepository, shown('[data-plugin-agent="gemini"]')], focus: ".explore" },
+  "plugin-repository-failed": { opened: true, pluginChecks: "fail", steps: [pasteRepository, shown("[data-plugin-check-failed]")], focus: ".explore" },
+  "plugin-repository-open": {
+    opened: true,
+    steps: [pasteRepository, press('[data-plugin-agent="codex"]'), shown("[data-scope]")],
+  },
   "plugins-unsupported": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="gemini"]'), shown('[data-list-state="unsupported"]')] },
   "plugins-empty": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="opencode"]'), shown('[data-list-state="empty"]')] },
   "plugins-error": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="antigravity"]'), shown('[data-list-state="error"]')] },
@@ -205,6 +220,7 @@ async function run(): Promise<void> {
           map: scenario.map,
           holdMap: scenario.holdMap,
           ranking: scenario.ranking,
+          pluginChecks: scenario.pluginChecks,
           theme,
           language,
         })}

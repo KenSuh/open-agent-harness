@@ -14,6 +14,7 @@ import { LanguageSettings } from "./language-settings";
 import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
 import { createAgentWorkStore } from "./agentWork";
+import { createPluginAvailabilityStore } from "./pluginAvailability";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
@@ -166,6 +167,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [mapRuns] = useState(createMapRuns);
   // One per window: capability checks and install, update and model answers, kept per agent across card switches.
   const [agentWork] = useState(createAgentWorkStore);
+  // One per window: the exact-repository plugin checks behind the plugin choices of a pasted repository.
+  const [pluginChecks] = useState(createPluginAvailabilityStore);
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
 
@@ -374,6 +377,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   confirmations={c.confirmations}
                   initialKind={view.page === "explore" ? view.discoverKind : undefined}
                   initialAgent={view.page === "explore" ? view.pluginAgent : undefined}
+                  pluginChecks={pluginChecks}
                   onOpenPluginManagement={(agent) => setView({ page: "plugins", pluginAgent: agent })}
                 />
               ) : page === "plugins" ? (

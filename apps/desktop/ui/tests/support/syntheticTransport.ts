@@ -12,6 +12,9 @@ import {
   syntheticMaintenance,
   syntheticOpenCodeChecked,
   syntheticProjects,
+  syntheticRepository,
+  syntheticRepositoryCatalog,
+  syntheticRepositoryListing,
   syntheticTools,
   syntheticWikiIndexStatus,
   syntheticWikiOverview,
@@ -32,6 +35,8 @@ export interface SyntheticCase {
   language?: LanguageChoice;
   /** How GitHub's ranking answers; `loading` never answers. */
   ranking?: "live" | "stale" | "unavailable" | "loading";
+  /** How the exact-repository plugin checks of the pasted example repository answer; `hold` never answers, `fail` refuses Codex's. */
+  pluginChecks?: "answer" | "hold" | "fail";
 }
 
 export function createSyntheticTransport({
@@ -41,6 +46,7 @@ export function createSyntheticTransport({
   theme = "auto",
   language = "auto",
   ranking = "live",
+  pluginChecks = "answer",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   // The picker answers with the other work tree of the same made-up project.
@@ -94,7 +100,17 @@ export function createSyntheticTransport({
   // An applied turn-on or turn-off shows on the next read, like a real agent's list.
   const plugins = { ...syntheticPlugins };
   t.override.pluginsInstalled = async (req) => plugins[req.agent];
-  t.override.pluginsDiscover = async (req) => syntheticCatalog(req.agent);
+  // The example repository lists one skill folder and plugin manifests at once; other repositories are left to the test.
+  t.override.startSkillDiscovery = async (req, onEvent) => {
+    if (req.repo === syntheticRepository) queueMicrotask(() => onEvent({ event: "done", data: syntheticRepositoryListing }));
+    return "discovery";
+  };
+  t.override.pluginsDiscover = async (req) => {
+    if (!req.repository) return syntheticCatalog(req.agent);
+    if (pluginChecks === "hold") return new Promise(() => undefined);
+    if (pluginChecks === "fail" && req.agent === "codex") throw { code: "E_PLUGIN_READ", message: "Codex did not answer in time.", hint: null };
+    return syntheticRepositoryCatalog(req.agent);
+  };
   t.override.pluginApply = async (req) => {
     if (req.action === "enable" || req.action === "disable") {
       const list = plugins[req.agent];

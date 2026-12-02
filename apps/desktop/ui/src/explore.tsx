@@ -25,6 +25,7 @@ import {
 import { AGENT_LABELS } from "./agentIdentity";
 import { parseSource, shortRef, type GitHubSource, type SourceProblem } from "./githubSource";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
+import { availability, checkCandidates, usePluginAvailability, type PluginAvailabilityStore } from "./pluginAvailability";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { Operation, SkillConfirmations } from "./useApply";
 import type { useReview } from "./useReview";
@@ -501,38 +502,77 @@ function ProgressText({ progress }: { progress: Progress | null }) {
   return <span translate="no">{` ${progress.phase} ${progress.done}${progress.total === null ? "" : ` / ${progress.total}`}`}</span>;
 }
 
-/** The agents whose plugin manifest the repository's tree holds; choosing one opens that agent's exact-repository read. */
+/**
+ * The agents that can open the repository as a plugin. The tree's manifests only name candidates: each candidate is asked
+ * once, read-only, for this exact repository, and a choice appears only when its answer holds an installed row or an
+ * install offer. Agents with nothing to offer are left out, and the card is left out when none has anything.
+ */
 function PluginChoice({
   found,
   agents,
+  projectId,
+  transport,
+  store,
   onOpen,
 }: {
   found: SkillCandidatesDto;
   agents: readonly AgentStatusDto[] | null;
-  onOpen: (agent: AgentId, repository: string) => void;
+  projectId: string | null;
+  transport: Transport;
+  store: PluginAvailabilityStore;
+  onOpen: (agent: AgentId, listing: SkillCandidatesDto) => void;
 }) {
   const t = useT();
   const headingId = useId();
-  const choices = found.plugin_agents ?? [];
-  if (choices.length === 0) return null;
+  usePluginAvailability(store);
+  const repository = found.repo;
+  const candidates = checkCandidates(found.plugin_agents, agents);
+  const asked = candidates.join(",");
+  // One check per candidate for this listing and project; re-renders, the Skill/Plugin tabs, returning to the page and
+  // focus never ask again. A new submission of the repository is a new listing and is checked afresh.
+  useEffect(() => {
+    if (asked !== "") store.verify(transport, found, projectId, asked.split(",") as AgentId[]);
+  }, [store, transport, found, projectId, asked]);
+  const states = candidates.map((id) => ({ id, state: availability(store.get(found, projectId, id)) }));
+  const verified = states.filter((item) => item.state === "verified").map((item) => item.id);
+  const checking = states.some((item) => item.state === "checking");
+  const failed = states.filter((item) => item.state === "failed").map((item) => item.id);
+  if (verified.length === 0 && !checking && failed.length === 0) return null;
   return (
     <section className="plugin-choice" data-plugin-choice="" aria-labelledby={headingId}>
-      <h2 id={headingId}>{placed(t, "Open {repo} as a plugin", { repo: found.repo })}</h2>
-      <p className="muted">
-        {t("This repository has plugin manifests for the agents below. Choosing an agent only reads that agent's own plugins and catalog for this exact repository. Nothing is installed or changed until you confirm.")}
-      </p>
-      <div className="plugin-actions" role="group" aria-label={t("Agents with a plugin manifest in this repository")}>
-        {choices.map((id) => {
-          const missing = agents?.some((agent) => agent.id === id && !agent.installed) === true;
-          return (
-            <button key={id} type="button" data-plugin-agent={id} aria-describedby={headingId} onClick={() => onOpen(id, found.repo)}>
-              <span translate="no">{AGENT_LABELS[id]}</span>
-              {missing ? <span className="agent-picker-note"> · {t("not installed")}</span> : null}
-            </button>
-          );
-        })}
+      <h2 id={headingId} tabIndex={-1}>
+        {placed(t, "Open {repo} as a plugin", { repo: repository })}
+      </h2>
+      {verified.length > 0 ? (
+        <>
+          <p className="muted">
+            {t("These agents reported this exact repository as installed or ready to install. Choosing one shows that answer. Nothing is installed or changed until you confirm.")}
+          </p>
+          <div className="plugin-actions" role="group" aria-label={t("Agents that can open this repository as a plugin")}>
+            {verified.map((id) => (
+              <button key={id} type="button" data-plugin-agent={id} aria-describedby={headingId} onClick={() => onOpen(id, found)}>
+                <span translate="no">{AGENT_LABELS[id]}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+      <div className="apply-status" role="status" aria-live="polite" aria-atomic="true">
+        {checking ? <p className="muted" data-plugin-checking="">{placed(t, "Checking which agents can open {repo} as a plugin…", { repo: repository })}</p> : null}
       </div>
-      {found.candidates.length > 0 ? (
+      {failed.length > 0 ? (
+        <div className="notice notice-warning" data-plugin-check-failed="">
+          <ul>
+            {failed.map((id) => (
+              <li key={id}>{placed(t, "{agent} could not be checked.", { agent: AGENT_LABELS[id] })}</li>
+            ))}
+          </ul>
+          <button type="button" onClick={() => failed.forEach((id) => store.check(transport, found, projectId, id))}>
+            {t("Check again")}
+          </button>
+        </div>
+      ) : null}
+      {verified.length > 0 && found.candidates.length > 0 ? (
         <p className="muted">{t("This repository also has skill folders. Choose a plugin above, or review one skill folder below.")}</p>
       ) : null}
     </section>
@@ -547,7 +587,7 @@ function SkillFolders({ found, review, onChoose }: { found: SkillCandidatesDto; 
   const chosen = target && target.repo === found.repo && target.ref === found.commit ? target.path : null;
   return (
     <section className="skill-folders" aria-label={t("Skill folders found")}>
-      <h2>{placed(t, "Skill folders in {repo}", { repo: found.repo })}</h2>
+      <h2 tabIndex={-1}>{placed(t, "Skill folders in {repo}", { repo: found.repo })}</h2>
       <p className="muted">
         {placed(t, "Listed at commit {commit}, the default branch's current commit. Each review checks that it is still current.", {
           commit: <code>{shortRef(found.commit)}</code>,
@@ -621,6 +661,7 @@ export function ExploreView({
   agents,
   confirmations,
   transport,
+  pluginChecks,
   onOpenPlugin,
 }: {
   review: Review;
@@ -628,8 +669,10 @@ export function ExploreView({
   agents: readonly AgentStatusDto[] | null;
   confirmations: SkillConfirmations;
   transport: Transport;
-  /** One explicit click on an agent of a plugin repository: the Plugins tab reads that agent for the exact repository. */
-  onOpenPlugin: (agent: AgentId, repository: string) => void;
+  /** The window's exact-repository plugin checks; the plugin choices and the plugin result page read the same answers. */
+  pluginChecks: PluginAvailabilityStore;
+  /** One explicit click on a verified agent of a plugin repository: the Plugins tab shows that agent's answer for the exact repository. */
+  onOpenPlugin: (agent: AgentId, listing: SkillCandidatesDto) => void;
 }) {
   const t = useT();
   const { state, discovery, submit, discover, cancel, cancelError } = review;
@@ -754,7 +797,7 @@ export function ExploreView({
         </p>
       ) : null}
       {discovery.phase === "failed" && !invalid ? <ErrorBox error={discovery.error} /> : null}
-      {discovery.phase === "done" ? <PluginChoice found={discovery.found} agents={agents} onOpen={onOpenPlugin} /> : null}
+      {discovery.phase === "done" ? <PluginChoice found={discovery.found} agents={agents} projectId={project?.id ?? null} transport={transport} store={pluginChecks} onOpen={onOpenPlugin} /> : null}
       {discovery.phase === "done" ? (
         <SkillFolders found={discovery.found} review={review} onChoose={(path) => choose(discovery.found, path)} />
       ) : null}

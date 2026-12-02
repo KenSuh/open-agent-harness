@@ -10,11 +10,12 @@ import type {
   ProjectToolDto,
   ProjectToolsDto,
   ProjectWikiDto,
+  SkillCandidatesDto,
   WikiIndexReply,
   WikiSearchDto,
   WorkflowDto,
 } from "../../src/contract";
-import type { GithubTrendingDto, PluginListDto, RepositoryDto } from "../../src/pluginContract";
+import type { GithubTrendingDto, PluginAction, PluginListDto, RepositoryDto } from "../../src/pluginContract";
 import { sampleAgents, sampleProjectTools, sampleWiki, sampleWorkflow } from "./fakeTransport";
 
 const CHECKED_AT = "2026-11-30T09:00:00Z";
@@ -390,6 +391,37 @@ export function syntheticCatalog(agent: AgentId): PluginListDto {
       },
     ],
   };
+}
+
+/** A pasted repository that holds plugin manifests for four agents and one skill folder, like the owner's obra/superpowers case. */
+export const syntheticRepository = "example-org/agent-kit";
+export const syntheticRepositoryListing: SkillCandidatesDto = {
+  repo: syntheticRepository,
+  commit: "0123456789abcdef0123456789abcdef01234567",
+  candidates: ["skills/agent-review"],
+  unavailable: [],
+  incomplete: false,
+  limited: false,
+  plugin_agents: ["claude", "codex", "gemini", "cursor"],
+};
+
+/** What each agent answers for that exact repository: Claude has nothing for it, Codex offers an install, Gemini CLI already has it. */
+export function syntheticRepositoryCatalog(agent: AgentId): PluginListDto {
+  const row = {
+    id: "agent-kit@example-org",
+    name: "agent-kit",
+    source: "https://github.com/example-org/agent-kit",
+    version: "2.1.0",
+    scope: "user",
+    enabled: null,
+    description: "Review and planning skills packaged as a plugin.",
+    actions: ["install"] as PluginAction[],
+    revision: "repo-1",
+  };
+  if (agent === "codex") return { status: "ready", message: null, plugins: [row] };
+  if (agent === "gemini") return { status: "ready", message: null, plugins: [{ ...row, installation: "installed", enabled: true }] };
+  if (agent === "claude") return { status: "ready", message: null, plugins: [] };
+  return { status: "unsupported", message: null, plugins: [] };
 }
 
 const RANKED: RepositoryDto[] = [
