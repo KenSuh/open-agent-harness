@@ -41,19 +41,22 @@ impl Cache {
     fn load(env: &Env, now: Instant, wall: SystemTime) -> Self {
         let directory = user_state_dir(env).ok();
         let record = directory.as_deref().and_then(Record::load);
-        let next_refresh = record.as_ref().and_then(|record| {
-            let elapsed = unix_ms(wall)
-                .zip(record.last_attempt_ms)
-                .map_or(Duration::ZERO, |(now, attempt)| {
-                    Duration::from_millis(now.saturating_sub(attempt))
-                });
-            now.checked_add(REFRESH_INTERVAL.saturating_sub(elapsed))
-        });
+        let next_refresh = record
+            .as_ref()
+            .and_then(|record| now.checked_add(record.wall_remaining(wall)));
         Self {
             directory,
             next_refresh,
             record: record.unwrap_or_default(),
         }
+    }
+
+    fn remaining(&self, now: Instant, wall: SystemTime) -> Option<Duration> {
+        self.next_refresh.map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .min(self.record.wall_remaining(wall))
+        })
     }
 
     fn dto(&self, now: Instant, wall: SystemTime) -> GitHubTrendingDto {
@@ -64,8 +67,8 @@ impl Cache {
             (Some(_), Some(_)) => TrendingStatus::Stale,
         };
         let next_refresh_at_ms = self
-            .next_refresh
-            .and_then(|deadline| wall.checked_add(deadline.saturating_duration_since(now)))
+            .remaining(now, wall)
+            .and_then(|remaining| wall.checked_add(remaining))
             .and_then(unix_ms);
         GitHubTrendingDto {
             status,
@@ -84,6 +87,15 @@ impl Cache {
 }
 
 impl Record {
+    fn wall_remaining(&self, wall: SystemTime) -> Duration {
+        let elapsed = unix_ms(wall)
+            .zip(self.last_attempt_ms)
+            .map_or(Duration::ZERO, |(now, attempt)| {
+                Duration::from_millis(now.saturating_sub(attempt))
+            });
+        REFRESH_INTERVAL.saturating_sub(elapsed)
+    }
+
     fn load(directory: &Path) -> Option<Self> {
         let (file, metadata) = fsx::open_regular(&directory.join(CACHE_FILE)).ok()?;
         if metadata.len() > CACHE_LIMIT {
@@ -148,7 +160,11 @@ fn refresh(
     let mut slot = lock(&session.github_trending);
     let (now, wall) = clock();
     let cache = slot.get_or_insert_with(|| Cache::load(session.env(), now, wall));
-    if req.force_refresh || cache.next_refresh.is_none_or(|deadline| deadline <= now) {
+    if req.force_refresh
+        || cache
+            .remaining(now, wall)
+            .is_none_or(|remaining| remaining.is_zero())
+    {
         let (start, wall) = clock();
         cache.next_refresh = start.checked_add(REFRESH_INTERVAL);
         cache.record.last_attempt_ms = unix_ms(wall);

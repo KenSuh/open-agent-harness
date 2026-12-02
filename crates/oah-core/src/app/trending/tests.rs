@@ -113,7 +113,41 @@ fn daily_attempts_survive_restarts_and_a_forced_refresh_recovers_stale_rows() {
 }
 
 #[test]
-fn clock_changes_move_the_reported_deadline_without_resetting_the_running_cooldown() {
+fn elapsed_wall_time_expires_the_cache_when_monotonic_time_pauses_during_sleep() {
+    let home = TempDir::new().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let same_session = session(&transport, home.path());
+    let t = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let hour = Duration::from_secs(3600);
+    let day = Duration::from_secs(86_400);
+    transport.answer(trending::DAILY_URL, Response::new(200, page(FIRST)));
+    let original = at(&same_session, false, t, wall);
+    assert_eq!(original.status, TrendingStatus::Live);
+    transport.answer(trending::DAILY_URL, Response::new(200, page(SECOND)));
+
+    let before = at(
+        &same_session,
+        false,
+        t + hour,
+        wall + day - Duration::from_millis(1),
+    );
+    assert_eq!(before.repositories, original.repositories);
+    assert_eq!(transport.requests().len(), 1);
+
+    let wake = wall + day + hour;
+    let refreshed = at(&same_session, false, t + hour, wake);
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(refreshed.fetched_at_ms, unix_ms(wake));
+    assert_eq!(refreshed.repositories[0].full_name, "other/second");
+    assert_eq!(refreshed.next_refresh_at_ms, unix_ms(wake + day));
+    assert_eq!(before.next_refresh_at_ms, original.next_refresh_at_ms);
+    assert_eq!(at(&same_session, false, t + hour, wake), refreshed);
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test]
+fn a_wall_clock_rollback_cannot_extend_the_monotonic_cooldown() {
     let home = TempDir::new().unwrap();
     let transport = Arc::new(RecordingTransport::new());
     let t = Instant::now();
@@ -127,15 +161,17 @@ fn clock_changes_move_the_reported_deadline_without_resetting_the_running_cooldo
     let rolled_back = at(&restarted, false, t + hour, wall - 2 * day);
     assert_eq!(rolled_back.fetched_at_ms, live.fetched_at_ms);
     assert_eq!(rolled_back.next_refresh_at_ms, unix_ms(wall - day));
-    let jumped_forward = at(&restarted, false, t + 2 * hour, wall + 3 * day);
-    assert_eq!(
-        jumped_forward.next_refresh_at_ms,
-        unix_ms(wall + 4 * day - hour)
+    let before_expiry = at(
+        &restarted,
+        false,
+        t + hour + day - Duration::from_millis(1),
+        wall - day - Duration::from_millis(1),
     );
+    assert_eq!(before_expiry.next_refresh_at_ms, unix_ms(wall - day));
     assert_eq!(transport.requests().len(), 1);
 
-    let expired = at(&restarted, false, t + hour + day, wall + 3 * day);
-    assert_eq!(expired.fetched_at_ms, unix_ms(wall + 3 * day));
+    let expired = at(&restarted, false, t + hour + day, wall - day);
+    assert_eq!(expired.fetched_at_ms, unix_ms(wall - day));
     assert_eq!(transport.requests().len(), 2);
 }
 
