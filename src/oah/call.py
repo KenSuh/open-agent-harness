@@ -1090,7 +1090,7 @@ def _check_skill_bundle(prepared: Prepared, run, lease_id: str, *, env=None) -> 
     state_dir = run.path.parents[2]
     try:
         roots = skillpack.environment_roots(pathlib.Path(prepared.cwd), state_dir,
-                                            env if env is not None else os.environ)
+                                            env if env is not None else os.environ, engine=prepared.engine)
     except ConfigError as exc:
         raise EngineError(f"{skillpack.NOT_DELIVERABLE_CODE}(changed)",
                           f"{exc}; nothing was launched and the earlier E record is kept; prepare again") from None
@@ -1466,7 +1466,7 @@ def _admit_skills(request, holder, task_design, *, root: pathlib.Path, state_dir
                 else skillsel.settings_for(root))
     roots = skillsel.default_roots(root, home=skillsel.home_of(env), env=env,
                                    kit_cache=skillsel.kit_roots(state_dir, pins=settings["pins"]),
-                                   codex_plugin_cache=settings["codex_plugin_cache"])
+                                   engine=request.engine)
     basis, needs, found_settings = None, [], None
     if packet is not None:
         try:
@@ -2568,7 +2568,8 @@ def _brief_text(request, run_id, packet, scope, stored, footer, has_footer, warn
                         native_canary=native_canary)
 
 
-def _brief_skills(root, *, kind, stage, risk, scope, state_dir, env, keychain, brief_disabled, now, admitted=None):
+def _brief_skills(root, *, engine, kind, stage, risk, scope, state_dir, env, keychain, brief_disabled, now,
+                  admitted=None):
     if admitted is not None:
         from oah import skillpack
 
@@ -2576,13 +2577,13 @@ def _brief_skills(root, *, kind, stage, risk, scope, state_dir, env, keychain, b
     check = _CORRECTION_INPUT_CHECK.get()
     if check is None:
         return skillsel.choose(root, kind=kind, stage=stage, risk=risk, scope=scope, state_dir=state_dir,
-                               env=env, keychain=keychain, brief_disabled=brief_disabled, now=now, admitted=admitted)
+                               env=env, keychain=keychain, brief_disabled=brief_disabled, now=now, admitted=admitted,
+                               engine=engine)
     from oah import rerank
 
     settings = _CORRECTION_INPUTS.get().config.section("skills", skillsel.config_defaults())
     kit = skillsel.kit_roots(state_dir, pins=settings["pins"])
-    roots = skillsel.default_roots(root, home=skillsel.home_of(env), env=env, kit_cache=kit,
-                                   codex_plugin_cache=settings["codex_plugin_cache"])
+    roots = skillsel.default_roots(root, home=skillsel.home_of(env), env=env, kit_cache=kit, engine=engine)
     # Corrections omit optional telemetry so even an unsafe attached skill leaves no selection record.
     selection = skillsel.select(kind, stage, risk, scope, roots=roots, settings=settings, state_dir=None,
                                 repo_root=root, now=now)
@@ -2696,7 +2697,7 @@ def _prepare(request: CallRequest, settings: Settings, *, root: pathlib.Path, st
 
     def preview(pack):
         current_settings = skillsel.settings_for(root)
-        roots = skillpack.environment_roots(root, state_dir, env)
+        roots = skillpack.environment_roots(root, state_dir, env, engine=request.engine)
         chosen = skillsel.select(scored.axes.kind, request.stage, scored.axes.risk, scope, roots=roots,
                                  settings=current_settings, state_dir=None, repo_root=root, now=now)
         # ProviderError codes are bounded to 40 ASCII characters; other selection statuses are shorter.
@@ -2811,7 +2812,8 @@ def _prepare(request: CallRequest, settings: Settings, *, root: pathlib.Path, st
     skill_axes = scored.axes
     check_budget()
     try:
-        selection = _brief_skills(root, kind=skill_axes.kind, stage=request.stage, risk=skill_axes.risk, scope=scope,
+        selection = _brief_skills(root, engine=request.engine, kind=skill_axes.kind, stage=request.stage,
+                                  risk=skill_axes.risk, scope=scope,
                                   state_dir=state_dir, env=env, keychain=keychain,
                                   brief_disabled=disabled, now=now,
                                   **({"admitted": skill_pack.admitted} if skill_pack is not None else {}))
@@ -3129,7 +3131,7 @@ def admit_task_discovery(request: CallRequest, query_needs, *, root: pathlib.Pat
 
     def preview(pack):
         chosen = skillsel.select(basis.scored.axes.kind, request.stage, basis.scored.axes.risk, basis.scope,
-                                 roots=skillpack.environment_roots(root, state_dir, env),
+                                 roots=skillpack.environment_roots(root, state_dir, env, engine=request.engine),
                                  settings=skillsel.settings_for(root), state_dir=None, repo_root=root)
         return _brief_text(request, run.id, basis.packet, basis.scope, None, tools.footer, tools.has_footer, [],
                            (chosen, "unused(error:" + "x" * 40 + ")"), basis.holder, design, pack)
@@ -3260,7 +3262,8 @@ def _prepare_native(request: CallRequest, settings: Settings, *, root: pathlib.P
         _stored_brief_matches(stored, basis.packet)
     tier, tier_source, reasons, axes = _native_tier(request, basis)
     target = _native_target(request.engine, tier, settings, root=root, env=env)
-    selection = _brief_skills(root, kind=basis.scored.axes.kind, stage=request.stage, risk=basis.scored.axes.risk,
+    selection = _brief_skills(root, engine=request.engine, kind=basis.scored.axes.kind, stage=request.stage,
+                              risk=basis.scored.axes.risk,
                               scope=basis.scope, state_dir=state_dir, env=env, keychain=None, brief_disabled=True,
                               now=now)
     run, record = runs._plan_run(state_dir, request.task, request.engine, request.stage, now=now)

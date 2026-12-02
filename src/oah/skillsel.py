@@ -35,6 +35,7 @@ import pathlib
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
 
+from oah import plugins_state
 from oah.atomic import StateCorrupt, StorageError, append_jsonl
 from oah.lockfile import LockTimeout, StateLock
 
@@ -95,6 +96,10 @@ DEFAULTS = {
         {"skill": ["unlazy"], "kinds": ["broad-audit"], "reason": "a broad audit tracks every item with gates"},
         {"skill": ["vercel-react-best-practices", "react-best-practices"], "file_kinds": ["react"],
          "reason": "the scope has React files"},
+        {"skill": ["frontend-design", "frontend", "ui-ux-pro-max"], "file_kinds": ["react", "web"],
+         "kinds": _IMPLEMENTING + ["quick"], "reason": "the task changes a web interface"},
+        {"skill": ["visual-qa"], "file_kinds": ["react", "web"], "kinds": _IMPLEMENTING + _REVIEWING + ["quick"],
+         "reason": "the interface changes need a visual check"},
     ],
     # [skills.discovery]: the external skill search (oah skills find). Only public technology words are sent;
     # `enabled = false` or `provider = "none"` turns it off. An empty license_allow uses [sources] license_allow.
@@ -349,11 +354,12 @@ def kit_roots(state_dir: pathlib.Path, *, pins: Iterable[str] = (), catalog=None
 
 def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[str, str],
                   kit_cache: pathlib.Path | Sequence[SkillRoot] | None = None,
-                  codex_plugin_cache: bool = False) -> list[SkillRoot]:
+                  codex_plugin_cache: bool = False, engine: str | None = None) -> list[SkillRoot]:
     """The usual skill folders for this repository and user, in precedence order.
 
     `kit_cache` is one folder of skill folders, or the roots `kit_roots` returns. `codex_plugin_cache` (the
-    `[skills]` setting) adds Codex's plugin cache last."""
+    `[skills]` setting) adds Codex's plugin cache last for unscoped inspection. A managed engine sees
+    only its enabled plugin skill roots."""
     repo_root, home = pathlib.Path(repo_root), pathlib.Path(home)
     claude_home = pathlib.Path(env["CLAUDE_CONFIG_DIR"]) if env.get("CLAUDE_CONFIG_DIR") else home / ".claude"
     codex_home = pathlib.Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else home / ".codex"
@@ -368,8 +374,25 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
         roots.append(SkillRoot(folder, "kit", folder.as_posix()))
     for folder in (claude_home / "skills", codex_home / "skills", home / ".agents" / "skills"):
         roots.append(SkillRoot(folder, "user", _label(folder, home, repo_root)))
-    return (roots + _plugin_roots(claude_home, home, repo_root)
-            + (_codex_cache_roots(codex_home, home, repo_root) if codex_plugin_cache else []))
+    if engine is None:
+        return (roots + _plugin_roots(claude_home, home, repo_root)
+                + (_codex_cache_roots(codex_home, home, repo_root) if codex_plugin_cache else []))
+    if engine == "claude":
+        layers, readable = plugins_state.claude_settings(claude_home, repo_root)
+        plugins, complete = plugins_state.claude(claude_home, repo_root, layers)
+        if not readable or not complete:
+            return roots
+    elif engine == "codex":
+        data, readable = plugins_state.codex_config(codex_home)
+        if not readable:
+            return roots
+        plugins = plugins_state.codex(codex_home, data)
+    else:
+        return roots
+    for plugin in plugins:
+        if plugin.enabled and plugin.skills is not None:
+            roots.append(SkillRoot(plugin.skills, "plugin", _label(plugin.skills, home, repo_root), plugin=plugin.name))
+    return roots
 
 
 # Selecting ---------------------------------------------------------------------------------------
@@ -543,7 +566,8 @@ def _find(found: InstalledSet, wanted: str) -> InstalledSkill | None:
     target = wanted.casefold()
     for skill in found.skills.values():  # already in precedence order
         if skill.id.casefold() == target or skill.id.casefold().endswith(":" + target):
-            return skill
+            if parse_frontmatter(skill.text).get("disable-model-invocation", "").lower() != "true":
+                return skill
     return None
 
 
@@ -721,7 +745,8 @@ def rerank_skills(selection: Selection, *, config: Mapping, query: str, brief_di
 
 def choose(root: pathlib.Path, *, kind: str, stage: str, risk: str, scope: Sequence[str],
            state_dir: pathlib.Path | None, env: Mapping[str, str], brief_disabled: bool = False,
-           keychain=None, providers=None, now: dt.datetime | None = None, admitted=None) -> tuple[Selection, str]:
+           keychain=None, providers=None, now: dt.datetime | None = None, admitted=None,
+           engine: str | None = None) -> tuple[Selection, str]:
     """Select and re-rank the skills for one task in the repository `root` (see the module docstring)."""
     from oah import rerank
     from oah.config import load_config
@@ -730,7 +755,7 @@ def choose(root: pathlib.Path, *, kind: str, stage: str, risk: str, scope: Seque
     settings = settings_for(root)
     kit = kit_roots(state_dir, pins=settings["pins"]) if state_dir is not None else None
     roots = default_roots(root, home=home_of(env), env=env, kit_cache=kit,
-                          codex_plugin_cache=settings["codex_plugin_cache"])
+                          codex_plugin_cache=settings["codex_plugin_cache"], engine=engine)
     selection = select(kind, stage, risk, scope, roots=roots, settings=settings, state_dir=state_dir,
                        repo_root=root, now=now)
     config = load_config(root).section("rerank", rerank.DEFAULTS)

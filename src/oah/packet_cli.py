@@ -103,7 +103,7 @@ def _stage_plans(args: argparse.Namespace, root: pathlib.Path, state: pathlib.Pa
         recommendation = routing.recommend(scored.axes)
         selection, status = skillsel.choose(root, kind=scored.axes.kind, stage=stage, risk=scored.axes.risk,
                                             scope=scope, state_dir=state, env=os.environ,
-                                            brief_disabled=args.no_rerank)
+                                            brief_disabled=args.no_rerank, engine=owner)
         plans.append(packet.StagePlan(stage, owner, scored.axes,
                                       recommendation.tier, tuple(scored.reasons) + recommendation.reasons,
                                       call.advise(scored.axes, scope, root=root, state_dir=state,

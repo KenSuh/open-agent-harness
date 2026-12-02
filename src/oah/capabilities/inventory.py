@@ -21,13 +21,14 @@ import os
 import pathlib
 import re
 import time
-import tomllib
 from typing import Callable, Mapping
 
+from oah import plugins_state
 from oah.capabilities import (CLASSES, EFFECTS, EVIDENCE_SECONDS, INVENTORY_UNKNOWN_CODE, CapabilityRefused, check_id,
                               digest, tool_id)
 
-FILE_LIMIT = 1 << 20
+FILE_LIMIT = plugins_state.FILE_LIMIT
+_read_json = plugins_state.read_json
 ENTRY_KEYS = {"version", "id", "kind", "target_digest", "source", "schema", "registered", "installed", "enabled",
               "connection", "approval", "callability", "permission", "class", "entry_digest"}
 SOURCE_KEYS = {"adapter", "host_session_digest", "evidence_digest", "observed_at", "expires_at"}
@@ -83,18 +84,6 @@ def entry(capability: str, kind: str, *, adapter: str, observed: dt.datetime, ta
     return record
 
 
-def _read_json(path: pathlib.Path) -> tuple[object, bool]:
-    """(data, readable) — a missing file is (None, True); an unreadable or malformed one is (None, False)."""
-    try:
-        if path.stat().st_size > FILE_LIMIT:
-            return None, False
-        return json.loads(path.read_text(encoding="utf-8")), True
-    except FileNotFoundError:
-        return None, True
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return None, False
-
-
 def _names(value: object) -> list[str]:
     return sorted(name for name in value if isinstance(name, str)) if isinstance(value, Mapping) else []
 
@@ -109,18 +98,11 @@ def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathl
     config_dir = pathlib.Path(env["CLAUDE_CONFIG_DIR"]) if env.get("CLAUDE_CONFIG_DIR") else home / ".claude"
     global_path = config_dir / ".claude.json" if env.get("CLAUDE_CONFIG_DIR") else home / ".claude.json"
     target = digest({"engine": "claude", "config": str(config_dir), "root": str(root)})
-    complete = True
-    settings: dict = {"enabledPlugins": {}, "enabledMcpjsonServers": set(), "disabledMcpjsonServers": set(),
+    layers, settings_readable = plugins_state.claude_settings(config_dir, root)
+    complete = settings_readable
+    settings: dict = {"enabledMcpjsonServers": set(), "disabledMcpjsonServers": set(),
                       "enableAllProjectMcpServers": False}
-    for path in (config_dir / "settings.json", root / ".claude" / "settings.json",
-                 root / ".claude" / "settings.local.json"):
-        data, readable = _read_json(path)
-        complete &= readable
-        if not isinstance(data, Mapping):
-            continue
-        if isinstance(data.get("enabledPlugins"), Mapping):
-            settings["enabledPlugins"].update({key: value for key, value in data["enabledPlugins"].items()
-                                               if isinstance(key, str) and isinstance(value, bool)})
+    for data in layers:
         settings["enabledMcpjsonServers"] |= _name_list(data.get("enabledMcpjsonServers"))
         settings["disabledMcpjsonServers"] |= _name_list(data.get("disabledMcpjsonServers"))
         if data.get("enableAllProjectMcpServers") is True:
@@ -159,50 +141,40 @@ def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathl
         else:
             add(name, enabled="yes", approval="allowed" if all_json or name in enabled_json else "pending",
                 evidence=["project", name])
-    installed, readable = _read_json(config_dir / "plugins" / "installed_plugins.json")
+    plugins, readable = plugins_state.claude(config_dir, root, layers)
     complete &= readable
-    plugins = installed.get("plugins") if isinstance(installed, Mapping) else None
-    for key in _names(plugins):
-        records = plugins[key] if isinstance(plugins[key], list) else [plugins[key]]
-        paths = [pathlib.Path(item["installPath"]) for item in records
-                 if isinstance(item, Mapping) and isinstance(item.get("installPath"), str)]
-        state = settings["enabledPlugins"].get(key)
-        enabled = "yes" if state is True else "no"
-        short = key.partition("@")[0]
+    for plugin in plugins:
+        key, short, path = plugin.id, plugin.name, plugin.path
+        state = ("yes" if plugin.enabled else "no") if settings_readable else "unknown"
         try:
             found[f"plugin:{short}"] = entry(f"plugin:{short}", "plugin", adapter="configured.claude", observed=now,
-                                             target=target, enabled=enabled, approval="allowed" if state else "unknown",
+                                             target=target, enabled=state,
+                                             installed="yes" if path is not None else "unknown",
+                                             approval="allowed" if state == "yes" else "unknown",
                                              evidence=["plugin", key])
         except ValueError:
             continue
-        if enabled != "yes":
-            continue  # a disabled plugin's servers are not the child's, whatever its cache still holds
-        for path in paths:
-            servers, readable = _read_json(path / ".mcp.json")
-            complete &= readable
-            manifest, readable = _read_json(path / ".claude-plugin" / "plugin.json")
-            complete &= readable
-            names = set(_names(servers.get("mcpServers") if isinstance(servers, Mapping) else None))
-            if isinstance(manifest, Mapping):
-                names |= set(_names(manifest.get("mcpServers")))
-            for name in sorted(names):
-                add(f"plugin_{short}_{name}", enabled="yes", approval="allowed", evidence=["plugin", key, name])
+        if state != "yes" or path is None:
+            continue
+        servers, readable = _read_json(path / ".mcp.json")
+        complete &= readable
+        manifest, readable = _read_json(path / ".claude-plugin" / "plugin.json")
+        complete &= readable
+        names = set(_names(servers.get("mcpServers") if isinstance(servers, Mapping) else None))
+        if isinstance(manifest, Mapping):
+            names |= set(_names(manifest.get("mcpServers")))
+        for name in sorted(names):
+            add(f"plugin_{short}_{name}", enabled="yes", approval="allowed", evidence=["plugin", key, name])
     return sorted(found.values(), key=lambda item: item["id"]), complete
 
 
 def configured_codex(*, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
                      classes: Mapping[str, str]) -> tuple[list[dict], bool]:
-    """(entries, complete) from `[mcp_servers.<name>]` in the child's CODEX_HOME/config.toml (names and flags)."""
+    """(entries, complete) from the child's Codex home settings and local plugin installations."""
     codex_home = pathlib.Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else home / ".codex"
     target = digest({"engine": "codex", "home": str(codex_home)})
-    path = codex_home / "config.toml"
-    try:
-        if path.stat().st_size > FILE_LIMIT:
-            return [], False
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return [], True
-    except (OSError, ValueError, UnicodeDecodeError):
+    data, readable = plugins_state.codex_config(codex_home)
+    if not readable:
         return [], False
     servers = data.get("mcp_servers")
     out = []
@@ -221,6 +193,10 @@ def configured_codex(*, env: Mapping[str, str], home: pathlib.Path, now: dt.date
                                  evidence=["codex", name, tool]))
             except ValueError:
                 continue
+    for plugin in plugins_state.codex(codex_home, data):
+        out.append(entry(f"plugin:{plugin.id}", "plugin", adapter="configured.codex", observed=now, target=target,
+                         installed="yes" if plugin.path is not None else "unknown",
+                         enabled="yes" if plugin.enabled else "no", evidence=["codex", plugin.id]))
     return out, True
 
 

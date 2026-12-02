@@ -1834,6 +1834,54 @@ class LeaseBindingTest(unittest.TestCase):
         self.assertEqual(sum(line == intent.FOOTER_MARKER for line in prompt.replace("\r\n", "\n").split("\n")), 1)
         self.assertLess(prompt.index("## Skills"), prompt.index(section))
 
+    def test_next_ui_run_sees_new_standalone_and_enabled_plugin_skills(self):
+        self.bind(scope="src")
+        repo = self.project.repo
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / "pricing.tsx").write_text("export const pricing = 1;\n", encoding="utf-8")
+        home = pathlib.Path(self.project.env["CODEX_HOME"])
+        claude = self.project.home / ".claude"
+
+        def write(path, body):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+
+        def skill(folder, name):
+            write(folder / name / "SKILL.md", f"---\nname: {name}\ndescription: UI work\n---\nInstructions.\n")
+
+        def picked():
+            prepared = self.prepare()
+            record = json.loads((pathlib.Path(prepared.run_dir) / "skills.json").read_text(encoding="utf-8"))
+            return {item["id"]: item for item in record["skills"]}
+
+        self.assertNotIn("visual-toolkit:visual-qa", picked())
+        skill(repo / ".agents" / "skills", "frontend")
+        plugin = home / "plugins" / "cache" / "sample" / "visual-toolkit" / "1.0.0"
+        write(plugin / ".codex-plugin" / "plugin.json",
+              json.dumps({"name": "visual-toolkit", "version": "1.0.0", "skills": "./instructions/"}))
+        skill(plugin / "instructions", "visual-qa")
+        write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = true\n')
+        unrelated = claude / "plugins" / "cache" / "sample" / "other" / "1.0.0"
+        skill(unrelated / "skills", "visual-qa")
+        write(claude / "settings.json", json.dumps({"enabledPlugins": {"other@sample": True}}))
+        write(claude / "plugins" / "installed_plugins.json", json.dumps({"plugins": {
+            "other@sample": [{"scope": "user", "installPath": str(unrelated)}],
+        }}))
+        candidates = picked()
+        self.assertEqual(set(candidates) & {"frontend", "visual-toolkit:visual-qa", "other:visual-qa"},
+                         {"frontend", "visual-toolkit:visual-qa"})
+        self.assertEqual(candidates["visual-toolkit:visual-qa"]["origin"], "plugin")
+        private_skill = plugin / "instructions" / "visual-qa" / "SKILL.md"
+        content = private_skill.read_text(encoding="utf-8")
+        write(private_skill, content.replace("description:", "disable-model-invocation: true\ndescription:"))
+        self.assertNotIn("visual-toolkit:visual-qa", picked())
+        write(private_skill, content)
+        write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = false\n')
+        self.assertNotIn("visual-toolkit:visual-qa", picked())
+        (repo / "src" / "pricing.tsx").unlink()
+        write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = true\n')
+        self.assertFalse(set(picked()) & {"frontend", "visual-toolkit:visual-qa"})
+
     def test_no_rerank_flag_and_packet_constraint(self):
         project = self.project
         (project.repo / ".oah" / "config.toml").write_text(

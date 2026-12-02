@@ -348,14 +348,19 @@ first line.
 required one refuses with `OAH_SKILL_NOT_DELIVERABLE(user-only)`. What it costs you: you run such a skill
 yourself.
 
-**Installed copies are named, not guessed.** oah reads installed skills from the project, its own kit cache, your
-user folders and the Claude plugins you installed, in that order, and the first copy of a name wins. When a skill
-chosen for the brief also exists elsewhere with different contents, the brief's notes name every copy with its
-origin and digest. Codex's plugin cache (`plugins/cache` under `CODEX_HOME`, else `~/.codex`) is read only with
-`[skills] codex_plugin_cache = true`. Its copies come last and are shown as `plugin-cache (not proof of enabled)`,
-because the cache also keeps plugins you turned off and old versions. What it costs you: a skill that lives only in
-Codex's plugin cache is not used until you turn the setting on, and even then oah cannot tell whether Codex has that
-plugin enabled.
+**The next managed call reads the current installation.** OAH checks project skills, its kit cache, user
+skills, and enabled plugins for the assigned Claude or Codex engine. The first copy of a skill ID wins.
+React and other web UI changes can select installed frontend and visual QA skills. Add a rule to
+`[skills].extra_rules` to use another installed skill for a particular kind of work. OAH records the
+selection and reasons in the run's `skills.json`. `oah skills plan` previews reviewed skill texts.
+
+**Plugin state is local to the engine profile.** Run `oah capabilities show --engine claude` or
+`oah capabilities show --engine codex` in the project with the Python source CLI. The output lists
+installation and enablement evidence. A Codex candidate needs an enabled configuration entry and a single
+identifiable local version. The opt-in `[skills] codex_plugin_cache` setting still exposes cached copies
+for inspection. Installation, selection and runtime use are separate observations. Supported Claude
+process runs record observed skill reads and MCP tool calls as described above. Codex and sessions
+opened directly rely on the engine's own activity record.
 
 ### Install a reviewed skill from Explore
 

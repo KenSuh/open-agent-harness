@@ -109,6 +109,42 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(inventory.child("codex", root=self.root, env={}, home=self.home, now=NOW,
                                          classes={})["completeness"], "partial")
 
+    def test_plugin_inventory_follows_the_engine_profile_and_local_installation(self):
+        from oah import skillsel
+        from oah.capabilities import inventory
+
+        codex = self.home / ".codex"
+        write(codex / "config.toml", '[plugins."one@market"]\nenabled = true\n'
+              '[plugins."off@market"]\nenabled = false\n[plugins."missing@market"]\nenabled = true\n')
+        for name in ("one", "off", "uncataloged"):
+            write(codex / "plugins" / "cache" / "market" / name / "1.0" / ".codex-plugin" / "plugin.json",
+                  {"name": name, "version": "1.0"})
+        claude_home(self.home, self.root)
+        foreign = self.home / ".claude" / "plugins" / "foreign"
+        write(foreign / ".mcp.json", {"mcpServers": {"foreign": {}}})
+        manifest = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        configs = json.loads(manifest.read_text(encoding="utf-8"))
+        configs["plugins"]["foreign@market"] = [{"scope": "local", "installPath": str(foreign),
+                                                  "projectPath": str(self.root.parent / "different")}]
+        write(manifest, configs)
+        write(self.root / ".claude" / "settings.local.json", {"enabledPlugins": {"foreign@market": True, "good@market": False}})
+
+        def plugins(engine):
+            return {entry["id"]: (entry["installed"], entry["enabled"], entry["callability"])
+                    for entry in inventory.child(engine, root=self.root, env={}, home=self.home, now=NOW,
+                                                 classes={})["entries"] if entry["kind"] == "plugin"}
+
+        self.assertEqual(plugins("claude"), {"plugin:good": ("yes", "no", "unknown"),
+                                            "plugin:off": ("yes", "no", "unknown")})
+        self.assertEqual(plugins("codex"), {"plugin:one@market": ("yes", "yes", "unknown"),
+                                           "plugin:off@market": ("yes", "no", "unknown"),
+                                           "plugin:missing@market": ("unknown", "yes", "unknown")})
+        write(codex / "plugins" / "cache" / "market" / "one" / "2.0" / ".codex-plugin" / "plugin.json",
+              {"name": "one", "version": "2.0"})
+        self.assertEqual(plugins("codex")["plugin:one@market"], ("unknown", "yes", "unknown"))
+        self.assertEqual([root for root in skillsel.default_roots(self.root, home=self.home, env={}, engine="codex")
+                          if root.origin == "plugin"], [])
+
     def test_parent_inventory_is_validated_and_same_short_names_stay_distinct(self):
         from oah.capabilities import CapabilityRefused, inventory
 

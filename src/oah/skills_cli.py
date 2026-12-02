@@ -494,12 +494,12 @@ def _design_record(info: RepoInfo, ref: str) -> dict:
     return _design_snapshot(info, ref)[0]
 
 
-def _roots(info: RepoInfo, state: pathlib.Path, settings: Mapping) -> list:
+def _roots(info: RepoInfo, state: pathlib.Path, settings: Mapping, *, engine: str | None = None) -> list:
     from oah import skillsel
 
     kit = skillsel.kit_roots(state, pins=settings["pins"])
     return skillsel.default_roots(info.root, home=skillsel.home_of(os.environ), env=os.environ, kit_cache=kit,
-                                  codex_plugin_cache=settings["codex_plugin_cache"])
+                                  codex_plugin_cache=settings["codex_plugin_cache"], engine=engine)
 
 
 def _search_advisor(info: RepoInfo, state: pathlib.Path, admitted):
@@ -675,7 +675,7 @@ def _find_task(args: argparse.Namespace, info: RepoInfo, state: pathlib.Path, se
                             stage=args.design_stage, check=args.check)]
     else:
         needs = tasks.derive(basis, dispatch_stage=args.dispatch_stage, policy=policy)
-    roots = _roots(info, state, settings)
+    roots = _roots(info, state, settings, engine=args.engine)
     try:
         pack = call.admit_task_discovery(call.CallRequest(engine=args.engine, stage=args.dispatch_stage, task=args.task),
             needs, root=info.root, state_dir=state, env=os.environ, query_file=args.needs)
@@ -955,7 +955,7 @@ def _plan(args: argparse.Namespace) -> int:
         raise Refused("OAH_SKILLS_USAGE", f"task {args.task} has no active lease; start it before planning")
     judged = lease_design(holder, state)
     settings, found_settings = _discovery_settings(info)
-    roots = _roots(info, state, settings)
+    roots = _roots(info, state, settings, engine=args.engine)
     _holder, _judged, basis = _task_context(info, state, args.task)  # the needs the call would admit
     needs = call.task_needs(basis, stage=args.stage, policy=discovery.policy_digest(found_settings),
                             needs_file=args.skill_needs)

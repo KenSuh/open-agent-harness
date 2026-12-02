@@ -1127,10 +1127,11 @@ def _item_text(prompt: str, entry: Mapping) -> str | None:
     return "\n".join(lines[3:end]) + "\n"
 
 
-def environment_roots(root: pathlib.Path, state_dir: pathlib.Path, env: Mapping[str, str]) -> list:
+def environment_roots(root: pathlib.Path, state_dir: pathlib.Path, env: Mapping[str, str], *,
+                      engine: str | None = None) -> list:
     from oah import skillsel
 
     settings = skillsel.settings_for(root)
     kit = skillsel.kit_roots(state_dir, pins=settings["pins"])
     return skillsel.default_roots(root, home=skillsel.home_of(env), env=env, kit_cache=kit,
-                                  codex_plugin_cache=settings["codex_plugin_cache"])
+                                  codex_plugin_cache=settings["codex_plugin_cache"], engine=engine)
