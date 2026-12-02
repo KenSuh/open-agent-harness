@@ -1,4 +1,4 @@
-use super::{BAD_DATA, Problem, Session};
+use super::{BAD_DATA, Problem, STALE, Session};
 use crate::agents::{
     Probe, Resolution, Resolved, RunError, SystemProbe, antigravity, first_line, profile,
     resolve_agent_command,
@@ -163,16 +163,19 @@ impl Provider<'_> {
         &self.location.directory
     }
 
-    pub(super) fn selection_is_current(&self) -> bool {
+    pub(super) fn verify_selection(&self) -> Result<(), Problem> {
         if !project_scope_applies(self.agent) {
-            return true;
+            return Ok(());
         }
         match (self.location.selection, self.session.project_pin()) {
-            (None, None) => true,
-            (Some(selection), Some(current)) if selection == current.selection => current
-                .pin
-                .is_ok_and(|root| root.verify_selection().is_ok()),
-            _ => false,
+            (None, None) => Ok(()),
+            (Some(selection), Some(current)) if selection == current.selection => {
+                let root = current.pin.map_err(|_| Problem::Failed(
+                    "OAH cannot verify the open project for this plugin action. Open a different project and try again.",
+                ))?;
+                root.verify_selection().map_err(|_| STALE)
+            }
+            _ => Err(STALE),
         }
     }
 

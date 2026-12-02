@@ -228,6 +228,7 @@ fn a_repository_link_lists_its_skill_folders_and_explains_the_unusable_ones() {
     let found = fixture.discover("Acme/Skills.git", None).unwrap();
     assert_eq!(found.repo, REPO);
     assert_eq!(found.commit, COMMIT_A);
+    assert!(found.plugin_agents.is_empty());
     let mut candidates = found.candidates.clone();
     candidates.sort();
     assert_eq!(candidates, ["skills/notes", "skills/tidy"]);
@@ -258,6 +259,61 @@ fn a_repository_without_skills_lists_none() {
     let found = fixture.discover(REPO, None).unwrap();
     assert!(found.candidates.is_empty() && found.unavailable.is_empty());
     assert!(!found.incomplete && !found.limited);
+}
+
+#[test]
+fn a_pinned_tree_lists_plugin_providers_and_skills_without_extra_reads() {
+    let for_plugin = |recorded: Recorded| {
+        recorded
+            .file(".cursor-plugin/plugin.json", "{}")
+            .file(".github/plugin/marketplace.json", "{}")
+            .file(".claude-plugin/plugin.json", "{}")
+            .file(".claude-plugin/marketplace.json", "{}")
+            .file(".agents/plugins/marketplace.json", "{}")
+            .file(".codex-plugin/plugin.json", "{}")
+            .executable("gemini-extension.json", "{}")
+    };
+    for (tree, expected_skills) in [
+        (for_plugin(recorded(COMMIT_A)), &["skills/tidy"][..]),
+        (for_plugin(Recorded::new(REPO, COMMIT_A)), &[][..]),
+    ] {
+        let fixture = Fixture::new();
+        tree.script(&fixture.transport);
+        let found = fixture.discover(REPO, None).unwrap();
+        assert_eq!(found.candidates, expected_skills);
+        let wire = serde_json::to_value(found).unwrap();
+        assert_eq!(
+            wire["plugin_agents"],
+            serde_json::json!(["claude", "codex", "gemini", "copilot", "cursor"])
+        );
+        assert_eq!(
+            fixture.urls(),
+            [tree.commit_url(), tree.metadata_url(), tree.listing_url()]
+        );
+    }
+}
+
+#[test]
+fn generic_nested_and_non_regular_manifests_never_prove_a_plugin_provider() {
+    let fixture = Fixture::new();
+    let skills = recorded(COMMIT_A)
+        .file("plugin.json", "{}")
+        .file("nested/.codex-plugin/plugin.json", "{}")
+        .file("nested/gemini-extension.json", "{}")
+        .file(".github/plugin/Plugin.json", "{}")
+        .file(".claude-plugin/marketplace.json/child", "{}")
+        .symlink(".claude-plugin/plugin.json", "../plugin.json")
+        .submodule(".cursor-plugin/marketplace.json", COMMIT_B);
+    skills.script(&fixture.transport);
+    let found = fixture.discover(REPO, None).unwrap();
+    assert_eq!(found.candidates, ["skills/tidy"]);
+    assert!(found.plugin_agents.is_empty());
+    assert!(
+        serde_json::to_value(found)
+            .unwrap()
+            .get("plugin_agents")
+            .is_none()
+    );
 }
 
 #[test]

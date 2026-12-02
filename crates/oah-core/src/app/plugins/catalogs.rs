@@ -39,7 +39,9 @@ pub(super) fn gemini(provider: &Provider<'_>, installed: Vec<Entry>) -> Result<E
             continue;
         }
         let source = repo.https_url();
+        let repository = repo.as_str().to_owned();
         let mut entry = Entry::new(extension.full_name, name);
+        entry.repository = Some(repository);
         entry.target = source.clone();
         entry.row.source = Some(source);
         entry.row.version = extension

@@ -45,6 +45,10 @@ impl<'a> GitHubRepositoryName<'a> {
     pub fn https_url(self) -> String {
         format!("https://github.com/{}", self.0)
     }
+
+    pub(crate) const fn as_str(self) -> &'a str {
+        self.0
+    }
 }
 
 pub(crate) fn fetch(client: &Client<'_>) -> Result<Vec<GitHubRepositoryDto>, NetError> {

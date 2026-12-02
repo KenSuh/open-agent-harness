@@ -7,7 +7,7 @@
 
 use super::Ctx;
 use super::review::{ReviewFailed, named_reference, unsupported};
-use crate::dto::{DiscoverSkillsReq, SkillCandidatesDto, UnavailableSkillDto};
+use crate::dto::{AgentIdDto, DiscoverSkillsReq, SkillCandidatesDto, UnavailableSkillDto};
 use crate::error::{Coded, Error};
 use crate::net::Token;
 use crate::registry::github::GitHub;
@@ -70,6 +70,7 @@ pub fn discover_skills(ctx: &Ctx<'_>, req: DiscoverSkillsReq) -> Result<SkillCan
         repo,
         commit: listed.commit,
         candidates: Vec::new(),
+        plugin_agents: listed.plugin_agents.into_iter().map(AgentIdDto).collect(),
         unavailable: Vec::new(),
         incomplete: listed.truncated,
         limited: false,

@@ -12,6 +12,8 @@ pub struct PluginsInstalledReq {
 pub struct PluginsDiscoverReq {
     pub agent: AgentIdDto,
     pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +23,8 @@ pub struct PluginApplyReq {
     pub id: String,
     pub action: PluginAction,
     pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,6 +41,7 @@ pub enum PluginAction {
 #[serde(rename_all = "snake_case")]
 pub enum PluginInstallation {
     Configured,
+    Installed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

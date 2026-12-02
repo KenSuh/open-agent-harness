@@ -1,18 +1,26 @@
-use super::{BAD_DATA, Entry, Problem, Provider, Read, Session, part, provider, qualified};
+use super::{BAD_DATA, Entry, Problem, Provider, Read, STALE, Session, part, provider, qualified};
 use crate::config::AgentId;
 use crate::dto::{
     PluginAction as Action, PluginApplyDto, PluginApplyReq, PluginApplyStatus as Status,
 };
 use crate::net::trending::GitHubRepositoryName;
 
-const STALE: Problem = Problem::Failed(
-    "This plugin or its scope changed. Refresh the list and confirm the action again.",
-);
-
 pub fn plugin_apply(session: &Session, req: PluginApplyReq) -> PluginApplyDto {
     if !valid_id(&req) {
         return result(Status::Error, Some("The plugin target is invalid."));
     }
+    let repository = match req.repository.as_deref() {
+        Some(value) => match GitHubRepositoryName::parse(value) {
+            Some(repo) if req.action == Action::Install => Some(repo),
+            _ => {
+                return result(
+                    Status::Error,
+                    Some("The plugin repository is invalid for this action."),
+                );
+            }
+        },
+        None => None,
+    };
     if !req
         .revision
         .as_deref()
@@ -29,7 +37,9 @@ pub fn plugin_apply(session: &Session, req: PluginApplyReq) -> PluginApplyDto {
             Some("Another agent change is in progress."),
         );
     };
-    match provider::with_provider(session, req.agent.0, |provider| apply(provider, &req)) {
+    match provider::with_provider(session, req.agent.0, |provider| {
+        apply(provider, &req, repository)
+    }) {
         Ok(result) => result,
         Err(problem) => match problem {
             Problem::Unsupported(message) => result(Status::Unsupported, Some(message)),
@@ -53,12 +63,19 @@ fn valid_id(req: &PluginApplyReq) -> bool {
     }
 }
 
-fn apply(provider: &Provider<'_>, req: &PluginApplyReq) -> Result<PluginApplyDto, Problem> {
+fn apply(
+    provider: &Provider<'_>,
+    req: &PluginApplyReq,
+    repository: Option<GitHubRepositoryName<'_>>,
+) -> Result<PluginApplyDto, Problem> {
     let view = match req.action {
         Action::Install => Read::Catalog,
         Action::Enable | Action::Disable | Action::Update | Action::Remove => Read::Installed,
     };
-    let before = provider.read(view)?;
+    let before = match repository {
+        Some(repo) => provider.read_repository(repo, view)?,
+        None => provider.read(view)?,
+    };
     let entry = before
         .rows
         .iter()
@@ -69,13 +86,16 @@ fn apply(provider: &Provider<'_>, req: &PluginApplyReq) -> Result<PluginApplyDto
             "The selected agent does not offer that action for this plugin.",
         ));
     }
-    if entry.row.revision != req.revision || !provider.selection_is_current() {
+    if entry.row.revision != req.revision {
         return Err(STALE);
     }
+    provider.verify_selection()?;
     let args = arguments(provider.agent, entry, req.action)?;
-    let native = provider.apply(&args);
-    let after = provider.read(Read::Installed);
-    native?;
+    provider.apply(&args)?;
+    let after = match repository {
+        Some(repo) => provider.read_repository(repo, Read::Installed),
+        None => provider.read(Read::Installed),
+    };
     let after = after.map_err(|_| {
         Problem::Failed(
             "The command finished, but OAH could not verify the agent’s current plugin state.",
@@ -87,7 +107,10 @@ fn apply(provider: &Provider<'_>, req: &PluginApplyReq) -> Result<PluginApplyDto
     };
     let current = after.rows.iter().find(|item| item.row.id == native_id);
     let verified = match req.action {
-        Action::Install => current.is_some_and(|row| row.row.source == entry.row.source),
+        Action::Install => current.is_some_and(|row| match repository {
+            Some(repo) => row.matches_repository(repo),
+            None => row.row.source == entry.row.source,
+        }),
         Action::Remove => current.is_none() && after.notice.is_none(),
         Action::Enable => current.is_some_and(|row| row.row.enabled == Some(true)),
         Action::Disable => current.is_some_and(|row| row.row.enabled == Some(false)),
