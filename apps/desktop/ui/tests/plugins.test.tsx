@@ -46,6 +46,18 @@ describe("plugin management", () => {
     expect(t.calls).toContain("plugins_installed:codex");
   });
 
+  it("follows the roster when it arrives after the screen opened, until an agent is picked", async () => {
+    const t = createFakeTransport();
+    const roster = deferred<typeof t.agents>();
+    t.override.agentsList = () => roster.promise;
+    await mount(<App transport={t} />);
+    await click(button("Plugin Management"));
+    expect(pressed()).toBe("claude");
+    await emit(() => roster.resolve([sampleAgents.codexSignedOut, sampleAgents.cursorMissing]));
+    expect(pressed()).toBe("codex");
+    expect(t.calls).toContain("plugins_installed:codex");
+  });
+
   it("shows Ponytail from the Codex inventory with installation, enablement, version, source and scope as text", async () => {
     const t = withAgents();
     t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([ponytail]) : ready([]));

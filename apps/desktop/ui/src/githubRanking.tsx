@@ -140,6 +140,8 @@ function RankingRow({ repository, onOpen }: { repository: RepositoryDto; onOpen:
               event.preventDefault();
               onOpen(repository.full_name);
             }}
+            // A middle click would open the address inside the app window; the system browser is the only way out.
+            onAuxClick={(event) => event.preventDefault()}
           >
             <span translate="no">{owner}/</span>
             <strong translate="no">{name}</strong>

@@ -1872,6 +1872,18 @@ code {
   margin: 0;
 }
 
+.notice[data-list-state],
+.error-box[data-list-state] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+[data-list-state] > p {
+  margin: 0;
+}
+
 .ranking {
   display: flex;
   flex-direction: column;

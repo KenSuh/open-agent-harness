@@ -392,7 +392,9 @@ export function PluginManagement({
   onFindPlugins: (agent: AgentId) => void;
 }) {
   const { t, locale } = useI18n();
-  const [agent, setAgent] = useState<AgentId>(() => firstAgent(agents, initialAgent));
+  // Until the person picks one, the agent follows the roster: the first installed agent once the roster has loaded.
+  const [chosen, setAgent] = useState<AgentId | null>(initialAgent ?? null);
+  const agent = chosen ?? firstAgent(agents);
   const [reads, setReads] = useState<Partial<Record<AgentId, Read>>>({});
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState(false);
@@ -525,7 +527,8 @@ export function PluginDiscovery({
   onOpenManagement: (agent: AgentId) => void;
 }) {
   const t = useT();
-  const [agent, setAgent] = useState<AgentId>(() => firstAgent(agents, initialAgent));
+  const [chosen, setAgent] = useState<AgentId | null>(initialAgent ?? null);
+  const agent = chosen ?? firstAgent(agents);
   const [input, setInput] = useState("");
   const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; read: Read }>>>({});
   const tokens = useRef(0);
