@@ -1,7 +1,7 @@
 // 한국어: 영향 지도 실행 컨트롤 — 실행 상태를 프로젝트별로 따로 보관해 프로젝트를 바꿔도 결과가 섞이지 않게 하고, 지도 만들기·새로 고침과 선택형 Graphify 확인을 나눠 보여 준다.
 import { useEffect, useId, useRef, useSyncExternalStore } from "react";
-import type { ErrorDto, ImpactGraphState, ImpactMapAction, TaskId } from "./contract";
-import { CoreText, rich, useT, type MessageId } from "./i18n";
+import type { ErrorDto, ImpactGraphState, ImpactGraphSummaryDto, ImpactMapAction, ImpactMapFactsDto, ImpactMapRunDto, TaskId } from "./contract";
+import { CoreText, rich, useI18n, useT, type Locale, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 const GRAPH_STATUS: Record<ImpactGraphState, MessageId> = {
@@ -48,6 +48,13 @@ export interface MapRun {
   readonly message: MessageId | null;
   readonly problem: Problem | null;
   readonly graph: ImpactGraphState | null;
+  /** Counts of the verified Graphify file, kept only while `graph` is `available`. */
+  readonly graphSummary: ImpactGraphSummaryDto | null;
+  /**
+   * What the newest answer said about the stored map file: its actual build time and file count. `null` when that
+   * answer carried none (an older core, or no verified map); the time of a check never stands in for it.
+   */
+  readonly map: ImpactMapFactsDto | null;
   readonly result: MapResult | null;
   /** Counts the runs that ended in a way that may have changed what the cards say. */
   readonly settles: number;
@@ -62,9 +69,39 @@ const IDLE: MapRun = {
   message: null,
   problem: null,
   graph: null,
+  graphSummary: null,
+  map: null,
   result: null,
   settles: 0,
 };
+
+/**
+ * The graph state, its verified counts and the map facts an answer carries. An answer without facts (an older core,
+ * or no verified map) clears them, so an earlier answer's build time is never shown as this one's.
+ */
+function factsOf(data: ImpactMapRunDto): Partial<MapRun> {
+  return {
+    graph: data.graph,
+    graphSummary: data.graph === "available" && data.graph_summary ? data.graph_summary : null,
+    map: data.map ?? null,
+  };
+}
+
+/**
+ * "Last built …" for the stored map, in the reader's date and time, with its file count when core gave one (zero
+ * included). `null` without a stored build time: the time of a check is never shown in its place.
+ */
+export function mapBuiltText(map: ImpactMapFactsDto | null, locale: Locale, t: Translate): string | null {
+  if (!map?.updated_at) return null;
+  const at = new Date(map.updated_at);
+  if (Number.isNaN(at.getTime())) return null;
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(at);
+  if (map.files === null || map.files === undefined) return t("Last built {time}.", { time });
+  const files = new Intl.NumberFormat(locale).format(map.files);
+  return map.files === 1
+    ? t("Last built {time} · 1 file.", { time })
+    : t("Last built {time} · {files} files.", { time, files });
+}
 
 /** Every project's run, by project ID. One per app window; an answer is written to the project that asked. */
 export interface MapRuns {
@@ -217,7 +254,7 @@ export function startMapRun(
           const known = REFUSALS[event.data.refusal];
           const message: MessageId = known ?? "OAH could not complete the Impact Map operation.";
           end({
-            graph: event.data.graph,
+            ...factsOf(event.data),
             message: null,
             problem: {
               error: { code: event.data.refusal, message, hint: null },
@@ -227,7 +264,7 @@ export function startMapRun(
           return;
         }
         end({
-          graph: event.data.graph,
+          ...factsOf(event.data),
           problem: null,
           message: action === "status"
             ? "Checked the local map and graph."
@@ -279,7 +316,7 @@ export function ImpactMapActions({
   hasMap: boolean;
   onSettled: () => void;
 }) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const graphTitle = useId();
   const run = useMapRun(runs, projectId);
   const busy = run.action !== null;
@@ -340,6 +377,14 @@ export function ImpactMapActions({
           <p className="tool-optional-result" data-graph={run.graph}>
             {t(GRAPH_STATUS[run.graph])}
             {run.graph === "absent" ? " " + t("The Impact Map does not need one.") : ""}
+          </p>
+        ) : null}
+        {run.graph === "available" && run.graphSummary ? (
+          <p className="tool-optional-result" data-graph-summary>
+            {t("Verified graph: {nodes} nodes and {edges} edges.", {
+              nodes: new Intl.NumberFormat(locale).format(run.graphSummary.nodes),
+              edges: new Intl.NumberFormat(locale).format(run.graphSummary.edges),
+            })}
           </p>
         ) : null}
       </section>

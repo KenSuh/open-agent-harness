@@ -54,6 +54,8 @@ import type {
   WikiSearchReq,
   WikiIndexInput,
   WikiIndexReply,
+  WikiImportInput,
+  WikiImportReply,
   WorkflowDto,
   WorkflowProjectReq,
 } from "../contract";
@@ -126,6 +128,11 @@ export interface Transport {
   /** Applies the request exactly as the plan `plan_id` names showed it; `taskCancel` stops it before the next file. */
   startProjectWikiApply(req: WorkflowProjectReq<WikiApplyReq>, onEvent: (event: TaskEvent<WikiApplyDto>) => void): Promise<TaskId>;
   projectWikiSearch(req: WorkflowProjectReq<WikiSearchReq>): Promise<WikiSearchDto>;
+  /**
+   * One step of an existing-document import: list candidate files, preview a chosen batch (the only read of their
+   * text), prepare a text request for a chosen agent (nothing is sent), or write the previewed note once approved.
+   */
+  projectWikiImport(req: WorkflowProjectReq<WikiImportInput>): Promise<WikiImportReply>;
   /** One Jev action of one project (consent, device key, connection check). Only a `store-key` input carries a key; no answer can. */
   projectJevAction(req: JevActionReq): Promise<JevReply>;
   deviceJevAction(input: JevDeviceInput): Promise<JevDeviceReply>;

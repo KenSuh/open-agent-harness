@@ -41,6 +41,9 @@ import type {
   WikiSearchReq,
   WikiIndexInput,
   WikiIndexReply,
+  WikiImportInput,
+  WikiImportReply,
+  WikiImportRow,
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
@@ -100,6 +103,50 @@ export const sampleWiki = {
   applySettingsStale: wikiApplySettingsStale as WikiApplyDto,
   search: wikiSearch as WikiSearchDto,
 };
+
+/** Synthetic candidate documents of the fake project: three Markdown and text files, a quick complete scan. */
+export const sampleImportPaths = ["README.md", "docs/design.md", "notes/meeting.txt"];
+
+/** A local preview row for one path: its file name as the title and its first folder as the topic. */
+export function sampleImportRow(path: string, topic?: string): WikiImportRow {
+  const parts = path.split("/");
+  return {
+    path,
+    title: parts[parts.length - 1]!.replace(/\.[^.]+$/, ""),
+    topic: topic ?? (parts.length > 1 ? parts[0]! : "Project"),
+    summary: `Summary of ${path}.`,
+  };
+}
+
+/** What a synthetic core answers for one import step; the plan ID names the paths and the draft it was made from. */
+export function sampleImportReply(project_id: string, input: WikiImportInput): WikiImportReply {
+  switch (input.action) {
+    case "scan":
+      return {
+        project_id,
+        action: "scan",
+        folder: input.folder ?? null,
+        paths: sampleImportPaths.filter((path) => !input.folder || path.startsWith(`${input.folder}/`)),
+        truncated: false,
+        batch_limit: 24,
+        needs_selection: false,
+      };
+    case "plan":
+      return {
+        project_id,
+        action: "plan",
+        plan_id: `import:${JSON.stringify([input.paths, input.draft ?? null])}`,
+        note_path: "docs/wiki/source-documents-1.md",
+        index_path: "docs/wiki/index.md",
+        rows: input.paths.map((path) => sampleImportRow(path)),
+        already_imported: false,
+      };
+    case "agent-request":
+      return { project_id, action: "agent-request", agent: input.agent, prompt: `Organize ${input.paths.length} excerpts. Reply with JSON.` };
+    case "apply":
+      return { project_id, action: "apply", note_path: "docs/wiki/source-documents-1.md", index_path: "docs/wiki/index.md", count: input.paths.length, changed: true };
+  }
+}
 
 /** The saved settings the fake plans from: a current-format file that gives only the wiki folder. */
 export const sampleToolSettings: ProjectToolsSettingsDto = {
@@ -260,6 +307,8 @@ export interface FakeTransport extends Transport {
   wikiPlanRequests: WorkflowProjectReq<WikiActionReq>[];
   wikiApplyRequests: WorkflowProjectReq<WikiApplyReq>[];
   wikiSearchRequests: WorkflowProjectReq<WikiSearchReq>[];
+  /** Every `project_wiki_import` request, in order. */
+  wikiImportRequests: WorkflowProjectReq<WikiImportInput>[];
   /** Sends an event to the channel of the wiki apply start at `index` (default: the newest). */
   emitWikiApply(event: TaskEvent<WikiApplyDto>, index?: number): void;
   /** Sends an event to the channel of the review start at `index` (default: the newest). */
@@ -686,6 +735,12 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       return `wiki-apply-${wikiSinks.length}`;
     },
     emitWikiApply: (event, index = wikiSinks.length - 1) => wikiSinks[index]?.(event),
+    wikiImportRequests: [],
+    async projectWikiImport(req) {
+      fake.calls.push(`project_wiki_import:${req.input.action}`);
+      fake.wikiImportRequests.push(req);
+      return fake.override.projectWikiImport ? fake.override.projectWikiImport(req) : sampleImportReply(req.project_id, req.input);
+    },
     async projectWikiSearch(req) {
       fake.calls.push("project_wiki_search");
       fake.wikiSearchRequests.push(req);

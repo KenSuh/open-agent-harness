@@ -555,7 +555,69 @@ export interface ImpactMapRunDto {
   changed: boolean;
   graph: ImpactGraphState | null;
   refusal: string | null;
+  /**
+   * What the checked local map file says about itself: when it was last actually built (RFC 3339) and how many files
+   * it covers. Absent from an older core, and `null` when no verified map is stored; never the time of a check.
+   */
+  map?: ImpactMapFactsDto | null;
+  /** Node and edge counts of the bounded, verified Graphify file; only with `graph: "available"`. */
+  graph_summary?: ImpactGraphSummaryDto | null;
 }
+
+export interface ImpactMapFactsDto {
+  updated_at: string | null;
+  files: number | null;
+}
+
+export interface ImpactGraphSummaryDto {
+  nodes: number;
+  edges: number;
+}
+
+/**
+ * Existing-document import: `project_wiki_import` (core `dto::wiki_import`). Takes `WorkflowProjectReq<WikiImportInput>`.
+ * `folder` is project-relative; leaving it out or `null` scans the whole project. Only `plan` reads document text,
+ * only `apply` with `approved: true` writes, and `agent-request` returns text without sending or starting anything.
+ */
+export type WikiImportInput =
+  | { action: "scan"; folder?: string | null }
+  | { action: "plan"; folder?: string | null; paths: string[]; draft?: string | null }
+  | { action: "agent-request"; folder?: string | null; paths: string[]; plan_id: string; agent: AgentId; approved: boolean }
+  | { action: "apply"; folder?: string | null; paths: string[]; draft?: string | null; plan_id: string; approved: boolean };
+
+/** One original document of a preview: its project-relative path, title, topic and summary, all plain text. */
+export interface WikiImportRow {
+  path: string;
+  title: string;
+  topic: string;
+  summary: string;
+}
+
+export type WikiImportScanReply = {
+  action: "scan";
+  folder: string | null;
+  paths: string[];
+  truncated: boolean;
+  batch_limit: number;
+  needs_selection: boolean;
+};
+export type WikiImportPlanReply = {
+  action: "plan";
+  plan_id: string;
+  note_path: string;
+  index_path: string;
+  rows: WikiImportRow[];
+  already_imported: boolean;
+};
+export type WikiImportAgentReply = { action: "agent-request"; agent: AgentId; prompt: string };
+export type WikiImportApplyReply = { action: "apply"; note_path: string; index_path: string; count: number; changed: boolean };
+
+export type WikiImportReply = { project_id: string } & (
+  | WikiImportScanReply
+  | WikiImportPlanReply
+  | WikiImportAgentReply
+  | WikiImportApplyReply
+);
 
 /**
  * Project tool settings: `project_tools_plan` and `project_tools_apply` (core `config::tools`).

@@ -1,7 +1,7 @@
 // 한국어: 프로젝트 준비 화면 — 위키, 그다음 영향 지도의 두 단계를 차례대로 글 상태와 필요한 행동 하나로 보이고, 다른 화면에서는 제목 표시줄의 짧은 상태 단추로 이 화면에 온다.
 import { useRef, useSyncExternalStore } from "react";
-import { CoreText, useT, type MessageId, type Translate } from "./i18n";
-import { cancelMapRun, useMapRun, type MapRuns } from "./project-impact-map";
+import { CoreText, useI18n, useT, type MessageId, type Translate } from "./i18n";
+import { cancelMapRun, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
 import { overallOf, type MapNote, type Overall, type Preparation, type ProjectSetup, type StepStatus, type WikiNote } from "./projectSetup";
 import type { Transport } from "./transport/types";
 
@@ -138,7 +138,7 @@ export function ProjectPreparation({
   onPrepare: () => void;
   onOpenWiki: () => void;
 }) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const prep = usePreparation(setup, projectId);
   const mapRun = useMapRun(runs, projectId);
   const root = useRef<HTMLElement>(null);
@@ -154,6 +154,8 @@ export function ProjectPreparation({
   const mapDetail = prep ? mapText(prep, t, mapRun.action === "refresh" ? mapRun.message : null) : t("Starts after the wiki step.");
   const wikiError = prep?.wiki.error ?? null;
   const mapError = prep && prep.map.note !== "refused" ? prep.map.error : null;
+  // The stored map's own build time, as core verified it; hidden while a Build or Refresh may replace it.
+  const mapBuilt = mapRun.action === "refresh" ? null : mapBuiltText(mapRun.map, locale, t);
 
   let wikiAction: { label: MessageId; run: () => void; quiet?: boolean } | null = null;
   if (prep && prep.wiki.status === "attention") {
@@ -226,6 +228,7 @@ export function ProjectPreparation({
               <strong>{t("Impact Map")}</strong> <span className="prep-step-status">{t(STATUS[mapStatus])}</span>
             </p>
             <p className="prep-step-detail">{mapDetail}</p>
+            {mapBuilt ? <p className="prep-step-meta muted" data-map-built>{mapBuilt}</p> : null}
             {mapError ? (
               <p className="prep-step-error">
                 <span translate="no">{mapError.code}</span>: <CoreText text={mapError.message} />

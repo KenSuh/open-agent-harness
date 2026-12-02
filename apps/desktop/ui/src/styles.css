@@ -2207,3 +2207,161 @@ code {
     justify-self: start;
   }
 }
+
+/* Existing-document import: an optional disclosure below the two preparation steps, in the same surface. */
+.wiki-import {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.wiki-import > .muted {
+  margin: 0;
+}
+
+.wiki-import-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.wiki-import-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.wiki-import-head button {
+  margin-left: auto;
+}
+
+.wiki-import-body,
+.wiki-import-selection,
+.wiki-import-preview,
+.wiki-import-result,
+.wiki-import-handoff,
+.wiki-import-agent-body {
+  display: grid;
+  gap: 8px;
+}
+
+.wiki-import-body h3,
+.wiki-import-body h4,
+.wiki-import-body p {
+  margin: 0;
+}
+
+.wiki-import-body h3 {
+  font-size: 14px;
+}
+
+.wiki-import-body h3:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.wiki-import-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.wiki-import-scope input {
+  min-width: 12rem;
+}
+
+.wiki-import-list {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wiki-import-list ul,
+.wiki-import-group ul,
+.wiki-import-facts {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.wiki-import-list ul {
+  max-height: 16rem;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.wiki-import-list code,
+.wiki-import-group code,
+.wiki-import-facts code {
+  overflow-wrap: anywhere;
+}
+
+.wiki-import-groups {
+  display: grid;
+  gap: 8px;
+}
+
+.wiki-import-group {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.wiki-import-group h4 {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.wiki-import-agent {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.wiki-import-disclosure {
+  justify-self: start;
+}
+
+.wiki-import-disclosure::before {
+  content: "▸ ";
+}
+
+.wiki-import-disclosure[aria-expanded="true"]::before {
+  content: "▾ ";
+}
+
+.wiki-import-handoff fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.wiki-import-handoff textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.wiki-import-problem p {
+  margin: 0 0 6px;
+}
+
+.prep-step-meta {
+  margin: 0;
+  font-size: 12px;
+}

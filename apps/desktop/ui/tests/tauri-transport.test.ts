@@ -88,6 +88,25 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     expect(received).toEqual([{ event: "cancelled" }]);
   });
 
+  it("calls project_wiki_import with the project id and the tagged input under req", async () => {
+    const reply = { project_id: "p1", action: "scan", folder: null, paths: ["README.md"], truncated: false, batch_limit: 24, needs_selection: false };
+    invoke.mockResolvedValue(reply);
+    const t = createTauriTransport();
+    const scan = { project_id: "p1", input: { action: "scan" as const, folder: null } };
+    const apply = {
+      project_id: "p1",
+      input: { action: "apply" as const, folder: "docs", paths: ["docs/a.md"], draft: null, plan_id: "sha256:abc", approved: true },
+    };
+    expect(await t.projectWikiImport(scan)).toEqual(reply);
+    await t.projectWikiImport(apply);
+    expect(invoke.mock.calls).toEqual([
+      ["project_wiki_import", { req: scan }],
+      ["project_wiki_import", { req: apply }],
+    ]);
+    invoke.mockRejectedValue({ code: "OAH_WIKI_IMPORT_INVALID", message: "no", hint: null });
+    await expect(t.projectWikiImport(scan)).rejects.toEqual({ code: "OAH_WIKI_IMPORT_INVALID", message: "no", hint: null });
+  });
+
   it("calls the exact M1-S1 command names with a single req argument", async () => {
     invoke.mockResolvedValue(null);
     const t = createTauriTransport();

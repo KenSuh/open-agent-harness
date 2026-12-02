@@ -25,8 +25,9 @@ import { JevControls } from "./jev-controls";
 import { ProjectWikiIndex } from "./project-wiki-index";
 import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project-tools-settings";
 import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
-import { ImpactMapActions, useMapRun, type MapRuns } from "./project-impact-map";
+import { ImpactMapActions, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
 import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
+import { ProjectWikiImport } from "./project-wiki-import";
 import type { ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
 
@@ -1082,7 +1083,12 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     : announcement.kind === "text"
       ? announcement.text
       : `${t("Checked again.")} ${announcement.tools.map((tool) => `${loose(tool.name)}: ${loose(tool.status)}`).join(" ")}`;
-  const mapChecked = mapRun.result
+  const mapBuilt = mapBuiltText(mapRun.map, locale, t);
+  // The import needs the wiki in place: this session's preparation found it, or the Project Wiki card did.
+  const wikiReady = prep?.wiki.status === "done" || tools.value?.tools.some((tool) => tool.id === "wiki" && tool.state === "found") === true;
+  const mapChecked = mapRun.result && mapBuilt
+    ? `${t(mapRun.result.changed ? "The Impact Map was built for this checkout." : "The Impact Map was already current. Nothing was rebuilt.")} ${mapBuilt}`
+    : mapRun.result
     ? t(mapRun.result.changed
         ? "The Impact Map was built for this checkout at {time}."
         : "The Impact Map was checked at {time}. It was already current for this checkout.", {
@@ -1101,6 +1107,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       onPrepare={onPrepare}
       onOpenWiki={openWikiFromPrep}
     />
+    <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} />
     <section className="project-tools" ref={root} aria-labelledby="project-tools-title">
       <details
         className="project-tools-more"
