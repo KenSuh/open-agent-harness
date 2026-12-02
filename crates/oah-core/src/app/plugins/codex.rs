@@ -90,7 +90,7 @@ pub(super) fn read(provider: &Provider<'_>, view: Read) -> Result<Entries, Probl
                 notice: incomplete.then_some(LOCAL_NOTICE),
             })
         }
-        Err(TIMEOUT) => local_markets(provider, args, view),
+        Err(TIMEOUT) => local_markets(provider, &args, view),
         Err(error) => Err(error),
     }
 }
@@ -101,7 +101,20 @@ pub(super) fn repository(
     view: Read,
 ) -> Result<Entries, Problem> {
     let (args, timeout) = list_args(view);
-    let (list, incomplete) = listing(provider, &args, timeout)?;
+    let (list, incomplete) = match listing(provider, &args, timeout) {
+        Err(TIMEOUT) if view == Read::Installed => {
+            let matches = local_markets(provider, &args, view)?.matching(repo, view);
+            return if matches.rows.is_empty() {
+                Err(TIMEOUT)
+            } else {
+                Ok(matches)
+            };
+        }
+        result => result?,
+    };
+    if incomplete && view == Read::Installed {
+        return Err(Problem::Failed(LOCAL_NOTICE));
+    }
     let catalog = if view == Read::Catalog && !incomplete {
         let installed_ids = list
             .installed
@@ -128,7 +141,7 @@ pub(super) fn repository(
     Ok(matches)
 }
 
-fn local_markets(provider: &Provider<'_>, args: Vec<&str>, view: Read) -> Result<Entries, Problem> {
+fn local_markets(provider: &Provider<'_>, args: &[&str], view: Read) -> Result<Entries, Problem> {
     let deadline = Instant::now() + LOCAL_BUDGET;
     let markets: Markets = provider.json_output(
         &["plugin", "marketplace", "list", "--json"],
@@ -140,6 +153,9 @@ fn local_markets(provider: &Provider<'_>, args: Vec<&str>, view: Read) -> Result
         .iter()
         .map(|market| market.name.as_str())
         .collect();
+    if names.len() != markets.marketplaces.len() {
+        return Err(BAD_DATA);
+    }
     if names.len() > 16 {
         return Err(TIMEOUT);
     }
@@ -152,10 +168,20 @@ fn local_markets(provider: &Provider<'_>, args: Vec<&str>, view: Read) -> Result
         if remaining.is_zero() {
             return Err(TIMEOUT);
         }
-        let mut market_args = args.clone();
+        let mut market_args = args.to_vec();
         market_args.extend(["--marketplace", name]);
-        let list = provider.json_output(&market_args, remaining, false)?;
-        rows.extend(entries(provider, list, view)?);
+        let (list, incomplete) = listing(provider, &market_args, remaining)?;
+        if incomplete {
+            return Err(Problem::Failed(LOCAL_NOTICE));
+        }
+        let market_rows = entries(provider, list, view)?;
+        if market_rows
+            .iter()
+            .any(|entry| entry.row.source.as_deref() != Some(name))
+        {
+            return Err(BAD_DATA);
+        }
+        rows.extend(market_rows);
     }
     if rows.is_empty() {
         return Err(TIMEOUT);

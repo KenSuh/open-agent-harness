@@ -5,7 +5,7 @@ use oah_core::dto::{
     PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
 };
 use oah_core::paths::Env;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
@@ -323,4 +323,117 @@ esac
     );
     assert!(found.plugins[0].actions.is_empty());
     assert!(found.plugins[0].revision.is_none());
+}
+
+fn codex_scoped_install_with_stalled_registry(
+    local_plugin: Value,
+    marketplace: &str,
+    incomplete: bool,
+) -> PluginApplyStatus {
+    let replica = Replica::new(
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf 'codex-cli 0.172.0\n' ;;
+    'plugin list --json --available') /bin/cat "$CODEX_HOME/native.json" ;;
+    'plugin add ponytail@ponytail') /bin/cp "$CODEX_HOME/after.json" "$CODEX_HOME/local.json" ;;
+    'plugin list --json') exec /bin/sleep 60 ;;
+    'plugin marketplace list --json') /bin/cat "$CODEX_HOME/markets.json" ;;
+    'plugin list --json --marketplace '*)
+        if [ -f "$CODEX_HOME/incomplete" ]; then
+            printf 'Warning: failed to list remote marketplace plugins\n' >&2
+        fi
+        /bin/cat "$CODEX_HOME/local.json" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut candidate = codex_local_plugin("ponytail", "https://github.com/example/ponytail");
+    candidate["installed"] = json!(false);
+    replica.native(&json!({"installed":[],"available":[candidate]}).to_string());
+    fs::write(
+        replica.profile.join("markets.json"),
+        json!({"marketplaces":[{"name":marketplace}]}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        replica.profile.join("after.json"),
+        json!({"installed":[local_plugin],"available":[]}).to_string(),
+    )
+    .unwrap();
+    if incomplete {
+        fs::write(replica.profile.join("incomplete"), "").unwrap();
+    }
+    let agent = AgentIdDto(AgentId::Codex);
+    let repository = Some("example/ponytail".to_owned());
+    let result = plugins_discover(
+        &replica.session,
+        PluginsDiscoverReq {
+            agent,
+            query: String::new(),
+            repository: repository.clone(),
+        },
+    );
+    let [candidate] = result.plugins.as_slice() else {
+        panic!("expected the scoped candidate before the timeout: {result:?}");
+    };
+    let result = plugin_apply(
+        &replica.session,
+        PluginApplyReq {
+            agent,
+            id: candidate.id.clone(),
+            action: PluginAction::Install,
+            revision: candidate.revision.clone(),
+            repository,
+        },
+    );
+    assert!(replica.profile.join("local.json").exists());
+    result.status
+}
+
+fn codex_local_plugin(name: &str, url: &str) -> Value {
+    json!({
+        "pluginId":format!("{name}@ponytail"), "name":name, "marketplaceName":"ponytail",
+        "installed":true, "enabled":true, "installPolicy":"AVAILABLE",
+        "source":{"source":"git","url":url}
+    })
+}
+
+#[test]
+fn codex_repository_install_uses_local_read_back_after_registry_timeout() {
+    let installed = codex_local_plugin("ponytail", "https://github.com/example/ponytail.git");
+    let status = codex_scoped_install_with_stalled_registry(installed, "ponytail", false);
+    assert_eq!(status, PluginApplyStatus::Applied);
+}
+
+#[test]
+fn codex_repository_install_rejects_incomplete_or_unrelated_local_read_back() {
+    let exact = "https://github.com/example/ponytail.git";
+    for (name, url, market, incomplete) in [
+        (
+            "ponytail",
+            "https://github.com/other/ponytail.git",
+            "ponytail",
+            false,
+        ),
+        (
+            "ponytail",
+            "https://github.com/example/ponytail/tree/main",
+            "ponytail",
+            false,
+        ),
+        ("unrelated", exact, "ponytail", false),
+        ("ponytail", exact, "unrelated", false),
+        ("ponytail", exact, "ponytail", true),
+    ] {
+        let status = codex_scoped_install_with_stalled_registry(
+            codex_local_plugin(name, url),
+            market,
+            incomplete,
+        );
+        assert_eq!(
+            status,
+            PluginApplyStatus::Error,
+            "{name}, {url}, {market}, {incomplete}"
+        );
+    }
 }
