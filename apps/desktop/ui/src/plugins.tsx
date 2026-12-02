@@ -109,7 +109,14 @@ function Enabled({ enabled }: { enabled: boolean | null }) {
 
 type Pending = { readonly id: string; readonly action: PluginAction; readonly revision: string };
 /** A confirmation belongs to the agent and the project whose row opened it; it never shows or applies under another agent or project. */
-type BoundPending = Pending & { readonly agent: AgentId; readonly scope: string | null; readonly repository: string | null; readonly binding: string };
+type BoundPending = Pending & {
+  readonly agent: AgentId;
+  readonly scope: string | null;
+  readonly repository: string | null;
+  readonly binding: string;
+  /** The answer that showed the row; once it is replaced or withdrawn, the confirmation is gone with it. */
+  readonly answer: PluginListDto | null;
+};
 
 function PluginConfirm({
   plugin,
@@ -417,10 +424,23 @@ function ListState({
 
 /**
  * One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read.
- * `binding` names the exact selection the screen shows (one repository choice, the regular search, or the management list).
+ * `selection` names what the screen shows (one repository choice, the regular search, or the management list); together
+ * with the agent it forms the binding, so one agent's finished action never re-runs another agent's read.
  * A confirmation, the busy mark, the answer and the re-read belong to that binding and never show or run under another.
+ * Every finished write is reported to the window's `store`, even one whose selection or page is gone: this is the only
+ * place a plugin action is sent, so no screen can write without retiring what was read before.
  */
-function usePluginApply(transport: Transport, agent: AgentId, scope: string | null, after: () => void, repository: string | null = null, binding = "list") {
+function usePluginApply(
+  transport: Transport,
+  store: PluginAvailabilityStore,
+  agent: AgentId,
+  scope: string | null,
+  after: () => void,
+  repository: string | null = null,
+  selection = "list",
+  { answer = null, lapsed }: { answer?: PluginListDto | null; lapsed?: () => void } = {},
+) {
+  const binding = `${agent}:${selection}`;
   const [stored, setPending] = useState<BoundPending | null>(null);
   const [busyOn, setBusyOn] = useState<string | null>(null);
   const [storedOutcome, setOutcome] = useState<(Outcome & { readonly binding: string }) | null>(null);
@@ -431,7 +451,22 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
   const afterRef = useRef(after);
   afterRef.current = after;
   // A confirmation or answer from another project, repository choice or search never shows, even for the frame before the effect below clears it.
-  const pending = stored !== null && stored.agent === agent && stored.scope === scope && stored.repository === repository && stored.binding === binding ? stored : null;
+  const pending = stored !== null && stored.agent === agent && stored.scope === scope && stored.repository === repository && stored.binding === binding && stored.answer === answer ? stored : null;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const lapsedRef = useRef(lapsed);
+  lapsedRef.current = lapsed;
+  const withdrawn = stored !== null && stored.binding === binding && stored.answer !== answer;
+  useEffect(() => {
+    if (!withdrawn) return;
+    setPending(null);
+    lapsedRef.current?.();
+  }, [withdrawn]);
   const outcome = storedOutcome !== null && storedOutcome.binding === binding ? storedOutcome : null;
   const busy = busyOn === binding;
   useEffect(() => {
@@ -440,7 +475,7 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
   }, [scope, binding]);
   const ask = (next: Pending) => {
     setOutcome(null);
-    setPending({ ...next, agent, scope, repository, binding });
+    setPending({ ...next, agent, scope, repository, binding, answer });
   };
   const cancel = () => setPending(null);
   const confirm = (plugin: PluginDto) => {
@@ -459,8 +494,9 @@ function usePluginApply(transport: Transport, agent: AgentId, scope: string | nu
     ).finally(() => {
       setBusyOn((now) => (now === sent.binding ? null : now));
       setPending((now) => (now === sent ? null : now));
-      // The project or the repository choice changed while the agent worked: the new selection reads for itself, never a re-read of the old one.
-      if (current()) afterRef.current();
+      store.settled(sent.agent, sent.repository);
+      // The page, the project or the repository choice changed while the agent worked: the new selection reads for itself, never a re-read of the old one.
+      if (mounted.current && current()) afterRef.current();
     });
   };
   return { pending, busy, outcome, ask, cancel, confirm, clearOutcome: () => setOutcome(null) };
@@ -472,9 +508,12 @@ export function PluginManagement({
   agents,
   projectId,
   initialAgent,
+  pluginChecks,
   onFindPlugins,
 }: {
   transport: Transport;
+  /** The window's plugin store: actions settled here or on another screen retire the lists read before them. */
+  pluginChecks: PluginAvailabilityStore;
   agents: readonly AgentStatusDto[];
   /** The open project; plugin lists can differ per project, so a change reads the list again for the new one. */
   projectId: string | null;
@@ -485,11 +524,27 @@ export function PluginManagement({
   // Until the person picks one, the agent follows the roster: the first installed agent once the roster has loaded.
   const [chosen, setAgent] = useState<AgentId | null>(initialAgent ?? null);
   const agent = chosen ?? firstAgent(agents);
-  const [reads, setReads] = useState<Partial<Record<AgentId, Read>>>({});
+  const [reads, setReads] = useState<Partial<Record<AgentId, { stamp: number; read: Read }>>>({});
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState(false);
   const reread = () => setAttempt((n) => n + 1);
-  const apply = usePluginApply(transport, agent, projectId, reread);
+  usePluginAvailability(pluginChecks);
+  // A settled action of the agent on screen, begun here or elsewhere, drops its list and reads it again.
+  const acted = pluginChecks.actedAt(agent);
+  const found = reads[agent];
+  const read: Read = found !== undefined && pluginChecks.current(agent, found.stamp) ? found.read : { status: "loading" };
+  const rootRef = useRef<HTMLDivElement>(null);
+  // No re-read of its own after an action: the settled action retires the list, and the effect below reads it again.
+  const apply = usePluginApply(transport, pluginChecks, agent, projectId, () => {}, null, "list", {
+    answer: read.status === "ready" ? read.value : null,
+  });
+  const seenAction = useRef(acted);
+  useEffect(() => {
+    if (seenAction.current === acted) return;
+    seenAction.current = acted;
+    // The retired rows and any confirmation may have held focus; it goes to the chosen agent instead of the page.
+    if (document.activeElement === document.body) rootRef.current?.querySelector<HTMLButtonElement>('.agent-picker [aria-pressed="true"]')?.focus();
+  }, [acted]);
   const readScope = useRef(projectId);
 
   useEffect(() => {
@@ -497,26 +552,31 @@ export function PluginManagement({
     // Lists read under another project are dropped, not shown while the new one loads.
     const moved = readScope.current !== projectId;
     readScope.current = projectId;
+    const stamp = pluginChecks.stamp();
+    const keep = (next: Read) => setReads((previous) => ({ ...previous, [agent]: { stamp, read: next } }));
     setReading(true);
-    setReads((previous) => (moved ? { [agent]: { status: "loading" } } : previous[agent] ? previous : { ...previous, [agent]: { status: "loading" } }));
+    setReads((previous) => {
+      const earlier = moved ? undefined : previous[agent];
+      if (earlier !== undefined && pluginChecks.current(agent, earlier.stamp)) return previous;
+      return { ...(moved ? {} : previous), [agent]: { stamp, read: { status: "loading" } } };
+    });
     transport.pluginsInstalled({ agent }).then(
       (value) => {
         if (!current) return;
         setReading(false);
-        setReads((previous) => ({ ...previous, [agent]: { status: "ready", value, readAt: Date.now() } }));
+        keep({ status: "ready", value, readAt: Date.now() });
       },
       (error: unknown) => {
         if (!current) return;
         setReading(false);
-        setReads((previous) => ({ ...previous, [agent]: { status: "failed", error: toErrorDto(error) } }));
+        keep({ status: "failed", error: toErrorDto(error) });
       },
     );
     return () => {
       current = false;
     };
-  }, [transport, agent, attempt, projectId]);
+  }, [transport, agent, attempt, projectId, pluginChecks, acted]);
 
-  const read: Read = reads[agent] ?? { status: "loading" };
   const plugins = read.status === "ready" && read.value.status === "ready" ? read.value.plugins : [];
   const name = AGENT_LABELS[agent];
   const choose = (next: AgentId) => {
@@ -527,7 +587,7 @@ export function PluginManagement({
   };
 
   return (
-    <div className="installed plugins" data-agent={agent}>
+    <div className="installed plugins" data-agent={agent} ref={rootRef}>
       <div className="installed-controls">
         <p className="muted">{t("Plugins that each agent manages itself, read from the agent. Choose an agent.")}</p>
         <div className="plugin-actions">
@@ -638,7 +698,7 @@ export function PluginDiscovery({
   const agent = scope?.agent ?? chosen ?? firstAgent(agents);
   const repository = scope?.repository ?? null;
   const [input, setInput] = useState("");
-  const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; scope: string | null; read: Read }>>>({});
+  const [searches, setSearches] = useState<Partial<Record<AgentId, { query: string; scope: string | null; stamp: number; read: Read }>>>({});
   // The repository choice on screen and the project it was opened or last read under; the answer itself lives in pluginChecks.
   const [opened, setOpened] = useState<{ id: number; project: string | null } | null>(null);
   usePluginAvailability(pluginChecks);
@@ -649,6 +709,7 @@ export function PluginDiscovery({
   const tokens = useRef<Partial<Record<AgentId, number>>>({});
   const handledScope = useRef<number | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const hintId = useId();
   const scopeId = useId();
@@ -658,15 +719,16 @@ export function PluginDiscovery({
     const token = (tokens.current[target] ?? 0) + 1;
     tokens.current[target] = token;
     const scope = projectId;
+    const stamp = pluginChecks.stamp();
     // An answer is kept only while it is still the latest search of its agent and the project has not changed.
     const live = () => tokens.current[target] === token && scopeRef.current === scope;
-    setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "loading" } } }));
+    setSearches((previous) => ({ ...previous, [target]: { query, scope, stamp, read: { status: "loading" } } }));
     transport.pluginsDiscover({ agent: target, query }).then(
       (value) => {
-        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "ready", value, readAt: Date.now() } } }));
+        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, stamp, read: { status: "ready", value, readAt: Date.now() } } }));
       },
       (error: unknown) => {
-        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, read: { status: "failed", error: toErrorDto(error) } } }));
+        if (live()) setSearches((previous) => ({ ...previous, [target]: { query, scope, stamp, read: { status: "failed", error: toErrorDto(error) } } }));
       },
     );
   };
@@ -701,7 +763,8 @@ export function PluginDiscovery({
     headingRef.current?.focus();
   }, [scope, projectId, pluginChecks, transport]);
   const found = searches[agent];
-  const current = found !== undefined && found.scope === projectId ? found : undefined;
+  // A search begun before an action of its agent settled no longer counts, even when its answer arrives afterwards.
+  const current = found !== undefined && found.scope === projectId && pluginChecks.current(agent, found.stamp) ? found : undefined;
   // The answer of the choice on screen. Until the effect above records the opening, the choice belongs to the open project;
   // the stale notice is only for a choice opened or read under an earlier project.
   const openedProject = scope !== null && opened !== null && opened.id === scope.id ? opened.project : projectId;
@@ -716,14 +779,23 @@ export function PluginDiscovery({
   const bindingKey = scope !== null ? `scope:${scope.id}` : "search";
   const apply = usePluginApply(
     transport,
+    pluginChecks,
     agent,
     projectId,
     () => {
       if (scope !== null) readScoped(scope.id, scope.agent, scope.listing);
-      else if (current) search(agent, current.query);
+      // The action just retired this search; the one on screen runs again.
+      else if (found && found.scope === projectId) search(agent, found.query);
     },
     repository,
     bindingKey,
+    {
+      answer: scope !== null ? (check?.status === "answered" ? check.value : null) : current?.read.status === "ready" ? current.read.value : null,
+      // The confirmation held focus; when its row is withdrawn, focus goes to the result heading or the search field instead of the page.
+      lapsed: () => {
+        if (document.activeElement === document.body) (headingRef.current ?? inputRef.current)?.focus();
+      },
+    },
   );
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -850,6 +922,7 @@ export function PluginDiscovery({
         <label htmlFor={inputId}>{placed(t, "Search {agent}'s plugin catalog", { agent: name })}</label>
         <div className="review-form-row">
           <input
+            ref={inputRef}
             id={inputId}
             type="search"
             value={input}
