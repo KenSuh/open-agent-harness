@@ -142,8 +142,14 @@ where
         .build()
 }
 
+#[cfg(not(windows))]
 pub(crate) fn open_github_repository(name: GitHubRepositoryName<'_>) -> std::io::Result<()> {
     open_browser(&name.https_url())
+}
+
+#[cfg(windows)]
+pub(crate) fn open_github_repository(name: GitHubRepositoryName<'_>) -> std::io::Result<()> {
+    handoff_windows_repository(name, open_browser)
 }
 
 #[cfg(not(windows))]
@@ -257,24 +263,27 @@ fn shell_execute_result(code: isize) -> std::io::Result<()> {
     }
 }
 
-/// Dispatches a verified Windows install URL handoff to a named background worker thread so the
-/// WebView2 `NavigationStarting` callback cancels navigation and returns immediately.
+/// Windows browser handoffs require a fresh thread so an existing COM apartment cannot interfere.
 #[cfg(any(windows, test))]
-fn dispatch_windows_handoff<F>(target: CanonicalInstallUrl, runner: F) -> std::io::Result<()>
-where
-    F: FnOnce(CanonicalInstallUrl) -> std::io::Result<()> + Send + 'static,
-{
+fn dispatch_windows_handoff<T: Send + 'static>(
+    worker: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
     std::thread::Builder::new()
         .name("oah-open-browser".into())
-        .spawn(move || {
-            report_handoff_failure(runner(target));
-        })
-        .map(|_| ())
+        .spawn(worker)
 }
 
-/// Executes the Windows worker boundary for a verified `CanonicalInstallUrl`: performs checked
-/// NUL-terminated UTF-16 encoding inside the worker, requires STA COM setup before invoking
-/// `shell_exec`, and pairs COM cleanup exactly once with successful STA initialization.
+#[cfg(any(windows, test))]
+fn handoff_windows_repository(
+    name: GitHubRepositoryName<'_>,
+    open: impl FnOnce(&str) -> std::io::Result<()> + Send + 'static,
+) -> std::io::Result<()> {
+    let url = name.https_url();
+    dispatch_windows_handoff(move || open(&url))?
+        .join()
+        .map_err(|_| std::io::Error::other("browser handoff thread stopped"))?
+}
+
 #[cfg(any(windows, test))]
 fn run_windows_handoff_worker<I, U, S>(
     target: impl AsRef<str>,
@@ -301,7 +310,8 @@ where
 /// on an STA-initialized worker thread off the WebView2 navigation callback.
 #[cfg(windows)]
 fn open_in_browser(target: CanonicalInstallUrl) -> std::io::Result<()> {
-    dispatch_windows_handoff(target, |url| open_browser(url.as_str()))
+    dispatch_windows_handoff(move || report_handoff_failure(open_browser(target.as_str())))
+        .map(drop)
 }
 
 /// Runs `ShellExecuteW` on a dedicated Windows worker thread with checked UTF-16 encoding and
@@ -669,9 +679,9 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
 
         let allow = handle_navigation_for_os(true, &parsed, None, true, |target| {
-            dispatch_windows_handoff(target, move |worker_target| {
+            dispatch_windows_handoff(move || {
                 entered_tx
-                    .send((std::thread::current().id(), worker_target))
+                    .send((std::thread::current().id(), target))
                     .expect("worker notifies entry");
                 // Bounded wait so a regression to synchronous execution fails promptly instead of deadlocking.
                 let released = release_rx.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -685,6 +695,7 @@ mod tests {
                     ))
                 }
             })
+            .map(drop)
         });
 
         assert!(
@@ -711,6 +722,33 @@ mod tests {
                 .expect("worker finishes cleanly"),
             "worker must receive post-callback release before its bounded timeout"
         );
+    }
+
+    #[test]
+    fn windows_repository_handoff_uses_a_fresh_sta_and_returns_the_shell_result() {
+        let caller = std::thread::current().id();
+        let name = GitHubRepositoryName::parse("Owner/Repo.name").unwrap();
+        let expected = utf16_nul("https://github.com/Owner/Repo.name").unwrap();
+        let error = handoff_windows_repository(name, move |url| {
+            run_windows_handoff_worker(
+                url,
+                |flags| {
+                    assert_eq!(flags, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                    if std::thread::current().id() == caller {
+                        RPC_E_CHANGED_MODE
+                    } else {
+                        S_OK
+                    }
+                },
+                || {},
+                |wide| {
+                    assert_eq!(wide.as_slice(), expected.as_slice());
+                    5
+                },
+            )
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "ShellExecuteW failed with code 5");
     }
 
     #[test]

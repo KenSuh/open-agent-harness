@@ -2,8 +2,8 @@ use super::Shell;
 use oah_core::ErrorDto;
 use oah_core::app::{self, Session};
 use oah_core::dto::{
-    Empty, GitHubTrendingDto, OpenGitHubRepositoryReq, PluginApplyDto, PluginApplyReq,
-    PluginListDto, PluginsDiscoverReq, PluginsInstalledReq,
+    Empty, GitHubTrendingDto, GitHubTrendingReq, OpenGitHubRepositoryReq, PluginApplyDto,
+    PluginApplyReq, PluginListDto, PluginsDiscoverReq, PluginsInstalledReq,
 };
 use oah_core::net::trending::GitHubRepositoryName;
 use std::sync::Arc;
@@ -50,11 +50,10 @@ pub async fn plugin_apply(
 
 #[tauri::command]
 pub async fn github_trending(
-    req: Empty,
+    req: GitHubTrendingReq,
     shell: State<'_, Shell>,
 ) -> Result<GitHubTrendingDto, ErrorDto> {
-    let Empty {} = req;
-    run(shell, app::github_trending).await
+    run(shell, move |session| app::github_trending(session, req)).await
 }
 
 #[tauri::command]
@@ -85,6 +84,67 @@ fn open_failed() -> ErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn trending_ipc_defaults_to_cached_and_accepts_explicit_refresh() {
+        use oah_core::net::{RecordingTransport, Response};
+        use oah_core::paths::Env;
+        use serde_json::{Value, json};
+
+        let transport = Arc::new(RecordingTransport::new());
+        let url = "https://github.com/trending?since=daily";
+        transport.answer(url, Response::new(429, Vec::new()));
+        let env = Env::new(std::env::temp_dir()).unwrap();
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![github_trending])
+            .manage(Shell {
+                session: Arc::new(Session::with_transport(env, transport.clone())),
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let invoke = |req| {
+            tauri::test::get_ipc_response(
+                &view,
+                tauri::webview::InvokeRequest {
+                    cmd: "github_trending".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(json!({ "req": req })),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .unwrap()
+            .deserialize::<Value>()
+            .unwrap()
+        };
+
+        let unavailable = invoke(json!({}));
+        assert_eq!(unavailable["status"], "unavailable");
+        assert!(unavailable["next_refresh_at_ms"].is_number());
+        transport.answer(
+            url,
+            Response::new(200, "<main><div class='Box'><article class='Box-row'><h2><a href='/oah/core'>core</a></h2></article></div></main>"),
+        );
+        let cached = invoke(json!({}));
+        assert_eq!(cached["status"], "unavailable");
+        assert_eq!(transport.requests().len(), 1);
+        let refreshed = invoke(json!({ "force_refresh": true }));
+        assert_eq!(refreshed["repositories"][0]["full_name"], "oah/core");
+        assert_eq!(refreshed["status"], "live");
+        assert_eq!(transport.requests().len(), 2);
+    }
 
     #[test]
     fn untrusted_repository_values_are_refused_before_any_browser_handoff() {

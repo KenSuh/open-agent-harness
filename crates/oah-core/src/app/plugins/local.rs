@@ -112,7 +112,7 @@ fn gemini(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                     })
                 });
                 if matches!(metadata.kind.as_str(), "git" | "github-release") {
-                    entry.row.actions.push(PluginAction::Update);
+                    entry.offer_update_if_verifiable();
                 }
                 entry.receipt = provider.session.agent_update_key.hash_one((
                     &extension.id,
@@ -182,8 +182,8 @@ fn copilot(provider: &Provider<'_>) -> Result<Vec<Entry>, Problem> {
                     .row
                     .actions
                     .extend([PluginAction::Remove, toggle(plugin.enabled)]);
-                if plugin.source != "live" && entry.row.version.is_some() {
-                    entry.row.actions.push(PluginAction::Update);
+                if plugin.source != "live" {
+                    entry.offer_update_if_verifiable();
                 }
             } else if plugin.source == "builtin" {
                 entry.row.scope = Some("built-in".to_owned());

@@ -12,7 +12,8 @@ pub use actions::plugin_apply;
 use super::Session;
 use crate::config::AgentId;
 use crate::dto::{
-    PluginDto, PluginListDto, PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
+    PluginAction, PluginDto, PluginListDto, PluginListStatus, PluginsDiscoverReq,
+    PluginsInstalledReq,
 };
 use provider::Provider;
 use std::collections::HashSet;
@@ -82,6 +83,12 @@ impl Entry {
                 installation: None,
                 revision: None,
             },
+        }
+    }
+
+    fn offer_update_if_verifiable(&mut self) {
+        if self.row.version.is_some() || self.content_revision.is_some() {
+            self.row.actions.push(PluginAction::Update);
         }
     }
 }
