@@ -181,6 +181,7 @@ class SkillRoot:
     label: str
     plugin: str = ""
     only: tuple[str, ...] = ()  # when set, only these skill folders are read
+    switches: plugins_state.SkillSwitches = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +220,11 @@ def _read_skill(root: SkillRoot, folder: pathlib.Path) -> InstalledSkill | str |
         return f"OAH_SKILL_UNREADABLE: {label} is not UTF-8; save it as UTF-8 to use it"
     meta = parse_frontmatter(text)
     name = (meta.get("name") or folder.name).strip()
+    if root.switches:
+        path_selector = pathlib.Path(os.path.realpath(path))
+        enabled = next((on for selector, on in reversed(root.switches) if selector in (name, path_selector)), True)
+        if not enabled:
+            return None
     skill_id = f"{root.plugin}:{name}" if root.plugin else name
     return InstalledSkill(id=skill_id, name=name, description=meta.get("description", ""), path=path,
                           label=label, origin=root.origin, digest=hashlib.sha256(data).hexdigest()[:16],
@@ -377,6 +383,7 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
     if engine is None:
         return (roots + _plugin_roots(claude_home, home, repo_root)
                 + (_codex_cache_roots(codex_home, home, repo_root) if codex_plugin_cache else []))
+    switches: plugins_state.SkillSwitches = ()
     if engine == "claude":
         layers, readable = plugins_state.claude_settings(claude_home, repo_root)
         plugins, complete = plugins_state.claude(claude_home, repo_root, layers)
@@ -387,6 +394,7 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
         if not readable:
             return roots
         plugins = plugins_state.codex(codex_home, data)
+        switches = plugins_state.codex_skill_switches(data, codex_home, home)
     else:
         return roots
     for plugin in plugins:
@@ -395,7 +403,7 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
             names.setdefault(folder.parent, []).append(folder.name)
         roots.extend(SkillRoot(parent, "plugin", _label(parent, home, repo_root), plugin=plugin.name, only=tuple(children))
                      for parent, children in names.items())
-    return roots
+    return [replace(root, switches=switches) for root in roots] if switches else roots
 
 
 # Selecting ---------------------------------------------------------------------------------------
@@ -410,6 +418,14 @@ class SelectedSkill:
     digest: str
     reasons: tuple[str, ...]
     text: str | None = field(default=None, repr=False)
+
+
+def plugin_fingerprints(skills: Iterable[InstalledSkill | SelectedSkill]) -> tuple[str, ...]:
+    return tuple(
+        hashlib.sha256(json.dumps([skill.id, str(skill.path), os.path.realpath(skill.path), skill.digest])
+                       .encode("ascii")).hexdigest()
+        for skill in skills if skill.origin == "plugin"
+    )
 
 
 @dataclass(frozen=True)

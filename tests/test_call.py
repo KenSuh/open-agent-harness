@@ -1894,10 +1894,32 @@ class LeaseBindingTest(unittest.TestCase):
         result = call.execute(self.prepare(), base_env=self.project.env)
         self.assertEqual(result["status"], "finished", result)
         self.assertIn(guidance, self.project.recorded()["stdin"])
+        called = self.project.record.read_bytes()
+        prepared = call.Prepared.from_json(json.loads(json.dumps(self.prepare().to_json())))
         write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = false\n')
         self.assertNotIn("visual-toolkit:visual-qa", picked())
+        with self.assertRaisesRegex(EngineError, r"OAH_SKILL_NOT_DELIVERABLE\(changed\)"):
+            call.execute(prepared, base_env=self.project.env)
+        self.assertEqual(prepared.run.read()["status"], "refused")
+        self.assertEqual(self.project.record.read_bytes(), called)
+
+        enabled = '[plugins."visual-toolkit@sample"]\nenabled = true\n'
+        config = repo / ".oah" / "config.toml"
+        write(config, config.read_text(encoding="utf-8").replace('mode = "attach"', 'mode = "reference"'))
+        write(home / "config.toml", enabled)
+        prepared = self.prepare()
+        self.assertIn("visual-toolkit:visual-qa", self.prompt(prepared))
+        selected_file = plugin / "instructions" / "web" / "visual-qa" / "SKILL.md"
+        disabled_by_path = f'\n[[skills.config]]\npath = {json.dumps(str(selected_file))}\nenabled = false\n'
+        write(home / "config.toml", enabled + disabled_by_path)
+        self.assertNotIn("visual-toolkit:visual-qa", picked())
+        with self.assertRaisesRegex(EngineError, r"OAH_SKILL_NOT_DELIVERABLE\(changed\)"):
+            call.execute(prepared, base_env=self.project.env)
+        self.assertEqual(self.project.record.read_bytes(), called)
+        write(home / "config.toml", enabled + disabled_by_path + '\n[[skills.config]]\nname = "visual-qa"\nenabled = true\n')
+        self.assertIn("visual-toolkit:visual-qa", picked())
         (repo / "src" / "pricing.tsx").unlink()
-        write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = true\n')
+        write(home / "config.toml", enabled)
         self.assertFalse(set(picked()) & {"frontend", "visual-toolkit:visual-qa"})
 
     def test_no_rerank_flag_and_packet_constraint(self):

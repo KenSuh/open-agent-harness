@@ -16,6 +16,7 @@ SKILL_WALK_LIMIT = 10000
 SKILL_DEPTH = 6
 PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SCOPES = {"user": 0, "project": 1, "local": 2}
+SkillSwitches = tuple[tuple[str | pathlib.Path, bool], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +120,28 @@ def codex_config(home: pathlib.Path) -> tuple[dict[str, object], bool]:
     except (OSError, ValueError, RecursionError):
         pass
     return {}, False
+
+
+def codex_skill_switches(settings: Mapping[str, object], config: pathlib.Path, home: pathlib.Path) -> SkillSwitches:
+    table = settings.get("skills")
+    entries = table.get("config") if isinstance(table, Mapping) else None
+    if not isinstance(entries, list):
+        return ()
+    switches: list[tuple[str | pathlib.Path, bool]] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        enabled = entry.get("enabled")
+        if not isinstance(enabled, bool):
+            continue
+        name, path = entry.get("name"), entry.get("path")
+        if set(entry) == {"name", "enabled"} and isinstance(name, str) and name.strip():
+            switches.append((name.strip(), enabled))
+        elif set(entry) == {"path", "enabled"} and isinstance(path, str) and path.strip() and "\0" not in path:
+            relative = pathlib.Path(path)
+            absolute = home.joinpath(*relative.parts[1:]) if relative.parts[:1] == ("~",) else config / relative
+            switches.append((pathlib.Path(os.path.realpath(absolute)), enabled))
+    return tuple(switches)
 
 
 def _manifest(path: pathlib.Path, family: str) -> tuple[object, bool]:

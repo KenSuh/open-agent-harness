@@ -1134,6 +1134,21 @@ def prepared_e_digest(run) -> str | None:
         return saved["prepared_e"]["digest"]
 
 
+def _check_plugin_skills(prepared: Prepared, expected: object, env: Mapping[str, str]) -> None:
+    if expected is None:
+        return
+    if not isinstance(expected, (list, tuple)) or not all(
+            isinstance(item, str) and re.fullmatch("[a-f0-9]{64}", item) for item in expected):
+        raise ValueError("the prepared plugin skill fingerprints are malformed")
+    if expected:
+        root = pathlib.Path(prepared.cwd)
+        roots = skillsel.default_roots(root, home=skillsel.home_of(env), env=env, engine=prepared.engine)
+        installed = skillsel.installed([item for item in roots if item.origin == "plugin"])
+        if not set(expected).issubset(skillsel.plugin_fingerprints(installed.skills.values())):
+            raise EngineError("OAH_SKILL_NOT_DELIVERABLE(changed)", "a selected plugin skill is disabled, missing, "
+                              "or changed. Nothing was launched. Prepare the run again with oah call")
+
+
 def _check_e(prepared, holder, *, publication=None, native_record=None, env=None, before_spend=True,
              correction=False, frozen: FrozenCheck | None = None):
     from oah import skillpack
@@ -1174,6 +1189,7 @@ def _check_e(prepared, holder, *, publication=None, native_record=None, env=None
     boundary = "freeze" if publication is not None or correction else "settle" if native_record is not None else "launch"
     with boundaries.refusals(boundary):
         if publication is not None:
+            _check_plugin_skills(prepared, publication.plan.plugin_fingerprints, env)
             live = publication.e_prepared
             if prepared.e_digest is None and live is None:
                 check_absence(publication.plan.skills_record)
@@ -1188,6 +1204,8 @@ def _check_e(prepared, holder, *, publication=None, native_record=None, env=None
             saved = (frozen.skills if frozen is not None else records.run_json(
                 prepared.run, "skills.json", required=prepared.e_digest is not None,
                 parse=lambda data: skillpack.parse_record(data, required=prepared.e_digest is not None)))
+            if before_spend and saved is not None:
+                _check_plugin_skills(prepared, saved.get("plugin_fingerprints"), env)
             raw = (saved or {}).get("prepared_e")
             if prepared.e_digest is None and raw is None:
                 if (saved or {}).get("bundle") or records.present(prepared.run.path / "capabilities.json"):
@@ -2209,6 +2227,7 @@ class _CallPlan:
     prompt: str
     result_fields: dict
     skills_record: dict | None
+    plugin_fingerprints: tuple[str, ...] = ()
     stored_prompt: str | None = None
     initial_record: dict | None = None
     model_writes: tuple[tuple[pathlib.Path, str], ...] = ()
@@ -2870,6 +2889,7 @@ def _prepare(request: CallRequest, settings: Settings, *, root: pathlib.Path, st
         sealed = json.loads(inputs.snapshot.plan_json)
         sealed["prepared"] = Prepared.from_json(sealed["prepared"])
         sealed["model_writes"] = tuple((pathlib.Path(path), text) for path, text in sealed["model_writes"])
+        sealed["plugin_fingerprints"] = tuple(sealed["plugin_fingerprints"])
         inputs.plan = _CallPlan(**sealed)
         inputs.run = _CorrectionRun(id=run.id, task=run.task, path=run.path, record=dict(plan.initial_record))
         return plan.prepared
@@ -2942,6 +2962,9 @@ def _plan_prepare(request: CallRequest, settings: Settings, run: runs.Run, *, ro
     if _CORRECTION_INPUT_CHECK.get() is not None:
         result_fields = runs._correction_record(result_fields, runs.RESULT_FIELDS)
     skills_record = {"rerank": skills_rerank, **chosen.to_record()} if chosen is not None else None
+    plugin_fingerprints = skillsel.plugin_fingerprints(chosen.skills) if chosen is not None else ()
+    if skills_record is not None and plugin_fingerprints:
+        skills_record["plugin_fingerprints"] = list(plugin_fingerprints)
     if skill_pack is not None and skill_pack.bundle is not None and _CORRECTION_INPUT_CHECK.get() is None:
         skills_record = {**(skills_record or {}), "bundle": skill_pack.bundle}
         if skill_pack.advice is not None:
@@ -2982,7 +3005,8 @@ def _plan_prepare(request: CallRequest, settings: Settings, run: runs.Run, *, ro
                     cli_version=resolution.cli_version, warnings=tuple(warnings),
                     retain_worker_text=request.retain_worker_text,
                     e_digest=e_record["digest"] if e_record is not None else None)
-    return _CallPlan(prepared, text, result_fields, skills_record, stored_prompt=stored_prompt)
+    return _CallPlan(prepared, text, result_fields, skills_record, plugin_fingerprints=plugin_fingerprints,
+                     stored_prompt=stored_prompt)
 
 
 def _finish_prepare(request: CallRequest, settings: Settings, run: runs.Run, *, root: pathlib.Path,

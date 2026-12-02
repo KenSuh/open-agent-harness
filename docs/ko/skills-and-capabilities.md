@@ -310,6 +310,8 @@ Claude Code init 이벤트여야 한다. 세션 ID가 있고, 작업 디렉터�
 설치된 프런트엔드·시각 QA 스킬을 후보로 고른다. 다른 스킬을 작업 유형에 연결하려면
 `[skills].extra_rules`에 규칙을 추가한다. 실행 폴더의 `skills.json`에서 선택과 이유를 볼 수 있다.
 `oah skills plan`은 검토된 스킬 본문의 전달 계획을 보여준다.
+Codex 로컬 프로필의 `[[skills.config]]`에서 경로나 이름으로 스킬을 끌 수 있다.
+선택된 플러그인 스킬이 실행 전에 바뀌거나 꺼지면 호출을 다시 준비한다.
 
 **플러그인 상태는 에이전트 프로필에 따른다.** 프로젝트에서 Python 소스 CLI의
 `oah capabilities show --engine claude` 또는 `oah capabilities show --engine codex`로 설치·활성

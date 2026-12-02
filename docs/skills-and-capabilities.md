@@ -353,6 +353,8 @@ skills, and enabled plugins for the assigned Claude or Codex engine. The first c
 React and other web UI changes can select installed frontend and visual QA skills. Add a rule to
 `[skills].extra_rules` to use another installed skill for a particular kind of work. OAH records the
 selection and reasons in the run's `skills.json`. `oah skills plan` previews reviewed skill texts.
+Codex's local profile can exclude a skill by path or name in `[[skills.config]]`.
+If a selected plugin skill changes or is disabled before launch, prepare the call again.
 
 **Plugin state is local to the engine profile.** Run `oah capabilities show --engine claude` or
 `oah capabilities show --engine codex` in the project with the Python source CLI. The output lists
