@@ -130,8 +130,10 @@ export function useReview(transport: Transport) {
             break;
           case "done": {
             const found = event.data;
-            // A listing that may be missing folders offers its one folder as a choice instead.
-            const only = found.candidates.length === 1 && !found.incomplete && !found.limited ? found.candidates[0] : undefined;
+            // A listing that may be missing folders offers its one folder as a choice instead, and a repository that is
+            // also a plugin waits for the person to choose between the plugin and the folder.
+            const plugin = (found.plugin_agents ?? []).length > 0;
+            const only = found.candidates.length === 1 && !found.incomplete && !found.limited && !plugin ? found.candidates[0] : undefined;
             // The review is pinned to the listed commit, so it reviews the folder the listing showed or nothing.
             if (finish({ phase: "done", target, found }) && only !== undefined) {
               void submit({ repo: found.repo, path: only, ref: found.commit }, true);

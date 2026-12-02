@@ -2011,3 +2011,37 @@ code {
     animation: none;
   }
 }
+
+.plugin-choice,
+.plugin-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+.plugin-choice h2,
+.plugin-scope h2 {
+  margin: 0;
+}
+
+.plugin-scope h2:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.plugin-scoped {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.notice[data-scope-guidance],
+.notice[data-scope-stale] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}

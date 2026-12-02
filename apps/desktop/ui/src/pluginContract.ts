@@ -17,8 +17,11 @@ export interface PluginDto {
   readonly actions: readonly PluginAction[];
   /** Binds the shown row to an action, so an action never applies to a row that changed since it was read. Core refuses a write without it. */
   readonly revision?: string | null;
-  /** `configured`: the agent's settings name the plugin, but whether it is installed is not known (passive OpenCode rows). Absent for ordinary installed rows. */
-  readonly installation?: "configured";
+  /**
+   * `configured`: the agent's settings name the plugin, but whether it is installed is not known (passive OpenCode rows).
+   * `installed`: in a repository-scoped search, the agent already has this exact source installed. Absent for ordinary rows.
+   */
+  readonly installation?: "configured" | "installed";
 }
 
 /**
@@ -41,6 +44,8 @@ export interface PluginsInstalledReq {
 export interface PluginsDiscoverReq {
   readonly agent: AgentId;
   readonly query: string;
+  /** Canonical `owner/repo` of a pasted GitHub link: search that exact verified source instead of a name. Absent or `null` for a regular search. */
+  readonly repository?: string | null;
 }
 
 export interface PluginApplyReq {
@@ -48,6 +53,8 @@ export interface PluginApplyReq {
   readonly id: string;
   readonly action: PluginAction;
   readonly revision: string | null;
+  /** Set when the install comes from a repository link; core checks the row's actual source against it again. Left out for every other action. */
+  readonly repository?: string | null;
 }
 
 export type PluginApplyStatus = "applied" | "unchanged" | "unsupported" | "unavailable" | "error";
