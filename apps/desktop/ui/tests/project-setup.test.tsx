@@ -241,6 +241,44 @@ describe("Project preparation (standalone test transport)", () => {
     }
   });
 
+  it("writes nothing when a standard wiki path cannot be used and no setting names a folder", async () => {
+    const unusable = { code: "OAH_WIKI_PATH_UNSAFE", message: "The wiki folder is a link.", hint: null };
+    const problems = [{ dir: "wiki", error: unusable }];
+    const targets: ProjectWikiDto["target"][] = [
+      sampleWiki.overviewNone.target,
+      { state: "incomplete", dir: "notes", creates: 3, sets_dir: true, error: null },
+    ];
+    for (const target of targets) {
+      const t = createFakeTransport();
+      t.override.projectWikiOverview = overview({ ...sampleWiki.overviewNone, problems, target });
+      t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
+      await openApp(t);
+      await click(projectButton());
+      await click(button("Project Tools"));
+      expect(status("wiki"), target.state).toBe("Needs attention");
+      expect(step("wiki").querySelector(".prep-step-error")?.textContent, target.state).toBe(
+        "OAH_WIKI_PATH_UNSAFE: The wiki folder is a link.",
+      );
+      expect(button("Open the Wiki Panel"), target.state).toBeTruthy();
+      expect(autoCalls(t), target.state).toEqual(["project_wiki_overview"]);
+      await unmount();
+    }
+
+    // A folder the settings name explicitly is the person's choice: another standard path's problem does not stop it.
+    const t = createFakeTransport();
+    t.override.projectWikiOverview = overview({
+      ...sampleWiki.overviewNone,
+      problems,
+      configured: { dir: "notes", explicit: true },
+      target: { state: "incomplete", dir: "notes", creates: 3, sets_dir: false, error: null },
+    });
+    t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
+    heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    expect(autoCalls(t)).toEqual(["project_wiki_overview", "project_wiki_plan", "start_project_wiki_apply"]);
+  });
+
   it("sets up a truncated search's incomplete folder when the settings name it explicitly", async () => {
     const t = createFakeTransport();
     t.override.projectWikiOverview = overview({

@@ -220,6 +220,9 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
           if (overview.truncated && overview.configured?.explicit !== true) return attention("truncated");
           break;
       }
+      // A standard wiki path that cannot be used may hold the wiki: unless a setting names a folder, nothing is planned.
+      const [problem] = overview.problems;
+      if (problem && overview.configured?.explicit !== true) return attention("unavailable", problem.error);
       wiki({ status: "running", note: "planning", error: null });
       let plan;
       try {
