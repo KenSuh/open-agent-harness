@@ -600,3 +600,167 @@ describe("a finished write and a new repository review", () => {
     await emit(() => answers.forEach((answer) => answer.resolve(ready([]))));
   });
 });
+
+describe("a plugin action on any screen retires what was read before it", () => {
+  const url = "https://github.com/dietrichgebert/ponytail";
+  const found = (agents: AgentId[]) => listing(["skills/a", "skills/b"], agents);
+  const rail = (name: string) => click(button(name));
+  const kind = (id: string) => click(document.querySelector<HTMLButtonElement>(`[data-kind="${id}"]`)!);
+  const shownInstall = () => document.querySelector('[data-panel="plugin"]:not([hidden]) [data-action="install"]');
+  const searchCodex = async () => {
+    await kind("plugin");
+    await click(document.querySelector<HTMLButtonElement>('.plugin-discovery [data-agent="codex"]')!);
+    await click(button("Search"));
+  };
+  const managed: PluginDto = { ...installedRow, actions: ["disable", "update", "remove"], revision: "inv-1" };
+  const managedRow = () => document.querySelector('.plugins [data-plugin="ponytail@ponytail"]');
+  const disable = async () => {
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-action="disable"]')!);
+    await click(document.querySelector<HTMLButtonElement>(".plugin-confirm .tool-save")!);
+  };
+
+  it("retires an exact offer after a regular catalog install of the same agent, and keeps another agent's answer", async () => {
+    const { t, state, discovers } = await open();
+    t.override.pluginApply = async () => {
+      state.answer = async () => ready([installedRow]);
+      return { status: "applied", message: null };
+    };
+    await paste(t, url, found(["claude", "codex"]));
+    await click(agentButton("codex"));
+    await click(button("Regular plugin search"));
+    await click(button("Search"));
+    await click(button("Install…"));
+    await click(button("Install"));
+    expect(t.pluginApplyRequests[0]?.repository).toBeUndefined();
+    await kind("skill");
+    await click(agentButton("codex"));
+    const exact = (agent: AgentId) => discovers.filter((req) => req.repository && req.agent === agent);
+    expect(exact("codex")).toHaveLength(2);
+    expect(exact("claude")).toHaveLength(1);
+    expect(shownInstall()).toBeNull();
+  });
+
+  it("retires a regular catalog offer after a repository install", async () => {
+    const { t, state } = await open();
+    t.override.pluginApply = async () => {
+      state.answer = async () => ready([installedRow]);
+      return { status: "applied", message: null };
+    };
+    await searchCodex();
+    expect(shownInstall()).not.toBeNull();
+    await kind("skill");
+    await paste(t, url, found(["codex"]));
+    await click(agentButton("codex"));
+    await click(button("Install…"));
+    await click(button("Install"));
+    await click(button("Regular plugin search"));
+    expect(shownInstall()).toBeNull();
+    await click(button("Search"));
+    expect(document.querySelector('[data-panel="plugin"]:not([hidden]) [data-already-installed]')).not.toBeNull();
+  });
+
+  it("retires exact answers and a search begun while a Plugin Management action was running, without reviving a late one", async () => {
+    const { t, state, discovers } = await open();
+    const write = deferred<{ status: "applied"; message: null }>();
+    t.override.pluginsInstalled = async () => ready([managed]);
+    t.override.pluginApply = () => write.promise;
+    await paste(t, url, found(["codex"]));
+    await rail("Plugin Management");
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="codex"]')!);
+    await disable();
+    await rail("Find Skills & Plugins");
+    await searchCodex();
+    expect(shownInstall()).not.toBeNull();
+    await click(button("Install…"));
+    const late = deferred<PluginListDto>();
+    const before = discovers.length;
+    state.answer = async () => ready([]);
+    await emit(() => write.resolve({ status: "applied", message: null }));
+    // The offer and its confirmation are gone, and only the listing on screen was checked again.
+    expect(shownInstall()).toBeNull();
+    expect(document.querySelector('[aria-label="Confirm plugin action"]')).toBeNull();
+    expect(discovers.slice(before)).toEqual([{ agent: "codex", query: "", repository: "dietrichgebert/ponytail" }]);
+    expect(choices()).toEqual([]);
+
+    // A search still running when the next action settles never lands.
+    await rail("Plugin Management");
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="codex"]')!);
+    const next = deferred<{ status: "applied"; message: null }>();
+    t.override.pluginApply = () => next.promise;
+    await disable();
+    await rail("Find Skills & Plugins");
+    state.answer = () => late.promise;
+    await searchCodex();
+    state.answer = async () => ready([]);
+    await emit(() => next.resolve({ status: "applied", message: null }));
+    await emit(() => late.resolve(ready([catalogRow])));
+    expect(shownInstall()).toBeNull();
+  });
+
+  it("reads the Plugin Management list again when an action begun in discovery settles, dropping the earlier read", async () => {
+    const { t } = await open();
+    const write = deferred<{ status: "applied"; message: null }>();
+    const reads: Array<ReturnType<typeof deferred<PluginListDto>>> = [];
+    t.override.pluginsInstalled = () => {
+      reads.push(deferred<PluginListDto>());
+      return reads.at(-1)!.promise;
+    };
+    t.override.pluginApply = () => write.promise;
+    await searchCodex();
+    await click(button("Install…"));
+    await click(button("Install"));
+    await rail("Plugin Management");
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="codex"]')!);
+    const first = reads.length;
+    await emit(() => reads[first - 1]!.resolve(ready([managed])));
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-action="disable"]')!);
+    await click(button("Cancel"));
+    await click(button("Read again"));
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-action="disable"]')!);
+    const outstanding = reads.length;
+    await emit(() => write.resolve({ status: "applied", message: null }));
+    expect(reads).toHaveLength(outstanding + 1);
+    expect(managedRow()).toBeNull();
+    expect(document.querySelector('[aria-label="Confirm plugin action"]')).toBeNull();
+    await emit(() => reads[outstanding - 1]!.resolve(ready([managed])));
+    expect(managedRow()).toBeNull();
+    await emit(() => reads[outstanding]!.resolve(ready([])));
+    expect(document.querySelector('[data-list-state="empty"]')).not.toBeNull();
+  });
+
+  it("reads the list once after its own action and keeps focus on the screen", async () => {
+    const { t } = await open();
+    let current = managed;
+    let reads = 0;
+    t.override.pluginsInstalled = async () => {
+      reads += 1;
+      return ready([current]);
+    };
+    t.override.pluginApply = async () => {
+      current = { ...managed, enabled: false, actions: ["enable"], revision: "inv-2" };
+      return { status: "applied", message: null };
+    };
+    await rail("Plugin Management");
+    await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="codex"]')!);
+    const before = reads;
+    await disable();
+    expect(reads).toBe(before + 1);
+    expect(document.querySelector('.plugins [data-action="enable"]')).not.toBeNull();
+    expect(document.querySelector('[data-outcome="applied"]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('.plugins [data-agent="codex"]'));
+  });
+
+  it("requires a new confirmation after Read again changes the same row revision", async () => {
+    const { t, state } = await open();
+    await paste(t, url, found(["codex"]));
+    await click(agentButton("codex"));
+    await click(button("Install…"));
+    state.answer = async () => ready([{ ...catalogRow, revision: "fresh-revision" }]);
+    await click(button("Read again"));
+    expect(document.querySelector('[aria-label="Confirm plugin action"]')).toBeNull();
+    expect(t.pluginApplyRequests).toHaveLength(0);
+    await click(button("Install…"));
+    await click(button("Install"));
+    expect(t.pluginApplyRequests).toEqual([{ agent: "codex", id: catalogRow.id, action: "install", repository: "dietrichgebert/ponytail", revision: "fresh-revision" }]);
+  });
+});

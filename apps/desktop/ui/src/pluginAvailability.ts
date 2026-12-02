@@ -1,4 +1,4 @@
-// 한국어: 붙여 넣은 플러그인 저장소의 에이전트별 확인 결과 저장소 — 매니페스트는 후보일 뿐이고, 읽기 전용 pluginsDiscover 로 정확한 저장소를 확인한 답만 선택지가 되며, 답은 사용자가 낸 저장소 목록 하나·프로젝트·에이전트별로 보관하고 늦게 온 옛 답은 버린다. 동시 확인은 창 전체에서 네 개까지이고, 설치 같은 쓰기가 끝나면 그보다 먼저 시작한 같은 에이전트·저장소의 답은 무효다.
+// 한국어: 붙여 넣은 플러그인 저장소의 에이전트별 확인 결과 저장소 — 매니페스트는 후보일 뿐이고, 읽기 전용 pluginsDiscover 로 정확한 저장소를 확인한 답만 선택지가 되며, 답은 사용자가 낸 저장소 목록 하나·프로젝트·에이전트별로 보관하고 늦게 온 옛 답은 버린다. 동시 확인은 창 전체에서 네 개까지이고, 어느 화면의 플러그인 작업이든 끝나면 그보다 먼저 시작한 같은 에이전트의 일반 검색·설치 목록과 저장소 답(저장소를 알면 그 저장소만)은 무효다.
 import { useSyncExternalStore } from "react";
 import type { AgentId, AgentStatusDto, ErrorDto, SkillCandidatesDto } from "./contract";
 import type { PluginDto, PluginListDto } from "./pluginContract";
@@ -69,10 +69,17 @@ export interface PluginAvailabilityStore {
    */
   show(listing: Listing | null, project: string | null): void;
   /**
-   * An agent finished a write for a repository, whatever it answered: every answer and call begun before now for that
-   * agent and repository stops counting. Nothing is read here; a view that still shows them asks again.
+   * The one notification of a plugin action that settled on any screen, whatever it answered: every read of that agent
+   * begun before now stops counting. Exact-repository answers of that repository stop counting, or all of the agent's
+   * when the action named none. Other agents' answers stay. Nothing is read here; a view that still shows them asks again.
    */
-  written(agent: AgentId, repository: string): void;
+  settled(agent: AgentId, repository: string | null): void;
+  /** Taken when a search or list read starts; pass it to {@link PluginAvailabilityStore.current} before using the read. */
+  stamp(): number;
+  /** The number current when the agent's last action settled; it changes with each one. */
+  actedAt(agent: AgentId): number;
+  /** Whether a search or list read begun at `stamp` still counts for the agent. */
+  current(agent: AgentId, stamp: number): boolean;
 }
 
 interface Call {
@@ -92,17 +99,21 @@ const keyOf = (project: string | null, agent: AgentId) => JSON.stringify([projec
  */
 export function createPluginAvailabilityStore(): PluginAvailabilityStore {
   const listings = new WeakMap<Listing, Map<string, AgentCheck>>();
-  /** The number current when the last write for an agent and repository finished; older checks of the two do not count. */
+  /** The number current when the last action of an agent settled. */
+  const acted = new Map<AgentId, number>();
+  /** The same per repository, with a null repository for an action that named none; older exact checks do not count. */
   const writes = new Map<string, number>();
   const listeners = new Set<() => void>();
   let queue: Call[] = [];
   let running = 0;
   let seq = 0;
   let version = 0;
-  const writeKey = (agent: AgentId, repository: string) => JSON.stringify([agent, repository.toLowerCase()]);
+  const writeKey = (agent: AgentId, repository: string | null) => JSON.stringify([agent, repository?.toLowerCase() ?? null]);
+  const writtenAt = (agent: AgentId, repository: string) => Math.max(writes.get(writeKey(agent, repository)) ?? 0, writes.get(writeKey(agent, null)) ?? 0);
+  const actedAt = (agent: AgentId) => acted.get(agent) ?? 0;
   const get = (listing: Listing, project: string | null, agent: AgentId): AgentCheck | undefined => {
     const entry = listings.get(listing)?.get(keyOf(project, agent));
-    return entry !== undefined && entry.seq > (writes.get(writeKey(agent, listing.repo)) ?? 0) ? entry : undefined;
+    return entry !== undefined && entry.seq > writtenAt(agent, listing.repo) ? entry : undefined;
   };
   const changed = () => {
     version += 1;
@@ -176,10 +187,15 @@ export function createPluginAvailabilityStore(): PluginAvailabilityStore {
       });
       if (queue.length !== waiting) changed();
     },
-    written(agent, repository) {
-      writes.set(writeKey(agent, repository), ++seq);
+    settled(agent, repository) {
+      const at = ++seq;
+      acted.set(agent, at);
+      writes.set(writeKey(agent, repository), at);
       changed();
     },
+    stamp: () => ++seq,
+    actedAt,
+    current: (agent, stamp) => stamp > actedAt(agent),
   };
 }
 

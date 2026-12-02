@@ -390,6 +390,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 <PluginManagement
                   key={view.page === "plugins" ? (view.pluginAgent ?? "") : ""}
                   transport={transport}
+                  pluginChecks={pluginChecks}
                   agents={agentRows}
                   projectId={project?.id ?? null}
                   initialAgent={view.page === "plugins" ? view.pluginAgent : undefined}
