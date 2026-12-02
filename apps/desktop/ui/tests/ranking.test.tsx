@@ -47,6 +47,17 @@ async function tick(ms: number) {
 }
 
 describe("today's GitHub ranking", () => {
+  it("sits after the skill and plugin search panels in reading and tab order, inside the same column", async () => {
+    const t = createFakeTransport();
+    t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
+    await mount(<App transport={t} />);
+    const ranking = document.querySelector(".discovery-ranking")!;
+    for (const panel of document.querySelectorAll(".discovery-panel")) {
+      expect(panel.compareDocumentPosition(ranking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(ranking.parentElement).toBe(document.querySelector(".discovery"));
+  });
+
   it("reads on opening and shows source, last successful refresh, rank and details", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one"), repo(2, "beta/two", { language: null, stars_today: null })]);
