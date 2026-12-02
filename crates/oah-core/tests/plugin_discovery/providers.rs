@@ -25,6 +25,34 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 #[test]
+fn plugin_inventory_accepts_a_version_response_within_the_read_budget() {
+    let fixture = TempDir::new().unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') /bin/sleep 3.2; printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json') printf '%s\n' '[{"id":"native@fixture","scope":"user","enabled":true,"version":"1.0.0"}]' ;;
+    *) exit 2 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let result = plugins_installed(
+        &session,
+        PluginsInstalledReq {
+            agent: AgentIdDto(AgentId::Claude),
+        },
+    );
+    assert_eq!(result.status, PluginListStatus::Ready, "{result:?}");
+    let [row] = result.plugins.as_slice() else {
+        panic!("expected one installed plugin: {result:?}");
+    };
+    assert_eq!(row.id, "native@fixture:user");
+}
+
+#[test]
 fn opencode_reads_jsonc_and_local_declarations_without_starting_the_plugin_runtime() {
     let fixture = TempDir::new().unwrap();
     let config = fixture.path().join("configured");
