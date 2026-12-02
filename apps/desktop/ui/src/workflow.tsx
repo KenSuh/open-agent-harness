@@ -27,7 +27,7 @@ import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project
 import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
 import { ImpactMapActions, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
 import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
-import { ProjectWikiImport } from "./project-wiki-import";
+import { ProjectWikiImport, useWikiConfirmed } from "./project-wiki-import";
 import type { ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
 
@@ -1084,8 +1084,11 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       ? announcement.text
       : `${t("Checked again.")} ${announcement.tools.map((tool) => `${loose(tool.name)}: ${loose(tool.status)}`).join(" ")}`;
   const mapBuilt = mapBuiltText(mapRun.map, locale, t);
-  // The import needs the wiki in place: this session's preparation found it, or the Project Wiki card did.
-  const wikiReady = prep?.wiki.status === "done" || tools.value?.tools.some((tool) => tool.id === "wiki" && tool.state === "found") === true;
+  // The import needs the wiki in place. This session's preparation result decides when there is one, so a pending or
+  // attention step never offers it; without one, a folder the card found counts only once the wiki overview confirms it.
+  const wikiCardFound = tools.value?.tools.some((tool) => tool.id === "wiki" && tool.state === "found") === true;
+  const wikiConfirmed = useWikiConfirmed(transport, projectId, prep === undefined && wikiCardFound);
+  const wikiReady = prep ? prep.wiki.status === "done" : wikiConfirmed;
   const mapChecked = mapRun.result && mapBuilt
     ? `${t(mapRun.result.changed ? "The Impact Map was built for this checkout." : "The Impact Map was already current. Nothing was rebuilt.")} ${mapBuilt}`
     : mapRun.result

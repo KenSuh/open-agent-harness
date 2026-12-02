@@ -1,7 +1,7 @@
 // 한국어: 기존 문서 통합 테스트 — 위키 준비 전에는 열 수 없고, 열 때만 이름을 찾으며, 많은·잘린 목록은 아무것도 미리 고르지 않고, 미리 보기·적용이 고른 묶음과 초안 그대로 가는지, 바뀐 원문·밖을 가리키는 폴더·다른 프로젝트 응답·에이전트 초안을 합성 프로젝트로 본다. 영향 지도의 실제 생성 시각과 확인된 그래프 수도 본다 (독립 테스트 전송 계층).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { AgentStatusDto, ImpactMapRunDto, TaskEvent, WikiImportInput, WikiImportReply, WorkflowProjectReq } from "../src/contract";
+import type { AgentStatusDto, ImpactMapRunDto, ProjectWikiDto, TaskEvent, WikiImportInput, WikiImportReply, WorkflowProjectReq } from "../src/contract";
 import { byText, click, emit, flush, mount, unmount } from "./support/dom";
 import {
   createFakeTransport,
@@ -48,6 +48,13 @@ async function openPage(t: FakeTransport) {
   return t;
 }
 
+/** A synthetic project whose card found the wiki folder and whose read-only wiki overview confirms it is ready. */
+function withWiki() {
+  const t = createFakeTransport({ project: sampleProject });
+  t.override.projectWikiOverview = async ({ project_id }) => ({ ...sampleWiki.overviewReady, project_id });
+  return t;
+}
+
 /** A synthetic project whose wiki card says no wiki folder was found. */
 function withoutWiki() {
   const t = createFakeTransport({ project: sampleProject });
@@ -69,8 +76,42 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(imports(t)).toEqual([]);
   });
 
-  it("scans names on an explicit open, preselects a small complete list, previews grouped topics and applies exactly that preview", async () => {
+  it("is offered for a found folder only once the wiki overview confirms it, and otherwise leaves one Prepare This Project", async () => {
+    // The card found a folder, but the overview does not confirm a ready wiki: nothing is offered here.
     const t = await openPage(createFakeTransport({ project: sampleProject }));
+    await flush();
+    expect(t.calls.filter((call) => call === "project_wiki_overview")).toHaveLength(1);
+    expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
+    expect(section().querySelector("button")).toBeNull();
+    expect(Array.from(document.querySelectorAll("button")).filter((node) => node.textContent?.trim() === "Prepare This Project")).toHaveLength(1);
+    await unmount();
+    // A confirmed ready wiki keeps the import within reach, with no further reads.
+    const ready = await openPage(withWiki());
+    await flush();
+    expect(section().getAttribute("data-wiki-import")).toBe("closed");
+    expect(inImport("Find Documents")).toBeTruthy();
+    await flush();
+    expect(ready.calls.filter((call) => call === "project_wiki_overview")).toHaveLength(1);
+  });
+
+  it("follows this session's preparation over the card: a pending or attention wiki step does not offer the import", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    const held = deferred<ProjectWikiDto>();
+    t.override.projectWikiOverview = () => held.promise;
+    await openPage(t);
+    await click(byText("button", "Prepare This Project") as HTMLElement);
+    // The wiki step is still reading, and the card already found a folder.
+    expect(document.querySelector('[data-step="wiki"]')?.getAttribute("data-status")).toBe("running");
+    expect(document.querySelector('[data-tool="wiki"]')).not.toBeNull();
+    expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
+    await emit(() => held.resolve({ ...sampleWiki.overviewChoose, project_id: sampleProject.id }));
+    expect(document.querySelector('[data-step="wiki"]')?.getAttribute("data-status")).toBe("attention");
+    expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
+    expect(section().querySelector("button")).toBeNull();
+  });
+
+  it("scans names on an explicit open, preselects a small complete list, previews grouped topics and applies exactly that preview", async () => {
+    const t = await openPage(withWiki());
     expect(section().textContent).toContain("Import existing documents");
     // Opening the page reads nothing; the explicit click lists file names only.
     expect(imports(t)).toEqual([]);
@@ -101,6 +142,7 @@ describe("Existing-document import (standalone test transport)", () => {
       approved: true,
     });
     expect(section().textContent).toContain("Added to the wiki");
+    expect(section().textContent).toContain("The note is listed in the wiki index.");
     expect(section().textContent).toContain("Original documents: 3");
     expect(document.activeElement?.textContent).toBe("Added to the wiki");
     // The written note is followed by one more read of the cards, and nothing optional runs.
@@ -113,7 +155,7 @@ describe("Existing-document import (standalone test transport)", () => {
   });
 
   it("announces a partial large scan, preselects nothing, keeps the batch cap and narrows by folder", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     t.override.projectWikiImport = async (req) =>
       req.input.action === "scan"
         ? {
@@ -151,7 +193,7 @@ describe("Existing-document import (standalone test transport)", () => {
   });
 
   it("shows an existing note as already imported and writes nothing on a repeated import", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     t.override.projectWikiImport = async (req) => {
       const reply = sampleImportReply(req.project_id, req.input);
       if (reply.action === "plan") return { ...reply, already_imported: true };
@@ -170,7 +212,7 @@ describe("Existing-document import (standalone test transport)", () => {
   });
 
   it("offers a new preview of the same selection when a source changed after the preview", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     t.override.projectWikiImport = async (req) => {
       if (req.input.action === "apply") throw { code: "OAH_PLAN_STALE", message: "docs/design.md changed after the preview", hint: null };
       return sampleImportReply(req.project_id, req.input);
@@ -191,8 +233,43 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(section().querySelector('[role="alert"]')).toBeNull();
   });
 
+  it("previews the same documents locally again after an agent-built preview went stale, and starts the hand-off over", async () => {
+    const t = withWiki();
+    t.override.agentsList = async () => [{ ...syntheticAgents.claude, installed: true }];
+    const draft = JSON.stringify({ source_id: "s1", rows: [] });
+    t.override.projectWikiImport = async (req) => {
+      if (req.input.action === "apply") throw { code: "OAH_PLAN_STALE", message: "docs/design.md changed after the preview", hint: null };
+      return sampleImportReply(req.project_id, req.input);
+    };
+    await openPage(t);
+    await click(inImport("Find Documents"));
+    await click(inImport("Preview Selected (3)"));
+    await click(inImport("Organize with an agent (optional)"));
+    await click(section().querySelector<HTMLInputElement>('.wiki-import-handoff input[type="radio"]')!);
+    await click(section().querySelector<HTMLInputElement>(".wiki-import-consent input")!);
+    await click(inImport("Prepare Request"));
+    const answer = Array.from(section().querySelectorAll<HTMLTextAreaElement>("textarea")).find((node) => !node.readOnly)!;
+    await type(answer, draft);
+    await click(inImport("Preview the Draft"));
+    expect(section().textContent).toContain("Organized from the agent's pasted draft, checked by OAH.");
+    await click(inImport("Apply to the Wiki"));
+    expect(section().querySelector('[role="alert"]')?.textContent).toContain("The documents or the wiki changed after the preview.");
+    const before = imports(t).length;
+    await click(inImport("Preview Again"));
+    // The old draft is not sent again: the same paths are read locally, without a draft.
+    expect(imports(t)).toHaveLength(before + 1);
+    expect(imports(t).at(-1)).toEqual({ action: "plan", folder: null, paths: ["README.md", "docs/design.md", "notes/meeting.txt"], draft: null });
+    expect(imports(t).filter((input) => input.action === "plan" && input.draft === draft)).toHaveLength(1);
+    expect(section().querySelector('[role="alert"]')).toBeNull();
+    expect(section().textContent).toContain("Organized locally on this computer.");
+    // The old request, pasted draft and scope acknowledgement are cleared; the agent can be asked again.
+    expect(section().querySelector("textarea")).toBeNull();
+    expect(section().querySelector<HTMLInputElement>(".wiki-import-consent input")?.checked).toBe(false);
+    expect(inImport("Prepare Request").getAttribute("aria-disabled")).toBe("true");
+  });
+
   it("keeps a refused folder outside the project local and actionable", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     t.override.projectWikiImport = async (req) => {
       if (req.input.action === "scan" && req.input.folder === "../outside") {
         throw {
@@ -216,7 +293,7 @@ describe("Existing-document import (standalone test transport)", () => {
   });
 
   it("ignores an answer for another project and a preview superseded by Back", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     const held = deferred<WikiImportReply>();
     t.override.projectWikiImport = async (req) => {
       if (req.input.action === "scan") return { ...sampleImportReply(req.project_id, req.input), project_id: "another-project" };
@@ -239,7 +316,7 @@ describe("Existing-document import (standalone test transport)", () => {
   });
 
   it("prepares a text-only request for a signed-in agent and previews its grouped draft before applying exactly that draft", async () => {
-    const t = createFakeTransport({ project: sampleProject });
+    const t = withWiki();
     const signedIn: AgentStatusDto = { ...syntheticAgents.claude, installed: true };
     const signedOut: AgentStatusDto = { ...syntheticAgents.codex, installed: true, sign_in: "signed-out" };
     t.override.agentsList = async () => [signedIn, signedOut];

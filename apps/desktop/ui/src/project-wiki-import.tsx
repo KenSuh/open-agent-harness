@@ -4,6 +4,7 @@ import type {
   AgentId,
   AgentStatusDto,
   ErrorDto,
+  ProjectWikiDto,
   WikiImportApplyReply,
   WikiImportInput,
   WikiImportPlanReply,
@@ -67,6 +68,36 @@ function groupsOf(rows: readonly WikiImportRow[]): [string, WikiImportRow[]][] {
     else groups.set(row.topic, [row]);
   }
   return Array.from(groups);
+}
+
+/** The read-only wiki overview confirms a wiki in use for this project: the same answer the preparation's wiki step accepts as ready. */
+function confirmsReady(overview: ProjectWikiDto, projectId: string): boolean {
+  return overview.project_id === projectId && overview.settings_error === null && overview.target.state === "ready" && overview.target.dir !== null && overview.target.error === null;
+}
+
+/**
+ * For a project with no preparation result this session: whether the read-only wiki overview confirms the wiki is ready.
+ * It is read once per project when `check` turns on, never again on a timer; until it answers ready, the answer is false.
+ */
+export function useWikiConfirmed(transport: Transport, projectId: string, check: boolean): boolean {
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const known = confirmed === projectId;
+  useEffect(() => {
+    if (!check || known) return;
+    let live = true;
+    transport.projectWikiOverview({ project_id: projectId, input: {} }).then(
+      (overview) => {
+        if (live && confirmsReady(overview, projectId)) setConfirmed(projectId);
+      },
+      () => {
+        // Not confirmed: the preparation's own action stays the way in.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [transport, projectId, check, known]);
+  return check && known;
 }
 
 /**
@@ -294,7 +325,7 @@ export function ProjectWikiImport({
       </div>
       <p className="muted">
         {ready
-          ? t("Optional. Gather Markdown and text documents into one wiki note grouped by topic, with a link to each original. Originals are never changed.")
+          ? t("Optional: gather documents into one wiki note that links to each original.")
           : t("Available once the wiki is ready.")}
       </p>
       {shown ? (
@@ -351,7 +382,7 @@ export function ProjectWikiImport({
                 {agentOpen ? (
                   <div id={`${ids}-agent`} className="wiki-import-agent-body">
                     <p className="muted">
-                      {t("OAH can prepare a text request with short excerpts of the selected documents for an agent you already use. OAH sends nothing and starts no agent. You copy the request, submit it in that agent and paste its JSON answer here. The answer becomes a new preview; nothing is written until you apply it.")}
+                      {t("Copy a request with short excerpts into an agent you use, then paste its JSON answer here. OAH sends nothing and starts no agent.")}
                     </p>
                     {agentsError ? (
                       <p className="status-error" role="alert">
@@ -397,7 +428,7 @@ export function ProjectWikiImport({
               </h3>
               <p>
                 {stage.result.changed
-                  ? t("Wrote a new note and listed it in the wiki index.")
+                  ? t("The note is listed in the wiki index.")
                   : t("This note already holds these documents. Nothing was written.")}
               </p>
               <ul className="wiki-import-facts">
@@ -431,7 +462,12 @@ export function ProjectWikiImport({
                 stage={stage}
                 busy={isBusy}
                 onScan={() => void scan(folder)}
-                onPreview={(shownPreview) => void preview(shownPreview.scan, shownPreview.paths, shownPreview.draft, shownPreview.local)}
+                onPreview={(shownPreview) => {
+                  // The old draft and request were made from the earlier sources: the same paths are read locally again and
+                  // the hand-off starts over, so a person can ask the agent again if they want.
+                  resetAgent();
+                  void preview(shownPreview.scan, shownPreview.paths, null, null);
+                }}
                 onDraftAgain={(shownPreview) => void preview(shownPreview.scan, shownPreview.paths, draftText, shownPreview.local)}
                 onLocal={(shownPreview) => void preview(shownPreview.scan, shownPreview.paths, null, null)}
               />
@@ -443,7 +479,7 @@ export function ProjectWikiImport({
   );
 }
 
-/** The ways out of a problem: find again, preview again, or for a draft, try it again or organize locally. */
+/** The ways out of a problem: find again, preview the same documents locally again, or for a draft, try it again or organize locally. */
 function ProblemActions({
   problem,
   stage,

@@ -112,12 +112,14 @@ describe("Project preparation (standalone test transport)", () => {
     await click(button("Project Tools"));
     t.override.projectOpenDialog = async () => null;
     await click(projectButton());
-    expect(autoCalls(t)).toEqual([]);
+    // The import's read-only check of the wiki may run when the page opens; nothing of the preparation does.
+    expect(autoCalls(t).filter((call) => call !== "project_wiki_overview")).toEqual([]);
     expect(titlebar()).toBe("○Not prepared yet");
     expect(status("wiki")).toBe("Waiting");
     // An explicit Prepare is the other way to start it.
+    const seen = autoCalls(t).length;
     await click(button("Prepare This Project"));
-    expect(autoCalls(t)).toEqual(["project_wiki_overview", "start_impact_map"]);
+    expect(autoCalls(t).slice(seen)).toEqual(["project_wiki_overview", "start_impact_map"]);
   });
 
   it("does not repeat automatic calls for same-project scans, page changes or another pick while it runs or after it settles", async () => {

@@ -49,6 +49,8 @@ const panel = () => document.querySelector<HTMLElement>(".wiki-panel");
 const text = () => panel()?.textContent ?? "";
 const feedback = () => panel()?.querySelector(".tool-settings-feedback")?.textContent ?? "";
 const count = (t: { calls: string[] }, name: string) => t.calls.filter((call) => call === name).length;
+/** Opening Project Tools without a preparation result reads the overview once, so the import knows whether the wiki is ready. */
+const IMPORT_CHECK = 1;
 const wikiCalls = (t: { calls: string[] }) => t.calls.filter((call) => call.includes("wiki"));
 const hasButton = (label: string | RegExp) => byText("button", label) !== null;
 const radio = (dir: string) => panel()!.querySelector<HTMLInputElement>(`input[type="radio"][value="${dir}"]`)!;
@@ -66,9 +68,10 @@ async function reviewCopy(t: FakeTransport) {
 describe("Project Wiki panel (standalone test transport, nothing is written)", () => {
   it("reads nothing about the wiki until its button is pressed, then only the overview", async () => {
     const t = await openPage();
-    expect(wikiCalls(t)).toEqual([]);
-    await click(button(OPEN));
+    // Only the import's read-only check that the folder the card found is a ready wiki.
     expect(wikiCalls(t)).toEqual(["project_wiki_overview"]);
+    await click(button(OPEN));
+    expect(wikiCalls(t)).toEqual(["project_wiki_overview", "project_wiki_overview"]);
     expect(document.activeElement).toBe(panel());
     expect(panel()?.closest("[data-tool]")?.getAttribute("data-tool")).toBe("wiki");
     expect(text()).toContain("No wiki folder was found. Setup creates docs/wiki with 5 standard files.");
@@ -93,7 +96,8 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     expect(panel()).toBeNull();
     expect(document.activeElement).toBe(button(OPEN));
     expect(hasButton("Edit Jev Settings")).toBe(true);
-    expect(count(t, "project_wiki_overview")).toBe(1);
+    // The import's readiness check on opening the page, and the panel's own overview.
+    expect(count(t, "project_wiki_overview")).toBe(2);
   });
 
   it("shows one plan in full, applies exactly that plan with its date and upgrade approval, and reports the result", async () => {
@@ -144,7 +148,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     // The cards are checked again, and going back reads the folders again.
     expect(count(t, "project_tools_status")).toBe(2);
     await click(button("Back to the Wiki Overview"));
-    expect(count(t, "project_wiki_overview")).toBe(2);
+    expect(count(t, "project_wiki_overview")).toBe(1 + IMPORT_CHECK + 1);
     expect(count(t, "start_project_wiki_apply")).toBe(1);
   });
 
@@ -179,7 +183,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     // Going back keeps the choice and reads nothing again.
     await click(button("Back to the Wiki Overview"));
     expect(radio("notes").checked).toBe(true);
-    expect(count(t, "project_wiki_overview")).toBe(1);
+    expect(count(t, "project_wiki_overview")).toBe(1 + IMPORT_CHECK);
     expect(count(t, "start_project_wiki_apply")).toBe(0);
   });
 
@@ -258,7 +262,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     expect(feedback()).toContain("UI_APPLY_RESPONSE_MISMATCH");
     expect(text()).not.toContain("Done.");
     await click(button("Look Again"));
-    expect(count(t, "project_wiki_overview")).toBe(2);
+    expect(count(t, "project_wiki_overview")).toBe(1 + IMPORT_CHECK + 1);
   });
 
   it("says when the wiki needs no files or settings changes", async () => {
