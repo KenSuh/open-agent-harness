@@ -818,7 +818,7 @@ export function PluginDiscovery({
         {noOffer ? (
           <div className="notice" data-scope-guidance="">
             <p>
-              {placed(t, "{agent} did not offer an install of {repository} through OAH. Open the repository, or use {agent}'s own plugin installation path, then read again.", {
+              {placed(t, "Check the installation instructions for {repository} in {agent} or on GitHub, then read again.", {
                 agent: name,
                 repository: scope.repository,
               })}

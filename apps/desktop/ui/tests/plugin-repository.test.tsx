@@ -136,9 +136,22 @@ describe("a repository that is also a plugin", () => {
     await paste(t, "https://github.com/dietrichgebert/ponytail", listing(["skills/a"], ["codex"]));
     await click(agentButton("codex"));
     const guidance = document.querySelector("[data-scope-guidance]")!;
-    expect(guidance.textContent).toContain("use Codex's own plugin installation path");
+    expect(guidance.textContent).toContain("Check the installation instructions for dietrichgebert/ponytail in Codex or on GitHub, then read again.");
     await click(button("Open dietrichgebert/ponytail on GitHub"));
     expect(t.openedRepositories).toEqual(["dietrichgebert/ponytail"]);
+  });
+
+  it("names the repository and the agent once each in Korean guidance", async () => {
+    Object.defineProperty(window.navigator, "languages", { configurable: true, get: () => ["ko-KR"] });
+    try {
+      const { t } = await open();
+      t.override.pluginsDiscover = async () => ready([]);
+      await paste(t, "https://github.com/dietrichgebert/ponytail", listing(["skills/a"], ["codex"]));
+      await click(agentButton("codex"));
+      expect(document.querySelector("[data-scope-guidance] p")?.textContent).toBe("dietrichgebert/ponytail의 설치 안내를 Codex 또는 GitHub에서 확인한 뒤 다시 읽으세요.");
+    } finally {
+      delete (window.navigator as { languages?: readonly string[] }).languages;
+    }
   });
 
   it("goes back to the skill choices, or to a regular search, from a scoped result", async () => {

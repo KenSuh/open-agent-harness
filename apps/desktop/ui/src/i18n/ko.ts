@@ -1227,7 +1227,7 @@ export const ko = {
   "{count} results for {repository} from {agent}.": "{agent}에서 {repository}에 대한 결과 {count}개.",
   "The open project changed, so this result is no longer current. Read again to see it for this project.": "열린 프로젝트가 바뀌어 이 결과는 더 이상 최신이 아닙니다. 다시 읽으면 이 프로젝트 기준 결과를 볼 수 있습니다.",
   "Plugins of {agent} for the repository {repository}": "{agent}의 {repository} 저장소 플러그인",
-  "{agent} did not offer an install of {repository} through OAH. Open the repository, or use {agent}'s own plugin installation path, then read again.": "{agent}가 OAH를 통해 {repository} 설치를 제공하지 않았습니다. 저장소를 열거나 {agent}의 자체 플러그인 설치 방법을 이용한 뒤 다시 읽으세요.",
+  "Check the installation instructions for {repository} in {agent} or on GitHub, then read again.": "{repository}의 설치 안내를 {agent} 또는 GitHub에서 확인한 뒤 다시 읽으세요.",
   "Open {repository} on GitHub": "GitHub에서 {repository} 열기",
   "Plugins that each agent manages itself, read from the agent. Choose an agent.": "각 에이전트가 직접 관리하는 플러그인을 그 에이전트에서 읽어 옵니다. 에이전트를 고르세요.",
   "Read again": "다시 읽기",
