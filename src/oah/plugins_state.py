@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 FILE_LIMIT = 1 << 20
+SKILL_WALK_LIMIT = 10000
+SKILL_DEPTH = 6
 PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SCOPES = {"user": 0, "project": 1, "local": 2}
 
@@ -21,7 +23,7 @@ class Plugin:
     id: str
     enabled: bool
     path: pathlib.Path | None
-    skills: pathlib.Path | None
+    skills: tuple[pathlib.Path, ...]
 
     @property
     def name(self) -> str:
@@ -96,7 +98,9 @@ def claude(config: pathlib.Path, root: pathlib.Path,
                         path = None
                 except OSError:
                     path = None
-            result.append(Plugin(key, enabled.get(key, False), path, path / "skills" if path else None))
+            active = enabled.get(key, False)
+            skills = _claude_skills(path) if active and path is not None else ()
+            result.append(Plugin(key, active, path, skills))
     return result, complete
 
 
@@ -117,34 +121,97 @@ def codex_config(home: pathlib.Path) -> tuple[dict[str, object], bool]:
     return {}, False
 
 
-def _codex_copy(cache: pathlib.Path, plugin: str, market: str) -> tuple[pathlib.Path | None, pathlib.Path | None]:
+def _manifest(path: pathlib.Path, family: str) -> tuple[object, bool]:
+    try:
+        manifest = (path / f".{family}-plugin" / "plugin.json").resolve()
+        if manifest.is_relative_to(path):
+            return read_json(manifest)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None, False
+
+
+def _claude_skills(path: pathlib.Path) -> tuple[pathlib.Path, ...]:
+    try:
+        canonical = path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return ()
+    manifest, readable = _manifest(canonical, "claude")
+    if readable and (manifest is None or isinstance(manifest, Mapping)):
+        return _skill_dirs(canonical, manifest.get("skills", "skills") if manifest else "skills")
+    return ()
+
+
+def _skill_dirs(path: pathlib.Path, value: object) -> tuple[pathlib.Path, ...]:
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list):
+        return ()
+    dirs: list[pathlib.Path] = []
+    for item in items:
+        if not isinstance(item, str) or not item or pathlib.Path(item).anchor:
+            continue
+        try:
+            folder = (path / item).resolve(strict=True)
+            if folder != path and folder.is_relative_to(path) and folder.is_dir():
+                dirs.append(folder)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return tuple(dict.fromkeys(dirs))
+
+
+def skill_folders(plugin: Plugin) -> tuple[pathlib.Path, ...]:
+    """Find actual skill folders under the plugin's declared paths, within a bounded local scan."""
+    if not plugin.enabled or plugin.path is None:
+        return ()
+    try:
+        root = plugin.path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return ()
+    found: set[pathlib.Path] = set()
+    visited = 0
+    for directory in plugin.skills:
+        for current, dirs, files in os.walk(directory):
+            folder = pathlib.Path(current)
+            visited += 1
+            if visited > SKILL_WALK_LIMIT:
+                return tuple(sorted(found))
+            if "SKILL.md" in files:
+                try:
+                    skill = (folder / "SKILL.md").resolve(strict=True)
+                    if skill.is_relative_to(root) and skill.is_file():
+                        found.add(folder)
+                except (OSError, RuntimeError, ValueError):
+                    pass
+                dirs.clear()
+            elif len(folder.relative_to(directory).parts) >= SKILL_DEPTH:
+                dirs.clear()
+            else:
+                dirs[:] = sorted(name for name in dirs if not name.startswith("."))
+    return tuple(sorted(found))
+
+
+def _codex_copy(cache: pathlib.Path, plugin: str, market: str) -> tuple[pathlib.Path | None, tuple[pathlib.Path, ...]]:
     """Resolve an unambiguous local version. A prepared cache on its own cannot activate a plugin."""
     try:
         plugin_cache = cache / market / plugin
         if not plugin_cache.resolve().is_relative_to(cache.resolve()):
-            return None, None
+            return None, ()
         with os.scandir(plugin_cache) as folders:
             versions = (item for item in folders if not item.name.startswith(".") and item.is_dir(follow_symlinks=False))
             version = next(versions, None)
             if version is None or next(versions, None) is not None:
-                return None, None
+                return None, ()
         path = pathlib.Path(version.path).resolve(strict=True)
-        manifest = (path / ".codex-plugin" / "plugin.json").resolve(strict=True)
-        if not manifest.is_relative_to(path):
-            return None, None
-        data, _ = read_json(manifest)
-        if not isinstance(data, Mapping) or data.get("name") != plugin:
-            return None, None
+        data, readable = _manifest(path, "codex")
+        if data is None and readable:
+            data, readable = _manifest(path, "claude")
+        if not readable or not isinstance(data, Mapping) or data.get("name") != plugin:
+            return None, ()
         if data.get("version", version.name) != version.name:
-            return None, None
-        skills = data.get("skills", "skills")
-        if isinstance(skills, str) and skills and not pathlib.Path(skills).is_absolute():
-            folder = (path / skills).resolve()
-            if folder != path and folder.is_relative_to(path) and folder.is_dir():
-                return path, folder
-        return path, None
+            return None, ()
+        return path, _skill_dirs(path, data.get("skills", "skills"))
     except (OSError, RuntimeError, ValueError):
-        return None, None
+        return None, ()
 
 
 def codex(home: pathlib.Path, settings: Mapping[str, object]) -> list[Plugin]:

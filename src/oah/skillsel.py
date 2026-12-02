@@ -154,7 +154,7 @@ def parse_frontmatter(text: str) -> dict[str, str]:
         if not line.strip() or line.lstrip().startswith("#") or line[0] in " \t" or ":" not in line:
             continue
         key, _, value = line.partition(":")
-        key, value = key.strip(), value.strip()
+        key, value = _scalar(key.strip()), value.strip()
         continuation: list[str] = []
         while index < len(body) and (not body[index].strip() or body[index][0] in " \t"):
             continuation.append(body[index])
@@ -390,8 +390,11 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
     else:
         return roots
     for plugin in plugins:
-        if plugin.enabled and plugin.skills is not None:
-            roots.append(SkillRoot(plugin.skills, "plugin", _label(plugin.skills, home, repo_root), plugin=plugin.name))
+        names: dict[pathlib.Path, list[str]] = {}
+        for folder in plugins_state.skill_folders(plugin):
+            names.setdefault(folder.parent, []).append(folder.name)
+        roots.extend(SkillRoot(parent, "plugin", _label(parent, home, repo_root), plugin=plugin.name, only=tuple(children))
+                     for parent, children in names.items())
     return roots
 
 
@@ -566,8 +569,8 @@ def _find(found: InstalledSet, wanted: str) -> InstalledSkill | None:
     target = wanted.casefold()
     for skill in found.skills.values():  # already in precedence order
         if skill.id.casefold() == target or skill.id.casefold().endswith(":" + target):
-            if parse_frontmatter(skill.text).get("disable-model-invocation", "").lower() != "true":
-                return skill
+            allowed = parse_frontmatter(skill.text).get("disable-model-invocation", "false").lower() == "false"
+            return skill if allowed else None
     return None
 
 

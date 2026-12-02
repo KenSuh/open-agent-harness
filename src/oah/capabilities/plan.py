@@ -182,14 +182,15 @@ def assess(*, task: Mapping, design: Mapping | None, engine: str, stage: str, ne
                "entry_digest": None, "schema_digest": None, "route": "unsupported", "qualification": "unsupported",
                "enforcement": "recommended", "reason": None}
         if capability.startswith("plugin:"):
-            if own is not None and own["enabled"] == "yes":
-                row.update(route="direct-unverified", qualification="provisional", entry_digest=own["entry_digest"])
+            known_install = own if own is not None and own["installed"] == "yes" else None
+            if known_install is not None and known_install["enabled"] == "yes":
+                row.update(route="direct-unverified", qualification="provisional", entry_digest=known_install["entry_digest"])
             else:
-                row["reason"] = "plugin-disabled" if own is not None else "plugin-missing"
+                row["reason"] = "plugin-disabled" if known_install is not None else "plugin-missing"
                 if required:
+                    problem = "is not enabled" if known_install is not None else "has no verified installation"
                     refusals.append((DEPENDENCY_CODE, "unsatisfied", f"{' / '.join(need['by'])} needs {capability}, "
-                                     f"which is {'not enabled' if own is not None else 'not installed'} for the "
-                                     "child; oah never installs or enables it"))
+                                     f"which {problem} for the child; oah never installs or enables it"))
             selected.append(row)
             continue
         if stage != "review" and need["id"] in by_need:

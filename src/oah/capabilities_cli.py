@@ -76,7 +76,8 @@ def _show(args: argparse.Namespace) -> int:
     print(f"OAH_CAPABILITIES engine={args.engine} entries={len(found['entries'])} completeness="
           f"{found['completeness']} (configuration only: connection and schema are unknown)")
     for entry in found["entries"]:
-        print(f"  {entry['id']:40} enabled={entry['enabled']:7} approval={entry['approval']:8} "
+        installation = f"installed={entry['installed']:7} " if entry["kind"] == "plugin" else ""
+        print(f"  {entry['id']:40} {installation}enabled={entry['enabled']:7} approval={entry['approval']:8} "
               f"class={entry['class'] or '-'}")
     return EXIT_OK
 
@@ -101,7 +102,8 @@ def _plan(args: argparse.Namespace) -> int:
                             needs_file=args.skill_needs)
     admitted = skillpack.admit(skillpack.Operation("dispatch", task=args.task, lease=(holder.id, holder.generation)),
                                task_design=judged, state_dir=state, engine=args.engine, stage=args.stage,
-                               roots=skills_cli._roots(info, state, settings), needs=needs, policy=settings,
+                               roots=skills_cli._roots(info, state, settings, engine=args.engine), needs=needs,
+                               policy=settings,
                                scope=basis.scope)
     try:
         found, _block = plan.for_task(holder=holder, task=args.task, task_design=judged, engine=args.engine,

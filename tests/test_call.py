@@ -1849,8 +1849,8 @@ class LeaseBindingTest(unittest.TestCase):
         def skill(folder, name):
             write(folder / name / "SKILL.md", f"---\nname: {name}\ndescription: UI work\n---\nInstructions.\n")
 
-        def picked():
-            prepared = self.prepare()
+        def picked(**options):
+            prepared = self.prepare(**options)
             record = json.loads((pathlib.Path(prepared.run_dir) / "skills.json").read_text(encoding="utf-8"))
             return {item["id"]: item for item in record["skills"]}
 
@@ -1873,9 +1873,21 @@ class LeaseBindingTest(unittest.TestCase):
         self.assertEqual(candidates["visual-toolkit:visual-qa"]["origin"], "plugin")
         private_skill = plugin / "instructions" / "visual-qa" / "SKILL.md"
         content = private_skill.read_text(encoding="utf-8")
-        write(private_skill, content.replace("description:", "disable-model-invocation: true\ndescription:"))
+        write(private_skill, content.replace("description:", '"disable-model-invocation": true # explicit\ndescription:'))
         self.assertNotIn("visual-toolkit:visual-qa", picked())
         write(private_skill, content)
+        override = repo / ".agents" / "skills" / "visual-qa" / "SKILL.md"
+        write(override, content.replace("description:", "disable-model-invocation: true\ndescription:"))
+        self.assertNotIn("visual-toolkit:visual-qa", picked())
+        override.unlink()
+        (plugin / ".codex-plugin" / "plugin.json").unlink()
+        private_skill.unlink()
+        write(plugin / "instructions" / "web" / "visual-qa" / "SKILL.md", content)
+        write(plugin / ".claude-plugin" / "plugin.json", json.dumps({
+            "name": "visual-toolkit", "version": "1.0.0", "skills": ["./instructions/web/visual-qa"],
+        }))
+        self.assertIn("visual-toolkit:visual-qa", picked())
+        self.assertFalse(set(picked(axes={"kind": "docs"})) & {"frontend", "visual-toolkit:visual-qa"})
         write(home / "config.toml", '[plugins."visual-toolkit@sample"]\nenabled = false\n')
         self.assertNotIn("visual-toolkit:visual-qa", picked())
         (repo / "src" / "pricing.tsx").unlink()

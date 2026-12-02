@@ -207,11 +207,11 @@ class DependencyTest(unittest.TestCase):
     def test_a_plugin_server_needs_its_plugin_enabled(self):
         from oah.capabilities import CapabilityRefused, inventory, plan
 
-        for state, ok in (("yes", True), ("no", False)):
-            with self.subTest(state=state):
+        for state, installed, ok in (("yes", "yes", True), ("no", "yes", False), ("yes", "unknown", False)):
+            with self.subTest(state=state, installed=installed):
                 child = {"version": 1, "target": {"engine": "claude"}, "completeness": "complete", "digest": "x",
                          "entries": [inventory.entry("plugin:good", "plugin", adapter="configured.claude",
-                                                     observed=NOW, target="t", enabled=state),
+                                                     observed=NOW, target="t", enabled=state, installed=installed),
                                      inventory.entry("mcp:plugin_good_srv/*", "mcp", adapter="configured.claude",
                                                      observed=NOW, target="t", approval="allowed")]}
                 need = {"capability_id": "mcp:plugin_good_srv/q", "class": None, "required": True,
