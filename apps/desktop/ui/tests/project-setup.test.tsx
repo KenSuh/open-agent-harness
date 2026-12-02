@@ -173,6 +173,34 @@ describe("Project preparation (standalone test transport)", () => {
     expect(maps.runs).toHaveLength(1);
   });
 
+  it("keeps the wiki panel, its result and focus through the scan that follows a manual recovery", async () => {
+    // Core rereads the project after a wiki apply: the same project at a new revision must not close the panel.
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.projectWikiOverview = overview(sampleWiki.overviewChoose);
+    t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
+    const maps = heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    await click(button("Project Tools"));
+    await click(button("Open the Wiki Panel"));
+    await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="wiki"]')!);
+    await click(button("Preview Setup"));
+    await click(button("Create 4 Files"));
+    await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }));
+    expect(maps.runs).toHaveLength(1);
+    const back = button("Back to the Wiki Overview");
+    back.focus();
+    const statusReads = count(t, "project_tools_status");
+    await emit(() => t.emitScan({ scope: "all", keys: [] }));
+    expect(document.querySelector(".wiki-panel")).not.toBeNull();
+    expect(button("Back to the Wiki Overview")).toBe(back);
+    expect(document.activeElement).toBe(back);
+    // The new revision only reads the tool status again; it starts no further preparation.
+    expect(count(t, "project_tools_status")).toBe(statusReads + 1);
+    expect(maps.runs).toHaveLength(1);
+    expect(t.wikiApplyRequests).toHaveLength(1);
+  });
+
   it("leaves an approval-required upgrade, a blocked plan, a missing configured folder and a cut-short search to the person", async () => {
     const cases: Array<[string, (t: FakeTransport) => void, string]> = [
       ["upgrade", () => undefined, "Setup would also upgrade the settings file. Review and approve it in the wiki panel."],

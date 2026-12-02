@@ -387,7 +387,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 )
               ) : page === "project-tools" ? (
                 project ? (
-                  <ProjectTools key={`${project.id}:${c.projectRevision}`}
+                  <ProjectTools key={project.id} revision={c.projectRevision}
                     transport={transport} projectId={project.id} projectName={projectName(project)}
                     mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(project)}
                     onOpenSettings={() => setView({ page: "settings" })} />

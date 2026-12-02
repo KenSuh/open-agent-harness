@@ -914,9 +914,11 @@ type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { ki
  * button is pressed, and saved only after a preview of the exact changes is confirmed; a step this app cannot do yet
  * is described in the card's text and has no button.
  */
-export function ProjectTools({ transport, projectId, projectName, mapRuns, setup, onPrepare, onOpenSettings }: {
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings }: {
   transport: Transport;
   projectId: string;
+  /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
+  revision?: number;
   projectName: string;
   /** Every project's Impact Map run; this page shows and changes only this project's. */
   mapRuns: MapRuns;
@@ -989,7 +991,7 @@ export function ProjectTools({ transport, projectId, projectName, mapRuns, setup
       // An answer that arrives after the project changed or the page closed is dropped.
       reads.current += 1;
     };
-  }, [check]);
+  }, [check, revision]);
 
   const settings = useToolSettings(transport, projectId, (tool, text) => {
     setSaved({ projectId, tool, text });
