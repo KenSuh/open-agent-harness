@@ -147,7 +147,9 @@ jobs:
       - name: Lint the Windows desktop shell
         if: matrix.os == 'windows-latest'
         shell: bash
-        run: cargo clippy -p oah-desktop --release --locked --features tauri/custom-protocol --all-targets -- -D warnings
+        run: |
+          rustup component add --toolchain stable clippy
+          cargo clippy -p oah-desktop --release --locked --features tauri/custom-protocol --all-targets -- -D warnings
       - name: Test the Windows desktop shell
         if: matrix.os == 'windows-latest'
         shell: bash
