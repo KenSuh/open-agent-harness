@@ -19,21 +19,27 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
 
-**Download OAH Desktop v1.7.0**
+**Download OAH Desktop v1.7.1**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/OAH_1.7.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/OAH_1.7.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/OAH_1.7.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/OAH_1.7.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/SHA256SUMS) · [Source CLI](#source-cli)
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.1) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
-  <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Use Explore and Installed to manage skills." width="540">
+  <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Manage skills and plugins from their sidebar pages." width="540">
 </picture>
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
+
+## Skills, plugins and GitHub Trending in v1.7.1
+
+- **Find Skills & Plugins** brings skill search, plugin discovery and today's GitHub Trending repositories together. The ranking refreshes every minute while the page is visible. Select a repository to open it in your browser. The page shows the last successful refresh and marks the list as stale if a refresh fails.
+- **Skill Management** lists standalone skill folders. **Plugin Management** uses the same seven agent choices and shows the status and actions each agent supports. Select **Codex** in **Plugin Management** to find Ponytail when it is installed as a Codex plugin.
+- Plugin actions require confirmation. Available actions depend on the agent, the plugin and its scope. Follow the provider guidance shown in OAH for operations the agent handles in its own interface.
 
 ## Agent checks and updates in v1.7.0
 
@@ -58,7 +64,7 @@
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.7.0 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.7.1 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -95,7 +101,7 @@ Use **Settings → App language** to choose English, Korean, or the system langu
 
    Select **Check OpenCode details** on the **OpenCode** card to see saved provider connections
    and the default model when available. A saved connection records local configuration. The check may start OpenCode’s background service.
-   Choose **View installed skills** to open its skills in **Installed**.
+   Choose **View installed skills** to open its skills in **Skill Management**.
 
 2. **Open a repository and assign roles.** Use **Open Project…** to choose a Git worktree, then open **Team Workflow**.
    The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
@@ -164,7 +170,7 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 ### Find, install and update skills in Desktop
 
 1. **Find a skill folder.** Browse the [OAH toolkit catalog](docs/toolkit.md) for repositories and licenses, or find
-   a GitHub folder containing `SKILL.md`. In **Explore**, paste `dietrichgebert/ponytail/skills/ponytail` into
+   a GitHub folder containing `SKILL.md`. In **Find Skills & Plugins** under **Skills**, paste `dietrichgebert/ponytail/skills/ponytail` into
    **GitHub skill folder or link** to try Ponytail (MIT). You can also paste a GitHub link to a repository, a skill
    folder or its `SKILL.md`. A repository link lists the skill folders at the default branch's current commit, and you
    choose one when there are several. When you type a folder, use `owner/repo/folder` with the full folder path.
@@ -177,7 +183,7 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
    [Install a reviewed skill from Explore](docs/skills-and-capabilities.md#install-a-reviewed-skill-from-explore)
 
    [![OAH v1.5.0 Explore on macOS after reviewing the public Ponytail skill folder. The review passed, its MIT license is eligible and the source commit is pinned.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
-3. **Find installed copies and check for updates.** **Installed** shows copies in the open project and your user
+3. **Find installed copies and check for updates.** **Skill Management** shows copies in the open project and your user
    folders, with the agent, scope and path for each copy. Choose an agent to see its own skills and shared skills.
    **Refresh inventory** rereads those folders. For an eligible
    OAH-managed project copy, select **Check for update** to review the upstream revision. When a compatible new
@@ -187,11 +193,11 @@ Open a Git worktree, then choose **Project Tools** in the sidebar. The toolbar s
 
    *Installed with a sample inventory.*
 
-4. **Register or remove an existing skill.** In **Installed**, open **Manage…** next to the skill. Use **Register Git source**
+4. **Register or remove an existing skill.** In **Skill Management**, open **Manage…** next to the skill. Use **Register Git source**
    to review a GitHub folder or `SKILL.md` link. A Claude Code or Codex project copy that matches the reviewed files
    can use **Check for update**. Use **Remove…** to check the folder and its agents before moving it to a recovery location.
 
-In **Installed**, **Manage skills with the source CLI** lists the matching Python source CLI commands.
+In **Skill Management**, **Manage skills with the source CLI** lists the matching Python source CLI commands.
 The bundled native CLI lists local skill folders with `oah skills list`. Use `--json` to include
 `compatible_agents` when other agents use a location. See [Installed skill management](docs/skills-and-capabilities.md#manage-a-skill-already-installed-on-your-computer).
 
@@ -204,18 +210,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/open-agent-harness-v1.7.0.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.0/open-agent-harness-v1.7.0.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/open-agent-harness-v1.7.1.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.1/open-agent-harness-v1.7.1.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.7.0
+oah 1.7.1
 ```
 
 ### Alternative: initialize a separate project with the source CLI
