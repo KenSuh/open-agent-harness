@@ -144,6 +144,14 @@ jobs:
           OAH_PROJECT_TOOLS_BIN="$runner" python -m unittest -v tests.test_project_tools_runner.BinaryTest
       - name: Build the desktop app
         run: cargo build -p oah-desktop --release --locked --features tauri/custom-protocol
+      - name: Lint the Windows desktop shell
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: cargo clippy -p oah-desktop --release --locked --features tauri/custom-protocol --all-targets -- -D warnings
+      - name: Test the Windows desktop shell
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: cargo test -p oah-desktop --lib --release --locked --features tauri/custom-protocol
       - name: Start, check the CLI copy, stop, start again
         shell: bash
         run: |
