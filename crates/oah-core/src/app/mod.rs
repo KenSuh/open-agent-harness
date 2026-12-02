@@ -17,12 +17,14 @@ mod impact_map;
 mod installed;
 mod installed_management;
 mod optional_tools;
+mod plugins;
 mod refresh;
 mod review;
 mod settings;
 mod skill_apply;
 mod skill_discovery;
 pub mod sync;
+mod trending;
 
 pub use crate::project_tools::wiki_actions::{
     WIKI_APPLY, project_wiki_apply, project_wiki_overview, project_wiki_plan, project_wiki_search,
@@ -51,11 +53,13 @@ pub use installed_management::{
 pub use optional_tools::{
     device_jev_action, project_jev_action, project_wiki_index, wiki_index_key,
 };
+pub use plugins::{plugin_apply, plugins_discover, plugins_installed};
 pub use refresh::{REFRESH, refresh, refresh_key};
 pub use review::{REVIEW, ReviewFailed, review, review_key};
 pub use settings::{settings_get, settings_set};
 pub use skill_apply::{apply_project_skill, apply_user_skill, skill_destinations};
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
+pub use trending::github_trending;
 
 use crate::dto::{
     AppInfoDto, CliDto, Empty, ProjectDto, TaskCancelReq, TaskSnapshotDto, display_path,
@@ -86,6 +90,7 @@ pub struct Session {
     agent_maintenance: Mutex<()>,
     agent_update_key: RandomState,
     transport: TransportSlot,
+    github_trending: Mutex<trending::Cache>,
 }
 
 /// The transport the session's network operations send through: the one [`Session::with_transport`] gave, else the
@@ -163,6 +168,7 @@ impl Session {
             agent_maintenance: Mutex::default(),
             agent_update_key: RandomState::new(),
             transport: TransportSlot::default(),
+            github_trending: Mutex::default(),
         }
     }
 

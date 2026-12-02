@@ -1,0 +1,181 @@
+use oah_core::app::{Session, plugin_apply, plugins_installed};
+use oah_core::config::AgentId;
+use oah_core::dto::{
+    AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginListDto, PluginListStatus,
+    PluginsInstalledReq,
+};
+use oah_core::paths::Env;
+use serde_json::json;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+
+const PROVIDER: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf 'codex-cli 0.172.0\n'
+elif [ "$1 $2 $3" = 'plugin list --json' ]; then
+    /bin/cat "$CODEX_HOME/native.json"
+elif [ "$#" = 3 ] && [ "$1 $2 $3" = 'plugin remove ponytail@ponytail' ]; then
+    printf '{"installed":[],"available":[]}\n' > "$CODEX_HOME/native.json"
+else
+    exit 2
+fi
+"#;
+const EMPTY_LIST: &str = r#"{"installed":[],"available":[]}"#;
+
+struct Replica {
+    _root: TempDir,
+    profile: std::path::PathBuf,
+    session: Session,
+}
+
+impl Replica {
+    fn new(executable: &str) -> Self {
+        let root = TempDir::new().unwrap();
+        let bin = root.path().join("bin");
+        let profile = root.path().join("active-profile");
+        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let program = bin.join("codex");
+        fs::write(&program, executable).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let env = Env::new(root.path())
+            .unwrap()
+            .with(home_key, root.path())
+            .with("CODEX_HOME", &profile)
+            .with("PATH", bin);
+        Self {
+            _root: root,
+            profile,
+            session: Session::new(env),
+        }
+    }
+
+    fn native(&self, value: &str) {
+        fs::write(self.profile.join("native.json"), value).unwrap();
+    }
+
+    fn inventory(&self, id: AgentId) -> PluginListDto {
+        plugins_installed(
+            &self.session,
+            PluginsInstalledReq {
+                agent: AgentIdDto(id),
+            },
+        )
+    }
+}
+
+fn installed(version: &str, enabled: bool) -> String {
+    json!({"installed":[{
+        "pluginId":"ponytail@ponytail", "name":"ponytail", "marketplaceName":"ponytail", "version":version,
+        "installed":true, "enabled":enabled, "installPolicy":"AVAILABLE", "source":{"source":"git","url":"https://github.com/example/ponytail"}
+    }], "available":[]}).to_string()
+}
+
+#[test]
+fn codex_native_state_uses_the_active_profile_and_distinguishes_empty_read_failure_and_missing() {
+    let replica = Replica::new(PROVIDER);
+    fs::create_dir_all(
+        replica
+            .profile
+            .join("plugins/cache/ponytail/ponytail/5.3.3"),
+    )
+    .unwrap();
+    replica.native(&installed("5.3.3", false));
+    let result = replica.inventory(AgentId::Codex);
+    assert_eq!(result.status, PluginListStatus::Ready);
+    let row = &result.plugins[0];
+    assert_eq!(row.version.as_deref(), Some("5.3.3"));
+    assert_eq!(row.enabled, Some(false));
+    assert_eq!(row.scope.as_deref(), Some("user"));
+
+    replica.native(EMPTY_LIST);
+    let empty = replica.inventory(AgentId::Codex);
+    assert_eq!(empty.status, PluginListStatus::Ready);
+    assert!(empty.plugins.is_empty());
+
+    replica.native(r#"{"installed":[]}"#);
+    assert_eq!(
+        replica.inventory(AgentId::Codex).status,
+        PluginListStatus::Error
+    );
+    assert_eq!(
+        replica.inventory(AgentId::Copilot).status,
+        PluginListStatus::Unavailable
+    );
+}
+
+#[test]
+fn older_codex_cli_is_unsupported_even_when_cache_exists() {
+    let replica = Replica::new("#!/bin/sh\nprintf 'codex-cli 0.110.0\\n'\n");
+    fs::create_dir_all(
+        replica
+            .profile
+            .join("plugins/cache/ponytail/ponytail/5.3.3"),
+    )
+    .unwrap();
+    replica.native(&installed("5.3.3", true));
+    assert_eq!(
+        replica.inventory(AgentId::Codex).status,
+        PluginListStatus::Unsupported
+    );
+}
+
+#[test]
+fn native_remove_refuses_unsafe_unconfirmed_and_stale_targets_then_verifies_the_confirmed_removal()
+{
+    let replica = Replica::new(PROVIDER);
+    replica.native(&installed("5.3.3", true));
+    let inventory = replica.inventory(AgentId::Codex);
+    let row = &inventory.plugins[0];
+    let req = PluginApplyReq {
+        agent: AgentIdDto(AgentId::Codex),
+        id: row.id.clone(),
+        action: PluginAction::Remove,
+        revision: row.revision.clone(),
+    };
+    for request in [
+        PluginApplyReq {
+            id: "--all".to_owned(),
+            ..req.clone()
+        },
+        PluginApplyReq {
+            id: "ponytail@ponytail;touch bad".to_owned(),
+            ..req.clone()
+        },
+        PluginApplyReq {
+            id: "https://github.com/example/ponytail".to_owned(),
+            ..req.clone()
+        },
+        PluginApplyReq {
+            revision: None,
+            ..req.clone()
+        },
+    ] {
+        assert_eq!(
+            plugin_apply(&replica.session, request).status,
+            PluginApplyStatus::Error
+        );
+        assert_eq!(replica.inventory(AgentId::Codex), inventory);
+    }
+
+    replica.native(&installed("5.4.0", true));
+    assert_eq!(
+        plugin_apply(&replica.session, req.clone()).status,
+        PluginApplyStatus::Error
+    );
+    let changed = replica.inventory(AgentId::Codex);
+    assert_eq!(changed.plugins[0].version.as_deref(), Some("5.4.0"));
+    let confirmed = PluginApplyReq {
+        revision: changed.plugins[0].revision.clone(),
+        ..req
+    };
+    assert_eq!(
+        plugin_apply(&replica.session, confirmed).status,
+        PluginApplyStatus::Applied
+    );
+    let removed = replica.inventory(AgentId::Codex);
+    assert_eq!(removed.status, PluginListStatus::Ready);
+    assert!(removed.plugins.is_empty());
+}

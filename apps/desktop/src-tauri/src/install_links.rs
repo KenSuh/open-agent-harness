@@ -17,6 +17,7 @@
 
 use oah_core::agents::profile;
 use oah_core::config::AgentId;
+use oah_core::net::trending::GitHubRepositoryName;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{Manager, Url};
 
@@ -42,6 +43,12 @@ impl CanonicalInstallUrl {
     /// Returns the static catalog URL string from `oah_core::agents::profile`.
     const fn as_str(self) -> &'static str {
         self.0
+    }
+}
+
+impl AsRef<str> for CanonicalInstallUrl {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -135,11 +142,19 @@ where
         .build()
 }
 
-/// Opens a verified static canonical install URL in macOS's default browser via `/usr/bin/open`.
-#[cfg(target_os = "macos")]
+pub(crate) fn open_github_repository(name: GitHubRepositoryName<'_>) -> std::io::Result<()> {
+    open_browser(&name.https_url())
+}
+
+#[cfg(not(windows))]
 fn open_in_browser(target: CanonicalInstallUrl) -> std::io::Result<()> {
+    open_browser(target.as_str())
+}
+
+#[cfg(target_os = "macos")]
+fn open_browser(target: &str) -> std::io::Result<()> {
     let mut child = std::process::Command::new("/usr/bin/open")
-        .arg(target.as_str())
+        .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -262,7 +277,7 @@ where
 /// `shell_exec`, and pairs COM cleanup exactly once with successful STA initialization.
 #[cfg(any(windows, test))]
 fn run_windows_handoff_worker<I, U, S>(
-    target: CanonicalInstallUrl,
+    target: impl AsRef<str>,
     init_com: I,
     uninit_com: U,
     shell_exec: S,
@@ -272,10 +287,10 @@ where
     U: FnOnce(),
     S: FnOnce(&Utf16Nul) -> isize,
 {
-    let url_wide = Utf16Nul::encode(target.as_str()).ok_or_else(|| {
+    let url_wide = Utf16Nul::encode(target.as_ref()).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "canonical install URL contains an interior NUL",
+            "browser URL contains an interior NUL",
         )
     })?;
     let _com = ComApartmentGuard::init(init_com, uninit_com)?;
@@ -286,13 +301,13 @@ where
 /// on an STA-initialized worker thread off the WebView2 navigation callback.
 #[cfg(windows)]
 fn open_in_browser(target: CanonicalInstallUrl) -> std::io::Result<()> {
-    dispatch_windows_handoff(target, open_in_browser_windows_worker)
+    dispatch_windows_handoff(target, |url| open_browser(url.as_str()))
 }
 
 /// Runs `ShellExecuteW` on a dedicated Windows worker thread with checked UTF-16 encoding and
 /// paired STA COM initialization and cleanup.
 #[cfg(windows)]
-fn open_in_browser_windows_worker(target: CanonicalInstallUrl) -> std::io::Result<()> {
+fn open_browser(target: &str) -> std::io::Result<()> {
     const SW_SHOWNORMAL: i32 = 1;
     // Static NUL-terminated UTF-16 "open" verb (`PCWSTR`).
     const VERB_OPEN: [u16; 5] = [b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
@@ -339,12 +354,11 @@ fn open_in_browser_windows_worker(target: CanonicalInstallUrl) -> std::io::Resul
             //   `(HWND, PCWSTR, PCWSTR, PCWSTR, PCWSTR, INT) -> HINSTANCE`. `SW_SHOWNORMAL` is `1i32`.
             // - Lifetimes and pointer validity: `VERB_OPEN` is a `'static` NUL-terminated UTF-16
             //   array; `url_wide` is a `Utf16Nul` constructed inside `run_windows_handoff_worker`
-            //   from `target: CanonicalInstallUrl`, guaranteeing NUL termination with no interior
+            //   from a checked URL, guaranteeing NUL termination with no interior
             //   NUL and remaining alive and unmoved for the entire `ShellExecuteW` call; `hwnd`,
             //   `lp_parameters`, and `lp_directory` are documented optional pointers passed as null.
-            // - Input invariant: `target` is a `CanonicalInstallUrl` witness referencing only a
-            //   static `https://` URL from `oah_core::agents::profile` (no renderer-supplied path
-            //   or arguments), and STA COM initialization succeeded on this worker thread.
+            // - Input invariant: callers pass a canonical install or GitHub repository HTTPS URL.
+            //   STA COM initialization succeeded on this worker thread.
             // - Return value: Microsoft documents that `ShellExecuteW` returns an `HINSTANCE`
             //   value castable only to `INT_PTR` (`isize`), where `> 32` indicates success and
             //   `<= 32` is an error code (not an owned handle to close).
@@ -363,7 +377,7 @@ fn open_in_browser_windows_worker(target: CanonicalInstallUrl) -> std::io::Resul
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn open_in_browser(_target: CanonicalInstallUrl) -> std::io::Result<()> {
+fn open_browser(_target: &str) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "external browser handoff is supported on macOS and Windows only",

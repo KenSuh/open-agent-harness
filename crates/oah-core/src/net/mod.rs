@@ -16,7 +16,9 @@
 //! nothing here logs.
 
 mod https;
+pub(crate) mod plugin_catalogs;
 mod recording;
+pub mod trending;
 
 pub use https::HttpsTransport;
 pub use recording::RecordingTransport;
@@ -57,8 +59,21 @@ const CLAUDE_RELEASES: Row = Row {
     token: false,
 };
 
+const GITHUB_TRENDING: Row = Row {
+    number: 7,
+    host: "github.com",
+    token: false,
+};
+
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 3] = [GITHUB_API, GITHUB_RAW, CLAUDE_RELEASES];
+pub const ROWS: [Row; 6] = [
+    GITHUB_API,
+    GITHUB_RAW,
+    CLAUDE_RELEASES,
+    GITHUB_TRENDING,
+    plugin_catalogs::GEMINI,
+    plugin_catalogs::ANTIGRAVITY,
+];
 
 pub(crate) fn claude_release_channel(stable: bool) -> Request {
     Request::get(
@@ -515,6 +530,35 @@ pub fn check(request: &Request) -> Result<(), NetError> {
         return Err(refused(
             "attempt-failed",
             "only the public Claude release channels are allowed",
+        ));
+    }
+    if row == GITHUB_TRENDING
+        && (request.url != trending::DAILY_URL
+            || request.limit > trending::BODY_LIMIT
+            || request.deadline > trending::DEADLINE
+            || request.headers.iter().any(|(name, _)| {
+                !matches!(
+                    name.as_str(),
+                    "user-agent" | "accept-encoding" | "accept" | "accept-language"
+                )
+            }))
+    {
+        return Err(refused(
+            "attempt-failed",
+            "only the public GitHub daily Trending page is allowed",
+        ));
+    }
+    if let Some(url) = plugin_catalogs::public_url(row)
+        && (request.url != url
+            || request.limit > plugin_catalogs::LIMIT
+            || request.deadline > plugin_catalogs::DEADLINE
+            || request.headers.iter().any(|(name, _)| {
+                !matches!(name.as_str(), "user-agent" | "accept-encoding" | "accept")
+            }))
+    {
+        return Err(refused(
+            "attempt-failed",
+            "only the canonical public plugin catalogs are allowed",
         ));
     }
     Ok(())

@@ -1,0 +1,199 @@
+use super::{BAD_DATA, Entry, Problem, Provider, Read, Session, part, provider, qualified};
+use crate::config::AgentId;
+use crate::dto::{
+    PluginAction as Action, PluginApplyDto, PluginApplyReq, PluginApplyStatus as Status,
+};
+use crate::net::trending::GitHubRepositoryName;
+
+const STALE: Problem = Problem::Failed(
+    "This plugin or its scope changed. Refresh the list and confirm the action again.",
+);
+
+pub fn plugin_apply(session: &Session, req: PluginApplyReq) -> PluginApplyDto {
+    if !valid_id(&req) {
+        return result(Status::Error, Some("The plugin target is invalid."));
+    }
+    if !req
+        .revision
+        .as_deref()
+        .is_some_and(|rev| rev.len() == 16 && rev.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return result(
+            Status::Error,
+            Some("Refresh the plugin list and confirm the action again."),
+        );
+    }
+    let Ok(_operation) = session.agent_maintenance.try_lock() else {
+        return result(
+            Status::Unavailable,
+            Some("Another agent change is in progress."),
+        );
+    };
+    match provider::with_provider(session, req.agent.0, |provider| apply(provider, &req)) {
+        Ok(result) => result,
+        Err(problem) => match problem {
+            Problem::Unsupported(message) => result(Status::Unsupported, Some(message)),
+            Problem::Unavailable(message) => result(Status::Unavailable, Some(message)),
+            Problem::Failed(message) => result(Status::Error, Some(message)),
+        },
+    }
+}
+
+fn valid_id(req: &PluginApplyReq) -> bool {
+    let id = req.id.as_str();
+    match req.agent.0 {
+        AgentId::Claude => id.split_once(':').is_some_and(|(base, scope)| {
+            qualified(base).is_some() && matches!(scope, "user" | "project" | "local")
+        }),
+        AgentId::Codex | AgentId::Copilot => qualified(id).is_some(),
+        AgentId::Gemini if req.action == Action::Install => {
+            GitHubRepositoryName::parse(id).is_some()
+        }
+        AgentId::Gemini | AgentId::Antigravity | AgentId::Opencode | AgentId::Cursor => part(id),
+    }
+}
+
+fn apply(provider: &Provider<'_>, req: &PluginApplyReq) -> Result<PluginApplyDto, Problem> {
+    let view = match req.action {
+        Action::Install => Read::Catalog,
+        Action::Enable | Action::Disable | Action::Update | Action::Remove => Read::Installed,
+    };
+    let before = provider.read(view)?;
+    let entry = before
+        .rows
+        .iter()
+        .find(|item| item.row.id == req.id)
+        .ok_or(STALE)?;
+    if !entry.row.actions.contains(&req.action) {
+        return Err(Problem::Unsupported(
+            "The selected agent does not offer that action for this plugin.",
+        ));
+    }
+    if entry.row.revision != req.revision || !provider.selection_is_current() {
+        return Err(STALE);
+    }
+    let args = arguments(provider.agent, entry, req.action)?;
+    let native = provider.apply(&args);
+    let after = provider.read(Read::Installed);
+    native?;
+    let after = after.map_err(|_| {
+        Problem::Failed(
+            "The command finished, but OAH could not verify the agent’s current plugin state.",
+        )
+    })?;
+    let native_id = match (provider.agent, req.action) {
+        (AgentId::Gemini, Action::Install) => entry.row.name.as_str(),
+        _ => &req.id,
+    };
+    let current = after.rows.iter().find(|item| item.row.id == native_id);
+    let verified = match req.action {
+        Action::Install => current.is_some_and(|row| row.row.source == entry.row.source),
+        Action::Remove => current.is_none() && after.notice.is_none(),
+        Action::Enable => current.is_some_and(|row| row.row.enabled == Some(true)),
+        Action::Disable => current.is_some_and(|row| row.row.enabled == Some(false)),
+        Action::Update => {
+            let current = current.ok_or(BAD_DATA)?;
+            let version = entry.row.version.as_ref().zip(current.row.version.as_ref());
+            let revision = entry
+                .content_revision
+                .as_ref()
+                .zip(current.content_revision.as_ref());
+            if version.is_none() && revision.is_none() {
+                return Err(Problem::Failed(
+                    "The agent did not report an installed version or revision to verify the update.",
+                ));
+            }
+            if version.is_none_or(|(a, b)| a == b) && revision.is_none_or(|(a, b)| a == b) {
+                return Ok(result(
+                    Status::Unchanged,
+                    Some("The installed plugin version and revision are unchanged."),
+                ));
+            }
+            true
+        }
+    };
+    if verified {
+        Ok(result(Status::Applied, None))
+    } else {
+        Err(Problem::Failed(
+            "The agent’s plugin state did not confirm the requested change.",
+        ))
+    }
+}
+
+fn arguments(agent: AgentId, entry: &Entry, action: Action) -> Result<Vec<&str>, Problem> {
+    let verb = match action {
+        Action::Install => {
+            if agent == AgentId::Codex {
+                "add"
+            } else {
+                "install"
+            }
+        }
+        Action::Enable => "enable",
+        Action::Disable => "disable",
+        Action::Update => "update",
+        Action::Remove => {
+            if agent == AgentId::Codex {
+                "remove"
+            } else {
+                "uninstall"
+            }
+        }
+    };
+    let selector = entry.target.as_str();
+    match agent {
+        AgentId::Codex | AgentId::Copilot if qualified(selector).is_some() => {
+            Ok(vec!["plugin", verb, selector])
+        }
+        AgentId::Claude if qualified(selector).is_some() => {
+            let scope = entry
+                .row
+                .scope
+                .as_deref()
+                .filter(|v| matches!(*v, "user" | "project" | "local"))
+                .ok_or(BAD_DATA)?;
+            Ok(vec!["plugin", verb, "--json", "--scope", scope, selector])
+        }
+        AgentId::Antigravity if action == Action::Install && qualified(selector).is_some() => {
+            Ok(vec!["plugin", "install", selector])
+        }
+        AgentId::Antigravity if part(selector) => Ok(vec!["plugin", verb, selector]),
+        AgentId::Gemini if action == Action::Install => {
+            let name = GitHubRepositoryName::parse(&entry.row.id).ok_or(BAD_DATA)?;
+            if name.https_url() != selector {
+                return Err(BAD_DATA);
+            }
+            Ok(vec![
+                "extensions",
+                "install",
+                "--consent",
+                "--skip-settings",
+                selector,
+            ])
+        }
+        AgentId::Gemini if part(selector) => {
+            let mut args = vec!["extensions", verb];
+            if matches!(action, Action::Enable | Action::Disable) {
+                args.extend(["--scope", "User"]);
+            }
+            args.push(selector);
+            Ok(args)
+        }
+        AgentId::Claude
+        | AgentId::Codex
+        | AgentId::Copilot
+        | AgentId::Antigravity
+        | AgentId::Gemini => Err(BAD_DATA),
+        AgentId::Opencode | AgentId::Cursor => Err(Problem::Unsupported(
+            "The selected agent does not offer native plugin actions in OAH.",
+        )),
+    }
+}
+
+fn result(status: Status, message: Option<&str>) -> PluginApplyDto {
+    PluginApplyDto {
+        status,
+        message: message.map(str::to_owned),
+    }
+}
