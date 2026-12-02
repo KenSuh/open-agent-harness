@@ -171,6 +171,20 @@ impl Folder {
         self.dir.publish_new(name, bytes)
     }
 
+    pub(crate) fn with_writer_lock<T>(&self, name: &str, write: impl FnOnce() -> T) -> Result<T> {
+        use crate::fsx::LockOptions;
+
+        self.dir.contains(name)?;
+        let options = LockOptions::default();
+        let _held = native::lock_at(&self.dir, name, options.wait, options.poll)?;
+        Ok(write())
+    }
+
+    pub(crate) fn check_writable(&self, name: &str) -> Result<()> {
+        leaf(name)?;
+        native::check_writable(&self.dir.regular(name, FileAccess::ReadShared)?)
+    }
+
     pub(crate) fn replace_if_bytes(&self, name: &str, reviewed: &[u8], bytes: &[u8]) -> Result<()> {
         leaf(name)?;
         native::replace_if_bytes(&self.dir, name, reviewed, bytes)
@@ -208,6 +222,12 @@ impl Folder {
         Err(PublishError::Unsupported)
     }
     pub fn publish_new(&self, _: &str, _: &[u8]) -> Result<()> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn with_writer_lock<T>(&self, _: &str, _: impl FnOnce() -> T) -> Result<T> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn check_writable(&self, _: &str) -> Result<()> {
         Err(PublishError::Unsupported)
     }
     pub(crate) fn replace_if_bytes(&self, _: &str, _: &[u8], _: &[u8]) -> Result<()> {

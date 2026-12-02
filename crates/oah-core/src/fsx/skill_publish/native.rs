@@ -379,7 +379,7 @@ impl Dir {
             ".oah-{:016x}.tmp",
             RandomState::new().hash_one(std::process::id())
         );
-        let mut file = os::stage(self, &staged)?;
+        let mut file = os::stage(self, &staged, false)?;
         let landed = file
             .write_all(data)
             .and_then(|()| file.sync_all())
@@ -596,24 +596,12 @@ impl BoundFolder {
     /// Takes the writer lock `name` (for `config.toml` that is `config.toml.lock`), waiting at most `wait`.
     /// `Busy` when another writer held it for the whole wait.
     pub fn lock(&self, name: &str, wait: Duration, poll: Duration) -> Result<BoundLock> {
-        leaf(name)?;
-        let dir = self.dir.as_ref().ok_or(PublishError::Changed)?;
-        let deadline = Instant::now() + wait;
-        loop {
-            dir.check()?;
-            match os::try_lock(dir, name)? {
-                LockAttempt::Held(file) => {
-                    return Ok(BoundLock {
-                        dir: dir.clone(),
-                        name: name.to_owned(),
-                        file: Some(file),
-                    });
-                }
-                LockAttempt::Retry if Instant::now() < deadline => {}
-                LockAttempt::Busy if Instant::now() < deadline => std::thread::sleep(poll),
-                LockAttempt::Retry | LockAttempt::Busy => return Err(PublishError::Busy),
-            }
-        }
+        lock_at(
+            self.dir.as_ref().ok_or(PublishError::Changed)?,
+            name,
+            wait,
+            poll,
+        )
     }
 
     /// Writes `data` to a new sibling, flushes it and gives it the vacant name `name` without replacing
@@ -625,7 +613,7 @@ impl BoundFolder {
         if dir.contains(name)? {
             return Err(PublishError::Occupied);
         }
-        let (staged, file) = stage(dir, name, data)?;
+        let (staged, file) = stage(dir, name, data, None)?;
         if let Err(err) = os::install_file(dir, &staged, &file, name) {
             let _ = os::remove_file(dir, &staged, &file);
             return Err(err);
@@ -649,11 +637,36 @@ impl BoundFolder {
     pub fn replace(&self, name: &str, before: BoundFile, data: &[u8]) -> Result<()> {
         leaf(name)?;
         let dir = self.dir.as_ref().ok_or(PublishError::Changed)?;
-        replace_bound_file(dir, name, before, data, None)
+        replace_bound_file(dir, name, before, data, false)
     }
 }
 
-fn open_bound_file(dir: &Dir, name: &str, hold: bool, limit: Option<usize>) -> Result<Option<BoundFile>> {
+pub(super) fn lock_at(dir: &Dir, name: &str, wait: Duration, poll: Duration) -> Result<BoundLock> {
+    leaf(name)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        dir.check()?;
+        match os::try_lock(dir, name)? {
+            LockAttempt::Held(file) => {
+                return Ok(BoundLock {
+                    dir: dir.clone(),
+                    name: name.to_owned(),
+                    file: Some(file),
+                });
+            }
+            LockAttempt::Retry if Instant::now() < deadline => {}
+            LockAttempt::Busy if Instant::now() < deadline => std::thread::sleep(poll),
+            LockAttempt::Retry | LockAttempt::Busy => return Err(PublishError::Busy),
+        }
+    }
+}
+
+fn open_bound_file(
+    dir: &Dir,
+    name: &str,
+    hold: bool,
+    limit: Option<usize>,
+) -> Result<Option<BoundFile>> {
     leaf(name)?;
     dir.check()?;
     if !dir.contains(name)? {
@@ -675,11 +688,17 @@ pub(super) fn replace_if_bytes(dir: &Dir, name: &str, expected: &[u8], data: &[u
     let old = open_bound_file(dir, name, true, Some(expected.len()))?
         .filter(|file| file.bytes() == expected)
         .ok_or(PublishError::Changed)?;
-    #[cfg(unix)]
-    let permissions = Some(old.file.metadata()?.permissions());
-    #[cfg(not(unix))]
-    let permissions = None;
-    replace_bound_file(dir, name, old, data, permissions)
+    check_writable(&old.file)?;
+    replace_bound_file(dir, name, old, data, true)
+}
+
+pub(super) fn check_writable(file: &File) -> Result<()> {
+    if file.metadata()?.permissions().readonly() {
+        return Err(
+            io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only").into(),
+        );
+    }
+    Ok(())
 }
 
 fn replace_bound_file(
@@ -687,20 +706,14 @@ fn replace_bound_file(
     name: &str,
     before: BoundFile,
     data: &[u8],
-    permissions: Option<std::fs::Permissions>,
+    preserve_permissions: bool,
 ) -> Result<()> {
     dir.check()?;
     let BoundFile {
         file: mut old,
         bytes: expected,
     } = before;
-    let (staged, new) = stage(dir, name, data)?;
-    if let Some(permissions) = permissions
-        && let Err(error) = new.set_permissions(permissions).and_then(|()| new.sync_all())
-    {
-        let _ = os::remove_file(dir, &staged, &new);
-        return Err(error.into());
-    }
+    let (staged, new) = stage(dir, name, data, preserve_permissions.then_some(&old))?;
     let aside = match os::exchange_file(dir, &staged, &new, name, &old) {
         Ok(aside) => aside,
         Err(err) => {
@@ -735,7 +748,12 @@ fn replace_bound_file(
 }
 
 /// Creates a uniquely named sibling of `name` holding `data`, flushed to disk.
-fn stage(dir: &Dir, name: &str, data: &[u8]) -> Result<(String, File)> {
+fn stage(
+    dir: &Dir,
+    name: &str,
+    data: &[u8],
+    permissions_from: Option<&File>,
+) -> Result<(String, File)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     for _ in 0..16 {
         let nanos = SystemTime::now()
@@ -746,14 +764,14 @@ fn stage(dir: &Dir, name: &str, data: &[u8]) -> Result<(String, File)> {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
         );
-        let mut file = match os::stage(dir, &staged) {
+        let mut file = match os::stage(dir, &staged, permissions_from.is_some()) {
             Ok(file) => file,
             Err(PublishError::Occupied) => continue,
             Err(err) => return Err(err),
         };
-        let written = file
-            .write_all(data)
-            .and_then(|()| file.sync_all())
+        let written = permissions_from
+            .map_or(Ok(()), |old| os::copy_permissions(old, &file))
+            .and_then(|()| file.write_all(data).and_then(|()| file.sync_all()))
             .map_err(PublishError::from)
             .and_then(|()| match os::identity(&file)?.volume == dir.id().volume {
                 true => Ok(()),
@@ -817,6 +835,39 @@ mod bound_tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_stale_byte_comparison_leaves_the_index_and_its_neighbors_untouched() {
+        let project = project(Some(b"a concurrent edit"));
+        let location = project.root.join(".oah");
+        let dir = Dir::open(&location).unwrap();
+        let error = replace_if_bytes(&dir, NAME, b"reviewed", b"updated").unwrap_err();
+        assert!(matches!(error, PublishError::Changed));
+        assert_eq!(fs::read(location.join(NAME)).unwrap(), b"a concurrent edit");
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replacing_a_private_index_preserves_its_mode_and_private_staging() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let path = location.join(NAME);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let dir = Dir::open(&location).unwrap();
+        let staged = os::stage(&dir, ".index-stage-test", true).unwrap();
+        assert_eq!(staged.metadata().unwrap().permissions().mode() & 0o077, 0);
+        os::remove_file(&dir, ".index-stage-test", &staged).unwrap();
+        replace_if_bytes(&dir, NAME, b"old", b"updated").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"updated");
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(&location), [NAME]);
     }
 
     #[test]

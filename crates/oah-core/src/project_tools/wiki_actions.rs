@@ -28,13 +28,12 @@ use crate::config::{
     apply_tools_save, codes as config_codes, plan_tools_save,
 };
 use crate::dto::{
-    Empty, ProjectWikiDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
-    SignInDto, WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
+    Empty, ProjectWikiDto, SignInDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
+    WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
     WikiImportDto, WikiImportReply, WikiImportReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode,
-    WikiProblemDto, WikiSearchDto, WikiSearchReq,
-    WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
-    WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
-    WorkflowProjectReq, rfc3339_utc,
+    WikiProblemDto, WikiSearchDto, WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto,
+    WikiSettingValue, WikiSettingsPlanDto, WikiSettingsResultDto, WikiSettingsState, WikiTargetDto,
+    WikiTargetState, WikiUpgradeDto, WorkflowProjectReq, rfc3339_utc,
 };
 use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
@@ -899,46 +898,82 @@ pub fn project_wiki_import(
         }
     };
     let config = plan_tools_save(&scope.binding(), &[])?;
+    let today = today_utc();
     let setup = wiki::plan_setup(
         &scope.pin,
         &WikiSetupRequest {
             configured: configured_dir(&config),
             selected: None,
-            today: today_utc(),
+            today: today.clone(),
         },
     )?;
-    if setup.mode != SetupMode::Adopt || setup.config_dir.is_some()
-        || setup.files.iter().any(|file| file.action != FileAction::Keep)
+    if setup.mode != SetupMode::Adopt
+        || setup.config_dir.is_some()
+        || setup
+            .files
+            .iter()
+            .any(|file| file.action != FileAction::Keep)
     {
-        return Err(WikiError::ImportInvalid("finish preparing the project wiki before adding documents").into());
+        return Err(WikiError::ImportInvalid(
+            "finish preparing the project wiki before adding documents",
+        )
+        .into());
     }
     let destination = wiki::import::Destination::new(&scope.pin, &setup.dir)?;
     let plan = |folder: Option<&str>, paths: &[String], draft: Option<&str>| {
-        destination.plan(&req.project_id, folder, paths, draft)
+        destination.plan(&req.project_id, folder, paths, draft, &today)
     };
     let reply = match req.input {
         WikiImportReq::Scan { folder } => destination.scan(folder.as_deref())?,
-        WikiImportReq::Plan { folder, paths, draft } => {
-            plan(folder.as_deref(), &paths, draft.as_deref())?.preview(&destination)
-        }
-        WikiImportReq::AgentRequest { folder, paths, plan_id, agent, approved } => {
+        WikiImportReq::Plan {
+            folder,
+            paths,
+            draft,
+        } => plan(folder.as_deref(), &paths, draft.as_deref())?.preview(&destination),
+        WikiImportReq::AgentRequest {
+            folder,
+            paths,
+            plan_id,
+            agent,
+            approved,
+        } => {
             if !approved {
-                return Err(WikiError::ImportInvalid("confirm the selected documents for the agent request").into());
+                return Err(WikiError::ImportInvalid(
+                    "confirm the selected documents for the agent request",
+                )
+                .into());
             }
-            if !crate::app::agents_list(ctx, Empty {})?.iter().any(|status| {
-                status.id == agent && status.installed && status.sign_in == SignInDto::SignedIn
-            }) {
-                return Err(WikiError::ImportInvalid("choose an installed, signed-in agent").into());
+            if !crate::app::agents_list(ctx, Empty {})?
+                .iter()
+                .any(|status| {
+                    status.id == agent && status.installed && status.sign_in == SignInDto::SignedIn
+                })
+            {
+                return Err(
+                    WikiError::ImportInvalid("choose an installed, signed-in agent").into(),
+                );
             }
             let reviewed = plan(folder.as_deref(), &paths, None)?;
             if reviewed.plan_id != plan_id {
                 return Err(WikiError::Stale.into());
             }
-            WikiImportReply::AgentRequest { agent, prompt: reviewed.agent_prompt() }
+            WikiImportReply::AgentRequest {
+                agent,
+                prompt: reviewed.agent_prompt(),
+            }
         }
-        WikiImportReq::Apply { folder, paths, draft, plan_id, approved } => {
+        WikiImportReq::Apply {
+            folder,
+            paths,
+            draft,
+            plan_id,
+            approved,
+        } => {
             if !approved {
-                return Err(WikiError::ImportInvalid("confirm the wiki import preview before applying it").into());
+                return Err(WikiError::ImportInvalid(
+                    "confirm the wiki import preview before applying it",
+                )
+                .into());
             }
             let reviewed = plan(folder.as_deref(), &paths, draft.as_deref())?;
             if reviewed.plan_id != plan_id {
@@ -948,5 +983,8 @@ pub fn project_wiki_import(
         }
     };
     selected()?;
-    Ok(WikiImportDto { project_id: req.project_id, reply })
+    Ok(WikiImportDto {
+        project_id: req.project_id,
+        reply,
+    })
 }

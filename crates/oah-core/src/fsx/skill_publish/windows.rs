@@ -9,6 +9,14 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Authorization::{
+    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PROTECTED_DACL_SECURITY_INFORMATION,
+    SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
@@ -357,18 +365,80 @@ fn busy(err: PublishError) -> PublishError {
 }
 
 /// Creates the new regular file `name` for a staged write, open so that it can be renamed through its handle.
-pub(super) fn stage(dir: &Dir, name: &str) -> Result<File> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+pub(super) fn stage(dir: &Dir, name: &str, private: bool) -> Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC,
+    };
+    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
-        .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
-        .share_mode(FILE_SHARE_READ)
+        .access_mode(if private { access | WRITE_DAC } else { access })
+        .share_mode(if private { 0 } else { FILE_SHARE_READ })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dir.path().join(name))?;
     plain(&file, false)?;
     Ok(file)
+}
+
+pub(super) fn copy_permissions(from: &File, to: &File) -> io::Result<()> {
+    let (mut dacl, mut descriptor) = (null_mut(), null_mut());
+    // SAFETY: Both files stay open. The ACL points into the allocated descriptor, which stays live through SetSecurityInfo.
+    let result = unsafe {
+        let status = GetSecurityInfo(
+            from.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        );
+        if status != 0 {
+            Err(io::Error::from_raw_os_error(
+                i32::try_from(status).unwrap_or(i32::MAX),
+            ))
+        } else if descriptor.is_null() {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing security descriptor",
+            ))
+        } else {
+            let (mut control, mut revision) = (0, 0);
+            if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                let inheritance = if control & SE_DACL_PROTECTED != 0 {
+                    PROTECTED_DACL_SECURITY_INFORMATION
+                } else {
+                    UNPROTECTED_DACL_SECURITY_INFORMATION
+                };
+                let status = SetSecurityInfo(
+                    to.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | inheritance,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                );
+                if status == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(
+                        i32::try_from(status).unwrap_or(i32::MAX),
+                    ))
+                }
+            }
+        }
+    };
+    if !descriptor.is_null() {
+        // SAFETY: GetSecurityInfo transfers ownership of the allocated descriptor to LocalFree.
+        unsafe { LocalFree(descriptor) };
+    }
+    result
 }
 
 /// Opens the regular file `name` for reading. With `hold` the handle is the one a replacement is checked against:
@@ -399,7 +469,9 @@ pub(super) fn try_lock(dir: &Dir, name: &str) -> Result<LockAttempt> {
     // refused before it is opened that way.
     match fs::symlink_metadata(&path) {
         Ok(meta)
-            if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 =>
+            if !meta.is_file()
+                || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || meta.len() != 0 =>
         {
             return Err(PublishError::UnsafePath);
         }

@@ -12,6 +12,22 @@ use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
 
+fn map_timestamp(stamp: &str) -> bool {
+    let pattern = b"0000-00-00T00:00:00";
+    (20..=40).contains(&stamp.len())
+        && stamp.bytes().zip(pattern).all(|(actual, expected)| {
+            if *expected == b'0' {
+                actual.is_ascii_digit()
+            } else {
+                actual == *expected
+            }
+        })
+        && stamp
+            .bytes()
+            .skip(pattern.len())
+            .all(|byte| byte.is_ascii_digit() || b"-:+.Z".contains(&byte))
+}
+
 pub fn impact_map_key(
     ctx: &Ctx<'_>,
     req: &WorkflowProjectReq<ImpactMapRunReq>,
@@ -77,12 +93,7 @@ pub fn run_impact_map(
             .map
             .filter(|_| result.state == MapState::Fresh)
             .map(|map| ImpactMapSummaryDto {
-                updated_at: map.updated_at.filter(|stamp| {
-                    (20..=40).contains(&stamp.len())
-                        && stamp
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || b"-T:+.Z".contains(&byte))
-                }),
+                updated_at: map.updated_at.filter(|stamp| map_timestamp(stamp)),
                 files: map.files,
             }),
         graph_summary: result

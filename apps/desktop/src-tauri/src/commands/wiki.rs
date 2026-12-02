@@ -13,7 +13,7 @@ use std::sync::Arc;
 use oah_core::app::{self, Ctx};
 use oah_core::dto::{
     Empty, ProjectWikiDto, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiImportDto,
-    WikiImportReq, WikiPlanDto, WikiSearchDto, WikiSearchReq, WorkflowProjectReq,
+    WikiImportReply, WikiImportReq, WikiPlanDto, WikiSearchDto, WikiSearchReq, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId, TaskState};
 use oah_core::{Error, ErrorDto};
@@ -69,11 +69,17 @@ pub async fn project_wiki_import(
     app: AppHandle,
     shell: State<'_, Shell>,
 ) -> Result<WikiImportDto, ErrorDto> {
-    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await?;
-    if matches!(result.reply, oah_core::dto::WikiImportReply::Apply { changed: true, .. }) {
+    let applying = matches!(&req.input, WikiImportReq::Apply { approved: true, .. });
+    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await;
+    if applying
+        && match &result {
+            Ok(dto) => matches!(dto.reply, WikiImportReply::Apply { changed: true, .. }),
+            Err(_) => true,
+        }
+    {
         emit_scan_changed(&app);
     }
-    Ok(result)
+    result
 }
 
 impl Shell {

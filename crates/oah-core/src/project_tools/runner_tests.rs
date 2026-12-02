@@ -89,6 +89,19 @@ fn a_complete_answer_becomes_checked_values() {
 }
 
 #[test]
+fn a_fresh_answer_without_display_metadata_can_still_be_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut document = answer("status", dir.path());
+    let map = document["map"].as_object_mut().unwrap();
+    map.remove("updated_at");
+    map.remove("files");
+    let reply = read_answer(ImpactAction::Status, dir.path(), &printed(0, &document)).unwrap();
+    assert_eq!(reply.state, MapState::Fresh);
+    let map = reply.map.unwrap();
+    assert_eq!((map.updated_at, map.files), (None, None));
+}
+
+#[test]
 fn a_status_before_the_first_commit_has_no_head_map_or_graph() {
     let dir = tempfile::tempdir().unwrap();
     let mut document = answer("status", dir.path());

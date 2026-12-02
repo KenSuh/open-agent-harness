@@ -1,11 +1,13 @@
 // 프로젝트 위키 작업 검사: 세션의 연 프로젝트에서 개요·미리보기·적용·검색을 돌려 계획 묶음, 설정 저장 순서, 중단·재시도를 본다.
 #![cfg(any(target_os = "macos", windows))]
 
+use oah_core::agents::{Os, Probe, Resolution, Resolved, RunError, RunOutput};
 use oah_core::app::{self, Session};
+use oah_core::config::AgentId;
 use oah_core::dto::{
-    Empty, ProjectWikiDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
-    WikiFileAction, WikiImportReply, WikiImportReq, WikiPlanDto, WikiPlanMode, WikiSearchReq,
-    WikiSettingValue, WikiSettingsState, WikiTargetState, WorkflowProjectReq,
+    AgentIdDto, AgentsProbeReq, Empty, ProjectWikiDto, WikiActionKind, WikiActionReq, WikiApplyDto,
+    WikiApplyReq, WikiFileAction, WikiImportReply, WikiImportReq, WikiPlanDto, WikiPlanMode,
+    WikiSearchReq, WikiSettingValue, WikiSettingsState, WikiTargetState, WorkflowProjectReq,
 };
 use oah_core::paths::{self, Env};
 use oah_core::project_tools::wiki::ItemStatus;
@@ -14,7 +16,8 @@ use oah_core::{Coded, Error};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Barrier, Mutex};
+use std::time::Duration;
 
 const TODAY: &str = "2026-01-02";
 const V04: &str = "# written by oah init\n[stages]\ninitial = \"claude\"\nreview = \"codex\"\ncorrection = \"codex\"\n";
@@ -47,6 +50,131 @@ fn import_plan(paths: Vec<String>, draft: Option<String>) -> WikiImportReq {
         paths,
         draft,
     }
+}
+
+fn approved_import(fixture: &Fixture, path: &str) -> (WikiImportReq, String, String) {
+    let paths = vec![path.to_owned()];
+    let WikiImportReply::Plan {
+        plan_id,
+        note_path,
+        index_path,
+        ..
+    } = import(fixture, import_plan(paths.clone(), None)).unwrap()
+    else {
+        panic!("expected import preview");
+    };
+    (
+        WikiImportReq::Apply {
+            folder: None,
+            paths,
+            draft: None,
+            plan_id,
+            approved: true,
+        },
+        note_path,
+        index_path,
+    )
+}
+
+#[test]
+fn a_cased_existing_index_keeps_its_name_and_receives_both_concurrent_imports() {
+    let fixture = import_fixture(|root| {
+        let index = root.join("docs/wiki/index.md");
+        let temporary = root.join("docs/wiki/index-rename.md");
+        fs::rename(&index, &temporary).unwrap();
+        fs::rename(temporary, root.join("docs/wiki/Index.md")).unwrap();
+        write(root, "docs/One.md", b"# First document\n");
+        write(root, "docs/Two.md", b"# Second document\n");
+    });
+    let before = fs::read_to_string(fixture.project.join("docs/wiki/Index.md")).unwrap();
+    let [first, second] =
+        ["docs/One.md", "docs/Two.md"].map(|path| approved_import(&fixture, path));
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let apply = |request| {
+            start.wait();
+            import(&fixture, request).unwrap()
+        };
+        let first_apply = scope.spawn(move || apply(first.0));
+        assert!(matches!(
+            apply(second.0),
+            WikiImportReply::Apply { changed: true, .. }
+        ));
+        assert!(matches!(
+            first_apply.join().unwrap(),
+            WikiImportReply::Apply { changed: true, .. }
+        ));
+    });
+    assert!(tree(&fixture.project).contains_key("docs/wiki/Index.md"));
+    let index = fs::read_to_string(fixture.project.join("docs/wiki/Index.md")).unwrap();
+    assert!(index.starts_with(&before));
+    assert_eq!(first.2, "docs/wiki/Index.md");
+    assert_eq!(second.2, first.2);
+    for note in [&first.1, &second.1] {
+        let stem = Path::new(note).file_stem().unwrap().to_str().unwrap();
+        assert_eq!(index.matches(&format!("[[{stem}]]")).count(), 1);
+        assert!(fixture.project.join(note).is_file());
+    }
+    assert!(
+        !fixture
+            .project
+            .join("docs/wiki/.oah-wiki-import.lock")
+            .exists()
+    );
+}
+
+#[test]
+fn a_read_only_index_refuses_import_before_writing_a_note() {
+    let fixture = import_fixture(|root| write(root, "README.md", b"# Local guide\n"));
+    let (apply, note, index) = approved_import(&fixture, "README.md");
+    let index = fixture.project.join(index);
+    let original_permissions = fs::metadata(&index).unwrap().permissions();
+    let mut permissions = original_permissions.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o444);
+    }
+    #[cfg(windows)]
+    permissions.set_readonly(true);
+    fs::set_permissions(&index, permissions).unwrap();
+    let before = tree(&fixture.project);
+    let result = import(&fixture, apply);
+    fs::set_permissions(index, original_permissions).unwrap();
+    assert_eq!(code(result), "OAH_WIKI_ACCESS_DENIED");
+    assert!(!fixture.project.join(note).exists());
+    assert_eq!(tree(&fixture.project), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_index_keeps_its_explicit_access_list_on_replacement() {
+    let fixture = import_fixture(|root| write(root, "README.md", b"# Local guide\n"));
+    let (apply, _, index) = approved_import(&fixture, "README.md");
+    let index = fixture.project.join(index);
+    let icacls = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("icacls.exe");
+    let acl = |args: &[&str]| {
+        let output = std::process::Command::new(&icacls)
+            .arg(&index)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    acl(&["/inheritance:d", "/deny", "*S-1-5-7:(R)"]);
+    let before = acl(&[]);
+    assert!(matches!(
+        import(&fixture, apply).unwrap(),
+        WikiImportReply::Apply { changed: true, .. }
+    ));
+    assert_eq!(acl(&[]), before);
 }
 
 #[test]
@@ -103,6 +231,11 @@ fn document_import_is_reviewed_grouped_and_replayed_without_duplicate_index_entr
         }
     ));
     let note = fs::read_to_string(fixture.project.join(&note_path)).unwrap();
+    let date = note
+        .lines()
+        .find_map(|line| line.strip_prefix("date: "))
+        .unwrap();
+    assert_eq!(date.len(), 10);
     assert!(note.contains("[Cache](../../docs/operator/Cache%20%28notes%29.md)"));
     assert!(note.contains("[Existing decision](../../docs/wiki/existing.md)"));
     assert_eq!(
@@ -123,6 +256,48 @@ fn document_import_is_reviewed_grouped_and_replayed_without_duplicate_index_entr
         WikiImportReply::Apply { changed: false, .. }
     ));
     assert_eq!(tree(&fixture.project), applied);
+}
+
+#[test]
+fn a_replayed_import_keeps_the_note_date_from_its_first_application() {
+    let fixture = import_fixture(|root| write(root, "README.md", b"# Original\n"));
+    let paths = vec!["README.md".to_owned()];
+    let WikiImportReply::Plan {
+        plan_id, note_path, ..
+    } = import(&fixture, import_plan(paths.clone(), None)).unwrap()
+    else {
+        panic!("expected initial preview");
+    };
+    import(
+        &fixture,
+        WikiImportReq::Apply {
+            folder: None,
+            paths: paths.clone(),
+            draft: None,
+            plan_id,
+            approved: true,
+        },
+    )
+    .unwrap();
+    let current = fs::read_to_string(fixture.project.join(&note_path)).unwrap();
+    let date = current
+        .lines()
+        .find(|line| line.starts_with("date: "))
+        .unwrap();
+    let previous = current.replacen(date, "date: 2026-01-02", 1);
+    write(&fixture.project, &note_path, previous.as_bytes());
+    let replay = import(&fixture, import_plan(paths, None)).unwrap();
+    assert!(matches!(
+        replay,
+        WikiImportReply::Plan {
+            already_imported: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        fs::read(fixture.project.join(note_path)).unwrap(),
+        previous.as_bytes()
+    );
 }
 
 #[test]
@@ -192,10 +367,10 @@ fn editing_a_selected_document_after_preview_cannot_write_the_wiki() {
 fn an_agent_draft_is_bound_to_its_document_and_its_markup_is_escaped() {
     let data = b"# Cache\n\nThe cache is local.\n";
     let fixture = import_fixture(|root| write(root, "README.md", data));
+    populate_agent(&fixture);
     let paths = vec!["README.md".to_owned()];
-    let file_digest = oah_core::fsx::Fingerprint::of(data).to_hex();
-    let document_set = serde_json::to_vec(&[("README.md", &file_digest)]).unwrap();
-    let source_id = oah_core::fsx::Fingerprint::of(&document_set).to_hex();
+    let request = reviewed_agent_request(&fixture, &paths);
+    let source_id = prepared_agent_data(&fixture, request)["source_id"].clone();
     let build_draft = |path| {
         serde_json::json!({ "source_id": source_id, "rows": [{
             "path": path, "topic": "Cache", "summary": "<script>alert(1)</script> [[pretend]]"
@@ -210,6 +385,11 @@ fn an_agent_draft_is_bound_to_its_document_and_its_markup_is_escaped() {
         "OAH_WIKI_IMPORT_INVALID"
     );
     let draft = Some(build_draft("README.md"));
+    let other = import_fixture(|root| write(root, "README.md", data));
+    assert_eq!(
+        code(import(&other, import_plan(paths.clone(), draft.clone()))),
+        "OAH_PLAN_STALE"
+    );
     let WikiImportReply::Plan {
         plan_id,
         note_path,
@@ -235,6 +415,119 @@ fn an_agent_draft_is_bound_to_its_document_and_its_markup_is_escaped() {
     assert!(note.contains("## Cache"));
     assert!(note.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!note.contains("[[pretend]]"));
+}
+
+struct SignedInTestAgent<'a>(&'a Env, PathBuf);
+
+impl Probe for SignedInTestAgent<'_> {
+    fn env(&self) -> &Env {
+        self.0
+    }
+    fn os(&self) -> Os {
+        Os::host()
+    }
+    fn resolve(&self, command: &str) -> Resolution {
+        if command == "codex" {
+            Resolution::Found(Resolved {
+                argv: vec![self.1.clone().into_os_string()],
+                source: self.1.clone(),
+            })
+        } else {
+            Resolution::Missing
+        }
+    }
+    fn resolve_in(&self, _: &str, _: &Path) -> Resolution {
+        Resolution::Missing
+    }
+    fn run(&self, _: &Resolved, args: &[&str], _: Duration) -> Result<RunOutput, RunError> {
+        let stdout = match args {
+            ["--version"] => "codex-cli 0.163.0",
+            ["login", "status"] => "Logged in",
+            _ => panic!("unexpected probe arguments: {args:?}"),
+        };
+        Ok(RunOutput {
+            exit: Some(0),
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        })
+    }
+    fn exists(&self, _: &Path) -> bool {
+        false
+    }
+}
+
+fn populate_agent(fixture: &Fixture) {
+    let cancel = CancelToken::new();
+    let ctx = fixture.session.ctx(&cancel, &NoProgress);
+    let req = AgentsProbeReq {
+        agents: Some(vec![AgentIdDto(AgentId::Codex)]),
+        sign_in: true,
+        focus: false,
+        opencode_details: None,
+        capability_checks: None,
+    };
+    let codex = fixture
+        .project
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    app::agents_probe_with(&ctx, req, &SignedInTestAgent(ctx.env, codex)).unwrap();
+}
+
+fn reviewed_agent_request(fixture: &Fixture, paths: &[String]) -> WikiImportReq {
+    let WikiImportReply::Plan { plan_id, .. } =
+        import(fixture, import_plan(paths.to_vec(), None)).unwrap()
+    else {
+        panic!("expected a local review");
+    };
+    WikiImportReq::AgentRequest {
+        folder: None,
+        paths: paths.to_vec(),
+        plan_id,
+        agent: AgentIdDto(AgentId::Codex),
+        approved: true,
+    }
+}
+
+fn prepared_agent_data(fixture: &Fixture, request: WikiImportReq) -> serde_json::Value {
+    let WikiImportReply::AgentRequest { agent, prompt } = import(fixture, request).unwrap() else {
+        panic!("expected an agent request");
+    };
+    assert_eq!(agent.0, AgentId::Codex);
+    let (_, data) = prompt
+        .rsplit_once("\nSource excerpts (JSON data):\n")
+        .unwrap();
+    serde_json::from_str(data).unwrap()
+}
+
+#[test]
+fn the_agent_request_requires_confirmation_and_sign_in_and_contains_only_reviewed_excerpts() {
+    let document = format!("{}\nEND-OF-REVIEWED-DOCUMENT", "가".repeat(2_100));
+    let fixture = import_fixture(|root| {
+        write(root, "README.md", document.as_bytes());
+        write(root, "other.md", b"NOT-SELECTED");
+    });
+    let before = tree(&fixture.project);
+    let request = reviewed_agent_request(&fixture, &["README.md".to_owned()]);
+    assert_eq!(
+        code(import(&fixture, request.clone())),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    populate_agent(&fixture);
+    let mut unapproved = request.clone();
+    if let WikiImportReq::AgentRequest { approved, .. } = &mut unapproved {
+        *approved = false;
+    }
+    assert_eq!(
+        code(import(&fixture, unapproved)),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    let data = prepared_agent_data(&fixture, request.clone());
+    assert_eq!(
+        data["documents"],
+        serde_json::json!([{ "path": "README.md", "excerpt": "가".repeat(1_800) }])
+    );
+    assert_eq!(tree(&fixture.project), before);
+    fixture.write("README.md", b"# Changed since the review");
+    assert_eq!(code(import(&fixture, request)), "OAH_PLAN_STALE");
 }
 
 #[test]

@@ -205,12 +205,16 @@ pub(super) fn mkdir_shared(dir: &Dir, name: &str) -> Result<()> {
     rx::mkdirat(dir.file(), name, Mode::from_raw_mode(0o777)).map_err(native)
 }
 
-/// Creates the new regular file `name` for a staged write, with the permissions a plain create gives.
-pub(super) fn stage(dir: &Dir, name: &str) -> Result<File> {
+pub(super) fn stage(dir: &Dir, name: &str, private: bool) -> Result<File> {
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rx::openat(dir.file(), name, flags, Mode::from_raw_mode(0o666))
+    let mode = Mode::from_raw_mode(if private { 0o600 } else { 0o666 });
+    rx::openat(dir.file(), name, flags, mode)
         .map(File::from)
         .map_err(native)
+}
+
+pub(super) fn copy_permissions(from: &File, to: &File) -> io::Result<()> {
+    to.set_permissions(from.metadata()?.permissions())
 }
 
 pub(super) fn open_file(dir: &Dir, name: &str, _hold: bool) -> Result<File> {
@@ -252,7 +256,11 @@ pub(super) fn try_lock(dir: &Dir, name: &str) -> Result<LockAttempt> {
         Err(Errno::NOENT) => return Ok(LockAttempt::Retry),
         Err(err) => return Err(native(err)),
     };
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if metadata.nlink() == 0 {
+        return Ok(LockAttempt::Retry);
+    }
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != 0 {
         return Err(PublishError::UnsafePath);
     }
     match file.try_lock() {

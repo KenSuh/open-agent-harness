@@ -84,11 +84,17 @@ class StatesTest(SelectedCase):
 
         built = self.refresh()
         self.assertEqual((built.ok, built.state, built.performed, built.changed), (True, "fresh", "built", len(BASE)))
+        assert built.map is not None
         self.assertEqual((built.map["commit"], built.map["includes_uncommitted"]), (head, False))
         recorded, stamp = store.read_bytes(), store.stat().st_mtime_ns
+        saved = json.loads(recorded)
+        self.assertEqual(built.map["updated_at"], saved["updated_at"])
+        self.assertEqual(built.map["files"], len(saved["data"]["files"]))
 
         again = self.refresh()
         self.assertEqual((again.state, again.performed, again.changed, again.reason), ("fresh", "none", 0, ""))
+        assert again.map is not None
+        self.assertEqual(again.map["updated_at"], built.map["updated_at"])
         self.assertEqual((store.read_bytes(), store.stat().st_mtime_ns), (recorded, stamp), "a fresh map is untouched")
         self.assertEqual(sorted(path.name for path in store.parent.iterdir()), [store.name])
         self.assertEqual(self.status().state, "fresh")

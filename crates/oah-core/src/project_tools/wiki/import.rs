@@ -1,6 +1,6 @@
 use super::{
     Content, EntryKind, Folder, ProjectRoot, WikiError, atx_heading, fail, fenced, join, locate,
-    portable_component_key, portable_paths, project_folder, rel_dir,
+    portable_component_key, portable_paths, project_folder, rel_dir, valid_date,
 };
 use crate::dto::{WikiImportReply, WikiImportRow};
 use crate::fsx::Fingerprint;
@@ -15,6 +15,7 @@ const SCAN_FILES: usize = 200;
 const QUICK_SELECTION: usize = 12;
 const BATCH_LIMIT: usize = 24;
 const FILE_LIMIT: u64 = 256 * 1024;
+const NOTE_LIMIT: u64 = 256 * 1024;
 const INDEX_LIMIT: u64 = 2 * 1024 * 1024;
 const DRAFT_LIMIT: usize = 64 * 1024;
 const EXCERPT_LIMIT: usize = 1_800;
@@ -30,6 +31,7 @@ pub(crate) struct Destination {
     project: Folder,
     wiki: Folder,
     dir: String,
+    index_name: String,
 }
 
 impl Destination {
@@ -40,15 +42,26 @@ impl Destination {
             return Err(WikiError::Missing { dir: target.dir() });
         }
         let dir = target.dir();
+        let index_path = join(&dir, "index.md");
+        let index = target
+            .deepest
+            .lookup("index.md")
+            .map_err(|error| fail(&index_path, error))?;
+        let index = match index {
+            Some(entry) if entry.kind == EntryKind::File => entry,
+            Some(_) => return Err(WikiError::Unsafe { path: index_path }),
+            None => return Err(WikiError::Stale),
+        };
         Ok(Self {
             project,
             wiki: target.deepest,
             dir,
+            index_name: index.name,
         })
     }
 
     fn index_path(&self) -> String {
-        join(&self.dir, "index.md")
+        join(&self.dir, &self.index_name)
     }
 
     fn source_scope(&self, selected: Option<&str>) -> Result<(String, Folder)> {
@@ -132,14 +145,21 @@ impl Destination {
         selected: Option<&str>,
         paths: &[String],
         draft: Option<&str>,
+        today: &str,
     ) -> Result<ImportPlan> {
         let sources = self.sources(selected, paths)?;
-        let source_id = identity(
-            &sources
-                .iter()
-                .map(|source| (&source.row.path, &source.digest))
-                .collect::<Vec<_>>(),
-        )?;
+        let documents: Vec<_> = sources
+            .iter()
+            .map(|source| (&source.row.path, &source.digest))
+            .collect();
+        let wiki_stamp = self.wiki.stamp().map_err(|error| fail(&self.dir, error))?;
+        let source_id = identity(&(
+            "oah-wiki-source-v1",
+            project_id,
+            &self.dir,
+            &wiki_stamp,
+            &documents,
+        ))?;
         let mut rows: Vec<_> = sources.iter().map(|source| source.row.clone()).collect();
         if let Some(draft) = draft {
             complete_draft(&source_id, &mut rows, draft)?;
@@ -147,21 +167,28 @@ impl Destination {
         rows.sort_by(|first, second| {
             (&first.topic, &first.path).cmp(&(&second.topic, &second.path))
         });
-        let content_id = identity(&(&source_id, &rows))?;
+        let content_id = identity(&(&documents, &rows))?;
         let name = format!("{NOTE_PREFIX}{}.md", &content_id[..16]);
-        let data = render_note(&self.dir, &content_id[..16], &rows, &sources)?;
+        let existing = self.existing_note(&name)?;
+        let date = existing.as_deref().and_then(note_date).unwrap_or(today);
+        let data = render_note(&self.dir, &content_id[..16], date, &rows, &sources)?;
         let plan_id = identity(&(
             "oah-wiki-import-v1",
             project_id,
             &self.dir,
-            self.wiki.stamp().map_err(|error| fail(&self.dir, error))?,
+            wiki_stamp,
             &content_id,
             Fingerprint::of(data.as_bytes()).to_hex(),
         ))?;
-        let index = required_file(&self.wiki, "index.md", &self.index_path(), INDEX_LIMIT)?;
+        let index = required_file(
+            &self.wiki,
+            &self.index_name,
+            &self.index_path(),
+            INDEX_LIMIT,
+        )?;
         let link = index_link(&name);
         let indexed = updated_index(&index, &link)?.is_none();
-        let exists = self.note_exists(&name, data.as_bytes())?;
+        let exists = self.matches_note(&name, existing.as_deref(), data.as_bytes())?;
         Ok(ImportPlan {
             plan_id,
             source_id,
@@ -212,23 +239,21 @@ impl Destination {
         Ok(sources)
     }
 
-    fn note_exists(&self, name: &str, expected: &[u8]) -> Result<bool> {
-        match self
-            .wiki
-            .lookup(name)
-            .map_err(|err| fail(&join(&self.dir, name), err))?
-        {
-            None => Ok(false),
-            Some(entry)
-                if entry.kind == EntryKind::File
-                    && entry.name == name
-                    && self
-                        .wiki
-                        .read(name, u64::try_from(expected.len()).unwrap_or(u64::MAX))
-                        .is_ok_and(|bytes| bytes == Content::Bytes(expected.to_vec())) =>
-            {
-                Ok(true)
+    fn existing_note(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = join(&self.dir, name);
+        match self.wiki.lookup(name).map_err(|err| fail(&path, err))? {
+            None => Ok(None),
+            Some(entry) if entry.kind == EntryKind::File && entry.name == name => {
+                required_file(&self.wiki, name, &path, NOTE_LIMIT).map(Some)
             }
+            Some(_) => Err(WikiError::Blocked { paths: vec![path] }),
+        }
+    }
+
+    fn matches_note(&self, name: &str, existing: Option<&[u8]>, expected: &[u8]) -> Result<bool> {
+        match existing {
+            None => Ok(false),
+            Some(bytes) if bytes == expected => Ok(true),
             Some(_) => Err(WikiError::Blocked {
                 paths: vec![join(&self.dir, name)],
             }),
@@ -240,25 +265,54 @@ impl Destination {
         plan: &ImportPlan,
         before_write: impl Fn() -> std::result::Result<(), crate::Error>,
     ) -> std::result::Result<WikiImportReply, crate::Error> {
+        before_write()?;
+        self.wiki
+            .with_writer_lock(".oah-wiki-import.lock", || {
+                self.write_plan(plan, before_write)
+            })
+            .map_err(|error| fail(&self.index_path(), error))?
+    }
+
+    fn write_plan(
+        &self,
+        plan: &ImportPlan,
+        before_write: impl Fn() -> std::result::Result<(), crate::Error>,
+    ) -> std::result::Result<WikiImportReply, crate::Error> {
         let note_path = join(&self.dir, &plan.name);
         let index_path = self.index_path();
-        let index = required_file(&self.wiki, "index.md", &index_path, INDEX_LIMIT)?;
+        let index = required_file(&self.wiki, &self.index_name, &index_path, INDEX_LIMIT)?;
         let updated = updated_index(&index, &index_link(&plan.name))?;
-        let exists = self.note_exists(&plan.name, plan.data.as_bytes())?;
+        if updated.is_some() {
+            self.wiki
+                .check_writable(&self.index_name)
+                .map_err(|error| fail(&index_path, error))?;
+        }
+        let exists = self.matches_note(
+            &plan.name,
+            self.existing_note(&plan.name)?.as_deref(),
+            plan.data.as_bytes(),
+        )?;
         before_write()?;
         if !exists {
             match self.wiki.publish_new(&plan.name, plan.data.as_bytes()) {
                 Ok(()) => {}
                 Err(PublishError::Occupied)
-                    if self.note_exists(&plan.name, plan.data.as_bytes())? => {}
+                    if self.matches_note(
+                        &plan.name,
+                        self.existing_note(&plan.name)?.as_deref(),
+                        plan.data.as_bytes(),
+                    )? => {}
                 Err(error) => return Err(fail(&note_path, error).into()),
             }
         }
         if let Some(updated) = &updated {
             before_write()?;
             self.wiki
-                .replace_if_bytes("index.md", &index, updated.as_bytes())
-                .map_err(|error| fail(&index_path, error))?;
+                .replace_if_bytes(&self.index_name, &index, updated.as_bytes())
+                .map_err(|error| match error {
+                    PublishError::Changed => WikiError::Stale,
+                    other => fail(&index_path, other),
+                })?;
         }
         Ok(WikiImportReply::Apply {
             note_path,
@@ -434,8 +488,13 @@ fn describe(path: &str, folder: &str, name: &str, text: &str) -> WikiImportRow {
         }
     }
     let fallback = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let title = display_line(title.as_deref().unwrap_or_default(), TOPIC_LIMIT);
     WikiImportRow {
-        title: display_line(title.as_deref().unwrap_or(fallback), TOPIC_LIMIT),
+        title: if title.trim().is_empty() {
+            display_line(fallback, TOPIC_LIMIT)
+        } else {
+            title
+        },
         topic: if folder.is_empty() {
             "Project documents".to_owned()
         } else {
@@ -450,7 +509,7 @@ fn display_line(text: &str, limit: usize) -> String {
     text.chars()
         .filter(|ch| {
             !ch.is_control()
-                && !matches!(ch, '\u{200b}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                && !matches!(ch, '\u{200b}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
         .take(limit)
         .collect()
@@ -543,9 +602,27 @@ fn link_path(path: &str) -> String {
     escaped
 }
 
-fn render_note(wiki: &str, id: &str, rows: &[WikiImportRow], sources: &[Source]) -> Result<String> {
+fn note_date(content: &[u8]) -> Option<&str> {
+    let mut lines = std::str::from_utf8(content).ok()?.lines();
+    if lines.next()? != "---" {
+        return None;
+    }
+    lines
+        .take_while(|line| *line != "---")
+        .find_map(|line| line.strip_prefix("date: ").filter(|date| valid_date(date)))
+}
+
+fn render_note(
+    wiki: &str,
+    id: &str,
+    date: &str,
+    rows: &[WikiImportRow],
+    sources: &[Source],
+) -> Result<String> {
     let title = format!("Source documents {id}");
-    let mut note = format!("---\ntitle: \"{title}\"\ntype: note\ntags: [wiki-import]\nsources:\n");
+    let mut note = format!(
+        "---\ntitle: \"{title}\"\ndate: {date}\ntype: note\ntags: [wiki-import]\nsources:\n"
+    );
     for source in sources {
         let entry =
             serde_json::to_string(&format!("{} # sha256:{}", source.row.path, source.digest))
