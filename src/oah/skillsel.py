@@ -367,8 +367,10 @@ def default_roots(repo_root: pathlib.Path, *, home: pathlib.Path, env: Mapping[s
     `[skills]` setting) adds Codex's plugin cache last for unscoped inspection. A managed engine sees
     only its enabled plugin skill roots."""
     repo_root, home = pathlib.Path(repo_root), pathlib.Path(home)
-    claude_home = pathlib.Path(env["CLAUDE_CONFIG_DIR"]) if env.get("CLAUDE_CONFIG_DIR") else home / ".claude"
-    codex_home = pathlib.Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else home / ".codex"
+    profile_base = repo_root.absolute() if engine is not None else pathlib.Path()
+    claude_home = profile_base / (env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    codex_home = profile_base / (env.get("CODEX_HOME") or home / ".codex")
+    home = profile_base / home
     roots = [
         SkillRoot(repo_root / ".claude" / "skills", "project", ".claude/skills"),
         SkillRoot(repo_root / ".agents" / "skills", "project", ".agents/skills"),

@@ -1922,12 +1922,16 @@ class LeaseBindingTest(unittest.TestCase):
 
         write(config, config.read_text(encoding="utf-8").replace('mode = "reference"', 'mode = "attach"'))
         inactive_home = str(home.with_name("inactive-codex-home"))
-        prepared = self.prepare()
-        with mock.patch.dict(os.environ, {"CODEX_HOME": inactive_home}):
-            run_id = call.start_background(prepared, base_env=self.project.env)
-        result = call.wait(self.project.state, run_id, timeout=60)
-        self.assertEqual(result["status"], "finished", result)
-        self.assertIn(guidance, self.project.recorded()["stdin"])
+        caller = make_tmp_dir(self)
+        for child_home in (str(home), os.path.relpath(home, repo)):
+            with self.subTest(child_home=child_home):
+                prepared = self.prepare()
+                self.project.record.unlink(missing_ok=True)
+                with contextlib.chdir(caller), mock.patch.dict(os.environ, {"CODEX_HOME": inactive_home}):
+                    run_id = call.start_background(prepared, base_env={**self.project.env, "CODEX_HOME": child_home})
+                result = call.wait(self.project.state, run_id, timeout=60)
+                self.assertEqual(result["status"], "finished", result)
+                self.assertIn(guidance, self.project.recorded()["stdin"])
 
         prepared = self.prepare()
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):

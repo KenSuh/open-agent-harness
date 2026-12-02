@@ -95,8 +95,8 @@ def _name_list(value: object) -> set[str]:
 def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
                       classes: Mapping[str, str]) -> tuple[list[dict], bool]:
     """(entries, complete) from Claude's documented configuration files for this working folder."""
-    config_dir = pathlib.Path(env["CLAUDE_CONFIG_DIR"]) if env.get("CLAUDE_CONFIG_DIR") else home / ".claude"
-    global_path = config_dir / ".claude.json" if env.get("CLAUDE_CONFIG_DIR") else home / ".claude.json"
+    config_dir = root / (env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    global_path = config_dir / ".claude.json" if env.get("CLAUDE_CONFIG_DIR") else root / home / ".claude.json"
     target = digest({"engine": "claude", "config": str(config_dir), "root": str(root)})
     layers, settings_readable = plugins_state.claude_settings(config_dir, root)
     complete = settings_readable
@@ -168,10 +168,10 @@ def configured_claude(*, root: pathlib.Path, env: Mapping[str, str], home: pathl
     return sorted(found.values(), key=lambda item: item["id"]), complete
 
 
-def configured_codex(*, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
+def configured_codex(*, root: pathlib.Path, env: Mapping[str, str], home: pathlib.Path, now: dt.datetime,
                      classes: Mapping[str, str]) -> tuple[list[dict], bool]:
     """(entries, complete) from the child's Codex home settings and local plugin installations."""
-    codex_home = pathlib.Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else home / ".codex"
+    codex_home = root / (env.get("CODEX_HOME") or home / ".codex")
     target = digest({"engine": "codex", "home": str(codex_home)})
     data, readable = plugins_state.codex_config(codex_home)
     if not readable:
@@ -206,7 +206,7 @@ def child(engine: str, *, root: pathlib.Path, env: Mapping[str, str], home: path
     if engine == "claude":
         entries, complete = configured_claude(root=root, env=env, home=home, now=now, classes=classes)
     else:
-        entries, complete = configured_codex(env=env, home=home, now=now, classes=classes)
+        entries, complete = configured_codex(root=root, env=env, home=home, now=now, classes=classes)
     inventory = {"version": 1, "target": {"engine": engine, "route": "process"}, "observed_at": _iso(now),
                  "expires_at": _iso(now + dt.timedelta(seconds=EVIDENCE_SECONDS)), "entries": entries,
                  "completeness": "complete" if complete else "partial"}

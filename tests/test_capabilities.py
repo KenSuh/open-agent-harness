@@ -132,9 +132,9 @@ class InventoryTest(unittest.TestCase):
         write(manifest, configs)
         write(self.root / ".claude" / "settings.local.json", {"enabledPlugins": {"foreign@market": True, "good@market": False}})
 
-        def plugins(engine):
+        def plugins(engine, env=None):
             return {entry["id"]: (entry["installed"], entry["enabled"], entry["callability"])
-                    for entry in inventory.child(engine, root=self.root, env={}, home=self.home, now=NOW,
+                    for entry in inventory.child(engine, root=self.root, env=env or {}, home=self.home, now=NOW,
                                                  classes={})["entries"] if entry["kind"] == "plugin"}
 
         self.assertEqual(plugins("claude"), {"plugin:good": ("yes", "no", "unknown"),
@@ -143,6 +143,10 @@ class InventoryTest(unittest.TestCase):
                                            "plugin:off@market": ("yes", "no", "unknown"),
                                            "plugin:missing@market": ("unknown", "yes", "unknown"),
                                            "plugin:revision@market": ("yes", "yes", "unknown")})
+        self.assertEqual(plugins("codex", {"CODEX_HOME": os.path.relpath(codex, self.root)}), plugins("codex"))
+        claude = self.home / ".claude"
+        self.assertEqual(plugins("claude", {"CLAUDE_CONFIG_DIR": os.path.relpath(claude, self.root)}),
+                         plugins("claude", {"CLAUDE_CONFIG_DIR": str(claude)}))
         write(codex / "plugins" / "cache" / "market" / "one" / "2.0" / ".codex-plugin" / "plugin.json",
               {"name": "one", "version": "2.0"})
         self.assertEqual(plugins("codex")["plugin:one@market"], ("unknown", "yes", "unknown"))
