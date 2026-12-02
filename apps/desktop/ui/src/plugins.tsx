@@ -424,7 +424,8 @@ function ListState({
 
 /**
  * One confirmed action at a time: asks the agent, keeps the answer, then calls `after` to re-read.
- * `binding` names the exact selection the screen shows (one repository choice, the regular search, or the management list).
+ * `selection` names what the screen shows (one repository choice, the regular search, or the management list); together
+ * with the agent it forms the binding, so one agent's finished action never re-runs another agent's read.
  * A confirmation, the busy mark, the answer and the re-read belong to that binding and never show or run under another.
  * Every finished write is reported to the window's `store`, even one whose selection or page is gone: this is the only
  * place a plugin action is sent, so no screen can write without retiring what was read before.
@@ -436,9 +437,10 @@ function usePluginApply(
   scope: string | null,
   after: () => void,
   repository: string | null = null,
-  binding = "list",
+  selection = "list",
   { answer = null, lapsed }: { answer?: PluginListDto | null; lapsed?: () => void } = {},
 ) {
+  const binding = `${agent}:${selection}`;
   const [stored, setPending] = useState<BoundPending | null>(null);
   const [busyOn, setBusyOn] = useState<string | null>(null);
   const [storedOutcome, setOutcome] = useState<(Outcome & { readonly binding: string }) | null>(null);

@@ -750,6 +750,36 @@ describe("a plugin action on any screen retires what was read before it", () => 
     expect(document.activeElement).toBe(document.querySelector('.plugins [data-agent="codex"]'));
   });
 
+  it("does not replay another agent's search when a write left behind fails, and still re-reads its own", async () => {
+    const { t, discovers } = await open();
+    const write = deferred<{ status: "applied"; message: null }>();
+    t.override.pluginApply = () => write.promise;
+    const pick = (agent: AgentId) => click(document.querySelector<HTMLButtonElement>(`.plugin-discovery [data-agent="${agent}"]`)!);
+    const regular = (agent: AgentId) => discovers.filter((req) => !req.repository && req.agent === agent);
+    await kind("plugin");
+    await pick("claude");
+    await click(button("Search"));
+    await pick("codex");
+    await click(button("Search"));
+    await click(button("Install…"));
+    await click(button("Install"));
+    await kind("skill");
+    await paste(t, url, found(["claude"]));
+    await click(agentButton("claude"));
+    await click(button("Regular plugin search"));
+    expect(shownInstall()).not.toBeNull();
+    await emit(() => write.reject({ code: "OAH_PLUGIN_APPLY", message: "refused", hint: null }));
+    expect(regular("claude")).toHaveLength(1);
+    expect(shownInstall()).not.toBeNull();
+    expect(document.querySelector("[data-outcome]")).toBeNull();
+
+    // The same agent's search on screen still runs again after its own write.
+    t.override.pluginApply = async () => ({ status: "applied", message: null });
+    await click(button("Install…"));
+    await click(button("Install"));
+    expect(regular("claude")).toHaveLength(2);
+  });
+
   it("requires a new confirmation after Read again changes the same row revision", async () => {
     const { t, state } = await open();
     await paste(t, url, found(["codex"]));
