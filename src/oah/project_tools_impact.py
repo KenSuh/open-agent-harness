@@ -274,7 +274,7 @@ def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None
 
 def _map_summary(info: mapstore.MapInfo) -> dict:
     """The stored map in a bounded shape: its identity, and whether uncommitted work went into it."""
-    summary = {"commit": info.commit, "updated_at": None, "manifest": info.manifest_digest,
+    summary = {"commit": info.commit, "updated_at": None, "files": None, "manifest": info.manifest_digest,
                "tool": info.tool_digest, "result": info.result_digest, "dirty": 0, "untracked": 0,
                "includes_uncommitted": False, "excluded_paths": list(info.excluded_paths[:LIST_LIMIT]),
                "excluded_total": len(info.excluded_paths), "sql_unparsed": len(info.sql_unparsed),
@@ -283,10 +283,17 @@ def _map_summary(info: mapstore.MapInfo) -> dict:
         stored = mapstore.load(info.path)
     except (OSError, ValueError):
         return summary
-    manifest = stored.get("manifest") if isinstance(stored.get("manifest"), dict) else {}
-    dirty, untracked = (len(manifest.get(name) or ()) for name in ("dirty", "untracked"))
+    if (stored.get("commit"), stored.get("result"), stored.get("manifest_digest")) != (
+        info.commit, info.result_digest, info.manifest_digest
+    ):
+        return summary
+    manifest = stored.get("manifest")
+    dirty, untracked = (len(manifest.get(name) or ()) if isinstance(manifest, dict) else 0
+                        for name in ("dirty", "untracked"))
     updated = stored.get("updated_at")
-    summary.update(updated_at=updated if isinstance(updated, str) else None, dirty=dirty, untracked=untracked,
+    files = stored["data"].get("files")
+    summary.update(updated_at=updated if isinstance(updated, str) else None,
+                   files=len(files) if isinstance(files, dict) else None, dirty=dirty, untracked=untracked,
                    includes_uncommitted=bool(dirty or untracked))
     return summary
 

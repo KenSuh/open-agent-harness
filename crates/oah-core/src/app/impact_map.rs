@@ -1,11 +1,12 @@
 use super::{Ctx, lock};
 use crate::Error;
 use crate::dto::{
-    ImpactGraphState, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq, WorkflowProjectReq,
+    ImpactGraphState, ImpactGraphSummaryDto, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq,
+    ImpactMapSummaryDto, WorkflowProjectReq,
 };
 use crate::paths::ProjectKind;
 use crate::project_tools::runner::{
-    GraphState, ImpactAction, ImpactRequest, Performed, ProjectTools,
+    GraphState, ImpactAction, ImpactRequest, MapState, Performed, ProjectTools,
 };
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
@@ -41,6 +42,8 @@ pub fn run_impact_map(
                 changed: false,
                 graph: None,
                 refusal: Some("OAH_PROJECT_TOOLS_GIT_LAYOUT".to_owned()),
+                map: None,
+                graph_summary: None,
             });
         }
         (held.opened.project.root.clone(), held.skill_root.clone()?)
@@ -70,5 +73,24 @@ pub fn run_impact_map(
             GraphState::Unproven => ImpactGraphState::Unproven,
         }),
         refusal: result.refusal,
+        map: result
+            .map
+            .filter(|_| result.state == MapState::Fresh)
+            .map(|map| ImpactMapSummaryDto {
+                updated_at: map.updated_at.filter(|stamp| {
+                    (20..=40).contains(&stamp.len())
+                        && stamp
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || b"-T:+.Z".contains(&byte))
+                }),
+                files: map.files,
+            }),
+        graph_summary: result
+            .graph
+            .filter(|graph| graph.state == GraphState::Available)
+            .map(|graph| ImpactGraphSummaryDto {
+                nodes: graph.nodes,
+                edges: graph.edges,
+            }),
     })
 }

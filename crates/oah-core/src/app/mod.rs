@@ -27,8 +27,8 @@ pub mod sync;
 mod trending;
 
 pub use crate::project_tools::wiki_actions::{
-    WIKI_APPLY, project_wiki_apply, project_wiki_overview, project_wiki_plan, project_wiki_search,
-    wiki_apply_key,
+    WIKI_APPLY, project_wiki_apply, project_wiki_import, project_wiki_overview, project_wiki_plan,
+    project_wiki_search, wiki_apply_key,
 };
 pub use crate::workflow::{
     preset_apply, project_tools_apply, project_tools_apply_in, project_tools_plan,

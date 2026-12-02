@@ -3,8 +3,7 @@
 //!
 //! [`ProjectRoot::folder`] gives the project folder; [`Folder::folder`] steps into a child. Every name is one
 //! portable component resolved against the open handle, so a symbolic link, a junction, another reparse point, a
-//! hard-linked file or a different volume is refused instead of followed. Nothing here replaces, moves or removes
-//! a file: the two writers make a new folder or a complete new file and fail when the name is taken.
+//! hard-linked file or a different volume is refused instead of followed.
 
 use super::{ProjectRoot, PublishError};
 
@@ -171,6 +170,11 @@ impl Folder {
         leaf(name)?;
         self.dir.publish_new(name, bytes)
     }
+
+    pub(crate) fn replace_if_bytes(&self, name: &str, reviewed: &[u8], bytes: &[u8]) -> Result<()> {
+        leaf(name)?;
+        native::replace_if_bytes(&self.dir, name, reviewed, bytes)
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -204,6 +208,9 @@ impl Folder {
         Err(PublishError::Unsupported)
     }
     pub fn publish_new(&self, _: &str, _: &[u8]) -> Result<()> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn replace_if_bytes(&self, _: &str, _: &[u8], _: &[u8]) -> Result<()> {
         Err(PublishError::Unsupported)
     }
 }

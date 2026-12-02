@@ -22,6 +22,7 @@ mod review;
 mod skills;
 mod task;
 mod wiki;
+mod wiki_import;
 mod workflow;
 
 pub use agent_maintenance::{
@@ -41,7 +42,10 @@ pub use discovery::{
     GitHubRepositoryDto, GitHubTrendingDto, GitHubTrendingReq, OpenGitHubRepositoryReq,
     TrendingStatus,
 };
-pub use impact_map::{ImpactGraphState, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq};
+pub use impact_map::{
+    ImpactGraphState, ImpactGraphSummaryDto, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq,
+    ImpactMapSummaryDto,
+};
 pub use notice::{NoticeDto, NoticeLevel};
 pub use plan::{ApplyReportDto, BasisDto, ChangePlanDto, ItemResultDto, PlanItemDto};
 pub use plugins::{
@@ -72,6 +76,7 @@ pub use wiki::{
     WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
     WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
 };
+pub use wiki_import::{WikiImportDto, WikiImportReply, WikiImportReq, WikiImportRow};
 pub use workflow::{
     AdvancedDto, AgentOptionDto, BannerAgentDto, BannerDto, BannerPairDto, BannerSectionDto,
     ConfigFormatDto, DriftDto, IndependenceReq, PlannedWriteDto, PresetApplyReq, PresetDto,

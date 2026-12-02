@@ -438,6 +438,14 @@ docs/wiki/
   problems. They list candidates only: no wiki command deletes or moves a note on its own.
 - graphify is optional (`oah graph`), and nothing rebuilds the graph automatically.
 
+In desktop **Project Tools**, open **Organize existing documents** once the wiki is ready.
+Choose Markdown or UTF-8 text files, preview the topic groups and apply the new source note.
+The original files stay where they are, and the wiki's `index.md` links to the new note.
+For a large project, narrow the search to a folder or select up to 24 documents at a time.
+An optional agent draft uses only the excerpts shown in a request that you copy into a signed-in agent.
+Paste the agent's draft in OAH to review it before applying. The Impact Map step shows the stored build
+time when available, and the optional Graphify check shows the size of a verified graph.
+
 ## Designs
 
 `oah design` keeps the design of each product you build with oah: what it should do, how that changed, and which

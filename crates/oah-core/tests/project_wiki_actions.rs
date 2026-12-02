@@ -4,8 +4,8 @@
 use oah_core::app::{self, Session};
 use oah_core::dto::{
     Empty, ProjectWikiDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
-    WikiFileAction, WikiPlanDto, WikiPlanMode, WikiSearchReq, WikiSettingValue, WikiSettingsState,
-    WikiTargetState, WorkflowProjectReq,
+    WikiFileAction, WikiImportReply, WikiImportReq, WikiPlanDto, WikiPlanMode, WikiSearchReq,
+    WikiSettingValue, WikiSettingsState, WikiTargetState, WorkflowProjectReq,
 };
 use oah_core::paths::{self, Env};
 use oah_core::project_tools::wiki::ItemStatus;
@@ -25,6 +25,241 @@ const STANDARD: [&str; 5] = [
     "templates/note.md",
     "templates/decision.md",
 ];
+
+fn import_fixture(prepare: impl FnOnce(&Path)) -> Fixture {
+    Fixture::with(|root| {
+        for (name, data) in oah_core::project_tools::wiki::standard_files(TODAY).unwrap() {
+            write(root, &format!("docs/wiki/{name}"), &data);
+        }
+        prepare(root);
+    })
+}
+
+fn import(fixture: &Fixture, input: WikiImportReq) -> Result<WikiImportReply, Error> {
+    let cancel = CancelToken::new();
+    let ctx = fixture.session.ctx(&cancel, &NoProgress);
+    app::project_wiki_import(&ctx, fixture.req(input)).map(|answer| answer.reply)
+}
+
+fn import_plan(paths: Vec<String>, draft: Option<String>) -> WikiImportReq {
+    WikiImportReq::Plan {
+        folder: None,
+        paths,
+        draft,
+    }
+}
+
+#[test]
+fn document_import_is_reviewed_grouped_and_replayed_without_duplicate_index_entries() {
+    let original = b"# Existing decision\n\nUse a local cache.\n";
+    let fixture = import_fixture(|root| {
+        write(root, "docs/wiki/existing.md", original);
+        write(
+            root,
+            "docs/operator/Cache (notes).md",
+            b"# Cache\n\nHow to inspect local cache state.\n",
+        );
+    });
+    let paths = vec![
+        "docs/wiki/existing.md".to_owned(),
+        "docs/operator/Cache (notes).md".to_owned(),
+    ];
+    let before = tree(&fixture.project);
+    let WikiImportReply::Plan {
+        plan_id,
+        note_path,
+        index_path,
+        rows,
+        already_imported: false,
+    } = import(&fixture, import_plan(paths.clone(), None)).unwrap()
+    else {
+        panic!("expected a new plan");
+    };
+    assert_eq!(tree(&fixture.project), before);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.topic.as_str())
+            .collect::<Vec<_>>(),
+        ["docs/operator", "docs/wiki"]
+    );
+    let apply = |approved| WikiImportReq::Apply {
+        folder: None,
+        paths: paths.clone(),
+        draft: None,
+        plan_id: plan_id.clone(),
+        approved,
+    };
+    assert_eq!(
+        code(import(&fixture, apply(false))),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    assert_eq!(tree(&fixture.project), before);
+    assert!(matches!(
+        import(&fixture, apply(true)).unwrap(),
+        WikiImportReply::Apply {
+            changed: true,
+            count: 2,
+            ..
+        }
+    ));
+    let note = fs::read_to_string(fixture.project.join(&note_path)).unwrap();
+    assert!(note.contains("[Cache](../../docs/operator/Cache%20%28notes%29.md)"));
+    assert!(note.contains("[Existing decision](../../docs/wiki/existing.md)"));
+    assert_eq!(
+        fs::read(fixture.project.join("docs/wiki/existing.md")).unwrap(),
+        original
+    );
+    let index = fs::read_to_string(fixture.project.join(&index_path)).unwrap();
+    assert!(index.starts_with(std::str::from_utf8(&before["docs/wiki/index.md"]).unwrap()));
+    let name = Path::new(&note_path)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap();
+    assert_eq!(index.matches(&format!("[[{name}]]")).count(), 1);
+
+    let applied = tree(&fixture.project);
+    assert!(matches!(
+        import(&fixture, apply(true)).unwrap(),
+        WikiImportReply::Apply { changed: false, .. }
+    ));
+    assert_eq!(tree(&fixture.project), applied);
+}
+
+#[test]
+fn a_large_scan_requires_a_batch_and_can_be_narrowed_without_reading_text() {
+    let fixture = import_fixture(|root| {
+        for idx in 0..25 {
+            write(root, &format!("manuals/Section {idx}.md"), b"\xff");
+        }
+        write(root, "docs/start.txt", b"Start here.\n");
+        write(root, ".hidden/secrets.md", b"Not a candidate.\n");
+    });
+    let WikiImportReply::Scan {
+        paths,
+        needs_selection: true,
+        batch_limit,
+        ..
+    } = import(&fixture, WikiImportReq::Scan { folder: None }).unwrap()
+    else {
+        panic!("expected large selection");
+    };
+    assert_eq!(paths.len(), 26);
+    assert_eq!(batch_limit, 24);
+    assert_eq!(
+        code(import(&fixture, import_plan(paths, None))),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    let narrow = import(
+        &fixture,
+        WikiImportReq::Scan {
+            folder: Some("docs".to_owned()),
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(narrow, WikiImportReply::Scan { needs_selection: false, paths, .. } if paths == ["docs/start.txt"])
+    );
+}
+
+#[test]
+fn editing_a_selected_document_after_preview_cannot_write_the_wiki() {
+    let fixture = import_fixture(|root| write(root, "README.md", b"# Original\n"));
+    let paths = vec!["README.md".to_owned()];
+    let WikiImportReply::Plan { plan_id, .. } =
+        import(&fixture, import_plan(paths.clone(), None)).unwrap()
+    else {
+        panic!("expected preview");
+    };
+    write(&fixture.project, "README.md", b"# Changed by the author\n");
+    let tree_after_edit = tree(&fixture.project);
+    assert_eq!(
+        code(import(
+            &fixture,
+            WikiImportReq::Apply {
+                folder: None,
+                paths,
+                draft: None,
+                plan_id,
+                approved: true,
+            }
+        )),
+        "OAH_PLAN_STALE"
+    );
+    assert_eq!(tree(&fixture.project), tree_after_edit);
+}
+
+#[test]
+fn an_agent_draft_is_bound_to_its_document_and_its_markup_is_escaped() {
+    let data = b"# Cache\n\nThe cache is local.\n";
+    let fixture = import_fixture(|root| write(root, "README.md", data));
+    let paths = vec!["README.md".to_owned()];
+    let file_digest = oah_core::fsx::Fingerprint::of(data).to_hex();
+    let document_set = serde_json::to_vec(&[("README.md", &file_digest)]).unwrap();
+    let source_id = oah_core::fsx::Fingerprint::of(&document_set).to_hex();
+    let build_draft = |path| {
+        serde_json::json!({ "source_id": source_id, "rows": [{
+            "path": path, "topic": "Cache", "summary": "<script>alert(1)</script> [[pretend]]"
+        }]})
+        .to_string()
+    };
+    assert_eq!(
+        code(import(
+            &fixture,
+            import_plan(paths.clone(), Some(build_draft("wrong.md")))
+        )),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    let draft = Some(build_draft("README.md"));
+    let WikiImportReply::Plan {
+        plan_id,
+        note_path,
+        rows,
+        ..
+    } = import(&fixture, import_plan(paths.clone(), draft.clone())).unwrap()
+    else {
+        panic!("expected a preview of the proposed topic");
+    };
+    assert_eq!(rows[0].topic, "Cache");
+    import(
+        &fixture,
+        WikiImportReq::Apply {
+            folder: None,
+            paths,
+            draft,
+            plan_id,
+            approved: true,
+        },
+    )
+    .unwrap();
+    let note = fs::read_to_string(fixture.project.join(note_path)).unwrap();
+    assert!(note.contains("## Cache"));
+    assert!(note.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!note.contains("[[pretend]]"));
+}
+
+#[test]
+fn import_refuses_linked_sources_even_when_a_renderer_names_them() {
+    let fixture = import_fixture(|root| write(root, "original.md", b"# Original\n"));
+    fs::hard_link(
+        fixture.project.join("original.md"),
+        fixture.project.join("linked.md"),
+    )
+    .unwrap();
+    assert_eq!(
+        code(import(
+            &fixture,
+            import_plan(vec!["linked.md".to_owned()], None)
+        )),
+        "OAH_WIKI_PATH_UNSAFE"
+    );
+    assert_eq!(
+        code(import(
+            &fixture,
+            import_plan(vec!["../outside.md".to_owned()], None)
+        )),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+}
 
 struct Fixture {
     session: Session,

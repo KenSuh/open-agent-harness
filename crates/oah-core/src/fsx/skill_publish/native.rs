@@ -437,9 +437,21 @@ fn install_shared(dir: &Dir, staged: &str, file: &File, name: &str) -> Result<()
 }
 
 fn read_all(file: &mut File) -> Result<Vec<u8>> {
+    read_file(file, None)
+}
+
+fn read_file(file: &mut File, limit: Option<usize>) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(0))?;
-    file.read_to_end(&mut bytes)?;
+    if let Some(limit) = limit {
+        file.take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(PublishError::Changed);
+        }
+    } else {
+        file.read_to_end(&mut bytes)?;
+    }
     Ok(bytes)
 }
 
@@ -573,25 +585,12 @@ impl BoundFolder {
     }
 
     fn open_file(&self, name: &str, hold: bool) -> Result<Option<BoundFile>> {
-        leaf(name)?;
         let Some(dir) = &self.dir else {
+            leaf(name)?;
             self.root.check()?;
             return Ok(None);
         };
-        dir.check()?;
-        if !dir.contains(name)? {
-            return Ok(None);
-        }
-        let mut file = match retry_busy(|| os::open_file(dir, name, hold)) {
-            Ok(file) => file,
-            Err(PublishError::Io(err)) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        if os::identity(&file)?.volume != dir.id().volume {
-            return Err(PublishError::Unsupported);
-        }
-        let bytes = read_all(&mut file)?;
-        Ok(Some(BoundFile { file, bytes }))
+        open_bound_file(dir, name, hold, None)
     }
 
     /// Takes the writer lock `name` (for `config.toml` that is `config.toml.lock`), waiting at most `wait`.
@@ -650,44 +649,89 @@ impl BoundFolder {
     pub fn replace(&self, name: &str, before: BoundFile, data: &[u8]) -> Result<()> {
         leaf(name)?;
         let dir = self.dir.as_ref().ok_or(PublishError::Changed)?;
-        dir.check()?;
-        let BoundFile {
-            file: mut old,
-            bytes: expected,
-        } = before;
-        let (staged, new) = stage(dir, name, data)?;
-        let aside = match os::exchange_file(dir, &staged, &new, name, &old) {
-            Ok(aside) => aside,
-            Err(err) => {
-                let _ = os::remove_file(dir, &staged, &new);
-                return Err(err);
-            }
-        };
-        if aside {
-            // The replaced file now sits under the staged name. Without a deny-write open (macOS) an edit in
-            // place could have landed just before the exchange, so its bytes are compared once more.
-            if !read_all(&mut old).is_ok_and(|bytes| bytes == expected) {
-                os::revert_file(dir, &staged, &new, name, &old)?;
-                let _ = os::remove_file(dir, &staged, &new);
-                return Err(PublishError::Changed);
-            }
-            if os::remove_file(dir, &staged, &old).is_err() {
-                return Err(PublishError::MovedUnverified {
-                    path: dir.path().join(staged),
-                });
-            }
-        }
-        // The identity is read from the open handle after the exchange, never before it: NTFS gives a file
-        // renamed onto a name the creation time of the file that had the name (tunnelling), so an identity read
-        // before the rename no longer names the same file after it.
-        let id = os::identity(&new).map_err(|_| PublishError::MovedUnverified {
-            path: dir.path().join(name),
-        })?;
-        // On Windows a reader cannot open the name while this handle, which may delete, is open.
-        drop((new, old));
-        dir.sync()?;
-        verify(dir, name, &id, data)
+        replace_bound_file(dir, name, before, data, None)
     }
+}
+
+fn open_bound_file(dir: &Dir, name: &str, hold: bool, limit: Option<usize>) -> Result<Option<BoundFile>> {
+    leaf(name)?;
+    dir.check()?;
+    if !dir.contains(name)? {
+        return Ok(None);
+    }
+    let mut file = match retry_busy(|| os::open_file(dir, name, hold)) {
+        Ok(file) => file,
+        Err(PublishError::Io(err)) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if os::identity(&file)?.volume != dir.id().volume {
+        return Err(PublishError::Unsupported);
+    }
+    let bytes = read_file(&mut file, limit)?;
+    Ok(Some(BoundFile { file, bytes }))
+}
+
+pub(super) fn replace_if_bytes(dir: &Dir, name: &str, expected: &[u8], data: &[u8]) -> Result<()> {
+    let old = open_bound_file(dir, name, true, Some(expected.len()))?
+        .filter(|file| file.bytes() == expected)
+        .ok_or(PublishError::Changed)?;
+    #[cfg(unix)]
+    let permissions = Some(old.file.metadata()?.permissions());
+    #[cfg(not(unix))]
+    let permissions = None;
+    replace_bound_file(dir, name, old, data, permissions)
+}
+
+fn replace_bound_file(
+    dir: &Dir,
+    name: &str,
+    before: BoundFile,
+    data: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> Result<()> {
+    dir.check()?;
+    let BoundFile {
+        file: mut old,
+        bytes: expected,
+    } = before;
+    let (staged, new) = stage(dir, name, data)?;
+    if let Some(permissions) = permissions
+        && let Err(error) = new.set_permissions(permissions).and_then(|()| new.sync_all())
+    {
+        let _ = os::remove_file(dir, &staged, &new);
+        return Err(error.into());
+    }
+    let aside = match os::exchange_file(dir, &staged, &new, name, &old) {
+        Ok(aside) => aside,
+        Err(err) => {
+            let _ = os::remove_file(dir, &staged, &new);
+            return Err(err);
+        }
+    };
+    if aside {
+        // The replaced file now sits under the staged name. Without a deny-write open (macOS) an edit in
+        // place could have landed just before the exchange, so its bytes are compared once more.
+        if !read_file(&mut old, Some(expected.len())).is_ok_and(|bytes| bytes == expected) {
+            os::revert_file(dir, &staged, &new, name, &old)?;
+            let _ = os::remove_file(dir, &staged, &new);
+            return Err(PublishError::Changed);
+        }
+        if os::remove_file(dir, &staged, &old).is_err() {
+            return Err(PublishError::MovedUnverified {
+                path: dir.path().join(staged),
+            });
+        }
+    }
+    // The identity is read from the open handle after the exchange, never before it: NTFS gives a file
+    // renamed onto a name the creation time of the file that had the name (tunnelling), so an identity read
+    // before the rename no longer names the same file after it.
+    let id = os::identity(&new).map_err(|_| PublishError::MovedUnverified {
+        path: dir.path().join(name),
+    })?;
+    // On Windows a reader cannot open the name while this handle, which may delete, is open.
+    drop((new, old));
+    dir.sync()?;
+    verify(dir, name, &id, data)
 }
 
 /// Creates a uniquely named sibling of `name` holding `data`, flushed to disk.

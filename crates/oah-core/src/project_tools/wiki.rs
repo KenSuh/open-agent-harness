@@ -21,6 +21,7 @@
 //! [`WikiSetupPlan::config_dir`] is the separate intent the config writer acts on.
 
 mod copy;
+pub(crate) mod import;
 
 pub use copy::{
     COPY_BYTES_MAX, COPY_DEPTH_MAX, COPY_FILE_BYTES_MAX, COPY_FILES_MAX, CopyAction, CopyBlock,
@@ -133,6 +134,7 @@ pub enum WikiError {
     },
     DateInvalid,
     QueryInvalid,
+    ImportInvalid(&'static str),
     /// The disk no longer gives the plan that was confirmed.
     Stale,
     /// A standard name is taken by something that is not a regular file or folder, or a copy has entries that
@@ -165,6 +167,7 @@ impl Coded for WikiError {
             WikiError::Unsupported { .. } => "OAH_WIKI_FS_UNSUPPORTED",
             WikiError::Ambiguous { .. } => "OAH_WIKI_AMBIGUOUS",
             WikiError::DateInvalid | WikiError::QueryInvalid => "OAH_WIKI_INPUT_INVALID",
+            WikiError::ImportInvalid(_) => "OAH_WIKI_IMPORT_INVALID",
             WikiError::Stale => crate::error::codes::PLAN_STALE,
             WikiError::Blocked { .. } => "OAH_WIKI_PLAN_BLOCKED",
             WikiError::Overlap { .. } => "OAH_WIKI_COPY_OVERLAP",
@@ -198,6 +201,7 @@ impl Coded for WikiError {
             WikiError::QueryInvalid => {
                 format!("give one to eight words to search for, up to {QUERY_CHARS_MAX} characters")
             }
+            WikiError::ImportInvalid(reason) => (*reason).to_string(),
             WikiError::Stale => {
                 "the wiki folder changed after the plan was made; make a new plan".to_string()
             }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use oah_core::app::{self, Ctx};
 use oah_core::dto::{
-    Empty, ProjectWikiDto, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiPlanDto, WikiSearchDto,
-    WikiSearchReq, WorkflowProjectReq,
+    Empty, ProjectWikiDto, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiImportDto,
+    WikiImportReq, WikiPlanDto, WikiSearchDto, WikiSearchReq, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId, TaskState};
 use oah_core::{Error, ErrorDto};
@@ -35,7 +35,7 @@ async fn read<R: Send + 'static>(
         .map_err(|_| ErrorDto {
             code: "OAH_WIKI_INTERRUPTED".to_owned(),
             message: "The wiki check stopped before reporting its result.".to_owned(),
-            hint: Some("Nothing was written. Try again.".to_owned()),
+            hint: Some("Check the wiki before trying again.".to_owned()),
         })?
 }
 
@@ -61,6 +61,19 @@ pub async fn project_wiki_search(
     shell: State<'_, Shell>,
 ) -> Result<WikiSearchDto, ErrorDto> {
     read(shell, move |ctx| app::project_wiki_search(ctx, req)).await
+}
+
+#[tauri::command]
+pub async fn project_wiki_import(
+    req: WorkflowProjectReq<WikiImportReq>,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<WikiImportDto, ErrorDto> {
+    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await?;
+    if matches!(result.reply, oah_core::dto::WikiImportReply::Apply { changed: true, .. }) {
+        emit_scan_changed(&app);
+    }
+    Ok(result)
 }
 
 impl Shell {

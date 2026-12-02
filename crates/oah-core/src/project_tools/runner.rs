@@ -180,6 +180,8 @@ pub enum Performed {
 pub struct MapSummary {
     /// The full commit id.
     pub commit: String,
+    pub updated_at: Option<String>,
+    pub files: Option<u64>,
     pub dirty: u64,
     pub untracked: u64,
     pub includes_uncommitted: bool,

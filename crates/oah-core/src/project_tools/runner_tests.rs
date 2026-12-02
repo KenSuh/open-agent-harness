@@ -27,7 +27,7 @@ fn answer(action: &str, root: &Path) -> Value {
         "store": {"path": root.join("private-store-path"), "source": "git-common-dir"},
         "map": {
             "commit": HEAD, "updated_at": "2026-11-28T00:00:00Z", "manifest": "m", "tool": "t", "result": "r",
-            "dirty": 1, "untracked": 2, "includes_uncommitted": true, "excluded_paths": ["a/b.bin"],
+            "dirty": 1, "untracked": 2, "includes_uncommitted": true, "files": 9, "excluded_paths": ["a/b.bin"],
             "excluded_total": 1, "sql_unparsed": 0, "warnings": ["a warning text"],
         },
         "graph": {
@@ -70,6 +70,8 @@ fn a_complete_answer_becomes_checked_values() {
             branch: Some(String::from("main")),
             map: Some(MapSummary {
                 commit: HEAD.to_string(),
+                updated_at: Some("2026-11-28T00:00:00Z".to_string()),
+                files: Some(9),
                 dirty: 1,
                 untracked: 2,
                 includes_uncommitted: true,
