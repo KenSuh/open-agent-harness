@@ -1,8 +1,8 @@
-use oah_core::app::{Session, plugin_apply, plugins_installed};
+use oah_core::app::{Session, plugin_apply, plugins_discover, plugins_installed};
 use oah_core::config::AgentId;
 use oah_core::dto::{
     AgentIdDto, PluginAction, PluginApplyReq, PluginApplyStatus, PluginListDto, PluginListStatus,
-    PluginsInstalledReq,
+    PluginsDiscoverReq, PluginsInstalledReq,
 };
 use oah_core::paths::Env;
 use serde_json::json;
@@ -120,6 +120,43 @@ fn older_codex_cli_is_unsupported_even_when_cache_exists() {
         replica.inventory(AgentId::Codex).status,
         PluginListStatus::Unsupported
     );
+}
+
+#[test]
+fn codex_catalog_keeps_unique_plugins_actionable_when_remote_ids_are_ambiguous() {
+    let replica = Replica::new(PROVIDER);
+    let plugin = |name: &str, version: &str| {
+        json!({
+            "pluginId": format!("{name}@remote"), "name": name, "marketplaceName": "remote",
+            "version": version, "installed": false, "enabled": false,
+            "installPolicy": "AVAILABLE", "source": {"source": "remote", "id": format!("{name}-{version}")}
+        })
+    };
+    replica.native(
+        &json!({"installed": [], "available": [
+            plugin("ambiguous", "1.0.0"), plugin("useful", "1.0.0"), plugin("ambiguous", "2.0.0")
+        ]})
+        .to_string(),
+    );
+
+    let catalog = plugins_discover(
+        &replica.session,
+        PluginsDiscoverReq {
+            agent: AgentIdDto(AgentId::Codex),
+            query: String::new(),
+        },
+    );
+    assert_eq!(catalog.status, PluginListStatus::Ready);
+    let [ambiguous, unique] = catalog.plugins.as_slice() else {
+        panic!("expected two distinct results");
+    };
+    assert_eq!(ambiguous.id, "ambiguous@remote");
+    assert!(
+        ambiguous.actions.is_empty() && ambiguous.revision.is_none() && ambiguous.version.is_none()
+    );
+    assert_eq!(unique.id, "useful@remote");
+    assert_eq!(unique.actions, [PluginAction::Install]);
+    assert!(unique.revision.is_some());
 }
 
 #[test]
