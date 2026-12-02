@@ -1786,18 +1786,16 @@ code {
 }
 
 /* 1.7.1: discovery of skills and plugins, plugin management and today's GitHub ranking. */
+/* The ranking sits under the search at the full width of the main column at every window width; the page order and the tab order are search first, ranking second. */
 .discovery {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
-  gap: 16px 24px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
-/* A narrow window stacks the ranking under the search; the order in the page and the tab order stay the same. */
-@media (max-width: 1099px) {
-  .discovery {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.discovery-ranking {
+  min-width: 0;
 }
 
 .discovery-main,
@@ -1885,6 +1883,7 @@ code {
 }
 
 .ranking {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1982,6 +1981,25 @@ code {
 
 .ranking-description {
   font-size: 13px;
+}
+
+/* Wide column: the name sits left and the description and facts right, so each row stays one or two lines; narrow column keeps them stacked. */
+@container (min-width: 640px) {
+  .ranking-row {
+    grid-template-columns: 3em minmax(0, 1fr);
+    padding: 8px 10px;
+  }
+
+  .ranking-body {
+    display: grid;
+    grid-template-columns: minmax(11rem, 2fr) minmax(0, 5fr);
+    gap: 4px 20px;
+    align-items: baseline;
+  }
+
+  .ranking-body > div > p + p {
+    margin-top: 2px;
+  }
 }
 
 /* Nothing here moves; a list that changes order is redrawn in place, never animated. */

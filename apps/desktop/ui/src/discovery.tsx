@@ -1,4 +1,4 @@
-// 한국어: 스킬/플러그인 찾기 화면 — 먼저 찾을 종류(스킬·플러그인)를 고르고 그 종류의 검색 경로를 쓰며, 옆에 GitHub 오늘의 인기 저장소 순위를 둔다. 종류를 바꿔도 다른 쪽의 입력과 결과는 남는다.
+// 한국어: 스킬/플러그인 찾기 화면 — 먼저 찾을 종류(스킬·플러그인)를 고르고 그 종류의 검색 경로를 쓰며, 검색 아래에 본문 전체 너비로 GitHub 오늘의 인기 저장소 순위를 둔다. 종류를 바꿔도 다른 쪽의 입력과 결과는 남는다.
 import { useId, useState } from "react";
 import type { AgentId, AgentStatusDto, ProjectDto } from "./contract";
 import { ExploreView } from "./explore";
