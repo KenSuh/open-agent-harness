@@ -672,7 +672,7 @@ fn claude_verifies_explicit_catalog_sources_without_market_registration() {
         r#"#!/bin/sh
 case "$*" in
     '--version') printf '2.1.332 (Claude Code)\n' ;;
-    'plugin marketplace list --json') printf '[]\n' ;;
+    'plugin marketplace list --json') /bin/cat "$HOME/markets.json" ;;
     'plugin list --json --available') /bin/cat "$HOME/catalog.json" ;;
     'plugin install --json --scope user superpowers@anthropic-plugin-directory')
         /bin/cp "$HOME/after.json" "$HOME/catalog.json" ;;
@@ -680,12 +680,12 @@ case "$*" in
 esac
 "#,
     );
-    let session = Session::new(env);
+    let session = Session::new(env.clone());
     let agent = AgentIdDto(AgentId::Claude);
     let repository = Some("obra/superpowers".to_owned());
-    let discover = || {
+    let discover = |session: &Session| {
         plugins_discover(
-            &session,
+            session,
             PluginsDiscoverReq {
                 agent,
                 query: String::new(),
@@ -696,96 +696,241 @@ esac
     let target = "superpowers@anthropic-plugin-directory";
     let exact = "https://github.com/obra/superpowers.git";
     let sha = "22f0b463e7a5e579904dd6211a520321035526f7";
+    let plugins = fixture.path().join(".claude/plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    let native_record = plugins.join("installed_plugins.json");
+    let install_path = plugins.join("cache/anthropic-plugin-directory/superpowers/7.0.2");
+    let installed_at = "2026-11-30T14:26:35.200Z";
+    let installed = json!({
+        "id":target, "scope":"user", "installPath":install_path, "installedAt":installed_at,
+        "lastUpdated":installed_at, "version":"7.0.2", "enabled":true, "projectEnabled":false
+    });
+    let native_row = json!({
+        "scope":"user", "installPath":install_path, "installedAt":installed_at,
+        "lastUpdated":installed_at, "version":"7.0.2", "gitCommitSha":sha
+    });
+    let with_field = |key: &str, value| {
+        let mut row = native_row.clone();
+        row[key] = value;
+        row
+    };
+    let profile = |rows| json!({"version":2, "plugins":{(target):rows}});
+    let native = profile(json!([native_row]));
     let available = |id: &str, url: &str, sha: &str| {
         json!({
             "pluginId":id, "name":"Superpowers", "marketplaceName":"anthropic-plugin-directory",
             "source":{"source":"url","url":url,"sha":sha}
         })
     };
+    let markets = fixture.path().join("markets.json");
+    fs::write(&markets, "[]").unwrap();
     let catalog = fixture.path().join("catalog.json");
-    fs::write(&catalog, r#"{"installed":[],"available":[]}"#).unwrap();
-    let empty = discover();
+    let empty_catalog = r#"{"installed":[],"available":[]}"#;
+    fs::write(&catalog, empty_catalog).unwrap();
+    fs::write(&native_record, native.to_string()).unwrap();
+    let empty = discover(&session);
     assert_eq!(empty.status, PluginListStatus::Ready);
     assert!(empty.plugins.is_empty());
     let before = json!({"installed":[],"available":[available(target, exact, sha)]}).to_string();
-    fs::write(&catalog, &before).unwrap();
-    let result = discover();
-    let [candidate] = result.plugins.as_slice() else {
-        panic!("expected the explicit catalog match: {result:?}");
-    };
-    assert_eq!(candidate.id, format!("{target}:user"));
-    assert_eq!(candidate.actions, [PluginAction::Install]);
-    let request = PluginApplyReq {
-        agent,
-        id: candidate.id.clone(),
-        action: PluginAction::Install,
-        revision: candidate.revision.clone(),
-        repository: repository.clone(),
-    };
-    for (after, installed_sha, expected) in [
-        (json!([]), Some(sha), PluginApplyStatus::Applied),
-        (
-            json!([available(
-                target,
-                "https://github.com/other/superpowers.git",
-                sha
-            )]),
-            Some(sha),
-            PluginApplyStatus::Error,
-        ),
-        (
-            json!([available(
-                "unrelated@anthropic-plugin-directory",
-                exact,
-                sha
-            )]),
-            None,
-            PluginApplyStatus::Error,
-        ),
-        (json!([]), None, PluginApplyStatus::Error),
-        (json!([]), Some("22f0b46"), PluginApplyStatus::Error),
-        (
-            json!([]),
-            Some("0123456789abcdef0123456789abcdef01234567"),
-            PluginApplyStatus::Error,
-        ),
-        (
-            json!([available(target, exact, sha)]),
-            Some(sha),
-            PluginApplyStatus::Applied,
-        ),
-    ] {
+    let confirm = |session: &Session| {
         fs::write(&catalog, &before).unwrap();
-        fs::write(
-            fixture.path().join("after.json"),
-            json!({
-                "installed":[{
-                    "id":target,"scope":"user","version":"7.0.2","enabled":true,"gitCommitSha":installed_sha
-                }],
-                "available":after
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let result = plugin_apply(&session, request.clone());
+        let result = discover(session);
+        let [candidate] = result.plugins.as_slice() else {
+            panic!("expected the explicit catalog match: {result:?}");
+        };
+        assert_eq!(candidate.id, format!("{target}:user"));
+        assert_eq!(candidate.actions, [PluginAction::Install]);
+        PluginApplyReq {
+            agent,
+            id: candidate.id.clone(),
+            action: PluginAction::Install,
+            revision: candidate.revision.clone(),
+            repository: repository.clone(),
+        }
+    };
+    let request = confirm(&session);
+    let after_file = fixture.path().join("after.json");
+    let apply = |session: &Session, request: &PluginApplyReq, installed, available| {
+        fs::write(&catalog, &before).unwrap();
+        let after = json!({"installed":installed,"available":available}).to_string();
+        fs::write(&after_file, &after).unwrap();
+        let result = plugin_apply(session, request.clone());
+        assert_eq!(fs::read_to_string(&catalog).unwrap(), after);
+        result.status
+    };
+    let apply_installed_only = || apply(&session, &request, json!([installed]), json!([]));
+    assert_eq!(apply_installed_only(), PluginApplyStatus::Applied);
+    let scoped_after_install = discover(&session);
+    assert_eq!(scoped_after_install.status, PluginListStatus::Ready);
+    assert!(scoped_after_install.plugins.is_empty());
+    fs::write(&catalog, empty_catalog).unwrap();
+    assert_eq!(
+        plugin_apply(&session, request.clone()).status,
+        PluginApplyStatus::Error
+    );
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), empty_catalog);
+    fs::remove_file(&native_record).unwrap();
+    assert_eq!(apply_installed_only(), PluginApplyStatus::Error);
+    let unrelated_catalog = json!([available(
+        "unrelated@anthropic-plugin-directory",
+        exact,
+        sha
+    )]);
+    assert_eq!(
+        apply(&session, &request, json!([installed]), unrelated_catalog),
+        PluginApplyStatus::Error
+    );
+    let matching_catalog = json!([available(target, exact, sha)]);
+    let conflicting_catalog = json!([available(
+        target,
+        "https://github.com/other/superpowers.git",
+        sha
+    )]);
+    assert_eq!(
+        apply(
+            &session,
+            &request,
+            json!([installed]),
+            matching_catalog.clone()
+        ),
+        PluginApplyStatus::Applied
+    );
+
+    let different_sha = "0123456789abcdef0123456789abcdef01234567";
+    for (key, value) in [
+        ("gitCommitSha", json!(different_sha)),
+        ("gitCommitSha", json!("22f0b46")),
+        ("gitCommitSha", json!("z".repeat(40))),
+        ("installPath", json!(plugins.join("other"))),
+        ("installedAt", json!("2026-11-29T14:26:35.200Z")),
+        ("scope", json!("project")),
+    ] {
+        let records = profile(json!([with_field(key, value.clone())]));
+        fs::write(&native_record, records.to_string()).unwrap();
         assert_eq!(
-            result.status, expected,
-            "{after}, {installed_sha:?}: {result:?}"
+            apply_installed_only(),
+            PluginApplyStatus::Error,
+            "{key} = {value}"
         );
     }
-    let result = discover();
+    for invalid in [
+        profile(json!([
+            native_row,
+            with_field("installPath", json!(plugins.join("other")))
+        ]))
+        .to_string(),
+        json!({"version":2, "plugins":{"superpowers@other":[native_row]}}).to_string(),
+        json!({"version":3, "plugins":{(target):[native_row]}}).to_string(),
+        format!(r#"{{"version":2,"plugins":{{"{target}":[],"{target}":[{native_row}]}}}}"#),
+        format!("{native}{}", " ".repeat(1024 * 1024)),
+    ] {
+        fs::write(&native_record, invalid).unwrap();
+        assert_eq!(apply_installed_only(), PluginApplyStatus::Error);
+    }
+    fs::write(
+        &native_record,
+        profile(json!([with_field("gitCommitSha", json!(different_sha))])).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &session,
+            &request,
+            json!([installed]),
+            matching_catalog.clone()
+        ),
+        PluginApplyStatus::Error
+    );
+
+    fs::write(&native_record, native.to_string()).unwrap();
+    for (listed, available) in [
+        (json!([]), json!([])),
+        (json!([installed, installed]), json!([])),
+        (json!([installed]), conflicting_catalog),
+    ] {
+        assert_eq!(
+            apply(&session, &request, listed, available),
+            PluginApplyStatus::Error
+        );
+    }
+    let unrelated = fixture.path().join("unrelated");
+    fs::create_dir(&unrelated).unwrap();
+    let outside = unrelated.join("installed_plugins.json");
+    fs::rename(&native_record, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &native_record).unwrap();
+    assert_eq!(apply_installed_only(), PluginApplyStatus::Error);
+    fs::remove_file(&native_record).unwrap();
+    let mut project_row = with_field("scope", json!("project"));
+    project_row["projectPath"] = json!(fixture.path().join("project"));
+    fs::write(
+        &native_record,
+        profile(json!([
+            project_row,
+            with_field("gitCommitSha", json!(sha.to_ascii_uppercase()))
+        ]))
+        .to_string(),
+    )
+    .unwrap();
+    for (config, plugin_dir, expected) in [
+        ("inherited", &plugins, PluginApplyStatus::Applied),
+        ("redirected", &unrelated, PluginApplyStatus::Error),
+    ] {
+        let config = fixture.path().join(config);
+        fs::create_dir(&config).unwrap();
+        std::os::unix::fs::symlink(plugin_dir, config.join("plugins")).unwrap();
+        let alternate = Session::new(env.clone().with("CLAUDE_CONFIG_DIR", &config));
+        assert_eq!(
+            apply(
+                &alternate,
+                &confirm(&alternate),
+                json!([installed]),
+                json!([])
+            ),
+            expected,
+            "{config:?}"
+        );
+    }
+
+    let market = plugins.join("marketplaces/anthropic-plugin-directory");
+    let manifest = market.join(".claude-plugin/marketplace.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(
+        &markets,
+        json!([{
+            "name":"anthropic-plugin-directory", "source":"github",
+            "repo":"example/directory", "installLocation":market
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &manifest,
+        json!({
+            "name":"anthropic-plugin-directory",
+            "plugins":[{"name":"superpowers","source":"./superpowers"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(apply_installed_only(), PluginApplyStatus::Error);
+    assert_eq!(
+        apply(&session, &request, json!([installed]), matching_catalog),
+        PluginApplyStatus::Applied
+    );
+    let result = discover(&session);
     let [installed] = result.plugins.as_slice() else {
         panic!("expected the verified installed entry: {result:?}");
     };
     assert_eq!(installed.id, request.id);
     assert_eq!(installed.installation, Some(PluginInstallation::Installed));
     assert!(installed.actions.is_empty());
+    fs::write(&markets, "[]").unwrap();
     fs::write(
         &catalog,
         json!({"installed":[],"available":[available(target, exact, "22f0b46")]}).to_string(),
     )
     .unwrap();
-    let result = discover();
+    let result = discover(&session);
     let [unpinned] = result.plugins.as_slice() else {
         panic!("expected the verified source without install confirmation: {result:?}");
     };
@@ -793,7 +938,7 @@ esac
     assert!(unpinned.actions.is_empty());
     assert!(unpinned.revision.is_none());
     fs::write(&catalog, "unreadable").unwrap();
-    assert_eq!(discover().status, PluginListStatus::Error);
+    assert_eq!(discover(&session).status, PluginListStatus::Error);
 }
 
 #[test]
