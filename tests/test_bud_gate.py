@@ -146,8 +146,8 @@ class BudgetGateTest(unittest.TestCase):
 
                     checked = call.check_prepared
 
-                    def add_after_check(prepared):
-                        checked(prepared)
+                    def add_after_check(prepared, *, env=None):
+                        checked(prepared, env=env)
                         add_limit()
 
                     if mode != "launch-recheck":
@@ -660,8 +660,8 @@ class BudgetGateTest(unittest.TestCase):
         pending = project.prepare(tier="medium")
         checked = call.check_prepared
 
-        def stop_after_check(prepared):
-            checked(prepared)
+        def stop_after_check(prepared, *, env=None):
+            checked(prepared, env=env)
             receipts.log_round(project.state, "t1", {"event": "finish", "base": git(project.repo, "rev-parse", "HEAD"),
                                                      "round": 1, "series_round": 1, "counted": False,
                                                      "code": "OAH_REVIEW_NEEDS_DECISION"})

@@ -1914,10 +1914,10 @@ def _record_refusal(prepared: Prepared, error: EngineError | StorageError) -> No
 
 
 @boundaries.entry("launch")
-def check_prepared(prepared: Prepared) -> None:
+def check_prepared(prepared: Prepared, *, env: Mapping[str, str] | None = None) -> None:
     """Check a queue/launcher handoff; execute checks again at the engine's actual spawn."""
     try:
-        with boundaries.command("launch"), _paid_dispatch(prepared, record=False), dispatch_guard(prepared):
+        with boundaries.command("launch"), _paid_dispatch(prepared, record=False), dispatch_guard(prepared, env=env):
             pass
     except boundaries.CommandRefusal as exc:
         _record_refusal(prepared, exc)
@@ -4504,10 +4504,10 @@ def start_background(prepared: Prepared, *, base_env: Mapping[str, str] | None =
     from oah.atomic import write_json_atomic
     from oah.engines.proc import CREATE_NO_WINDOW
 
-    check_prepared(prepared)
+    env = dict(os.environ if base_env is None else base_env)
+    check_prepared(prepared, env=env)
     write_json_atomic(run.launch_path, dict(prepared.to_json(), require_detach=require_detach))
     run.result(status="queued")
-    env = dict(os.environ if base_env is None else base_env)
     launched = subprocess.run(_boot_argv("launch_main", prepared.run_dir), stdin=subprocess.DEVNULL,
                               capture_output=True, cwd=prepared.cwd, env=env, timeout=LAUNCH_TIMEOUT,
                               creationflags=CREATE_NO_WINDOW)

@@ -1919,6 +1919,22 @@ class LeaseBindingTest(unittest.TestCase):
         write(home / "config.toml", enabled + disabled_by_path
               + '\n[[skills.config]]\nname = "visual-toolkit:visual-qa"\nenabled = true\n')
         self.assertIn("visual-toolkit:visual-qa", picked())
+
+        write(config, config.read_text(encoding="utf-8").replace('mode = "reference"', 'mode = "attach"'))
+        inactive_home = str(home.with_name("inactive-codex-home"))
+        prepared = self.prepare()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": inactive_home}):
+            run_id = call.start_background(prepared, base_env=self.project.env)
+        result = call.wait(self.project.state, run_id, timeout=60)
+        self.assertEqual(result["status"], "finished", result)
+        self.assertIn(guidance, self.project.recorded()["stdin"])
+
+        prepared = self.prepare()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            with self.assertRaisesRegex(EngineError, r"OAH_SKILL_NOT_DELIVERABLE\(changed\)"):
+                call.start_background(prepared, base_env={**self.project.env, "CODEX_HOME": inactive_home})
+        self.assertFalse(prepared.run.launch_path.exists())
+
         (repo / "src" / "pricing.tsx").unlink()
         write(home / "config.toml", enabled)
         self.assertFalse(set(picked()) & {"frontend", "visual-toolkit:visual-qa"})
