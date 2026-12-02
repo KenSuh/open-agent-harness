@@ -4,7 +4,7 @@ use super::{
 use crate::dto::PluginAction;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
@@ -111,35 +111,56 @@ fn local_markets(provider: &Provider<'_>, args: Vec<&str>, view: Read) -> Result
 }
 
 fn entries(provider: &Provider<'_>, list: List, view: Read) -> Result<Vec<Entry>, Problem> {
-    let plugins = match view {
-        Read::Installed => list.installed,
-        Read::Catalog => list.available,
+    let (plugins, installed) = match view {
+        Read::Installed => (list.installed, HashSet::new()),
+        Read::Catalog => (
+            list.available,
+            list.installed
+                .into_iter()
+                .map(|plugin| plugin.plugin_id)
+                .collect(),
+        ),
     };
-    plugins
-        .into_iter()
-        .map(|plugin| {
-            let (_, market) = qualified(&plugin.plugin_id).ok_or(BAD_DATA)?;
-            if market != plugin.marketplace_name || plugin.installed != (view == Read::Installed) {
+    let mut rows: Vec<Entry> = Vec::new();
+    let mut first_by_id: HashMap<String, usize> = HashMap::new();
+    for plugin in plugins {
+        let (_, market) = qualified(&plugin.plugin_id).ok_or(BAD_DATA)?;
+        if market != plugin.marketplace_name || plugin.installed != (view == Read::Installed) {
+            return Err(BAD_DATA);
+        }
+        if installed.contains(&plugin.plugin_id) {
+            continue;
+        }
+        if let Some(&index) = first_by_id.get(&plugin.plugin_id) {
+            if view == Read::Installed {
                 return Err(BAD_DATA);
             }
-            let mut entry = Entry::new(plugin.plugin_id, text(&plugin.name, 120).ok_or(BAD_DATA)?);
-            entry.row.source = Some(plugin.marketplace_name);
-            entry.row.version = plugin.version.as_deref().and_then(|value| text(value, 120));
-            entry.row.scope = Some("user".to_owned());
-            if plugin.installed {
-                entry.row.enabled = Some(plugin.enabled);
-            }
-            if plugin.install_policy == "AVAILABLE" {
-                entry.row.actions.push(match view {
-                    Read::Installed => PluginAction::Remove,
-                    Read::Catalog => PluginAction::Install,
-                });
-            }
-            entry.receipt = provider.session.agent_update_key.hash_one((
-                plugin.source.get(),
-                plugin.marketplace_source.as_deref().map(RawValue::get),
-            ));
-            Ok(entry)
-        })
-        .collect()
+            let prior = rows.get_mut(index).ok_or(BAD_DATA)?;
+            prior.row.actions.clear();
+            prior.row.version = None;
+            prior.row.description =
+                Some("Codex lists more than one catalog entry with this identifier.".to_owned());
+            continue;
+        }
+        first_by_id.insert(plugin.plugin_id.clone(), rows.len());
+        let mut entry = Entry::new(plugin.plugin_id, text(&plugin.name, 120).ok_or(BAD_DATA)?);
+        entry.row.source = Some(plugin.marketplace_name);
+        entry.row.version = plugin.version.as_deref().and_then(|value| text(value, 120));
+        entry.row.scope = Some("user".to_owned());
+        if plugin.installed {
+            entry.row.enabled = Some(plugin.enabled);
+        }
+        if plugin.install_policy == "AVAILABLE" {
+            entry.row.actions.push(match view {
+                Read::Installed => PluginAction::Remove,
+                Read::Catalog => PluginAction::Install,
+            });
+        }
+        entry.receipt = provider.session.agent_update_key.hash_one((
+            plugin.source.get(),
+            plugin.marketplace_source.as_deref().map(RawValue::get),
+        ));
+        rows.push(entry);
+    }
+    Ok(rows)
 }
