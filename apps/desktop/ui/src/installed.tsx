@@ -6,7 +6,7 @@ import { InstalledSkillActions } from "./installedManagement";
 import { reviewOnce } from "./reviewOnce";
 import { AGENT_LABELS, AGENT_ORDER } from "./agentIdentity";
 import { placed } from "./explore";
-import { rich, useT } from "./i18n";
+import { CoreText, rich, useT, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { Load } from "./useController";
 import type { Operation, SkillConfirmations } from "./useApply";
@@ -25,39 +25,48 @@ const AGENT_FILTERS = AGENT_ORDER.map((id) => [id, AGENT_LABELS[id]] as const);
 function ErrorLines({ error }: { error: ErrorDto }) {
   return (
     <div className="error-box" role="alert">
-      <strong>{error.code}</strong>
-      <p>{error.message}</p>
-      {error.hint ? <p className="muted">{error.hint}</p> : null}
+      <strong translate="no">{error.code}</strong>
+      <p>
+        <CoreText text={error.message} />
+      </p>
+      {error.hint ? (
+        <p className="muted">
+          <CoreText text={error.hint} />
+        </p>
+      ) : null}
     </div>
   );
 }
 
-function headline(result: ReviewResultDto): string {
-  return HEADLINE[result.gate.result] ?? `Gate result: ${String(result.gate.result)}`;
+function reviewedLine(t: Translate, result: ReviewResultDto): ReactNode {
+  const known = HEADLINE[result.gate.result];
+  const headline = known ? t(known) : placed(t, "Gate result: {result}", { result: String(result.gate.result) });
+  return placed(t, "New revision reviewed. {headline}.", { headline: <>{headline}</> });
 }
 
 /** The single current status line: a write in progress or finished owns it ahead of any check. */
 function updateAnnouncement(
+  t: Translate,
   skill: InstalledSkillDto,
   check: Check,
   verdict: UpdateVerdict | null,
   update: Operation | undefined,
-): string | null {
-  if (update?.phase === "applying") return `Applying the update to ${skill.name}…`;
-  if (update?.phase === "done") return update.result.status === "unchanged" ? "Already current; nothing changed." : "Updated.";
-  if (check.phase === "checking") return `Checking ${skill.name} for updates…`;
+): ReactNode {
+  if (update?.phase === "applying") return placed(t, "Applying the update to {name}…", { name: skill.name });
+  if (update?.phase === "done") return update.result.status === "unchanged" ? t("Already current; nothing changed.") : t("Updated.");
+  if (check.phase === "checking") return placed(t, "Checking {name} for updates…", { name: skill.name });
   if (check.phase !== "result" || verdict === null) return null;
   switch (verdict.kind) {
     case "current":
-      return "Up to date. The current review matches the installed one.";
+      return t("Up to date. The current review matches the installed one.");
     case "mismatch":
-      return "Update not applicable. The review does not match the installed copy. The installed copy is unchanged.";
+      return t("Update not applicable. The review does not match the installed copy. The installed copy is unchanged.");
     case "blocked":
-      return "Update blocked. The installed copy is unchanged.";
+      return t("Update blocked. The installed copy is unchanged.");
     case "incompatible":
-      return `Update not compatible with ${AGENT_LABELS[skill.engine]}. The installed copy is unchanged.`;
+      return placed(t, "Update not compatible with {agent}. The installed copy is unchanged.", { agent: AGENT_LABELS[skill.engine] });
     case "reviewed":
-      return `New revision reviewed. ${headline(check.result)}.`;
+      return reviewedLine(t, check.result);
   }
 }
 
@@ -76,6 +85,7 @@ function ManagedUpdate({
   confirmations: SkillConfirmations;
   nameId: string;
 }) {
+  const t = useT();
   const [check, setCheck] = useState<Check>(IDLE);
   const running = useRef<string | null>(null); // basis key of the check in flight
   const tokens = useRef(0);
@@ -95,7 +105,7 @@ function ManagedUpdate({
   const done = mine?.phase === "done";
   const failure = update?.phase === "failed" && (mine === update || current.phase === "idle") ? update : undefined;
   const acknowledged = confirmation !== null && confirmations.acknowledged(confirmation);
-  const announcement = updateAnnouncement(skill, current, verdict, update);
+  const announcement = updateAnnouncement(t, skill, current, verdict, update);
 
   const runCheck = () => {
     if (basis === null || running.current === basis.key) return;
@@ -120,12 +130,12 @@ function ManagedUpdate({
   return (
     <div className="managed-update" role="group" aria-labelledby={nameId}>
       <button type="button" aria-describedby={nameId} onClick={runCheck} disabled={basis === null || current.phase === "checking" || busy}>
-        {current.phase === "checking" ? "Checking…" : "Check for update"}
+        {current.phase === "checking" ? t("Checking…") : t("Check for update")}
       </button>
       {current.phase === "failed" ? <ErrorLines error={current.error} /> : null}
       {result && verdict?.kind === "blocked" ? (
-        <div className="review-result quarantine" aria-label="Update blocked">
-          <p>Blocked: the newest review of this skill cannot be applied. The installed copy is unchanged.</p>
+        <div className="review-result quarantine" aria-label={t("Update blocked")}>
+          <p>{t("Blocked: the newest review of this skill cannot be applied. The installed copy is unchanged.")}</p>
           <ul className="gate-reasons">
             {(result.gate.reasons ?? []).map((reason, index) => (
               <Reason key={`${index}:${reason.kind}`} reason={reason} />
@@ -134,21 +144,19 @@ function ManagedUpdate({
         </div>
       ) : null}
       {result && verdict?.kind === "mismatch" ? (
-        <div className="review-result" aria-label="Update not applicable">
-          <p>
-            This review cannot update the installed copy: it names a different skill, repository or folder than the one installed.
-            The installed copy is unchanged.
-          </p>
+        <div className="review-result" aria-label={t("Update not applicable")}>
+          <p>{t("This review cannot update the installed copy: it names a different skill, repository or folder than the one installed. The installed copy is unchanged.")}</p>
           <dl className="agent-facts">
             <SourceFacts source={result.record.source} />
           </dl>
         </div>
       ) : null}
       {result && verdict?.kind === "incompatible" ? (
-        <div className="review-result" aria-label="Update not compatible">
+        <div className="review-result" aria-label={t("Update not compatible")}>
           <p>
-            This update cannot be applied: the new review is not compatible with {AGENT_LABELS[skill.engine]}, the agent this copy
-            belongs to. The installed copy is unchanged.
+            {placed(t, "This update cannot be applied: the new review is not compatible with {agent}, the agent this copy belongs to. The installed copy is unchanged.", {
+              agent: AGENT_LABELS[skill.engine],
+            })}
           </p>
           <dl className="agent-facts">
             <SourceFacts source={result.record.source} />
@@ -156,8 +164,8 @@ function ManagedUpdate({
         </div>
       ) : null}
       {result && confirmation ? (
-        <div className="review-result" aria-label="New revision reviewed">
-          <p>New revision reviewed. {headline(result)}.</p>
+        <div className="review-result" aria-label={t("New revision reviewed")}>
+          <p>{reviewedLine(t, result)}</p>
           <dl className="agent-facts">
             <SourceFacts source={result.record.source} />
           </dl>
@@ -172,7 +180,7 @@ function ManagedUpdate({
                   aria-describedby={nameId}
                   onChange={(event) => confirmations.acknowledge(confirmation, event.target.checked)}
                 />{" "}
-                I have read these warnings.
+                {t("I have read these warnings.")}
               </label>
             </>
           ) : null}
@@ -182,12 +190,12 @@ function ManagedUpdate({
             disabled={busy || done || (confirmation.warnings && !acknowledged)}
             onClick={() => void confirmations.apply(confirmation)}
           >
-            {busy ? "Applying…" : "Apply update"}
+            {busy ? t("Applying…") : t("Apply update")}
           </button>
         </div>
       ) : null}
       {failure ? <ErrorLines error={failure.error} /> : null}
-      <div className="apply-status" role="status" aria-live="polite" aria-atomic="true" aria-label={`Update status for ${skill.name}`}>
+      <div className="apply-status" role="status" aria-live="polite" aria-atomic="true" aria-label={t("Update status for {name}", { name: skill.name })}>
         {announcement ? <p>{announcement}</p> : null}
       </div>
     </div>

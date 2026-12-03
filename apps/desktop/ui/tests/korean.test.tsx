@@ -1,9 +1,10 @@
 // 한국어: 한국어 화면 점검 — 합성 사례로 다루는 흐름(셸·팀 워크플로·프로젝트 도구·에이전트·설정)을 한국어로 띄우고, 보이는 글자와 접근성 이름에 번역되지 않은 영어 문장이 남지 않았는지 훑는다.
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { BannerDto, ReviewResultDto } from "../src/contract";
+import type { ApplyProjectSkillDto, BannerDto, ReviewResultDto } from "../src/contract";
 import type { PluginApplyDto } from "../src/pluginContract";
 import { button, click, emit, flush, mount, unmount } from "./support/dom";
+import { deferred } from "./support/fakeTransport";
 import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
 
 afterEach(async () => {
@@ -204,6 +205,103 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(t.pluginApplyRequests.map((req) => [req.agent, req.id, req.action])).toEqual(
       outcomes.map(() => ["claude", "review-helper@example-market", "update"]),
     );
+  });
+
+  it("a managed user skill's update, from the check through the confirmation to the outcome", async () => {
+    const t = await korean({ opened: false });
+    const receipt = { review_id: "rec-old", snapshot_id: "snap-old", repo: "example/skills", path: "skills/tidy" };
+    t.override.skillsInstalled = async () => [{ scope: "user", engine: "claude", name: "tidy", location: "~/.claude/skills/tidy", managed: receipt }];
+    const reviewed: ReviewResultDto = {
+      record: {
+        version: 1,
+        id: "rec-new",
+        source: { provider: "github", locator: "https://github.com/example/skills", commit: "0123456789abcdef", tree: null, path: "skills/tidy" },
+        frontmatter: { name: "tidy", description: "Tidies things." },
+        license: { verdict: "recognized", expression: "MIT", eligibility: "eligible" },
+        status: "reviewed",
+        reason: null,
+        checked_at: "2026-11-22T00:00:00Z",
+      },
+      gate: { gate: "oah-install-gate/v1", result: "warn", reasons: [{ kind: "screening", detail: "Runs a shell snippet.", lines: [4] }], compatible: ["claude"] },
+      unchanged: false,
+    };
+    await page("installed");
+    const panel = () => one(".managed-update");
+    const status = () => one('.managed-update [role="status"]');
+    const check = () => press(".managed-update > button");
+    // The status region's name carries the skill's own name, which stays as it is.
+    const swept = () => leftInEnglish(panel()).filter((found) => found !== "aria-label=tidy 업데이트 상태");
+    const answer = (data: ReviewResultDto) => emit(() => t.emitReview({ event: "done", data }));
+    expect(panel().querySelector("button")?.textContent).toBe("업데이트 확인");
+    expect(status().getAttribute("aria-label")).toBe("tidy 업데이트 상태");
+
+    await check();
+    expect(panel().querySelector("button")?.textContent).toBe("확인 중…");
+    expect(status().textContent).toBe("tidy의 업데이트를 확인하는 중…");
+    expect(swept()).toEqual([]);
+
+    // Each answer that offers nothing to apply says why in Korean.
+    await answer({ ...reviewed, record: { ...reviewed.record, id: "rec-old" } });
+    expect(status().textContent).toBe("최신입니다. 현재 검토 결과가 설치된 검토 결과와 같습니다.");
+    expect(swept(), "current").toEqual([]);
+    const refused: [ReviewResultDto, string, string][] = [
+      [{ ...reviewed, gate: { ...reviewed.gate, result: "block" } }, "업데이트 차단됨", "업데이트가 차단되었습니다. 설치된 사본은 바뀌지 않았습니다."],
+      [{ ...reviewed, record: { ...reviewed.record, frontmatter: { name: "other", description: "Other." } } }, "업데이트를 적용할 수 없음",
+        "업데이트를 적용할 수 없습니다. 검토 결과가 설치된 사본과 맞지 않습니다. 설치된 사본은 바뀌지 않았습니다."],
+      [{ ...reviewed, gate: { ...reviewed.gate, compatible: ["codex"] } }, "호환되지 않는 업데이트",
+        "Claude Code와 호환되지 않는 업데이트입니다. 설치된 사본은 바뀌지 않았습니다."],
+    ];
+    for (const [data, name, said] of refused) {
+      await check();
+      await answer(data);
+      expect(panel().querySelector(".review-result")?.getAttribute("aria-label")).toBe(name);
+      expect(status().textContent).toBe(said);
+      expect(swept(), name).toEqual([]);
+    }
+
+    // The confirmation: the new review, its warnings and the acknowledgement, with nothing written yet.
+    await check();
+    await answer(reviewed);
+    const confirm = () => one('.managed-update [aria-label="새 리비전 검토 완료"]');
+    expect(confirm().querySelector("p")?.textContent).toBe("새 리비전을 검토했습니다. 경고와 함께 검토 통과.");
+    expect(status().textContent).toBe("새 리비전을 검토했습니다. 경고와 함께 검토 통과.");
+    expect(confirm().querySelector("label")?.textContent?.trim()).toBe("이 경고를 읽었습니다.");
+    expect(confirm().textContent).toContain("skills/tidy");
+    const apply = () => confirm().querySelector<HTMLButtonElement>(":scope > button")!;
+    expect(apply().textContent).toBe("업데이트 적용");
+    expect(apply().disabled).toBe(true);
+    expect(swept(), "confirmation").toEqual([]);
+    expect(t.userApplyRequests).toHaveLength(0);
+
+    const pending = deferred<ApplyProjectSkillDto>();
+    t.override.applyUserSkill = () => pending.promise;
+    await press('.managed-update input[type="checkbox"]');
+    await click(apply());
+    expect(apply().textContent).toBe("적용하는 중…");
+    expect(status().textContent).toBe("tidy에 업데이트를 적용하는 중…");
+    expect(swept(), "applying").toEqual([]);
+    expect(t.userApplyRequests).toEqual([{ engine: "claude", review_id: "rec-new", expected_review_id: "rec-old", acknowledge_warnings: true }]);
+    await emit(() => pending.resolve({ status: "unchanged", review_id: "rec-new" }));
+    await flush();
+    expect(status().textContent).toBe("이미 최신이라 바뀐 것이 없습니다.");
+    expect(swept(), "unchanged").toEqual([]);
+
+    t.override.applyUserSkill = async () => ({ status: "updated", review_id: "rec-new" });
+    await check();
+    await answer(reviewed);
+    // The same review again: its acknowledgement still stands.
+    expect(one('.managed-update input[type="checkbox"]')).toHaveProperty("checked", true);
+    await click(apply());
+    await flush();
+    expect(status().textContent).toBe("업데이트했습니다.");
+    expect(swept(), "updated").toEqual([]);
+
+    // A failed check keeps core's code and marks a sentence the dictionary does not have as English.
+    await check();
+    await emit(() => t.emitReview({ event: "failed", data: { code: "OAH_NETWORK", message: "Offline.", hint: null } }));
+    expect(panel().querySelector('[role="alert"] [translate="no"]')?.textContent).toBe("OAH_NETWORK");
+    expect(panel().querySelector('[role="alert"] [lang="en"]')?.textContent).toBe("Offline.");
+    expect(swept(), "failed").toEqual([]);
   });
 
   it("Team Workflow, with the Gemini sign-in help", async () => {
