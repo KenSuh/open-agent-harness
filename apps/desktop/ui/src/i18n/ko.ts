@@ -1398,6 +1398,30 @@ export const ko = {
   "Jev was not used on this run.": "이번 통합에는 Jev를 쓰지 않았습니다.",
   "Jev could not be used or returned an error, so no Jev result is included. The integration itself completed.": "Jev를 쓸 수 없었거나 오류가 나서 Jev 결과는 넣지 않았습니다. 통합 자체는 끝났습니다.",
   "Integrate More Documents": "다른 문서 통합",
+  // Core's refusals for the existing-document integration (exact sentences from wiki/import and its shared source checks)
+  "choose an installed, signed-in agent that OAH can run": "설치와 로그인을 마쳤고 OAH가 실행할 수 있는 에이전트를 고르세요.",
+  "select the documents and confirm the integration": "문서를 고른 뒤 통합을 확인하세요.",
+  "select each document once": "문서는 한 번씩만 고르세요.",
+  "too many documents in this scan": "이번 검색에서 고른 문서가 너무 많습니다.",
+  "could not prepare the documents for the agent": "에이전트에 보낼 문서를 준비하지 못했습니다.",
+  "the agent did not return valid analysis for every document": "에이전트가 모든 문서에 대해 올바른 분석 결과를 돌려주지 않았습니다.",
+  "the selected agent cannot be started": "고른 에이전트를 시작할 수 없습니다.",
+  "the selected agent stopped": "고른 에이전트가 멈췄습니다.",
+  "the selected agent timed out": "고른 에이전트가 제한 시간 안에 끝내지 못했습니다.",
+  "the selected agent could not analyze the documents; check its sign-in and try again": "고른 에이전트가 문서를 분석하지 못했습니다. 로그인 상태를 확인한 뒤 다시 시도하세요.",
+  "the selected agent returned no usable document analysis": "고른 에이전트가 쓸 수 있는 문서 분석 결과를 돌려주지 않았습니다.",
+  "could not prepare a private working folder for the agent": "에이전트가 쓸 비공개 작업 폴더를 준비하지 못했습니다.",
+  "two selected documents have the same wiki identity": "고른 문서 두 개의 위키 식별자가 같습니다.",
+  "could not prepare wiki note metadata": "위키 노트의 메타데이터를 준비하지 못했습니다.",
+  "choose a document folder inside the project, outside hidden, dependency and generated folders": "프로젝트 안에서 숨김 폴더, 의존성 폴더, 생성된 폴더가 아닌 문서 폴더를 고르세요.",
+  "select a supported document from the chosen folder": "고른 폴더에서 지원하는 문서를 고르세요.",
+  "choose UTF-8 text documents and remove any unreadable documents from the batch": "UTF-8 텍스트 문서를 고르고, 읽을 수 없는 문서는 선택에서 빼세요.",
+  "the document selection could not be prepared": "고른 문서 목록을 준비하지 못했습니다.",
+  "the document is outside the selected folder": "문서가 고른 폴더 밖에 있습니다.",
+  "save the wiki index as UTF-8 before adding documents": "문서를 추가하기 전에 위키 인덱스를 UTF-8로 저장하세요.",
+  "close the code block in the wiki index before adding documents": "문서를 추가하기 전에 위키 인덱스의 코드 블록을 닫으세요.",
+  "the wiki index is too large to add this link": "위키 인덱스가 너무 커서 이 링크를 추가할 수 없습니다.",
+  "the wiki folder changed after the plan was made; make a new plan": "계획을 만든 뒤 위키 폴더가 바뀌었습니다. 계획을 새로 만드세요.",
 } as const satisfies Record<string, string>;
 
 /**
@@ -1433,4 +1457,10 @@ export const koAround = {
   "This skill is incompatible with {target}": "이 스킬은 {target} 에이전트와 호환되지 않습니다.",
   "Project skill installation does not support {target}": "프로젝트 스킬 설치는 {target} 에이전트를 지원하지 않습니다.",
   "OAH could not verify the skill directory after a move. Inspect {path}.": "OAH가 옮긴 뒤 스킬 폴더를 확인하지 못했습니다. {path} 위치를 살펴보세요.",
+  // The existing-document integration: core's wiki refusals around a path (a document over the size limit, a blocked note).
+  "cannot use {path}: use a file no larger than {size} KiB": "{path} 파일을 쓸 수 없습니다. {size}KiB 이하의 파일을 쓰세요.",
+  "{paths} cannot be used as it is (the plan says why); resolve it, then make a new plan": "{paths} 항목은 지금 상태로 쓸 수 없습니다(이유는 계획에 있습니다). 문제를 해결한 뒤 계획을 새로 만드세요.",
+  "{path} is not a real folder or file of this project (a link, a junction, a name that differs only by case, or something that changed while it was read); nothing was written through it": "{path} 항목은 이 프로젝트의 실제 폴더나 파일이 아닙니다(링크, 정션, 대소문자만 다른 이름, 또는 읽는 동안 바뀐 항목). 그 경로로는 아무것도 쓰지 않았습니다.",
+  "no permission to use {path}": "{path} 항목을 쓸 권한이 없습니다.",
+  "{path} is not on a local APFS or fixed NTFS volume of this project, where OAH writes safely": "{path} 항목은 OAH가 안전하게 쓸 수 있는 이 프로젝트의 로컬 APFS 또는 고정 NTFS 볼륨에 있지 않습니다.",
 } as const satisfies Record<string, string>;

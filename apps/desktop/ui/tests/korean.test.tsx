@@ -395,6 +395,29 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one(".wiki-import-result h3").textContent).toBe("통합한 문서: 102개");
     expect(one("[data-import-jev-result]").textContent).toBe("Jev가 발췌를 분류했습니다.");
     expect(leftInEnglish(one(".wiki-import")), "result").toEqual([]);
+    await unmount();
+    // An agent answer core cannot use: core's own code and English sentence, shown in Korean after the code.
+    const failing = await korean({ opened: true });
+    failing.override.startProjectWikiImport = async (_req, onEvent) => {
+      queueMicrotask(() =>
+        onEvent({
+          event: "failed",
+          data: { code: "OAH_WIKI_IMPORT_INVALID", message: "the agent did not return valid analysis for every document", hint: null },
+        }),
+      );
+      return "wiki-import-invalid";
+    };
+    await page("project-tools");
+    await flush();
+    await press("[data-wiki-import-toggle]");
+    await press("[data-import-integrate]");
+    await press('.wiki-import-agents input[value="claude"]');
+    await press("[data-import-start]");
+    await flush();
+    expect(one('.wiki-import [role="alert"]').textContent).toBe(
+      "통합을 끝내지 못했습니다. 고른 문서는 그대로입니다. OAH_WIKI_IMPORT_INVALID: 에이전트가 모든 문서에 대해 올바른 분석 결과를 돌려주지 않았습니다.",
+    );
+    expect(leftInEnglish(one(".wiki-import")), "invalid answer").toEqual([]);
   });
 
   it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {
