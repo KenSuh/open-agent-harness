@@ -1054,6 +1054,7 @@ fn spec(reference: Option<&str>, search_name: Option<&str>) -> ReviewReq {
             path: "skills/tidy".to_string(),
             reference: reference.map(str::to_string),
         },
+        scope: None,
         search_name: search_name.map(str::to_string),
     }
 }

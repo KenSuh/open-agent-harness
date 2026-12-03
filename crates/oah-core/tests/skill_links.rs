@@ -70,6 +70,7 @@ impl Fixture {
                         path: "skills/tidy".into(),
                         reference: reference.map(Into::into),
                     },
+                    scope: None,
                     search_name: None,
                 },
             )

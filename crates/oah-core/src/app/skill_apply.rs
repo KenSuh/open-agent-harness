@@ -344,13 +344,13 @@ fn policy_only(store: &Store, review_id: &str, allow: &[String], decision: &Gate
 
 /// The pinned root a destination is read through.
 #[derive(Clone, Copy)]
-enum Root<'a> {
+pub(super) enum Root<'a> {
     User(&'a UserRoot),
     Project(&'a ProjectRoot),
 }
 
 impl Root<'_> {
-    fn installed(
+    pub(super) fn installed(
         self,
         engine: Engine,
         leaf: &SkillLeaf,

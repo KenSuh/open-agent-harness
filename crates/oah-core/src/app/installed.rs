@@ -1,5 +1,5 @@
 use super::agent_checks::{config_home, gemini_home};
-use super::skill_apply::stored_binding;
+use super::skill_apply::{Root, stored_binding};
 use super::{Ctx, ProjectSelection, lock};
 use crate::config::AgentId::{self, Antigravity, Claude, Codex, Copilot, Cursor, Gemini, Opencode};
 use crate::dto::{
@@ -7,7 +7,7 @@ use crate::dto::{
     display_path,
 };
 use crate::error::Error;
-use crate::fsx::skill_publish::{Engine, ProjectRoot, SkillLeaf};
+use crate::fsx::skill_publish::{Engine, SkillLeaf, UserRoot};
 use crate::fsx::{FsxError, FsxErrorKind};
 use crate::paths::{Env, user_home, user_state_dir};
 use crate::review::Store;
@@ -119,18 +119,19 @@ pub(super) fn scan(
             root.as_path(),
             SkillScopeDto::Project,
             Some(boundary),
-            pin,
+            pin.map(Root::Project),
             PROJECT_LOCATIONS,
         ))
     } else {
         None
     };
     let mut skills = Vec::new();
+    let user_root = UserRoot::open(&home).ok();
     let user_scope = (
         home.as_path(),
         SkillScopeDto::User,
         None,
-        None,
+        user_root.as_ref().map(Root::User),
         USER_LOCATIONS,
     );
     for (base, scope, boundary, pin, locations) in project_scope.into_iter().chain([user_scope]) {
@@ -169,7 +170,7 @@ pub(super) fn scan(
 
 fn managed_skill(
     store: &Store,
-    root: &ProjectRoot,
+    root: Root<'_>,
     engine: Engine,
     name: &str,
 ) -> Option<ManagedSkillDto> {

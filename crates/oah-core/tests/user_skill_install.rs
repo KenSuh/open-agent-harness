@@ -73,6 +73,14 @@ impl Fixture {
     }
 
     fn review(&self, recorded: &Recorded) -> ReviewOutcomeDto {
+        self.review_at_scope(recorded, None)
+    }
+
+    fn review_at_scope(
+        &self,
+        recorded: &Recorded,
+        scope: Option<SkillScopeDto>,
+    ) -> ReviewOutcomeDto {
         recorded.script(&self.transport);
         self.ctx(|ctx| {
             app::review(
@@ -83,6 +91,7 @@ impl Fixture {
                         path: "skills/tidy".into(),
                         reference: None,
                     },
+                    scope,
                     search_name: None,
                 },
             )
@@ -346,6 +355,54 @@ fn a_newer_review_of_the_same_source_updates_only_with_the_installed_revision() 
             .state,
         State::Installed
     );
+}
+
+#[test]
+fn a_standalone_user_skill_update_uses_the_user_policy_when_a_project_is_open() {
+    let fixture = Fixture::new();
+    let old = fixture.review(&recorded(COMMIT_A, SKILL_A));
+    fixture.install(Engine::Claude, &old, None, false).unwrap();
+    let inventory = || {
+        fixture
+            .ctx(|ctx| app::skills_installed(ctx, Empty {}))
+            .unwrap()
+    };
+    let [installed] = inventory().try_into().expect("one installed skill");
+    let managed = installed.managed.expect("verified standalone user receipt");
+    assert_eq!(managed.review_id, old.record.id);
+
+    let project = fixture.root.join("project");
+    fs::create_dir_all(project.join(".oah")).unwrap();
+    fs::write(
+        project.join(".oah/config.toml"),
+        "[skills.review]\nlicense_allow = [\"MIT\"]\n",
+    )
+    .unwrap();
+    fixture.open_project(&project);
+
+    let source = recorded(COMMIT_B, SKILL_B);
+    let project_review = fixture.review(&source);
+    let user_review = fixture.review_at_scope(&source, Some(SkillScopeDto::User));
+    assert_ne!(project_review.record.id, user_review.record.id);
+    let updated = fixture
+        .install(Engine::Claude, &user_review, Some(&old), false)
+        .unwrap();
+    assert_eq!(updated.status, Status::Updated);
+    assert_installed(&fixture.home.join(".claude/skills/tidy"), SKILL_B, COMMIT_B);
+    assert!(!project.join(".claude").exists());
+
+    let alias = fixture.home.join(".codex/skills/tidy");
+    fs::create_dir_all(&alias).unwrap();
+    fs::write(alias.join("SKILL.md"), SKILL_B).unwrap();
+    let rows = inventory();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        if Path::new(&row.location).ends_with(".codex/skills/tidy") {
+            assert!(row.managed.is_none());
+        } else {
+            assert_eq!(row.managed.unwrap().review_id, user_review.record.id);
+        }
+    }
 }
 
 #[test]

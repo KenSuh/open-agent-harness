@@ -7,7 +7,7 @@
 //! stored. A gate result is `pass`, `warn` or `block`; a reason kind is its kebab name, or `screening:<flag>`
 //! for a screening flag (`screening:shell-pipe`).
 
-use super::AgentIdDto;
+use super::{AgentIdDto, SkillScopeDto};
 use crate::review::screening::FlagKind;
 use crate::review::{
     GateDecision, GateReason, GateResult, ReasonKind, ReviewOutcome, ReviewedSkillV1,
@@ -25,12 +25,12 @@ pub struct ReviewSpecDto {
     pub reference: Option<String>,
 }
 
-/// `start_review`'s request: `{ spec, search_name? }`. `search_name` comes with a search hit, which this
-/// increment does not have; it must be absent or `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewReq {
     pub spec: ReviewSpecDto,
+    #[serde(default)]
+    pub scope: Option<SkillScopeDto>,
     #[serde(default)]
     pub search_name: Option<String>,
 }

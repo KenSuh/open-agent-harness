@@ -10,7 +10,7 @@
 
 use super::Ctx;
 use crate::config::{AgentId, ProjectConfig};
-use crate::dto::{ReviewOutcomeDto, ReviewReq};
+use crate::dto::{ReviewOutcomeDto, ReviewReq, SkillScopeDto};
 use crate::error::{Coded, Error};
 use crate::net::Token;
 use crate::paths;
@@ -87,6 +87,10 @@ pub fn review_key(req: &ReviewReq) -> TaskKey {
         Some(reference) => format!("{subject}@{reference:?}"),
         None => subject,
     };
+    let subject = match req.scope {
+        Some(SkillScopeDto::User) => format!("user:{subject}"),
+        _ => subject,
+    };
     TaskKey::exclusive(REVIEW, subject)
 }
 
@@ -149,9 +153,11 @@ pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> 
             "a search name comes with a search result, which this version does not review; leave it out",
         ));
     }
-    let config = ctx
-        .session
-        .project()
+    let project = match req.scope {
+        Some(SkillScopeDto::User) => None,
+        _ => ctx.session.project(),
+    };
+    let config = project
         .map(|open| ProjectConfig::read(&open.project.config_file()))
         .transpose()?;
     let configured = config

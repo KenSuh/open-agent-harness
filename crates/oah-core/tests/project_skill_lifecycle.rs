@@ -90,6 +90,7 @@ impl Fixture {
                         path: SKILL_PATH.into(),
                         reference: None,
                     },
+                    scope: None,
                     search_name: None,
                 },
             )

@@ -165,6 +165,7 @@ fn review_skill(session: &Session, matches: &ArgMatches) -> Printed {
             path: text("path"),
             reference: None,
         },
+        scope: None,
         search_name: None,
     };
     let cancel = CancelToken::new();
@@ -383,6 +384,7 @@ mod tests {
                 path: "skills/tidy".to_string(),
                 reference: None,
             },
+            scope: None,
             search_name: None,
         };
         let again = app::review(&session.ctx(&cancel, &NoProgress), req).expect("a second review");
