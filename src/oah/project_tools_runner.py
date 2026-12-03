@@ -4,6 +4,8 @@
     oah-project-tools --version
     oah-project-tools impact status  --root <absolute folder> [--git <absolute git executable>]
     oah-project-tools impact refresh --root <absolute folder> [--git <absolute git executable>]
+    oah-project-tools jev wiki-status --root <absolute folder>
+    oah-project-tools jev wiki-judge  --root <absolute folder>  # reads JSON on stdin
 
 `--version` prints `oah-project-tools <version>` and exits 0. Every `impact` call prints exactly one ASCII JSON object
 and a newline on standard output (the shape is `oah.project_tools_impact.Outcome.to_json`) and exits with:
@@ -40,7 +42,8 @@ from oah import project_tools_impact as impact
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_INTERNAL = 0, 1, 69, 70
 GROUPS = {
     "impact": ("status", "refresh"),
-    "jev": ("status", "prepare", "enable", "disable", "key-state", "store-key", "delete-key", "prepare-test", "test"),
+    "jev": ("status", "prepare", "enable", "disable", "key-state", "store-key", "delete-key", "prepare-test", "test",
+            "wiki-status", "wiki-judge"),
     "wiki-index": ("status", "probe", "build", "search"),
 }
 OPTIONS = ("--root", "--git")

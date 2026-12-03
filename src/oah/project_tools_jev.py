@@ -13,8 +13,9 @@ word in the result, never an exception that carries a value.
     delete_key()                        remove it from the OS key store
     prepare_test()                      what the connection check sends, and its token    (no key lookup)
     run_test(ack=...)                   one fixed request to the official address
+    wiki_classification(root, request)  eligibility or one batch of wiki topic judgments with run approval
     order_impact(rows, root=..., files=...)   opt-in order of the weak Impact rows already shown
-    dispatch(argv, stdin=...)           all of the above but the ordering, for a packaged entry
+    dispatch(argv, stdin=...)           consent and key management for the CLI
 
 Approval. It lives on this device, in `<OAH_HOME, else the home folder's .oah>/state/jev/projects/<id>.json`,
 never in the project: a repository can ship configuration, and configuration alone sends nothing new. One record
@@ -51,8 +52,11 @@ path. At most `rerank.CANDIDATE_LIMIT` rows go in one request per run, waiting a
 seconds; the configuration can lower those bounds and cannot raise them. Any refusal or failure returns the rows
 as given with `unused(<reason>)`.
 
-Packaged entry. `dispatch` is the one call a packaged program makes: a fixed command word, the project folder as
-`--root`, and a token or the key as one line on a byte stream. It takes no rows; ordering stays inside `oah impact`.
+Wiki classification. Desktop checks the project's official destination binding and saved device key. A separate
+start confirmation approves sending up to twelve excerpt and topic pairs per request. The result is a state
+and, after validating the whole reply, one strong-support flag per pair in input order.
+
+The CLI `dispatch` takes a command word, the project folder as `--root`, and any token or key on a byte stream.
 """
 from __future__ import annotations
 
@@ -87,6 +91,10 @@ KEY_NAME = typesafe.DEFAULT_KEY_NAME
 READY, PREVIEW_CHANGED, SCOPE, CONFIG_INVALID, ACK_REQUIRED, NO_KEY, INVALID = (
     "ready", "preview-changed", "scope", "config-invalid", "ack-required", "no-key", "invalid")
 ENVIRONMENT, DEVICE = "environment", "device"
+WIKI_BATCH_LIMIT = 12
+WIKI_EXCERPT_LIMIT = 800
+WIKI_TOPIC_LIMIT = 120
+WIKI_SUPPORT_MIN = 0.7
 
 # What an Impact request holds for one row, and the fixed text around the rows.
 IMPACT_FIELDS = ("path", "line", "binding", "layer", "kind")
@@ -520,7 +528,77 @@ def run_test(*, ack: str, env: Mapping[str, str] | None = None, store: secrets.K
         del env, store, key, value
 
 
-# The packaged entry's whole Jev surface. Nothing that approves or authenticates is ever an argument.
+def _wiki_documents(rows: list[object]) -> list[dict[str, str]]:
+    documents = []
+    for row in rows:
+        match row:
+            case {"excerpt": str(excerpt), "topic": str(topic), **extra} if (
+                not extra and len(excerpt) <= WIKI_EXCERPT_LIMIT and len(topic) <= WIKI_TOPIC_LIMIT
+            ):
+                # JSON escapes can decode to lone surrogates that cannot be sent as UTF-8.
+                excerpt.encode("utf-8")
+                topic.encode("utf-8")
+                documents.append({"excerpt": excerpt, "topic": topic})
+            case _:
+                raise ValueError("invalid wiki Jev document")
+    return documents
+
+
+def wiki_classification(root: pathlib.Path, request: Mapping[str, object] | None = None) -> dict[str, object]:
+    """Check wiki eligibility, or classify a bounded batch after explicit run approval."""
+    off = {"ok": True, "status": "off", "supported": []}
+    unavailable = {"ok": True, "status": "unavailable", "supported": []}
+    documents = None
+    match request:
+        case None:
+            pass
+        case {"approved": bool(approved), "documents": list(rows), **extra} if (
+            not extra and 1 <= len(rows) <= WIKI_BATCH_LIMIT
+        ):
+            documents = _wiki_documents(rows)
+            if not approved:
+                return off
+        case _:
+            raise ValueError("invalid wiki Jev request")
+
+    current = status(root)
+    if current["consent"] in (ABSENT, DISABLED):
+        return off
+    target = current["destination"]
+    if (current["consent"] != ENABLED or target is None or target["kind"] != typesafe.OFFICIAL
+            or rerank.STALE in current["scopes"].values()):
+        return unavailable
+
+    _, key = secrets.find(KEY_NAME)
+    try:
+        if key is None:
+            return unavailable
+        if documents is None:
+            return {"ok": True, "status": READY, "supported": []}
+        questions = {
+            f"d{index}": {"type": "noul", "instructions": (
+                f"Does `documents[{index}].excerpt` provide clear evidence that "
+                f"`documents[{index}].topic` is a topic of the document?")}
+            for index in range(len(documents))
+        }
+        payload = typesafe.build_judgement_request(target["model"], {"documents": documents}, questions)
+        try:
+            reply = typesafe.parse_judgement_response(typesafe.post_official(payload, key=key), questions)
+        except ProviderError:
+            return unavailable
+        supported = []
+        for name in questions:
+            match reply[name]["noul"]:
+                case float(probability):
+                    supported.append(probability >= WIKI_SUPPORT_MIN)
+                case _:
+                    return unavailable
+        return {"ok": True, "status": "used", "supported": supported}
+    finally:
+        del key
+
+
+# The CLI's Jev commands. Nothing that approves or authenticates is ever an argument.
 COMMANDS = ("status", "prepare", "enable", "disable", "key-state", "key-store", "key-delete", "test-prepare",
             "test-run")
 PROJECT_COMMANDS = ("status", "prepare", "enable", "disable")  # these take --root, and no other command does

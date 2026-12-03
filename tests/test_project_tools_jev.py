@@ -1,6 +1,7 @@
 # oah.project_tools_jev 테스트 — 키 조회 전에 목적지·키 이름·범위·기기 동의를 확인하는지, 동의 기록의 수명, 고정 연결 점검, Impact 약한 행 순서와 서버가 실제로 받는 내용을 본다.
 from __future__ import annotations
 
+import contextlib
 import copy
 import getpass
 import io
@@ -14,10 +15,11 @@ import sys
 import unittest
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 from unittest import mock
 
 from oah import project_tools_jev as jev
-from oah import rerank, secrets
+from oah import project_tools_runner, rerank, secrets
 from oah.impact.query import Row
 from oah.rerank import typesafe
 from oah.rerank.base import ProviderError
@@ -993,6 +995,132 @@ class ConnectionCheckTest(unittest.TestCase):
         self.assertEqual(result, {"ok": False, "status": "tls-certificate", "source": "environment"})
         self.assertEqual(len(recorder.seen), 1)
         self.assertNotIn(self.key, json.dumps(result))
+
+
+class WikiClassificationTest(DeviceCase):
+    documents = [{"excerpt": "The backup runs nightly.", "topic": "backups"}]
+    off = {"ok": True, "status": "off", "supported": []}
+    unavailable = {"ok": True, "status": "unavailable", "supported": []}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.key = fake_key()
+        self.store = RecordingStore({SHARED: self.key})
+        self.enterContext(mock.patch.dict(os.environ, {**self.env, SHARED: fake_key()}))
+        self.enterContext(mock.patch.object(secrets, "system_keychain", return_value=self.store))
+
+    def call(self, recorder: Recorder, request: dict[str, object] | bytes | None = None,
+             *, root: pathlib.Path | None = None) -> tuple[int, dict[str, object]]:
+        action = "wiki-status" if request is None else "wiki-judge"
+        if isinstance(request, dict):
+            request = json.dumps(request, ensure_ascii=False).encode("utf-8")
+        stream = SimpleNamespace(buffer=UNREAD if request is None else io.BytesIO(request))
+        folder = str(root or self.repo)
+        output, errors = io.StringIO(), io.StringIO()
+        with (recorder.patch(), mock.patch.object(sys, "stdin", stream),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors)):
+            code = project_tools_runner.main(["jev", action, "--root", folder])
+        answer = json.loads(output.getvalue())
+        self.assertEqual((answer["schema"], answer["tool"], answer["action"], answer["root"], errors.getvalue()),
+                         (1, "jev", action, folder, ""))
+        return code, answer["result"]
+
+    def test_status_reads_no_input_and_needs_a_device_key(self) -> None:
+        self.approve()
+        recorder = Recorder(AssertionError("status must stay local"))
+        self.assertEqual(self.call(recorder), (0, {"ok": True, "status": "ready", "supported": []}))
+        self.store.values.clear()
+        self.assertEqual(self.call(recorder), (0, self.unavailable))
+        self.assertEqual(self.call(recorder, {"approved": True, "documents": self.documents}), (0, self.unavailable))
+        self.assertEqual(recorder.seen, [])
+
+    def test_wiki_start_needs_project_activation_and_run_approval(self) -> None:
+        recorder = Recorder(AssertionError("no request is authorized"))
+        request = {"approved": True, "documents": self.documents}
+        self.assertEqual(self.call(recorder, request), (0, self.off), "key alone")
+        self.approve("impact")
+        self.assertEqual(self.call(recorder, {**request, "approved": False}), (0, self.off), "impact grant alone")
+        other = make_git_repo(self)
+        self.assertEqual(self.call(recorder, request, root=other), (0, self.off), "another project's grant")
+        self.assertTrue(jev.disable(self.repo, env=self.env)["ok"])
+        self.assertEqual(self.call(recorder, request), (0, self.off), "revoked grant")
+        self.assertEqual((recorder.seen, self.store.calls), ([], []))
+
+    def test_stale_grants_and_custom_destinations_are_unavailable(self) -> None:
+        self.approve()
+        recorder = Recorder(AssertionError("neither grant sends"))
+        request = {"approved": True, "documents": self.documents}
+        write_config(self.repo, model="jev-preview")
+        self.assertEqual(self.call(recorder, request), (0, self.unavailable), "stale destination")
+        write_config(self.repo)
+        record = json.loads(self.record().read_text(encoding="utf-8"))
+        record["scopes"]["impact"] = "0" * 64
+        self.record().write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(self.call(recorder, request), (0, self.unavailable), "stale consent policy")
+        write_config(self.repo, url=ELSEWHERE, key_name=OTHER_NAME)
+        self.approve()
+        self.assertEqual(self.call(recorder, request), (0, self.unavailable), "approved custom destination")
+        self.assertEqual((recorder.seen, self.store.calls), ([], []))
+
+    def test_invalid_requests_are_refused_before_transport(self) -> None:
+        self.approve()
+        document = self.documents[0]
+        recorder = Recorder(AssertionError("invalid input cannot authorize transport"))
+        cases = {
+            "missing approval": {"documents": self.documents},
+            "integer approval": {"approved": 1, "documents": self.documents},
+            "duplicate approval": b'{"approved":false,"approved":true,"documents":[{"excerpt":"A","topic":"B"}]}',
+            "empty batch": {"approved": True, "documents": []},
+            "too many rows": {"approved": True, "documents": [document] * 13},
+            "long excerpt": {"approved": True, "documents": [{**document, "excerpt": "문" * 801}]},
+            "long topic": {"approved": True, "documents": [{**document, "topic": "주" * 121}]},
+            "unexpected path": {"approved": True, "documents": [{**document, "path": "notes/example.md"}]},
+            "unpaired surrogate": b'{"approved":true,"documents":[{"excerpt":"\\ud800","topic":"B"}]}',
+            "oversized pipe": b' ' * (64 * 1024 + 1),
+        }
+        for name, request in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.call(recorder, request), (1, {"ok": False}))
+        self.assertEqual((recorder.seen, self.store.calls), ([], []))
+
+    def test_approved_batch_sends_only_pairs_and_returns_flags_in_input_order(self) -> None:
+        self.approve()
+        documents = [{"excerpt": "문" * 800, "topic": "주" * 120},
+                     *[{"excerpt": f"Summary {index}", "topic": f"Topic {index}"} for index in range(11)]]
+        scores = [0.69, 0.7, *([0.95] * 10)]
+        answers = {f"d{index}": {"type": "noul", "noul": score}
+                   for index, score in reversed(list(enumerate(scores)))}
+        recorder = Recorder(FakeResponse(json.dumps({"answers": answers, "model": "provider-metadata"}).encode()))
+        self.assertEqual(self.call(recorder, {"approved": True, "documents": documents}),
+                         (0, {"ok": True, "status": "used", "supported": [False] + [True] * 11}))
+        (seen,) = recorder.seen
+        self.assertEqual((seen["url"], seen["method"], seen["headers"]["authorization"]),
+                         (OFFICIAL, "POST", f"Bearer {self.key}"))
+        payload = json.loads(seen["body"])
+        self.assertEqual(set(payload), {"model", "state", "questions"})
+        self.assertEqual((payload["model"], payload["state"]), (typesafe.DEFAULT_MODEL, {"documents": documents}))
+        self.assertEqual({key: question["type"] for key, question in payload["questions"].items()},
+                         {f"d{index}": "noul" for index in range(12)})
+
+    def test_bad_provider_answers_and_http_401_hide_all_results(self) -> None:
+        self.approve()
+        request = {"approved": True, "documents": [*self.documents, {"excerpt": "Leaves turn red.", "topic": "trees"}]}
+        valid = {"type": "noul", "noul": 0.99}
+        cases = {
+            "short reply": FakeResponse(json.dumps({"answers": {"d0": valid}}).encode()),
+            "extra id": FakeResponse(json.dumps({"answers": {"d0": valid, "d1": valid, "d2": valid}}).encode()),
+            "wrong type": FakeResponse(json.dumps({"answers": {"d0": valid, "d1": {"type": "choice"}}}).encode()),
+            "boolean probability": FakeResponse(json.dumps({"answers": {"d0": valid, "d1": {**valid, "noul": True}}}).encode()),
+            "repeated id": FakeResponse(b'{"answers":{"d0":{"type":"noul","noul":0.9},'
+                                        b'"d1":{"type":"noul","noul":0.1},"d1":{"type":"noul","noul":0.9}}}'),
+            "refused authentication": urllib.error.HTTPError(OFFICIAL, 401, "private provider detail", {},
+                                                             io.BytesIO(b"private provider detail")),
+        }
+        for name, answer in cases.items():
+            with self.subTest(name=name):
+                recorder = Recorder(answer)
+                self.assertEqual(self.call(recorder, request), (0, self.unavailable))
+                self.assertEqual(len(recorder.seen), 1)
 
 
 def row(binding: str, layer: str, source: str, line: int | None = None, kind: str = "code",

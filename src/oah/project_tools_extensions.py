@@ -69,7 +69,7 @@ def _simple_jev(value: dict[str, Any]) -> dict[str, Any]:
     return {"ok": value.get("ok") is True, "status": status if isinstance(status, str) and _STATUS.fullmatch(status) else "error"}
 
 
-def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None) -> dict[str, Any]:
+def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None, unique_keys: bool = False) -> dict[str, Any]:
     if default is not None and stream.isatty():
         return default
     body = stream.read(INPUT_LIMIT + 1)
@@ -77,13 +77,20 @@ def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None) -> d
         raise ValueError("request too large")
     if default is not None and not body:
         return default
-    value = json.loads(body)
+    try:
+        value = json.loads(body, object_pairs_hook=typesafe.unique_json_object if unique_keys else None)
+    except RecursionError:
+        raise ValueError("request is too deeply nested") from None
     if not isinstance(value, dict):
         raise ValueError("an object is required")
     return value
 
 
 def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]:
+    if action == "wiki-status":
+        return jev.wiki_classification(root)
+    if action == "wiki-judge":
+        return jev.wiki_classification(root, _json_input(stream, unique_keys=True))
     args = [_JEV_COMMANDS.get(action, action)]
     if action in _JEV_PROJECT_ACTIONS:
         args += ["--root", os.fspath(root)]

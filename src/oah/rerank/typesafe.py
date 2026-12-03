@@ -22,7 +22,9 @@ Data sent, and nothing else:
   weak row's repository-relative path and line, with its binding, layer and file kind as fixed words. The query
   and task kind are fixed labels. No row detail, queried target, file content or absolute path;
 - connection check (`oah.project_tools_jev.run_test`): `build_probe_request`, one fixed sentence and one fixed
-  yes/no question, the same bytes for every user, project and machine, sent to `OFFICIAL_URL` alone.
+  yes/no question, the same bytes for every user, project and machine, sent to `OFFICIAL_URL` alone;
+- wiki topics (`oah.project_tools_jev.wiki_classification`): approved, bounded pairs of document excerpts and
+  proposed topics, with one Noul question per pair, sent to `OFFICIAL_URL` alone.
 
 `destination(config, key_name)` names where a `[rerank]` table points, from its text alone: official, loopback,
 custom or refused. The caller decides from that, before any key lookup, which credential may go there.
@@ -380,7 +382,7 @@ def _parse_judgement_response(body: object, questions: Mapping[str, Mapping]) ->
         del body, questions, answers, answer, probabilities, confidence
 
 
-def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """A JSON object that repeats a key is refused: the last copy would otherwise win silently."""
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -590,7 +592,7 @@ def _post_json(url: str, payload: Mapping, *, key: Secret, timeout: float,
             return None, BAD_RESPONSE
         try:
             if strict:
-                return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys,
+                return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_object,
                                   parse_constant=_no_constant), None
             return json.loads(raw.decode("utf-8")), None
         except (BaseExceptionGroup, ProviderError):
