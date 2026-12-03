@@ -13,6 +13,65 @@ const DEADLINE: Duration = Duration::from_secs(120);
 const STREAM_LIMIT: usize = 512 * 1024;
 const HELP_TIMEOUT: Duration = Duration::from_secs(5);
 
+const CLAUDE_ARGS: &[&str] = &[
+    "--print",
+    "--restricted",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    r#"{"mcpServers":{}}"#,
+    "--disable-slash-commands",
+    "--no-chrome",
+    "--no-session-persistence",
+    "--output-format",
+    "json",
+];
+
+const CODEX_ARGS: &[&str] = &[
+    "exec",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--sandbox",
+    "read-only",
+    "--config",
+    "mcp_servers={}",
+    "--config",
+    "project_doc_max_bytes=0",
+    "--config",
+    "approval_policy=\"never\"",
+    "--config",
+    "web_search=\"disabled\"",
+    "--json",
+];
+
+const CODEX_TOOL_AND_HOOK_FEATURES: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "multi_agent",
+    "multi_agent_v2",
+    "plugins",
+    "remote_plugin",
+    "apps",
+    "hooks",
+    "view_image",
+    "browser_annotation_api",
+    "browser_use",
+    "browser_use_external",
+    "browser_use_full_cdp_access",
+    "in_app_browser",
+    "computer_use",
+    "image_generation",
+    "skill_search",
+    "skill_mcp_dependency_install",
+    "sleep_tool",
+    "goals",
+    "code_mode",
+    "code_mode_host",
+];
+
 #[derive(Clone, Copy)]
 pub(super) enum Agent {
     Claude,
@@ -44,29 +103,39 @@ impl Agent {
         let Resolution::Found(program) = resolve_agent_command(&probe, self.command()) else {
             return None;
         };
-        let (args, required): (&[&str], &[&str]) = match self {
-            Self::Claude => (
-                &["--help"],
-                &[
-                    "--restricted",
-                    "--tools",
-                    "--strict-mcp-config",
-                    "--no-session-persistence",
-                ],
-            ),
-            Self::Codex => (
-                &["exec", "--help"],
-                &[
-                    "--ignore-user-config",
-                    "--ignore-rules",
-                    "--sandbox",
-                    "--ephemeral",
-                ],
-            ),
+        let help: &[&str] = match self {
+            Self::Claude => &["--help"],
+            Self::Codex => &["exec", "--help"],
         };
-        let help = probe.run(&program, args, HELP_TIMEOUT).ok()?;
-        (help.exit == Some(0) && required.iter().all(|flag| help.stdout.contains(flag)))
+        let help = probe.run(&program, help, HELP_TIMEOUT).ok()?;
+        if help.exit != Some(0) {
+            return None;
+        }
+        self.arguments()
+            .into_iter()
+            .filter(|arg| arg.starts_with("--"))
+            .all(|flag| {
+                help.stdout
+                    .split_whitespace()
+                    .any(|word| word.trim_end_matches(',') == flag)
+            })
             .then_some(program)
+    }
+
+    fn arguments(self) -> Vec<&'static str> {
+        match self {
+            Self::Claude => CLAUDE_ARGS.to_vec(),
+            Self::Codex => CODEX_ARGS
+                .iter()
+                .copied()
+                .chain(
+                    CODEX_TOOL_AND_HOOK_FEATURES
+                        .iter()
+                        .flat_map(|feature| ["--disable", *feature]),
+                )
+                .chain(["-"])
+                .collect(),
+        }
     }
 
     pub(super) fn review(
@@ -80,57 +149,10 @@ impl Agent {
         let (first, fixed) = program.argv.split_first().ok_or(WikiError::ImportInvalid(
             "the selected agent cannot be started",
         ))?;
-        let arguments: &[&str] = match self {
-            Self::Claude => &[
-                "--print",
-                "--restricted",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--mcp-config",
-                r#"{"mcpServers":{}}"#,
-                "--disable-slash-commands",
-                "--no-chrome",
-                "--no-session-persistence",
-                "--max-turns",
-                "1",
-                "--output-format",
-                "json",
-            ],
-            Self::Codex => &[
-                "exec",
-                "--ignore-user-config",
-                "--ignore-rules",
-                "--skip-git-repo-check",
-                "--ephemeral",
-                "--sandbox",
-                "read-only",
-                "--disable",
-                "shell_tool",
-                "--disable",
-                "unified_exec",
-                "--disable",
-                "multi_agent",
-                "--disable",
-                "multi_agent_v2",
-                "--disable",
-                "plugins",
-                "--disable",
-                "apps",
-                "-c",
-                "project_doc_max_bytes=0",
-                "-c",
-                "approval_policy=\"never\"",
-                "-c",
-                "web_search=\"disabled\"",
-                "--json",
-                "-",
-            ],
-        };
         let args: Vec<_> = fixed
             .iter()
             .map(OsString::as_os_str)
-            .chain(arguments.iter().map(OsStr::new))
+            .chain(self.arguments().into_iter().map(OsStr::new))
             .collect();
         let env = self.env(ctx);
         let output = run_tree_input(

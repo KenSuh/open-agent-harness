@@ -2,7 +2,7 @@ use super::automatic::{Reviewed, report};
 use super::{
     Destination, EntryKind, Fingerprint, INDEX_LIMIT, NOTE_PREFIX, PublishError, SCAN_ENTRIES,
     WikiError, fail, identity, index_link, join, link_path, markdown_text, note_date,
-    required_file, updated_index_many,
+    portable_component_key, required_file, updated_index_many,
 };
 use crate::Error;
 use crate::app::Ctx;
@@ -199,7 +199,7 @@ impl<'a> Note<'a> {
         let mut seen = BTreeSet::new();
         let related: Vec<_> = std::iter::once(&topic)
             .chain(self.tags.iter().filter(|key| *key != &topic))
-            .filter(|key| !matches!(key.as_str(), "project-documents" | "wiki-import"))
+            .filter(|key| !matches!(key.as_str(), "" | "project-documents" | "wiki-import"))
             .filter_map(|key| neighbors.get(key))
             .flat_map(|notes| notes.authored.iter().chain(&notes.managed))
             .filter(|candidate| *candidate != &self.name && seen.insert(*candidate))
@@ -234,13 +234,14 @@ fn existing_topics(
         .map_err(|error| fail(&destination.dir, error))?;
     let mut topics = BTreeMap::<String, TopicNotes>::new();
     for item in listed.entries {
-        let Some(stem) = item.name.strip_suffix(".md") else {
+        let name = portable_component_key(&item.name);
+        let Some(stem) = name.strip_suffix(".md") else {
             continue;
         };
         if item.kind != EntryKind::File || planned.contains(item.name.as_str()) {
             continue;
         }
-        if item.name.starts_with(MANAGED_PREFIX) {
+        if name.starts_with(MANAGED_PREFIX) {
             let tags = destination
                 .existing_note(&item.name)
                 .ok()
@@ -260,18 +261,17 @@ fn existing_topics(
                     .managed
                     .insert(item.name.clone());
             }
-        } else if !item.name.starts_with(NOTE_PREFIX)
+        } else if !name.starts_with(NOTE_PREFIX)
             && !matches!(stem, "index" | "log" | "wiki-guide")
             && !stem.starts_with("log_archive_")
             && stem
                 .chars()
                 .all(|ch| ch.is_alphanumeric() || "-_ ".contains(ch))
         {
-            topics
-                .entry(tag(stem))
-                .or_default()
-                .authored
-                .insert(item.name);
+            let key = tag(stem);
+            if !key.is_empty() {
+                topics.entry(key).or_default().authored.insert(item.name);
+            }
         }
     }
     Ok(topics)

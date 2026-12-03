@@ -12,11 +12,14 @@ use std::sync::Mutex;
 
 const FAKE_AGENT: &str = r#"#!/bin/sh
 if [ "$*" = "exec --help" ]; then
-    printf '%s\n' '--ignore-user-config --ignore-rules --sandbox --ephemeral'
+    printf '%s\n' '--ignore-user-config --ignore-rules --skip-git-repo-check --sandbox --ephemeral --json --config --disable'
     exit 0
 fi
-case "$*" in *"--sandbox read-only --disable shell_tool"*) ;; *) exit 21;; esac
-case "$*" in *"--ignore-user-config"*) ;; *) exit 21;; esac
+case "$*" in *"--sandbox read-only"*"mcp_servers={}"*) ;; *) exit 21;; esac
+case "$*" in *"--ignore-user-config --ignore-rules"*) ;; *) exit 21;; esac
+for feature in shell_tool unified_exec multi_agent_v2 apps plugins hooks view_image browser_use browser_use_external browser_use_full_cdp_access computer_use image_generation skill_search skill_mcp_dependency_install remote_plugin sleep_tool; do
+    case " $* " in *" --disable $feature "*) ;; *) exit 21;; esac
+done
 IFS= read -r instructions
 IFS= read -r input || :
 id=$(printf '%s' "$input" | /usr/bin/cut -d '"' -f 4)
@@ -97,6 +100,8 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
                 "docs/wiki/networking.md",
                 b"# Authored networking notes\n",
             );
+            write(project, "docs/wiki/renamed.md", b"# An existing note\n");
+            write(project, "docs/wiki/nested/notes.md", b"# A nested note\n");
             for i in 0..102 {
                 write(
                     project,
@@ -129,6 +134,19 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     executable(&runner, &FAKE_JEV.replace("@VERSION@", oah_core::VERSION));
     let cancel = CancelToken::new();
     let ctx = fixture.session.ctx(&cancel, &NoProgress);
+    let agent_bin = fixture.project.parent().unwrap().join("agents/codex");
+    let insufficient_help = "#!/bin/sh\nprintf '%s\\n' '--ignore-user-config --ignore-rules --skip-git-repo-check --sandbox --ephemeral --json --config'\n";
+    executable(&agent_bin, insufficient_help);
+    let unsupported = app::project_wiki_import_with_runner(
+        &ctx,
+        fixture.req(WikiImportReq::Options),
+        runner.clone(),
+    )
+    .unwrap();
+    assert!(
+        matches!(unsupported.reply, WikiImportReply::Options { agents, .. } if agents.is_empty())
+    );
+    executable(&agent_bin, FAKE_AGENT);
     let WikiImportReply::Options { agents, jev } = app::project_wiki_import_with_runner(
         &ctx,
         fixture.req(WikiImportReq::Options),
@@ -153,16 +171,20 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
         panic!("expected discovered paths")
     };
     assert!(!truncated);
-    assert!(
-        !paths
-            .iter()
-            .any(|path| path.contains("fixtures") || path.starts_with("dist/"))
-    );
-    let paths: Vec<_> = paths
-        .into_iter()
-        .filter(|path| path.starts_with("documents/"))
+    let expected: Vec<_> = (0..102)
+        .map(|i| format!("documents/doc-{i:03}.md"))
         .collect();
-    assert_eq!(paths.len(), 102);
+    assert_eq!(paths, expected);
+    let nested = app::project_wiki_import(
+        &ctx,
+        fixture.req(WikiImportReq::Scan {
+            folder: Some("docs".to_owned()),
+        }),
+    )
+    .unwrap();
+    assert!(
+        matches!(nested.reply, WikiImportReply::Scan { paths, truncated: false, .. } if paths.is_empty())
+    );
     let request = || {
         fixture.req(WikiImportRunReq {
             folder: Some("documents".to_owned()),
@@ -173,6 +195,17 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
         })
     };
     let initial = tree(&fixture.project);
+    let mut reimport = request();
+    reimport.input.folder = None;
+    reimport
+        .input
+        .paths
+        .push("docs/wiki/nested/notes.md".to_owned());
+    assert_eq!(
+        code(app::run_project_wiki_import(&ctx, reimport, runner.clone())),
+        "OAH_WIKI_IMPORT_INVALID"
+    );
+    assert_eq!(tree(&fixture.project), initial);
     let stop = ProgressLog {
         events: Mutex::default(),
         cancel_prompt: Some(&cancel),

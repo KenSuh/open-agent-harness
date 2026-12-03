@@ -67,6 +67,12 @@ impl Destination {
         join(&self.dir, &self.index_name)
     }
 
+    fn in_current_wiki(&self, path: &str) -> bool {
+        let path = portable_component_key(path);
+        let dir = portable_component_key(&self.dir);
+        path == dir || within(&dir, &path)
+    }
+
     fn source_scope(&self, selected: Option<&str>) -> Result<(String, Folder)> {
         let Some(selected) =
             selected.filter(|value| !value.trim().is_empty() && value.trim() != ".")
@@ -88,6 +94,11 @@ impl Destination {
 
     pub(crate) fn scan(&self, selected: Option<&str>) -> Result<WikiImportReply> {
         let (scope, scope_folder) = self.source_scope(selected)?;
+        if self.in_current_wiki(&scope) {
+            return Err(WikiError::ImportInvalid(
+                "choose a folder outside the current wiki",
+            ));
+        }
         let mut todo = VecDeque::from([(scope.clone(), 0)]);
         let mut paths = Vec::new();
         let mut budget = SCAN_ENTRIES;
@@ -117,7 +128,7 @@ impl Destination {
                     }
                     EntryKind::Folder
                         if scan_folder(&entry.name)
-                            && !wiki_templates(&path, &self.dir)
+                            && !self.in_current_wiki(&path)
                             && !test_data(&path) =>
                     {
                         if depth == SCAN_DEPTH {

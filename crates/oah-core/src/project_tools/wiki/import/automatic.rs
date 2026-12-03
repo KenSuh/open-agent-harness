@@ -135,6 +135,9 @@ pub(crate) fn run(
             WikiError::ImportInvalid("select the documents and confirm the integration").into(),
         );
     }
+    if paths.iter().any(|path| destination.in_current_wiki(path)) {
+        return Err(WikiError::ImportInvalid("select documents outside the current wiki").into());
+    }
     if paths
         .iter()
         .map(|path| portable_component_key(path))
@@ -319,7 +322,7 @@ fn analyzed(sources: &[Source], source_id: &str, text: &str) -> Result<Vec<Revie
 }
 
 fn plain(value: &str, limit: usize) -> bool {
-    !value.is_empty() && display_line(value, limit) == value
+    !value.is_empty() && value == value.trim() && display_line(value, limit) == value
 }
 
 fn use_jev(
