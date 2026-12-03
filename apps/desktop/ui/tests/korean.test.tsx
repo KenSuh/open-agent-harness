@@ -418,6 +418,20 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
       "통합을 끝내지 못했습니다. 고른 문서는 그대로입니다. OAH_WIKI_IMPORT_INVALID: 에이전트가 모든 문서에 대해 올바른 분석 결과를 돌려주지 않았습니다.",
     );
     expect(leftInEnglish(one(".wiki-import")), "invalid answer").toEqual([]);
+    await unmount();
+    // No runnable agent: the concrete Claude Code steps, in Korean, with the command left as it is.
+    const none = await korean({ opened: true });
+    const answer = none.override.projectWikiImport!;
+    none.override.projectWikiImport = async (req) =>
+      req.input.action === "options" ? { project_id: req.project_id, action: "options", agents: [], jev: "off" } : answer(req);
+    await page("project-tools");
+    await flush();
+    await press("[data-wiki-import-toggle]");
+    await press("[data-import-integrate]");
+    expect(one("[data-import-no-agent] p").textContent).toBe(
+      "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 이 통합은 Claude Code로만 실행합니다. Claude Code를 설치하고 터미널에서 claude auth login 명령을 실행해 로그인한 뒤 다시 확인하세요. 설치와 로그인 상태는 에이전트 사이드바에서 볼 수 있습니다.",
+    );
+    expect(leftInEnglish(one(".wiki-import")), "no agent").toEqual([]);
   });
 
   it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {

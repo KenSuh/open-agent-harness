@@ -13,7 +13,7 @@ import type {
   WikiImportRunDto,
   WikiImportScanReply,
 } from "./contract";
-import { CoreText, useI18n, type MessageId, type Translate } from "./i18n";
+import { CoreText, rich, useI18n, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type Action = WikiImportInput["action"];
@@ -636,7 +636,7 @@ function Choice({
       {none ? (
         <div className="notice" data-import-no-agent>
           <p>
-            {t("No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the agent sidebar, then check again.")}
+            {rich(t("No agent can run this integration yet. It runs with Claude Code only. Install Claude Code, sign in by running {command} in a terminal, then check again. The agent sidebar shows whether Claude Code is installed and signed in."), { command: <code>claude auth login</code> })}
           </p>
           <div className="tool-settings-actions">
             <button type="button" aria-disabled={busy} onClick={onCheckAgain}>

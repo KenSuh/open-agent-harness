@@ -280,7 +280,11 @@ describe("Existing-document import (standalone test transport)", () => {
   it("offers no start without a runnable agent and checks again on request", async () => {
     const t = withDocuments(["README.md"], []);
     await toChoice(t);
-    expect(section().querySelector("[data-import-no-agent]")?.textContent).toContain("No agent can run this integration yet.");
+    // Only Claude Code can run it, so the message names the concrete install and sign-in steps.
+    expect(section().querySelector("[data-import-no-agent] p")?.textContent).toBe(
+      "No agent can run this integration yet. It runs with Claude Code only. Install Claude Code, sign in by running claude auth login in a terminal, then check again. The agent sidebar shows whether Claude Code is installed and signed in.",
+    );
+    expect(section().querySelector("[data-import-no-agent] code")?.textContent).toBe("claude auth login");
     expect(radios()).toHaveLength(0);
     expect(startButton().getAttribute("aria-disabled")).toBe("true");
     await click(startButton());

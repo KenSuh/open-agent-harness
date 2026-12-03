@@ -1363,7 +1363,7 @@ export const ko = {
   "Integrate Selected ({count})": "고른 문서 통합 ({count})",
   "Only file names are listed. Nothing is read or sent until you start the integration.": "파일 이름만 보여 줍니다. 통합을 시작하기 전에는 문서를 읽거나 보내지 않습니다.",
   "Choose an agent to integrate with": "통합할 에이전트 고르기",
-  "No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the agent sidebar, then check again.": "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 설치와 로그인을 마쳤고 OAH가 백그라운드에서 실행할 수 있는 에이전트가 필요합니다. 에이전트 사이드바를 확인한 뒤 다시 확인하세요.",
+  "No agent can run this integration yet. It runs with Claude Code only. Install Claude Code, sign in by running {command} in a terminal, then check again. The agent sidebar shows whether Claude Code is installed and signed in.": "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 이 통합은 Claude Code로만 실행합니다. Claude Code를 설치하고 터미널에서 {command} 명령을 실행해 로그인한 뒤 다시 확인하세요. 설치와 로그인 상태는 에이전트 사이드바에서 볼 수 있습니다.",
   "Jev takes part: it receives only short excerpts and the proposed topic to classify.": "Jev가 참여합니다. 분류할 수 있게 짧은 발췌와 제안된 주제만 받습니다.",
   "Jev is off for this project. Nothing is sent to Jev.": "이 프로젝트에서는 Jev가 꺼져 있습니다. Jev에는 아무것도 보내지 않습니다.",
   "Jev is unavailable right now, so this run goes without it.": "지금은 Jev를 쓸 수 없어 이번 통합은 Jev 없이 진행합니다.",
@@ -1422,6 +1422,8 @@ export const ko = {
   "close the code block in the wiki index before adding documents": "문서를 추가하기 전에 위키 인덱스의 코드 블록을 닫으세요.",
   "the wiki index is too large to add this link": "위키 인덱스가 너무 커서 이 링크를 추가할 수 없습니다.",
   "the wiki folder changed after the plan was made; make a new plan": "계획을 만든 뒤 위키 폴더가 바뀌었습니다. 계획을 새로 만드세요.",
+  "choose a folder outside the current wiki": "지금 위키 밖에 있는 폴더를 고르세요.",
+  "select documents outside the current wiki": "지금 위키 밖에 있는 문서를 고르세요.",
 } as const satisfies Record<string, string>;
 
 /**
