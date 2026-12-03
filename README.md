@@ -38,8 +38,9 @@
 ## Project preparation and task skills in v1.7.2
 
 - Open a project in Desktop to prepare the wiki first and then build the Impact Map. Project Tools shows the current step and any action it needs. It reuses a wiki and map that are already ready.
-- Preview existing documents before adding them to the project wiki. For reviewed synthesis, choose an available agent and review its draft before applying it.
 - Managed Claude and Codex tasks check fresh skill and plugin state. UI changes can select installed frontend and visual QA skills. The Python source CLI shows local plugin status with `oah capabilities show --engine claude` or `--engine codex`. [Skill selection and use records](docs/skills-and-capabilities.md)
+
+Use **Import existing documents** in Project Tools to select a folder or the whole result and follow the integration as the agent organizes it into linked wiki notes. [Document integration](docs/concepts.md#the-project-wiki)
 
 ## Skills, plugins and GitHub Trending in v1.7.1
 

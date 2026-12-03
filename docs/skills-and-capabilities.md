@@ -20,9 +20,9 @@ Use `oah design --help` to check the command in that session. If `oah` resolves 
 `python -m oah design --help` from the Python environment where you installed the source CLI. In the steps
 below, use that same `python -m oah` prefix for each command.
 
-You can use a reviewed external interview skill such as `grilling`. Review GitHub skill folders in
-**Explore**, then use an installed copy or point the
-agent to a reviewed local `SKILL.md`. To install the published pack for Codex, point
+Both requests require a `grilling` interview. The agent uses the reviewed skill when installed, or
+follows the method included in the request. Review other skill folders in **Explore** if you want to
+use them as references. To install the published pack for Codex, point
 `OAH_KIT_DIR` to the source directory for your OAH release. For Claude Code, use `--target claude`.
 
 ```sh
