@@ -31,6 +31,55 @@ struct TopicNotes {
     managed: BTreeSet<String>,
 }
 
+pub(super) fn check_targets(
+    ctx: &Ctx<'_>,
+    destination: &Destination,
+    paths: &[String],
+) -> Result<(), Error> {
+    let mut blocked = Vec::new();
+    for path in paths {
+        ctx.cancel.check()?;
+        let (source_id, name) = note_identity(path)?;
+        match checked_note(destination, &name, &source_id) {
+            Ok(_) => {}
+            Err(WikiError::Blocked { paths }) => blocked.extend(paths),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if blocked.is_empty() {
+        Ok(())
+    } else {
+        Err(WikiError::Blocked { paths: blocked }.into())
+    }
+}
+
+fn note_identity(path: &str) -> Result<(String, String), WikiError> {
+    let source_id = identity(&("oah-wiki-source-page-v1", path))?;
+    let name = format!("{MANAGED_PREFIX}{}.md", &source_id[..24]);
+    Ok((source_id, name))
+}
+
+fn checked_note(
+    destination: &Destination,
+    name: &str,
+    source_id: &str,
+) -> Result<Option<Vec<u8>>, WikiError> {
+    let before = destination.existing_note(name)?;
+    if before.as_deref().is_some_and(|bytes| {
+        managed_body(bytes).is_none_or(|body| {
+            !body
+                .lines()
+                .take(9)
+                .any(|line| line.strip_prefix("oah_source_id: ") == Some(source_id))
+        })
+    }) {
+        return Err(WikiError::Blocked {
+            paths: vec![join(&destination.dir, name)],
+        });
+    }
+    Ok(before)
+}
+
 pub(super) fn publish(
     ctx: &Ctx<'_>,
     destination: &Destination,
@@ -67,18 +116,12 @@ pub(super) fn publish(
             for note in notes {
                 ctx.cancel.check()?;
                 let path = join(&destination.dir, &note.name);
-                let before = destination.existing_note(&note.name)?;
-                if before.as_deref().is_some_and(|bytes| {
-                    managed_body(bytes).is_none_or(|body| {
-                        !body.lines().take(9).any(|line| {
-                            line.strip_prefix("oah_source_id: ") == Some(note.source_id.as_str())
-                        })
-                    })
-                }) {
-                    return Err(WikiError::Blocked { paths: vec![path] }.into());
-                }
+                let before = checked_note(destination, &note.name, &note.source_id)?;
                 let date = before.as_deref().and_then(note_date).unwrap_or(today);
-                let bytes = note.render(&destination.dir, date, &topic_index)?;
+                let crlf = before
+                    .as_deref()
+                    .is_some_and(|bytes| bytes.ends_with(b"\r\n"));
+                let bytes = note.render(&destination.dir, date, &topic_index, crlf)?;
                 if before.as_deref() != Some(bytes.as_slice()) && before.is_some() {
                     destination
                         .wiki
@@ -155,8 +198,7 @@ fn changed_while_writing(path: &str, error: PublishError) -> WikiError {
 
 impl<'a> Note<'a> {
     fn new(document: &'a Reviewed) -> Result<Self, WikiError> {
-        let source_id = identity(&("oah-wiki-source-page-v1", &document.row.path))?;
-        let name = format!("{MANAGED_PREFIX}{}.md", &source_id[..24]);
+        let (source_id, name) = note_identity(&document.row.path)?;
         let tags = std::iter::once(&document.row.topic)
             .chain(&document.tags)
             .map(|value| tag(value))
@@ -175,6 +217,7 @@ impl<'a> Note<'a> {
         wiki: &str,
         date: &str,
         neighbors: &BTreeMap<String, TopicNotes>,
+        crlf: bool,
     ) -> Result<Vec<u8>, WikiError> {
         let row = &self.document.row;
         let tags: BTreeSet<_> = std::iter::once("wiki-import")
@@ -213,6 +256,9 @@ impl<'a> Note<'a> {
         }
         let digest = Fingerprint::of(note.as_bytes()).to_hex();
         let _ = writeln!(note, "{MANAGED_MARKER}{digest} -->");
+        if crlf {
+            return Ok(note.replace('\n', "\r\n").into_bytes());
+        }
         Ok(note.into_bytes())
     }
 }
@@ -220,8 +266,16 @@ impl<'a> Note<'a> {
 fn managed_body(bytes: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(bytes).ok()?;
     let (body, marker) = text.rsplit_once(MANAGED_MARKER)?;
-    let checksum = marker.strip_suffix(" -->\n")?;
-    (Fingerprint::of(body.as_bytes()).to_hex() == checksum).then_some(body)
+    let checksum = marker
+        .strip_suffix(" -->\n")
+        .or_else(|| marker.strip_suffix(" -->\r\n"))?;
+    let body = body.strip_suffix('\r').unwrap_or(body);
+    let hash = if body.contains("\r\n") {
+        Fingerprint::of(body.replace("\r\n", "\n").as_bytes())
+    } else {
+        Fingerprint::of(body.as_bytes())
+    };
+    (hash.to_hex() == checksum).then_some(body)
 }
 
 fn existing_topics(

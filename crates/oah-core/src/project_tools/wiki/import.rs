@@ -409,11 +409,18 @@ fn open_folder(root: &Folder, scope: &str, path: &str) -> Result<Folder> {
 }
 
 fn scan_folder(name: &str) -> bool {
+    let key = portable_component_key(name);
     !name.starts_with('.')
-        && !super::SCAN_SKIPPED.contains(&portable_component_key(name).as_str())
+        && !super::SCAN_SKIPPED.contains(&key.as_str())
         && !matches!(
-            portable_component_key(name).as_str(),
-            "graphify-out" | "secrets" | "credentials"
+            key.as_str(),
+            "graphify-out"
+                | "secrets"
+                | "credentials"
+                | "coverage"
+                | "generated"
+                | "out"
+                | "_build"
         )
 }
 
@@ -458,9 +465,13 @@ fn test_data(path: &str) -> bool {
     for part in path.split('/') {
         let key = portable_component_key(part);
         match key.as_str() {
-            "test" | "tests" | "__tests__" => under_tests = true,
-            "fixtures" | "snapshots" if under_tests => return true,
-            "__fixtures__" | "__snapshots__" => return true,
+            "test" | "tests" | "__tests__" | "spec" | "specs" | "e2e" | "cypress" => {
+                under_tests = true;
+            }
+            "data" | "resources" | "snapshots" if under_tests => return true,
+            "fixtures" | "testdata" | "test-data" | "__fixtures__" | "__snapshots__" => {
+                return true;
+            }
             _ => {}
         }
     }

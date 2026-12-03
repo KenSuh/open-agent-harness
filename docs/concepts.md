@@ -440,7 +440,8 @@ docs/wiki/
 
 In desktop **Project Tools**, open **Import existing documents** once the wiki is ready.
 Select all the Markdown or UTF-8 text documents found, or narrow the list to a folder or individual files.
-Select **Integrate Selected**, choose a ready Claude Code or Codex installation, and confirm the scope
+The search excludes the current wiki, test fixtures and common build outputs.
+Select **Integrate Selected**, choose a ready Claude Code installation, and confirm the scope
 with **Start Integration**. The agent receives the selected text in batches. If Jev is ready for the
 project, it checks short excerpts and proposed topics. Project Tools shows document counts for reading,
 analysis and saving, then lists the wiki notes. Notes contain a summary, tags and links to the original

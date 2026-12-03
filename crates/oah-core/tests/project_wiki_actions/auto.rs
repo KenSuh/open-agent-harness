@@ -1,8 +1,8 @@
 use super::{Fixture, TODAY, app, code, populate_agent, tree, write};
 use oah_core::config::AgentId;
 use oah_core::dto::{
-    AgentIdDto, WikiImportJevAvailability, WikiImportJevResult, WikiImportReply, WikiImportReq,
-    WikiImportRunReq,
+    AgentIdDto, AgentsProbeReq, WikiImportJevAvailability, WikiImportJevResult, WikiImportReply,
+    WikiImportReq, WikiImportRunReq,
 };
 use oah_core::tasks::{CancelToken, NoProgress, Progress, ProgressSink};
 use std::fs;
@@ -11,28 +11,41 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const FAKE_AGENT: &str = r#"#!/bin/sh
-if [ "$*" = "exec --help" ]; then
-    printf '%s\n' '--ignore-user-config --ignore-rules --skip-git-repo-check --sandbox --ephemeral --json --config --disable'
-    exit 0
-fi
-case "$*" in *"--sandbox read-only"*"mcp_servers={}"*) ;; *) exit 21;; esac
-case "$*" in *"--ignore-user-config --ignore-rules"*) ;; *) exit 21;; esac
-for feature in shell_tool unified_exec multi_agent_v2 apps plugins hooks view_image browser_use browser_use_external browser_use_full_cdp_access computer_use image_generation skill_search skill_mcp_dependency_install remote_plugin sleep_tool; do
-    case " $* " in *" --disable $feature "*) ;; *) exit 21;; esac
+case "$*" in
+    "--help") printf '%s\n' '--print --restricted --safe-mode --settings --tools --strict-mcp-config --mcp-config --disallowed-tools --disable-slash-commands --no-chrome --no-session-persistence --output-format'; exit 0 ;;
+    "--version") printf '%s\n' '2.1.332 (Claude Code)'; exit 0 ;;
+    "auth status") printf '%s\n' '{"loggedIn":true}'; exit 0 ;;
+esac
+for flag in --restricted --safe-mode --strict-mcp-config --disable-slash-commands --no-chrome --no-session-persistence; do
+    case " $* " in *" $flag "*) ;; *) exit 21;; esac
 done
+case "$*" in *'--settings {"disableAllHooks":true}'*'--tools  --strict-mcp-config --mcp-config {"mcpServers":{}} --disallowed-tools mcp__*'*) ;; *) exit 21;; esac
 IFS= read -r instructions
 IFS= read -r input || :
 id=$(printf '%s' "$input" | /usr/bin/cut -d '"' -f 4)
 count=$(printf '%s' "$input" | /usr/bin/grep -o '"id":[0-9][0-9]*' | /usr/bin/wc -l)
 if [ "$count" -gt 12 ] || [ "$count" -lt 1 ] || [ -z "$id" ]; then exit 21; fi
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"source_id\\":\\"%s\\",\\"rows\\":[' "$id"
+state=${0%/*}
+printf '%s\n' "$id" >> "$state/calls"
+if [ -f "$state/reject" ]; then
+    printf '{"is_error":false,"result":"invalid answer"}\n'
+    exit 0
+fi
+case "$input" in *'"path":"documents/doc-012.md"'*)
+    if [ ! -f "$state/retried" ]; then
+        : > "$state/retried"
+        printf '{"is_error":false,"result":"invalid answer"}\n'
+        exit 0
+    fi ;;
+esac
+printf '{"is_error":false,"result":"{\\"source_id\\":\\"%s\\",\\"rows\\":[' "$id"
 i=0
 while [ "$i" -lt "$count" ]; do
     if [ "$i" != 0 ]; then printf ','; fi
     printf '{\\"id\\":%d,\\"topic\\":\\"Networking\\",\\"summary\\":\\"Maps verified routes.\\",\\"tags\\":[\\"design\\"]}' "$i"
     i=$((i+1))
 done
-printf ']}"}}\n{"type":"turn.completed"}\n'
+printf ']}"}\n'
 "#;
 
 const FAKE_JEV: &str = r#"#!/bin/sh
@@ -109,16 +122,27 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
                     b"# Route\n\nMaps verified routes.\n",
                 );
             }
-            write(
-                project,
+            for path in [
                 "tests/fixtures/prompts/sample.txt",
-                b"fixture should not be read",
-            );
-            write(project, "dist/output.md", b"generated output");
+                "pkg/parser/testdata/case.md",
+                "src/test/resources/sample.txt",
+                "spec/fixtures/example.md",
+                "fixtures/example.md",
+                "cypress/fixtures/example.md",
+                "e2e/fixtures/example.md",
+                "tests/data/example.txt",
+                "dist/output.md",
+                "out/export.txt",
+                "docs/_build/text/index.txt",
+                "coverage/notes.md",
+                "generated/api.md",
+            ] {
+                write(project, path, b"fixture or generated output");
+            }
         },
         |root, env| {
             let bin = root.join("agents");
-            executable(&bin.join("codex"), FAKE_AGENT);
+            executable(&bin.join("claude"), FAKE_AGENT);
             let search =
                 std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
                     .unwrap();
@@ -134,9 +158,27 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     executable(&runner, &FAKE_JEV.replace("@VERSION@", oah_core::VERSION));
     let cancel = CancelToken::new();
     let ctx = fixture.session.ctx(&cancel, &NoProgress);
-    let agent_bin = fixture.project.parent().unwrap().join("agents/codex");
-    let insufficient_help = "#!/bin/sh\nprintf '%s\\n' '--ignore-user-config --ignore-rules --skip-git-repo-check --sandbox --ephemeral --json --config'\n";
-    executable(&agent_bin, insufficient_help);
+    app::agents_probe(
+        &ctx,
+        AgentsProbeReq {
+            agents: Some(vec![AgentIdDto(AgentId::Claude)]),
+            sign_in: true,
+            focus: false,
+            opencode_details: None,
+            capability_checks: None,
+        },
+    )
+    .unwrap();
+    let agent_dir = fixture.project.parent().unwrap().join("agents");
+    let agent_bin = agent_dir.join("claude");
+    let calls = || {
+        fs::read_to_string(agent_dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let insufficient_help = FAKE_AGENT.replace("--safe-mode --settings", "--settings");
+    executable(&agent_bin, &insufficient_help);
     let unsupported = app::project_wiki_import_with_runner(
         &ctx,
         fixture.req(WikiImportReq::Options),
@@ -160,7 +202,7 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     assert_eq!(jev, WikiImportJevAvailability::Ready);
     assert_eq!(
         agents.iter().map(|row| row.id.0).collect::<Vec<_>>(),
-        [AgentId::Codex]
+        [AgentId::Claude]
     );
     let WikiImportReply::Scan {
         paths, truncated, ..
@@ -189,12 +231,22 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
         fixture.req(WikiImportRunReq {
             folder: Some("documents".to_owned()),
             paths: paths.clone(),
-            agent: AgentIdDto(AgentId::Codex),
+            agent: AgentIdDto(AgentId::Claude),
             jev: WikiImportJevAvailability::Ready,
             approved: true,
         })
     };
     let initial = tree(&fixture.project);
+    for (id, approved) in [(AgentId::Codex, true), (AgentId::Claude, false)] {
+        let mut refused = request();
+        refused.input.agent = AgentIdDto(id);
+        refused.input.approved = approved;
+        assert_eq!(
+            code(app::run_project_wiki_import(&ctx, refused, runner.clone())),
+            "OAH_WIKI_IMPORT_INVALID"
+        );
+    }
+    assert_eq!(calls(), 0);
     let mut reimport = request();
     reimport.input.folder = None;
     reimport
@@ -223,7 +275,9 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     };
     let live = CancelToken::new();
     let ctx = fixture.session.ctx(&live, &progress);
+    let before_retry = calls();
     let result = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
+    assert_eq!(calls() - before_retry, 10);
     assert_eq!(result.documents, 102);
     assert_eq!(result.notes.len(), 102);
     assert_eq!(result.jev, WikiImportJevResult::Used);
@@ -249,6 +303,8 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     for source in &paths {
         assert_eq!(created[source], initial[source]);
     }
+    fixture.write(&result.notes[0], note.replace('\n', "\r\n").as_bytes());
+    let created = tree(&fixture.project);
     let again = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
     assert_eq!(again.notes, result.notes);
     assert!(!again.changed);
@@ -258,11 +314,28 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     let without_jev = app::run_project_wiki_import(&ctx, without_jev, runner.clone()).unwrap();
     assert_eq!(without_jev.jev, WikiImportJevResult::Off);
     assert!(!without_jev.changed);
-    fixture.write(&result.notes[0], b"# Edited by the developer\n");
-    let edited = tree(&fixture.project);
+    fs::write(agent_dir.join("reject"), b"").unwrap();
+    let before_invalid = calls();
     assert_eq!(
-        code(app::run_project_wiki_import(&ctx, request(), runner)),
-        "OAH_WIKI_PLAN_BLOCKED"
+        code(app::run_project_wiki_import(
+            &ctx,
+            request(),
+            runner.clone()
+        )),
+        "OAH_WIKI_IMPORT_INVALID"
     );
+    assert_eq!(calls() - before_invalid, 2);
+    assert_eq!(tree(&fixture.project), created);
+    fs::remove_file(agent_dir.join("reject")).unwrap();
+    fixture.write(&result.notes[0], b"# Edited by the developer\n");
+    fixture.write(&result.notes[1], b"# Edited by the developer too\n");
+    let edited = tree(&fixture.project);
+    let before_conflict = calls();
+    let error = app::run_project_wiki_import(&ctx, request(), runner).unwrap_err();
+    let blocked = error.to_dto(ctx.env);
+    assert_eq!(blocked.code, "OAH_WIKI_PLAN_BLOCKED");
+    assert!(blocked.message.contains(&result.notes[0]));
+    assert!(blocked.message.contains(&result.notes[1]));
+    assert_eq!(calls(), before_conflict);
     assert_eq!(tree(&fixture.project), edited);
 }

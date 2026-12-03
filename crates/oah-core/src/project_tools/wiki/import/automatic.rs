@@ -1,5 +1,5 @@
-use super::agent::{Agent, private_working_directory};
-use super::writer::publish;
+use super::agent;
+use super::writer::{check_targets, publish};
 use super::{
     Destination, SCAN_ENTRIES, SUMMARY_LIMIT, Source, TOPIC_LIMIT, display_line, identity,
     portable_component_key,
@@ -66,11 +66,7 @@ pub(crate) fn agents(ctx: &Ctx<'_>) -> Result<Vec<WikiImportAgentDto>, Error> {
                 && status.sign_in == SignInDto::SignedIn
                 && status.can_take_section
         })
-        .filter(|status| {
-            Agent::for_id(status.id.0)
-                .and_then(|agent| agent.available(ctx))
-                .is_some()
-        })
+        .filter(|status| agent::available(ctx, status.id.0).is_some())
         .map(|status| WikiImportAgentDto {
             id: status.id,
             name: status.name,
@@ -78,10 +74,9 @@ pub(crate) fn agents(ctx: &Ctx<'_>) -> Result<Vec<WikiImportAgentDto>, Error> {
         .collect())
 }
 
-fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<(Agent, Resolved), Error> {
+fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<Resolved, Error> {
     let unavailable =
         WikiError::ImportInvalid("choose an installed, signed-in agent that OAH can run");
-    let agent = Agent::for_id(id).ok_or_else(|| unavailable.clone())?;
     let ready = agents_list(ctx, Empty {})?.into_iter().any(|status| {
         status.id.0 == id
             && status.installed
@@ -92,8 +87,7 @@ fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<(Agent, Resolved), Error>
     if !ready {
         return Err(unavailable.into());
     }
-    let program = agent.available(ctx).ok_or(unavailable)?;
-    Ok((agent, program))
+    Ok(agent::available(ctx, id).ok_or(unavailable)?)
 }
 
 pub(crate) fn jev_availability(
@@ -153,7 +147,9 @@ pub(crate) fn run(
         selected()
     };
     checkpoint()?;
-    let (engine, executable) = agent_for_run(ctx, req.agent.0)?;
+    let executable = agent_for_run(ctx, req.agent.0)?;
+    checkpoint()?;
+    check_targets(ctx, destination, &paths)?;
     checkpoint()?;
     let scope = req.folder.as_deref();
     let total = u32::try_from(paths.len())
@@ -168,7 +164,7 @@ pub(crate) fn run(
         report(ctx, "wiki-read", count(fingerprints.len()), total);
     }
 
-    let scratch = private_working_directory(root)?;
+    let scratch = agent::private_working_directory(root)?;
     let mut rows = Vec::with_capacity(paths.len());
     report(ctx, "wiki-agent", 0, total);
     for section in paths.chunks(BATCH) {
@@ -188,8 +184,18 @@ pub(crate) fn run(
                 .count();
             let (batch, next) = rest.split_at(batch_len);
             let (source_id, request) = agent_prompt(batch)?;
-            let answer = engine.review(ctx, &executable, scratch.path(), &request)?;
-            rows.extend(analyzed(batch, &source_id, &answer)?);
+            let review_batch = || -> Result<Vec<Reviewed>, Error> {
+                let answer = agent::review(ctx, &executable, scratch.path(), &request)?;
+                Ok(analyzed(batch, &source_id, &answer)?)
+            };
+            let reviewed = review_batch().or_else(|error| {
+                if error.is_cancelled() {
+                    return Err(error);
+                }
+                checkpoint()?;
+                review_batch()
+            })?;
+            rows.extend(reviewed);
             report(ctx, "wiki-agent", count(rows.len()), total);
             rest = next;
         }
