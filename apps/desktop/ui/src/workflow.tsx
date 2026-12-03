@@ -915,7 +915,7 @@ type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { ki
  * button is pressed, and saved only after a preview of the exact changes is confirmed; a step this app cannot do yet
  * is described in the card's text and has no button.
  */
-export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings }: {
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun }: {
   transport: Transport;
   projectId: string;
   /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
@@ -928,6 +928,8 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   /** Prepares the current project, the way the folder picker does. */
   onPrepare: () => void;
   onOpenSettings: () => void;
+  /** An existing-document integration started here (true) or its section went away (false). */
+  onKeepRun?: (keep: boolean) => void;
 }) {
   const { locale, t, loose } = useI18n();
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
@@ -1110,7 +1112,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       onPrepare={onPrepare}
       onOpenWiki={openWikiFromPrep}
     />
-    <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} />
+    <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} onKeep={onKeepRun} />
     <section className="project-tools" ref={root} aria-labelledby="project-tools-title">
       <details
         className="project-tools-more"

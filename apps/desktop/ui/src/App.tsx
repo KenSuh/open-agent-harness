@@ -173,6 +173,9 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [agentWork] = useState(createAgentWorkStore);
   // One per window: the exact-repository plugin checks behind the plugin choices of a pasted repository.
   const [pluginChecks] = useState(createPluginAvailabilityStore);
+  // The project whose Project Tools started an integration run: that page stays mounted, hidden, while another page is
+  // shown, so the run and its result live on. A project change remounts it, which stops the run and drops late events.
+  const [keptTools, setKeptTools] = useState<string | null>(null);
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
 
@@ -195,6 +198,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
+  const onAgents = view.page === "agents";
+  const toolsProject = project && (page === "project-tools" || keptTools === project.id) ? project : null;
   const shownListing = review.discovery.phase === "done" ? review.discovery.found : null;
   const shownProject = project?.id ?? null;
   // A layout effect, so waiting checks of an earlier listing or project are gone before the page asks for the new ones.
@@ -364,10 +369,23 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               store={agentWork}
               transport={transport}
             />
-          ) : (
-            <section className="page" aria-labelledby="page-title">
-              <h1 id="page-title">{t(current.label)}</h1>
-              {page === "settings" ? (
+          ) : null}
+          {!onAgents || toolsProject ? (
+            <section className="page" aria-labelledby={onAgents ? undefined : "page-title"} hidden={onAgents}>
+              {onAgents ? null : <h1 id="page-title">{t(current.label)}</h1>}
+              {toolsProject ? (
+                <div className="page-kept" hidden={page !== "project-tools"}>
+                  <ProjectTools key={toolsProject.id} revision={c.projectRevision}
+                    transport={transport} projectId={toolsProject.id} projectName={projectName(toolsProject)}
+                    mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(toolsProject)}
+                    onOpenSettings={() => setView({ page: "settings" })}
+                    onKeepRun={(keep) => {
+                      const id = toolsProject.id;
+                      setKeptTools((now) => (keep ? id : now === id ? null : now));
+                    }} />
+                </div>
+              ) : null}
+              {onAgents ? null : page === "settings" ? (
                 <>
                   <LanguageSettings
                     choice={c.language}
@@ -391,12 +409,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   />
                 )
               ) : page === "project-tools" ? (
-                project ? (
-                  <ProjectTools key={project.id} revision={c.projectRevision}
-                    transport={transport} projectId={project.id} projectName={projectName(project)}
-                    mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(project)}
-                    onOpenSettings={() => setView({ page: "settings" })} />
-                ) : (
+                project ? null : (
                   <NoProject
                     text={t("Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.")}
                     busy={c.projectBusy}
@@ -438,7 +451,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 />
               )}
             </section>
-          )}
+          ) : null}
           <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
         </main>
       </div>

@@ -635,6 +635,8 @@ export interface WikiImportRunReq {
   paths: readonly string[];
   agent: AgentId;
   approved: boolean;
+  /** The Jev state shown in the confirmation the person approved; only "ready" lets Jev take part (core checks it again). */
+  jev: WikiImportJev;
 }
 
 /** Progress phases of an integration run, in `Progress.phase`. */

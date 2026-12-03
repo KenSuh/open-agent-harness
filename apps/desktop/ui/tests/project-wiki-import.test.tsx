@@ -193,7 +193,8 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(confirm).not.toContain("short excerpts of");
     expect(startButton().getAttribute("aria-describedby")).toBe(section().querySelector("[data-import-confirm]")?.id);
     await click(startButton());
-    expect(runs(t)).toEqual([{ project_id: sampleProject.id, input: { folder: null, paths: fixture102, agent: "codex", approved: true } }]);
+    // The Jev state the person saw is bound to the approval.
+    expect(runs(t)).toEqual([{ project_id: sampleProject.id, input: { folder: null, paths: fixture102, agent: "codex", approved: true, jev: "ready" } }]);
     expect(runs(t)[0]!.input.paths).toHaveLength(102);
     // Started, but no phase is claimed until the backend reports one.
     expect(heading()).toBe("Starting the integration…");
@@ -273,7 +274,7 @@ describe("Existing-document import (standalone test transport)", () => {
     await click(inImport("Integrate Selected (5)"));
     await click(radios()[0]!);
     await click(startButton());
-    expect(runs(t)[0]!.input).toEqual({ folder: "docs", paths: many.slice(0, 5), agent: "claude", approved: true });
+    expect(runs(t)[0]!.input).toEqual({ folder: "docs", paths: many.slice(0, 5), agent: "claude", approved: true, jev: "off" });
   });
 
   it("offers no start without a runnable agent and checks again on request", async () => {
@@ -294,12 +295,16 @@ describe("Existing-document import (standalone test transport)", () => {
     await toChoice(off);
     expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev is off for this project. Nothing is sent to Jev.");
     expect(section().querySelector("[data-import-confirm]")?.textContent).not.toContain("Jev");
+    // The approval carries the off state, so a later change in registration cannot send excerpts.
+    await click(startButton());
+    expect(runs(off)[0]!.input.jev).toBe("off");
     await unmount();
     const t = withDocuments(["README.md"], [{ id: "claude", name: "Claude Code" }], "unavailable");
     await toChoice(t);
     expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev is unavailable right now, so this run goes without it.");
     expect(section().querySelector("[data-import-confirm]")?.textContent).not.toContain("Jev");
     await click(startButton());
+    expect(runs(t)[0]!.input.jev).toBe("unavailable");
     expect(section().textContent).toContain("Jev: not taking part");
     await emit(() => t.emitWikiImportRun(doneEvent({ documents: 1, notes: ["docs/wiki/imported/project.md"], jev: "unavailable" })));
     expect(heading()).toBe("Documents integrated: 1");
@@ -328,6 +333,43 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(section().textContent).not.toContain("Documents integrated");
     await click(inImport("Back to Selection"));
     expect(checked()).toBe(102);
+  });
+
+  it("keeps a run going while other pages are shown and shows its result on return, without asking it to stop", async () => {
+    const t = withDocuments(fixture102);
+    // Leaving before any run keeps nothing behind: the page is gone and reads nothing more.
+    await openPage(t);
+    await click(byText("button", "Team Workflow") as HTMLElement);
+    expect(document.querySelector(".wiki-import")).toBeNull();
+    await unmount();
+
+    await toChoice(t);
+    await click(startButton());
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-agent", done: 37, total: 102 } }));
+    // A real click moves focus to the button pressed; the helper only dispatches the click.
+    const go = async (node: HTMLElement) => {
+      node.focus();
+      await click(node);
+    };
+    await go(byText("button", "Team Workflow") as HTMLElement);
+    expect(document.getElementById("page-title")?.textContent).toBe("Team Workflow");
+    expect(section().closest("[hidden]")).not.toBeNull();
+    // The agent sidebar opens the Agents view; the run stays hidden there too.
+    const agentsButton = Array.from(document.querySelectorAll<HTMLButtonElement>("section.roster button")).find((node) => node.textContent?.startsWith("Agents"))!;
+    await go(agentsButton);
+    expect(document.querySelectorAll("#page-title")).toHaveLength(1);
+    expect(section().closest("[hidden]")).not.toBeNull();
+    // The run's own events still arrive out of sight, and none of them moves focus.
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-write", done: 0, total: null } }));
+    await emit(() => t.emitWikiImportRun(doneEvent()));
+    expect(document.activeElement).toBe(agentsButton);
+    await go(byText("button", "Project Tools") as HTMLElement);
+    expect(section().closest("[hidden]")).toBeNull();
+    expect(document.querySelectorAll(".wiki-import")).toHaveLength(1);
+    expect(heading()).toBe("Documents integrated: 102");
+    expect(section().querySelector("[data-import-notes]")?.textContent).toContain("docs/wiki/imported/docs.md");
+    expect(t.calls.filter((call) => call.startsWith("task_cancel"))).toEqual([]);
+    expect(runs(t)).toHaveLength(1);
   });
 
   it("asks a run to stop once its task id arrives when Stop came first", async () => {

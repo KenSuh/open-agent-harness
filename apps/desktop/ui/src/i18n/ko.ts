@@ -1363,7 +1363,7 @@ export const ko = {
   "Integrate Selected ({count})": "고른 문서 통합 ({count})",
   "Only file names are listed. Nothing is read or sent until you start the integration.": "파일 이름만 보여 줍니다. 통합을 시작하기 전에는 문서를 읽거나 보내지 않습니다.",
   "Choose an agent to integrate with": "통합할 에이전트 고르기",
-  "No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the Agents page, then check again.": "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 설치와 로그인을 마쳤고 OAH가 백그라운드에서 실행할 수 있는 에이전트가 필요합니다. 에이전트 화면을 확인한 뒤 다시 확인하세요.",
+  "No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the agent sidebar, then check again.": "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 설치와 로그인을 마쳤고 OAH가 백그라운드에서 실행할 수 있는 에이전트가 필요합니다. 에이전트 사이드바를 확인한 뒤 다시 확인하세요.",
   "Jev takes part: it receives only short excerpts and the proposed topic to classify.": "Jev가 참여합니다. 분류할 수 있게 짧은 발췌와 제안된 주제만 받습니다.",
   "Jev is off for this project. Nothing is sent to Jev.": "이 프로젝트에서는 Jev가 꺼져 있습니다. Jev에는 아무것도 보내지 않습니다.",
   "Jev is unavailable right now, so this run goes without it.": "지금은 Jev를 쓸 수 없어 이번 통합은 Jev 없이 진행합니다.",

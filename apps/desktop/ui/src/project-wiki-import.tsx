@@ -136,6 +136,7 @@ export function ProjectWikiImport({
   projectId,
   ready,
   onWritten,
+  onKeep,
 }: {
   transport: Transport;
   projectId: string;
@@ -143,6 +144,8 @@ export function ProjectWikiImport({
   ready: boolean;
   /** Notes were written: the cards are read once more. */
   onWritten: () => void;
+  /** A run started here (true), or this section went away (false): the page is kept, hidden, while the person looks elsewhere. */
+  onKeep?: (keep: boolean) => void;
 }) {
   const { t, loose } = useI18n();
   const ids = useId();
@@ -163,6 +166,10 @@ export function ProjectWikiImport({
   /** The live run: its task id once known, and whether a stop was asked for before the id came back. */
   const active = useRef<{ ticket: number; id: string | null; stop: boolean } | null>(null);
   const focusNext = useRef<string | null>(null);
+  const keep = useRef(onKeep);
+  useEffect(() => {
+    keep.current = onKeep;
+  });
 
   // Leaving (another project or another page) drops every late answer and asks this section's live run to stop,
   // so nothing keeps writing out of sight and nothing of it is shown elsewhere.
@@ -173,6 +180,7 @@ export function ProjectWikiImport({
       const run = active.current;
       active.current = null;
       if (run?.id) void transport.taskCancel(run.id).catch(() => undefined);
+      keep.current?.(false);
     },
     [transport, projectId],
   );
@@ -182,7 +190,9 @@ export function ProjectWikiImport({
     const target = focusNext.current;
     if (!target) return;
     focusNext.current = null;
-    document.getElementById(target)?.focus();
+    // A view that changed while the page is hidden takes no focus; nothing visible should lose it.
+    const node = document.getElementById(target);
+    if (node && !node.closest("[hidden]")) node.focus();
   });
 
   async function send<A extends Action>(input: Extract<WikiImportInput, { action: A }>, kind: Busy, retry: Problem["retry"]): Promise<ReplyOf<A> | null> {
@@ -277,6 +287,7 @@ export function ProjectWikiImport({
     setProblem(null);
     setStage({ kind: "running", scan: scanReply, paths, agent: chosen, jev, taskId: null, progress: null, stopping: false });
     focusNext.current = `${ids}-progress`;
+    keep.current?.(true);
     const end = () => {
       settled = true;
       runSeq.current += 1;
@@ -316,7 +327,7 @@ export function ProjectWikiImport({
     };
     try {
       const id = await transport.startProjectWikiImport(
-        { project_id: projectId, input: { folder: scanReply.folder, paths: [...paths], agent: chosen.id, approved: true } },
+        { project_id: projectId, input: { folder: scanReply.folder, paths: [...paths], agent: chosen.id, approved: true, jev } },
         onEvent,
       );
       if (settled) return;
@@ -625,7 +636,7 @@ function Choice({
       {none ? (
         <div className="notice" data-import-no-agent>
           <p>
-            {t("No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the Agents page, then check again.")}
+            {t("No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the agent sidebar, then check again.")}
           </p>
           <div className="tool-settings-actions">
             <button type="button" aria-disabled={busy} onClick={onCheckAgain}>

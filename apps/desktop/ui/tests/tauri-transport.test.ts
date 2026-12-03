@@ -117,7 +117,7 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     invoke.mockReset();
     invoke.mockResolvedValue("task-9");
     const received: unknown[] = [];
-    const run = { project_id: "p1", input: { folder: null, paths: ["README.md", "docs/a.md"], agent: "claude" as const, approved: true } };
+    const run = { project_id: "p1", input: { folder: null, paths: ["README.md", "docs/a.md"], agent: "claude" as const, approved: true, jev: "ready" as const } };
     expect(await t.startProjectWikiImport(run, (event) => received.push(event))).toBe("task-9");
     const [command, args] = invoke.mock.calls[0]!;
     expect(command).toBe("start_project_wiki_import");
