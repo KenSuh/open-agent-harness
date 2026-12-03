@@ -591,6 +591,86 @@ esac
 }
 
 #[test]
+fn claude_refreshes_the_selected_marketplace_before_verifying_a_plugin_update() {
+    let fixture = TempDir::new().unwrap();
+    let installed_version = fixture.path().join("installed-version");
+    let upstream_version = fixture.path().join("upstream-version");
+    fs::write(&installed_version, "1.0.0").unwrap();
+    fs::write(&upstream_version, "1.1.0").unwrap();
+    let env = executable(
+        fixture.path(),
+        "claude",
+        r#"#!/bin/sh
+case "$*" in
+    '--version') printf '2.1.332 (Claude Code)\n' ;;
+    'plugin list --json')
+        printf '[{"id":"demo@fixture","scope":"user","version":"%s","enabled":true}]\n' "$(/bin/cat "$HOME/installed-version")"
+        ;;
+    'plugin marketplace update --json fixture')
+        test ! -e "$HOME/offline" || exit 1
+        /bin/cp "$HOME/upstream-version" "$HOME/catalog-version"
+        ;;
+    'plugin update --json --scope user demo@fixture')
+        printf x >> "$HOME/update-calls"
+        old=$(/bin/cat "$HOME/installed-version")
+        new=$old
+        if test -e "$HOME/catalog-version"; then
+            new=$(/bin/cat "$HOME/catalog-version")
+        fi
+        if test "$new" = "$old"; then
+            outcome=up_to_date
+            if test -e "$HOME/unconfirmed"; then
+                outcome=updated
+            fi
+        else
+            outcome=updated
+            printf '%s' "$new" > "$HOME/installed-version"
+        fi
+        printf '{"command":"update","outcome":"ok","pluginId":"demo@fixture","scope":"user","updateOutcome":"%s","oldVersion":"%s","newVersion":"%s"}\n' "$outcome" "$old" "$new"
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let session = Session::new(env);
+    let agent = AgentIdDto(AgentId::Claude);
+    let update = || {
+        let inventory = plugins_installed(&session, PluginsInstalledReq { agent });
+        let [row] = inventory.plugins.as_slice() else {
+            panic!("expected one installed plugin: {inventory:?}");
+        };
+        plugin_apply(
+            &session,
+            PluginApplyReq {
+                agent,
+                id: row.id.clone(),
+                action: PluginAction::Update,
+                revision: row.revision.clone(),
+                repository: None,
+            },
+        )
+    };
+
+    let applied = update();
+    assert_eq!(applied.status, PluginApplyStatus::Applied, "{applied:?}");
+    assert_eq!(fs::read_to_string(&installed_version).unwrap(), "1.1.0");
+    assert_eq!(update().status, PluginApplyStatus::Unchanged);
+
+    fs::write(fixture.path().join("unconfirmed"), "").unwrap();
+    assert_eq!(update().status, PluginApplyStatus::Error);
+
+    fs::write(fixture.path().join("offline"), "").unwrap();
+    fs::write(&upstream_version, "1.2.0").unwrap();
+    let failed = update();
+    assert_eq!(failed.status, PluginApplyStatus::Error, "{failed:?}");
+    assert_eq!(fs::read_to_string(&installed_version).unwrap(), "1.1.0");
+    assert_eq!(
+        fs::read(fixture.path().join("update-calls")).unwrap(),
+        b"xxx"
+    );
+}
+
+#[test]
 fn claude_update_accepts_a_version_or_a_verifiable_content_revision() {
     let fixture = TempDir::new().unwrap();
     let env = executable(
@@ -600,6 +680,7 @@ fn claude_update_accepts_a_version_or_a_verifiable_content_revision() {
 case "$*" in
     '--version') printf '2.1.332 (Claude Code)\n' ;;
     'plugin list --json') /bin/cat "$HOME/installed.json" ;;
+    'plugin marketplace update --json fixture') ;;
     'plugin update --json --scope user revisioned@fixture') /bin/cp "$HOME/after.json" "$HOME/installed.json" ;;
     *) exit 1 ;;
 esac

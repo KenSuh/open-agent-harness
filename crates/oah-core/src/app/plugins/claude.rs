@@ -139,6 +139,50 @@ fn mutable_source(market: &str) -> bool {
     !matches!(market, "builtin" | "inline" | "synced" | "skills-dir")
 }
 
+pub(super) fn refresh_plugin_marketplace(
+    provider: &Provider<'_>,
+    target: &str,
+) -> Result<(), Problem> {
+    let (_, market) = qualified(target).ok_or(BAD_DATA)?;
+    if !mutable_source(market) {
+        return Err(BAD_DATA);
+    }
+    provider
+        .apply(&["plugin", "marketplace", "update", "--json", market])
+        .map(drop)
+        .map_err(|_| {
+            Problem::Failed(
+                "Claude Code could not refresh this plugin's marketplace. No plugin update was attempted.",
+            )
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum UpdateOutcome {
+    Updated,
+    UpToDate,
+}
+
+pub(super) fn update_outcome(entry: &Entry, stdout: &[u8]) -> Option<UpdateOutcome> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        command: String,
+        outcome: String,
+        plugin_id: String,
+        scope: String,
+        update_outcome: UpdateOutcome,
+    }
+
+    let reply: Reply = serde_json::from_slice(stdout).ok()?;
+    (reply.command == "update"
+        && reply.outcome == "ok"
+        && reply.plugin_id == entry.target
+        && Some(reply.scope.as_str()) == entry.row.scope.as_deref())
+    .then_some(reply.update_outcome)
+}
+
 fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<Entry>, Problem> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();

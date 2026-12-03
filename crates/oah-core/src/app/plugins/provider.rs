@@ -198,8 +198,8 @@ impl Provider<'_> {
         serde_json::from_slice(body).map_err(|_| BAD_DATA)
     }
 
-    pub(super) fn apply(&self, args: &[&str]) -> Result<(), Problem> {
-        self.run(args, WRITE_DEADLINE).map(drop)
+    pub(super) fn apply(&self, args: &[&str]) -> Result<Output, Problem> {
+        self.run(args, WRITE_DEADLINE)
     }
 
     pub(super) fn run(&self, args: &[&str], deadline: Duration) -> Result<Output, Problem> {

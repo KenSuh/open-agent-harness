@@ -1,4 +1,6 @@
-use super::{BAD_DATA, Entry, Problem, Provider, Read, STALE, Session, part, provider, qualified};
+use super::{
+    BAD_DATA, Entry, Problem, Provider, Read, STALE, Session, claude, part, provider, qualified,
+};
 use crate::config::AgentId;
 use crate::dto::{
     PluginAction as Action, PluginApplyDto, PluginApplyReq, PluginApplyStatus as Status,
@@ -91,7 +93,23 @@ fn apply(
     }
     provider.verify_selection()?;
     let args = arguments(provider.agent, entry, req.action)?;
-    provider.apply(&args)?;
+    let claude_update = provider.agent == AgentId::Claude && req.action == Action::Update;
+    if claude_update {
+        claude::refresh_plugin_marketplace(provider, &entry.target)?;
+        let refreshed = provider.read(Read::Installed)?;
+        if !refreshed
+            .rows
+            .iter()
+            .any(|current| current.row.id == req.id && current.row.revision == req.revision)
+        {
+            return Err(STALE);
+        }
+        provider.verify_selection()?;
+    }
+    let output = provider.apply(&args)?;
+    let claude_outcome = claude_update
+        .then(|| claude::update_outcome(entry, &output.stdout))
+        .flatten();
     let after = match repository {
         Some(repo) => provider.read_repository(repo, Read::Installed, Some(entry)),
         None => provider.read(Read::Installed),
@@ -127,16 +145,28 @@ fn apply(
                 ));
             }
             if version.is_none_or(|(a, b)| a == b) && revision.is_none_or(|(a, b)| a == b) {
-                return Ok(result(
-                    Status::Unchanged,
-                    Some("The installed plugin version and revision are unchanged."),
-                ));
+                let message = match claude_outcome {
+                    Some(claude::UpdateOutcome::Updated) => {
+                        return Err(Problem::Failed(
+                            "Claude Code reported an update, but OAH could not verify a new installed version or revision.",
+                        ));
+                    }
+                    Some(claude::UpdateOutcome::UpToDate) => {
+                        "Claude Code reports this plugin is already up to date in the refreshed marketplace."
+                    }
+                    None => "The installed plugin version and revision are unchanged.",
+                };
+                return Ok(result(Status::Unchanged, Some(message)));
             }
             true
         }
     };
     if verified {
-        Ok(result(Status::Applied, None))
+        Ok(result(
+            Status::Applied,
+            claude_update
+                .then_some("Restart Claude Code to use the updated plugin in open sessions."),
+        ))
     } else {
         Err(Problem::Failed(
             "The agent’s plugin state did not confirm the requested change.",
