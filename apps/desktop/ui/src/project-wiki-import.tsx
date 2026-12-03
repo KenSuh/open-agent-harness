@@ -61,7 +61,7 @@ const PHASES: Record<string, MessageId> = {
 };
 
 const JEV_CHOICE: Record<WikiImportJev, MessageId> = {
-  ready: "Jev takes part: it receives short excerpts to classify topics.",
+  ready: "Jev takes part: it receives only short excerpts and the proposed topic to classify.",
   off: "Jev is off for this project. Nothing is sent to Jev.",
   unavailable: "Jev is unavailable right now, so this run goes without it.",
 };
@@ -658,7 +658,7 @@ function Choice({
       </ul>
       <p id={confirmId} className="muted" data-import-confirm>
         {chosen && options
-          ? `${t("Start Integration sends short excerpts of {count} documents to {agent} for analysis, then saves wiki notes. The original documents are not changed.", { count, agent: chosen.name })}${options.jev === "ready" ? ` ${t("Jev also receives short excerpts.")}` : ""}`
+          ? `${t("Start Integration sends the text of {count} documents to {agent} in bounded batches for analysis, then saves wiki notes. The original documents are not changed.", { count, agent: chosen.name })}${options.jev === "ready" ? ` ${t("Jev receives only short excerpts and the proposed topic.")}` : ""}`
           : none || !options
             ? ""
             : t("Choose an agent to start.")}

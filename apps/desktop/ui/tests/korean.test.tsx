@@ -371,10 +371,10 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(one(".wiki-import")), "selection").toEqual([]);
     await press("[data-import-integrate]");
     expect(one(".wiki-import-choice h3").textContent).toBe("통합할 에이전트 고르기");
-    expect(one("[data-import-jev]").textContent).toBe("Jev가 참여합니다. 주제를 분류하도록 짧은 발췌를 받습니다.");
+    expect(one("[data-import-jev]").textContent).toBe("Jev가 참여합니다. 분류할 수 있게 짧은 발췌와 제안된 주제만 받습니다.");
     await press('.wiki-import-agents input[value="codex"]');
     expect(one("[data-import-confirm]").textContent).toBe(
-      "통합을 시작하면 문서 102개의 짧은 발췌를 Codex에 보내 분석한 뒤 위키 노트를 저장합니다. 원문 문서는 바꾸지 않습니다. Jev도 짧은 발췌를 받습니다.",
+      "통합을 시작하면 문서 102개의 본문을 정해진 크기의 묶음으로 나눠 Codex에 보내 분석한 뒤 위키 노트를 저장합니다. 원문 문서는 바꾸지 않습니다. Jev에는 짧은 발췌와 제안된 주제만 보냅니다.",
     );
     expect(leftInEnglish(one(".wiki-import")), "choice").toEqual([]);
     await press("[data-import-start]");

@@ -180,14 +180,17 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(document.activeElement?.textContent).toBe("Choose an agent to integrate with");
     // Only the options core returned, and Jev's state, lead the choice; nothing starts before Start Integration.
     expect(radios().map((radio) => radio.parentElement?.textContent?.trim())).toEqual(["Claude Code", "Codex"]);
-    expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev takes part: it receives short excerpts to classify topics.");
+    expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev takes part: it receives only short excerpts and the proposed topic to classify.");
     expect(startButton().getAttribute("aria-disabled")).toBe("true");
     await click(startButton());
     expect(runs(t)).toEqual([]);
     await click(radios()[1]!);
     const confirm = section().querySelector("[data-import-confirm]")?.textContent ?? "";
-    expect(confirm).toContain("short excerpts of 102 documents to Codex");
-    expect(confirm).toContain("Jev also receives short excerpts.");
+    // The agent gets the documents' text in bounded batches; only Jev gets short excerpts and the proposed topic.
+    expect(confirm).toBe(
+      "Start Integration sends the text of 102 documents to Codex in bounded batches for analysis, then saves wiki notes. The original documents are not changed. Jev receives only short excerpts and the proposed topic.",
+    );
+    expect(confirm).not.toContain("short excerpts of");
     expect(startButton().getAttribute("aria-describedby")).toBe(section().querySelector("[data-import-confirm]")?.id);
     await click(startButton());
     expect(runs(t)).toEqual([{ project_id: sampleProject.id, input: { folder: null, paths: fixture102, agent: "codex", approved: true } }]);
