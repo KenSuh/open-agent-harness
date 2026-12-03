@@ -1,6 +1,6 @@
 {
   "name": "oah-desktop",
-  "version": "1.7.3",
+  "version": "1.7.4",
   "private": true,
   "description": "OAH desktop app: project-local Tauri v2 CLI scripts",
   "license": "MIT",
