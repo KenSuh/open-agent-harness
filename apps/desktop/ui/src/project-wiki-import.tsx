@@ -1,57 +1,76 @@
-// 한국어: 기존 문서 통합 — 위키가 준비된 뒤 프로젝트 안 Markdown·텍스트 문서의 이름만 찾고, 고른 묶음은 미리 보기를 누를 때만 읽으며, 적용을 눌러야 원문 출처를 남긴 위키 노트를 쓴다. 에이전트 정리는 글 요청만 만들고 아무것도 보내거나 실행하지 않는다.
+// 한국어: 기존 문서 통합 — 위키가 준비된 뒤 프로젝트 안 문서 이름만 찾고, 찾은 전체나 일부를 골라 실행 가능한 에이전트와 Jev 참여를 확인한 뒤 «통합 시작» 한 번으로 백그라운드 통합을 시작하며, 실제 진행 단계·개수와 저장된 노트를 보여 준다. 다른 프로젝트의 답은 쓰지 않는다.
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type {
   AgentId,
-  AgentStatusDto,
   ErrorDto,
+  Progress,
   ProjectWikiDto,
-  WikiImportApplyReply,
+  TaskEvent,
   WikiImportInput,
-  WikiImportPlanReply,
+  WikiImportJev,
+  WikiImportOptionsReply,
   WikiImportReply,
-  WikiImportRow,
+  WikiImportRunDto,
   WikiImportScanReply,
 } from "./contract";
-import { CoreText, useI18n, type MessageId } from "./i18n";
+import { CoreText, useI18n, type MessageId, type Translate } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type Action = WikiImportInput["action"];
 type ReplyOf<A extends Action> = Extract<WikiImportReply, { action: A }>;
-
-/** A preview of one batch: exactly the paths and draft it was made from, and the local preview an agent request names. */
-interface Preview {
-  readonly scan: WikiImportScanReply;
-  readonly plan: WikiImportPlanReply;
-  readonly paths: readonly string[];
-  readonly draft: string | null;
-  /** The preview made without a draft for these paths; an agent request is prepared against it. */
-  readonly local: WikiImportPlanReply;
-}
+type Options = Omit<WikiImportOptionsReply, never>;
+type RunAgent = { readonly id: AgentId; readonly name: string };
 
 type Stage =
   | { readonly kind: "idle" }
   | { readonly kind: "scanned"; readonly scan: WikiImportScanReply }
-  | ({ readonly kind: "preview" } & Preview)
-  | { readonly kind: "applied"; readonly scan: WikiImportScanReply; readonly result: WikiImportApplyReply };
+  | { readonly kind: "choose"; readonly scan: WikiImportScanReply; readonly paths: readonly string[] }
+  | {
+      readonly kind: "running";
+      readonly scan: WikiImportScanReply;
+      readonly paths: readonly string[];
+      readonly agent: RunAgent;
+      readonly jev: WikiImportJev;
+      readonly taskId: string | null;
+      /** The newest progress event of this run; null until the backend sends one. */
+      readonly progress: Progress | null;
+      readonly stopping: boolean;
+    }
+  | { readonly kind: "done"; readonly scan: WikiImportScanReply; readonly paths: readonly string[]; readonly result: WikiImportRunDto };
 
-type Busy = "scan" | "plan" | "agent" | "apply";
+type Busy = "scan" | "options";
 
-/** What went wrong with the last request, and which way out fits it. */
+/** What went wrong, and which way out fits it. A stopped run has no error of its own. */
 interface Problem {
-  readonly error: ErrorDto;
+  readonly error: ErrorDto | null;
   readonly message?: MessageId;
-  readonly retry: "scan" | "preview" | "draft" | null;
+  readonly retry: "scan" | "options" | null;
 }
 
 const BUSY: Record<Busy, MessageId> = {
   scan: "Finding documents…",
-  plan: "Reading the selected documents on this computer…",
-  agent: "Preparing the request text…",
-  apply: "Writing the wiki note…",
+  options: "Checking which agents can run here…",
 };
 
-/** Codes that mean the documents, the wiki or the plan changed after the preview was made. */
-const STALE = new Set(["OAH_PLAN_STALE", "OAH_CONFIG_CHANGED", "OAH_WIKI_IMPORT_STALE"]);
+/** The backend's progress phases; any other phase is shown as plain work in progress, never as a finished step. */
+const PHASES: Record<string, MessageId> = {
+  "wiki-read": "Reading the documents",
+  "wiki-agent": "The agent is analyzing",
+  "wiki-jev": "Jev is classifying",
+  "wiki-write": "Saving wiki notes",
+};
+
+const JEV_CHOICE: Record<WikiImportJev, MessageId> = {
+  ready: "Jev takes part: it receives short excerpts to classify topics.",
+  off: "Jev is off for this project. Nothing is sent to Jev.",
+  unavailable: "Jev is unavailable right now, so this run goes without it.",
+};
+
+const JEV_RESULT: Record<WikiImportRunDto["jev"], MessageId> = {
+  used: "Jev classified the excerpts.",
+  off: "Jev was not used on this run.",
+  unavailable: "Jev could not be used or returned an error, so no Jev result is included. The integration itself completed.",
+};
 
 const mismatch: ErrorDto = {
   code: "UI_PROJECT_CHANGED",
@@ -59,15 +78,21 @@ const mismatch: ErrorDto = {
   hint: null,
 };
 
-/** Rows grouped by topic, in the order each topic first appears. */
-function groupsOf(rows: readonly WikiImportRow[]): [string, WikiImportRow[]][] {
-  const groups = new Map<string, WikiImportRow[]>();
-  for (const row of rows) {
-    const list = groups.get(row.topic);
-    if (list) list.push(row);
-    else groups.set(row.topic, [row]);
-  }
-  return Array.from(groups);
+const wrongResult: ErrorDto = {
+  code: "UI_PROJECT_CHANGED",
+  message: "The result was for another project, so it is not shown.",
+  hint: null,
+};
+
+function phaseLabel(progress: Progress | null, t: Translate): string {
+  if (!progress) return t("Starting the integration…");
+  const known = PHASES[progress.phase];
+  return known ? t(known) : t("Working…");
+}
+
+function observed(progress: Progress | null, t: Translate): string {
+  if (!progress) return t("Waiting for the first update…");
+  return progress.total === null ? t("{done} so far", { done: progress.done }) : t("{done} of {total}", { done: progress.done, total: progress.total });
 }
 
 /** The read-only wiki overview confirms a wiki in use for this project: the same answer the preparation's wiki step accepts as ready. */
@@ -101,9 +126,10 @@ export function useWikiConfirmed(transport: Transport, projectId: string, check:
 }
 
 /**
- * Project Tools' optional existing-document import. Nothing is read until the person opens it (file names only),
- * a batch's text is read only on Preview, and only Apply after that preview writes: one new wiki note and its index
- * entry. Every answer must be for this project and for the newest request; anything else is dropped.
+ * Project Tools' optional existing-document integration. Nothing is read until the person opens it (file names only).
+ * The whole found list or a part of it is chosen, then a runnable agent; Start Integration is the one approval that
+ * starts the bounded background run, Jev included when it is ready. Progress, the result and failures come only from
+ * the run's own task events, and every answer must be for this project and for the newest request.
  */
 export function ProjectWikiImport({
   transport,
@@ -115,7 +141,7 @@ export function ProjectWikiImport({
   projectId: string;
   /** Whether the project's wiki is in place; until then the import is described but cannot be opened. */
   ready: boolean;
-  /** A note was written: the cards are read once more. */
+  /** Notes were written: the cards are read once more. */
   onWritten: () => void;
 }) {
   const { t, loose } = useI18n();
@@ -126,27 +152,29 @@ export function ProjectWikiImport({
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [folder, setFolder] = useState("");
   const [selected, setSelected] = useState<readonly string[]>([]);
+  const [options, setOptions] = useState<Options | null>(null);
+  const [agent, setAgent] = useState<AgentId | null>(null);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   /** Counts requests: an answer to anything but the newest one, or after the project changed, is dropped. */
   const seq = useRef(0);
+  /** Counts integration runs: events of any run but the newest live one are dropped. */
+  const runSeq = useRef(0);
+  /** The live run: its task id once known, and whether a stop was asked for before the id came back. */
+  const active = useRef<{ ticket: number; id: string | null; stop: boolean } | null>(null);
   const focusNext = useRef<string | null>(null);
 
-  // The agent hand-off, behind its own disclosure.
-  const [agentOpen, setAgentOpen] = useState(false);
-  const [agents, setAgents] = useState<readonly AgentStatusDto[] | null>(null);
-  const [agentsError, setAgentsError] = useState<ErrorDto | null>(null);
-  const [agent, setAgent] = useState<AgentId | null>(null);
-  const [consent, setConsent] = useState(false);
-  const [request, setRequest] = useState<{ planId: string; agent: AgentId; prompt: string } | null>(null);
-  const [draftText, setDraftText] = useState("");
-  const [copyNote, setCopyNote] = useState<MessageId | null>(null);
-
+  // Leaving (another project or another page) drops every late answer and asks this section's live run to stop,
+  // so nothing keeps writing out of sight and nothing of it is shown elsewhere.
   useEffect(
     () => () => {
       seq.current += 1;
+      runSeq.current += 1;
+      const run = active.current;
+      active.current = null;
+      if (run?.id) void transport.taskCancel(run.id).catch(() => undefined);
     },
-    [projectId],
+    [transport, projectId],
   );
 
   // A step that replaces the view moves keyboard focus to the new view's heading.
@@ -173,38 +201,39 @@ export function ProjectWikiImport({
     } catch (raw) {
       if (mine !== seq.current) return null;
       setBusy(null);
-      const error = toErrorDto(raw);
-      if (STALE.has(error.code)) {
-        setProblem({ error, message: "The documents or the wiki changed after the preview. Preview again to see them as they are now.", retry: "preview" });
-      } else if (retry === "draft") {
-        setProblem({ error, message: "The pasted draft could not be used. Your selection is kept.", retry });
-      } else {
-        setProblem({ error, retry });
-      }
+      setProblem({ error: toErrorDto(raw), message: kind === "options" ? "The agent options could not be read." : undefined, retry });
       return null;
     }
   }
-
-  const resetAgent = () => {
-    setRequest(null);
-    setDraftText("");
-    setCopyNote(null);
-    setConsent(false);
-  };
 
   const scan = async (scope: string) => {
     const value = scope.trim();
     const reply = await send({ action: "scan", folder: value === "" ? null : value }, "scan", "scan");
     if (!reply) return;
     const { project_id: _project, ...found } = reply;
-    // A partial or long list preselects nothing; a short complete one starts with every document chosen.
-    setSelected(found.truncated || found.needs_selection ? [] : found.paths.slice(0, found.batch_limit));
+    // A complete list starts with every document chosen; a partial one chooses nothing, so it is never taken for the whole.
+    setSelected(found.truncated ? [] : found.paths);
     setStage({ kind: "scanned", scan: found });
-    resetAgent();
+  };
+
+  const readOptions = async () => {
+    const reply = await send({ action: "options" }, "options", "options");
+    if (!reply) return;
+    const { project_id: _project, ...found } = reply;
+    setOptions(found);
+    // A choice that is still runnable stays; a single runnable agent is the choice.
+    setAgent((now) => (now && found.agents.some((row) => row.id === now) ? now : found.agents.length === 1 ? found.agents[0]!.id : null));
+  };
+
+  const integrate = (scanReply: WikiImportScanReply, paths: readonly string[]) => {
+    setStage({ kind: "choose", scan: scanReply, paths });
+    setOptions(null);
+    focusNext.current = `${ids}-choice`;
+    void readOptions();
   };
 
   const toggle = () => {
-    if (busy === "apply") return;
+    if (stage.kind === "running") return;
     if (open) {
       seq.current += 1;
       setOpen(false);
@@ -212,46 +241,11 @@ export function ProjectWikiImport({
       setProblem(null);
       setStage({ kind: "idle" });
       setSelected([]);
-      setAgentOpen(false);
-      resetAgent();
+      setOptions(null);
       return;
     }
     setOpen(true);
     void scan(folder);
-  };
-
-  const preview = async (scanReply: WikiImportScanReply, paths: readonly string[], draft: string | null, local: WikiImportPlanReply | null) => {
-    const reply = await send(
-      { action: "plan", folder: scanReply.folder, paths: [...paths], draft },
-      "plan",
-      draft === null ? "preview" : "draft",
-    );
-    if (!reply) return;
-    const { project_id: _project, ...plan } = reply;
-    setStage({ kind: "preview", scan: scanReply, plan, paths, draft, local: draft === null ? plan : (local ?? plan) });
-    focusNext.current = `${ids}-preview`;
-  };
-
-  const apply = async (shown: Preview) => {
-    const reply = await send(
-      {
-        action: "apply",
-        folder: shown.scan.folder,
-        paths: [...shown.paths],
-        draft: shown.draft,
-        plan_id: shown.plan.plan_id,
-        approved: true,
-      },
-      "apply",
-      null,
-    );
-    if (!reply) return;
-    const { project_id: _project, ...result } = reply;
-    setStage({ kind: "applied", scan: shown.scan, result });
-    setAgentOpen(false);
-    resetAgent();
-    focusNext.current = `${ids}-result`;
-    if (result.changed) onWritten();
   };
 
   const backToSelection = (scanReply: WikiImportScanReply, paths: readonly string[]) => {
@@ -260,51 +254,99 @@ export function ProjectWikiImport({
     setProblem(null);
     setSelected(paths);
     setStage({ kind: "scanned", scan: scanReply });
-    setAgentOpen(false);
-    resetAgent();
     focusNext.current = `${ids}-selection`;
   };
 
-  const openAgents = async () => {
-    const next = !agentOpen;
-    setAgentOpen(next);
-    if (!next || agents !== null) return;
-    const mine = seq.current;
+  const cancel = async (id: string, ticket: number) => {
     try {
-      const roster = await transport.agentsList();
-      if (mine !== seq.current) return;
-      setAgents(roster);
-      setAgentsError(null);
+      await transport.taskCancel(id);
     } catch (raw) {
-      if (mine !== seq.current) return;
-      setAgentsError(toErrorDto(raw));
+      if (ticket !== runSeq.current) return;
+      if (active.current) active.current.stop = false;
+      setStage((now) => (now.kind === "running" ? { ...now, stopping: false } : now));
+      setProblem({ error: toErrorDto(raw), message: "The stop request did not go through.", retry: null });
     }
   };
 
-  const prepareRequest = async (shown: Preview) => {
-    if (!agent || !consent) return;
-    const reply = await send(
-      { action: "agent-request", folder: shown.scan.folder, paths: [...shown.paths], plan_id: shown.local.plan_id, agent, approved: true },
-      "agent",
-      null,
-    );
-    if (!reply) return;
-    setRequest({ planId: shown.local.plan_id, agent: reply.agent, prompt: reply.prompt });
-    setCopyNote(null);
-  };
-
-  const copyRequest = async (text: string) => {
+  const start = async (scanReply: WikiImportScanReply, paths: readonly string[], chosen: RunAgent, jev: WikiImportJev) => {
+    const ticket = ++runSeq.current;
+    seq.current += 1;
+    active.current = { ticket, id: null, stop: false };
+    let settled = false;
+    setBusy(null);
+    setProblem(null);
+    setStage({ kind: "running", scan: scanReply, paths, agent: chosen, jev, taskId: null, progress: null, stopping: false });
+    focusNext.current = `${ids}-progress`;
+    const end = () => {
+      settled = true;
+      runSeq.current += 1;
+      active.current = null;
+    };
+    // A run that did not finish goes back to the choice with the same documents and agent chosen.
+    const back = (next: Problem) => {
+      end();
+      setStage({ kind: "choose", scan: scanReply, paths });
+      setProblem(next);
+      focusNext.current = `${ids}-choice`;
+    };
+    const onEvent = (event: TaskEvent<WikiImportRunDto>) => {
+      if (settled || ticket !== runSeq.current) return;
+      switch (event.event) {
+        case "progress":
+          setStage((now) => (now.kind === "running" ? { ...now, progress: event.data } : now));
+          return;
+        case "done": {
+          const result = event.data;
+          if (result.project_id !== projectId) {
+            back({ error: wrongResult, message: "The result was for another project, so it is not shown. Your selection is kept.", retry: null });
+            return;
+          }
+          end();
+          setStage({ kind: "done", scan: scanReply, paths, result });
+          focusNext.current = `${ids}-result`;
+          if (result.changed) onWritten();
+          return;
+        }
+        case "failed":
+          back({ error: event.data, message: "The integration did not finish. Your selection is kept.", retry: null });
+          return;
+        case "cancelled":
+          back({ error: null, message: "The integration was stopped. Your selection is kept.", retry: null });
+      }
+    };
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("no clipboard");
-      await navigator.clipboard.writeText(text);
-      setCopyNote("Request copied. Submit it in the agent, then paste its JSON answer below.");
-    } catch {
-      setCopyNote("Copying is not available here. Select the request text and copy it yourself.");
+      const id = await transport.startProjectWikiImport(
+        { project_id: projectId, input: { folder: scanReply.folder, paths: [...paths], agent: chosen.id, approved: true } },
+        onEvent,
+      );
+      if (settled) return;
+      if (ticket !== runSeq.current || active.current?.ticket !== ticket) {
+        // The section went away before the task id came back: stop the run it started.
+        void transport.taskCancel(id).catch(() => undefined);
+        return;
+      }
+      active.current.id = id;
+      setStage((now) => (now.kind === "running" ? { ...now, taskId: id } : now));
+      if (active.current.stop) void cancel(id, ticket);
+    } catch (raw) {
+      if (settled || ticket !== runSeq.current) return;
+      back({ error: toErrorDto(raw), message: "The integration did not start. Your selection is kept.", retry: null });
     }
+  };
+
+  const stop = () => {
+    const run = active.current;
+    if (!run || run.stop) return;
+    run.stop = true;
+    setProblem(null);
+    setStage((now) => (now.kind === "running" ? { ...now, stopping: true } : now));
+    if (run.id) void cancel(run.id, run.ticket);
   };
 
   const shown = open && ready;
   const isBusy = busy !== null;
+  const running = stage.kind === "running";
+  const status = running ? phaseLabel(stage.progress, t) : busy ? t(BUSY[busy]) : "";
 
   return (
     <section className="wiki-import" aria-labelledby={titleId} data-wiki-import={ready ? (shown ? stage.kind : "closed") : "unavailable"}>
@@ -315,7 +357,7 @@ export function ProjectWikiImport({
             type="button"
             aria-expanded={shown}
             aria-controls={bodyId}
-            aria-disabled={busy === "apply" ? true : undefined}
+            aria-disabled={running ? true : undefined}
             onClick={toggle}
             data-wiki-import-toggle
           >
@@ -325,13 +367,13 @@ export function ProjectWikiImport({
       </div>
       <p className="muted">
         {ready
-          ? t("Optional: gather documents into one wiki note that links to each original.")
+          ? t("Optional: an agent organizes project documents into wiki notes that link to each original.")
           : t("Available once the wiki is ready.")}
       </p>
       {shown ? (
         <div id={bodyId} className="wiki-import-body">
           <p className="visually-hidden" role="status">
-            {busy ? t(BUSY[busy]) : ""}
+            {status}
           </p>
           {busy ? (
             <p className="muted" aria-hidden="true">
@@ -351,188 +393,97 @@ export function ProjectWikiImport({
                 if (!isBusy) void scan(folder);
               }}
               onSelect={setSelected}
-              onPreview={() => {
-                if (!isBusy && selected.length > 0) void preview(stage.scan, selected, null, null);
+              onIntegrate={() => {
+                if (!isBusy && selected.length > 0) integrate(stage.scan, selected);
               }}
             />
-          ) : stage.kind === "preview" ? (
-            <>
-              <PreviewView
-                ids={ids}
-                preview={stage}
-                busy={isBusy}
-                onApply={() => {
-                  if (!isBusy) void apply(stage);
-                }}
-                onBack={() => backToSelection(stage.scan, stage.paths)}
-                onLocal={() => {
-                  if (!isBusy) void preview(stage.scan, stage.paths, null, null);
-                }}
-              />
-              <div className="wiki-import-agent">
-                <button
-                  type="button"
-                  className="wiki-import-disclosure"
-                  aria-expanded={agentOpen}
-                  aria-controls={`${ids}-agent`}
-                  onClick={() => void openAgents()}
-                >
-                  {t("Organize with an agent (optional)")}
-                </button>
-                {agentOpen ? (
-                  <div id={`${ids}-agent`} className="wiki-import-agent-body">
-                    <p className="muted">
-                      {t("Copy a request with short excerpts into an agent you use, then paste its JSON answer here. OAH sends nothing and starts no agent.")}
-                    </p>
-                    {agentsError ? (
-                      <p className="status-error" role="alert">
-                        {t("The agent list could not be read.")} <span translate="no">{agentsError.code}</span>: <CoreText text={agentsError.message} />
-                      </p>
-                    ) : agents === null ? (
-                      <p className="muted">{t("Looking for signed-in agents…")}</p>
-                    ) : (
-                      <AgentHandoff
-                        ids={ids}
-                        agents={agents.filter((row) => row.installed && row.sign_in === "signed-in")}
-                        agent={agent}
-                        consent={consent}
-                        count={stage.paths.length}
-                        busy={isBusy}
-                        request={request && request.planId === stage.local.plan_id && request.agent === agent ? request.prompt : null}
-                        draftText={draftText}
-                        copyNote={copyNote}
-                        onAgent={(id) => {
-                          setAgent(id);
-                          setConsent(false);
-                          setCopyNote(null);
-                        }}
-                        onConsent={setConsent}
-                        onPrepare={() => {
-                          if (!isBusy) void prepareRequest(stage);
-                        }}
-                        onCopy={(text) => void copyRequest(text)}
-                        onDraft={setDraftText}
-                        onPreviewDraft={() => {
-                          if (!isBusy && draftText.trim() !== "") void preview(stage.scan, stage.paths, draftText, stage.local);
-                        }}
-                      />
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            </>
-          ) : stage.kind === "applied" ? (
-            <div className="wiki-import-result" data-changed={stage.result.changed ? "" : undefined}>
-              <h3 id={`${ids}-result`} tabIndex={-1}>
-                {stage.result.changed ? t("Added to the wiki") : t("Already in the wiki")}
+          ) : stage.kind === "choose" ? (
+            <Choice
+              ids={ids}
+              scan={stage.scan}
+              count={stage.paths.length}
+              options={options}
+              agent={agent}
+              busy={isBusy}
+              onAgent={setAgent}
+              onCheckAgain={() => {
+                if (!isBusy) void readOptions();
+              }}
+              onStart={(chosen) => {
+                if (!isBusy && options) void start(stage.scan, stage.paths, chosen, options.jev);
+              }}
+              onBack={() => backToSelection(stage.scan, stage.paths)}
+            />
+          ) : stage.kind === "running" ? (
+            <div className="wiki-import-progress" data-phase={stage.progress?.phase ?? "starting"}>
+              <h3 id={`${ids}-progress`} tabIndex={-1}>
+                {phaseLabel(stage.progress, t)}
               </h3>
-              <p>
-                {stage.result.changed
-                  ? t("The note is listed in the wiki index.")
-                  : t("This note already holds these documents. Nothing was written.")}
+              <p className="wiki-import-observed" data-import-observed>
+                {observed(stage.progress, t)}
               </p>
+              {stage.progress && stage.progress.total !== null ? (
+                <progress max={Math.max(stage.progress.total, 1)} value={Math.min(stage.progress.done, stage.progress.total)} aria-label={phaseLabel(stage.progress, t)} />
+              ) : (
+                <progress aria-label={phaseLabel(stage.progress, t)} />
+              )}
               <ul className="wiki-import-facts">
+                <li>{t("Documents: {count}", { count: stage.paths.length })}</li>
                 <li>
-                  {t("Note:")} <code translate="no">{stage.result.note_path}</code>
+                  {t("Agent:")} <span translate="no">{stage.agent.name}</span>
                 </li>
-                <li>
-                  {t("Index:")} <code translate="no">{stage.result.index_path}</code>
-                </li>
-                <li>{t("Original documents: {count}", { count: stage.result.count })}</li>
+                <li>{t(stage.jev === "ready" ? "Jev: taking part" : "Jev: not taking part")}</li>
               </ul>
-              <p className="muted">{t("The original documents were not changed.")}</p>
+              <p className="muted">{t("The integration runs in the background. Stopping keeps your selection.")}</p>
               <div className="tool-settings-actions">
-                <button type="button" className="tool-save" aria-disabled={isBusy} onClick={() => {
-                  if (!isBusy) void scan(stage.scan.folder ?? "");
-                }}>
-                  {t("Import Another Batch")}
+                <button type="button" aria-disabled={stage.stopping} onClick={stop} data-import-stop>
+                  {stage.stopping ? t("Stopping…") : t("Stop")}
                 </button>
               </div>
             </div>
+          ) : stage.kind === "done" ? (
+            <Result
+              ids={ids}
+              result={stage.result}
+              busy={isBusy}
+              onAgain={() => {
+                if (!isBusy) void scan(stage.scan.folder ?? "");
+              }}
+            />
           ) : null}
           {problem ? (
             <div className="error-box wiki-import-problem" role="alert">
               <p>
-                {problem.message ? <strong>{t(problem.message)}</strong> : null}{" "}
-                <span translate="no">{problem.error.code}</span>: <CoreText text={problem.error.message} />
-                {problem.error.hint ? <span> {loose(problem.error.hint)}</span> : null}
+                {problem.message ? <strong>{t(problem.message)}</strong> : null}
+                {problem.error ? (
+                  <>
+                    {" "}
+                    <span translate="no">{problem.error.code}</span>: <CoreText text={problem.error.message} />
+                    {problem.error.hint ? <span> {loose(problem.error.hint)}</span> : null}
+                  </>
+                ) : null}
               </p>
-              <ProblemActions
-                problem={problem}
-                stage={stage}
-                busy={isBusy}
-                onScan={() => void scan(folder)}
-                onPreview={(shownPreview) => {
-                  // The old draft and request were made from the earlier sources: the same paths are read locally again and
-                  // the hand-off starts over, so a person can ask the agent again if they want.
-                  resetAgent();
-                  void preview(shownPreview.scan, shownPreview.paths, null, null);
-                }}
-                onDraftAgain={(shownPreview) => void preview(shownPreview.scan, shownPreview.paths, draftText, shownPreview.local)}
-                onLocal={(shownPreview) => void preview(shownPreview.scan, shownPreview.paths, null, null)}
-              />
+              {problem.retry ? (
+                <div className="tool-settings-actions">
+                  <button
+                    type="button"
+                    aria-disabled={isBusy}
+                    onClick={() => {
+                      if (isBusy) return;
+                      if (problem.retry === "scan") void scan(folder);
+                      else void readOptions();
+                    }}
+                  >
+                    {problem.retry === "scan" ? t("Find Again") : t("Check Again")}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
       ) : null}
     </section>
   );
-}
-
-/** The ways out of a problem: find again, preview the same documents locally again, or for a draft, try it again or organize locally. */
-function ProblemActions({
-  problem,
-  stage,
-  busy,
-  onScan,
-  onPreview,
-  onDraftAgain,
-  onLocal,
-}: {
-  problem: Problem;
-  stage: Stage;
-  busy: boolean;
-  onScan: () => void;
-  onPreview: (preview: Preview) => void;
-  onDraftAgain: (preview: Preview) => void;
-  onLocal: (preview: Preview) => void;
-}) {
-  const { t } = useI18n();
-  const guard = (run: () => void) => () => {
-    if (!busy) run();
-  };
-  if (problem.retry === "scan") {
-    return (
-      <div className="tool-settings-actions">
-        <button type="button" aria-disabled={busy} onClick={guard(onScan)}>
-          {t("Find Again")}
-        </button>
-      </div>
-    );
-  }
-  if (stage.kind !== "preview") return null;
-  if (problem.retry === "preview") {
-    return (
-      <div className="tool-settings-actions">
-        <button type="button" className="tool-save" aria-disabled={busy} onClick={guard(() => onPreview(stage))}>
-          {t("Preview Again")}
-        </button>
-      </div>
-    );
-  }
-  if (problem.retry === "draft") {
-    return (
-      <div className="tool-settings-actions">
-        <button type="button" aria-disabled={busy} onClick={guard(() => onDraftAgain(stage))}>
-          {t("Try the Draft Again")}
-        </button>
-        <button type="button" aria-disabled={busy} onClick={guard(() => onLocal(stage))}>
-          {t("Use Local Organization")}
-        </button>
-      </div>
-    );
-  }
-  return null;
 }
 
 function Selection({
@@ -544,7 +495,7 @@ function Selection({
   onFolder,
   onScan,
   onSelect,
-  onPreview,
+  onIntegrate,
 }: {
   ids: string;
   scan: WikiImportScanReply;
@@ -554,21 +505,16 @@ function Selection({
   onFolder: (value: string) => void;
   onScan: (event: FormEvent<HTMLFormElement>) => void;
   onSelect: (paths: readonly string[]) => void;
-  onPreview: () => void;
+  onIntegrate: () => void;
 }) {
   const { t } = useI18n();
   const chosen = new Set(selected);
-  const limit = scan.batch_limit;
-  const full = selected.length >= limit;
   const count = scan.paths.length;
+  const all = count > 0 && selected.length === count;
   const flip = (path: string, on: boolean) => {
-    if (on) {
-      if (chosen.has(path) || full) return;
-      // Kept in list order, so the batch reads the same however it was picked.
-      onSelect(scan.paths.filter((item) => item === path || chosen.has(item)));
-    } else {
-      onSelect(selected.filter((item) => item !== path));
-    }
+    // Kept in list order, so the run reads the same however it was picked.
+    if (on) onSelect(scan.paths.filter((item) => item === path || chosen.has(item)));
+    else onSelect(selected.filter((item) => item !== path));
   };
   return (
     <div className="wiki-import-selection">
@@ -588,225 +534,184 @@ function Selection({
         </button>
       </form>
       <h3 id={`${ids}-selection`} tabIndex={-1}>
-        {scan.folder ? (
-          <>
-            {t("Documents found: {count}", { count })} <span className="muted">(<code translate="no">{scan.folder}</code>)</span>
-          </>
-        ) : (
-          <>
-            {t("Documents found: {count}", { count })} <span className="muted">({t("whole project")})</span>
-          </>
-        )}
+        {scan.truncated ? t("Documents shown: {count}", { count }) : t("Documents found: {count}", { count })}{" "}
+        <span className="muted">
+          ({scan.folder ? <code translate="no">{scan.folder}</code> : t("whole project")}
+          {scan.truncated ? `, ${t("partial list")}` : ""})
+        </span>
       </h3>
       {scan.truncated ? (
         <p className="notice" data-import-partial>
-          {t("The search stopped early, so this list is only part of this folder. Nothing is selected. Choose documents for one batch, or narrow the folder to see the rest.")}
-        </p>
-      ) : scan.needs_selection ? (
-        <p className="muted" data-import-choose>
-          {t("Choose the documents for one batch.")}
+          {t("The search stopped early, so this list is only part of this folder. Nothing is selected. Select from the documents shown, or narrow the folder to see the rest.")}
         </p>
       ) : null}
       {count === 0 ? (
         <p className="muted">{t("No Markdown or text documents were found here. Try another folder.")}</p>
       ) : (
-        <fieldset className="wiki-import-list">
-          <legend className="visually-hidden">{t("Documents")}</legend>
-          <ul>
-            {scan.paths.map((path) => {
-              const on = chosen.has(path);
-              return (
+        <>
+          <div className="wiki-import-tally">
+            <p className="wiki-import-count" data-import-count aria-live="polite">
+              {scan.truncated
+                ? t("Selected: {count} of {total} shown", { count: selected.length, total: count })
+                : t("Selected: {count} of {total}", { count: selected.length, total: count })}
+            </p>
+            <div className="wiki-import-select">
+              <button type="button" aria-disabled={all} onClick={() => (all ? undefined : onSelect(scan.paths))} data-import-select-all>
+                {scan.truncated ? t("Select All Shown ({count})", { count }) : t("Select All ({count})", { count })}
+              </button>
+              <button type="button" aria-disabled={selected.length === 0} onClick={() => (selected.length === 0 ? undefined : onSelect([]))} data-import-clear>
+                {t("Clear Selection")}
+              </button>
+            </div>
+          </div>
+          <fieldset className="wiki-import-list">
+            <legend className="visually-hidden">{t("Documents")}</legend>
+            <ul>
+              {scan.paths.map((path) => (
                 <li key={path}>
                   <label>
-                    <input type="checkbox" checked={on} disabled={!on && full} onChange={(event) => flip(path, event.currentTarget.checked)} />{" "}
+                    <input type="checkbox" checked={chosen.has(path)} onChange={(event) => flip(path, event.currentTarget.checked)} />{" "}
                     <code translate="no">{path}</code>
                   </label>
                 </li>
-              );
-            })}
-          </ul>
-        </fieldset>
-      )}
-      <p className="wiki-import-count" data-import-count aria-live="polite">
-        {t("Selected: {count} of up to {limit}", { count: selected.length, limit })}
-        {full ? ` ${t("The batch is full. Clear a document to choose another.")}` : ""}
-      </p>
-      <div className="tool-settings-actions">
-        <button type="button" className="tool-save" aria-disabled={busy || selected.length === 0} onClick={onPreview}>
-          {t("Preview Selected ({count})", { count: selected.length })}
-        </button>
-        {selected.length > 0 ? (
-          <button type="button" onClick={() => onSelect([])}>
-            {t("Clear Selection")}
-          </button>
-        ) : null}
-      </div>
-      <p className="muted">{t("Preview reads the text of the selected documents on this computer. Nothing is written until you apply.")}</p>
-    </div>
-  );
-}
-
-function PreviewView({
-  ids,
-  preview,
-  busy,
-  onApply,
-  onBack,
-  onLocal,
-}: {
-  ids: string;
-  preview: Preview;
-  busy: boolean;
-  onApply: () => void;
-  onBack: () => void;
-  onLocal: () => void;
-}) {
-  const { t } = useI18n();
-  const { plan, draft } = preview;
-  const groups = groupsOf(plan.rows);
-  return (
-    <div className="wiki-import-preview" data-draft={draft === null ? undefined : ""}>
-      <h3 id={`${ids}-preview`} tabIndex={-1}>
-        {t("Preview before applying")}
-      </h3>
-      <p data-import-summary>{t("Documents: {count} · Topics: {topics}", { count: plan.rows.length, topics: groups.length })}</p>
-      <p className="muted">
-        {draft === null ? t("Organized locally on this computer.") : t("Organized from the agent's pasted draft, checked by OAH.")}
-      </p>
-      <ul className="wiki-import-facts">
-        <li>
-          {plan.already_imported ? t("Already in the wiki:") : t("New note:")} <code translate="no">{plan.note_path}</code>
-        </li>
-        <li>
-          {t("Listed in:")} <code translate="no">{plan.index_path}</code>
-        </li>
-      </ul>
-      {plan.already_imported ? (
-        <p className="notice">{t("This batch is already in the wiki. Applying again writes nothing.")}</p>
-      ) : null}
-      <div className="wiki-import-groups">
-        {groups.map(([topic, rows]) => (
-          <section key={topic} className="wiki-import-group">
-            <h4>{topic}</h4>
-            <ul>
-              {rows.map((row) => (
-                <li key={row.path}>
-                  <strong>{row.title}</strong> <code translate="no">{row.path}</code>
-                  {row.summary ? <p className="muted">{row.summary}</p> : null}
-                </li>
               ))}
             </ul>
-          </section>
-        ))}
-      </div>
-      <p className="muted">{t("Apply writes only the new note and its index entry. The original documents stay as they are.")}</p>
+          </fieldset>
+        </>
+      )}
       <div className="tool-settings-actions">
-        <button type="button" className="tool-save" aria-disabled={busy} onClick={onApply} data-import-apply>
-          {plan.already_imported ? t("Confirm Without Changes") : t("Apply to the Wiki")}
+        <button type="button" className="tool-save" aria-disabled={busy || selected.length === 0} onClick={onIntegrate} data-import-integrate>
+          {t("Integrate Selected ({count})", { count: selected.length })}
         </button>
-        <button type="button" aria-disabled={busy} onClick={onBack}>
+      </div>
+      <p className="muted">{t("Only file names are listed. Nothing is read or sent until you start the integration.")}</p>
+    </div>
+  );
+}
+
+function Choice({
+  ids,
+  scan,
+  count,
+  options,
+  agent,
+  busy,
+  onAgent,
+  onCheckAgain,
+  onStart,
+  onBack,
+}: {
+  ids: string;
+  scan: WikiImportScanReply;
+  count: number;
+  options: Options | null;
+  agent: AgentId | null;
+  busy: boolean;
+  onAgent: (id: AgentId) => void;
+  onCheckAgain: () => void;
+  onStart: (agent: RunAgent) => void;
+  onBack: () => void;
+}) {
+  const { t } = useI18n();
+  const chosen = options?.agents.find((row) => row.id === agent) ?? null;
+  const none = options !== null && options.agents.length === 0;
+  const canStart = !busy && chosen !== null;
+  const confirmId = `${ids}-confirm`;
+  return (
+    <div className="wiki-import-choice">
+      <h3 id={`${ids}-choice`} tabIndex={-1}>
+        {t("Choose an agent to integrate with")}
+      </h3>
+      {none ? (
+        <div className="notice" data-import-no-agent>
+          <p>
+            {t("No agent can run this integration yet. It needs an installed, signed-in agent that OAH can run in the background. Check the Agents page, then check again.")}
+          </p>
+          <div className="tool-settings-actions">
+            <button type="button" aria-disabled={busy} onClick={onCheckAgain}>
+              {t("Check Again")}
+            </button>
+          </div>
+        </div>
+      ) : options ? (
+        <fieldset className="wiki-import-agents">
+          <legend>{t("Agent")}</legend>
+          {options.agents.map((row) => (
+            <label key={row.id} className="wiki-import-agent-choice">
+              <input type="radio" name={`${ids}-agent-choice`} value={row.id} checked={agent === row.id} onChange={() => onAgent(row.id)} />{" "}
+              <span translate="no">{row.name}</span>
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+      {options ? (
+        <p className="wiki-import-jev" data-import-jev={options.jev}>
+          {t(JEV_CHOICE[options.jev])}
+        </p>
+      ) : null}
+      <ul className="wiki-import-facts" data-import-scope>
+        <li>
+          {t("Scope:")} {scan.folder ? <code translate="no">{scan.folder}</code> : t("whole project")}
+          {scan.truncated ? ` (${t("partial list")})` : ""}
+        </li>
+        <li>{t("Documents: {count}", { count })}</li>
+      </ul>
+      <p id={confirmId} className="muted" data-import-confirm>
+        {chosen && options
+          ? `${t("Start Integration sends short excerpts of {count} documents to {agent} for analysis, then saves wiki notes. The original documents are not changed.", { count, agent: chosen.name })}${options.jev === "ready" ? ` ${t("Jev also receives short excerpts.")}` : ""}`
+          : none || !options
+            ? ""
+            : t("Choose an agent to start.")}
+      </p>
+      <div className="tool-settings-actions">
+        <button
+          type="button"
+          className="tool-save"
+          aria-disabled={!canStart}
+          aria-describedby={confirmId}
+          onClick={() => {
+            if (canStart && chosen) onStart(chosen);
+          }}
+          data-import-start
+        >
+          {t("Start Integration")}
+        </button>
+        <button type="button" onClick={onBack}>
           {t("Back to Selection")}
         </button>
-        {draft !== null ? (
-          <button type="button" aria-disabled={busy} onClick={onLocal}>
-            {t("Use Local Organization")}
-          </button>
-        ) : null}
       </div>
     </div>
   );
 }
 
-function AgentHandoff({
-  ids,
-  agents,
-  agent,
-  consent,
-  count,
-  busy,
-  request,
-  draftText,
-  copyNote,
-  onAgent,
-  onConsent,
-  onPrepare,
-  onCopy,
-  onDraft,
-  onPreviewDraft,
-}: {
-  ids: string;
-  agents: readonly AgentStatusDto[];
-  agent: AgentId | null;
-  consent: boolean;
-  count: number;
-  busy: boolean;
-  request: string | null;
-  draftText: string;
-  copyNote: MessageId | null;
-  onAgent: (id: AgentId) => void;
-  onConsent: (on: boolean) => void;
-  onPrepare: () => void;
-  onCopy: (text: string) => void;
-  onDraft: (text: string) => void;
-  onPreviewDraft: () => void;
-}) {
+function Result({ ids, result, busy, onAgain }: { ids: string; result: WikiImportRunDto; busy: boolean; onAgain: () => void }) {
   const { t } = useI18n();
-  if (agents.length === 0) {
-    return <p className="muted">{t("No installed agent is signed in. Local organization works without one.")}</p>;
-  }
-  const chosen = agents.find((row) => row.id === agent) ?? null;
   return (
-    <div className="wiki-import-handoff">
-      <fieldset>
-        <legend>{t("Agent")}</legend>
-        {agents.map((row) => (
-          <label key={row.id} className="wiki-import-agent-choice">
-            <input type="radio" name={`${ids}-agent-choice`} checked={agent === row.id} onChange={() => onAgent(row.id)} />{" "}
-            <span translate="no">{row.name}</span>
-          </label>
-        ))}
-      </fieldset>
-      {chosen ? (
-        <>
-          <label className="wiki-import-consent">
-            <input type="checkbox" checked={consent} onChange={(event) => onConsent(event.currentTarget.checked)} />{" "}
-            {t("Prepare short excerpts of the selected documents ({count}) as text for {agent}.", { count, agent: chosen.name })}
-          </label>
-          <div className="tool-settings-actions">
-            <button type="button" aria-disabled={busy || !consent} onClick={consent ? onPrepare : undefined}>
-              {t("Prepare Request")}
-            </button>
-          </div>
-        </>
+    <div className="wiki-import-result" data-changed={result.changed ? "" : undefined}>
+      <h3 id={`${ids}-result`} tabIndex={-1}>
+        {result.changed ? t("Documents integrated: {count}", { count: result.documents }) : t("Documents checked: {count}", { count: result.documents })}
+      </h3>
+      {result.changed ? null : <p>{t("The wiki already had these notes. Nothing new was written.")}</p>}
+      <p>{t("Wiki notes: {count}", { count: result.notes.length })}</p>
+      {result.notes.length > 0 ? (
+        <ul className="wiki-import-facts wiki-import-notes" data-import-notes>
+          {result.notes.map((note) => (
+            <li key={note}>
+              <code translate="no">{note}</code>
+            </li>
+          ))}
+        </ul>
       ) : null}
-      {chosen && request !== null ? (
-        <>
-          <label htmlFor={`${ids}-request`}>{t("Request for {agent}", { agent: chosen.name })}</label>
-          <textarea id={`${ids}-request`} readOnly rows={6} value={request} translate="no" />
-          <div className="tool-settings-actions">
-            <button type="button" onClick={() => onCopy(request)}>
-              {t("Copy Request")}
-            </button>
-          </div>
-          <p className="muted" role="status">
-            {copyNote ? t(copyNote) : ""}
-          </p>
-          <label htmlFor={`${ids}-draft`}>{t("The agent's JSON answer")}</label>
-          <textarea
-            id={`${ids}-draft`}
-            rows={6}
-            value={draftText}
-            spellCheck={false}
-            translate="no"
-            onChange={(event) => onDraft(event.currentTarget.value)}
-          />
-          <div className="tool-settings-actions">
-            <button type="button" className="tool-save" aria-disabled={busy || draftText.trim() === ""} onClick={onPreviewDraft}>
-              {t("Preview the Draft")}
-            </button>
-          </div>
-        </>
-      ) : null}
+      <p>
+        {t("Index:")} <code translate="no">{result.index_path}</code>
+      </p>
+      <p data-import-jev-result={result.jev}>{t(JEV_RESULT[result.jev])}</p>
+      <p className="muted">{t("The original documents were not changed.")}</p>
+      <div className="tool-settings-actions">
+        <button type="button" className="tool-save" aria-disabled={busy} onClick={onAgain}>
+          {t("Integrate More Documents")}
+        </button>
+      </div>
     </div>
   );
 }

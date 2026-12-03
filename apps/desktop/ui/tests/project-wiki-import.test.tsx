@@ -1,19 +1,17 @@
-// 한국어: 기존 문서 통합 테스트 — 위키 준비 전에는 열 수 없고, 열 때만 이름을 찾으며, 많은·잘린 목록은 아무것도 미리 고르지 않고, 미리 보기·적용이 고른 묶음과 초안 그대로 가는지, 바뀐 원문·밖을 가리키는 폴더·다른 프로젝트 응답·에이전트 초안을 합성 프로젝트로 본다. 영향 지도의 실제 생성 시각과 확인된 그래프 수도 본다 (독립 테스트 전송 계층).
+// 한국어: 기존 문서 통합 테스트 — 위키 준비 전에는 열 수 없고, 열 때만 이름을 찾으며, 찾은 102개 전체를 한 요청으로 넘기고, 돌려받은 에이전트만 고를 수 있으며, 실제 진행 이벤트만 화면을 바꾸고, 중지·실패·다른 프로젝트 결과·프로젝트 전환은 성공으로 보이지 않는지 합성 프로젝트로 본다. 영향 지도의 실제 생성 시각과 확인된 그래프 수도 본다 (독립 테스트 전송 계층).
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
-import type { AgentStatusDto, ImpactMapRunDto, ProjectWikiDto, TaskEvent, WikiImportInput, WikiImportReply, WorkflowProjectReq } from "../src/contract";
+import type { ImpactMapRunDto, ProjectWikiDto, TaskEvent, WikiImportJev, WikiImportReply, WikiImportRunDto } from "../src/contract";
 import { byText, click, emit, flush, mount, unmount } from "./support/dom";
 import {
   createFakeTransport,
   deferred,
   sampleImportReply,
-  sampleImportRow,
   sampleProject,
   sampleProjectTools,
   sampleWiki,
   type FakeTransport,
 } from "./support/fakeTransport";
-import { syntheticAgents } from "./support/synthetic";
 
 afterEach(async () => {
   await unmount();
@@ -35,6 +33,12 @@ const imports = (t: FakeTransport) => t.wikiImportRequests.map((req) => req.inpu
 const boxes = () => Array.from(section().querySelectorAll<HTMLInputElement>('.wiki-import-list input[type="checkbox"]'));
 const checked = () => boxes().filter((box) => box.checked).length;
 const countLine = () => section().querySelector("[data-import-count]")?.textContent ?? "";
+const heading = () => section().querySelector("h3")?.textContent ?? "";
+const observedLine = () => section().querySelector("[data-import-observed]")?.textContent ?? null;
+const alertText = () => section().querySelector('[role="alert"]')?.textContent ?? null;
+const radios = () => Array.from(section().querySelectorAll<HTMLInputElement>('.wiki-import-agents input[type="radio"]'));
+const startButton = () => section().querySelector<HTMLButtonElement>("[data-import-start]")!;
+const runs = (t: FakeTransport) => t.wikiImportRunRequests;
 
 async function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -62,6 +66,48 @@ function withoutWiki() {
     project_id,
     tools: sampleProjectTools.tools.map((card) => (card.id === "wiki" ? { ...card, state: "none" } : card)),
   });
+  return t;
+}
+
+/** 102 eligible synthetic documents across two folders. */
+const fixture102 = Array.from({ length: 102 }, (_, index) => `${index % 2 ? "docs" : "notes"}/doc-${String(index).padStart(3, "0")}.md`);
+
+/** A ready wiki whose scan finds `paths` (complete) and whose options answer with these agents and Jev state. */
+function withDocuments(paths: readonly string[], agents: { id: "claude" | "codex"; name: string }[] = [{ id: "claude", name: "Claude Code" }], jev: WikiImportJev = "off") {
+  const t = withWiki();
+  t.override.projectWikiImport = async (req) => {
+    if (req.input.action === "scan") {
+      const folder = req.input.folder ?? null;
+      const found = folder ? paths.filter((path) => path.startsWith(`${folder}/`)) : [...paths];
+      return { project_id: req.project_id, action: "scan", folder, paths: found, truncated: false, batch_limit: 24, needs_selection: found.length > 24 };
+    }
+    if (req.input.action === "options") return { project_id: req.project_id, action: "options", agents, jev };
+    return sampleImportReply(req.project_id, req.input);
+  };
+  return t;
+}
+
+function doneEvent(data: Partial<WikiImportRunDto> = {}): TaskEvent<WikiImportRunDto> {
+  return {
+    event: "done",
+    data: {
+      project_id: sampleProject.id,
+      documents: 102,
+      notes: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"],
+      index_path: "docs/wiki/index.md",
+      jev: "used",
+      changed: true,
+      ...data,
+    },
+  };
+}
+
+/** Opens the import, keeps the found list as selected, opens Integrate and picks the first agent. */
+async function toChoice(t: FakeTransport) {
+  await openPage(t);
+  await click(inImport("Find Documents"));
+  await click(section().querySelector<HTMLButtonElement>("[data-import-integrate]")!);
+  if (radios()[0] && !radios()[0]!.checked) await click(radios()[0]!);
   return t;
 }
 
@@ -110,51 +156,80 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(section().querySelector("button")).toBeNull();
   });
 
-  it("scans names on an explicit open, preselects a small complete list, previews grouped topics and applies exactly that preview", async () => {
-    const t = await openPage(withWiki());
-    expect(section().textContent).toContain("Import existing documents");
-    // Opening the page reads nothing; the explicit click lists file names only.
+  it("selects all 102 found documents, sends them in one approved request, and lets only real progress events drive the screen", async () => {
+    const t = withDocuments(fixture102, [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }], "ready");
+    // The agent roster knows more agents than core says can run; only core's options may be offered.
+    t.override.agentsList = async () => [];
+    await openPage(t);
     expect(imports(t)).toEqual([]);
     await click(inImport("Find Documents"));
     expect(imports(t)).toEqual([{ action: "scan", folder: null }]);
-    expect(checked()).toBe(3);
-    expect(countLine()).toBe("Selected: 3 of up to 24");
-    await click(inImport("Preview Selected (3)"));
-    expect(imports(t)[1]).toEqual({ action: "plan", folder: null, paths: ["README.md", "docs/design.md", "notes/meeting.txt"], draft: null });
-    const topics = Array.from(section().querySelectorAll(".wiki-import-group h4")).map((node) => node.textContent);
-    expect(topics).toEqual(["Project", "docs", "notes"]);
-    expect(Array.from(section().querySelectorAll(".wiki-import-group code")).map((node) => node.textContent)).toEqual([
-      "README.md",
-      "docs/design.md",
-      "notes/meeting.txt",
-    ]);
-    expect(section().textContent).toContain("New note: docs/wiki/source-documents-1.md");
-    expect(document.activeElement?.textContent).toBe("Preview before applying");
+    // No batch cap: the complete list starts fully selected and every row stays selectable.
+    expect(boxes()).toHaveLength(102);
+    expect(checked()).toBe(102);
+    expect(boxes().some((box) => box.disabled)).toBe(false);
+    expect(countLine()).toBe("Selected: 102 of 102");
+    expect(section().textContent).not.toMatch(/of up to|batch is full/);
+    await click(section().querySelector<HTMLButtonElement>("[data-import-clear]")!);
+    expect(checked()).toBe(0);
+    expect(section().querySelector("[data-import-integrate]")?.getAttribute("aria-disabled")).toBe("true");
+    await click(inImport("Select All (102)"));
+    expect(checked()).toBe(102);
+    await click(inImport("Integrate Selected (102)"));
+    expect(imports(t).at(-1)).toEqual({ action: "options" });
+    expect(document.activeElement?.textContent).toBe("Choose an agent to integrate with");
+    // Only the options core returned, and Jev's state, lead the choice; nothing starts before Start Integration.
+    expect(radios().map((radio) => radio.parentElement?.textContent?.trim())).toEqual(["Claude Code", "Codex"]);
+    expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev takes part: it receives short excerpts to classify topics.");
+    expect(startButton().getAttribute("aria-disabled")).toBe("true");
+    await click(startButton());
+    expect(runs(t)).toEqual([]);
+    await click(radios()[1]!);
+    const confirm = section().querySelector("[data-import-confirm]")?.textContent ?? "";
+    expect(confirm).toContain("short excerpts of 102 documents to Codex");
+    expect(confirm).toContain("Jev also receives short excerpts.");
+    expect(startButton().getAttribute("aria-describedby")).toBe(section().querySelector("[data-import-confirm]")?.id);
+    await click(startButton());
+    expect(runs(t)).toEqual([{ project_id: sampleProject.id, input: { folder: null, paths: fixture102, agent: "codex", approved: true } }]);
+    expect(runs(t)[0]!.input.paths).toHaveLength(102);
+    // Started, but no phase is claimed until the backend reports one.
+    expect(heading()).toBe("Starting the integration…");
+    expect(observedLine()).toBe("Waiting for the first update…");
+    expect(document.activeElement?.textContent).toBe("Starting the integration…");
+    expect(inImport("Close Import").getAttribute("aria-disabled")).toBe("true");
+    expect(section().textContent).not.toContain("Documents integrated");
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-read", done: 40, total: 102 } }));
+    expect(heading()).toBe("Reading the documents");
+    expect(observedLine()).toBe("40 of 102");
+    expect(section().querySelector<HTMLProgressElement>(".wiki-import-progress progress")?.value).toBe(40);
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-agent", done: 3, total: null } }));
+    expect(heading()).toBe("The agent is analyzing");
+    expect(observedLine()).toBe("3 so far");
+    expect(section().querySelector(".wiki-import-progress progress")?.hasAttribute("value")).toBe(false);
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-jev", done: 102, total: 102 } }));
+    expect(heading()).toBe("Jev is classifying");
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-write", done: 1, total: 2 } }));
+    expect(heading()).toBe("Saving wiki notes");
+    expect(observedLine()).toBe("1 of 2");
     const statusReads = t.calls.filter((call) => call === "project_tools_status").length;
-    await click(inImport("Apply to the Wiki"));
-    const preview = sampleImportReply(sampleProject.id, imports(t)[1]!);
-    expect(imports(t)[2]).toEqual({
-      action: "apply",
-      folder: null,
-      paths: ["README.md", "docs/design.md", "notes/meeting.txt"],
-      draft: null,
-      plan_id: preview.action === "plan" ? preview.plan_id : "",
-      approved: true,
-    });
-    expect(section().textContent).toContain("Added to the wiki");
-    expect(section().textContent).toContain("The note is listed in the wiki index.");
-    expect(section().textContent).toContain("Original documents: 3");
-    expect(document.activeElement?.textContent).toBe("Added to the wiki");
-    // The written note is followed by one more read of the cards, and nothing optional runs.
+    await emit(() => t.emitWikiImportRun(doneEvent()));
+    expect(heading()).toBe("Documents integrated: 102");
+    expect(document.activeElement?.textContent).toBe("Documents integrated: 102");
+    expect(section().textContent).toContain("Wiki notes: 2");
+    expect(Array.from(section().querySelectorAll("[data-import-notes] code")).map((node) => node.textContent)).toEqual([
+      "docs/wiki/imported/docs.md",
+      "docs/wiki/imported/notes.md",
+    ]);
+    expect(section().querySelector("[data-import-jev-result]")?.textContent).toBe("Jev classified the excerpts.");
     expect(t.calls.filter((call) => call === "project_tools_status").length).toBe(statusReads + 1);
-    expect(t.wikiIndexRequests).toEqual([]);
-    expect(t.jevRequests).toEqual([]);
-    expect(t.calls).not.toContain("start_impact_map");
-    await click(inImport("Import Another Batch"));
-    expect(imports(t)[3]).toEqual({ action: "scan", folder: null });
+    // No copy-and-paste step, and no old preview or apply request.
+    expect(section().querySelector("textarea")).toBeNull();
+    expect(imports(t).some((input) => input.action === "plan" || input.action === "apply" || input.action === "agent-request")).toBe(false);
+    await click(inImport("Integrate More Documents"));
+    expect(imports(t).at(-1)).toEqual({ action: "scan", folder: null });
   });
 
-  it("announces a partial large scan, preselects nothing, keeps the batch cap and narrows by folder", async () => {
+  it("keeps folder scoping and lets a partial list be selected as shown without calling it the whole project", async () => {
     const t = withWiki();
     t.override.projectWikiImport = async (req) =>
       req.input.action === "scan"
@@ -171,101 +246,160 @@ describe("Existing-document import (standalone test transport)", () => {
     await openPage(t);
     await click(inImport("Find Documents"));
     expect(section().querySelector("[data-import-partial]")?.textContent).toContain("only part of this folder");
+    expect(heading()).toBe("Documents shown: 200 (whole project, partial list)");
     expect(checked()).toBe(0);
-    expect(countLine()).toBe("Selected: 0 of up to 24");
-    // Preview needs a selection: the button stays focusable but does nothing.
-    expect(inImport("Preview Selected (0)").getAttribute("aria-disabled")).toBe("true");
-    await click(inImport("Preview Selected (0)"));
+    expect(countLine()).toBe("Selected: 0 of 200 shown");
+    expect(inImport("Integrate Selected (0)").getAttribute("aria-disabled")).toBe("true");
+    await click(inImport("Integrate Selected (0)"));
     expect(imports(t)).toHaveLength(1);
-    for (const box of boxes().slice(0, 24)) await click(box);
-    expect(checked()).toBe(24);
-    expect(countLine()).toContain("The batch is full.");
-    expect(boxes()[24]!.disabled).toBe(true);
-    await click(boxes()[24]!);
-    expect(checked()).toBe(24);
-    // Narrowing to a folder lists only it; a short list that still needs a choice preselects nothing.
+    // No cap of 24: every shown document can be chosen, one by one or all at once.
+    for (const box of boxes().slice(0, 30)) await click(box);
+    expect(checked()).toBe(30);
+    await click(inImport("Select All Shown (200)"));
+    expect(checked()).toBe(200);
+    await click(inImport("Integrate Selected (200)"));
+    expect(section().querySelector("[data-import-scope]")?.textContent).toContain("whole project (partial list)");
+    await click(inImport("Back to Selection"));
+    expect(checked()).toBe(200);
     await type(section().querySelector<HTMLInputElement>(".wiki-import-scope input")!, "docs");
     await click(inImport("Find Again"));
-    expect(imports(t)[1]).toEqual({ action: "scan", folder: "docs" });
+    expect(imports(t).at(-1)).toEqual({ action: "scan", folder: "docs" });
     expect(boxes()).toHaveLength(5);
-    expect(checked()).toBe(0);
+    expect(checked()).toBe(5);
     expect(section().querySelector("[data-import-partial]")).toBeNull();
+    await click(inImport("Integrate Selected (5)"));
+    await click(radios()[0]!);
+    await click(startButton());
+    expect(runs(t)[0]!.input).toEqual({ folder: "docs", paths: many.slice(0, 5), agent: "claude", approved: true });
   });
 
-  it("shows an existing note as already imported and writes nothing on a repeated import", async () => {
-    const t = withWiki();
-    t.override.projectWikiImport = async (req) => {
-      const reply = sampleImportReply(req.project_id, req.input);
-      if (reply.action === "plan") return { ...reply, already_imported: true };
-      if (reply.action === "apply") return { ...reply, changed: false };
-      return reply;
+  it("offers no start without a runnable agent and checks again on request", async () => {
+    const t = withDocuments(["README.md"], []);
+    await toChoice(t);
+    expect(section().querySelector("[data-import-no-agent]")?.textContent).toContain("No agent can run this integration yet.");
+    expect(radios()).toHaveLength(0);
+    expect(startButton().getAttribute("aria-disabled")).toBe("true");
+    await click(startButton());
+    expect(runs(t)).toEqual([]);
+    const asked = imports(t).filter((input) => input.action === "options").length;
+    await click(inImport("Check Again"));
+    expect(imports(t).filter((input) => input.action === "options").length).toBe(asked + 1);
+  });
+
+  it("says Jev is off or unavailable before the start, sends nothing for it, and tells whether an unavailable Jev run still completed", async () => {
+    const off = withDocuments(["README.md"], [{ id: "claude", name: "Claude Code" }], "off");
+    await toChoice(off);
+    expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev is off for this project. Nothing is sent to Jev.");
+    expect(section().querySelector("[data-import-confirm]")?.textContent).not.toContain("Jev");
+    await unmount();
+    const t = withDocuments(["README.md"], [{ id: "claude", name: "Claude Code" }], "unavailable");
+    await toChoice(t);
+    expect(section().querySelector("[data-import-jev]")?.textContent).toBe("Jev is unavailable right now, so this run goes without it.");
+    expect(section().querySelector("[data-import-confirm]")?.textContent).not.toContain("Jev");
+    await click(startButton());
+    expect(section().textContent).toContain("Jev: not taking part");
+    await emit(() => t.emitWikiImportRun(doneEvent({ documents: 1, notes: ["docs/wiki/imported/project.md"], jev: "unavailable" })));
+    expect(heading()).toBe("Documents integrated: 1");
+    expect(section().querySelector("[data-import-jev-result]")?.textContent).toBe(
+      "Jev could not be used or returned an error, so no Jev result is included. The integration itself completed.",
+    );
+  });
+
+  it("stops cooperatively, never reports success, and keeps the scope and agent chosen", async () => {
+    const t = withDocuments(fixture102);
+    await toChoice(t);
+    await click(startButton());
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-agent", done: 10, total: 102 } }));
+    await click(section().querySelector<HTMLButtonElement>("[data-import-stop]")!);
+    expect(t.calls).toContain("task_cancel:wiki-import-1");
+    // Asking to stop is not the end: the run's own event decides.
+    expect(heading()).toBe("The agent is analyzing");
+    expect(inImport("Stopping…").getAttribute("aria-disabled")).toBe("true");
+    await emit(() => t.emitWikiImportRun({ event: "cancelled" }));
+    expect(alertText()).toContain("The integration was stopped. Your selection is kept.");
+    expect(section().textContent).not.toContain("Documents integrated");
+    expect(radios()[0]!.checked).toBe(true);
+    expect(startButton().getAttribute("aria-disabled")).toBe("false");
+    // A late event of the stopped run changes nothing.
+    await emit(() => t.emitWikiImportRun(doneEvent()));
+    expect(section().textContent).not.toContain("Documents integrated");
+    await click(inImport("Back to Selection"));
+    expect(checked()).toBe(102);
+  });
+
+  it("asks a run to stop once its task id arrives when Stop came first", async () => {
+    const t = withDocuments(["README.md"]);
+    const id = deferred<string>();
+    t.override.startProjectWikiImport = () => id.promise;
+    await toChoice(t);
+    await click(startButton());
+    await click(section().querySelector<HTMLButtonElement>("[data-import-stop]")!);
+    expect(t.calls.filter((call) => call.startsWith("task_cancel"))).toEqual([]);
+    await emit(() => id.resolve("held-run"));
+    expect(t.calls).toContain("task_cancel:held-run");
+  });
+
+  it("shows a failed or unstarted run as not finished, with the selection kept", async () => {
+    const t = withDocuments(fixture102);
+    await toChoice(t);
+    await click(startButton());
+    await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-read", done: 5, total: 102 } }));
+    await emit(() => t.emitWikiImportRun({ event: "failed", data: { code: "OAH_WIKI_IMPORT_AGENT", message: "the agent answer was not valid", hint: null } }));
+    expect(alertText()).toContain("The integration did not finish. Your selection is kept.");
+    expect(alertText()).toContain("OAH_WIKI_IMPORT_AGENT");
+    expect(section().textContent).not.toContain("Documents integrated");
+    expect(document.activeElement?.textContent).toBe("Choose an agent to integrate with");
+    t.override.startProjectWikiImport = async () => {
+      throw { code: "OAH_TASK_BUSY", message: "another run is in progress", hint: null };
     };
-    await openPage(t);
-    await click(inImport("Find Documents"));
-    await click(inImport("Preview Selected (3)"));
-    expect(section().textContent).toContain("This batch is already in the wiki. Applying again writes nothing.");
+    await click(startButton());
+    expect(alertText()).toContain("The integration did not start. Your selection is kept.");
+    expect(alertText()).toContain("OAH_TASK_BUSY");
+    await click(inImport("Back to Selection"));
+    expect(checked()).toBe(102);
+  });
+
+  it("never shows a result for another project, before or after the project changes", async () => {
+    const t = withDocuments(["README.md"]);
+    await toChoice(t);
+    await click(startButton());
     const statusReads = t.calls.filter((call) => call === "project_tools_status").length;
-    await click(inImport("Confirm Without Changes"));
-    expect(section().textContent).toContain("Already in the wiki");
-    expect(section().textContent).toContain("Nothing was written.");
+    await emit(() => t.emitWikiImportRun(doneEvent({ project_id: "another-project" })));
+    expect(alertText()).toContain("The result was for another project, so it is not shown.");
+    expect(section().textContent).not.toContain("Documents integrated");
     expect(t.calls.filter((call) => call === "project_tools_status").length).toBe(statusReads);
+
+    // A run still going when the project changes is asked to stop, and its late result is never shown.
+    await click(startButton());
+    expect(runs(t)).toHaveLength(2);
+    t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "other-project" });
+    await click(document.getElementById("project-open")!);
+    await flush();
+    expect(t.calls).toContain("task_cancel:wiki-import-2");
+    await emit(() => t.emitWikiImportRun(doneEvent({ project_id: sampleProject.id }), 1));
+    await emit(() => t.emitWikiImportRun(doneEvent({ project_id: "other-project" }), 1));
+    expect(document.body.textContent).not.toContain("Documents integrated");
   });
 
-  it("offers a new preview of the same selection when a source changed after the preview", async () => {
-    const t = withWiki();
-    t.override.projectWikiImport = async (req) => {
-      if (req.input.action === "apply") throw { code: "OAH_PLAN_STALE", message: "docs/design.md changed after the preview", hint: null };
-      return sampleImportReply(req.project_id, req.input);
-    };
+  it("drops an options answer for another project and one that arrives after going back", async () => {
+    const t = withDocuments(["README.md"]);
+    const held = deferred<WikiImportReply>();
+    const base = t.override.projectWikiImport!;
+    t.override.projectWikiImport = async (req) => (req.input.action === "options" ? held.promise : base(req));
     await openPage(t);
     await click(inImport("Find Documents"));
-    await click(boxes()[0]!);
-    await click(inImport("Preview Selected (2)"));
-    const apply = inImport("Apply to the Wiki");
-    apply.focus();
-    await click(apply);
-    const alert = section().querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("The documents or the wiki changed after the preview.");
-    expect(alert?.textContent).toContain("OAH_PLAN_STALE");
-    expect(document.activeElement).toBe(apply);
-    await click(inImport("Preview Again"));
-    expect(imports(t).at(-1)).toEqual({ action: "plan", folder: null, paths: ["docs/design.md", "notes/meeting.txt"], draft: null });
-    expect(section().querySelector('[role="alert"]')).toBeNull();
-  });
-
-  it("previews the same documents locally again after an agent-built preview went stale, and starts the hand-off over", async () => {
-    const t = withWiki();
-    t.override.agentsList = async () => [{ ...syntheticAgents.claude, installed: true }];
-    const draft = JSON.stringify({ source_id: "s1", rows: [] });
-    t.override.projectWikiImport = async (req) => {
-      if (req.input.action === "apply") throw { code: "OAH_PLAN_STALE", message: "docs/design.md changed after the preview", hint: null };
-      return sampleImportReply(req.project_id, req.input);
-    };
-    await openPage(t);
-    await click(inImport("Find Documents"));
-    await click(inImport("Preview Selected (3)"));
-    await click(inImport("Organize with an agent (optional)"));
-    await click(section().querySelector<HTMLInputElement>('.wiki-import-handoff input[type="radio"]')!);
-    await click(section().querySelector<HTMLInputElement>(".wiki-import-consent input")!);
-    await click(inImport("Prepare Request"));
-    const answer = Array.from(section().querySelectorAll<HTMLTextAreaElement>("textarea")).find((node) => !node.readOnly)!;
-    await type(answer, draft);
-    await click(inImport("Preview the Draft"));
-    expect(section().textContent).toContain("Organized from the agent's pasted draft, checked by OAH.");
-    await click(inImport("Apply to the Wiki"));
-    expect(section().querySelector('[role="alert"]')?.textContent).toContain("The documents or the wiki changed after the preview.");
-    const before = imports(t).length;
-    await click(inImport("Preview Again"));
-    // The old draft is not sent again: the same paths are read locally, without a draft.
-    expect(imports(t)).toHaveLength(before + 1);
-    expect(imports(t).at(-1)).toEqual({ action: "plan", folder: null, paths: ["README.md", "docs/design.md", "notes/meeting.txt"], draft: null });
-    expect(imports(t).filter((input) => input.action === "plan" && input.draft === draft)).toHaveLength(1);
-    expect(section().querySelector('[role="alert"]')).toBeNull();
-    expect(section().textContent).toContain("Organized locally on this computer.");
-    // The old request, pasted draft and scope acknowledgement are cleared; the agent can be asked again.
-    expect(section().querySelector("textarea")).toBeNull();
-    expect(section().querySelector<HTMLInputElement>(".wiki-import-consent input")?.checked).toBe(false);
-    expect(inImport("Prepare Request").getAttribute("aria-disabled")).toBe("true");
+    await click(inImport("Integrate Selected (1)"));
+    expect(section().textContent).toContain("Checking which agents can run here…");
+    await click(inImport("Back to Selection"));
+    await emit(() => held.resolve({ project_id: sampleProject.id, action: "options", agents: [{ id: "claude", name: "Claude Code" }], jev: "ready" }));
+    expect(radios()).toHaveLength(0);
+    expect(section().getAttribute("data-wiki-import")).toBe("scanned");
+    t.override.projectWikiImport = async (req) =>
+      req.input.action === "options" ? { project_id: "another-project", action: "options", agents: [{ id: "claude", name: "Claude Code" }], jev: "ready" } : base(req);
+    await click(inImport("Integrate Selected (1)"));
+    expect(alertText()).toContain("The answer was for another project or plan");
+    expect(radios()).toHaveLength(0);
+    expect(startButton().getAttribute("aria-disabled")).toBe("true");
   });
 
   it("keeps a refused folder outside the project local and actionable", async () => {
@@ -287,12 +421,12 @@ describe("Existing-document import (standalone test transport)", () => {
     const alert = section().querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("OAH_WIKI_IMPORT_INVALID");
     expect(alert?.textContent).toContain("choose a document folder inside the project");
-    // The earlier list and its selection stay; nothing was previewed.
+    // The earlier list and its selection stay; nothing was started.
     expect(boxes()).toHaveLength(3);
-    expect(imports(t).some((input) => input.action === "plan")).toBe(false);
+    expect(runs(t)).toEqual([]);
   });
 
-  it("ignores an answer for another project and a preview superseded by Back", async () => {
+  it("ignores a scan answer for another project and a late scan after closing", async () => {
     const t = withWiki();
     const held = deferred<WikiImportReply>();
     t.override.projectWikiImport = async (req) => {
@@ -301,89 +435,16 @@ describe("Existing-document import (standalone test transport)", () => {
     };
     await openPage(t);
     await click(inImport("Find Documents"));
-    expect(section().querySelector('[role="alert"]')?.textContent).toContain("The answer was for another project or plan");
+    expect(alertText()).toContain("The answer was for another project or plan");
     expect(boxes()).toHaveLength(0);
-
-    t.override.projectWikiImport = async (req) => (req.input.action === "plan" && !req.input.draft ? held.promise : sampleImportReply(req.project_id, req.input));
+    t.override.projectWikiImport = async () => held.promise;
     await click(inImport("Find Again"));
-    expect(boxes()).toHaveLength(3);
-    await click(inImport("Preview Selected (3)"));
-    // Closing the import while a preview is read drops the late answer.
     await click(inImport("Close Import"));
-    await emit(() => held.resolve(sampleImportReply(sampleProject.id, { action: "plan", paths: ["README.md"] })));
-    expect(section().querySelector(".wiki-import-preview")).toBeNull();
+    await emit(() => held.resolve(sampleImportReply(sampleProject.id, { action: "scan", folder: null })));
     expect(section().querySelector(".wiki-import-body")).toBeNull();
   });
-
-  it("prepares a text-only request for a signed-in agent and previews its grouped draft before applying exactly that draft", async () => {
-    const t = withWiki();
-    const signedIn: AgentStatusDto = { ...syntheticAgents.claude, installed: true };
-    const signedOut: AgentStatusDto = { ...syntheticAgents.codex, installed: true, sign_in: "signed-out" };
-    t.override.agentsList = async () => [signedIn, signedOut];
-    const draft = JSON.stringify({ source_id: "s1", rows: [] });
-    t.override.projectWikiImport = async (req: WorkflowProjectReq<WikiImportInput>) => {
-      const reply = sampleImportReply(req.project_id, req.input);
-      if (reply.action === "plan" && req.input.action === "plan" && req.input.draft) {
-        if (req.input.draft === "not json") throw { code: "OAH_WIKI_IMPORT_INVALID", message: "the draft is not one JSON object", hint: null };
-        return {
-          ...reply,
-          rows: req.input.paths.map((path) => sampleImportRow(path, path.endsWith(".txt") ? "Meetings" : "Design")),
-        };
-      }
-      return reply;
-    };
-    await openPage(t);
-    await click(inImport("Find Documents"));
-    await click(inImport("Preview Selected (3)"));
-    const local = imports(t)[1]!;
-    const localPlan = sampleImportReply(sampleProject.id, local);
-    const agentCalls = t.calls.filter((call) => call === "agents_list").length;
-    await click(inImport("Organize with an agent (optional)"));
-    expect(t.calls.filter((call) => call === "agents_list").length).toBe(agentCalls + 1);
-    expect(section().textContent).toContain("OAH sends nothing and starts no agent.");
-    // Only installed, signed-in agents can be chosen.
-    const radios = Array.from(section().querySelectorAll<HTMLInputElement>('.wiki-import-handoff input[type="radio"]'));
-    expect(radios.map((radio) => radio.parentElement?.textContent?.trim())).toEqual([signedIn.name]);
-    await click(radios[0]!);
-    await click(inImport("Prepare Request"));
-    expect(imports(t)).toHaveLength(2);
-    await click(section().querySelector<HTMLInputElement>(".wiki-import-consent input")!);
-    await click(inImport("Prepare Request"));
-    expect(imports(t)[2]).toEqual({
-      action: "agent-request",
-      folder: null,
-      paths: ["README.md", "docs/design.md", "notes/meeting.txt"],
-      plan_id: localPlan.action === "plan" ? localPlan.plan_id : "",
-      agent: "claude",
-      approved: true,
-    });
-    expect(section().querySelector<HTMLTextAreaElement>("textarea[readonly]")?.value).toBe("Organize 3 excerpts. Reply with JSON.");
-    // A broken draft keeps the selection and offers both ways on.
-    const answer = Array.from(section().querySelectorAll<HTMLTextAreaElement>("textarea")).find((node) => !node.readOnly)!;
-    await type(answer, "not json");
-    await click(inImport("Preview the Draft"));
-    expect(section().querySelector('[role="alert"]')?.textContent).toContain("The pasted draft could not be used. Your selection is kept.");
-    expect(inImport("Try the Draft Again")).toBeTruthy();
-    expect(inImport("Use Local Organization")).toBeTruthy();
-    await type(answer, draft);
-    await click(inImport("Try the Draft Again"));
-    expect(imports(t).at(-1)).toEqual({ action: "plan", folder: null, paths: ["README.md", "docs/design.md", "notes/meeting.txt"], draft });
-    expect(Array.from(section().querySelectorAll(".wiki-import-group h4")).map((node) => node.textContent)).toEqual(["Design", "Meetings"]);
-    expect(section().textContent).toContain("Organized from the agent's pasted draft, checked by OAH.");
-    const draftPlan = sampleImportReply(sampleProject.id, imports(t).at(-1)!);
-    await click(inImport("Apply to the Wiki"));
-    expect(imports(t).at(-1)).toEqual({
-      action: "apply",
-      folder: null,
-      paths: ["README.md", "docs/design.md", "notes/meeting.txt"],
-      draft,
-      plan_id: draftPlan.action === "plan" ? draftPlan.plan_id : "",
-      approved: true,
-    });
-    // Nothing was ever rendered as markup: the summaries and the request are text.
-    expect(section().querySelector("script, iframe")).toBeNull();
-  });
 });
+
 
 describe("Impact Map facts (standalone test transport)", () => {
   function heldMaps(t: FakeTransport) {

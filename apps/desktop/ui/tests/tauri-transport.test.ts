@@ -107,6 +107,29 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(t.projectWikiImport(scan)).rejects.toEqual({ code: "OAH_WIKI_IMPORT_INVALID", message: "no", hint: null });
   });
 
+  it("asks project_wiki_import for options and starts start_project_wiki_import on the standard task channel", async () => {
+    const t = createTauriTransport();
+    const options = { project_id: "p1", action: "options", agents: [{ id: "claude", name: "Claude Code" }], jev: "ready" };
+    invoke.mockResolvedValue(options);
+    const ask = { project_id: "p1", input: { action: "options" as const } };
+    expect(await t.projectWikiImport(ask)).toEqual(options);
+    expect(invoke.mock.calls).toEqual([["project_wiki_import", { req: ask }]]);
+    invoke.mockReset();
+    invoke.mockResolvedValue("task-9");
+    const received: unknown[] = [];
+    const run = { project_id: "p1", input: { folder: null, paths: ["README.md", "docs/a.md"], agent: "claude" as const, approved: true } };
+    expect(await t.startProjectWikiImport(run, (event) => received.push(event))).toBe("task-9");
+    const [command, args] = invoke.mock.calls[0]!;
+    expect(command).toBe("start_project_wiki_import");
+    expect(args.req).toEqual(run);
+    expect(args.onEvent).toBeInstanceOf(FakeChannel);
+    args.onEvent.onmessage({ event: "progress", data: { phase: "wiki-read", done: 1, total: 2 } });
+    args.onEvent.onmessage({ event: "cancelled" });
+    expect(received).toEqual([{ event: "progress", data: { phase: "wiki-read", done: 1, total: 2 } }, { event: "cancelled" }]);
+    invoke.mockRejectedValue({ code: "OAH_TASK_BUSY", message: "busy", hint: null });
+    await expect(t.startProjectWikiImport(run, () => undefined)).rejects.toEqual({ code: "OAH_TASK_BUSY", message: "busy", hint: null });
+  });
+
   it("calls the exact M1-S1 command names with a single req argument", async () => {
     invoke.mockResolvedValue(null);
     const t = createTauriTransport();

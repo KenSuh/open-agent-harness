@@ -72,7 +72,11 @@ interface Scenario {
   ranking?: "live" | "stale" | "unavailable" | "loading";
   pluginChecks?: "answer" | "hold" | "fail";
   wiki?: "ready" | "choose";
+  wikiImport?: "finish" | "hold";
 }
+
+const importOpen: Step[] = [...toTools, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
+const importChoice: Step[] = [...importOpen, press("[data-import-integrate]"), press('.wiki-import-agents input[value="claude"]')];
 
 const pasteRepository = fill('.explore input[type="text"]', "https://github.com/example-org/agent-kit");
 
@@ -92,6 +96,15 @@ const SCENARIOS: Record<string, Scenario> = {
     steps: [...toTools, press(".wiki-index-toggle"), shown(".wiki-index-state")],
     focus: ".wiki-index",
   },
+  "wiki-import-select": { opened: true, steps: importOpen, focus: ".wiki-import" },
+  "wiki-import-choice": { opened: true, steps: importChoice, focus: ".wiki-import" },
+  "wiki-import-progress": {
+    opened: true,
+    wikiImport: "hold",
+    steps: [...importChoice, press("[data-import-start]"), shown('.wiki-import-progress[data-phase="wiki-agent"]')],
+    focus: ".wiki-import",
+  },
+  "wiki-import-done": { opened: true, steps: [...importChoice, press("[data-import-start]"), shown(".wiki-import-result")], focus: ".wiki-import" },
   "map-build": { opened: true, map: "noMap", steps: [...toTools, mapAction], focus: ".project-tools" },
   "map-refreshed": {
     opened: true,
@@ -235,6 +248,7 @@ async function run(): Promise<void> {
           ranking: scenario.ranking,
           pluginChecks: scenario.pluginChecks,
           wiki: scenario.wiki,
+          wikiImport: scenario.wikiImport,
           theme,
           language,
         })}

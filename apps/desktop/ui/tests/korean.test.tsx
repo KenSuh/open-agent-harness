@@ -352,6 +352,42 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "other project").toEqual([]);
   });
 
+  it("Project Tools: the document integration's selection, agent choice, progress and result, in Korean", async () => {
+    const t = await korean({ opened: true, wikiImport: "hold" });
+    await page("project-tools");
+    await flush();
+    await press("[data-wiki-import-toggle]");
+    expect(one(".wiki-import [data-import-count]").textContent).toBe("고른 문서: 102개 / 전체 102개");
+    expect(one("[data-import-integrate]").textContent).toBe("고른 문서 통합 (102)");
+    expect(leftInEnglish(one(".wiki-import")), "selection").toEqual([]);
+    await press("[data-import-integrate]");
+    expect(one(".wiki-import-choice h3").textContent).toBe("통합할 에이전트 고르기");
+    expect(one("[data-import-jev]").textContent).toBe("Jev가 참여합니다. 주제를 분류하도록 짧은 발췌를 받습니다.");
+    await press('.wiki-import-agents input[value="codex"]');
+    expect(one("[data-import-confirm]").textContent).toBe(
+      "통합을 시작하면 문서 102개의 짧은 발췌를 Codex에 보내 분석한 뒤 위키 노트를 저장합니다. 원문 문서는 바꾸지 않습니다. Jev도 짧은 발췌를 받습니다.",
+    );
+    expect(leftInEnglish(one(".wiki-import")), "choice").toEqual([]);
+    await press("[data-import-start]");
+    await flush();
+    expect(one(".wiki-import-progress h3").textContent).toBe("에이전트가 분석하는 중");
+    expect(one("[data-import-observed]").textContent).toBe("102개 중 37개");
+    expect(leftInEnglish(one(".wiki-import")), "progress").toEqual([]);
+    expect(t.wikiImportRunRequests[0]!.input.paths).toHaveLength(102);
+    await unmount();
+    await korean({ opened: true });
+    await page("project-tools");
+    await flush();
+    await press("[data-wiki-import-toggle]");
+    await press("[data-import-integrate]");
+    await press('.wiki-import-agents input[value="claude"]');
+    await press("[data-import-start]");
+    await flush();
+    expect(one(".wiki-import-result h3").textContent).toBe("통합한 문서: 102개");
+    expect(one("[data-import-jev-result]").textContent).toBe("Jev가 발췌를 분류했습니다.");
+    expect(leftInEnglish(one(".wiki-import")), "result").toEqual([]);
+  });
+
   it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {
     await korean({ opened: true });
     await press('.roster-item[data-agent="claude"]');

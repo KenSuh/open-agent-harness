@@ -581,6 +581,7 @@ export interface ImpactGraphSummaryDto {
  */
 export type WikiImportInput =
   | { action: "scan"; folder?: string | null }
+  | { action: "options" }
   | { action: "plan"; folder?: string | null; paths: string[]; draft?: string | null }
   | { action: "agent-request"; folder?: string | null; paths: string[]; plan_id: string; agent: AgentId; approved: boolean }
   | { action: "apply"; folder?: string | null; paths: string[]; draft?: string | null; plan_id: string; approved: boolean };
@@ -612,12 +613,42 @@ export type WikiImportPlanReply = {
 export type WikiImportAgentReply = { action: "agent-request"; agent: AgentId; prompt: string };
 export type WikiImportApplyReply = { action: "apply"; note_path: string; index_path: string; count: number; changed: boolean };
 
+/** Jev for this project: `ready` takes part in an approved run, `off` and `unavailable` receive nothing. */
+export type WikiImportJev = "ready" | "off" | "unavailable";
+/** The agents this installation can actually run for an integration (configured, installed, signed in, with a background adapter), and Jev. */
+export type WikiImportOptionsReply = { action: "options"; agents: { id: AgentId; name: string }[]; jev: WikiImportJev };
+
 export type WikiImportReply = { project_id: string } & (
   | WikiImportScanReply
+  | WikiImportOptionsReply
   | WikiImportPlanReply
   | WikiImportAgentReply
   | WikiImportApplyReply
 );
+
+/**
+ * Background integration: `start_project_wiki_import` with the standard task channel. Takes
+ * `WorkflowProjectReq<WikiImportRunReq>`; `approved` is the person's Start Integration, which also covers Jev when it is ready.
+ */
+export interface WikiImportRunReq {
+  folder: string | null;
+  paths: readonly string[];
+  agent: AgentId;
+  approved: boolean;
+}
+
+/** Progress phases of an integration run, in `Progress.phase`. */
+export type WikiImportPhase = "wiki-read" | "wiki-agent" | "wiki-jev" | "wiki-write";
+
+/** The finished run: the documents processed, the managed notes written or kept, and whether Jev took part. */
+export interface WikiImportRunDto {
+  project_id: string;
+  documents: number;
+  notes: string[];
+  index_path: string;
+  jev: "used" | "off" | "unavailable";
+  changed: boolean;
+}
 
 /**
  * Project tool settings: `project_tools_plan` and `project_tools_apply` (core `config::tools`).

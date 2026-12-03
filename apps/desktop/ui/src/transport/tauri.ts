@@ -36,6 +36,7 @@ import type {
   WikiSearchDto,
   WikiIndexReply,
   WikiImportReply,
+  WikiImportRunDto,
   WorkflowDto,
 } from "../contract";
 import type { JevDeviceReply, JevReply } from "../jevContract";
@@ -116,6 +117,11 @@ export function createTauriTransport(): Transport {
     },
     projectWikiSearch: (req) => call<WikiSearchDto>("project_wiki_search", req),
     projectWikiImport: (req) => call<WikiImportReply>("project_wiki_import", req),
+    startProjectWikiImport(req, onEvent) {
+      const channel = new Channel<TaskEvent<WikiImportRunDto>>();
+      channel.onmessage = onEvent;
+      return call<TaskId>("start_project_wiki_import", req, { onEvent: channel });
+    },
     projectJevAction: (req) => call<JevReply>("project_jev_action", req),
     deviceJevAction: (input) => call<JevDeviceReply>("device_jev_action", input),
     startWikiIndex(req, onEvent) {

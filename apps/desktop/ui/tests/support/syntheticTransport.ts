@@ -40,7 +40,12 @@ export interface SyntheticCase {
   pluginChecks?: "answer" | "hold" | "fail";
   /** What the wiki overview finds: a wiki in use, or two folders to choose between. */
   wiki?: "ready" | "choose";
+  /** How a started document integration goes: it finishes, or holds at the agent step. */
+  wikiImport?: "finish" | "hold";
 }
+
+/** 102 made-up documents of the synthetic project, in two folders. */
+export const syntheticImportPaths = Array.from({ length: 102 }, (_, index) => `${index % 3 ? "docs" : "notes"}/topic-${String(index + 1).padStart(3, "0")}.md`);
 
 export function createSyntheticTransport({
   opened,
@@ -51,6 +56,7 @@ export function createSyntheticTransport({
   ranking = "live",
   pluginChecks = "answer",
   wiki = "ready",
+  wikiImport = "finish",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   // The picker answers with the other work tree of the same made-up project.
@@ -96,6 +102,32 @@ export function createSyntheticTransport({
   t.override.projectToolsStatus = async (req) => ({ ...syntheticTools[map], project_id: req.project_id });
   t.override.projectWikiOverview = async (req) => ({ ...(wiki === "choose" ? syntheticWikiChoice : syntheticWikiOverview), project_id: req.project_id });
   t.override.projectWikiSearch = async (req) => ({ ...syntheticWikiSearch, project_id: req.project_id });
+  // Document integration: a complete list of 102 names, two runnable agents with Jev ready, and a run that reports real phases.
+  t.override.projectWikiImport = async (req) => {
+    if (req.input.action === "scan") {
+      const folder = req.input.folder ?? null;
+      const paths = folder ? syntheticImportPaths.filter((path) => path.startsWith(`${folder}/`)) : syntheticImportPaths;
+      return { project_id: req.project_id, action: "scan", folder, paths, truncated: false, batch_limit: 24, needs_selection: paths.length > 24 };
+    }
+    if (req.input.action === "options") {
+      return { project_id: req.project_id, action: "options", agents: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }], jev: "ready" };
+    }
+    throw { code: "UI_SYNTHETIC", message: "Not part of the synthetic integration.", hint: null };
+  };
+  t.override.startProjectWikiImport = async (req, onEvent) => {
+    const total = req.input.paths.length;
+    queueMicrotask(() => {
+      onEvent({ event: "progress", data: { phase: "wiki-read", done: total, total } });
+      onEvent({ event: "progress", data: { phase: "wiki-agent", done: Math.min(37, total), total } });
+      if (wikiImport === "hold") return;
+      onEvent({ event: "progress", data: { phase: "wiki-write", done: 2, total: 2 } });
+      onEvent({
+        event: "done",
+        data: { project_id: req.project_id, documents: total, notes: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"], index_path: "docs/wiki/index.md", jev: "used", changed: true },
+      });
+    });
+    return "wiki-import";
+  };
   t.override.startWikiIndex = async (req, onEvent) => {
     const data = { ...syntheticWikiIndexStatus, project_id: req.project_id, action: req.input.action };
     queueMicrotask(() => onEvent({ event: "done", data }));

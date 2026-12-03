@@ -44,6 +44,8 @@ import type {
   WikiImportInput,
   WikiImportReply,
   WikiImportRow,
+  WikiImportRunDto,
+  WikiImportRunReq,
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
@@ -141,6 +143,8 @@ export function sampleImportReply(project_id: string, input: WikiImportInput): W
         rows: input.paths.map((path) => sampleImportRow(path)),
         already_imported: false,
       };
+    case "options":
+      return { project_id, action: "options", agents: [{ id: "claude", name: "Claude Code" }], jev: "off" };
     case "agent-request":
       return { project_id, action: "agent-request", agent: input.agent, prompt: `Organize ${input.paths.length} excerpts. Reply with JSON.` };
     case "apply":
@@ -309,6 +313,10 @@ export interface FakeTransport extends Transport {
   wikiSearchRequests: WorkflowProjectReq<WikiSearchReq>[];
   /** Every `project_wiki_import` request, in order. */
   wikiImportRequests: WorkflowProjectReq<WikiImportInput>[];
+  /** Every `start_project_wiki_import` request, in order. */
+  wikiImportRunRequests: WorkflowProjectReq<WikiImportRunReq>[];
+  /** Sends an event to the channel of the integration start at `index` (default: the newest). */
+  emitWikiImportRun(event: TaskEvent<WikiImportRunDto>, index?: number): void;
   /** Sends an event to the channel of the wiki apply start at `index` (default: the newest). */
   emitWikiApply(event: TaskEvent<WikiApplyDto>, index?: number): void;
   /** Sends an event to the channel of the review start at `index` (default: the newest). */
@@ -449,6 +457,7 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     );
   };
   const wikiSinks: Array<(event: TaskEvent<WikiApplyDto>) => void> = [];
+  const importRunSinks: Array<(event: TaskEvent<WikiImportRunDto>) => void> = [];
   let probeCount = 0;
   const wikiIndexSinks: ((event: TaskEvent<WikiIndexReply>) => void)[] = [];
   const fake: FakeTransport = {
@@ -741,6 +750,15 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       fake.wikiImportRequests.push(req);
       return fake.override.projectWikiImport ? fake.override.projectWikiImport(req) : sampleImportReply(req.project_id, req.input);
     },
+    wikiImportRunRequests: [],
+    async startProjectWikiImport(req, onEvent) {
+      fake.calls.push("start_project_wiki_import");
+      fake.wikiImportRunRequests.push(req);
+      importRunSinks.push(onEvent);
+      if (fake.override.startProjectWikiImport) return fake.override.startProjectWikiImport(req, onEvent);
+      return `wiki-import-${importRunSinks.length}`;
+    },
+    emitWikiImportRun: (event, index = importRunSinks.length - 1) => importRunSinks[index]?.(event),
     async projectWikiSearch(req) {
       fake.calls.push("project_wiki_search");
       fake.wikiSearchRequests.push(req);

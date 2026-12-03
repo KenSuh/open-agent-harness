@@ -56,6 +56,8 @@ import type {
   WikiIndexReply,
   WikiImportInput,
   WikiImportReply,
+  WikiImportRunDto,
+  WikiImportRunReq,
   WorkflowDto,
   WorkflowProjectReq,
 } from "../contract";
@@ -133,6 +135,11 @@ export interface Transport {
    * text), prepare a text request for a chosen agent (nothing is sent), or write the previewed note once approved.
    */
   projectWikiImport(req: WorkflowProjectReq<WikiImportInput>): Promise<WikiImportReply>;
+  /** Starts the approved background integration of the chosen documents with one runnable agent; `taskCancel` stops it. */
+  startProjectWikiImport(
+    req: WorkflowProjectReq<WikiImportRunReq>,
+    onEvent: (event: TaskEvent<WikiImportRunDto>) => void,
+  ): Promise<TaskId>;
   /** One Jev action of one project (consent, device key, connection check). Only a `store-key` input carries a key; no answer can. */
   projectJevAction(req: JevActionReq): Promise<JevReply>;
   deviceJevAction(input: JevDeviceInput): Promise<JevDeviceReply>;
