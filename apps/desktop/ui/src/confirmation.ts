@@ -195,11 +195,16 @@ export function confirmUserInstall(
   );
 }
 
-/** Where an update check starts: the selected project and the exact receipt the newest inventory read showed at that folder. */
+/**
+ * Where an update check starts: the owning place (the selected project, or the engine's user skills folder) and the exact
+ * receipt it showed: for a project folder the one the newest inventory read observed there, for a user folder the row's own.
+ */
 export interface UpdateBasis {
   readonly key: string;
   readonly destination: string;
-  readonly selection: Selection;
+  readonly place: Place;
+  /** The project selection the check started under; a user folder's identity does not depend on it. */
+  readonly generation: number;
   readonly engine: ProjectSkillEngine;
   readonly name: string;
   readonly folder: string;
@@ -216,17 +221,55 @@ export function isManagedProjectSkill(row: InstalledSkillDto): row is ManagedPro
   return row.scope === "project" && (row.engine === "claude" || row.engine === "codex") && row.managed !== undefined;
 }
 
-/** `null` unless the row is a managed project copy whose receipt is the one last observed at its folder. */
-export function updateBasis(selection: Selection, row: InstalledSkillDto, observed: Acquired | undefined): UpdateBasis | null {
-  if (!isManagedProjectSkill(row) || !observed?.acquisition || !sameAcquisition(observed.acquisition, row.managed)) {
+/** A copy in an engine's user skills folder that core reported with a verified OAH receipt. */
+export type ManagedUserSkill = InstalledSkillDto & {
+  readonly scope: "user";
+  readonly engine: ProjectSkillEngine;
+  readonly managed: ManagedSkillDto;
+};
+
+export type ManagedSkill = ManagedProjectSkill | ManagedUserSkill;
+
+/** A managed copy in either place; a row without a receipt (a plugin's or a hand-made copy) is never one. */
+export function isManagedSkill(row: InstalledSkillDto): row is ManagedSkill {
+  return (row.scope === "project" || row.scope === "user") && (row.engine === "claude" || row.engine === "codex") && row.managed !== undefined;
+}
+
+/**
+ * `null` unless the row is a managed copy: a project copy whose receipt is the one last observed at its folder of the
+ * open project, or a user copy, whose receipt is the row's own (core checks it again as the expected review).
+ */
+export function updateBasis(
+  selection: { readonly project: string | null; readonly generation: number },
+  row: InstalledSkillDto,
+  observed: Acquired | undefined,
+): UpdateBasis | null {
+  if (!isManagedSkill(row)) return null;
+  if (row.scope === "user") {
+    const acquisition = acquisitionOf(row.managed)!;
+    const acquired = { acquisition, revision: 0 };
+    return {
+      key: JSON.stringify(["user", row.engine, row.name, acquiredKey(acquired)]),
+      destination: userWriteKey(row.engine, row.name),
+      place: { scope: "user", project: null },
+      generation: selection.generation,
+      engine: row.engine,
+      name: row.name,
+      folder: row.location,
+      acquired,
+    };
+  }
+  const { project } = selection;
+  if (project === null || !observed?.acquisition || !sameAcquisition(observed.acquisition, row.managed)) {
     return null;
   }
   const { acquisition } = observed;
   const acquired = { acquisition, revision: observed.revision };
   return {
-    key: JSON.stringify([selection.project, selection.generation, row.engine, row.name, acquiredKey(acquired)]),
-    destination: writeKey(selection.project, row.engine, row.name),
-    selection,
+    key: JSON.stringify([project, selection.generation, row.engine, row.name, acquiredKey(acquired)]),
+    destination: writeKey(project, row.engine, row.name),
+    place: { scope: "project", project },
+    generation: selection.generation,
     engine: row.engine,
     name: row.name,
     folder: row.location,
@@ -260,9 +303,9 @@ export function judgeUpdate(basis: UpdateBasis, result: ReviewResultDto): Update
   return {
     kind: "reviewed",
     confirmation: confirmation(
-      { scope: "project", project: basis.selection.project },
+      basis.place,
       {
-        generation: basis.selection.generation,
+        generation: basis.generation,
         engine: basis.engine,
         name: basis.name,
         operation: "update",

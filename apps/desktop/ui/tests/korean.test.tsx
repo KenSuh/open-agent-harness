@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { BannerDto, ReviewResultDto } from "../src/contract";
+import type { PluginApplyDto } from "../src/pluginContract";
 import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createSyntheticTransport, type SyntheticCase } from "./support/syntheticTransport";
 
@@ -173,6 +174,36 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one('[data-plugin="ponytail@ponytail"] [data-enabled]').textContent).toBe("○ 꺼짐");
     expect(one("[data-outcome]").textContent).toContain("Codex가 변경을 적용했습니다.");
     expect(leftInEnglish(content()), "applied").toEqual([]);
+  });
+
+  it("Claude Code's plugin update outcomes after a marketplace refresh, in Korean", async () => {
+    const t = await korean({ opened: true });
+    await page("plugins");
+    // Each sentence core sends after a confirmed update, with the status it goes with, and its Korean text.
+    const outcomes: [PluginApplyDto, string][] = [
+      [{ status: "error", message: "Claude Code could not refresh this plugin's marketplace. No plugin update was attempted." },
+        "Claude Code가 이 플러그인의 마켓플레이스를 새로 고치지 못했습니다. 플러그인 업데이트는 시도하지 않았습니다."],
+      [{ status: "unchanged", message: "Claude Code reports this plugin is already up to date in the refreshed marketplace." },
+        "Claude Code가 새로 고친 마켓플레이스 기준으로 이 플러그인이 이미 최신이라고 알렸습니다."],
+      [{ status: "applied", message: "Restart Claude Code to use the updated plugin in open sessions." },
+        "열려 있는 세션에서 업데이트된 플러그인을 쓰려면 Claude Code를 다시 시작하세요."],
+      [{ status: "error", message: "Claude Code reported an update, but OAH could not verify a new installed version or revision." },
+        "Claude Code가 업데이트했다고 알렸지만 OAH가 새로 설치된 버전이나 리비전을 확인하지 못했습니다."],
+    ];
+    for (const [answer, korean] of outcomes) {
+      t.override.pluginApply = async () => answer;
+      await press('.plugins [data-agent="claude"]');
+      await press('[data-plugin="review-helper@example-market"] [data-action="update"]');
+      await press(".plugin-confirm .tool-save");
+      const outcome = one("[data-outcome]");
+      expect(outcome.dataset.outcome).toBe(answer.status);
+      expect(outcome.querySelector(".muted")?.textContent).toBe(korean);
+      expect(outcome.querySelector('[lang="en"]'), korean).toBeNull();
+      expect(leftInEnglish(content()), korean).toEqual([]);
+    }
+    expect(t.pluginApplyRequests.map((req) => [req.agent, req.id, req.action])).toEqual(
+      outcomes.map(() => ["claude", "review-helper@example-market", "update"]),
+    );
   });
 
   it("Team Workflow, with the Gemini sign-in help", async () => {

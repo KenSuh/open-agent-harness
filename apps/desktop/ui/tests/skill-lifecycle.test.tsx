@@ -294,10 +294,12 @@ const named = (result: ReviewResultDto, name: string, path: string): ReviewResul
 });
 
 describe("Installed update", () => {
-  it("offers a check only for managed project rows, using that receipt's repo and path", async () => {
+  it("offers a check only for managed rows, project and user alike, using that receipt's repo and path", async () => {
     const { t } = await installedApp();
     expect(document.querySelectorAll("button").length).toBeGreaterThan(0);
-    expect(Array.from(document.querySelectorAll("button")).filter((b) => b.textContent === "Check for update")).toHaveLength(1);
+    // The hand-made project copy has no receipt; the managed user copy now has its own check.
+    const checks = Array.from(document.querySelectorAll("button")).filter((b) => b.textContent === "Check for update");
+    expect(checks.map((b) => b.closest("li")?.querySelector("code")?.textContent)).toEqual([tidy.location, "~/.agents/skills/user-tidy"]);
     expect(document.body.textContent).toContain("hand-made");
     expect(document.body.textContent).toContain("user-tidy");
     await click(button("Check for update"));
@@ -405,6 +407,115 @@ describe("Installed update", () => {
     await click(apply);
     await act(async () => apply.click());
     expect(t.applyRequests).toHaveLength(1);
+    await emit(() => pending.resolve({ status: "updated", review_id: "rec-new" }));
+  });
+});
+
+const userReceipt = { review_id: "rec-user-old", snapshot_id: "snap-user", repo: "example/skills", path: "skills/tidy" };
+const userTidy = { name: "tidy", engine: "claude", scope: "user", location: "~/.claude/skills/tidy", managed: userReceipt } satisfies InstalledSkillDto;
+const userUpdated = { ...userTidy, managed: { ...userReceipt, review_id: record.id, snapshot_id: record.source.snapshot } };
+// A plugin-supplied or hand-made copy in the same user folder: no verified OAH receipt, so no update from here.
+const foreign = { name: "plugin-helper", engine: "claude", scope: "user", location: "~/.claude/skills/plugin-helper" } satisfies InstalledSkillDto;
+
+async function userApp(project: ProjectDto | null, first: InstalledSkillDto[]) {
+  const t = createFakeTransport({ project });
+  t.agents = [agent("claude"), agent("codex")];
+  let inventory = first;
+  t.override.skillsInstalled = async () => inventory;
+  await mount(<App transport={t} />);
+  await click(button("Skill Management"));
+  return { t, setInventory: (next: InstalledSkillDto[]) => (inventory = next) };
+}
+
+const rowOf = (location: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>(".installed-list li")).find((li) => li.querySelector("code")?.textContent === location) ?? null;
+const inRow = (location: string, label: string) => {
+  const found = Array.from(rowOf(location)?.querySelectorAll("button") ?? []).find((node) => node.textContent?.trim() === label);
+  if (!found) throw new Error(`${label} not found in ${location}`);
+  return found;
+};
+
+describe("Installed user update", () => {
+  it("checks a managed user copy with no project open, fetching its receipt's source under the user policy, and sends the user receipt only on confirmation", async () => {
+    const { t, setInventory } = await userApp(null, [userTidy, foreign]);
+    expect(document.querySelector(".installed-controls")?.textContent).toContain("Showing user skills.");
+    expect(Array.from(document.querySelectorAll("button")).filter((b) => b.textContent === "Check for update")).toHaveLength(1);
+    expect(rowOf(foreign.location)?.querySelector(".managed-update")).toBeNull();
+
+    await click(inRow(userTidy.location, "Check for update"));
+    expect(t.reviewRequests).toEqual([{ spec: { repo: "example/skills", path: "skills/tidy" }, scope: "user" }]);
+    await emit(() => t.emitReview({ event: "done", data: pass }));
+    expect(rowOf(userTidy.location)?.querySelector('[aria-label="New revision reviewed"]')).not.toBeNull();
+    expect(t.userApplyRequests).toHaveLength(0);
+    expect(t.applyRequests).toHaveLength(0);
+
+    const reads = t.calls.filter((c) => c === "skills_installed").length;
+    setInventory([userUpdated, foreign]);
+    await click(inRow(userTidy.location, "Apply update"));
+    expect(t.userApplyRequests).toEqual([
+      { engine: "claude", review_id: "rec-new", expected_review_id: "rec-user-old", acknowledge_warnings: false },
+    ]);
+    expect(t.applyRequests).toHaveLength(0);
+    expect(t.calls.filter((c) => c === "skills_installed").length).toBeGreaterThan(reads);
+    expect(document.querySelector(".toast")?.textContent).toContain("Updated tidy");
+    expect(rowOf(userTidy.location)?.querySelector('[role="status"]')?.textContent).toBe("Updated.");
+  });
+
+  it("reports a current user copy as up to date and shows check and apply failures without writing", async () => {
+    const { t } = await userApp(null, [userTidy]);
+    await click(button("Check for update"));
+    await emit(() => t.emitReview({ event: "done", data: { ...pass, record: { ...record, id: "rec-user-old" }, unchanged: true } }));
+    expect(rowOf(userTidy.location)?.querySelector('[role="status"]')?.textContent).toContain("Up to date");
+    expect(byText("button", "Apply update")).toBeNull();
+
+    await click(button("Check for update"));
+    await emit(() => t.emitReview({ event: "failed", data: { code: "OAH_NETWORK", message: "Offline.", hint: null } }));
+    expect(alertText()).toContain("OAH_NETWORK");
+    expect(t.userApplyRequests).toHaveLength(0);
+
+    await check(t, warn);
+    expect(button("Apply update").disabled).toBe(true);
+    await click(document.querySelector<HTMLInputElement>('.managed-update input[type="checkbox"]')!);
+    t.override.applyUserSkill = async () => {
+      throw { code: "OAH_SKILL_INSTALL_BLOCKED", message: "This review used another license list than your user skills.", hint: null };
+    };
+    await click(button("Apply update"));
+    expect(t.userApplyRequests).toEqual([
+      { engine: "claude", review_id: "rec-new", expected_review_id: "rec-user-old", acknowledge_warnings: true },
+    ]);
+    expect(alertText()).toContain("OAH_SKILL_INSTALL_BLOCKED");
+    expect(document.querySelector(".toast")).toBeNull();
+    expect(button("Apply update").disabled).toBe(false);
+  });
+
+  it("keeps a same-name user copy and project copy on their own scope, receipt, request and write lock", async () => {
+    const { t } = await userApp(sampleProject, [tidy, userTidy]);
+    expect(Array.from(document.querySelectorAll("button")).filter((b) => b.textContent === "Check for update")).toHaveLength(2);
+
+    await click(inRow(userTidy.location, "Check for update"));
+    await emit(() => t.emitReview({ event: "done", data: pass }));
+    expect(rowOf(tidy.location)?.querySelector('[aria-label="New revision reviewed"]')).toBeNull();
+    const pending = deferred<ApplyProjectSkillDto>();
+    t.override.applyUserSkill = () => pending.promise;
+    await click(inRow(userTidy.location, "Apply update"));
+    await act(async () => inRow(userTidy.location, "Applying…").click());
+    expect(t.userApplyRequests).toEqual([
+      { engine: "claude", review_id: "rec-new", expected_review_id: "rec-user-old", acknowledge_warnings: false },
+    ]);
+    // The project copy of the same name has its own slot: its check is free while the user write runs.
+    expect(inRow(tidy.location, "Check for update").disabled).toBe(false);
+
+    await click(inRow(tidy.location, "Check for update"));
+    expect(t.reviewRequests).toEqual([
+      { spec: { repo: "example/skills", path: "skills/tidy" }, scope: "user" },
+      { spec: { repo: "example/skills", path: "skills/tidy" } },
+    ]);
+    await emit(() => t.emitReview({ event: "done", data: pass }));
+    await click(inRow(tidy.location, "Apply update"));
+    expect(t.applyRequests).toEqual([
+      { project: sampleProject.id, engine: "claude", review_id: "rec-new", expected_review_id: "rec-old", acknowledge_warnings: false },
+    ]);
+    expect(t.userApplyRequests).toHaveLength(1);
     await emit(() => pending.resolve({ status: "updated", review_id: "rec-new" }));
   });
 });

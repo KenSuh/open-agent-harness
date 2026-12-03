@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AgentId, AgentStatusDto, ErrorDto, InstalledSkillDto, ReviewResultDto } from "./contract";
-import { isManagedProjectSkill, judgeUpdate, updateBasis, writeKey, type ManagedProjectSkill, type UpdateBasis, type UpdateVerdict } from "./confirmation";
+import { isManagedSkill, judgeUpdate, updateBasis, userWriteKey, writeKey, type ManagedSkill, type UpdateBasis, type UpdateVerdict } from "./confirmation";
 import { HEADLINE, Reason, SourceFacts, WarningList } from "./explore";
 import { InstalledSkillActions } from "./installedManagement";
 import { reviewOnce } from "./reviewOnce";
@@ -61,7 +61,7 @@ function updateAnnouncement(
   }
 }
 
-/** Explicit update check for a managed project row; nothing is written until the apply click. */
+/** Explicit update check for a managed project or user row; nothing is written until the apply click. */
 function ManagedUpdate({
   skill,
   project,
@@ -69,8 +69,9 @@ function ManagedUpdate({
   confirmations,
   nameId,
 }: {
-  skill: ManagedProjectSkill;
-  project: string;
+  skill: ManagedSkill;
+  /** The open project; a user row's check and write do not depend on it. */
+  project: string | null;
   transport: Transport;
   confirmations: SkillConfirmations;
   nameId: string;
@@ -79,8 +80,9 @@ function ManagedUpdate({
   const running = useRef<string | null>(null); // basis key of the check in flight
   const tokens = useRef(0);
   const { generation } = confirmations.selection;
-  const destination = writeKey(project, skill.engine, skill.name);
-  const basis = updateBasis({ project, generation }, skill, confirmations.acquired[destination]);
+  // A user copy's slot never equals a project copy's, so a same-name copy in the other place keeps its own lock and outcome.
+  const destination = skill.scope === "user" ? userWriteKey(skill.engine, skill.name) : writeKey(project ?? "", skill.engine, skill.name);
+  const basis = updateBasis({ project, generation }, skill, skill.scope === "project" ? confirmations.acquired[destination] : undefined);
   // A changed selection or receipt leaves the check behind: it shows nothing and confirms nothing.
   const current: Check = check.phase !== "idle" && basis !== null && check.basis.key === basis.key ? check : IDLE;
   const result = current.phase === "result" ? current.result : null;
@@ -106,8 +108,10 @@ function ManagedUpdate({
       if (running.current === started.key) running.current = null;
       setCheck((previous) => (previous.phase === "checking" && previous.token === token ? next : previous));
     };
-    // The source is the receipt's own repository and folder, fixed when the check starts.
-    reviewOnce(transport, started.acquired.acquisition.repo, started.acquired.acquisition.path).then(
+    // The source is the receipt's own repository and folder, fixed when the check starts. A user copy is reviewed under
+    // the user skills' policy, which core's user install applies, even while a project is open.
+    const { repo, path } = started.acquired.acquisition;
+    reviewOnce(transport, repo, path, started.place.scope === "user" ? "user" : undefined).then(
       (value) => settle({ phase: "result", basis: started, result: value }),
       (error) => settle({ phase: "failed", basis: started, error: toErrorDto(error) }),
     );
@@ -349,7 +353,7 @@ export function InstalledView({
                         </span>
                       </div>
                       <code className="muted">{skill.location}</code>
-                      {project !== null && (selected.id === "all" || selected.id === skill.engine) && isManagedProjectSkill(skill) ? (
+                      {(selected.id === "all" || selected.id === skill.engine) && isManagedSkill(skill) && (skill.scope === "user" || project !== null) ? (
                         <ManagedUpdate skill={skill} project={project} transport={transport} confirmations={confirmations} nameId={nameId} />
                       ) : null}
                       <InstalledSkillActions key={generation} target={{ project, location: skill.location }}

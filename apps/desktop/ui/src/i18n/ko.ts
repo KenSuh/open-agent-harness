@@ -1260,6 +1260,11 @@ export const ko = {
   "{agent} does not support this action through OAH. Nothing was changed.": "{agent}는 OAH를 통한 이 작업을 지원하지 않습니다. 아무것도 바뀌지 않았습니다.",
   "{agent} cannot be asked right now. Nothing was changed.": "지금은 {agent}에 요청할 수 없습니다. 아무것도 바뀌지 않았습니다.",
   "{agent} reported an error. Check the plugin list below.": "{agent}가 오류를 알렸습니다. 아래 플러그인 목록을 확인하세요.",
+  // Core's exact sentences after a confirmed Claude Code plugin update, which first refreshes that plugin's marketplace.
+  "Claude Code could not refresh this plugin's marketplace. No plugin update was attempted.": "Claude Code가 이 플러그인의 마켓플레이스를 새로 고치지 못했습니다. 플러그인 업데이트는 시도하지 않았습니다.",
+  "Claude Code reports this plugin is already up to date in the refreshed marketplace.": "Claude Code가 새로 고친 마켓플레이스 기준으로 이 플러그인이 이미 최신이라고 알렸습니다.",
+  "Restart Claude Code to use the updated plugin in open sessions.": "열려 있는 세션에서 업데이트된 플러그인을 쓰려면 Claude Code를 다시 시작하세요.",
+  "Claude Code reported an update, but OAH could not verify a new installed version or revision.": "Claude Code가 업데이트했다고 알렸지만 OAH가 새로 설치된 버전이나 리비전을 확인하지 못했습니다.",
   "On": "켜짐",
   "Off": "꺼짐",
   "Confirm plugin action": "플러그인 작업 확인",

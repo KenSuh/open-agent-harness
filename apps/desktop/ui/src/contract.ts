@@ -926,6 +926,12 @@ export interface ReviewSpec {
 export interface StartReviewReq {
   spec: ReviewSpec;
   search_name?: string | null;
+  /**
+   * The place whose license policy the review follows. `"user"` is sent only for an update check of a user skills copy,
+   * so that review follows the user skills' policy even with a project open; left out, core keeps its default
+   * (the open project's policy, else the default list).
+   */
+  scope?: "user" | "project";
 }
 
 export type GateResultName = "pass" | "warn" | "block";
