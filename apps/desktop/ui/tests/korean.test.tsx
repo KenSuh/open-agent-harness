@@ -218,7 +218,16 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one("[data-design-explore]").textContent).toBe("외부 스킬 검토");
     expect(one('[data-design-copy="start"]').textContent).toBe("시작 요청 복사");
     expect(one('[data-design-copy="resume"]').textContent).toBe("이어 가기 요청 복사");
-    expect(one('[data-design-request="start"]').textContent).toContain("결정은 한 번에 하나씩 묻고");
+    expect(one('[data-design-request="start"]').textContent).toContain("저에게는 한 번에 한 질문씩 보여 주고");
+    for (const which of ["start", "resume"]) {
+      const request = one('[data-design-request="' + which + '"]').textContent ?? "";
+      expect(request).toContain("이 설계는 매번 Grilling 문답으로 진행해 주세요.");
+      expect(request).toContain("Grilling 방법은 이렇습니다. 결정을 설계 트리로 정리하세요.");
+      expect(request).toContain("문답을 건너뛰거나 문답 없이 진행하지 마세요.");
+    }
+    expect(one('[data-design-request="resume"]').textContent).toContain("아직 열린 결정만 물어 주세요.");
+    expect(one('[data-level="project-design"] > p').textContent).toContain("에이전트는 언제나 grilling 문답으로 진행하고");
+    expect(one("[data-design-extras]").textContent).toBe("grilling 외의 외부 스킬과 참고 자료는 선택 사항입니다. 쓰기 전에 ‘외부 스킬 검토’로 먼저 검토하세요.");
     expect(one('[data-design-request="resume"]').textContent).toContain("`oah design coverage <project> <design> --next`");
     expect(leftInEnglish(design)).toEqual([]);
   });

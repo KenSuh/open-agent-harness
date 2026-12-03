@@ -736,11 +736,12 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     const start = copied[0]!;
     expect(start.split("\n")[0]).toBe("Let's design this whole project before any feature work, one question at a time.");
     for (const part of [
-      "without an interview skill",
-      "local SKILL.md",
+      "Run this design as a Grilling interview every time.",
+      "Use the installed, reviewed `grilling` skill if you have it.",
+      "Grilling method: map the decisions as a design tree",
       "`oah design --help`",
       "`python -m oah design --help`",
-      "Ask me one decision at a time and wait for my answer before the next.",
+      "Show me one question at a time, even when several decisions are open or the skill groups them into a round",
       "roles and access rules (RBAC/ABAC)",
       "`oah design coverage <project> <design> --next`",
       "Never invent a project or design ID: ask me.",
@@ -755,7 +756,8 @@ describe("Team Workflow in two levels: project guided design, then the feature w
 
     await click(document.querySelector<HTMLButtonElement>('[data-design-copy="resume"]')!);
     const resume = copied[1]!;
-    expect(resume).toContain("without an interview skill");
+    expect(resume).toContain("Run this design as a Grilling interview every time.");
+    expect(resume).toContain("Treat the decisions already saved in the design as settled");
     expect(resume).toContain("ask me which one to continue. Never guess an ID.");
     expect(resume).toContain("`oah design show <project> <design>`");
     expect(resume).toContain("`oah design coverage <project> <design> --next`");
@@ -764,6 +766,46 @@ describe("Team Workflow in two levels: project guided design, then the feature w
     // Copying started nothing and asked core for nothing.
     expect(t.calls).toEqual(before);
     expect(t.workflowRequests).toEqual([]);
+  });
+
+  it("requires Grilling in both requests, copied and previewed, for every agent choice, with the method inline and no way around it", async () => {
+    setClipboard({ writeText: async (value: string) => void copied.push(value) });
+    await openWithRoster([rosterAgent("claude", "Claude Code", "cli"), rosterAgent("antigravity", "Antigravity", "ide")]);
+    const method = [
+      "Never skip the interview or go ahead without it.",
+      "do not search for the skill or open an unreviewed copy",
+      "map the decisions as a design tree",
+      "Ask only about decisions whose prerequisites are already settled",
+      "give your recommended answer with each question",
+      "Look up facts yourself in the project files and local tools instead of asking me",
+      "I confirm that we share the same understanding; do not act on it before then.",
+      "Show me one question at a time",
+      "Whenever an `oah design` command says which design records to read or when to save, follow it.",
+    ];
+    for (const choice of ["any", "claude", "antigravity"]) {
+      await pickDesignAgent(choice);
+      copied.length = 0;
+      await click(document.querySelector<HTMLButtonElement>('[data-design-copy="start"]')!);
+      await click(document.querySelector<HTMLButtonElement>('[data-design-copy="resume"]')!);
+      const [start, resume] = copied;
+      const shown = [text('[data-design-request="start"]'), text('[data-design-request="resume"]')];
+      // The copied text and the visible preview are the same text.
+      expect(shown).toEqual([start, resume]);
+      for (const request of [start!, resume!]) {
+        expect(request, choice).toContain("Run this design as a Grilling interview every time.");
+        for (const part of method) expect(request, `${choice}: ${part}`).toContain(part);
+        expect(request).not.toMatch(/without an interview skill|if I choose one|if I have not chosen/);
+      }
+      expect(resume).toContain("rebuild the design tree from them and ask only about what is still open.");
+      // External references stay a separate, optional choice.
+      expect(start).toContain("Optional external references or other reviewed skills are separate from Grilling");
+    }
+    // The page says Grilling is always used, and that other references are optional.
+    const overview = document.querySelector('[data-level="project-design"] > p')?.textContent ?? "";
+    expect(overview).toContain("The agent always runs it as a grilling interview");
+    expect(overview).not.toContain("A reviewed external skill is optional");
+    expect(text(".design-needs")).toContain("The design always uses the grilling interview.");
+    expect(text("[data-design-extras]")).toBe("External skills and references beyond grilling are optional. Review them first with Review external skills.");
   });
 
   it("tells a non-Claude command-line agent where to paste, and says Explore can install for Codex", async () => {

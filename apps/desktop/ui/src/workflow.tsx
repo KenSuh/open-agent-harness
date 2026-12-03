@@ -1225,20 +1225,24 @@ function exploreInstalls(agent: AgentId): agent is ProjectSkillEngine {
   return Object.hasOwn(SKILL_INSTALL_ENGINES, agent);
 }
 
-/** Steps shared by both requests, written once. */
-const STEP_SKILL: MessageId = "Follow a reviewed interview skill if I choose one. Use an installed copy or a reviewed local SKILL.md I point you to. Start or continue without an interview skill if I have not chosen one.";
+/** Steps shared by both requests, written once. Grilling is required every time; its method travels with the request. */
+const STEP_GRILLING: MessageId = "Run this design as a Grilling interview every time. Use the installed, reviewed `grilling` skill if you have it. If you do not, use the Grilling method in the next step as written: do not search for the skill or open an unreviewed copy. Never skip the interview or go ahead without it.";
+const STEP_GRILLING_METHOD: MessageId = "Grilling method: map the decisions as a design tree, where each decision branches into the decisions that depend on it. Ask only about decisions whose prerequisites are already settled, and give your recommended answer with each question, worded so that \"yes\" accepts it. Look up facts yourself in the project files and local tools instead of asking me; the decisions are mine. Recompute the open decisions after each answer. The interview ends only when every branch has been visited and I confirm that we share the same understanding; do not act on it before then.";
 const STEP_CLI: MessageId = "Check `oah design --help`. If the oah command has no design command (the Desktop copy does not), try `python -m oah design --help` in the Python source CLI environment and use that prefix for every oah command in this session. If neither works, tell me how to get the source CLI and wait.";
-const STEP_REFERENCES: MessageId = "As topics come up, suggest relevant references or reviewed skills when helpful and let me choose whether to use them.";
-const STEP_ONE_AT_A_TIME: MessageId = "Ask me one decision at a time and wait for my answer before the next.";
+const STEP_CLI_GUIDANCE: MessageId = "Whenever an `oah design` command says which design records to read or when to save, follow it.";
+const STEP_REFERENCES: MessageId = "Optional external references or other reviewed skills are separate from Grilling: suggest them when helpful, and let me choose whether to use them.";
+const STEP_ONE_AT_A_TIME: MessageId = "Show me one question at a time, even when several decisions are open or the skill groups them into a round, and wait for my answer before the next.";
 const STEP_APPROVAL: MessageId = "Record approval with `oah design accept` only when I ask for it.";
 
 /** The request that starts a project's guided design: an opening line, then numbered steps. */
 const START_REQUEST: readonly MessageId[] = [
   "Let's design this whole project before any feature work, one question at a time.",
-  STEP_SKILL,
+  STEP_GRILLING,
+  STEP_GRILLING_METHOD,
   STEP_CLI,
-  STEP_REFERENCES,
+  STEP_CLI_GUIDANCE,
   STEP_ONE_AT_A_TIME,
+  STEP_REFERENCES,
   "Cover scope and goals, roles and access rules (RBAC/ABAC), data and database, and language and stack.",
   "Save the decisions with oah: `oah design project add` and `oah design new` to start, then `oah design save` for each change. Never invent a project or design ID: ask me.",
   "After each saved revision, show me the revision and `oah design coverage <project> <design> --next`.",
@@ -1248,12 +1252,15 @@ const START_REQUEST: readonly MessageId[] = [
 /** The request that resumes a saved design. It never names an ID: the agent lists the saved designs and asks. */
 const RESUME_REQUEST: readonly MessageId[] = [
   "Let's continue this project's guided design, one question at a time.",
-  STEP_SKILL,
+  STEP_GRILLING,
+  STEP_GRILLING_METHOD,
   STEP_CLI,
+  STEP_CLI_GUIDANCE,
   "Run `oah design status` to list the saved designs, and ask me which one to continue. Never guess an ID.",
   "Read it with `oah design show <project> <design>` and find the next stage with `oah design coverage <project> <design> --next`.",
-  STEP_REFERENCES,
+  "Treat the decisions already saved in the design as settled: rebuild the design tree from them and ask only about what is still open.",
   STEP_ONE_AT_A_TIME,
+  STEP_REFERENCES,
   "Save each change with `oah design save`, then show me the new revision and its coverage.",
   STEP_APPROVAL,
 ];
@@ -1304,8 +1311,9 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
     <section className="workflow-level project-design" data-level="project-design" aria-labelledby={headingId}>
       <h2 id={headingId}>{t("1. Project guided design")}</h2>
       <p className="muted">
-        {rich(t("Set the project's scope, access rules ({access}), data, database, languages and stack one question at a time. The agent records each decision. A reviewed external skill is optional."), {
+        {rich(t("Set the project's scope, access rules ({access}), data, database, languages and stack one question at a time. The agent always runs it as a {skill} interview and records each decision. Other external references are optional."), {
           access: <span translate="no">RBAC/ABAC</span>,
+          skill: <code translate="no">grilling</code>,
         })}
       </p>
       <div className="design-handoff">
@@ -1361,7 +1369,12 @@ function ProjectDesign({ agents, onOpenExplore }: { agents: readonly AgentStatus
           </li>
         </ul>
         <p>
-          {rich(t("You can use a reviewed interview skill such as {skill}. Use an installed copy or point the agent to a reviewed local SKILL.md."), {
+          {rich(t("The design always uses the {skill} interview. An installed, reviewed copy is used first; without one, the request itself carries the method, so the agent needs no search or download."), {
+            skill: <code translate="no">grilling</code>,
+          })}
+        </p>
+        <p data-design-extras>
+          {rich(t("External skills and references beyond {skill} are optional. Review them first with Review external skills."), {
             skill: <code translate="no">grilling</code>,
           })}
         </p>
