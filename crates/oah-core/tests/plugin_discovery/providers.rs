@@ -606,12 +606,26 @@ case "$*" in
     'plugin list --json')
         printf '[{"id":"demo@fixture","scope":"user","version":"%s","enabled":true}]\n' "$(/bin/cat "$HOME/installed-version")"
         ;;
+    'plugin marketplace update --help') printf '  --json  Print a JSON result line\n' ;;
     'plugin marketplace update --json fixture')
         test ! -e "$HOME/offline" || exit 1
+        if test -e "$HOME/catalog-rejected"; then
+            printf '%s\n' '{"command":"marketplace-update","outcome":"failed","marketplace":"fixture"}'
+            exit 0
+        fi
         /bin/cp "$HOME/upstream-version" "$HOME/catalog-version"
+        printf '%s\n' '{"command":"marketplace-update","outcome":"ok","marketplace":"fixture"}'
         ;;
     'plugin update --json --scope user demo@fixture')
         printf x >> "$HOME/update-calls"
+        if test -e "$HOME/native-refresh-failed"; then
+            printf '%s\n' 'Reading marketplace cache' '{"command":"update","outcome":"ok","pluginId":"demo@fixture","scope":"user","updateOutcome":"up_to_date","refreshFailed":true}'
+            exit 0
+        fi
+        if test -e "$HOME/native-update-rejected"; then
+            printf '%s\n' '{"command":"update","outcome":"failed","pluginId":"demo@fixture","scope":"user"}'
+            exit 0
+        fi
         old=$(/bin/cat "$HOME/installed-version")
         new=$old
         if test -e "$HOME/catalog-version"; then
@@ -658,6 +672,23 @@ esac
 
     fs::write(fixture.path().join("unconfirmed"), "").unwrap();
     assert_eq!(update().status, PluginApplyStatus::Error);
+    fs::remove_file(fixture.path().join("unconfirmed")).unwrap();
+
+    for flag in [
+        "native-refresh-failed",
+        "native-update-rejected",
+        "catalog-rejected",
+    ] {
+        let marker = fixture.path().join(flag);
+        fs::write(&marker, "").unwrap();
+        let result = update();
+        assert_eq!(
+            result.status,
+            PluginApplyStatus::Error,
+            "{flag}: {result:?}"
+        );
+        fs::remove_file(marker).unwrap();
+    }
 
     fs::write(fixture.path().join("offline"), "").unwrap();
     fs::write(&upstream_version, "1.2.0").unwrap();
@@ -666,7 +697,7 @@ esac
     assert_eq!(fs::read_to_string(&installed_version).unwrap(), "1.1.0");
     assert_eq!(
         fs::read(fixture.path().join("update-calls")).unwrap(),
-        b"xxx"
+        b"xxxxx"
     );
 }
 
@@ -680,7 +711,8 @@ fn claude_update_accepts_a_version_or_a_verifiable_content_revision() {
 case "$*" in
     '--version') printf '2.1.332 (Claude Code)\n' ;;
     'plugin list --json') /bin/cat "$HOME/installed.json" ;;
-    'plugin marketplace update --json fixture') ;;
+    'plugin marketplace update --help') printf 'Update a marketplace by name\n' ;;
+    'plugin marketplace update fixture') ;;
     'plugin update --json --scope user revisioned@fixture') /bin/cp "$HOME/after.json" "$HOME/installed.json" ;;
     *) exit 1 ;;
 esac

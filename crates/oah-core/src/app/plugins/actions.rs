@@ -107,9 +107,11 @@ fn apply(
         provider.verify_selection()?;
     }
     let output = provider.apply(&args)?;
-    let claude_outcome = claude_update
-        .then(|| claude::update_outcome(entry, &output.stdout))
-        .flatten();
+    let claude_outcome = if claude_update {
+        claude::update_outcome(entry, &output.stdout)?
+    } else {
+        None
+    };
     let after = match repository {
         Some(repo) => provider.read_repository(repo, Read::Installed, Some(entry)),
         None => provider.read(Read::Installed),

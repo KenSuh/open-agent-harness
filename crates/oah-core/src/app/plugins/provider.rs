@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const READ_DEADLINE: Duration = Duration::from_secs(12);
+pub(super) const READ_DEADLINE: Duration = Duration::from_secs(12);
 const WRITE_DEADLINE: Duration = Duration::from_secs(75);
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 pub(super) const TIMEOUT: Problem =

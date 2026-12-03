@@ -1,6 +1,7 @@
 mod installed_profile;
 mod marketplaces;
 
+use super::provider::READ_DEADLINE;
 use super::{
     BAD_DATA, Entries, Entry, Problem, Provider, Read, github_origin, part, qualified, text,
 };
@@ -143,44 +144,94 @@ pub(super) fn refresh_plugin_marketplace(
     provider: &Provider<'_>,
     target: &str,
 ) -> Result<(), Problem> {
+    const REFRESH_FAILED: Problem = Problem::Failed(
+        "Claude Code could not refresh this plugin's marketplace. No plugin update was attempted.",
+    );
     let (_, market) = qualified(target).ok_or(BAD_DATA)?;
     if !mutable_source(market) {
         return Err(BAD_DATA);
     }
-    provider
-        .apply(&["plugin", "marketplace", "update", "--json", market])
-        .map(drop)
-        .map_err(|_| {
-            Problem::Failed(
-                "Claude Code could not refresh this plugin's marketplace. No plugin update was attempted.",
-            )
+    let help = provider
+        .run(
+            &["plugin", "marketplace", "update", "--help"],
+            READ_DEADLINE,
+        )
+        .map_err(|_| REFRESH_FAILED)?;
+    let json = help
+        .stdout
+        .split(|byte| byte.is_ascii_whitespace())
+        .any(|word| word == b"--json");
+    let mut args = vec!["plugin", "marketplace", "update"];
+    if json {
+        args.push("--json");
+    }
+    args.push(market);
+    let output = provider.apply(&args).map_err(|_| REFRESH_FAILED)?;
+    if json
+        && !plugin_reply(&output.stdout).is_some_and(|reply| {
+            reply.command.as_deref() == Some("marketplace-update")
+                && reply.marketplace.as_deref() == Some(market)
+                && reply.succeeded()
         })
+    {
+        return Err(REFRESH_FAILED);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
+struct PluginReply {
+    command: Option<String>,
+    outcome: Option<String>,
+    marketplace: Option<String>,
+    plugin_id: Option<String>,
+    scope: Option<String>,
+    update_outcome: Option<String>,
+    #[serde(default)]
+    refresh_failed: bool,
+}
+
+impl PluginReply {
+    fn succeeded(&self) -> bool {
+        self.outcome.as_deref() == Some("ok") && !self.refresh_failed
+    }
+}
+
+fn plugin_reply(stdout: &[u8]) -> Option<PluginReply> {
+    let stdout = std::str::from_utf8(stdout).ok()?.trim();
+    serde_json::from_str(stdout)
+        .ok()
+        .or_else(|| serde_json::from_str(stdout.lines().next_back()?).ok())
+}
+
 pub(super) enum UpdateOutcome {
     Updated,
     UpToDate,
 }
 
-pub(super) fn update_outcome(entry: &Entry, stdout: &[u8]) -> Option<UpdateOutcome> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Reply {
-        command: String,
-        outcome: String,
-        plugin_id: String,
-        scope: String,
-        update_outcome: UpdateOutcome,
+pub(super) fn update_outcome(
+    entry: &Entry,
+    stdout: &[u8],
+) -> Result<Option<UpdateOutcome>, Problem> {
+    let Some(reply) =
+        plugin_reply(stdout).filter(|reply| reply.command.as_deref() == Some("update"))
+    else {
+        return Ok(None);
+    };
+    if !reply.succeeded() {
+        return Err(Problem::Failed(
+            "The agent’s plugin command reported a failure.",
+        ));
     }
-
-    let reply: Reply = serde_json::from_slice(stdout).ok()?;
-    (reply.command == "update"
-        && reply.outcome == "ok"
-        && reply.plugin_id == entry.target
-        && Some(reply.scope.as_str()) == entry.row.scope.as_deref())
-    .then_some(reply.update_outcome)
+    if reply.plugin_id.as_deref() != Some(entry.target.as_str()) || reply.scope != entry.row.scope {
+        return Ok(None);
+    }
+    Ok(match reply.update_outcome.as_deref() {
+        Some("updated") => Some(UpdateOutcome::Updated),
+        Some("up_to_date") => Some(UpdateOutcome::UpToDate),
+        _ => None,
+    })
 }
 
 fn installed_rows(provider: &Provider<'_>, records: &[Installed]) -> Result<Vec<Entry>, Problem> {
