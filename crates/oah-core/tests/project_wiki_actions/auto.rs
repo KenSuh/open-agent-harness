@@ -1,0 +1,235 @@
+use super::{Fixture, TODAY, app, code, populate_agent, tree, write};
+use oah_core::config::AgentId;
+use oah_core::dto::{
+    AgentIdDto, WikiImportJevAvailability, WikiImportJevResult, WikiImportReply, WikiImportReq,
+    WikiImportRunReq,
+};
+use oah_core::tasks::{CancelToken, NoProgress, Progress, ProgressSink};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$*" = "exec --help" ]; then
+    printf '%s\n' '--ignore-user-config --ignore-rules --sandbox --ephemeral'
+    exit 0
+fi
+case "$*" in *"--sandbox read-only --disable shell_tool"*) ;; *) exit 21;; esac
+case "$*" in *"--ignore-user-config"*) ;; *) exit 21;; esac
+IFS= read -r instructions
+IFS= read -r input || :
+id=$(printf '%s' "$input" | /usr/bin/cut -d '"' -f 4)
+count=$(printf '%s' "$input" | /usr/bin/grep -o '"id":[0-9][0-9]*' | /usr/bin/wc -l)
+if [ "$count" -gt 12 ] || [ "$count" -lt 1 ] || [ -z "$id" ]; then exit 21; fi
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"source_id\\":\\"%s\\",\\"rows\\":[' "$id"
+i=0
+while [ "$i" -lt "$count" ]; do
+    if [ "$i" != 0 ]; then printf ','; fi
+    printf '{\\"id\\":%d,\\"topic\\":\\"Networking\\",\\"summary\\":\\"Maps verified routes.\\",\\"tags\\":[\\"design\\"]}' "$i"
+    i=$((i+1))
+done
+printf ']}"}}\n{"type":"turn.completed"}\n'
+"#;
+
+const FAKE_JEV: &str = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then
+    printf '%s\n' 'oah-project-tools @VERSION@'
+    exit 0
+fi
+if [ "$1" != "jev" ] || [ "$3" != "--root" ]; then exit 21; fi
+printf '{"schema":1,"version":"@VERSION@","tool":"jev","action":"%s","root":"%s","result":{"ok":true,' "$2" "$4"
+case "$2" in
+    wiki-status) printf '"status":"ready","supported":[]}}\n' ;;
+    wiki-judge)
+        input=$(/bin/cat)
+        case "$input" in *'"approved":true'*'"excerpt":'*'"topic":'*) ;; *) exit 21;; esac
+        case "$input" in *'/documents/'*|*'doc-000.md'*) exit 21;; esac
+        count=$(printf '%s' "$input" | /usr/bin/grep -o '"excerpt":' | /usr/bin/wc -l)
+        printf '"status":"used","supported":['
+        i=0
+        while [ "$i" -lt "$count" ]; do
+            if [ "$i" != 0 ]; then printf ','; fi
+            printf 'true'
+            i=$((i+1))
+        done
+        printf ']}}\n'
+        ;;
+    *) exit 21;;
+esac
+"#;
+
+fn executable(path: &Path, data: &str) {
+    write(
+        path.parent().unwrap(),
+        path.file_name().unwrap().to_str().unwrap(),
+        data.as_bytes(),
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+struct ProgressLog<'a> {
+    events: Mutex<Vec<Progress>>,
+    cancel_prompt: Option<&'a CancelToken>,
+}
+
+impl ProgressSink for ProgressLog<'_> {
+    fn progress(&self, event: Progress) {
+        if event.phase == "wiki-agent"
+            && event.done > 0
+            && let Some(token) = self.cancel_prompt
+        {
+            token.cancel();
+        }
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
+    let fixture = Fixture::with_env(
+        |project| {
+            for (file, data) in oah_core::project_tools::wiki::standard_files(TODAY).unwrap() {
+                write(project, &format!("docs/wiki/{file}"), &data);
+            }
+            write(
+                project,
+                "docs/wiki/networking.md",
+                b"# Authored networking notes\n",
+            );
+            for i in 0..102 {
+                write(
+                    project,
+                    &format!("documents/doc-{i:03}.md"),
+                    b"# Route\n\nMaps verified routes.\n",
+                );
+            }
+            write(
+                project,
+                "tests/fixtures/prompts/sample.txt",
+                b"fixture should not be read",
+            );
+            write(project, "dist/output.md", b"generated output");
+        },
+        |root, env| {
+            let bin = root.join("agents");
+            executable(&bin.join("codex"), FAKE_AGENT);
+            let search =
+                std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
+                    .unwrap();
+            env.set("PATH", search);
+        },
+    );
+    populate_agent(&fixture);
+    let runner = fixture
+        .project
+        .parent()
+        .unwrap()
+        .join("sidecar/oah-project-tools");
+    executable(&runner, &FAKE_JEV.replace("@VERSION@", oah_core::VERSION));
+    let cancel = CancelToken::new();
+    let ctx = fixture.session.ctx(&cancel, &NoProgress);
+    let WikiImportReply::Options { agents, jev } = app::project_wiki_import_with_runner(
+        &ctx,
+        fixture.req(WikiImportReq::Options),
+        runner.clone(),
+    )
+    .unwrap()
+    .reply
+    else {
+        panic!("expected options")
+    };
+    assert_eq!(jev, WikiImportJevAvailability::Ready);
+    assert_eq!(
+        agents.iter().map(|row| row.id.0).collect::<Vec<_>>(),
+        [AgentId::Codex]
+    );
+    let WikiImportReply::Scan {
+        paths, truncated, ..
+    } = app::project_wiki_import(&ctx, fixture.req(WikiImportReq::Scan { folder: None }))
+        .unwrap()
+        .reply
+    else {
+        panic!("expected discovered paths")
+    };
+    assert!(!truncated);
+    assert!(
+        !paths
+            .iter()
+            .any(|path| path.contains("fixtures") || path.starts_with("dist/"))
+    );
+    let paths: Vec<_> = paths
+        .into_iter()
+        .filter(|path| path.starts_with("documents/"))
+        .collect();
+    assert_eq!(paths.len(), 102);
+    let request = || {
+        fixture.req(WikiImportRunReq {
+            folder: Some("documents".to_owned()),
+            paths: paths.clone(),
+            agent: AgentIdDto(AgentId::Codex),
+            jev: WikiImportJevAvailability::Ready,
+            approved: true,
+        })
+    };
+    let initial = tree(&fixture.project);
+    let stop = ProgressLog {
+        events: Mutex::default(),
+        cancel_prompt: Some(&cancel),
+    };
+    let cancelled = app::run_project_wiki_import(
+        &fixture.session.ctx(&cancel, &stop),
+        request(),
+        runner.clone(),
+    );
+    assert_eq!(code(cancelled), "OAH_TASK_CANCELLED");
+    assert_eq!(tree(&fixture.project), initial);
+    let progress = ProgressLog {
+        events: Mutex::default(),
+        cancel_prompt: None,
+    };
+    let live = CancelToken::new();
+    let ctx = fixture.session.ctx(&live, &progress);
+    let result = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
+    assert_eq!(result.documents, 102);
+    assert_eq!(result.notes.len(), 102);
+    assert_eq!(result.jev, WikiImportJevResult::Used);
+    assert!(result.changed);
+    for phase in ["wiki-read", "wiki-agent", "wiki-jev", "wiki-write"] {
+        assert!(
+            progress
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|step| { step.phase == phase && step.done == 102 && step.total == Some(102) })
+        );
+    }
+    let created = tree(&fixture.project);
+    let note = String::from_utf8_lossy(&created[&result.notes[0]]);
+    assert!(note.contains("networking") && note.contains("Maps verified routes."));
+    assert!(note.contains("../..") && note.contains("[[networking]]"));
+    assert_eq!(
+        created["docs/wiki/networking.md"],
+        initial["docs/wiki/networking.md"]
+    );
+    for source in &paths {
+        assert_eq!(created[source], initial[source]);
+    }
+    let again = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
+    assert_eq!(again.notes, result.notes);
+    assert!(!again.changed);
+    assert_eq!(tree(&fixture.project), created);
+    let mut without_jev = request();
+    without_jev.input.jev = WikiImportJevAvailability::Off;
+    let without_jev = app::run_project_wiki_import(&ctx, without_jev, runner.clone()).unwrap();
+    assert_eq!(without_jev.jev, WikiImportJevResult::Off);
+    assert!(!without_jev.changed);
+    fixture.write(&result.notes[0], b"# Edited by the developer\n");
+    let edited = tree(&fixture.project);
+    assert_eq!(
+        code(app::run_project_wiki_import(&ctx, request(), runner)),
+        "OAH_WIKI_PLAN_BLOCKED"
+    );
+    assert_eq!(tree(&fixture.project), edited);
+}

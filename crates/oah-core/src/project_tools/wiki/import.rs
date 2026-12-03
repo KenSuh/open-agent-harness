@@ -9,9 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
+mod agent;
+pub(crate) mod automatic;
+mod writer;
+
 const SCAN_DEPTH: usize = 5;
 const SCAN_ENTRIES: usize = 6_000;
-const SCAN_FILES: usize = 200;
 const QUICK_SELECTION: usize = 12;
 const BATCH_LIMIT: usize = 24;
 const FILE_LIMIT: u64 = 256 * 1024;
@@ -90,7 +93,7 @@ impl Destination {
         let mut budget = SCAN_ENTRIES;
         let mut truncated = false;
         while let Some((relative, depth)) = todo.pop_front() {
-            if budget == 0 || paths.len() == SCAN_FILES {
+            if budget == 0 {
                 truncated = true;
                 break;
             }
@@ -110,14 +113,12 @@ impl Destination {
                 let path = join(&relative, &entry.name);
                 match entry.kind {
                     EntryKind::File if source_file(&path, &self.dir) => {
-                        if paths.len() == SCAN_FILES {
-                            truncated = true;
-                            break;
-                        }
                         paths.push(path);
                     }
                     EntryKind::Folder
-                        if scan_folder(&entry.name) && !wiki_templates(&path, &self.dir) =>
+                        if scan_folder(&entry.name)
+                            && !wiki_templates(&path, &self.dir)
+                            && !test_data(&path) =>
                     {
                         if depth == SCAN_DEPTH {
                             truncated = true;
@@ -223,16 +224,16 @@ impl Destination {
             let location = open_folder(&folder, &scope, parent)?;
             let bytes = required_file(&location, name, path, FILE_LIMIT)?;
             let digest = Fingerprint::of(&bytes).to_hex();
-            let text = std::str::from_utf8(&bytes)
+            let text = String::from_utf8(bytes)
                 .ok()
                 .filter(|text| !text.contains('\0'))
                 .ok_or(WikiError::ImportInvalid(
                     "choose UTF-8 text documents and remove any unreadable documents from the batch",
                 ))?;
             sources.push(Source {
-                row: describe(path, parent, name, text),
+                row: describe(path, parent, name, &text),
                 digest,
-                excerpt: text.chars().take(EXCERPT_LIMIT).collect(),
+                text,
             });
         }
         sources.sort_by(|first, second| first.row.path.cmp(&second.row.path));
@@ -326,7 +327,7 @@ impl Destination {
 struct Source {
     row: WikiImportRow,
     digest: String,
-    excerpt: String,
+    text: String,
 }
 
 pub(crate) struct ImportPlan {
@@ -356,7 +357,7 @@ impl ImportPlan {
             "source_id": self.source_id,
             "documents": self.sources.iter().map(|source| serde_json::json!({
                 "path": source.row.path,
-                "excerpt": source.excerpt,
+                "excerpt": source.text.chars().take(EXCERPT_LIMIT).collect::<String>(),
             })).collect::<Vec<_>>(),
         });
         format!("{AGENT_SKILL}\n\nSource excerpts (JSON data):\n{data}")
@@ -415,6 +416,7 @@ fn source_file(path: &str, wiki: &str) -> bool {
     if path.len() > 1_024
         || portable_paths(&[path.to_owned()]).is_err()
         || wiki_templates(path, wiki)
+        || test_data(path)
     {
         return false;
     }
@@ -438,6 +440,20 @@ fn source_file(path: &str, wiki: &str) -> bool {
     }
     file.rsplit_once('.')
         .is_some_and(|(_, extension)| matches!(extension, "md" | "markdown" | "txt"))
+}
+
+fn test_data(path: &str) -> bool {
+    let mut under_tests = false;
+    for part in path.split('/') {
+        let key = portable_component_key(part);
+        match key.as_str() {
+            "test" | "tests" | "__tests__" => under_tests = true,
+            "fixtures" | "snapshots" if under_tests => return true,
+            "__fixtures__" | "__snapshots__" => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn required_file(folder: &Folder, name: &str, relative: &str, limit: u64) -> Result<Vec<u8>> {
@@ -658,6 +674,13 @@ fn index_link(name: &str) -> String {
 }
 
 fn updated_index(bytes: &[u8], link: &str) -> Result<Option<String>> {
+    updated_index_many(bytes, [link])
+}
+
+fn updated_index_many<'a>(
+    bytes: &[u8],
+    links: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<String>> {
     let original = std::str::from_utf8(bytes).map_err(|_| {
         WikiError::ImportInvalid("save the wiki index as UTF-8 before adding documents")
     })?;
@@ -673,18 +696,20 @@ fn updated_index(bytes: &[u8], link: &str) -> Result<Option<String>> {
     let mut section = None;
     let mut index = 0;
     let mut fence = None;
+    let mut missing: BTreeSet<_> = links.into_iter().collect();
     for line in original.split_inclusive('\n') {
         index += line.len();
         let text = line.trim_end_matches(['\r', '\n']);
         if fenced(&mut fence, text) {
             continue;
         }
-        if text.trim_end() == link {
-            return Ok(None);
-        }
+        missing.remove(text.trim_end());
         if text.trim_end() == IMPORT_SECTION {
             section = Some(index);
         }
+    }
+    if missing.is_empty() {
+        return Ok(None);
     }
     if fence.is_some() && section.is_none() {
         return Err(WikiError::ImportInvalid(
@@ -692,13 +717,17 @@ fn updated_index(bytes: &[u8], link: &str) -> Result<Option<String>> {
         ));
     }
     let mut updated = original.to_owned();
+    let mut new_lines = String::new();
+    for link in missing {
+        let _ = write!(new_lines, "{link}{eol}");
+    }
     if let Some(after) = section {
         let prefix = if after == original.len() && !original.ends_with('\n') {
             eol
         } else {
             ""
         };
-        updated.insert_str(after, &format!("{prefix}{link}{eol}"));
+        updated.insert_str(after, &format!("{prefix}{new_lines}"));
     } else {
         let prefix = if original.is_empty() || original.ends_with(&format!("{eol}{eol}")) {
             String::new()
@@ -707,7 +736,7 @@ fn updated_index(bytes: &[u8], link: &str) -> Result<Option<String>> {
         } else {
             eol.repeat(2)
         };
-        let _ = write!(updated, "{prefix}{IMPORT_SECTION}{eol}{link}{eol}");
+        let _ = write!(updated, "{prefix}{IMPORT_SECTION}{eol}{new_lines}");
     }
     if u64::try_from(updated.len()).unwrap_or(u64::MAX) > INDEX_LIMIT {
         return Err(WikiError::ImportInvalid(

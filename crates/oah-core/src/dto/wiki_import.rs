@@ -7,6 +7,7 @@ pub enum WikiImportReq {
     Scan {
         folder: Option<String>,
     },
+    Options,
     Plan {
         folder: Option<String>,
         paths: Vec<String>,
@@ -53,6 +54,10 @@ pub enum WikiImportReply {
         batch_limit: usize,
         needs_selection: bool,
     },
+    Options {
+        agents: Vec<WikiImportAgentDto>,
+        jev: WikiImportJevAvailability,
+    },
     Plan {
         plan_id: String,
         note_path: String,
@@ -70,4 +75,46 @@ pub enum WikiImportReply {
         count: usize,
         changed: bool,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WikiImportAgentDto {
+    pub id: AgentIdDto,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WikiImportJevAvailability {
+    Ready,
+    Off,
+    Unavailable,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WikiImportRunReq {
+    pub folder: Option<String>,
+    pub paths: Vec<String>,
+    pub agent: AgentIdDto,
+    pub jev: WikiImportJevAvailability,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WikiImportJevResult {
+    Used,
+    Off,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WikiImportRunDto {
+    pub project_id: String,
+    pub documents: u32,
+    pub notes: Vec<String>,
+    pub index_path: String,
+    pub jev: WikiImportJevResult,
+    pub changed: bool,
 }

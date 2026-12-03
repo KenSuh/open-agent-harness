@@ -28,6 +28,7 @@
 //! possible. Nothing is remembered here, so the next status asks the tool again and reports what is there.
 
 mod extensions;
+pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 
 use crate::app::Ctx;
 use crate::error::Coded;

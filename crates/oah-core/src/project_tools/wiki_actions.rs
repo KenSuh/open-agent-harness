@@ -30,10 +30,11 @@ use crate::config::{
 use crate::dto::{
     Empty, ProjectWikiDto, SignInDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
     WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
-    WikiImportDto, WikiImportReply, WikiImportReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode,
-    WikiProblemDto, WikiSearchDto, WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto,
-    WikiSettingValue, WikiSettingsPlanDto, WikiSettingsResultDto, WikiSettingsState, WikiTargetDto,
-    WikiTargetState, WikiUpgradeDto, WorkflowProjectReq, rfc3339_utc,
+    WikiImportDto, WikiImportJevAvailability, WikiImportReply, WikiImportReq, WikiImportRunDto,
+    WikiImportRunReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto,
+    WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
+    WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
+    WorkflowProjectReq, rfc3339_utc,
 };
 use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
@@ -889,6 +890,22 @@ pub fn project_wiki_import(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<WikiImportReq>,
 ) -> Result<WikiImportDto, Error> {
+    import_request(ctx, req, None)
+}
+
+pub fn project_wiki_import_with_runner(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportReq>,
+    runner: PathBuf,
+) -> Result<WikiImportDto, Error> {
+    import_request(ctx, req, Some(super::runner::ProjectTools::new(runner)))
+}
+
+fn import_request(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportReq>,
+    runner: Option<super::runner::ProjectTools>,
+) -> Result<WikiImportDto, Error> {
     let (selection, scope) = open_scope(ctx, &req.project_id)?;
     let selected = || {
         if ctx.session.holds_selection(selection, &req.project_id) {
@@ -899,32 +916,20 @@ pub fn project_wiki_import(
     };
     let config = plan_tools_save(&scope.binding(), &[])?;
     let today = today_utc();
-    let setup = wiki::plan_setup(
-        &scope.pin,
-        &WikiSetupRequest {
-            configured: configured_dir(&config),
-            selected: None,
-            today: today.clone(),
-        },
-    )?;
-    if setup.mode != SetupMode::Adopt
-        || setup.config_dir.is_some()
-        || setup
-            .files
-            .iter()
-            .any(|file| file.action != FileAction::Keep)
-    {
-        return Err(WikiError::ImportInvalid(
-            "finish preparing the project wiki before adding documents",
-        )
-        .into());
-    }
-    let destination = wiki::import::Destination::new(&scope.pin, &setup.dir)?;
+    let destination = import_destination(&scope, &config, &today)?;
     let plan = |folder: Option<&str>, paths: &[String], draft: Option<&str>| {
         destination.plan(&req.project_id, folder, paths, draft, &today)
     };
     let reply = match req.input {
         WikiImportReq::Scan { folder } => destination.scan(folder.as_deref())?,
+        WikiImportReq::Options => WikiImportReply::Options {
+            agents: wiki::import::automatic::agents(ctx)?,
+            jev: runner
+                .as_ref()
+                .map_or(WikiImportJevAvailability::Unavailable, |runner| {
+                    wiki::import::automatic::jev_availability(ctx, &scope.root, runner)
+                }),
+        },
         WikiImportReq::Plan {
             folder,
             paths,
@@ -987,4 +992,74 @@ pub fn project_wiki_import(
         project_id: req.project_id,
         reply,
     })
+}
+
+fn import_destination(
+    scope: &WikiScope,
+    config: &ToolsPlan,
+    today: &str,
+) -> Result<wiki::import::Destination, Error> {
+    let setup = wiki::plan_setup(
+        &scope.pin,
+        &WikiSetupRequest {
+            configured: configured_dir(config),
+            selected: None,
+            today: today.to_owned(),
+        },
+    )?;
+    if setup.mode != SetupMode::Adopt
+        || setup.config_dir.is_some()
+        || setup
+            .files
+            .iter()
+            .any(|file| file.action != FileAction::Keep)
+    {
+        return Err(WikiError::ImportInvalid(
+            "finish preparing the project wiki before adding documents",
+        )
+        .into());
+    }
+    Ok(wiki::import::Destination::new(&scope.pin, &setup.dir)?)
+}
+
+pub fn wiki_import_key(
+    ctx: &Ctx<'_>,
+    req: &WorkflowProjectReq<WikiImportRunReq>,
+) -> Result<TaskKey, Error> {
+    open_scope(ctx, &req.project_id)?;
+    Ok(TaskKey::exclusive("project-wiki-import", &req.project_id))
+}
+
+pub fn run_project_wiki_import(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportRunReq>,
+    runner: PathBuf,
+) -> Result<WikiImportRunDto, Error> {
+    let (selection, scope) = open_scope(ctx, &req.project_id)?;
+    let config = plan_tools_save(&scope.binding(), &[])?;
+    let dir = configured_dir(&config);
+    let today = today_utc();
+    let destination = import_destination(&scope, &config, &today)?;
+    let selected = || {
+        if !ctx.session.holds_selection(selection, &req.project_id) {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        let live = plan_tools_save(&scope.binding(), &[])?;
+        if configured_dir(&live) != dir {
+            return Err(WikiError::Stale.into());
+        }
+        Ok(())
+    };
+    wiki::import::automatic::run(
+        ctx,
+        wiki::import::automatic::RunTarget {
+            destination: &destination,
+            root: &scope.root,
+            project_id: &req.project_id,
+        },
+        req.input,
+        &today,
+        &super::runner::ProjectTools::new(runner),
+        selected,
+    )
 }

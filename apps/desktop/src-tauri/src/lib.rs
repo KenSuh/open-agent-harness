@@ -68,6 +68,7 @@ pub fn run() {
             commands::wiki::start_project_wiki_apply,
             commands::wiki::project_wiki_search,
             commands::wiki::project_wiki_import,
+            commands::wiki::start_project_wiki_import,
             commands::impact_map::start_impact_map,
             commands::optional_tools::project_jev_action,
             commands::optional_tools::device_jev_action,

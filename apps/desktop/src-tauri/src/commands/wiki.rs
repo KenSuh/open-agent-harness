@@ -13,7 +13,8 @@ use std::sync::Arc;
 use oah_core::app::{self, Ctx};
 use oah_core::dto::{
     Empty, ProjectWikiDto, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiImportDto,
-    WikiImportReply, WikiImportReq, WikiPlanDto, WikiSearchDto, WikiSearchReq, WorkflowProjectReq,
+    WikiImportReply, WikiImportReq, WikiImportRunDto, WikiImportRunReq, WikiPlanDto, WikiSearchDto,
+    WikiSearchReq, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId, TaskState};
 use oah_core::{Error, ErrorDto};
@@ -70,7 +71,10 @@ pub async fn project_wiki_import(
     shell: State<'_, Shell>,
 ) -> Result<WikiImportDto, ErrorDto> {
     let applying = matches!(&req.input, WikiImportReq::Apply { approved: true, .. });
-    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await;
+    let result = read(shell, move |ctx| {
+        app::project_wiki_import_with_runner(ctx, req, crate::bundled::project_tools_source())
+    })
+    .await;
     if applying
         && match &result {
             Ok(dto) => matches!(dto.reply, WikiImportReply::Apply { changed: true, .. }),
@@ -80,6 +84,41 @@ pub async fn project_wiki_import(
         emit_scan_changed(&app);
     }
     result
+}
+
+#[tauri::command]
+pub fn start_project_wiki_import(
+    req: WorkflowProjectReq<WikiImportRunReq>,
+    on_event: Channel<TaskEvent<WikiImportRunDto>>,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<TaskId, ErrorDto> {
+    let key = shell.call(|ctx| app::wiki_import_key(ctx, &req))?;
+    let listener: Listener<WikiImportRunDto> =
+        Arc::new(move |event: &TaskEvent<WikiImportRunDto>| {
+            let _ = on_event.send(event.clone());
+        });
+    let begun = shell
+        .session
+        .tasks()
+        .begin(key, listener)
+        .map_err(|error| shell.to_dto(&error))?;
+    match begun {
+        Begin::Joined(id) => Ok(id),
+        Begin::Started(handle) => {
+            let id = handle.id().clone();
+            let session = Arc::clone(&shell.session);
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app::run_task(&session, handle, |ctx| {
+                    app::run_project_wiki_import(ctx, req, crate::bundled::project_tools_source())
+                });
+                if matches!(state, TaskState::Done | TaskState::Failed) {
+                    emit_scan_changed(&app);
+                }
+            });
+            Ok(id)
+        }
+    }
 }
 
 impl Shell {

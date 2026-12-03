@@ -76,7 +76,10 @@ pub use wiki::{
     WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
     WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
 };
-pub use wiki_import::{WikiImportDto, WikiImportReply, WikiImportReq, WikiImportRow};
+pub use wiki_import::{
+    WikiImportAgentDto, WikiImportDto, WikiImportJevAvailability, WikiImportJevResult,
+    WikiImportReply, WikiImportReq, WikiImportRow, WikiImportRunDto, WikiImportRunReq,
+};
 pub use workflow::{
     AdvancedDto, AgentOptionDto, BannerAgentDto, BannerDto, BannerPairDto, BannerSectionDto,
     ConfigFormatDto, DriftDto, IndependenceReq, PlannedWriteDto, PresetApplyReq, PresetDto,

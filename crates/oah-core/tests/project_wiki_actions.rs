@@ -1,6 +1,10 @@
 // 프로젝트 위키 작업 검사: 세션의 연 프로젝트에서 개요·미리보기·적용·검색을 돌려 계획 묶음, 설정 저장 순서, 중단·재시도를 본다.
 #![cfg(any(target_os = "macos", windows))]
 
+#[cfg(target_os = "macos")]
+#[path = "project_wiki_actions/auto.rs"]
+mod auto;
+
 use oah_core::agents::{Os, Probe, Resolution, Resolved, RunError, RunOutput};
 use oah_core::app::{self, Session};
 use oah_core::config::AgentId;
@@ -583,6 +587,10 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
 impl Fixture {
     /// A project folder prepared by `prepare` and then opened in a new session.
     fn with(prepare: impl FnOnce(&Path)) -> Self {
+        Self::with_env(prepare, |_, _| {})
+    }
+
+    fn with_env(prepare: impl FnOnce(&Path), configure: impl FnOnce(&Path, &mut Env)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = paths::canonical_folder(dir.path()).unwrap();
         let [home, project] = ["home", "project"].map(|name| root.join(name));
@@ -608,6 +616,7 @@ impl Fixture {
         env.set("USERPROFILE", &home);
         env.set("GIT_CONFIG_NOSYSTEM", "1");
         env.set("GIT_CEILING_DIRECTORIES", &root);
+        configure(&root, &mut env);
         let session = Session::new(env);
         let id = app::project_open(&session.ctx(&CancelToken::new(), &NoProgress), &project)
             .unwrap()
