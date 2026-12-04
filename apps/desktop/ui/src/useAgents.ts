@@ -6,7 +6,8 @@ import { toErrorDto, type Transport } from "./transport/types";
 
 export type AgentsLoad =
   | { status: "loading" }
-  | { status: "ready"; value: AgentStatusDto[] }
+  /** `answered`: agents whose entry is an accepted check answer, not yet a list read. */
+  | { status: "ready"; value: AgentStatusDto[]; answered?: readonly AgentStatusDto["id"][] }
   | { status: "error"; error: ErrorDto };
 
 /** The agents probe this window started and follows through its task channel. */
@@ -65,6 +66,22 @@ export function useAgents(transport: Transport, notify: Notify) {
       },
     );
   }, [transport, showError]);
+
+  /**
+   * Takes in a settled check answer that describes another installation of one agent than the list last read: the
+   * agent's entry is that answer until a newer list read lands, and stays it when that read fails. A read started
+   * before the answer can no longer publish; other agents keep their entries.
+   */
+  const accept = useCallback((agent: AgentStatusDto) => {
+    ++readSeq.current;
+    setAgents((load) => load.status === "ready" && load.value.some((entry) => entry.id === agent.id)
+      ? {
+        status: "ready",
+        value: load.value.map((entry) => (entry.id === agent.id ? agent : entry)),
+        answered: [...(load.answered ?? []).filter((id) => id !== agent.id), agent.id],
+      }
+      : load);
+  }, []);
 
   const follow = useCallback(
     async (req: AgentsProbeReq, origin: AgentCheck["origin"]) => {
@@ -224,7 +241,7 @@ export function useAgents(transport: Transport, notify: Notify) {
 
   const checking = check?.state === "running" || waitingSinceChange !== null;
   return {
-    agents, check, checking, reload, rescan, cancelCheck,
+    agents, check, checking, reload, rescan, cancelCheck, accept,
     checkOpenCodeDetails: () => rescan({ agents: ["opencode"], opencode_details: true }),
   };
 }

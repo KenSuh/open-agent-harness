@@ -935,25 +935,47 @@ describe("an observed removal", () => {
 
   for (const [change, next] of [
     ["missing", absent],
-    ["at another version", { ...claude, version: "2.1.340 (Claude Code)" }],
+    ["at another version", { ...claude, version: "2.1.340 (Claude Code)", status: "sign-in-unknown", sign_in: "unknown" }],
   ] as const) {
-    it(`shows no earlier result when a check finds the agent ${change} and the list re-read fails`, async () => {
+    it(`shows the agent ${change} everywhere when a check finds it so and the list re-read fails`, async () => {
       const t = await loaded();
+      const rail = () => document.querySelector(`.roster-item[data-agent="claude"]`);
+      const signedIn = "Signed in. A live check on this computer confirmed it.";
       await openCard("claude");
       await answerChecks(t, "claude");
       const results = { skills_link: syntheticCapabilityResults.claude.skills_link };
       await list(t, listWith({ ...claude, capability_results: results }, "2026-11-30T09:15:00Z"));
+      // Before: the rail and the card name a signed-in installation with a confirmed row.
+      const railBefore = rail()?.textContent;
+      expect(rail()?.className).not.toContain("not-installed");
+      expect(cardOf("claude")?.querySelector(".agent-install")?.textContent).toBe("Installed");
+      expect(cardOf("claude")?.textContent).toContain(signedIn);
       expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+      const automaticBefore = automaticOf(t).length;
       t.override.agentsList = async () => {
         throw { code: "OAH_FILE_IO", message: "The session could not be read.", hint: null };
       };
       await click(rowButton("claude", "model_read"));
       await emit(() => t.emitProbe({ event: "done", data: [{ ...next, checked_at: "2026-11-30T09:20:00Z" }] }));
-      // The list still names the earlier installation; nothing found on it is claimed for the agent.
-      expect(cardOf("claude")?.textContent).toContain(claude.version!);
+      await flush();
+      // After: the rail, the card header and the rows all describe what the check found.
+      const card = cardOf("claude")!;
+      expect(card.textContent).not.toContain(signedIn);
+      expect(card.textContent).not.toContain(claude.version!);
+      expect(rail()?.textContent).not.toBe(railBefore);
       expect(row("claude", "skills_link")?.getAttribute("data-state")).not.toBe("confirmed-here");
-      expect(rowResult("claude", "skills_link")?.textContent).toBe("Checking…");
+      expect(rowResult("claude", "skills_link")?.getAttribute("data-result") ?? null).not.toBe("verified");
       expect(rowResult("claude", "model_read")?.textContent).toBe("The check finished without a result for this row.");
+      if (next.installed) {
+        expect(card.querySelector(".agent-install")?.textContent).toBe("Installed");
+        expect(card.textContent).toContain(next.version!);
+      } else {
+        expect(rail()?.className).toContain("not-installed");
+        expect(card.querySelector(".agent-install")?.textContent).toBe("Not installed");
+      }
+      // No check runs for the agent, and no row says one does; the automatic check waits for a list read.
+      expect(automaticOf(t)).toHaveLength(automaticBefore);
+      expect(card.textContent).not.toContain("Checking…");
       // A list that settles later speaks for the installation it shows.
       t.override.agentsList = undefined;
       await list(t, listWith({ ...next, capability_results: results }, "2026-11-30T09:25:00Z"));

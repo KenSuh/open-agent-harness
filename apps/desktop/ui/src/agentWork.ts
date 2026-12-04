@@ -69,6 +69,11 @@ export interface AgentWork {
    * answer that leaves the agent out says nothing.
    */
   seen: string | null;
+  /**
+   * The window's agent list shows an accepted check answer as this agent's entry, and no list read has landed since:
+   * the entry is what the check found, not yet read back.
+   */
+  unread: boolean;
   /** The check run in progress for this agent; one at a time per agent. */
   checkRun: { seq: number; keys: (keyof Capabilities)[] } | null;
   /** The rows of the latest check run, for the card's announcement. */
@@ -91,6 +96,7 @@ const EMPTY: AgentWork = {
   blockedBy: null,
   refreshingFrom: null,
   seen: null,
+  unread: false,
   checkRun: null,
   lastRun: null,
   update: { status: "idle" },
@@ -106,6 +112,10 @@ export interface AgentWorkStore {
   subscribe(listener: () => void): () => void;
   update(id: AgentId, change: (work: AgentWork) => AgentWork): void;
   nextSeq(): number;
+  /** Hands an accepted check answer that changed the observed installation to the window's agent list. */
+  answered(agent: AgentStatusDto): void;
+  /** The window's agent list takes such answers here; one taker at a time. */
+  onAnswered(take: (agent: AgentStatusDto) => void): () => void;
 }
 
 /** One store per window. Every entry is keyed by the agent a request named, so an answer only ever lands on its own card. */
@@ -113,6 +123,7 @@ export function createAgentWorkStore(): AgentWorkStore {
   const work = new Map<AgentId, AgentWork>();
   const listeners = new Set<() => void>();
   let seq = 0;
+  let taker: ((agent: AgentStatusDto) => void) | null = null;
   return {
     get: (id) => work.get(id) ?? EMPTY,
     subscribe(listener) {
@@ -124,6 +135,13 @@ export function createAgentWorkStore(): AgentWorkStore {
       for (const listener of listeners) listener();
     },
     nextSeq: () => ++seq,
+    answered: (agent) => taker?.(agent),
+    onAnswered(take) {
+      taker = take;
+      return () => {
+        if (taker === take) taker = null;
+      };
+    },
   };
 }
 
@@ -156,10 +174,10 @@ function forgetInstallation(work: AgentWork): AgentWork {
  * the agent was removed, returned, moved or changed version, every check in flight loses the agent and only answers
  * already found on this installation stay. While it stays the same nothing is dropped, also for a missing agent.
  */
-export function observeInstallation(store: AgentWorkStore, agent: AgentStatusDto): void {
+export function observeInstallation(store: AgentWorkStore, agent: AgentStatusDto): boolean {
   const seen = installationKey(agent);
   const before = store.get(agent.id).seen;
-  if (before === seen) return;
+  if (before === seen) return false;
   store.update(agent.id, (work) => {
     if (before === null) return { ...work, seen };
     // A card may already have asked about updates of this installation; that request stays its own.
@@ -169,6 +187,18 @@ export function observeInstallation(store: AgentWorkStore, agent: AgentStatusDto
     const checks = Object.fromEntries(Object.entries(work.checks).filter(([, check]) => check?.status !== "running"));
     return { ...next, checks, checksFor: seen, lastRun: work.lastRun?.done ? work.lastRun : null };
   });
+  return true;
+}
+
+/**
+ * Takes in an accepted check answer about one agent. When it describes another installation than the last one
+ * observed, the window's agent list shows that answer for the agent until its next read lands, so every view names
+ * the installation the check found, also when that read fails.
+ */
+function observeAnswer(store: AgentWorkStore, agent: AgentStatusDto): void {
+  if (!observeInstallation(store, agent)) return;
+  store.update(agent.id, (work) => ({ ...work, unread: true }));
+  store.answered(agent);
 }
 
 /**
@@ -178,12 +208,19 @@ export function observeInstallation(store: AgentWorkStore, agent: AgentStatusDto
  */
 export function useObservedInstallations(
   store: AgentWorkStore,
-  agents: { status: string; value?: readonly AgentStatusDto[] },
+  agents: { status: string; value?: readonly AgentStatusDto[]; answered?: readonly AgentId[] },
 ): void {
   const list = agents.status === "ready" ? agents.value ?? null : null;
+  const answered = agents.status === "ready" ? agents.answered : undefined;
   useLayoutEffect(() => {
-    for (const agent of list ?? []) observeInstallation(store, agent);
-  }, [store, list]);
+    for (const agent of list ?? []) {
+      observeInstallation(store, agent);
+      // An entry this list read itself is read back.
+      if (!answered?.includes(agent.id) && store.get(agent.id).unread) {
+        store.update(agent.id, (work) => ({ ...work, unread: false }));
+      }
+    }
+  }, [store, list, answered]);
 }
 
 /**
@@ -226,7 +263,7 @@ export async function runCapabilityChecks(
           return result ? { status: "answered", result, checkedAt: at } : { status: "no-result", checkedAt: at };
         }, true, found);
         if (!accepted) break;
-        if (found) observeInstallation(store, found);
+        if (found) observeAnswer(store, found);
         onDone();
         break;
       }
@@ -262,13 +299,15 @@ export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Cap
   const own = listedOwn?.status === "running" || work.checksFor === null || work.checksFor === latest
     ? listedOwn
     : undefined;
-  // The list still describes the installation an install or update replaced: its results are being checked again.
-  if (work.refreshingFrom !== null && work.refreshingFrom === installation && own?.status !== "answered") {
+  // An install or update replaced the installation and the list has not been read again: whether the entry still
+  // names the replaced one or is the answer that found the new one, its results are being checked again.
+  if (work.refreshingFrom !== null && (work.refreshingFrom === installation || work.unread)
+    && own?.status !== "answered") {
     return { status: "running" };
   }
-  // A check has since found the agent missing or changed and the list has not been read again: the entry's results
-  // speak for an earlier installation, so the row waits for the re-read instead of showing them.
-  if (installation !== latest) return own ?? { status: "running" };
+  // An entry behind what a check has since found speaks for an earlier installation: only this window's own answers
+  // about the latest one are shown, and nothing claims a check is running when none is.
+  if (installation !== latest) return own ?? null;
   const listed = agent.capability_results?.[key];
   const cached: RowCheck | null = listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
   if (own?.status === "answered" && own.result.revision !== undefined && listed?.revision !== undefined) {
@@ -434,7 +473,7 @@ async function runBackgroundChecks(
       return { ...work, checks, checksFor: next, automatic: null };
     });
     if (!accepted) return;
-    if (found) observeInstallation(store, found);
+    if (found) observeAnswer(store, found);
     onDone();
   };
   try {
@@ -459,21 +498,24 @@ async function runBackgroundChecks(
 
 /**
  * Runs the automatic checks of the agents on screen (all of them, or the one selected) whenever their list settles
- * with no agent scan of this window running. Agents nobody looks at start no program.
+ * with no agent scan of this window running. Agents nobody looks at start no program, and an entry that is a check's
+ * answer waits for the list read that follows it.
  */
 export function useAutomaticChecks(
   store: AgentWorkStore,
   transport: Transport,
-  agents: { status: string; value?: readonly AgentStatusDto[] },
+  agents: { status: string; value?: readonly AgentStatusDto[]; answered?: readonly AgentId[] },
   selected: string | null,
   checking: boolean,
   onDone: () => void,
 ): void {
   const list = agents.status === "ready" ? agents.value ?? null : null;
+  const answered = agents.status === "ready" ? agents.answered : undefined;
   useEffect(() => {
     if (!list || checking) return;
-    runAutomaticChecks(store, transport, selected === null ? list : list.filter((agent) => agent.id === selected), onDone);
-  }, [store, transport, list, selected, checking, onDone]);
+    const read = list.filter((agent) => !answered?.includes(agent.id));
+    runAutomaticChecks(store, transport, selected === null ? read : read.filter((agent) => agent.id === selected), onDone);
+  }, [store, transport, list, answered, selected, checking, onDone]);
 }
 
 export function currentUpdate(agent: AgentStatusDto, work: AgentWork): Pending<AgentMaintenanceResult> {
@@ -533,7 +575,7 @@ async function verifyInstallation(
   const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
     if (event.event === "done") {
       const result = event.data.find((agent) => agent.id === id);
-      if (result && !settled) observeInstallation(store, result);
+      if (result && !settled) observeAnswer(store, result);
       finish(result?.installed
         ? { status: "found", version: result.version }
         : { status: result?.status === "missing" ? "missing" : "failed" });

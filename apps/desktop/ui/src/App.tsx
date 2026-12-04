@@ -199,6 +199,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
   useObservedInstallations(agentWork, agents.agents);
+  const { accept: acceptAgent } = agents;
+  useEffect(() => agentWork.onAnswered(acceptAgent), [agentWork, acceptAgent]);
   const onAgents = view.page === "agents";
   const toolsProject = project && (page === "project-tools" || keptTools === project.id) ? project : null;
   const shownListing = review.discovery.phase === "done" ? review.discovery.found : null;
