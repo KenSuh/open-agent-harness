@@ -1027,6 +1027,7 @@ export const ko = {
   "This repository's branch list is too long for OAH to read directly.": "이 저장소의 브랜치 목록이 너무 길어 OAH가 직접 읽을 수 없습니다.",
   "This folder is empty and is not a Git repository.": "이 폴더는 비어 있으며 Git 저장소가 아닙니다.",
   "An Impact Map needs a Git repository with at least one commit. Add your files, run git init here and make the first commit. Then check again. OAH does not run Git for you.": "영향 지도에는 커밋이 하나 이상 있는 Git 저장소가 필요합니다. 파일을 추가하고 여기서 git init을 실행해 첫 커밋을 만든 뒤 다시 확인하세요. OAH는 Git을 대신 실행하지 않습니다.",
+  "OAH could not safely inspect where this checkout's map is stored.": "이 체크아웃의 지도가 저장되는 위치를 안전하게 확인할 수 없었습니다.",
   "Git's list of tracked files could not be read directly.": "Git이 추적하는 파일 목록을 직접 읽을 수 없습니다.",
   "Found a Graphify file at graphify-out/graph.json.": "Graphify 파일이 graphify-out/graph.json에 있습니다.",
   "Fix .oah/config.toml, then check again.": ".oah/config.toml 파일을 고친 뒤 다시 확인하세요.",
