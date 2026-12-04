@@ -37,6 +37,10 @@ pub(crate) struct AgentCache {
 #[derive(Debug)]
 struct Held {
     detection_stamp: u64,
+    /// The stamp of the detection that last changed the installation (status, version or place); `0` before any
+    /// change was seen. A sign-in or capability result of a probe that started before it speaks for an earlier
+    /// installation, even when the detection now reads the same again.
+    installation_since: u64,
     check: Check,
     os: Os,
     found_at: SystemTime,
@@ -60,19 +64,25 @@ impl AgentCache {
             current.os = next.os;
             current.found_at = next.found_at;
             if !compatible {
+                current.installation_since = next.detection_stamp;
                 current.check.sign_in = SignInCheck::NotChecked;
                 current.check.opencode = None;
                 current.sign_in_stamp = None;
+                current.last_sign_in_at = None;
                 current.capability_results.clear();
             }
         }
-        if (newer_detection || compatible) && next.sign_in_stamp > current.sign_in_stamp {
+        // Results speak for the installation their probe found, so they land only within that installation: the
+        // detection agrees and the probe started at or after the last observed change.
+        let same_installation =
+            (newer_detection || compatible) && next.detection_stamp >= current.installation_since;
+        if same_installation && next.sign_in_stamp > current.sign_in_stamp {
             current.check.sign_in = next.check.sign_in;
             current.check.opencode = next.check.opencode;
             current.sign_in_stamp = next.sign_in_stamp;
             current.last_sign_in_at = current.last_sign_in_at.max(next.last_sign_in_at);
         }
-        if newer_detection || compatible {
+        if same_installation {
             for (name, result) in next.capability_results {
                 match current.capability_results.entry(name) {
                     Entry::Vacant(entry) => {
@@ -296,6 +306,7 @@ pub(super) fn probe_with_commands(
             id,
             Held {
                 detection_stamp: stamp,
+                installation_since: 0,
                 check,
                 os,
                 found_at,

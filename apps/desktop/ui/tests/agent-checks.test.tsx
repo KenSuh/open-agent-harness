@@ -562,8 +562,10 @@ describe("a check that ends after the installation changed", () => {
     runAutomaticChecks(store, t, [syntheticAgents.claude], () => { reloads += 1; });
     await update(store, t);
     const replaced = store.get("claude");
+    expect(replaced.replaced).toHaveLength(1);
     probes[0]!(passed(syntheticAgents.claude, "skills_link"));
-    expect(store.get("claude")).toEqual(replaced);
+    // Only the note that core has ended the replaced check goes; its answer changes nothing.
+    expect(store.get("claude")).toEqual({ ...replaced, replaced: [] });
     expect(reloads).toBe(0);
   });
 });
@@ -930,4 +932,64 @@ describe("an observed removal", () => {
     await list(t, listWith(absent, "2026-11-30T09:20:00Z"));
     expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("unavailable");
   });
+
+  for (const [change, next] of [
+    ["missing", absent],
+    ["at another version", { ...claude, version: "2.1.340 (Claude Code)" }],
+  ] as const) {
+    it(`shows no earlier result when a check finds the agent ${change} and the list re-read fails`, async () => {
+      const t = await loaded();
+      await openCard("claude");
+      await answerChecks(t, "claude");
+      const results = { skills_link: syntheticCapabilityResults.claude.skills_link };
+      await list(t, listWith({ ...claude, capability_results: results }, "2026-11-30T09:15:00Z"));
+      expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+      t.override.agentsList = async () => {
+        throw { code: "OAH_FILE_IO", message: "The session could not be read.", hint: null };
+      };
+      await click(rowButton("claude", "model_read"));
+      await emit(() => t.emitProbe({ event: "done", data: [{ ...next, checked_at: "2026-11-30T09:20:00Z" }] }));
+      // The list still names the earlier installation; nothing found on it is claimed for the agent.
+      expect(cardOf("claude")?.textContent).toContain(claude.version!);
+      expect(row("claude", "skills_link")?.getAttribute("data-state")).not.toBe("confirmed-here");
+      expect(rowResult("claude", "skills_link")?.textContent).toBe("Checking…");
+      expect(rowResult("claude", "model_read")?.textContent).toBe("The check finished without a result for this row.");
+      // A list that settles later speaks for the installation it shows.
+      t.override.agentsList = undefined;
+      await list(t, listWith({ ...next, capability_results: results }, "2026-11-30T09:25:00Z"));
+      expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    });
+  }
+
+  for (const order of ["after", "before"] as const) {
+    it(`checks a new installation once the check it replaced ends ${order} the new one is refused as busy`, async () => {
+      const t = await loaded();
+      const probes: Array<(event: TaskEvent<AgentStatusDto[]>) => void> = [];
+      t.override.startAgentsProbe = async (req, onEvent) => {
+        probes.push(onEvent);
+        // Core still runs the replaced automatic check under the same task key.
+        if (probes.length === 2) {
+          if (order === "before") probes[0]!(passed("model_read"));
+          throw { code: "OAH_TASK_BUSY", message: "An agents probe is already running.", hint: null };
+        }
+        return `probe-${probes.length}`;
+      };
+      await openCard("claude");
+      const moved: AgentStatusDto = { ...claude, version: "2.1.340 (Claude Code)" };
+      await list(t, listWith(moved, "2026-11-30T09:20:00Z"));
+      if (order === "after") {
+        expect(automaticOf(t)).toHaveLength(2);
+        // A list that settles while the replaced check still runs starts nothing.
+        await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+        expect(automaticOf(t)).toHaveLength(2);
+        await emit(() => probes[0]!(passed("model_read")));
+      }
+      await flush();
+      expect(automaticOf(t)).toHaveLength(3);
+      expect(automaticOf(t).at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: AUTOMATIC });
+      // Once it runs, nothing more starts by itself for this installation.
+      await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+      expect(automaticOf(t)).toHaveLength(3);
+    });
+  }
 });

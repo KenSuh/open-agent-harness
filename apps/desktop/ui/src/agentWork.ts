@@ -50,6 +50,16 @@ export interface AgentWork {
    */
   automatic: { seq: number; keys: (keyof Capabilities)[] } | null;
   /**
+   * Automatic checks that an installation change took from this agent while core may still run them. Core refuses a
+   * new check under the same task key until they end, so their end is what lets the new installation be checked.
+   */
+  replaced: number[];
+  /**
+   * The installation whose automatic check core refused as busy while the replaced checks `seqs` still ran. When they
+   * have ended it is checked once more, on the next list that settles.
+   */
+  blockedBy: { for: string; seqs: number[] } | null;
+  /**
    * The installation an install or update replaced. While the list still describes it, its results are old: the rows
    * say they are being checked again instead of showing them.
    */
@@ -77,6 +87,8 @@ const EMPTY: AgentWork = {
   checksFor: null,
   automaticFor: null,
   automatic: null,
+  replaced: [],
+  blockedBy: null,
   refreshingFrom: null,
   seen: null,
   checkRun: null,
@@ -130,6 +142,8 @@ function forgetInstallation(work: AgentWork): AgentWork {
     checksFor: null,
     automaticFor: null,
     automatic: null,
+    replaced: work.automatic ? [...work.replaced, work.automatic.seq] : work.replaced,
+    blockedBy: null,
     checkRun: null,
     lastRun: null,
     update: EMPTY.update,
@@ -236,19 +250,25 @@ export async function runCapabilityChecks(
 
 /**
  * The row's latest answer: this window's own check, unless the agent list carries a result from a later check.
- * A running or refused check is shown as it is; nothing is filled in for a row no check has looked at.
+ * A running or refused check is shown as it is; nothing is filled in for a row no check has looked at. Only evidence
+ * about the latest installation observed for the agent is shown, whatever installation the list entry still names.
  */
 export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Capabilities): RowCheck | null {
   const installation = installationKey(agent);
+  // The installation the last settled answer naming this agent described; the entry itself before any answer.
+  const latest = work.seen ?? installation;
   const listedOwn = work.checks[key];
   // An answer found on another installation says nothing about this one; a check still running is shown as it is.
-  const own = listedOwn?.status === "running" || work.checksFor === null || work.checksFor === installation
+  const own = listedOwn?.status === "running" || work.checksFor === null || work.checksFor === latest
     ? listedOwn
     : undefined;
   // The list still describes the installation an install or update replaced: its results are being checked again.
   if (work.refreshingFrom !== null && work.refreshingFrom === installation && own?.status !== "answered") {
     return { status: "running" };
   }
+  // A check has since found the agent missing or changed and the list has not been read again: the entry's results
+  // speak for an earlier installation, so the row waits for the re-read instead of showing them.
+  if (installation !== latest) return own ?? { status: "running" };
   const listed = agent.capability_results?.[key];
   const cached: RowCheck | null = listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
   if (own?.status === "answered" && own.result.revision !== undefined && listed?.revision !== undefined) {
@@ -348,7 +368,7 @@ export function runAutomaticChecks(
     if (!afterChange && (keys.length === 0 || work.automaticFor === key)) continue;
     const missing = afterChange ? keys : keys.filter((row) => !agent.capability_results?.[row]);
     store.update(agent.id, (now) => ({ ...now, automaticFor: key, refreshingFrom: null }));
-    if (missing.length > 0) void runBackgroundChecks(store, transport, agent.id, missing, onDone);
+    if (missing.length > 0) void runBackgroundChecks(store, transport, agent.id, missing, key, onDone);
   }
 }
 
@@ -362,14 +382,32 @@ async function runBackgroundChecks(
   transport: Transport,
   agent: AgentId,
   keys: (keyof Capabilities)[],
+  installation: string,
   onDone: () => void,
 ): Promise<void> {
   if (store.get(agent).automatic) return;
   const seq = store.nextSeq();
+  // Replaced checks of this window that core may still run under this request's task key.
+  const behind = store.get(agent).replaced;
   store.update(agent, (work) => ({ ...work, automatic: { seq, keys } }));
   const stop = () => store.update(agent, (work) => (work.automatic?.seq === seq ? { ...work, automatic: null } : work));
+  // Once core has ended this request, a new installation it held back may be checked: it is let go, and the list is
+  // read again so that its automatic check can start. Nothing else is retried.
+  const ended = () => {
+    if (!store.get(agent).replaced.includes(seq)) return;
+    let release = false;
+    store.update(agent, (work) => {
+      const replaced = work.replaced.filter((other) => other !== seq);
+      const blocked = work.blockedBy;
+      if (!blocked || blocked.seqs.some((other) => replaced.includes(other))) return { ...work, replaced };
+      release = true;
+      return { ...work, replaced, blockedBy: null, automaticFor: work.automaticFor === blocked.for ? null : work.automaticFor };
+    });
+    if (release) onDone();
+  };
   const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
     if (event.event === "progress") return;
+    ended();
     if (event.event !== "done") {
       stop();
       return;
@@ -401,8 +439,21 @@ async function runBackgroundChecks(
   };
   try {
     await transport.startAgentsProbe({ agents: [agent], focus: false, capability_checks: keys }, onEvent);
-  } catch {
+  } catch (error) {
     stop();
+    ended();
+    // Only a refusal caused by a replaced check of this window waits for that check; any other refusal stays final.
+    if (behind.length === 0 || toErrorDto(error).code !== "OAH_TASK_BUSY") return;
+    let release = false;
+    store.update(agent, (work) => {
+      if (work.automaticFor !== installation || work.automatic !== null) return work;
+      const seqs = behind.filter((other) => work.replaced.includes(other));
+      if (seqs.length > 0) return { ...work, blockedBy: { for: installation, seqs } };
+      // They ended before this refusal arrived.
+      release = true;
+      return { ...work, automaticFor: null };
+    });
+    if (release) onDone();
   }
 }
 

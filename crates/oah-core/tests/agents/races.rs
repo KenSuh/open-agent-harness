@@ -334,3 +334,54 @@ fn a_probe_cancelled_while_it_runs_publishes_nothing() {
     );
     assert_eq!(rows[0].sign_in, SignInDto::SignedOut);
 }
+
+#[test]
+fn an_older_check_cannot_fill_an_installation_that_returned_after_an_observed_removal() {
+    let session = session();
+    // The installation's first sign-in check: focus would not check it again for 60 seconds.
+    probe(
+        &session,
+        req(&[AgentId::Claude], true, false),
+        &claude(CLAUDE_VERSION, false),
+    );
+    let older = claude(CLAUDE_VERSION, true);
+    let (held, started, release) = hold_status(&older, &["auth", "status"]);
+    let late = std::thread::scope(|scope| {
+        let running = scope.spawn(|| probe(&session, req(&[AgentId::Claude], true, false), &held));
+        started.recv_timeout(WAIT).unwrap();
+        let removed = probe(
+            &session,
+            req(&[AgentId::Claude], false, false),
+            &FakeProbe::new(Os::Macos),
+        );
+        assert!(!removed[0].installed, "the agent is observed missing");
+        let returned = probe(
+            &session,
+            req(&[AgentId::Claude], false, false),
+            &claude(CLAUDE_VERSION, false),
+        );
+        assert!(
+            returned[0].installed,
+            "the same version returns at the same place"
+        );
+        release.send(()).unwrap();
+        running.join().unwrap()
+    });
+    let row = &list(&session)[0];
+    assert_eq!(late[0].sign_in, SignInDto::Unknown);
+    assert_eq!(row.sign_in, SignInDto::Unknown);
+    assert!(
+        row.capability_results.is_empty(),
+        "no check of the earlier installation fills the returned one"
+    );
+
+    // The returned installation is due its own sign-in check, and a check started on it is taken.
+    let focus = claude(CLAUDE_VERSION, true);
+    let rows = probe(&session, req(&[AgentId::Claude], true, true), &focus);
+    assert_eq!(
+        focus.ran(),
+        ["/bin/claude --version", "/bin/claude auth status"]
+    );
+    assert_eq!(rows[0].sign_in, SignInDto::SignedIn);
+    assert_eq!(list(&session)[0].sign_in, SignInDto::SignedIn);
+}
