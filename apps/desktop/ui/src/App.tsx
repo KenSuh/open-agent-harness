@@ -15,7 +15,7 @@ import { JevKeySettings } from "./jev-key-settings";
 import { LanguageSettings } from "./language-settings";
 import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
-import { createAgentWorkStore } from "./agentWork";
+import { createAgentWorkStore, useObservedInstallations } from "./agentWork";
 import { createPluginAvailabilityStore } from "./pluginAvailability";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
@@ -198,6 +198,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
+  useObservedInstallations(agentWork, agents.agents);
   const onAgents = view.page === "agents";
   const toolsProject = project && (page === "project-tools" || keptTools === project.id) ? project : null;
   const shownListing = review.discovery.phase === "done" ? review.discovery.found : null;

@@ -1,5 +1,5 @@
 // 한국어: 에이전트 카드의 요청 결과 저장소 — 기능 확인·업데이트 확인·설치·모델 선택을 에이전트별로 따로 보관해 다른 에이전트 카드에 섞이지 않게 하고, 늦게 온 옛 답은 버린다.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type {
   AgentId,
   AgentMaintenanceReq,
@@ -54,6 +54,11 @@ export interface AgentWork {
    * say they are being checked again instead of showing them.
    */
   refreshingFrom: string | null;
+  /**
+   * The installation, or its absence, that the last settled answer naming this agent described; `null` before one. An
+   * answer that leaves the agent out says nothing.
+   */
+  seen: string | null;
   /** The check run in progress for this agent; one at a time per agent. */
   checkRun: { seq: number; keys: (keyof Capabilities)[] } | null;
   /** The rows of the latest check run, for the card's announcement. */
@@ -73,6 +78,7 @@ const EMPTY: AgentWork = {
   automaticFor: null,
   automatic: null,
   refreshingFrom: null,
+  seen: null,
   checkRun: null,
   lastRun: null,
   update: { status: "idle" },
@@ -114,6 +120,59 @@ export function useAgentWork(store: AgentWorkStore, id: AgentId): AgentWork {
 }
 
 /**
+ * What an installation that was replaced or removed takes with it: every answer found on it, and every check still
+ * running on it, whose late answer is then refused.
+ */
+function forgetInstallation(work: AgentWork): AgentWork {
+  return {
+    ...work,
+    checks: {},
+    checksFor: null,
+    automaticFor: null,
+    automatic: null,
+    checkRun: null,
+    lastRun: null,
+    update: EMPTY.update,
+    updateFor: null,
+  };
+}
+
+/**
+ * Takes in the installation a settled answer describes for one agent. When it is not the one described last, because
+ * the agent was removed, returned, moved or changed version, every check in flight loses the agent and only answers
+ * already found on this installation stay. While it stays the same nothing is dropped, also for a missing agent.
+ */
+export function observeInstallation(store: AgentWorkStore, agent: AgentStatusDto): void {
+  const seen = installationKey(agent);
+  const before = store.get(agent.id).seen;
+  if (before === seen) return;
+  store.update(agent.id, (work) => {
+    if (before === null) return { ...work, seen };
+    // A card may already have asked about updates of this installation; that request stays its own.
+    const asked = work.updateFor === seen ? { update: work.update, updateFor: seen } : {};
+    const next = { ...forgetInstallation(work), ...asked, seen };
+    if (work.checksFor !== seen) return next;
+    const checks = Object.fromEntries(Object.entries(work.checks).filter(([, check]) => check?.status !== "running"));
+    return { ...next, checks, checksFor: seen, lastRun: work.lastRun?.done ? work.lastRun : null };
+  });
+}
+
+/**
+ * Observes every agent of each list read once, as it settles, whatever page is shown. Mounted for the window's life;
+ * a layout effect, so the pages' automatic checks of the same list run after it. A list is never observed again:
+ * once a check's own answer has described a newer installation, the list read before it stays behind.
+ */
+export function useObservedInstallations(
+  store: AgentWorkStore,
+  agents: { status: string; value?: readonly AgentStatusDto[] },
+): void {
+  const list = agents.status === "ready" ? agents.value ?? null : null;
+  useLayoutEffect(() => {
+    for (const agent of list ?? []) observeInstallation(store, agent);
+  }, [store, list]);
+}
+
+/**
  * Runs the on-demand check of `keys` for one agent through the agents probe: that agent only, no focus probe, sign-in
  * left at core's default. Each row shows its own answer; a row the answer leaves out says so. `onDone` re-reads the list.
  */
@@ -152,7 +211,9 @@ export async function runCapabilityChecks(
           const result = found?.capability_results?.[key];
           return result ? { status: "answered", result, checkedAt: at } : { status: "no-result", checkedAt: at };
         }, true, found);
-        if (accepted) onDone();
+        if (!accepted) break;
+        if (found) observeInstallation(store, found);
+        onDone();
         break;
       }
       case "failed":
@@ -277,10 +338,12 @@ export function runAutomaticChecks(
 ): void {
   for (const agent of agents) {
     const work = store.get(agent.id);
+    const key = installationKey(agent);
+    // An entry behind what a check has since found out about this agent starts nothing; the re-read list will.
+    if (work.seen !== null && work.seen !== key) continue;
     if (work.automatic) continue;
     if (work.operation?.state.status === "running" || work.operation?.verification?.status === "running") continue;
     const keys = automaticKeys(agent);
-    const key = installationKey(agent);
     const afterChange = work.refreshingFrom !== null;
     if (!afterChange && (keys.length === 0 || work.automaticFor === key)) continue;
     const missing = afterChange ? keys : keys.filter((row) => !agent.capability_results?.[row]);
@@ -332,7 +395,9 @@ async function runBackgroundChecks(
       }
       return { ...work, checks, checksFor: next, automatic: null };
     });
-    if (accepted) onDone();
+    if (!accepted) return;
+    if (found) observeInstallation(store, found);
+    onDone();
   };
   try {
     await transport.startAgentsProbe({ agents: [agent], focus: false, capability_checks: keys }, onEvent);
@@ -417,6 +482,7 @@ async function verifyInstallation(
   const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
     if (event.event === "done") {
       const result = event.data.find((agent) => agent.id === id);
+      if (result && !settled) observeInstallation(store, result);
       finish(result?.installed
         ? { status: "found", version: result.version }
         : { status: result?.status === "missing" ? "missing" : "failed" });
@@ -472,17 +538,9 @@ export async function installOrUpdate(
   // The installation this replaced: the one the update offer was checked on, or no installation at all.
   const before = action === "install" ? JSON.stringify([false, null, null]) : store.get(id).updateFor;
   store.update(id, (work) => ({
-    ...work,
-    checks: {},
-    checksFor: null,
-    automaticFor: null,
-    automatic: null,
+    ...forgetInstallation(work),
     // The list describes the replaced installation until the check below re-reads it; its results are old.
     refreshingFrom: before,
-    checkRun: null,
-    lastRun: null,
-    update: EMPTY.update,
-    updateFor: null,
   }));
   void verifyInstallation(store, transport, id, reload);
   await listModels(store, transport, id);

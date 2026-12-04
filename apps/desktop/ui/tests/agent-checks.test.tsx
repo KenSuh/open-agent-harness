@@ -6,7 +6,7 @@ import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
 import { syntheticAgentList, syntheticAgents, syntheticCapabilityResults } from "./support/synthetic";
 import { createSyntheticTransport } from "./support/syntheticTransport";
-import { checkUpdate, createAgentWorkStore, installationKey, installOrUpdate, runAutomaticChecks, runCapabilityChecks } from "../src/agentWork";
+import { checkUpdate, createAgentWorkStore, installationKey, installOrUpdate, observeInstallation, runAutomaticChecks, runCapabilityChecks } from "../src/agentWork";
 
 afterEach(async () => {
   await unmount();
@@ -729,5 +729,205 @@ describe("verified-state continuity", () => {
     // A person's check still runs.
     await click(rowButton("claude", "skills_link"));
     expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: ["skills_link"] });
+  });
+});
+
+describe("an observed removal", () => {
+  const AUTOMATIC: Array<keyof Capabilities> = ["skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update"];
+  const claude = syntheticAgents.claude;
+  const absent: AgentStatusDto = { ...claude, installed: false, status: "missing", version: null, source: null };
+  const listWith = (agent: AgentStatusDto, at: string) =>
+    syntheticAgentList.map((item) => (item.id === "claude" ? { ...agent, checked_at: at } : item));
+  const automaticOf = (t: FakeTransport) =>
+    t.probeRequests.filter((req) => req.agents?.join() === "claude" && req.focus === false && (req.capability_checks?.length ?? 0) > 1);
+  const passed = (key: keyof Capabilities): TaskEvent<AgentStatusDto[]> => ({
+    event: "done",
+    data: [{ ...claude, capability_results: { [key]: syntheticCapabilityResults.claude[key] } }],
+  });
+  const list = async (t: FakeTransport, next: AgentStatusDto[]) => {
+    t.agents = next;
+    await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+  };
+  /** Keeps every probe's callback, so a test can deliver an old probe's answer late. */
+  function capture(t: FakeTransport) {
+    const probes: Array<(event: TaskEvent<AgentStatusDto[]>) => void> = [];
+    t.override.startAgentsProbe = async (req, onEvent) => {
+      probes.push(onEvent);
+      return `probe-${probes.length}`;
+    };
+    return probes;
+  }
+
+  it("drops a hidden card's results when a rescan finds its agent missing, and checks the returned installation again", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    await openCard("codex");
+    // Two rescans while another card is shown: the first finds Claude Code gone, the second finds it where it was.
+    for (const next of [listWith(absent, "2026-11-30T09:20:00Z"), listWith(claude, "2026-11-30T09:25:00Z")]) {
+      await click(button("↻ Rescan agents"));
+      t.agents = next;
+      await emit(() => t.emitProbe({ event: "done", data: next }));
+    }
+    expect(automaticOf(t)).toHaveLength(1);
+    await openCard("claude");
+    expect(automaticOf(t)).toHaveLength(2);
+    expect(automaticOf(t).at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: AUTOMATIC });
+    for (const key of AUTOMATIC) expect(rowResult("claude", key)?.textContent, key).toBe("Checking…");
+    await answerChecks(t, "claude", t.agents, "2026-11-30T09:26:00Z");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+  });
+
+  it("refuses the answers of checks that were in flight when the agent was found missing", async () => {
+    const t = await loaded();
+    const probes = capture(t);
+    await openCard("claude"); // The automatic check.
+    await click(rowButton("claude", "skills_link")); // A person's check beside it.
+    expect(probes).toHaveLength(2);
+    await openCard("codex");
+    await list(t, listWith(absent, "2026-11-30T09:20:00Z"));
+    const reads = t.calls.filter((call) => call === "agents_list").length;
+    await emit(() => {
+      probes[0]!(passed("model_read"));
+      probes[1]!(passed("skills_link"));
+    });
+    expect(t.calls.filter((call) => call === "agents_list")).toHaveLength(reads);
+    await list(t, listWith(claude, "2026-11-30T09:25:00Z"));
+    await openCard("claude");
+    expect(automaticOf(t)).toHaveLength(2);
+    expect(rowResult("claude", "skills_link")?.textContent).toBe("Checking…");
+    expect(rowResult("claude", "model_read")?.textContent).toBe("Checking…");
+  });
+
+  for (const [change, moved] of [
+    ["version", { ...claude, version: "2.1.340 (Claude Code)" }],
+    ["place", { ...claude, source: "~/elsewhere/claude" }],
+  ] as const) {
+    it(`releases the checks in flight on an installation a list shows at another ${change}`, async () => {
+      const t = await loaded();
+      const probes = capture(t);
+      await openCard("claude"); // The automatic check.
+      await click(rowButton("claude", "skills_link")); // A person's check beside it.
+      await list(t, listWith(moved, "2026-11-30T09:20:00Z"));
+      // The new installation gets its own check, and the person can ask again.
+      expect(automaticOf(t)).toHaveLength(2);
+      expect(rowButton("claude", "skills_link").disabled).toBe(false);
+      const reads = t.calls.filter((call) => call === "agents_list").length;
+      await emit(() => {
+        probes[0]!(passed("model_read"));
+        probes[1]!(passed("skills_link"));
+      });
+      expect(t.calls.filter((call) => call === "agents_list")).toHaveLength(reads);
+      expect(rowResult("claude", "skills_link")?.textContent).toBe("Checking…");
+      expect(rowResult("claude", "model_read")?.textContent).toBe("Checking…");
+    });
+  }
+
+  it("takes a check's own answer that the agent is missing as the same observation", async () => {
+    const t = createFakeTransport();
+    const probes = capture(t);
+    const store = createAgentWorkStore();
+    let reloads = 0;
+    const reload = () => { reloads += 1; };
+    runAutomaticChecks(store, t, [claude], reload);
+    probes[0]!(passed("skills_link"));
+    await runCapabilityChecks(store, t, "claude", ["model_read"], reload);
+    probes[1]!({ event: "done", data: [absent] });
+    // Only the answer about the absence itself is left; what the installation showed is gone.
+    expect(Object.keys(store.get("claude").checks)).toEqual(["model_read"]);
+    expect(store.get("claude").checksFor).toBe(installationKey(absent));
+    expect(reloads).toBe(2);
+    // The list read before that answer starts nothing; a list that shows the agent again does.
+    runAutomaticChecks(store, t, [claude], reload);
+    expect(probes).toHaveLength(2);
+    observeInstallation(store, claude);
+    runAutomaticChecks(store, t, [claude], reload);
+    expect(probes).toHaveLength(3);
+  });
+
+  it("observes a removal listed while another page is shown", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    await click(document.querySelector<HTMLButtonElement>('[data-page="settings"]')!);
+    expect(cardOf("claude")).toBeNull();
+    await list(t, listWith(absent, "2026-11-30T09:20:00Z"));
+    await list(t, listWith(claude, "2026-11-30T09:25:00Z"));
+    expect(automaticOf(t)).toHaveLength(1);
+    await openCard("claude");
+    expect(automaticOf(t)).toHaveLength(2);
+    expect(rowResult("claude", "skills_link")?.textContent).toBe("Checking…");
+  });
+
+  it("keeps what a person's check found on a new installation while the list still shows the old one", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    const next = deferred<AgentStatusDto[]>();
+    t.override.agentsList = () => next.promise;
+    await click(rowButton("claude", "skills_link"));
+    const moved: AgentStatusDto = {
+      ...claude, version: "2.1.340 (Claude Code)", checked_at: "2026-11-30T09:20:00Z",
+      capability_results: { skills_link: syntheticCapabilityResults.claude.skills_link },
+    };
+    await emit(() => t.emitProbe({ event: "done", data: [moved] }));
+    // Showing another card and coming back runs the effects again on the list read before that answer.
+    await openCard("codex");
+    await openCard("claude");
+    expect(automaticOf(t)).toHaveLength(1);
+    next.resolve(listWith(moved, moved.checked_at));
+    await flush();
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    expect(automaticOf(t)).toHaveLength(2);
+    expect(automaticOf(t).at(-1)!.capability_checks).toEqual(AUTOMATIC.filter((key) => key !== "skills_link"));
+  });
+
+  const updating = (action: () => AgentMaintenanceResult | Promise<AgentMaintenanceResult>) => (req: AgentMaintenanceReq) => {
+    if (req.action === "check-update") return updateAvailable("2.1.332", "2.1.340");
+    if (req.action === "update") return action();
+    return { state: "ready" as const, models: [{ id: "provider/model-large" }], current_model: "provider/model-large" };
+  };
+  const updated: AgentStatusDto = { ...claude, version: "2.1.340 (Claude Code)", checked_at: "2026-11-30T09:20:00Z" };
+  const startUpdate = () => click(cardOf("claude")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
+
+  it("waits for the list that shows a verified update before checking it, whatever is clicked meanwhile", async () => {
+    const t = await loaded(syntheticAgentList, updating(() => ({ state: "done", current_version: "2.1.340" })));
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    await startUpdate();
+    const next = deferred<AgentStatusDto[]>();
+    t.override.agentsList = () => next.promise;
+    await emit(() => t.emitProbe({ event: "done", data: [updated] }));
+    await openCard("codex");
+    await openCard("claude");
+    expect(automaticOf(t)).toHaveLength(1);
+    for (const key of AUTOMATIC) expect(rowResult("claude", key)?.textContent, key).toBe("Checking…");
+    next.resolve(listWith(updated, updated.checked_at));
+    await flush();
+    expect(automaticOf(t)).toHaveLength(2);
+    expect(automaticOf(t).at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: AUTOMATIC });
+  });
+
+  it("learns nothing from a list that leaves the agent out", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    await list(t, syntheticAgentList.filter((agent) => agent.id !== "claude"));
+    await list(t, listWith(claude, "2026-11-30T09:25:00Z"));
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    expect(automaticOf(t)).toHaveLength(1);
+  });
+
+  it("keeps a person's answer about a missing agent while it stays missing", async () => {
+    const t = await loaded(listWith(absent, "2026-11-30T09:00:00Z"));
+    await openCard("claude");
+    await click(rowButton("claude", "skills_link"));
+    await emit(() => t.emitProbe({
+      event: "done",
+      data: [{ ...absent, capability_results: { skills_link: { state: "unavailable", reason: "no-configuration" } } }],
+    }));
+    await list(t, listWith(absent, "2026-11-30T09:20:00Z"));
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("unavailable");
   });
 });
