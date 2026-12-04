@@ -128,7 +128,7 @@ export interface ProjectSetup {
 
 /**
  * What one run does. The wiki is prepared (its missing standard files may be written), only read, or left as it is.
- * The map is refreshed (it may be built), only read, or read and built only when no map is stored yet.
+ * The map is refreshed (it may be built), only read, or read and built only when it is confirmed that none is stored.
  */
 interface Plan {
   readonly wiki: "prepare" | "inspect" | "skip";
@@ -392,8 +392,8 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
 
     /**
      * Reads where the stored map stands: the project's map card, then, for a stored map, the runner's read-only status.
-     * A current map is done without a rebuild. With `build`, a checkout with no stored map gets its first build, as a
-     * new project's preparation always has; a stored map that is not current is reported, never rebuilt here.
+     * A current map is done without a rebuild. With `build`, a checkout whose card confirms that no map is stored gets
+     * its first build; a map that is not current, or that nothing confirms either way, is reported, never rebuilt here.
      */
     const inspectStep = async (build: boolean): Promise<void> => {
       if (project.kind === "folder") {
@@ -414,9 +414,11 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
         map({ status: "attention", note: "mismatch", error: mismatch() });
         return;
       }
-      const card = tools.tools.find((tool) => tool.id === "impact-map")?.state;
+      // No Impact Map card in the answer tells nothing, so it counts as unknown.
+      const card = tools.tools.find((tool) => tool.id === "impact-map")?.state ?? "unknown";
       if (card !== "map-found" && card !== "unknown") {
-        if (build) return refreshStep();
+        // Only the `ready` card confirms that Git tracks files here and no map is stored.
+        if (build && card === "ready") return refreshStep();
         if (card === "no-git") map({ status: "unavailable", note: "no-git", error: null });
         else if (card === "no-commit") {
           map({ status: "unavailable", note: "no-commit", error: null, message: REFUSALS.OAH_IMPACT_NO_COMMIT ?? null });
@@ -430,8 +432,6 @@ export function createProjectSetup(transport: Transport, runs: MapRuns): Project
           map({ status: "done", note: "stored-current", error: null });
           return;
         }
-        // Files that could not tell whether a map is stored: a picked project goes on as a new one would.
-        if (build && card === "unknown") return refreshStep();
         map({ status: "attention", note: card === "map-found" ? "stale" : "unconfirmed", error: null });
         return;
       }

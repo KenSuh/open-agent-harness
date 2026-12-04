@@ -71,7 +71,7 @@ const SUPPORT: Record<SupportState, { label: MessageId; meaning: MessageId }> = 
   none: { label: "Not supported", meaning: "OAH does not use this with this agent." },
   "confirmed-here": {
     label: "Confirmed on this computer",
-    meaning: "A check on this computer read a setting or file, or found a command. It does not prove that OAH can change anything.",
+    meaning: "A read-only check on this computer confirmed a readable file or setting, valid settings, or a listed command.",
   },
 };
 
@@ -96,9 +96,6 @@ const PROOF: Partial<Record<CapabilityCheckReason, MessageId>> = {
   "model-settings-valid": "Valid settings",
   "update-command-found": "Recognised command",
 };
-
-/** The capabilities whose use changes something; a passed check of one only read what such a change would need. */
-const CHANGES: ReadonlySet<keyof Capabilities> = new Set(["skills_link", "native_switch", "model_write", "hook_prompt", "pack_update"]);
 
 /** OpenCode's saved provider connections in a few words. They are saved settings, never a live sign-in. */
 function savedConnections(opencode: NonNullable<AgentStatusDto["opencode"]>, t: Translate): string {
@@ -174,7 +171,7 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
 const TASK_BUSY = "OAH_TASK_BUSY";
 
 /** One row's check in words, or `null` when no check has looked at it. A passed check also says what kind of evidence it is. */
-function rowCheckText(check: RowCheck, t: Translate, key?: keyof Capabilities): {
+function rowCheckText(check: RowCheck, t: Translate): {
   tone: string; text: ReactNode; state?: string; reason?: string; proof?: string;
 } {
   switch (check.status) {
@@ -186,7 +183,6 @@ function rowCheckText(check: RowCheck, t: Translate, key?: keyof Capabilities): 
       const proof = check.result.state === "verified" ? PROOF[check.result.reason] : undefined;
       const words = [`${t(label)}.`, reason ? t(reason) : ""];
       if (proof) words.push(`${t(proof)}.`);
-      if (proof && key && CHANGES.has(key)) words.push(t("Nothing was changed, so this is not proof that a change works."));
       return {
         tone,
         text: words.filter(Boolean).join(" "),
@@ -454,7 +450,7 @@ function RowCheckCell({ agent, check, capability, label, busy, onCheck }: {
   onCheck: () => void;
 }) {
   const t = useT();
-  const said = check ? rowCheckText(check, t, capability) : null;
+  const said = check ? rowCheckText(check, t) : null;
   return (
     <div className="capability-check">
       {said ? (

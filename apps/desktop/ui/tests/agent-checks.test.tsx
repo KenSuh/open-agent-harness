@@ -563,10 +563,10 @@ describe("verified-state continuity", () => {
     expect(rowResult("claude", "model_read")?.textContent)
       .toBe("Check passed. The settings that were checked could be read and are valid. Local read.");
     expect(rowResult("claude", "pack_update")?.textContent).toBe(
-      "Check passed. This version lists a plug-in update command. Recognised command. Nothing was changed, so this is not proof that a change works.",
+      "Check passed. This version lists a plug-in update command. Recognised command.",
     );
     expect(rowResult("claude", "model_write")?.textContent).toBe(
-      "Check passed. OAH checked the settings needed to prepare a model change. Valid settings. Nothing was changed, so this is not proof that a change works.",
+      "Check passed. OAH checked the settings needed to prepare a model change. Valid settings.",
     );
     expect(rowResult("claude", "pack_update")?.getAttribute("data-proof")).toBe("update-command-found");
     // A failed check and an unavailable one keep their own reasons and raise nothing.
@@ -577,7 +577,7 @@ describe("verified-state continuity", () => {
     expect(support("claude", "native_switch")).toBe("Not verified");
     expect(summaryOf("claude")).toBe("What OAH can do with Claude Code: 2 of 8 verified, 4 more confirmed on this computer");
     expect(cardOf("claude")?.querySelector(".capability-legend")?.textContent)
-      .toContain("It does not prove that OAH can change anything.");
+      .toContain("A read-only check on this computer confirmed a readable file or setting, valid settings, or a listed command.");
   });
 
   it("loads listed results without a new check, and keeps them across a rescan and a project change", async () => {

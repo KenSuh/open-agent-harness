@@ -19,8 +19,15 @@ const overview = (base: ProjectWikiDto) => async ({ project_id }: WorkflowProjec
 const planWithoutUpgrade = (project_id: string): WikiPlanDto => ({ ...sampleWiki.planSetup, project_id, settings: null });
 const applyDone = (project_id: string, extra: object = {}) => ({ ...sampleWiki.applyDone, project_id, ...extra });
 
-/** Holds every Impact Map run so a test decides how and when each ends. */
+/** Cards of a Git project with no stored map yet; the shared sample's Impact Map card is for a plain folder. */
+const noStoredMap = async ({ project_id }: WorkflowProjectReq) => ({
+  project_id,
+  tools: sampleProjectTools.tools.map((card) => (card.id === "impact-map" ? { ...card, state: "ready" } : card)),
+});
+
+/** Holds every Impact Map run so a test decides how and when each ends. A test that set no cards gets `noStoredMap`. */
 function heldMaps(t: FakeTransport) {
+  t.override.projectToolsStatus ??= noStoredMap;
   const runs: { req: WorkflowProjectReq<ImpactMapRunReq>; send: (event: TaskEvent<ImpactMapRunDto>) => void }[] = [];
   t.override.startImpactMap = async (req, onEvent) => {
     runs.push({ req, send: onEvent });
@@ -658,6 +665,47 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("The runner answered for a different project or action.");
     expect(otherMaps.runs).toHaveLength(0);
+  });
+
+  it.each(["unknown", "absent from the answer"])("a pick with an Impact Map card %s and no fresh facts builds only on an explicit action", async (state) => {
+    const t = createFakeTransport();
+    t.override.projectWikiOverview = overview(sampleWiki.overviewReady);
+    t.override.projectToolsStatus = state === "unknown"
+      ? toolsWithMap("unknown")
+      : async ({ project_id }) => ({ project_id, tools: sampleProjectTools.tools.filter((card) => card.id !== "impact-map") });
+    const maps = heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    expect(actions(maps)).toEqual([`${sampleProject.id}:status`]);
+    await emit(() => maps.done(0, false));
+    expect(actions(maps)).toEqual([`${sampleProject.id}:status`]);
+    await click(button("Project Tools"));
+    expect(status("impact-map")).toBe("Needs attention");
+    expect(detail("impact-map")).toBe("OAH could not confirm that the stored Impact Map is current. Nothing was rebuilt.");
+    await click(button("Refresh Impact Map"));
+    expect(actions(maps)).toEqual([`${sampleProject.id}:status`, `${sampleProject.id}:refresh`]);
+  });
+
+  it("a pick with a card that confirms no map is stored makes the first build", async () => {
+    const t = createFakeTransport();
+    t.override.projectWikiOverview = overview(sampleWiki.overviewReady);
+    t.override.projectToolsStatus = toolsWithMap("ready");
+    const maps = heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    expect(actions(maps)).toEqual([`${sampleProject.id}:refresh`]);
+  });
+
+  it("a pick with a card that says there is no commit reports it and builds nothing", async () => {
+    const t = createFakeTransport();
+    t.override.projectWikiOverview = overview(sampleWiki.overviewReady);
+    t.override.projectToolsStatus = toolsWithMap("no-commit");
+    const maps = heldMaps(t);
+    await openApp(t);
+    await click(projectButton());
+    expect(maps.runs).toHaveLength(0);
+    await click(button("Project Tools"));
+    expect(status("impact-map")).toBe("Not available");
   });
 
   it("keeps a missing wiki of a restored project apart from an incomplete one, writing neither", async () => {
