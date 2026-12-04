@@ -12,7 +12,7 @@ use crate::paths;
 use crate::rules::input::{ExpectedEntry, InspectedEntry, inspect_project_entry};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// The most of `packed-refs` that is searched for the checked-out branch.
 const PACKED_REFS_LIMIT: u64 = 4 * 1024 * 1024;
@@ -158,9 +158,50 @@ fn tracked(git_dir: &Path) -> Tracked {
     Tracked::None
 }
 
-fn map_file(root: &Path, state: &Path, common_dir: &Path) -> Option<ToolPathDto> {
-    let root = paths::canonical_folder(root).ok()?;
-    let root = root.to_str()?;
+/// Why the store cannot say whether this checkout has a map.
+const STORE_UNCLEAR: &str = "OAH could not safely inspect where this checkout's map is stored.";
+
+/// Whether a regular file is at `path` (`true`) or nothing is (`false`), walked from the filesystem root without
+/// following anything. Either answer needs every step seen: a relative path, a `..` step (the source CLI may
+/// resolve it by name to another place), a link or reparse entry, an entry of the wrong kind and a failed
+/// inspection are all errors, never absence.
+fn stored_file(path: &Path) -> Result<bool, &'static str> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(STORE_UNCLEAR);
+    }
+    let mut walked = PathBuf::new();
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        walked.push(part.as_os_str());
+        if !matches!(part, Component::Normal(_)) {
+            continue;
+        }
+        let expected = if parts.peek().is_some() {
+            ExpectedEntry::Directory
+        } else {
+            ExpectedEntry::RegularFile
+        };
+        match inspect_project_entry(&walked, expected) {
+            Ok(InspectedEntry::Allowed) => {}
+            Ok(InspectedEntry::Missing) => return Ok(false),
+            Ok(InspectedEntry::LinkOrReparse | InspectedEntry::Unsupported) | Err(_) => {
+                return Err(STORE_UNCLEAR);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// This checkout's map file in the store below `state`: found, `None` when it was seen to be absent, and an error
+/// when neither could be established.
+fn map_file(
+    root: &Path,
+    state: Option<&Path>,
+    common_dir: &Path,
+) -> Result<Option<ToolPathDto>, &'static str> {
+    let state = state.ok_or(STORE_UNCLEAR)?;
+    let root = paths::canonical_folder(root).map_err(|_| STORE_UNCLEAR)?;
+    let root = root.to_str().ok_or(STORE_UNCLEAR)?;
     let key: String = Sha256::digest(root.as_bytes())[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -169,11 +210,8 @@ fn map_file(root: &Path, state: &Path, common_dir: &Path) -> Option<ToolPathDto>
         .join("impact")
         .join("maps")
         .join(format!("{key}.json"));
-    if !matches!(
-        inspect_project_entry(&file, ExpectedEntry::RegularFile),
-        Ok(InspectedEntry::Allowed)
-    ) {
-        return None;
+    if !stored_file(&file)? {
+        return Ok(None);
     }
     let (base, path) = if state == common_dir.join("oah") {
         (
@@ -183,11 +221,11 @@ fn map_file(root: &Path, state: &Path, common_dir: &Path) -> Option<ToolPathDto>
     } else {
         (ToolPathBaseDto::StateDir, format!("impact/maps/{key}.json"))
     };
-    Some(ToolPathDto {
+    Ok(Some(ToolPathDto {
         label: String::from("Map file"),
         path,
         base,
-    })
+    }))
 }
 
 /// Whether `graphify-out/graph.json` is a regular file in the project. It is named, never read or trusted.
@@ -242,13 +280,17 @@ fn git(root: &Path, git_dir: &Path, common_dir: &Path, state: Option<&Path>) -> 
         Head::Unknown(reason) => return unknown(reason),
         Head::Commit => {}
     }
-    if let Some(map) = state.and_then(|state| map_file(root, state, common_dir)) {
-        return Card::new(
-            "map-found",
-            "An Impact Map file exists for this checkout. OAH has not checked whether it is current.",
-            "Use Refresh Impact Map to bring it up to date, or Check Graphify to verify the attached graph.",
-        )
-        .path(map);
+    match map_file(root, state, common_dir) {
+        Ok(Some(map)) => {
+            return Card::new(
+                "map-found",
+                "An Impact Map file exists for this checkout. OAH has not checked whether it is current.",
+                "Use Refresh Impact Map to bring it up to date, or Check Graphify to verify the attached graph.",
+            )
+            .path(map);
+        }
+        Ok(None) => {}
+        Err(reason) => return unknown(reason),
     }
     match tracked(git_dir) {
         Tracked::Some => Card::new(

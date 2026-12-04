@@ -6,7 +6,7 @@ import { button, click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
 import { syntheticAgentList, syntheticAgents, syntheticCapabilityResults } from "./support/synthetic";
 import { createSyntheticTransport } from "./support/syntheticTransport";
-import { checkUpdate, createAgentWorkStore } from "../src/agentWork";
+import { checkUpdate, createAgentWorkStore, installationKey, installOrUpdate, runAutomaticChecks, runCapabilityChecks } from "../src/agentWork";
 
 afterEach(async () => {
   await unmount();
@@ -514,6 +514,60 @@ describe("the per-agent answer store", () => {
   });
 });
 
+describe("a check that ends after the installation changed", () => {
+  const at = "2026-11-30T09:20:00Z";
+  const v2: AgentStatusDto = { ...syntheticAgents.claude, version: "2.1.340 (Claude Code)", checked_at: at };
+  const passed = (agent: AgentStatusDto, key: keyof Capabilities): TaskEvent<AgentStatusDto[]> => ({
+    event: "done",
+    data: [{ ...agent, capability_results: { [key]: syntheticCapabilityResults.claude[key] } }],
+  });
+
+  /** A store and a transport whose probe answers the test delivers, one callback per probe in the order started. */
+  function controlled() {
+    const t = createFakeTransport();
+    const probes: Array<(event: TaskEvent<AgentStatusDto[]>) => void> = [];
+    t.override.startAgentsProbe = async (_req, onEvent) => {
+      probes.push(onEvent);
+      return `probe-${probes.length}`;
+    };
+    t.override.agentMaintenance = async (req) => req.action === "update"
+      ? { state: "done", current_version: "2.1.340" }
+      : { state: "ready", models: [] };
+    return { t, probes, store: createAgentWorkStore() };
+  }
+
+  const update = (store: ReturnType<typeof createAgentWorkStore>, t: FakeTransport) =>
+    installOrUpdate(store, t, { agent: "claude", action: "update", update_offer: "offer-2.1.340" }, () => {});
+
+  it("cannot replace or clear the newer installation's evidence, or reload for it", async () => {
+    const { t, probes, store } = controlled();
+    let reloads = 0;
+    await runCapabilityChecks(store, t, "claude", ["model_read"], () => { reloads += 1; });
+    await update(store, t);
+    probes[1]!({ event: "done", data: [v2] }); // The sign-in check that finds the new installation.
+    await runCapabilityChecks(store, t, "claude", ["skills_link"], () => {});
+    probes[2]!(passed(v2, "skills_link"));
+    const newer = store.get("claude");
+    expect(newer.checksFor).toBe(installationKey(v2));
+    expect(newer.checks.skills_link?.status).toBe("answered");
+
+    probes[0]!(passed(syntheticAgents.claude, "model_read"));
+    expect(store.get("claude")).toEqual(newer);
+    expect(reloads).toBe(0);
+  });
+
+  it("does not reload for a replaced automatic check", async () => {
+    const { t, probes, store } = controlled();
+    let reloads = 0;
+    runAutomaticChecks(store, t, [syntheticAgents.claude], () => { reloads += 1; });
+    await update(store, t);
+    const replaced = store.get("claude");
+    probes[0]!(passed(syntheticAgents.claude, "skills_link"));
+    expect(store.get("claude")).toEqual(replaced);
+    expect(reloads).toBe(0);
+  });
+});
+
 describe("the synthetic machine end to end", () => {
   it("installs a missing agent, finds it again and offers its models, through the normal app transport", async () => {
     const t = createSyntheticTransport({ opened: true });
@@ -589,16 +643,24 @@ describe("verified-state continuity", () => {
     await openCard("claude");
     expect(automaticOf(t, "claude")).toEqual([]);
     expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
-    // A rescan whose answer leaves the results out does not take them away, and starts no automatic check.
+    // The person checks one row again in this window.
+    await click(rowButton("claude", "skills_link"));
+    await answerChecks(t, "claude", held, "2026-11-30T09:10:00Z");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    const verified = rowResult("claude", "skills_link")?.textContent;
+    // A rescan whose answer leaves the results out does not take that pass away, and starts no automatic check.
     await click(button("↻ Rescan agents"));
     t.agents = syntheticAgentList;
+    expect(t.agents.every((agent) => agent.capability_results?.skills_link === undefined)).toBe(true);
     await emit(() => t.emitProbe({ event: "done", data: t.agents }));
-    expect(automaticOf(t, "claude")).toEqual([]);
-    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).not.toBe("running");
+    expect(automaticOf(t, "claude")).toHaveLength(1);
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    expect(rowResult("claude", "skills_link")?.textContent).toBe(verified);
     // Another project is opened: agent evidence is not about a project, so nothing changes.
     t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second" });
     await click(document.getElementById("project-open")!);
-    expect(automaticOf(t, "claude")).toEqual([]);
+    expect(automaticOf(t, "claude")).toHaveLength(1);
+    expect(rowResult("claude", "skills_link")?.textContent).toBe(verified);
   });
 
   it("checks a changed installation again by itself and never shows the old installation's pass for it", async () => {

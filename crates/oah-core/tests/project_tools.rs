@@ -99,7 +99,7 @@ impl Fixture {
     }
 
     /// Every entry below the base (the project, its Git folder, the home folder): folders as `None`, files with
-    /// their bytes.
+    /// their bytes, links with their target.
     fn tree(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
         let (mut out, mut pending) = (BTreeMap::new(), vec![self.base.clone()]);
         while let Some(folder) = pending.pop() {
@@ -108,6 +108,12 @@ impl Fixture {
                 if fs::symlink_metadata(&path).unwrap().is_dir() {
                     out.insert(path.clone(), None);
                     pending.push(path);
+                } else if let Ok(target) = fs::read_link(&path) {
+                    // A link is its own entry: its stored target, never what is behind it.
+                    out.insert(
+                        path.clone(),
+                        Some(target.into_os_string().into_encoded_bytes()),
+                    );
                 } else {
                     out.insert(path.clone(), Some(fs::read(&path).unwrap()));
                 }
@@ -283,6 +289,197 @@ fn a_committed_repository_is_ready_and_an_existing_map_file_is_named_without_a_f
         );
     }
     drop(before);
+}
+
+/// How the project's map store is read: the card through the Desktop's open project, which must agree with the
+/// card of `oah project-tools status`. Reading it changes nothing.
+fn map_state(fixture: &mut Fixture, root: &Path, state_dir: Option<&Path>) -> String {
+    let mut env = fixture.session.env().clone();
+    env.set(
+        "OAH_STATE_DIR",
+        state_dir.map(Path::as_os_str).unwrap_or_default(),
+    );
+    fixture.session = Session::new(env);
+    let before = fixture.tree();
+    let id = fixture.open(root);
+    let desktop = tool(&fixture.status(&id).unwrap(), ProjectToolIdDto::ImpactMap).clone();
+    let cli = fixture
+        .with_ctx(|ctx| app::project_tools_status_in(ctx, root))
+        .unwrap();
+    assert_eq!(
+        tool(&cli, ProjectToolIdDto::ImpactMap).state,
+        desktop.state,
+        "the CLI and the Desktop read one store"
+    );
+    assert_eq!(fixture.tree(), before, "reading the status wrote something");
+    if desktop.state == "unknown" {
+        assert!(desktop.paths.is_empty(), "an unknown card names no map");
+        assert!(desktop.reason.is_some(), "an unknown card says why");
+    }
+    desktop.state
+}
+
+/// A repository with one commit, and the name its map file has in any store.
+fn committed(fixture: &mut Fixture) -> (PathBuf, String) {
+    use sha2::{Digest, Sha256};
+
+    let root = fixture.folder("repo", &[("src/main.rs", "fn main() {}\n")]);
+    fixture.git(&root, &["init", "-q"]);
+    fixture.git(&root, &["add", "."]);
+    fixture.git(&root, &["commit", "-q", "-m", "first"]);
+    fixture.open(&root);
+    let opened = fixture.session.project().unwrap();
+    let key: String = Sha256::digest(opened.project.root.to_str().unwrap().as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    (root, format!("{key}.json"))
+}
+
+/// The store folders below a state folder, outermost first.
+fn store_folders(state: &Path) -> [PathBuf; 3] {
+    let impact = state.join("impact");
+    [state.to_path_buf(), impact.clone(), impact.join("maps")]
+}
+
+#[test]
+fn a_map_is_found_or_confirmed_absent_in_a_plain_store() {
+    let mut fixture = Fixture::new();
+    let (root, name) = committed(&mut fixture);
+    let chosen = fixture.base.join("chosen");
+    for (state_dir, state) in [
+        (None, root.join(".git").join("oah")),
+        (Some(chosen.as_path()), chosen.clone()),
+    ] {
+        // Absent at every depth of the store, down to an empty maps folder.
+        assert_eq!(map_state(&mut fixture, &root, state_dir), "ready");
+        for folder in store_folders(&state) {
+            fs::create_dir(&folder).unwrap();
+            assert_eq!(
+                map_state(&mut fixture, &root, state_dir),
+                "ready",
+                "{folder:?}"
+            );
+        }
+        fs::write(store_folders(&state)[2].join(&name), "{}").unwrap();
+        assert_eq!(map_state(&mut fixture, &root, state_dir), "map-found");
+    }
+}
+
+#[test]
+fn a_store_path_with_a_parent_step_is_unknown_whether_or_not_a_map_is_behind_it() {
+    let mut fixture = Fixture::new();
+    let (root, name) = committed(&mut fixture);
+    let real = fixture.base.join("real");
+    let through = fixture.base.join("missing").join("..").join("real");
+    assert_eq!(map_state(&mut fixture, &root, Some(&through)), "unknown");
+    fs::create_dir_all(&store_folders(&real)[2]).unwrap();
+    fs::write(store_folders(&real)[2].join(&name), "{}").unwrap();
+    // The source CLI resolves the step by name and finds this map; the card must not call it absent.
+    assert_eq!(map_state(&mut fixture, &root, Some(&through)), "unknown");
+}
+
+#[test]
+fn a_wrong_kind_of_entry_anywhere_in_the_store_is_unknown() {
+    let mut fixture = Fixture::new();
+    let (root, name) = committed(&mut fixture);
+    let chosen = fixture.base.join("chosen");
+    for (depth, wrong) in store_folders(&chosen).iter().enumerate() {
+        for folder in &store_folders(&chosen)[..depth] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(wrong, "a file").unwrap();
+        assert_eq!(
+            map_state(&mut fixture, &root, Some(&chosen)),
+            "unknown",
+            "{wrong:?}"
+        );
+        fs::remove_file(wrong).unwrap();
+        let _ = fs::remove_dir_all(&chosen);
+    }
+    // A file above the state folder.
+    fs::write(&chosen, "a file").unwrap();
+    assert_eq!(
+        map_state(&mut fixture, &root, Some(&chosen.join("deeper"))),
+        "unknown"
+    );
+    fs::remove_file(&chosen).unwrap();
+    // A folder where the map file belongs.
+    fs::create_dir_all(store_folders(&chosen)[2].join(&name)).unwrap();
+    assert_eq!(map_state(&mut fixture, &root, Some(&chosen)), "unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_anywhere_on_the_way_to_the_map_is_unknown() {
+    use std::os::unix::fs::symlink;
+
+    let mut fixture = Fixture::new();
+    let (root, name) = committed(&mut fixture);
+    let real = fixture.base.join("real");
+    let maps = store_folders(&real)[2].clone();
+    fs::create_dir_all(&maps).unwrap();
+    fs::write(maps.join(&name), "{}").unwrap();
+    fs::write(fixture.base.join("elsewhere.json"), "{}").unwrap();
+    let chosen = fixture.base.join("chosen");
+    let [state, impact, folder] = store_folders(&chosen);
+    for (link, target) in [
+        (state.clone(), real.clone()),
+        (impact.clone(), real.join("impact")),
+        (folder.clone(), maps.clone()),
+        (folder.join(&name), fixture.base.join("elsewhere.json")),
+        // Dangling links are entries too, not absence.
+        (state.clone(), fixture.base.join("gone")),
+        (folder.join(&name), fixture.base.join("gone")),
+    ] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&target, &link).unwrap();
+        assert_eq!(
+            map_state(&mut fixture, &root, Some(&chosen)),
+            "unknown",
+            "{link:?}"
+        );
+        fs::remove_file(&link).unwrap();
+        let _ = fs::remove_dir_all(&chosen);
+    }
+    // A link above the state folder.
+    symlink(&fixture.base, &chosen).unwrap();
+    assert_eq!(
+        map_state(&mut fixture, &root, Some(&chosen.join("real"))),
+        "unknown"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_cannot_be_inspected_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let (root, name) = committed(&mut fixture);
+    let chosen = fixture.base.join("chosen");
+    let maps = store_folders(&chosen)[2].clone();
+    fs::create_dir_all(&maps).unwrap();
+    fs::write(maps.join(&name), "{}").unwrap();
+    // Each folder refuses to say what it holds: the folders below it, and last the map file.
+    for locked in store_folders(&chosen) {
+        let set = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o000);
+        // A privileged test user can read everything; then there is no refusal to observe.
+        let enforced = fs::read_dir(&locked).is_err();
+        // `tree` walks the base, so the refusal is observed through the card alone.
+        let mut env = fixture.session.env().clone();
+        env.set("OAH_STATE_DIR", &chosen);
+        fixture.session = Session::new(env);
+        let id = fixture.open(&root);
+        let state = tool(&fixture.status(&id).unwrap(), ProjectToolIdDto::ImpactMap)
+            .state
+            .clone();
+        set(0o755);
+        if enforced {
+            assert_eq!(state, "unknown", "{locked:?}");
+        }
+    }
 }
 
 #[test]

@@ -126,13 +126,21 @@ export async function runCapabilityChecks(
 ): Promise<void> {
   if (store.get(agent).checkRun || keys.length === 0) return;
   const seq = store.nextSeq();
-  const mark = (row: (key: keyof Capabilities) => RowCheck, finished: boolean) =>
+  // The one way this run writes: rows, the installation they speak for and completion land together, or not at all
+  // once a newer run or installation has taken the agent. Says whether the write was accepted.
+  const mark = (row: (key: keyof Capabilities) => RowCheck, finished: boolean, found?: AgentStatusDto): boolean => {
+    let accepted = false;
     store.update(agent, (work) => {
       if (work.checkRun?.seq !== seq) return work;
-      const checks = { ...work.checks };
+      accepted = true;
+      const next = found ? installationKey(found) : work.checksFor;
+      // Answers kept from another installation are dropped: only this run's rows speak for the one it found.
+      const checks = work.checksFor === null || work.checksFor === next ? { ...work.checks } : {};
       for (const key of keys) checks[key] = row(key);
-      return { ...work, checks, checkRun: finished ? null : work.checkRun, lastRun: { keys, done: finished } };
+      return { ...work, checks, checksFor: next, checkRun: finished ? null : work.checkRun, lastRun: { keys, done: finished } };
     });
+    return accepted;
+  };
   store.update(agent, (work) => ({ ...work, checkRun: { seq, keys }, lastRun: { keys, done: false } }));
   mark(() => ({ status: "running" }), false);
   const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
@@ -140,22 +148,11 @@ export async function runCapabilityChecks(
       case "done": {
         const found = event.data.find((dto) => dto.id === agent);
         const at = found?.checked_at ?? "";
-        mark((key) => {
+        const accepted = mark((key) => {
           const result = found?.capability_results?.[key];
           return result ? { status: "answered", result, checkedAt: at } : { status: "no-result", checkedAt: at };
-        }, true);
-        if (found) {
-          // Answers kept from another installation are dropped: only this run's rows speak for the one it found.
-          const next = installationKey(found);
-          store.update(agent, (work) => {
-            if (work.checkRun !== null || work.checksFor === next) return work;
-            const checks = work.checksFor === null
-              ? work.checks
-              : Object.fromEntries(Object.entries(work.checks).filter(([row]) => keys.includes(row as keyof Capabilities)));
-            return { ...work, checks, checksFor: next };
-          });
-        }
-        onDone();
+        }, true, found);
+        if (accepted) onDone();
         break;
       }
       case "failed":
@@ -317,8 +314,10 @@ async function runBackgroundChecks(
       return;
     }
     const found = event.data.find((dto) => dto.id === agent);
+    let accepted = false;
     store.update(agent, (work) => {
       if (work.automatic?.seq !== seq) return work;
+      accepted = true;
       if (!found) return { ...work, automatic: null };
       const next = installationKey(found);
       const kept = work.checksFor === null || work.checksFor === next
@@ -335,7 +334,7 @@ async function runBackgroundChecks(
       }
       return { ...work, checks, checksFor: next, automatic: null };
     });
-    onDone();
+    if (accepted) onDone();
   };
   try {
     await transport.startAgentsProbe({ agents: [agent], focus: false, capability_checks: keys }, onEvent);
