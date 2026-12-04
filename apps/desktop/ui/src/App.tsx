@@ -1,5 +1,5 @@
 // 한국어: 레이아웃 A(타이틀 바 + 레일 + 본문 + 토스트) 최상위 화면. 이번 슬라이스에 없는 기능의 컨트롤은 만들지 않는다.
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
@@ -217,17 +217,33 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
     setup.select(shownProjectId);
   }, [setup, shownProjectId]);
   // Only a folder the picker returned starts preparation; a cancelled picker returns nothing and starts nothing. The
-  // run starts once the picked project is the one on screen, so nothing is rendered ahead of that selection.
+  // run starts once the picked project is the one on screen, so nothing is rendered ahead of that selection. Any other
+  // newly selected project, such as the saved one the app opens with, has its wiki and map read as they are on disk.
   const [picked, setPicked] = useState<ProjectDto | null>(null);
-  const openProject = () =>
+  const picking = useRef(false);
+  const handledSelection = useRef<string | null>(null);
+  const openProject = () => {
+    picking.current = true;
     void c.openProject().then((opened) => {
+      picking.current = false;
       if (opened) setPicked(opened);
     });
+  };
   useEffect(() => {
-    if (!picked || picked.id !== shownProjectId) return;
-    setPicked(null);
-    setup.pick(picked);
-  }, [picked, shownProjectId, setup]);
+    if (picked && picked.id === shownProjectId) {
+      setPicked(null);
+      handledSelection.current = shownProjectId;
+      setup.pick(picked);
+      return;
+    }
+    if (!project) {
+      handledSelection.current = null;
+      return;
+    }
+    if (picking.current || handledSelection.current === project.id) return;
+    handledSelection.current = project.id;
+    setup.restore(project);
+  }, [picked, shownProjectId, project, setup]);
 
   return (
     <div className="app">

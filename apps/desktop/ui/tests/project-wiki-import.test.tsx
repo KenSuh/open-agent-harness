@@ -144,9 +144,8 @@ describe("Existing-document import (standalone test transport)", () => {
     const t = createFakeTransport({ project: sampleProject });
     const held = deferred<ProjectWikiDto>();
     t.override.projectWikiOverview = () => held.promise;
+    // The saved project is restored on start: its wiki step is still reading, and the card already found a folder.
     await openPage(t);
-    await click(byText("button", "Prepare This Project") as HTMLElement);
-    // The wiki step is still reading, and the card already found a folder.
     expect(document.querySelector('[data-step="wiki"]')?.getAttribute("data-status")).toBe("running");
     expect(document.querySelector('[data-tool="wiki"]')).not.toBeNull();
     expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
@@ -515,12 +514,17 @@ describe("Impact Map facts (standalone test transport)", () => {
     });
     const sinks = heldMaps(t);
     await openPage(t);
-    await click(byText("button", "Prepare This Project") as HTMLElement);
     await flush();
+    // The restore of the saved project only checks the stored map; a Refresh from the card answers here.
     expect(sinks).toHaveLength(1);
+    await emit(() =>
+      sinks[0]!({ event: "done", data: { project_id: sampleProject.id, action: "status", changed: false, graph: null, refusal: null } }),
+    );
+    await click(byText("button", "Refresh Impact Map") as HTMLElement);
+    expect(sinks).toHaveLength(2);
     const stamp = "2026-11-30T08:15:00Z";
     await emit(() =>
-      sinks[0]!({
+      sinks[1]!({
         event: "done",
         data: {
           project_id: sampleProject.id,
@@ -544,7 +548,7 @@ describe("Impact Map facts (standalone test transport)", () => {
     // An answer without facts (an older core) clears them: no time is made up from the check.
     await click(byText("button", "Check Graphify") as HTMLElement);
     await emit(() =>
-      sinks[1]!({ event: "done", data: { project_id: sampleProject.id, action: "status", changed: false, graph: "stale", refusal: null } }),
+      sinks[2]!({ event: "done", data: { project_id: sampleProject.id, action: "status", changed: false, graph: "stale", refusal: null } }),
     );
     expect(builtLine()).toBeNull();
     expect(document.querySelector("[data-graph-summary]")).toBeNull();

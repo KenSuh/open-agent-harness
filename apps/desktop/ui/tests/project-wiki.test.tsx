@@ -145,8 +145,9 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
       "Saved the wiki folder to .oah/config.toml. The file was upgraded; the original is kept as .oah/config.toml.v0.4.bak.",
     );
     expect(hasButton("Preview Again")).toBe(false);
-    // The cards are checked again, and going back reads the folders again.
-    expect(count(t, "project_tools_status")).toBe(2);
+    // The cards are checked again, and going back reads the folders again. The restore of the saved project read
+    // the cards once more on start.
+    expect(count(t, "project_tools_status")).toBe(3);
     await click(button("Back to the Wiki Overview"));
     expect(count(t, "project_wiki_overview")).toBe(1 + IMPORT_CHECK + 1);
     expect(count(t, "start_project_wiki_apply")).toBe(1);

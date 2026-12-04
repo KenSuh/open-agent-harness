@@ -593,6 +593,11 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(one('[data-capability="hook_prompt"] .capability-result').textContent)
       .toBe("여기서는 확인할 수 없음. 에이전트를 바꾸거나 실행하지 않고는 확인할 수 없습니다.");
     expect(leftInEnglish(content()), "claude checked").toEqual([]);
+    // A passed local check reads as confirmed on this computer, with its kind of evidence, in Korean too.
+    expect(one('[data-capability="model_read"] td').textContent).toBe("이 컴퓨터에서 확인됨");
+    expect(one('[data-capability="model_read"] .capability-result').textContent)
+      .toBe("확인 통과. 확인한 설정을 읽었고 올바릅니다. 로컬 읽기로 확인.");
+    expect(one(".capability-details summary").textContent).toMatch(/개는 이 컴퓨터에서 추가로 확인됨$/);
     await press('[data-action="update"]');
     await flush();
     expect(one('.model-choice [data-fact="current-model"]').textContent).toBe("현재 모델: provider/model-small");

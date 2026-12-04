@@ -181,7 +181,18 @@ describe("read-only Agents view and navigation", () => {
     expect(card?.textContent).toContain("This check may start OpenCode’s background service.");
     expect(capability(card, "model_read").found).toBe("On request");
     expect(capability(card, "sign_in").found).toBe("Saved connections: on request");
-    expect(t.probeRequests).toEqual([{ sign_in: true, focus: true }]);
+    // Opening the card checks by itself only the rows that read this computer. OpenCode's sign-in, default model and
+    // plug-in command go through its service, which a read may start, so they stay on request.
+    expect(t.probeRequests).toEqual([
+      { sign_in: true, focus: true },
+      { agents: ["opencode"], focus: false, capability_checks: ["skills_link", "native_switch", "model_write", "hook_prompt"] },
+    ]);
+    expect(capability(card, "model_write").found).toBeUndefined();
+    expect(card?.querySelector('[data-capability="model_write"] .capability-result')?.textContent).toBe("Checking…");
+    expect(capability(card, "model_read").found).toBe("On request");
+    await emit(() => t.emitProbe({ event: "done", data: [openCode] }));
+    expect(card?.querySelector('[data-capability="model_write"] .capability-result')?.textContent)
+      .toBe("The check finished without a result for this row.");
 
     await click(button("Check OpenCode details"));
     expect(button("Check OpenCode details").disabled).toBe(true);
@@ -195,7 +206,7 @@ describe("read-only Agents view and navigation", () => {
       .toBe("4 saved provider connections. They are saved settings, not a live sign-in.");
     expect(card?.textContent).toMatch(/Default model\s*provider\/model/);
     expect(capability(card, "model_read").found).toBe("provider/model");
-    expect(capability(card, "model_write")).toEqual({ state: "unknown", support: "Not verified", found: NOT_LOOKED_AT });
+    expect(capability(card, "model_write")).toEqual({ state: "unknown", support: "Not verified", found: undefined });
     expect(t.calls).not.toContain("skills_installed");
 
     await click(button("View installed skills"));
@@ -221,14 +232,19 @@ describe("read-only Agents view and navigation", () => {
     expect(card.querySelector('[data-fact="sign-in"]')?.textContent).toBe("Not signed in. A live check on this computer found no sign-in.");
     expect(card.querySelector("code")?.textContent).toBe("codex login");
     expect(card.textContent).toMatch(/codex-cli 0\.163\.0/);
-    expect(capability(card, "skills_link")).toEqual({ state: "unknown", support: "Not verified", found: NOT_LOOKED_AT });
+    // A row the window checks by itself says so until its answer comes; nothing is assumed meanwhile.
+    expect(capability(card, "skills_link")).toEqual({ state: "unknown", support: "Not verified", found: undefined });
+    expect(card.querySelector('[data-capability="skills_link"] .capability-result')?.textContent).toBe("Checking…");
     expect(capability(card, "detect")).toEqual({ state: "verified", support: "Verified", found: "Found: codex-cli 0.163.0" });
     // One agent on the page: its capability table is open.
     expect(card.querySelector<HTMLDetailsElement>("details.capability-details")?.open).toBe(true);
-    // Opening the card changes nothing: the only request is the read-only update check of this agent, and the card's
-    // controls are on-demand checks and explicit maintenance actions.
+    // Opening the card changes nothing: the requests are the read-only update check of this agent and one automatic
+    // check of the rows that only read this computer (detection and sign-in come from the agent scan itself).
     expect(t.maintenanceRequests).toEqual([{ agent: "codex", action: "check-update" }]);
-    expect(t.probeRequests).toEqual([{ sign_in: true, focus: true }]);
+    expect(t.probeRequests).toEqual([
+      { sign_in: true, focus: true },
+      { agents: ["codex"], focus: false, capability_checks: ["skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update"] },
+    ]);
     expect(card.querySelectorAll(".capability-check-button")).toHaveLength(8);
 
     await click(button("← All agents"));
@@ -410,7 +426,8 @@ describe("manual rescan", () => {
     expect(t.probeRequests.at(-1)).toEqual({ sign_in: true, focus: false });
     expect(button("↻ Rescan agents").disabled).toBe(true);
     await click(button("↻ Rescan agents"));
-    expect(t.probeRequests).toHaveLength(2);
+    // The second click starts nothing; the other requests are the automatic checks of the agents on the page.
+    expect(t.probeRequests.filter((req) => !req.capability_checks)).toHaveLength(2);
     await emit(() => t.emitProbe({ event: "progress", data: { phase: "probe-agents", done: 3, total: 7 } }));
     expect(document.querySelector('[aria-label="Agent check"]')?.textContent).toMatch(/probe-agents\) 3 \/ 7/);
     const before = reads(t);
@@ -427,7 +444,8 @@ describe("manual rescan", () => {
     const t = await onAgentsPage();
     await click(button("↻ Rescan agents"));
     await click(button("Cancel check"));
-    expect(t.calls).toContain("task_cancel:probe-2");
+    // The rescan is the newest probe; the automatic checks of the agents on the page started before it.
+    expect(t.calls).toContain(`task_cancel:probe-${t.probeRequests.length}`);
     await emit(() => t.emitProbe({ event: "cancelled" }));
     expect(toastText()).toMatch(/Agent check cancelled\. Nothing changed\./);
     expect(document.querySelectorAll("article.agent-card")).toHaveLength(4);
@@ -607,7 +625,7 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
       expect(card.querySelector(".capability-details summary")?.textContent).toContain(`${verified} of 8 verified`);
     }
     const legend = Array.from(cardOf("antigravity")!.querySelectorAll(".capability-legend dt")).map((term) => term.textContent);
-    expect(legend).toEqual(["Verified", "Not verified", "Not supported", "—"]);
+    expect(legend).toEqual(["Verified", "Confirmed on this computer", "Not verified", "Not supported", "—"]);
     expect(cardOf("antigravity")?.querySelector(".capability-legend")?.textContent)
       .toContain("It does not act on it and does not claim that it works.");
   });

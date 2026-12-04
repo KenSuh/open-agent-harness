@@ -18,6 +18,7 @@ const SIGN: Record<StepStatus, string> = { waiting: "○", running: "…", done:
 
 const OVERALL: Record<Overall, MessageId> = {
   none: "Not prepared yet",
+  checking: "Checking preparation…",
   running: "Preparing…",
   attention: "Needs attention",
   ready: "Prepared",
@@ -25,7 +26,7 @@ const OVERALL: Record<Overall, MessageId> = {
   stopped: "Stopped",
 };
 
-const OVERALL_SIGN: Record<Overall, string> = { none: "○", running: "…", attention: "!", ready: "✓", "ready-no-map": "✓", stopped: "○" };
+const OVERALL_SIGN: Record<Overall, string> = { none: "○", checking: "…", running: "…", attention: "!", ready: "✓", "ready-no-map": "✓", stopped: "○" };
 
 const WIKI_NOTE: Record<Exclude<WikiNote, "created">, MessageId> = {
   queued: "Waiting for this project's earlier step to finish…",
@@ -50,6 +51,8 @@ const WIKI_NOTE: Record<Exclude<WikiNote, "created">, MessageId> = {
   "apply-error": "The setup did not complete.",
   mismatch: "The answer was for another project or plan, so it was not used.",
   interrupted: "Stopped when another project was opened.",
+  "not-prepared": "This project has not been prepared yet. Nothing was written.",
+  incomplete: "Some standard wiki files are missing. Nothing was written. Prepare This Project adds them.",
 };
 
 const MAP_NOTE: Record<Exclude<MapNote, "refused" | "no-commit">, MessageId> = {
@@ -63,6 +66,11 @@ const MAP_NOTE: Record<Exclude<MapNote, "refused" | "no-commit">, MessageId> = {
   cancelled: "The Impact Map run stopped before it finished.",
   mismatch: "The runner answered for a different project or action.",
   interrupted: "Stopped when another project was opened.",
+  checking: "Checking the stored Impact Map on this computer…",
+  "stored-current": "The stored Impact Map is current for this checkout. Nothing was rebuilt.",
+  stale: "An Impact Map is stored, but it is not current for this checkout. Nothing was rebuilt.",
+  missing: "No Impact Map has been built for this checkout yet. Nothing was built.",
+  unconfirmed: "OAH could not confirm that the stored Impact Map is current. Nothing was rebuilt.",
 };
 
 /** Wiki problems the manual wiki panel resolves: a choice, a missing folder, a block or an upgrade to review. */
@@ -161,7 +169,7 @@ export function ProjectPreparation({
   if (prep && prep.wiki.status === "attention") {
     wikiAction = PANEL_NOTES.has(prep.wiki.note)
       ? { label: "Open the Wiki Panel", run: onOpenWiki }
-      : { label: "Try Again", run: act(onPrepare) };
+      : { label: prep.wiki.note === "incomplete" ? "Prepare This Project" : "Try Again", run: act(onPrepare) };
   } else if (prep?.wiki.status === "done" && !wikiOpen) {
     wikiAction = { label: "Search the Wiki", run: onOpenWiki, quiet: true };
   }
@@ -169,7 +177,11 @@ export function ProjectPreparation({
   let mapAction: { label: MessageId; run: () => void; disabled?: boolean } | null = null;
   if (prep && !prep.active && prep.wiki.status === "done") {
     if (prep.map.status === "attention" || (prep.map.status === "unavailable" && prep.map.note === "no-commit")) {
-      mapAction = { label: "Try Again", run: act(() => setup.retryMap(projectId)) };
+      // A map that is stored but not current, or not built yet, is brought up to date only on this explicit action.
+      const label: MessageId = prep.map.note === "stale" || prep.map.note === "unconfirmed"
+        ? "Refresh Impact Map"
+        : prep.map.note === "missing" ? "Build Impact Map" : "Try Again";
+      mapAction = { label, run: act(() => setup.retryMap(projectId)) };
     }
   } else if (prep?.map.status === "running" && mapRun.action === "refresh") {
     mapAction = {

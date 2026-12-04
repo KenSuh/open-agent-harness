@@ -173,7 +173,8 @@ export function OtherProjectRuns({ runs, projectId }: { runs: MapRuns; projectId
 
 /** How a Build, Refresh or Graphify check of one run ended, for whoever started it. */
 export type MapEnd =
-  | { readonly kind: "done"; readonly changed: boolean }
+  /** `fresh`: the answer carried the stored map's facts, which core gives only for a map current for this checkout. */
+  | { readonly kind: "done"; readonly changed: boolean; readonly fresh: boolean }
   | { readonly kind: "refused"; readonly code: string; readonly message: MessageId }
   | { readonly kind: "failed"; readonly error: ErrorDto }
   | { readonly kind: "cancelled" }
@@ -270,7 +271,7 @@ export function startMapRun(
             ? "Checked the local map and graph."
             : event.data.changed ? "Impact Map built." : "The Impact Map was already current.",
           ...(action === "refresh" ? { result: { changed: event.data.changed, at: Date.now() } } : null),
-        }, true, { kind: "done", changed: event.data.changed });
+        }, true, { kind: "done", changed: event.data.changed, fresh: event.data.map !== null && event.data.map !== undefined });
       });
       if (mine() && current().action !== null) runs.patch(projectId, { taskId: id });
     } catch (err) {

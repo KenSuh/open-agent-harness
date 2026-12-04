@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { AgentId, AgentMaintenanceReq, AgentMaintenanceResult, AgentStatusDto, Capabilities, TaskEvent } from "../src/contract";
 import { button, click, emit, flush, mount, unmount } from "./support/dom";
-import { createFakeTransport, deferred, type FakeTransport } from "./support/fakeTransport";
+import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
 import { syntheticAgentList, syntheticAgents, syntheticCapabilityResults } from "./support/synthetic";
 import { createSyntheticTransport } from "./support/syntheticTransport";
 import { checkUpdate, createAgentWorkStore } from "../src/agentWork";
@@ -112,8 +112,9 @@ describe("on-demand capability checks", () => {
     expect(announced("claude")).toBe("Checking 8 capabilities of Claude Code…");
     // One run per agent at a time: the buttons say so without taking the keyboard focus away.
     expect(all.getAttribute("aria-disabled")).toBe("true");
+    const started = t.probeRequests.length;
     await click(rowButton("claude", "detect"));
-    expect(t.probeRequests.filter((req) => req.capability_checks)).toHaveLength(1);
+    expect(t.probeRequests).toHaveLength(started);
     await answerChecks(t, "claude");
     expect(KEYS.map((key) => rowResult("claude", key)?.getAttribute("data-result"))).toEqual([
       "verified", "verified", "verified", "unavailable", "verified", "unavailable", "unavailable", "unavailable",
@@ -525,5 +526,140 @@ describe("the synthetic machine end to end", () => {
     expect(fact("copilot", "operation")).toBe("The installer finished. A new check found Copilot CLI on this computer: 1.0.0.");
     expect(cardOf("copilot")?.querySelectorAll("select option")).toHaveLength(3);
     expect(document.querySelector('section.roster .roster-list [data-agent="copilot"]')).not.toBeNull();
+  });
+});
+
+
+describe("verified-state continuity", () => {
+  const AUTOMATIC: Array<keyof Capabilities> = ["skills_link", "native_switch", "model_read", "model_write", "hook_prompt", "pack_update"];
+  const automaticOf = (t: FakeTransport, id: AgentId) =>
+    t.probeRequests.filter((req) => req.agents?.length === 1 && req.agents[0] === id && req.focus === false && req.sign_in === undefined);
+  const support = (id: string, key: keyof Capabilities) => row(id, key)?.querySelector("td")?.textContent;
+  const summaryOf = (id: string) => cardOf(id)?.querySelector(".capability-details summary")?.textContent;
+  const withResults = (agent: AgentStatusDto, results: AgentStatusDto["capability_results"]): AgentStatusDto => ({ ...agent, capability_results: results });
+
+  it("calls a passed local check confirmed on this computer, names its kind of evidence, and keeps failed and unavailable apart", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    expect(automaticOf(t, "claude")).toEqual([{ agents: ["claude"], focus: false, capability_checks: AUTOMATIC }]);
+    await emit(() => t.emitProbe({
+      event: "done",
+      data: [withResults({ ...syntheticAgents.claude, checked_at: "2026-11-30T09:10:00Z" }, {
+        skills_link: { state: "verified", reason: "links-healthy" },
+        native_switch: { state: "failed", reason: "invalid-configuration" },
+        model_read: { state: "verified", reason: "settings-verified" },
+        model_write: { state: "verified", reason: "model-settings-valid" },
+        hook_prompt: { state: "unavailable", reason: "no-configuration" },
+        pack_update: { state: "verified", reason: "update-command-found" },
+      })],
+    }));
+    // Core has no record for these rows; a passed check here is shown as confirmed on this computer, not as verified.
+    for (const key of ["skills_link", "model_read", "model_write", "pack_update"] as const) {
+      expect(row("claude", key)?.getAttribute("data-recorded"), key).toBe("unknown");
+      expect(row("claude", key)?.getAttribute("data-state"), key).toBe("confirmed-here");
+      expect(support("claude", key), key).toBe("Confirmed on this computer");
+    }
+    // A read, a recognised command and valid settings each say what they are; a change was never made.
+    expect(rowResult("claude", "model_read")?.textContent)
+      .toBe("Check passed. The settings that were checked could be read and are valid. Local read.");
+    expect(rowResult("claude", "pack_update")?.textContent).toBe(
+      "Check passed. This version lists a plug-in update command. Recognised command. Nothing was changed, so this is not proof that a change works.",
+    );
+    expect(rowResult("claude", "model_write")?.textContent).toBe(
+      "Check passed. OAH checked the settings needed to prepare a model change. Valid settings. Nothing was changed, so this is not proof that a change works.",
+    );
+    expect(rowResult("claude", "pack_update")?.getAttribute("data-proof")).toBe("update-command-found");
+    // A failed check and an unavailable one keep their own reasons and raise nothing.
+    expect(rowResult("claude", "native_switch")?.textContent).toBe("Check did not pass. The agent's settings file could not be understood.");
+    expect(rowResult("claude", "hook_prompt")?.textContent).toBe("Cannot be checked here. The setting for this feature was not found.");
+    expect(row("claude", "native_switch")?.getAttribute("data-state")).toBe("unknown");
+    expect(row("claude", "hook_prompt")?.getAttribute("data-state")).toBe("unknown");
+    expect(support("claude", "native_switch")).toBe("Not verified");
+    expect(summaryOf("claude")).toBe("What OAH can do with Claude Code: 2 of 8 verified, 4 more confirmed on this computer");
+    expect(cardOf("claude")?.querySelector(".capability-legend")?.textContent)
+      .toContain("It does not prove that OAH can change anything.");
+  });
+
+  it("loads listed results without a new check, and keeps them across a rescan and a project change", async () => {
+    // The session already holds this installation's results: opening the card reads them and starts no check.
+    const held = syntheticAgentList.map((agent) => agent.id === "claude"
+      ? withResults(agent, Object.fromEntries(AUTOMATIC.map((key) => [key, syntheticCapabilityResults.claude[key]])))
+      : agent);
+    const t = await loaded(held);
+    await openCard("claude");
+    expect(automaticOf(t, "claude")).toEqual([]);
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    // A rescan whose answer leaves the results out does not take them away, and starts no automatic check.
+    await click(button("↻ Rescan agents"));
+    t.agents = syntheticAgentList;
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    expect(automaticOf(t, "claude")).toEqual([]);
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).not.toBe("running");
+    // Another project is opened: agent evidence is not about a project, so nothing changes.
+    t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second" });
+    await click(document.getElementById("project-open")!);
+    expect(automaticOf(t, "claude")).toEqual([]);
+  });
+
+  it("checks a changed installation again by itself and never shows the old installation's pass for it", async () => {
+    const t = await loaded();
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    // A scan finds another version: core cleared the old results, and the window checks the new one.
+    const moved: AgentStatusDto = { ...syntheticAgents.claude, version: "2.1.340 (Claude Code)", checked_at: "2026-11-30T09:10:00Z" };
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "claude" ? moved : agent));
+    await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+    expect(automaticOf(t, "claude")).toHaveLength(2);
+    for (const key of AUTOMATIC) expect(rowResult("claude", key)?.textContent, key).toBe("Checking…");
+    await answerChecks(t, "claude", t.agents, "2026-11-30T09:11:00Z");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+  });
+
+  it("after an update shows its rows as being checked again, then checks every automatic row of the new version", async () => {
+    let updated = false;
+    const t = await loaded(syntheticAgentList, (req) => {
+      if (req.action === "check-update") return updated ? { state: "up-to-date", current_version: "2.1.340" } : updateAvailable("2.1.332", "2.1.340");
+      if (req.action === "update") {
+        updated = true;
+        return { state: "done", current_version: "2.1.340" };
+      }
+      return { state: "ready", models: [{ id: "provider/model-large" }], current_model: "provider/model-large" };
+    });
+    await openCard("claude");
+    await answerChecks(t, "claude");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    await click(cardOf("claude")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
+    expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false, sign_in: true, capability_checks: ["sign_in"] });
+    // While the new installation is being found, the replaced one's results are not shown as this one's.
+    for (const key of AUTOMATIC) expect(rowResult("claude", key)?.textContent, key).toBe("Checking…");
+    const found: AgentStatusDto = { ...syntheticAgents.claude, version: "2.1.340 (Claude Code)", checked_at: "2026-11-30T09:12:00Z" };
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "claude" ? found : agent));
+    await emit(() => t.emitProbe({ event: "done", data: [found] }));
+    await flush();
+    expect(automaticOf(t, "claude")).toHaveLength(2);
+    expect(automaticOf(t, "claude").at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: AUTOMATIC });
+    await answerChecks(t, "claude", t.agents, "2026-11-30T09:13:00Z");
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("verified");
+    expect(rowResult("claude", "model_read")?.getAttribute("data-result")).toBe("verified");
+  });
+
+  it("leaves the rows to the Check buttons when the automatic check cannot run, without trying again by itself", async () => {
+    const t = await loaded();
+    t.override.startAgentsProbe = async (req) => {
+      if (req.capability_checks && req.agents?.[0] === "claude" && req.capability_checks.length > 1) {
+        throw { code: "OAH_TASK_BUSY", message: "An agents probe is already running.", hint: null };
+      }
+      return "explicit";
+    };
+    await openCard("claude");
+    expect(automaticOf(t, "claude")).toHaveLength(1);
+    expect(rowResult("claude", "skills_link")).toBeNull();
+    expect(rowButton("claude", "skills_link").textContent).toBe("Check");
+    await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+    expect(automaticOf(t, "claude")).toHaveLength(1);
+    // A person's check still runs.
+    await click(rowButton("claude", "skills_link"));
+    expect(t.probeRequests.at(-1)).toEqual({ agents: ["claude"], focus: false, capability_checks: ["skills_link"] });
   });
 });

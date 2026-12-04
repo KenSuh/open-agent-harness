@@ -1,5 +1,5 @@
 // 한국어: 에이전트 카드의 요청 결과 저장소 — 기능 확인·업데이트 확인·설치·모델 선택을 에이전트별로 따로 보관해 다른 에이전트 카드에 섞이지 않게 하고, 늦게 온 옛 답은 버린다.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type {
   AgentId,
   AgentMaintenanceReq,
@@ -40,6 +40,20 @@ export type InstallVerification =
 
 export interface AgentWork {
   checks: Partial<Record<keyof Capabilities, RowCheck>>;
+  /** The installation (version and place) the answers in `checks` were found on; `null` before any answer. */
+  checksFor: string | null;
+  /** The installation the automatic checks of this window last ran for, so they run once per installation. */
+  automaticFor: string | null;
+  /**
+   * The automatic check in progress for this agent, beside any check a person asked for: its rows without an answer
+   * say they are being checked, and it never makes the Check buttons wait.
+   */
+  automatic: { seq: number; keys: (keyof Capabilities)[] } | null;
+  /**
+   * The installation an install or update replaced. While the list still describes it, its results are old: the rows
+   * say they are being checked again instead of showing them.
+   */
+  refreshingFrom: string | null;
   /** The check run in progress for this agent; one at a time per agent. */
   checkRun: { seq: number; keys: (keyof Capabilities)[] } | null;
   /** The rows of the latest check run, for the card's announcement. */
@@ -55,6 +69,10 @@ export interface AgentWork {
 
 const EMPTY: AgentWork = {
   checks: {},
+  checksFor: null,
+  automaticFor: null,
+  automatic: null,
+  refreshingFrom: null,
   checkRun: null,
   lastRun: null,
   update: { status: "idle" },
@@ -126,6 +144,17 @@ export async function runCapabilityChecks(
           const result = found?.capability_results?.[key];
           return result ? { status: "answered", result, checkedAt: at } : { status: "no-result", checkedAt: at };
         }, true);
+        if (found) {
+          // Answers kept from another installation are dropped: only this run's rows speak for the one it found.
+          const next = installationKey(found);
+          store.update(agent, (work) => {
+            if (work.checkRun !== null || work.checksFor === next) return work;
+            const checks = work.checksFor === null
+              ? work.checks
+              : Object.fromEntries(Object.entries(work.checks).filter(([row]) => keys.includes(row as keyof Capabilities)));
+            return { ...work, checks, checksFor: next };
+          });
+        }
         onDone();
         break;
       }
@@ -152,7 +181,16 @@ export async function runCapabilityChecks(
  * A running or refused check is shown as it is; nothing is filled in for a row no check has looked at.
  */
 export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Capabilities): RowCheck | null {
-  const own = work.checks[key];
+  const installation = installationKey(agent);
+  const listedOwn = work.checks[key];
+  // An answer found on another installation says nothing about this one; a check still running is shown as it is.
+  const own = listedOwn?.status === "running" || work.checksFor === null || work.checksFor === installation
+    ? listedOwn
+    : undefined;
+  // The list still describes the installation an install or update replaced: its results are being checked again.
+  if (work.refreshingFrom !== null && work.refreshingFrom === installation && own?.status !== "answered") {
+    return { status: "running" };
+  }
   const listed = agent.capability_results?.[key];
   const cached: RowCheck | null = listed ? { status: "answered", result: listed, checkedAt: agent.checked_at } : null;
   if (own?.status === "answered" && own.result.revision !== undefined && listed?.revision !== undefined) {
@@ -165,6 +203,7 @@ export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Cap
     return own;
   }
   if (own) return own;
+  if (cached === null && work.automatic?.keys.includes(key)) return { status: "running" };
   return cached;
 }
 
@@ -211,8 +250,117 @@ export function checkUpdate(store: AgentWorkStore, transport: Transport, agent: 
   }));
 }
 
-function installationKey(agent: AgentStatusDto): string {
+export function installationKey(agent: AgentStatusDto): string {
   return JSON.stringify([agent.installed, agent.version, agent.source]);
+}
+
+/**
+ * The rows a window checks by itself for an installed agent: every row whose check only reads this computer —
+ * settings and link files, or the agent's own `--help` for its plug-in command, in the home folder and without
+ * project commands. Detection and sign-in are answered by the agent scan itself. OpenCode's sign-in, default model
+ * and plug-in command are read through its own service, which such a read may start, so they stay on request.
+ */
+export function automaticKeys(agent: AgentStatusDto): (keyof Capabilities)[] {
+  if (!agent.installed) return [];
+  const onRequest: ReadonlyArray<keyof Capabilities> = agent.id === "opencode"
+    ? ["detect", "sign_in", "model_read", "pack_update"]
+    : ["detect", "sign_in"];
+  return CAPABILITY_KEYS.filter((key) => !onRequest.includes(key));
+}
+
+/**
+ * Starts the automatic checks of every listed agent that needs them: an installation this window has not checked by
+ * itself yet, whose list entry lacks a result for one of its automatic rows. A result the list already holds is kept,
+ * so a rescan or another project changes nothing. After an install or update, once its own check has ended, every
+ * automatic row of the new installation is checked again.
+ */
+export function runAutomaticChecks(
+  store: AgentWorkStore,
+  transport: Transport,
+  agents: readonly AgentStatusDto[],
+  onDone: () => void,
+): void {
+  for (const agent of agents) {
+    const work = store.get(agent.id);
+    if (work.automatic) continue;
+    if (work.operation?.state.status === "running" || work.operation?.verification?.status === "running") continue;
+    const keys = automaticKeys(agent);
+    const key = installationKey(agent);
+    const afterChange = work.refreshingFrom !== null;
+    if (!afterChange && (keys.length === 0 || work.automaticFor === key)) continue;
+    const missing = afterChange ? keys : keys.filter((row) => !agent.capability_results?.[row]);
+    store.update(agent.id, (now) => ({ ...now, automaticFor: key, refreshingFrom: null }));
+    if (missing.length > 0) void runBackgroundChecks(store, transport, agent.id, missing, onDone);
+  }
+}
+
+/**
+ * The automatic check of `keys` for one agent: the same read-only request as a person's check, run beside it. Its
+ * answers fill only rows no newer check of this window has answered or is answering; a refusal leaves the rows to the
+ * Check buttons.
+ */
+async function runBackgroundChecks(
+  store: AgentWorkStore,
+  transport: Transport,
+  agent: AgentId,
+  keys: (keyof Capabilities)[],
+  onDone: () => void,
+): Promise<void> {
+  if (store.get(agent).automatic) return;
+  const seq = store.nextSeq();
+  store.update(agent, (work) => ({ ...work, automatic: { seq, keys } }));
+  const stop = () => store.update(agent, (work) => (work.automatic?.seq === seq ? { ...work, automatic: null } : work));
+  const onEvent = (event: TaskEvent<AgentStatusDto[]>) => {
+    if (event.event === "progress") return;
+    if (event.event !== "done") {
+      stop();
+      return;
+    }
+    const found = event.data.find((dto) => dto.id === agent);
+    store.update(agent, (work) => {
+      if (work.automatic?.seq !== seq) return work;
+      if (!found) return { ...work, automatic: null };
+      const next = installationKey(found);
+      const kept = work.checksFor === null || work.checksFor === next
+        ? work.checks
+        : Object.fromEntries(Object.entries(work.checks).filter(([, check]) => check?.status === "running"));
+      const checks = { ...kept };
+      for (const key of keys) {
+        // A check a person started, or answered later than this one began, speaks for its row.
+        if (checks[key]) continue;
+        const result = found.capability_results?.[key];
+        checks[key] = result
+          ? { status: "answered", result, checkedAt: found.checked_at }
+          : { status: "no-result", checkedAt: found.checked_at };
+      }
+      return { ...work, checks, checksFor: next, automatic: null };
+    });
+    onDone();
+  };
+  try {
+    await transport.startAgentsProbe({ agents: [agent], focus: false, capability_checks: keys }, onEvent);
+  } catch {
+    stop();
+  }
+}
+
+/**
+ * Runs the automatic checks of the agents on screen (all of them, or the one selected) whenever their list settles
+ * with no agent scan of this window running. Agents nobody looks at start no program.
+ */
+export function useAutomaticChecks(
+  store: AgentWorkStore,
+  transport: Transport,
+  agents: { status: string; value?: readonly AgentStatusDto[] },
+  selected: string | null,
+  checking: boolean,
+  onDone: () => void,
+): void {
+  const list = agents.status === "ready" ? agents.value ?? null : null;
+  useEffect(() => {
+    if (!list || checking) return;
+    runAutomaticChecks(store, transport, selected === null ? list : list.filter((agent) => agent.id === selected), onDone);
+  }, [store, transport, list, selected, checking, onDone]);
 }
 
 export function currentUpdate(agent: AgentStatusDto, work: AgentWork): Pending<AgentMaintenanceResult> {
@@ -324,9 +472,16 @@ export async function installOrUpdate(
     return;
   }
   if (value?.state !== "done") return;
+  // The installation this replaced: the one the update offer was checked on, or no installation at all.
+  const before = action === "install" ? JSON.stringify([false, null, null]) : store.get(id).updateFor;
   store.update(id, (work) => ({
     ...work,
     checks: {},
+    checksFor: null,
+    automaticFor: null,
+    automatic: null,
+    // The list describes the replaced installation until the check below re-reads it; its results are old.
+    refreshingFrom: before,
     checkRun: null,
     lastRun: null,
     update: EMPTY.update,

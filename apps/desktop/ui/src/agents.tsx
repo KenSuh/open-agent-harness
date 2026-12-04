@@ -23,6 +23,7 @@ import {
   type AgentWorkStore,
   type NextAction,
   type RowCheck,
+  useAutomaticChecks,
 } from "./agentWork";
 
 /**
@@ -51,8 +52,14 @@ const CAPABILITIES: ReadonlyArray<{ key: keyof Capabilities; label: MessageId; m
   { key: "pack_update", label: "Plugin pack updates", meaning: "Updates the agent's plugin packs, or holds one back." },
 ];
 
-/** Core's three states (§4.1). Only `verified` is ever acted on; the other two are never shown as working. */
-const SUPPORT: Record<CapabilityState, { label: MessageId; meaning: MessageId }> = {
+/**
+ * What the OAH support column says: core's three states (§4.1), or a passed check on this computer of a capability
+ * core has no record for. Only core's `verified` is ever acted on; a check here is never shown as proof that OAH
+ * can change anything.
+ */
+type SupportState = CapabilityState | "confirmed-here";
+
+const SUPPORT: Record<SupportState, { label: MessageId; meaning: MessageId }> = {
   verified: {
     label: "Verified",
     meaning: "OAH has evidence that this works with this agent, and uses it. Finding the agent on this computer is that evidence for Detect install.",
@@ -62,16 +69,36 @@ const SUPPORT: Record<CapabilityState, { label: MessageId; meaning: MessageId }>
     meaning: "OAH has no such evidence yet. It does not act on it and does not claim that it works.",
   },
   none: { label: "Not supported", meaning: "OAH does not use this with this agent." },
+  "confirmed-here": {
+    label: "Confirmed on this computer",
+    meaning: "A check on this computer read a setting or file, or found a command. It does not prove that OAH can change anything.",
+  },
 };
 
 /**
- * A capability's state for this agent on this computer. It is core's recorded state, with one addition: an agent
- * this check actually found has shown that detecting it works here, whatever the record says. Nothing else is
- * raised: a sign-in, a model or a hook is never called verified because the agent's command exists.
+ * A capability's state for this agent on this computer. It is core's recorded state, with two additions: an agent
+ * this check actually found has shown that detecting it works here, whatever the record says; and a capability core
+ * has no record for, whose latest check here passed, is confirmed on this computer. Nothing is called verified
+ * because the agent's command exists, and a check that read something is never shown as a change that works.
  */
-function stateHere(agent: AgentStatusDto, key: keyof Capabilities): CapabilityState {
-  return key === "detect" && agent.installed ? "verified" : agent.capabilities[key];
+function stateHere(agent: AgentStatusDto, work: AgentWork, key: keyof Capabilities): SupportState {
+  if (key === "detect" && agent.installed) return "verified";
+  const recorded = agent.capabilities[key];
+  if (recorded !== "unknown") return recorded;
+  const answer = rowAnswer(agent, work, key);
+  return answer?.status === "answered" && answer.result.state === "verified" ? "confirmed-here" : recorded;
 }
+
+/** What kind of evidence a passed check is. None of them is a change made and seen to work. */
+const PROOF: Partial<Record<CapabilityCheckReason, MessageId>> = {
+  "links-healthy": "Local read",
+  "settings-verified": "Local read",
+  "model-settings-valid": "Valid settings",
+  "update-command-found": "Recognised command",
+};
+
+/** The capabilities whose use changes something; a passed check of one only read what such a change would need. */
+const CHANGES: ReadonlySet<keyof Capabilities> = new Set(["skills_link", "native_switch", "model_write", "hook_prompt", "pack_update"]);
 
 /** OpenCode's saved provider connections in a few words. They are saved settings, never a live sign-in. */
 function savedConnections(opencode: NonNullable<AgentStatusDto["opencode"]>, t: Translate): string {
@@ -146,15 +173,27 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
 
 const TASK_BUSY = "OAH_TASK_BUSY";
 
-/** One row's check in words, or `null` when no check has looked at it. */
-function rowCheckText(check: RowCheck, t: Translate): { tone: string; text: ReactNode; state?: string; reason?: string } {
+/** One row's check in words, or `null` when no check has looked at it. A passed check also says what kind of evidence it is. */
+function rowCheckText(check: RowCheck, t: Translate, key?: keyof Capabilities): {
+  tone: string; text: ReactNode; state?: string; reason?: string; proof?: string;
+} {
   switch (check.status) {
     case "running":
       return { tone: "neutral", text: t("Checking…") };
     case "answered": {
       const { label, tone } = CHECK_STATE[check.result.state];
       const reason = CHECK_REASON[check.result.reason];
-      return { tone, text: `${t(label)}. ${reason ? t(reason) : ""}`.trim(), state: check.result.state, reason: check.result.reason };
+      const proof = check.result.state === "verified" ? PROOF[check.result.reason] : undefined;
+      const words = [`${t(label)}.`, reason ? t(reason) : ""];
+      if (proof) words.push(`${t(proof)}.`);
+      if (proof && key && CHANGES.has(key)) words.push(t("Nothing was changed, so this is not proof that a change works."));
+      return {
+        tone,
+        text: words.filter(Boolean).join(" "),
+        state: check.result.state,
+        reason: check.result.reason,
+        proof: proof ? check.result.reason : undefined,
+      };
     }
     case "no-result":
       return { tone: "neutral", text: t("The check finished without a result for this row.") };
@@ -406,19 +445,21 @@ function savedConnectionsText(opencode: NonNullable<AgentStatusDto["opencode"]>,
 }
 
 /** One row's check control and its answer, beside the row. The answer never changes the OAH support column. */
-function RowCheckCell({ agent, check, label, busy, onCheck }: {
+function RowCheckCell({ agent, check, capability, label, busy, onCheck }: {
   agent: AgentStatusDto;
   check: RowCheck | null;
+  capability: keyof Capabilities;
   label: string;
   busy: boolean;
   onCheck: () => void;
 }) {
   const t = useT();
-  const said = check ? rowCheckText(check, t) : null;
+  const said = check ? rowCheckText(check, t, capability) : null;
   return (
     <div className="capability-check">
       {said ? (
-        <span className={`capability-result mark-${said.tone}`} data-result={said.state ?? check?.status} data-reason={said.reason}>
+        <span className={`capability-result mark-${said.tone}`} data-result={said.state ?? check?.status} data-reason={said.reason}
+          data-proof={said.proof}>
           {said.text}
         </span>
       ) : null}
@@ -468,7 +509,7 @@ function CapabilityTable({ agent, store, transport, primary, onChecked }: {
         </thead>
         <tbody>
           {CAPABILITIES.map(({ key, label, meaning }) => {
-            const state = stateHere(agent, key);
+            const state = stateHere(agent, work, key);
             const found = evidence(agent, key, t);
             const answer = rowAnswer(agent, work, key);
             return (
@@ -487,7 +528,7 @@ function CapabilityTable({ agent, store, transport, primary, onChecked }: {
                       </>
                     )}
                   </span>}
-                  <RowCheckCell agent={agent} check={answer} label={t(key === "sign_in" ? "Sign-in" : label)} busy={busy} onCheck={() => check([key])} />
+                  <RowCheckCell agent={agent} check={answer} capability={key} label={t(key === "sign_in" ? "Sign-in" : label)} busy={busy} onCheck={() => check([key])} />
                 </td>
               </tr>
             );
@@ -495,7 +536,7 @@ function CapabilityTable({ agent, store, transport, primary, onChecked }: {
         </tbody>
       </table>
       <dl className="capability-legend">
-        {(["verified", "unknown", "none"] as const).map((state) => (
+        {(["verified", "confirmed-here", "unknown", "none"] as const).map((state) => (
           <div key={state}>
             <dt className={`capability-${state}`}>{t(SUPPORT[state].label)}</dt>
             <dd>{t(SUPPORT[state].meaning)}</dd>
@@ -528,7 +569,8 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
   const signInCheck = rowAnswer(agent, work, "sign_in");
   // A selected card puts one action forward; a card among all agents puts none forward.
   const next: NextAction | null = single ? nextAction(agent, work) : null;
-  const verified = CAPABILITIES.filter(({ key }) => stateHere(agent, key) === "verified").length;
+  const verified = CAPABILITIES.filter(({ key }) => stateHere(agent, work, key) === "verified").length;
+  const confirmedHere = CAPABILITIES.filter(({ key }) => stateHere(agent, work, key) === "confirmed-here").length;
   return (
     <article className="agent-card" aria-labelledby={`agent-${agent.id}`} data-agent={agent.id}>
       <header className="agent-card-head">
@@ -629,12 +671,19 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
         </div>
       ) : null}
       <details className="capability-details" open={single}>
-        <summary>
-          {t("What OAH can do with {name}: {verified} of {total} verified", {
-            name: agent.name,
-            verified,
-            total: CAPABILITIES.length,
-          })}
+        <summary data-verified={verified} data-confirmed-here={confirmedHere}>
+          {confirmedHere > 0
+            ? t("What OAH can do with {name}: {verified} of {total} verified, {local} more confirmed on this computer", {
+              name: agent.name,
+              verified,
+              total: CAPABILITIES.length,
+              local: confirmedHere,
+            })
+            : t("What OAH can do with {name}: {verified} of {total} verified", {
+              name: agent.name,
+              verified,
+              total: CAPABILITIES.length,
+            })}
         </summary>
         <CapabilityTable agent={agent} store={store} transport={transport} primary={next === "check-all"} onChecked={onChecked} />
       </details>
@@ -681,6 +730,10 @@ export function AgentsView({
 }: AgentsViewProps) {
   const t = useT();
   const ownCheckRunning = check?.state === "running";
+  // Checks that only read this computer run by themselves for an agent on screen whose installation the window has no
+  // answers for: after the first scan of an app start, after a scan finds another version or place, and after an
+  // install or update. A result already listed is kept.
+  useAutomaticChecks(store, transport, agents, selected, checking, onReload);
   const list = agents.status === "ready" ? agents.value : [];
   const shown = selected === null ? list : list.filter((agent) => agent.id === selected);
   return (

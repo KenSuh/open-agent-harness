@@ -280,3 +280,95 @@ fn opencode_single_row_checks_run_only_the_selected_service_query() {
         assert_eq!(session::list(&state)[0].opencode.as_ref(), Some(details));
     }
 }
+
+/// The rows the Desktop window checks by itself for an installed agent (`automaticKeys` in
+/// apps/desktop/ui/src/agentWork.ts): everything but detection and sign-in, which the agent scan answers.
+const AUTOMATIC: [Cap; 6] = [
+    Cap::SkillsLink,
+    Cap::NativeSwitch,
+    Cap::ModelRead,
+    Cap::ModelWrite,
+    Cap::HookPrompt,
+    Cap::PackUpdate,
+];
+/// OpenCode's automatic rows: its sign-in, default model and plug-in command go through its own service.
+const OPENCODE_AUTOMATIC: [Cap; 4] = [
+    Cap::SkillsLink,
+    Cap::NativeSwitch,
+    Cap::ModelWrite,
+    Cap::HookPrompt,
+];
+
+#[test]
+fn automatic_rows_are_bounded_reads_that_survive_rescans_and_clear_on_a_new_installation() {
+    let state = session::session();
+    let plugin_help = "/bin/claude plugin --help";
+    let machine = session::claude(session::CLAUDE_VERSION, true).run(
+        plugin_help,
+        Some(0),
+        "Usage: claude plugin [command]\n  update  Update an installed plugin\n",
+        "",
+    );
+    let mut automatic = session::req(&[AgentId::Claude], false, false);
+    automatic.capability_checks = Some(AUTOMATIC.to_vec());
+    let rows = session::probe(&state, automatic, &machine);
+    // A bounded read: the version and the plug-in command's help, never sign-in, an install or an update.
+    assert_eq!(machine.ran(), ["/bin/claude --version", plugin_help]);
+    let checked = rows[0].capability_results.clone();
+    assert_eq!(checked.len(), AUTOMATIC.len());
+    assert_eq!(
+        (
+            checked[&Cap::PackUpdate].state,
+            checked[&Cap::PackUpdate].reason
+        ),
+        (State::Verified, Reason::UpdateCommandFound)
+    );
+
+    // A rescan and a focus probe of the same installation (the refresh step sends the rescan request) keep them.
+    for (sign_in, focus) in [(true, false), (true, true)] {
+        let rows = session::probe(
+            &state,
+            session::req(&[AgentId::Claude], sign_in, focus),
+            &session::claude(session::CLAUDE_VERSION, true),
+        );
+        for capability in AUTOMATIC {
+            assert_eq!(
+                rows[0].capability_results.get(&capability),
+                checked.get(&capability),
+                "{capability:?} after sign_in={sign_in} focus={focus}"
+            );
+        }
+    }
+
+    // Another version is another installation: no result of the old one is claimed for it.
+    let rows = session::probe(
+        &state,
+        session::req(&[AgentId::Claude], true, false),
+        &session::claude("2.1.340 (Claude Code)\n", true),
+    );
+    for capability in AUTOMATIC {
+        assert!(
+            !rows[0].capability_results.contains_key(&capability),
+            "{capability:?} kept across an installation change"
+        );
+    }
+}
+
+#[test]
+fn opencode_automatic_rows_never_start_its_service() {
+    let machine = FakeProbe::new(Os::Macos)
+        .program("opencode", "/bin/opencode")
+        .run("/bin/opencode --version", Some(0), "opencode v2.4.1", "");
+    let state = session::session();
+    let mut automatic = session::req(&[AgentId::Opencode], false, false);
+    automatic.capability_checks = Some(OPENCODE_AUTOMATIC.to_vec());
+    let rows = session::probe(&state, automatic, &machine);
+    assert_eq!(machine.ran(), ["/bin/opencode --version"]);
+    assert_eq!(rows[0].capability_results.len(), OPENCODE_AUTOMATIC.len());
+    assert!(
+        !rows[0]
+            .opencode
+            .as_ref()
+            .is_some_and(|details| details.checked)
+    );
+}
