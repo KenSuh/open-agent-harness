@@ -194,10 +194,8 @@ export function rowAnswer(agent: AgentStatusDto, work: AgentWork, key: keyof Cap
     return listed.revision > own.result.revision ? cached : own;
   }
   if (own?.status === "answered" || own?.status === "no-result") {
-    if (agent.checked_at > own.checkedAt) {
-      return cached;
-    }
-    return own;
+    // A later list answers for the row only when it holds a result for it; a later scan alone takes nothing away.
+    return cached !== null && agent.checked_at > own.checkedAt ? cached : own;
   }
   if (own) return own;
   if (cached === null && work.automatic?.keys.includes(key)) return { status: "running" };

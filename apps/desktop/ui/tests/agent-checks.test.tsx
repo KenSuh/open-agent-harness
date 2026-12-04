@@ -650,7 +650,7 @@ describe("verified-state continuity", () => {
     const verified = rowResult("claude", "skills_link")?.textContent;
     // A rescan whose answer leaves the results out does not take that pass away, and starts no automatic check.
     await click(button("↻ Rescan agents"));
-    t.agents = syntheticAgentList;
+    t.agents = syntheticAgentList.map((agent) => ({ ...agent, checked_at: "2026-11-30T09:15:00Z" }));
     expect(t.agents.every((agent) => agent.capability_results?.skills_link === undefined)).toBe(true);
     await emit(() => t.emitProbe({ event: "done", data: t.agents }));
     expect(automaticOf(t, "claude")).toHaveLength(1);
@@ -661,6 +661,12 @@ describe("verified-state continuity", () => {
     await click(document.getElementById("project-open")!);
     expect(automaticOf(t, "claude")).toHaveLength(1);
     expect(rowResult("claude", "skills_link")?.textContent).toBe(verified);
+    // A later result the list does carry for the row speaks for it.
+    t.agents = t.agents.map((agent) => agent.id === "claude"
+      ? withResults({ ...agent, checked_at: "2026-11-30T09:16:00Z" }, { skills_link: { state: "failed", reason: "invalid-configuration" } })
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["claude"] }));
+    expect(rowResult("claude", "skills_link")?.getAttribute("data-result")).toBe("failed");
   });
 
   it("checks a changed installation again by itself and never shows the old installation's pass for it", async () => {
