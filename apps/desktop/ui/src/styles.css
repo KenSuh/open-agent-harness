@@ -117,9 +117,9 @@ select:disabled {
 }
 
 /* The current project in the title bar: a small label, the name, then its kind. The name gives way first. */
-/* Wraps to a second row rather than squeezing the project name under its shortcut buttons. */
+/* Sized by its content, so the other controls wrap to a second row before the project name is cut. */
 .titlebar-project {
-  flex: 1 1 340px;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
