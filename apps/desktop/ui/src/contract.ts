@@ -626,6 +626,8 @@ export interface ImpactQueryResultDto {
   layers: Partial<Record<ImpactLayer, number>>;
   rows: ImpactQueryRowDto[];
   coverage: ImpactQueryCoverageDto;
+  /** The exact stored map this page came from; a later page with another id is never added to these rows. */
+  map_id: string | null;
 }
 
 /** `project_impact_query`: read only. `refusal` is set and `query` null when nothing could be read. */

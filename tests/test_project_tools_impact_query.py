@@ -34,6 +34,7 @@ class QueryTest(unittest.TestCase):
         seen = self.query("src/util.py")
         self.assertEqual((seen.ok, seen.state, seen.performed), (True, "missing", "none"))
         self.assertEqual((seen.query["known"], seen.query["rows"], seen.query["coverage"]["map"]), (False, [], "missing"))
+        self.assertIsNone(seen.query["map_id"])
         self.assertFalse(any((self.repo / ".git" / "oah").rglob("*.json")))
 
     def test_a_file_and_a_table_answer_from_the_stored_map(self):
@@ -45,6 +46,12 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(seen.query["coverage"]["map"], "fresh")
         self.assertEqual(sum(seen.query["counts"].values()), seen.query["total"])
         self.assertEqual(len({row["id"] for row in seen.query["rows"]}), len(seen.query["rows"]))
+        # Every page of one stored map carries the same identity; a rebuild with another result gives a new one.
+        self.assertRegex(seen.query["map_id"], r"^sha256:[0-9a-f]{64}$")
+        self.assertEqual(self.query("src/util.py", offset=50).query["map_id"], seen.query["map_id"])
+        git_commit(self.repo, {"src/more.py": "import util\n"}, "more")
+        impact.refresh(str(self.repo), selected=True)
+        self.assertNotEqual(self.query("src/util.py").query["map_id"], seen.query["map_id"])
         table = self.query("db_table:ORDERS")
         rows = table.query["rows"]
         self.assertEqual((table.query["target"], table.query["kind"]), ("db_table:orders", "db_table"))
@@ -90,6 +97,7 @@ class QueryTest(unittest.TestCase):
             seen = impact.query(str(other), target="src/util.py", selected=True)
         self.assertEqual((seen.ok, seen.state, seen.query["coverage"]["map_reason"]), (True, "stale", "other-worktree"))
         self.assertEqual((seen.query["known"], seen.query["rows"], seen.query["total"]), (False, [], 0))
+        self.assertIsNone(seen.query["map_id"])
         # The stored map's result digest is checked once, by the store's own judgement, not again by the query.
         self.assertEqual(sum(1 for call in digests.call_args_list if call.args and call.args[0] is not None
                              and isinstance(call.args[0], dict) and "files" in call.args[0]), 1)

@@ -260,6 +260,47 @@ describe("Impact Map explorer", () => {
     expect(t.impactQueryRequests.at(-1)?.input.target).toBe(nfd);
   });
 
+  it("does not mix a page from a map that changed between pages and reloads from the first page", async () => {
+    const t = await openPage();
+    await explore("src/checkout/payment.ts");
+    expect(impact().textContent).toContain("50 of 138 loaded.");
+    const before = items(group(impact(), "Linked")).map((item) => item.textContent);
+    // Another process refreshed the map for the same project and HEAD: same commit, another identity.
+    t.override.projectImpactQuery = async (req) => {
+      const page = sampleImpactQuery(req.project_id, req.input);
+      return { ...page, query: { ...page.query!, map_id: "sha256:" + "cd".repeat(32) } };
+    };
+    await click(within(impact(), "Load 50 more from the map")!);
+    expect(t.impactQueryRequests.at(-1)?.input.offset).toBe(50);
+    expect(impact().querySelector("[data-map-changed]")?.textContent).toContain("The stored map changed after the first page");
+    expect(items(group(impact(), "Linked")).map((item) => item.textContent)).toEqual(before);
+    expect(within(impact(), /Load \d+ more/)).toBeNull();
+    await click(within(impact(), "Reload from the First Page")!);
+    expect(t.impactQueryRequests.at(-1)?.input).toEqual({ target: "src/checkout/payment.ts", offset: 0, group: null });
+    expect(impact().querySelector("[data-map-changed]")).toBeNull();
+    expect(impact().textContent).toContain("50 of 138 loaded.");
+  });
+
+  it("starts no second read while one is in flight, from Explore, the group filter or Load more", async () => {
+    const t = transport();
+    await openPage(t);
+    await explore("src/checkout/payment.ts");
+    const slow = deferred<ImpactQueryDto>();
+    t.override.projectImpactQuery = () => slow.promise;
+    await click(within(impact(), "Load 50 more from the map")!);
+    expect(t.impactQueryRequests).toHaveLength(2);
+    await click(within(impact(), /Load \d+ more/)!);
+    await choose(impact().querySelector("select")!, "possible");
+    await explore("db_table:orders");
+    expect(t.impactQueryRequests).toHaveLength(2);
+    await emit(() => slow.resolve(sampleImpactQuery(id, { target: "src/checkout/payment.ts", offset: 50, group: null })));
+    expect(impact().textContent).toContain("100 of 138 loaded.");
+    t.override.projectImpactQuery = async (req) => sampleImpactQuery(req.project_id, req.input);
+    await explore("db_table:orders");
+    expect(t.impactQueryRequests).toHaveLength(3);
+    expect(focal(impact())).toBe("db_table:orders");
+  });
+
   it("drops a result that arrives after the project changed", async () => {
     const t = transport();
     t.override.projectOpenDialog = async () => secondProject;

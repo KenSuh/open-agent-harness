@@ -922,6 +922,10 @@ pub struct QueryResult {
     pub layers: BTreeMap<QueryLayer, u64>,
     pub rows: Vec<QueryRow>,
     pub coverage: QueryCoverage,
+    /// The exact stored map the page was read from (its result and manifest digests); `None` when no map answered.
+    /// A later page with another id comes from a different map and must not be added to this one's rows.
+    #[serde(default)]
+    pub map_id: Option<String>,
 }
 
 /// A query's reply: the checked answer, and its page when the tool did not refuse.
@@ -1016,10 +1020,21 @@ fn read_query(
         || counted != query.total
         || !query.refusal.as_deref().is_none_or(is_code)
         || !query.file_kind.as_deref().is_none_or(kind_word)
+        || !query.map_id.as_deref().is_none_or(map_id)
     {
         return Err(ReplyProblem::Value.into());
     }
     Ok(Some(query))
+}
+
+/// A map identity: `sha256:` and 64 lowercase hex digits.
+fn map_id(text: &str) -> bool {
+    text.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// A branch name that can be shown: not empty, not overlong, and without control characters.

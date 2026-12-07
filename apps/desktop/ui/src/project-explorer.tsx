@@ -515,9 +515,11 @@ interface QueryAnswer {
   readonly dto: ImpactQueryDto | null;
   readonly rows: readonly ImpactQueryRowDto[];
   readonly error: ErrorDto | null;
+  /** A later page came from another stored map (a refresh between pages); its rows were not added. */
+  readonly changed: boolean;
 }
 
-const NO_QUERY: QueryAnswer = { target: "", busy: null, dto: null, rows: [], error: null };
+const NO_QUERY: QueryAnswer = { target: "", busy: null, dto: null, rows: [], error: null, changed: false };
 
 const BINDING: Record<ImpactBinding, MessageId> = {
   pin: "Pinned by a gate",
@@ -694,24 +696,38 @@ export function ImpactExplorer({
   const run = useMapRun(runs, projectId);
   const current = trail[trail.length - 1] ?? null;
 
+  /** Whether a read is in flight: a map can be large, so a second read never starts beside it. */
+  const inFlight = useRef(false);
   const ask = (target: string, offset: number, more: boolean) => {
     const mine = ++ticket.current;
-    setAnswer((now) => (more ? { ...now, busy: "more", error: null } : { target, busy: "first", dto: null, rows: [], error: null }));
+    inFlight.current = true;
+    setAnswer((now) => (more ? { ...now, busy: "more", error: null } : { ...NO_QUERY, target, busy: "first" }));
+    const settle = () => {
+      if (mine !== ticket.current) return false;
+      inFlight.current = false;
+      return true;
+    };
     transport.projectImpactQuery({ project_id: projectId, input: { target, offset, group } }).then(
       (dto) => {
-        if (mine !== ticket.current) return;
+        if (!settle()) return;
         if (dto.project_id !== projectId) {
           setAnswer({ ...NO_QUERY, target, error: { code: "UI_PROJECT_CHANGED", message: t("The answer was for another project, so it is not used."), hint: null } });
           return;
         }
         setAnswer((now) => {
-          const rows = more ? now.rows : [];
-          const seen = new Set(rows.map((row) => row.id));
-          return { target, busy: null, dto, rows: [...rows, ...(dto.query?.rows ?? []).filter((row) => !seen.has(row.id))], error: null };
+          if (!more) return { ...NO_QUERY, target, dto, rows: dto.query?.rows ?? [] };
+          // A later page joins the rows only when it was read from the very same stored map.
+          const before = now.dto?.query?.map_id ?? null;
+          const after = dto.query?.map_id ?? null;
+          if (before === null || after !== before || dto.query?.target !== now.dto?.query?.target) {
+            return { ...now, busy: null, changed: true };
+          }
+          const seen = new Set(now.rows.map((row) => row.id));
+          return { ...now, busy: null, dto, rows: [...now.rows, ...(dto.query?.rows ?? []).filter((row) => !seen.has(row.id))], error: null };
         });
       },
       (raw: unknown) => {
-        if (mine !== ticket.current) return;
+        if (!settle()) return;
         setAnswer((now) => ({ ...now, target, busy: null, error: toErrorDto(raw) }));
       },
     );
@@ -733,6 +749,7 @@ export function ImpactExplorer({
   }, [ready]);
 
   const explore = (target: string) => {
+    if (inFlight.current) return;
     setFilter("");
     setText(target);
     setTrail((now) => (now[now.length - 1] === target ? now : [...now, target]));
@@ -740,13 +757,16 @@ export function ImpactExplorer({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const target = text.trim();
-    if (target === "") return;
+    if (target === "" || inFlight.current) return;
     if (target === current) setAttempt((now) => now + 1);
     else explore(target);
   };
+  const again = () => {
+    if (!inFlight.current) setAttempt((now) => now + 1);
+  };
   const refresh = () => {
     startMapRun(transport, runs, projectId, projectName, "refresh", (end) => {
-      if (end.kind === "done") setAttempt((now) => now + 1);
+      if (end.kind === "done") again();
     });
   };
 
@@ -797,7 +817,7 @@ export function ImpactExplorer({
       </form>
       {trail.length > 1 ? (
         <div className="tool-settings-actions">
-          <button type="button" onClick={() => setTrail((now) => now.slice(0, -1))}>
+          <button type="button" aria-disabled={answer.busy !== null} onClick={() => (inFlight.current ? undefined : setTrail((now) => now.slice(0, -1)))}>
             {t("Back")}
           </button>
           <ol className="explorer-trail" aria-label={t("Subjects explored")}>
@@ -818,7 +838,7 @@ export function ImpactExplorer({
             {t("The Impact Map could not be read.")} <ErrorLine error={answer.error} />
           </p>
           <div className="tool-settings-actions">
-            <button type="button" onClick={() => setAttempt((now) => now + 1)}>
+            <button type="button" onClick={again}>
               {t("Try Again")}
             </button>
           </div>
@@ -836,7 +856,7 @@ export function ImpactExplorer({
             <button type="button" className="tool-save" aria-disabled={mapBusy} onClick={() => (mapBusy ? undefined : refresh())}>
               {mapBusy ? t("Building the map locally…") : reason === "missing" ? t("Build Impact Map") : t("Refresh Impact Map")}
             </button>
-            <button type="button" onClick={() => setAttempt((now) => now + 1)}>
+            <button type="button" onClick={again}>
               {t("Try Again")}
             </button>
           </div>
@@ -865,7 +885,15 @@ export function ImpactExplorer({
             <FilterField id={ids + "-filter"} value={filter} onChange={setFilter} label={t("Filter the loaded relations")} />
             <div className="explorer-filter">
               <label htmlFor={ids + "-group"}>{t("Show")}</label>
-              <select id={ids + "-group"} value={group ?? "all"} onChange={(event) => setGroup(event.target.value === "all" ? null : (event.target.value as ImpactQueryGroup))}>
+              <select
+                id={ids + "-group"}
+                value={group ?? "all"}
+                aria-disabled={answer.busy !== null}
+                onChange={(event) => {
+                  if (inFlight.current) return;
+                  setGroup(event.target.value === "all" ? null : (event.target.value as ImpactQueryGroup));
+                }}
+              >
                 {(Object.keys(GROUP_FILTER) as ("all" | ImpactQueryGroup)[]).map((key) => (
                   <option key={key} value={key}>
                     {t(GROUP_FILTER[key])}
@@ -880,9 +908,20 @@ export function ImpactExplorer({
             <EvidenceGroup id={ids + "-possible"} title={t("Possible")} tone="uncertain" total={filter ? possible.length : counts.mention} items={possible} keyOf={(row) => row.id} render={(row) => <RowLabel row={row} />} selected={selected} onSelect={setSelected} card={card} />
           </div>
           {query.total === 0 ? <p className="muted">{t("The map has no relations for this subject.")}</p> : null}
-          {left > 0 ? (
+          {answer.changed ? (
+            <div className="explorer-problem" data-map-changed>
+              <p className="notice" role="status">
+                {t("The stored map changed after the first page, so the new rows were not added to these. Reload to start again from the first page.")}
+              </p>
+              <div className="tool-settings-actions">
+                <button type="button" className="tool-save" onClick={again}>
+                  {t("Reload from the First Page")}
+                </button>
+              </div>
+            </div>
+          ) : left > 0 ? (
             <div className="tool-settings-actions">
-              <button type="button" className="explorer-more" aria-disabled={answer.busy !== null} onClick={() => (answer.busy ? undefined : ask(query.target, answer.rows.length, true))}>
+              <button type="button" className="explorer-more" aria-disabled={answer.busy !== null} onClick={() => (inFlight.current ? undefined : ask(query.target, answer.rows.length, true))}>
                 {t("Load {count} more from the map", { count: String(Math.min(left, query.page)) })}
               </button>
               <span className="muted">{t("{loaded} of {total} loaded.", { loaded: String(answer.rows.length), total: String(query.matched) })}</span>

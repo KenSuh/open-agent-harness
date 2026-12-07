@@ -1003,6 +1003,7 @@ fn query_answer(root: &Path) -> Value {
         "coverage": {"map": "fresh", "map_reason": null, "graph": "absent", "gates": "available", "gate_count": 1, "db": "unavailable",
                      "history": 3, "ambiguous": [{"name": "app", "files": 40}], "ambiguous_total": 1,
                      "excluded_total": 0, "sql_unparsed": 0, "complete": false},
+        "map_id": format!("sha256:{}", "ab".repeat(32)),
     });
     document
 }
@@ -1031,7 +1032,10 @@ fn a_query_page_becomes_checked_rows_and_bad_values_are_refused() {
     // The base answer of a query is checked like a status: read only, this action, this folder.
     assert!(read_answer(ImpactAction::Query, dir.path(), &output).is_ok());
 
-    let broken: [(&str, Value); 9] = [
+    assert_eq!(page.map_id, Some(format!("sha256:{}", "ab".repeat(32))));
+    let broken: [(&str, Value); 11] = [
+        ("/map_id", json!("sha256:XYZ")),
+        ("/map_id", json!("abab")),
         ("/rows/0/source", json!("/etc/passwd")),
         ("/rows/0/source", json!("../outside.py")),
         ("/rows/0/source", json!("C:/x.py")),

@@ -176,6 +176,7 @@ export function sampleImpactQuery(projectId: string, req: ImpactQueryReq): Impac
       counts,
       layers,
       rows: matched.slice(offset, offset + 50),
+      map_id: known ? "sha256:" + "ab".repeat(32) : null,
       coverage: {
         map: "fresh",
         map_reason: null,

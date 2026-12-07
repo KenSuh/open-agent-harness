@@ -36,6 +36,7 @@ needs a wall-clock limit ends the process: the map is replaced atomically and th
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import pathlib
 import re
@@ -379,6 +380,7 @@ def _query_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | No
     gates, gate_state = _gates(info.root, current)
     answer = neighborhood(stored["data"], request, settings=current, gates=gates,
                           graph=graph.graph if graph.state == "available" else None)
+    answer["map_id"] = map_identity(stored)
     answer["coverage"].update(map=found.action, map_reason=_map_reason(stored, reason) if reason else None,
                               graph=graph.state, gates=gate_state, gate_count=len(gates),
                               excluded_total=len(found.excluded_paths), sql_unparsed=len(found.sql_unparsed))
@@ -387,6 +389,13 @@ def _query_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | No
                                       and answer["coverage"]["ambiguous_total"] == 0)
     return facts.outcome(ok=True, state=found.action, reason="" if found.action == "fresh" else reason,
                          map=_map_summary(found, stored), graph=graph, query=answer)
+
+
+def map_identity(stored: Mapping) -> str:
+    """One opaque id for the exact stored map a page was read from: its result digest and manifest digest, both
+    already verified by the store. A refresh that changes either gives a new id, so pages are never mixed."""
+    both = f"{stored['result']}\0{stored['manifest_digest']}".encode("utf-8")
+    return "sha256:" + hashlib.sha256(both).hexdigest()
 
 
 UNUSABLE_REASONS = ("tool changed", "result digest mismatch", "worktree changed")
@@ -487,7 +496,7 @@ def neighborhood(data: Mapping | None, request: QueryRequest, *, settings: Mappi
     return {
         "target": target, "kind": kind, "known": known, "refusal": refusal, "file_kind": file_kind,
         "total": len(unique), "matched": len(matched), "offset": request.offset, "page": QUERY_PAGE,
-        "group": request.group, "counts": counts, "layers": layers,
+        "group": request.group, "counts": counts, "layers": layers, "map_id": None,
         "rows": [{"id": _clip(key, QUERY_TARGET_LIMIT + 64), "binding": row.binding, "layer": row.layer,
                   "kind": row.kind, "source": row.source, "line": row.line,
                   "detail": _clip(row.detail, QUERY_DETAIL_LIMIT), "score": max(int(row.score), 0),
