@@ -68,27 +68,31 @@ class LexicalTest(unittest.TestCase):
     def test_large_worktree_scan_uses_the_same_matchers_when_git_patterns_time_out(self):
         repo = make_git_repo(self)
         note = "docs/설계.md"
+        legacy_note = "manual.md"
         entity = "audit_log"
         git_commit(repo, {
             "ref.txt": f"{note}\nSELECT * FROM Audit_Log\nSELECT * FROM old_audit_log\n",
             "binary.dat": f"\x00{note}\nAudit_Log\n".encode(),
+            "cp949.txt": b"\xbc\xb3\xb0\xe8 manual.md audit_log\n",
             "relative.txt": note.replace("/", "\\") + "\n",
             ".gitignore": "ignored.txt\n",
         })
         for name in ("extra.txt", "ignored.txt"):
             (repo / name).write_text(f"{note}\nAudit_Log\n", encoding="utf-8")
-        files = {name: "other" for name in ("ref.txt", "extra.txt", "binary.dat", "relative.txt", "ignored.txt")}
+        files = {name: "other" for name in ("ref.txt", "extra.txt", "binary.dat", "cp949.txt", "relative.txt", "ignored.txt")}
         distractors = {f"synthetic_identifier_{number:04d}" for number in range(4100)}
-        lexical_rows = mapstore.scan_lexical(repo, None, {note}, files, None, 10)
+        lexical_rows = mapstore.scan_lexical(repo, None, {note, legacy_note}, files, None, 10)
         database_rows = mapstore.scan_db(repo, None, {entity}, files, None, 10)
         self.assertEqual(sorted(lexical_rows[note]), [["extra.txt", 1, ""], ["ref.txt", 1, ""]])
-        self.assertEqual(sorted(database_rows[entity]), [["extra.txt", 2], ["ref.txt", 2]])
+        self.assertEqual(lexical_rows[legacy_note], [["cp949.txt", 1, ""]])
+        self.assertEqual(sorted(database_rows[entity]), [["cp949.txt", 1], ["extra.txt", 2], ["ref.txt", 2]])
 
         with mock.patch.object(lexical, "grep", side_effect=ImpactError("OAH_IMPACT_GIT_TIMEOUT", "Git pattern scan timed out")):
-            large_lexical = mapstore.scan_lexical(repo, None, {note, *distractors}, files, None, 10)
+            large_lexical = mapstore.scan_lexical(repo, None, {note, legacy_note, *distractors}, files, None, 10)
             large_database = mapstore.scan_db(repo, None, {entity, *distractors}, files, None, 10)
             changed_lexical = mapstore.scan_lexical(repo, None, {note, *distractors}, files, ["extra.txt"], 10)
         self.assertEqual(sorted(large_lexical[note]), sorted(lexical_rows[note]))
+        self.assertEqual(large_lexical.get(legacy_note), lexical_rows[legacy_note])
         self.assertEqual(sorted(large_database[entity]), sorted(database_rows[entity]))
         self.assertEqual(changed_lexical, {note: [["extra.txt", 1, ""]]})
 

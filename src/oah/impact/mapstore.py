@@ -408,7 +408,7 @@ def _nonbinary_worktree_lines(root: pathlib.Path, paths: list[str] | None, files
                              timeout: float) -> Iterable[tuple[str, int, str]]:
     for chunk in [None] if paths is None else _chunks(paths):
         listing = _git(root, "grep", "-l", "-I", "-z", "--no-color", "--untracked", "-e", ".", "--", *(chunk or []),
-                       timeout=timeout, ok=(0, 1))
+                       timeout=timeout, ok=(0, 1), byte_locale=True)
         for path in listing.split("\0"):
             if not path or path not in files or not _safe_worktree_path(root, path) or not (root / path).is_file():
                 continue
@@ -416,7 +416,7 @@ def _nonbinary_worktree_lines(root: pathlib.Path, paths: list[str] | None, files
                 with (root / path).open("rb") as file:
                     for line, raw in enumerate(file, 1):
                         yield path, line, raw.decode("utf-8", errors="replace").removesuffix("\n")
-            except FileNotFoundError:
+            except (FileNotFoundError, IsADirectoryError):
                 continue
 
 
