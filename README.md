@@ -174,8 +174,10 @@ the toolbar opens **Project Tools**, which lists both steps and the one action a
 - **Project Wiki.** Open **Wiki Setup & Search**, or **Search the Wiki** once the wiki step is complete, to choose a
   Markdown folder, review a setup or create a wiki. Use the
   text search in that panel to find notes. To search by meaning, commit your notes to Git and install gbrain.
-  Run Ollama and download `bge-m3` or the model configured for your project. In **Local Wiki Index**, select
-  **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
+  Start Ollama and run `ollama pull qwen3-embedding:0.6b` for a new project, or pull the model set in the project's
+  settings. An existing BGE-M3 index keeps using `bge-m3` when the project model is blank. To switch an existing
+  index to Qwen, set `qwen3-embedding:0.6b` as the project model and rebuild the index. In **Local Wiki Index**,
+  select **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
 - **Impact Map.** Preparation builds or refreshes it once the worktree has its first commit. A plain folder has no
   Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.

@@ -15,7 +15,8 @@ _JEV_PROJECT_ACTIONS = ("status", "prepare", "enable", "disable")
 _JEV_COMMANDS = {"store-key": "key-store", "delete-key": "key-delete",
                  "prepare-test": "test-prepare", "test": "test-run"}
 INPUT_LIMIT = 64 * 1024
-DEFAULT_MODEL = "bge-m3"
+DEFAULT_MODEL = "qwen3-embedding:0.6b"
+LEGACY_MODEL = "bge-m3:latest"
 _STATUS = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 _INDEX_CODE = re.compile(r"OAH_WIKI_INDEX_[A-Z0-9_]{1,46}\Z")
 
@@ -133,7 +134,7 @@ def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]
     return result
 
 
-def _index_tools(model: str, gbrain: str, entry: str, port: int) -> wiki.LocalTools | None:
+def _index_tools(root: pathlib.Path, model: str, gbrain: str, entry: str, port: int) -> wiki.LocalTools | None:
     path = os.environ.get("PATH", "")
     program = gbrain or shutil.which("gbrain.exe" if os.name == "nt" else "gbrain", path=path)
     if not program:
@@ -142,7 +143,10 @@ def _index_tools(model: str, gbrain: str, entry: str, port: int) -> wiki.LocalTo
                   or not pathlib.Path(entry).is_absolute()):
         raise ValueError("invalid Bun entry")
     command = (program, "run", entry) if entry else (program,)
-    return wiki.LocalTools(command, f"http://127.0.0.1:{port}", model or DEFAULT_MODEL)
+    if not model:
+        active = wiki.summary(root).get("active")
+        model = LEGACY_MODEL if active and active["model"].get("resolved") == LEGACY_MODEL else DEFAULT_MODEL
+    return wiki.LocalTools(command, f"http://127.0.0.1:{port}", model)
 
 
 def _index_problem(code: object) -> dict[str, str]:
@@ -197,7 +201,7 @@ def run_wiki_index(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[st
     if (any(not isinstance(device[name], str) for name in ("gbrain", "bun_entry"))
             or type(port) is not int or not 1 <= port <= 65535):
         raise ValueError("invalid local tools")
-    tools = _index_tools(request["model"], device["gbrain"], device["bun_entry"], port)
+    tools = _index_tools(root, request["model"], device["gbrain"], device["bun_entry"], port)
     if action == "probe":
         value = wiki.probe(root, tools)
     elif action == "status":

@@ -582,7 +582,7 @@ export const ko = {
   "{label} finished.": "{label} 작업을 마쳤습니다.",
   "{label} stopped.": "{label} 작업이 멈췄습니다.",
   "Commit your notes to Git. The index reads only committed notes.": "노트를 Git에 커밋해 둡니다. 인덱스는 커밋된 노트만 읽습니다.",
-  "gbrain and Ollama ready on this computer, with the bge-m3 model (or the model your project configures) pulled. OAH installs, starts and downloads none of these.": "이 컴퓨터에 gbrain과 Ollama를 준비하고 bge-m3 모델(또는 프로젝트에 설정된 모델)을 내려받아 둡니다. OAH는 이 중 어느 것도 설치하거나 시작하거나 내려받지 않습니다.",
+  "Install gbrain, start Ollama and pull your project's embedding model. New projects default to qwen3-embedding:0.6b. Existing BGE-M3 indexes can keep using bge-m3.": "gbrain을 설치하고 Ollama를 실행한 뒤 프로젝트의 임베딩 모델을 내려받습니다. 새 프로젝트의 기본 모델은 qwen3-embedding:0.6b입니다. 기존 BGE-M3 인덱스는 bge-m3를 계속 사용할 수 있습니다.",
   "Different tool path or port? Set it in Local Tools Setup.": "도구 경로나 포트가 다르면 로컬 도구 설정에서 지정합니다.",
   "Choose Check Tools, then Build Index.": "도구 확인을 누른 다음 인덱스 만들기를 누릅니다.",
   "The answer was for another project or action, so it is not shown.": "다른 프로젝트나 다른 작업에 대한 응답이라 표시하지 않습니다.",

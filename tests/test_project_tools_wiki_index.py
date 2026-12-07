@@ -19,6 +19,7 @@ from unittest import mock
 
 from oah import project_tools_wiki_index as wiki_index
 from oah.lockfile import StateLock
+from oah.project_tools_extensions import run_wiki_index
 from tests.helpers import directory_alias, git_blob, git_commit, git_env, make_git_repo, make_private_dir, make_tmp_dir
 
 SRC = pathlib.Path(__file__).resolve().parent.parent / "src"
@@ -353,6 +354,24 @@ class IndexCase(unittest.TestCase):
 
 
 class StatusTest(IndexCase):
+    def test_desktop_default_uses_qwen_and_preserves_a_bge_index(self):
+        qwen = "qwen3-embedding:0.6b"
+        bge = "bge-m3:latest"
+        self.ollama.models.append({**self.ollama.models[0], "name": qwen, "model": qwen, "digest": "30" * 32})
+        request = {"wiki_dir": "docs/wiki", "exclude": [],
+                   "device": {"gbrain": sys.executable, "bun_entry": "", "ollama_port": self.ollama.port}}
+
+        def index(action: str, model: str = "") -> dict:
+            return run_wiki_index(action, self.repo, io.BytesIO(json.dumps({**request, "model": model}).encode()))
+
+        with mock.patch.dict(os.environ, {"OAH_HOME": str(self.state_root.parent)}):
+            self.assertEqual(index("probe")["model"]["name"], qwen)
+            self.assertTrue(self.build()["ok"])
+            self.assertEqual(index("probe")["model"]["name"], bge)
+            self.assertEqual(index("status")["state"], "ready")
+            self.assertEqual(index("probe", qwen)["model"]["name"], qwen)
+            self.assertEqual(index("status", qwen)["state"], "stale")
+
     def test_status_only_reads_before_and_after_a_build(self):
         before = dict(os.environ)
         result = self.status()
