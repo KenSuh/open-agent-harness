@@ -161,6 +161,22 @@ fn a_note_opens_as_text_with_its_links_and_backlinks() {
 }
 
 #[test]
+fn an_ambiguous_folder_candidate_is_spelled_as_a_folder() {
+    let wiki = Wiki::new();
+    wiki.write("docs/wiki/a/retry.md/inside.md", "# Inside\n");
+    wiki.write("docs/wiki/b/retry.md", "# B\n");
+    wiki.write("docs/wiki/from.md", "[[retry]]\n");
+    let shown = wiki.open("from.md").unwrap();
+    let link = &shown.links[0];
+    assert_eq!(link.state, LinkState::Ambiguous);
+    // The screen offers Open for names ending in .md; the folder ends in / and stays readable only.
+    assert_eq!(link.candidates, ["a/retry.md/", "b/retry.md"]);
+    assert_eq!(link.candidates_total, 2);
+    let back = wiki.open("b/retry.md").unwrap();
+    assert_eq!(back.backlinks[0].state, BacklinkState::Ambiguous);
+}
+
+#[test]
 fn a_confirmed_backlink_cites_the_first_line_that_confirmed_it() {
     let wiki = Wiki::new();
     wiki.write("docs/wiki/a/retry.md", "# A\n");

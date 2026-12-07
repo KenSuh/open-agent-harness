@@ -75,7 +75,7 @@ pub struct WikiNoteLink {
     pub state: LinkState,
     /// The file or folder it leads to, relative to the wiki, for `note`, `file` and `folder`.
     pub path: Option<String>,
-    /// For `ambiguous`: the first files that answer to it, by path.
+    /// For `ambiguous`: the first files and folders that answer to it, by path; a folder ends in `/`.
     pub candidates: Vec<String>,
     pub candidates_total: usize,
 }
@@ -514,10 +514,15 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
             count: 1,
             state: resolution.state,
             path: resolution.path,
+            // A folder may be named like a note (retry.md/); the trailing / keeps it from being offered to open.
             candidates: resolution
                 .candidates
                 .into_iter()
                 .take(NOTE_CANDIDATES_MAX)
+                .map(|path| match index.entries.get(&path_key(&path)) {
+                    Some((_, EntryKind::Folder)) => format!("{path}/"),
+                    _ => path,
+                })
                 .collect(),
             candidates_total,
         });
