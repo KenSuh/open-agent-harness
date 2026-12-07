@@ -161,6 +161,23 @@ fn a_note_opens_as_text_with_its_links_and_backlinks() {
 }
 
 #[test]
+fn a_confirmed_backlink_cites_the_first_line_that_confirmed_it() {
+    let wiki = Wiki::new();
+    wiki.write("docs/wiki/a/retry.md", "# A\n");
+    wiki.write("docs/wiki/b/retry.md", "# B\n");
+    wiki.write(
+        "docs/wiki/from.md",
+        "[[retry]]\n[[b/retry]]\n[[b/retry]]\n[[retry]]\n",
+    );
+    let shown = wiki.open("b/retry.md").unwrap();
+    let link = &shown.backlinks[0];
+    assert_eq!(
+        (link.state, link.line, link.count),
+        (BacklinkState::Confirmed, 2, 4)
+    );
+}
+
+#[test]
 fn bad_missing_and_unreadable_notes_are_refused_with_a_reason() {
     let wiki = Wiki::new();
     wiki.write("docs/wiki/index.md", "# Index\n");

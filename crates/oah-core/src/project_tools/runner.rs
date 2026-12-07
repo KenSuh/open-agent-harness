@@ -922,8 +922,8 @@ pub struct QueryResult {
     pub layers: BTreeMap<QueryLayer, u64>,
     pub rows: Vec<QueryRow>,
     pub coverage: QueryCoverage,
-    /// The exact stored map the page was read from (its result and manifest digests); `None` when no map answered.
-    /// A later page with another id comes from a different map and must not be added to this one's rows.
+    /// The exact list the page was cut from (the stored map's digests and every row, live gate and graph rows
+    /// included); `None` when no map answered. A later page with another id must not be added to this one's rows.
     #[serde(default)]
     pub map_id: Option<String>,
 }

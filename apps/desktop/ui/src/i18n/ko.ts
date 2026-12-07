@@ -1565,7 +1565,7 @@ export const ko = {
   "The stored Impact Map uses an older format. Refresh it, then ask again.": "저장된 영향 지도가 옛 형식입니다. 새로 고친 뒤 다시 물어보세요.",
   "The stored Impact Map was made by another OAH version or with other settings, so it is not read. Refresh it, then ask again.": "저장된 영향 지도는 다른 OAH 버전이나 다른 설정으로 만들어져 읽지 않습니다. 새로 고친 뒤 다시 물어보세요.",
   "The stored Impact Map does not match its own checksum, so it is not read. Refresh it, then ask again.": "저장된 영향 지도가 자기 체크섬과 맞지 않아 읽지 않습니다. 새로 고친 뒤 다시 물어보세요.",
-  "The stored map changed after the first page, so the new rows were not added to these. Reload to start again from the first page.": "첫 쪽을 읽은 뒤 저장된 지도가 바뀌어 새 행을 지금 행에 섞지 않았습니다. 첫 쪽부터 다시 불러오세요.",
+  "The relations changed after the first page, so the new rows were not added to these. Reload to start again from the first page.": "첫 쪽을 읽은 뒤 관계 목록이 바뀌어 새 행을 지금 행에 섞지 않았습니다. 첫 쪽부터 다시 불러오세요.",
   "Reload from the First Page": "첫 쪽부터 다시 불러오기",
   "The stored Impact Map was made for another worktree, so it is not read. Refresh it here, then ask again.": "저장된 영향 지도는 다른 작업 폴더용으로 만들어져 읽지 않습니다. 여기서 새로 고친 뒤 다시 물어보세요.",
   "The checkout changed after the map was made. These relations are from the older map; refresh it for current ones.": "지도를 만든 뒤 체크아웃이 바뀌었습니다. 이 관계는 옛 지도의 것이니, 최신 관계는 지도를 새로 고쳐 보세요.",

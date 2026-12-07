@@ -44,7 +44,7 @@ import stat
 import sys
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Iterator, Mapping, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 import oah
 from oah import paths
@@ -379,8 +379,7 @@ def _query_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | No
     found = mapstore._info(stored, path, "stale" if reason else "fresh", reason=reason)
     gates, gate_state = _gates(info.root, current)
     answer = neighborhood(stored["data"], request, settings=current, gates=gates,
-                          graph=graph.graph if graph.state == "available" else None)
-    answer["map_id"] = map_identity(stored)
+                          graph=graph.graph if graph.state == "available" else None, stored=stored)
     answer["coverage"].update(map=found.action, map_reason=_map_reason(stored, reason) if reason else None,
                               graph=graph.state, gates=gate_state, gate_count=len(gates),
                               excluded_total=len(found.excluded_paths), sql_unparsed=len(found.sql_unparsed))
@@ -391,11 +390,14 @@ def _query_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | No
                          map=_map_summary(found, stored), graph=graph, query=answer)
 
 
-def map_identity(stored: Mapping) -> str:
-    """One opaque id for the exact stored map a page was read from: its result digest and manifest digest, both
-    already verified by the store. A refresh that changes either gives a new id, so pages are never mixed."""
-    both = f"{stored['result']}\0{stored['manifest_digest']}".encode("utf-8")
-    return "sha256:" + hashlib.sha256(both).hexdigest()
+def page_identity(stored: Mapping, rows: Iterable[query_module.Row]) -> str:
+    """One opaque id for the ordered list a page was cut from: the stored map's result and manifest digests, both
+    already verified by the store, then every row in order. Gate ledgers and the graph are read live, so the map
+    alone cannot say whether two pages cut the same list; a change to the map or to any row gives a new id."""
+    found = hashlib.sha256(f"{stored['result']}\0{stored['manifest_digest']}".encode("utf-8"))
+    for row in rows:  # one row at a time: a large answer is never copied into one document
+        found.update(repr(row).encode("utf-8", "backslashreplace"))
+    return "sha256:" + found.hexdigest()
 
 
 UNUSABLE_REASONS = ("tool changed", "result digest mismatch", "worktree changed")
@@ -459,7 +461,7 @@ def _row_id(row: query_module.Row) -> str:
 
 
 def neighborhood(data: Mapping | None, request: QueryRequest, *, settings: Mapping, gates: Sequence = (),
-                 graph: Mapping | None = None) -> dict:
+                 graph: Mapping | None = None, stored: Mapping | None = None) -> dict:
     """One bounded page of the rows for request.target, deduplicated by stable id, with counts per binding and
     layer and what the answer could not cover. data None is a map that cannot be read: nothing is known."""
     entity = query_module.normalize_entity(request.target)
@@ -496,7 +498,8 @@ def neighborhood(data: Mapping | None, request: QueryRequest, *, settings: Mappi
     return {
         "target": target, "kind": kind, "known": known, "refusal": refusal, "file_kind": file_kind,
         "total": len(unique), "matched": len(matched), "offset": request.offset, "page": QUERY_PAGE,
-        "group": request.group, "counts": counts, "layers": layers, "map_id": None,
+        "group": request.group, "counts": counts, "layers": layers,
+        "map_id": None if stored is None else page_identity(stored, unique.values()),
         "rows": [{"id": _clip(key, QUERY_TARGET_LIMIT + 64), "binding": row.binding, "layer": row.layer,
                   "kind": row.kind, "source": row.source, "line": row.line,
                   "detail": _clip(row.detail, QUERY_DETAIL_LIMIT), "score": max(int(row.score), 0),

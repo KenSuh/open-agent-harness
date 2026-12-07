@@ -117,6 +117,20 @@ describe("Wiki note explorer", () => {
     expect(t.wikiNoteRequests).toHaveLength(2);
   });
 
+  it("lists every file of an ambiguous name but offers to open only notes", async () => {
+    const t = transport();
+    t.override.projectWikiNote = async (req) => {
+      const note = sampleWikiNote(req.project_id, "index.md");
+      const candidates = ["a/logo.png", "b/logo.png", "c/logo.MD"];
+      return { ...note, links: [{ target: "logo", wiki: true, line: 3, count: 1, state: "ambiguous" as const, path: null, candidates, candidates_total: 4 }] };
+    };
+    await openWikiNote(t);
+    await click(items(group(wiki(), "Ambiguous links"))[0]!);
+    expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates li")).map((node) => node.textContent)).toEqual(["a/logo.png", "b/logo.png", "Open c/logo.MD"]);
+    expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates button")).map((node) => node.textContent)).toEqual(["Open c/logo.MD"]);
+    expect(wiki()?.textContent).toContain("And 1 more.");
+  });
+
   it("explains a missing note and recovers through Try Again or the wiki index", async () => {
     const t = await openPage();
     await click(button("Wiki Setup & Search"));
@@ -260,6 +274,22 @@ describe("Impact Map explorer", () => {
     expect(t.impactQueryRequests.at(-1)?.input.target).toBe(nfd);
   });
 
+  it("explores a gate row's ledger file and keeps the gate in its evidence", async () => {
+    const t = transport();
+    const gate = (source: string) => {
+      const page = sampleImpactQuery(id, { target: "src/checkout/payment.ts", offset: 0, group: null });
+      const first = page.query!.rows[0]!;
+      return { ...page, query: { ...page.query!, rows: [{ ...first, source, line: null }, ...page.query!.rows.slice(1)] } };
+    };
+    t.override.projectImpactQuery = async () => gate("docs/#1/GATES.md#G3");
+    await openPage(t);
+    await explore("src/checkout/payment.ts");
+    await click(items(group(impact(), "Confirmed"))[0]!);
+    expect(impact().querySelector(".explorer-card code")?.textContent).toBe("docs/#1/GATES.md#G3");
+    await click(within(impact(), "Explore this file")!);
+    expect(t.impactQueryRequests.at(-1)?.input.target).toBe("docs/#1/GATES.md");
+  });
+
   it("does not mix a page from a map that changed between pages and reloads from the first page", async () => {
     const t = await openPage();
     await explore("src/checkout/payment.ts");
@@ -272,7 +302,7 @@ describe("Impact Map explorer", () => {
     };
     await click(within(impact(), "Load 50 more from the map")!);
     expect(t.impactQueryRequests.at(-1)?.input.offset).toBe(50);
-    expect(impact().querySelector("[data-map-changed]")?.textContent).toContain("The stored map changed after the first page");
+    expect(impact().querySelector("[data-map-changed]")?.textContent).toContain("The relations changed after the first page");
     expect(items(group(impact(), "Linked")).map((item) => item.textContent)).toEqual(before);
     expect(within(impact(), /Load \d+ more/)).toBeNull();
     await click(within(impact(), "Reload from the First Page")!);

@@ -1,6 +1,7 @@
 # 프로젝트 도구 영향 지도 이웃 질의 검사 — 저장된 지도에서 파일·DB 대상 한 쪽을 읽고, 없는·낡은 지도, 잘못된 대상, 유니코드 경로, 많은 행의 쪽 나누기와 묶음을 실제 git 저장소와 합성 지도로 본다.
 from __future__ import annotations
 
+import json
 import os
 import unicodedata
 import unittest
@@ -59,6 +60,48 @@ class QueryTest(unittest.TestCase):
         self.assertTrue(all(row["binding"] == "link" for row in rows))
         # The foreign key's detail names the next entity to explore.
         self.assertIn("db_table:items", {row["entity"] for row in rows})
+
+    def test_live_gate_and_graph_evidence_that_moves_rows_changes_the_page_identity(self):
+        commit = git_commit(self.repo, {f"docs/note_{n:02d}.md": "See src/util.py\n" for n in range(51)}, "notes")
+        self.assertTrue(impact.refresh(str(self.repo), selected=True).ok)
+        head = self.query("src/util.py").query
+        ledger = self.repo / ".oah/tasks/live/GATES.md"
+        graph = self.repo / "graphify-out/graph.json"
+        ledger.parent.mkdir(parents=True)
+        graph.parent.mkdir()
+
+        def write_graph(relation: str) -> None:
+            graph.write_text(json.dumps({
+                "built_at_commit": commit,
+                "nodes": [{"id": "u", "source_file": "src/util.py"}, {"id": "r", "source_file": "src/repo.py"}],
+                "links": [{"source": "u", "target": "r", "relation": relation}]}), encoding="utf-8")
+
+        def identity(**options) -> str:
+            """The one identity both pages of an unchanged source carry."""
+            first = self.query("src/util.py", **options).query
+            self.assertEqual(self.query("src/util.py", offset=50, **options).query["map_id"], first["map_id"])
+            return first["map_id"]
+
+        ledger.write_text("# Gates: live\n\n- [ ] G1: pinned\n  CHECK: shasum src/util.py\n  EXPECT: src/util.py\n"
+                          "  EVIDENCE: pending\n", encoding="utf-8")
+        gated, linked = identity(), identity(group="linked")
+        first = self.query("src/util.py").query
+        self.assertEqual((first["counts"]["pin"], first["rows"][0]["source"]), (1, ".oah/tasks/live/GATES.md#G1"))
+        ledger.unlink()
+        later = self.query("src/util.py", offset=50).query
+        # Every later row moved up by one, so the old second page would skip one: it must not carry the old identity.
+        self.assertEqual(later["total"], first["total"] - 1)
+        self.assertNotEqual(later["map_id"], gated)
+        self.assertNotEqual(identity(group="linked"), linked)
+        plain = identity()
+        self.assertEqual(plain, head["map_id"])  # the same list again is the same identity
+        write_graph("calls")
+        calls = identity()
+        self.assertNotEqual(calls, plain)
+        write_graph("imports")
+        self.assertNotEqual(identity(), calls)
+        graph.unlink()
+        self.assertEqual(identity(), plain)
 
     def test_an_unknown_entity_or_file_is_not_known_and_the_answer_says_why(self):
         impact.refresh(str(self.repo), selected=True)

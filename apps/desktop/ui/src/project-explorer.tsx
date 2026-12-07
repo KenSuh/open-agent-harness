@@ -229,9 +229,13 @@ function LinkCard({ link, onOpen }: { link: WikiNoteLinkDto; onOpen: (path: stri
           <ul className="explorer-candidates">
             {link.candidates.map((candidate) => (
               <li key={candidate}>
-                <button type="button" onClick={() => onOpen(candidate)}>
-                  {rich(t("Open {path}"), { path: <code translate="no">{candidate}</code> })}
-                </button>
+                {/\.md$/i.test(candidate) ? (
+                  <button type="button" onClick={() => onOpen(candidate)}>
+                    {rich(t("Open {path}"), { path: <code translate="no">{candidate}</code> })}
+                  </button>
+                ) : (
+                  <code translate="no">{candidate}</code>
+                )}
               </li>
             ))}
           </ul>
@@ -515,7 +519,7 @@ interface QueryAnswer {
   readonly dto: ImpactQueryDto | null;
   readonly rows: readonly ImpactQueryRowDto[];
   readonly error: ErrorDto | null;
-  /** A later page came from another stored map (a refresh between pages); its rows were not added. */
+  /** A later page was cut from another list (the map or live evidence changed); its rows were not added. */
   readonly changed: boolean;
 }
 
@@ -598,6 +602,8 @@ function RowLabel({ row }: { row: ImpactQueryRowDto }) {
 
 function RowCard({ row, target, onExplore }: { row: ImpactQueryRowDto; target: string; onExplore: (target: string) => void }) {
   const t = useT();
+  // A gate's source is `<ledger>#<gate id>`; the map knows the ledger file, so only that last part is cut.
+  const path = row.layer === "gates" ? row.source.replace(/#[^#]*$/, "") : row.source;
   return (
     <>
       <dl className="explorer-facts">
@@ -615,8 +621,8 @@ function RowCard({ row, target, onExplore }: { row: ImpactQueryRowDto; target: s
         </dd>
       </dl>
       <div className="tool-settings-actions">
-        {row.source !== target ? (
-          <button type="button" className="tool-save" onClick={() => onExplore(row.source)}>
+        {path !== target ? (
+          <button type="button" className="tool-save" onClick={() => onExplore(path)}>
             {t("Explore this file")}
           </button>
         ) : null}
@@ -716,7 +722,7 @@ export function ImpactExplorer({
         }
         setAnswer((now) => {
           if (!more) return { ...NO_QUERY, target, dto, rows: dto.query?.rows ?? [] };
-          // A later page joins the rows only when it was read from the very same stored map.
+          // A later page joins the rows only when it was cut from the very same list: same map, same evidence.
           const before = now.dto?.query?.map_id ?? null;
           const after = dto.query?.map_id ?? null;
           if (before === null || after !== before || dto.query?.target !== now.dto?.query?.target) {
@@ -911,7 +917,7 @@ export function ImpactExplorer({
           {answer.changed ? (
             <div className="explorer-problem" data-map-changed>
               <p className="notice" role="status">
-                {t("The stored map changed after the first page, so the new rows were not added to these. Reload to start again from the first page.")}
+                {t("The relations changed after the first page, so the new rows were not added to these. Reload to start again from the first page.")}
               </p>
               <div className="tool-settings-actions">
                 <button type="button" className="tool-save" onClick={again}>

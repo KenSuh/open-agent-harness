@@ -583,8 +583,10 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
                 match &mut hit {
                     Some(found) => {
                         found.count += 1;
-                        if state == BacklinkState::Confirmed {
+                        // The cited line is the one that confirmed it, not an earlier uncertain one.
+                        if state == BacklinkState::Confirmed && found.state != state {
                             found.state = state;
+                            found.line = link.line;
                         }
                     }
                     None => {
