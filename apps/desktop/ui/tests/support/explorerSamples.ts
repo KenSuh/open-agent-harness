@@ -25,13 +25,18 @@ const link = (target: string, line: number, state: WikiNoteLinkDto["state"], pat
   count: 1,
   state,
   path,
+  open: state === "note" ? path : null,
   candidates: [],
   candidates_total: 0,
   ...extra,
 });
 
+/** A candidate the note reader opens. */
+const note = (path: string) => ({ path, open: path });
+
 const back = (path: string, title: string | null, line: number, state: WikiBacklinkDto["state"] = "confirmed"): WikiBacklinkDto => ({
   path,
+  open: path,
   title,
   line,
   count: 1,
@@ -45,7 +50,7 @@ const NOTES: Record<string, NoteSeed> = {
     links: [
       link("2026-출시-계획", 3, "note", "결정/2026-출시-계획.md"),
       link("결제-점검", 4, "note", "결정/결제-점검.md"),
-      link("회의록", 5, "ambiguous", null, { candidates: ["회의/2026/회의록.md", "회의/회의록.md"], candidates_total: 2 }),
+      link("회의록", 5, "ambiguous", null, { candidates: [note("회의/2026/회의록.md"), note("회의/회의록.md")], candidates_total: 2 }),
       link("허브", 6, "note", "허브.md"),
     ],
     backlinks: [back("결정/2026-출시-계획.md", "2026 출시 계획", 9), back("허브.md", "모든 노트", 1)],
@@ -55,7 +60,7 @@ const NOTES: Record<string, NoteSeed> = {
     text: "---\ntitle: \"2026 출시 계획\"\n---\n# 출시 계획\n\n출시는 3월 첫째 주로 옮긴다. [[결제-점검]]이 먼저다.\n회의 기록은 [[회의록]]에, 지난 결정은 [[없는-노트]]에 있었다.\n배포 절차는 [README](../../../README.md)를 본다.\n돌아가기: [색인](../index.md)\n",
     links: [
       link("결제-점검", 6, "note", "결정/결제-점검.md"),
-      link("회의록", 7, "ambiguous", null, { candidates: ["회의/2026/회의록.md", "회의/회의록.md"], candidates_total: 2 }),
+      link("회의록", 7, "ambiguous", null, { candidates: [note("회의/2026/회의록.md"), note("회의/회의록.md")], candidates_total: 2 }),
       link("없는-노트", 7, "missing", null),
       link("../../../README.md", 8, "outside", null),
       link("../index.md", 9, "note", "index.md"),

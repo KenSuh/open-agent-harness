@@ -218,8 +218,8 @@ function LinkCard({ link, onOpen }: { link: WikiNoteLinkDto; onOpen: (path: stri
         {rich(t("Written as {target} on line {line}."), { target: <code translate="no">{link.target}</code>, line: String(link.line) })}
         {link.count > 1 ? " " + t("The note links here {count} times.", { count: String(link.count) }) : ""}
       </p>
-      {link.state === "note" && link.path !== null ? (
-        <button type="button" className="tool-save" onClick={() => onOpen(link.path!)}>
+      {link.open !== null ? (
+        <button type="button" className="tool-save" onClick={() => onOpen(link.open!)}>
           {t("Open this note")}
         </button>
       ) : null}
@@ -228,13 +228,13 @@ function LinkCard({ link, onOpen }: { link: WikiNoteLinkDto; onOpen: (path: stri
           <p>{t("Files with this name:")}</p>
           <ul className="explorer-candidates">
             {link.candidates.map((candidate) => (
-              <li key={candidate}>
-                {/\.md$/i.test(candidate) ? (
-                  <button type="button" onClick={() => onOpen(candidate)}>
-                    {rich(t("Open {path}"), { path: <code translate="no">{candidate}</code> })}
+              <li key={candidate.path}>
+                {candidate.open !== null ? (
+                  <button type="button" onClick={() => onOpen(candidate.open!)}>
+                    {rich(t("Open {path}"), { path: <code translate="no">{candidate.path}</code> })}
                   </button>
                 ) : (
-                  <code translate="no">{candidate}</code>
+                  <code translate="no">{candidate.path}</code>
                 )}
               </li>
             ))}
@@ -257,9 +257,11 @@ function BacklinkCard({ link, onOpen }: { link: WikiBacklinkDto; onOpen: (path: 
           ? t("This note links here on line {line}.", { line: String(link.line) })
           : t("This note links on line {line} to a name that more than one file has, so it may mean this note or another.", { line: String(link.line) })}
       </p>
-      <button type="button" className="tool-save" onClick={() => onOpen(link.path)}>
-        {t("Open this note")}
-      </button>
+      {link.open !== null ? (
+        <button type="button" className="tool-save" onClick={() => onOpen(link.open!)}>
+          {t("Open this note")}
+        </button>
+      ) : null}
     </>
   );
 }
@@ -330,7 +332,7 @@ export function WikiNoteExplorer({
   const back = () => setTrail((now) => (now.length > 1 ? now.slice(0, -1) : now));
   const shown = answer.note;
   const noteLinks = shown ? shown.links.filter((link) => link.state === "note" && matches(filter, link.path, link.target)) : [];
-  const ambiguous = shown ? shown.links.filter((link) => link.state === "ambiguous" && matches(filter, link.target, ...link.candidates)) : [];
+  const ambiguous = shown ? shown.links.filter((link) => link.state === "ambiguous" && matches(filter, link.target, ...link.candidates.map((candidate) => candidate.path))) : [];
   const broken = shown ? shown.links.filter((link) => (link.state === "missing" || link.state === "outside") && matches(filter, link.target)) : [];
   const other = shown ? shown.links.filter((link) => (link.state === "file" || link.state === "folder") && matches(filter, link.path, link.target)) : [];
   const linkedHere = shown ? shown.backlinks.filter((link) => link.state === "confirmed" && matches(filter, link.path, link.title)) : [];

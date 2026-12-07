@@ -31,7 +31,7 @@ pub use copy::{
 };
 pub use note::{
     BacklinkState, LinkState, NOTE_BACKLINKS_MAX, NOTE_CHARS_MAX, NOTE_LINKS_MAX, WikiBacklink,
-    WikiNote, WikiNoteLink, WikiNoteRequest, note,
+    WikiNote, WikiNoteCandidate, WikiNoteLink, WikiNoteRequest, note,
 };
 
 use crate::error::Coded;

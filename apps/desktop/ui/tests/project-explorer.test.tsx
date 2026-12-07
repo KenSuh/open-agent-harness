@@ -121,14 +121,55 @@ describe("Wiki note explorer", () => {
     const t = transport();
     t.override.projectWikiNote = async (req) => {
       const note = sampleWikiNote(req.project_id, "index.md");
-      const candidates = ["a/logo.png", "b/logo.png", "c/logo.MD"];
-      return { ...note, links: [{ target: "logo", wiki: true, line: 3, count: 1, state: "ambiguous" as const, path: null, candidates, candidates_total: 4 }] };
+      // Core decides what opens: the attachments have no action, the note has one.
+      const candidates = [{ path: "a/logo.png", open: null }, { path: "b/logo.png", open: null }, { path: "c/logo.MD", open: "c/logo.MD" }];
+      return { ...note, links: [{ target: "logo", wiki: true, line: 3, count: 1, state: "ambiguous" as const, path: null, open: null, candidates, candidates_total: 4 }] };
     };
     await openWikiNote(t);
     await click(items(group(wiki(), "Ambiguous links"))[0]!);
     expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates li")).map((node) => node.textContent)).toEqual(["a/logo.png", "b/logo.png", "Open c/logo.MD"]);
     expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates button")).map((node) => node.textContent)).toEqual(["Open c/logo.MD"]);
     expect(wiki()?.textContent).toContain("And 1 more.");
+  });
+
+  it("offers Open only where core approves it: a Unicode note opens and a refused Markdown path stays listed", async () => {
+    const wide = "a/retry\uFF0E\uFF4D\uFF44";
+    const long = ["l".repeat(100), "m".repeat(100), "n".repeat(100), "o".repeat(112), "retry.md"].join("/");
+    const t = transport();
+    t.override.projectWikiNote = async (req) => {
+      const base = sampleWikiNote(req.project_id, "index.md");
+      if (req.input.note === wide) return { ...base, path: wide, title: "Wide", links: [], backlinks: [], links_total: 0, backlinks_total: 0 };
+      const candidates = [{ path: wide, open: wide }, { path: "b/retry.md", open: "b/retry.md" }, { path: "c/retry", open: null }, { path: "d/retry.md/", open: null }, { path: long, open: null }];
+      return {
+        ...base,
+        links: [
+          { target: "retry", wiki: true, line: 2, count: 1, state: "ambiguous" as const, path: null, open: null, candidates, candidates_total: 5 },
+          { target: long.slice(0, 300), wiki: false, line: 3, count: 1, state: "note" as const, path: long, open: null, candidates: [], candidates_total: 0 },
+        ],
+        links_total: 2,
+        backlinks: [{ path: long, open: null, title: "Long", line: 2, count: 1, state: "confirmed" as const }],
+        backlinks_total: 1,
+      };
+    };
+    await openWikiNote(t);
+    await click(items(group(wiki(), "Ambiguous links"))[0]!);
+    expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates li")).map((node) => node.textContent)).toEqual(["Open " + wide, "Open b/retry.md", "c/retry", "d/retry.md/", long]);
+    expect(Array.from(wiki()!.querySelectorAll(".explorer-candidates button")).map((node) => node.textContent)).toEqual(["Open " + wide, "Open b/retry.md"]);
+
+    // The refused Markdown path is still a note link and a backlink with its evidence, but has no action.
+    await click(items(group(wiki(), "Links to notes"))[0]!);
+    expect(wiki()?.querySelector(".explorer-card")?.textContent).toContain("A note of this wiki.");
+    expect(within(wiki(), "Open this note")).toBeNull();
+    await click(items(group(wiki(), "Linked from"))[0]!);
+    expect(wiki()?.querySelector(".explorer-card")?.textContent).toContain("This note links here on line 2.");
+    expect(within(wiki(), "Open this note")).toBeNull();
+    expect(itemTexts(group(wiki(), "Linked from"))).toEqual([long + ":2"]);
+
+    // The server-approved Unicode spelling opens with the argument core gave.
+    await click(items(group(wiki(), "Ambiguous links"))[0]!);
+    await click(within(wiki(), "Open " + wide)!);
+    expect(t.wikiNoteRequests.at(-1)?.input).toEqual({ dir: "notes", note: wide });
+    expect(focal(wiki())).toBe("Wide");
   });
 
   it("explains a missing note and recovers through Try Again or the wiki index", async () => {

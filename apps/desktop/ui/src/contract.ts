@@ -987,6 +987,12 @@ export interface WikiNoteReq {
 
 export type WikiLinkState = "note" | "file" | "folder" | "ambiguous" | "missing" | "outside";
 
+/** One file or folder an ambiguous link may mean. `path` is for display (a folder ends in `/`); `open` is what the note reader accepts, or `null` when it refuses the path. */
+export interface WikiNoteCandidateDto {
+  path: string;
+  open: string | null;
+}
+
 export interface WikiNoteLinkDto {
   target: string;
   wiki: boolean;
@@ -994,12 +1000,16 @@ export interface WikiNoteLinkDto {
   count: number;
   state: WikiLinkState;
   path: string | null;
-  candidates: string[];
+  /** What the note reader accepts to open where the link leads, or `null`; core decides it, the screen never infers it from `path`. */
+  open: string | null;
+  candidates: WikiNoteCandidateDto[];
   candidates_total: number;
 }
 
 export interface WikiBacklinkDto {
   path: string;
+  /** What the note reader accepts to open the linking note, or `null` when it refuses the path. */
+  open: string | null;
   title: string | null;
   line: number;
   count: number;

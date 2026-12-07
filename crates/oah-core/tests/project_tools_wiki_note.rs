@@ -3,7 +3,8 @@
 
 use oah_core::fsx::skill_publish::ProjectRoot;
 use oah_core::project_tools::wiki::{
-    BacklinkState, LinkState, NOTE_BACKLINKS_MAX, NOTE_LINKS_MAX, WikiError, WikiNoteRequest, note,
+    BacklinkState, LinkState, NOTE_BACKLINKS_MAX, NOTE_LINKS_MAX, WikiError, WikiNoteCandidate,
+    WikiNoteRequest, note,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -151,7 +152,19 @@ fn a_note_opens_as_text_with_its_links_and_backlinks() {
         .find(|link| link.target == "retry")
         .unwrap();
     assert_eq!(retry.state, LinkState::Ambiguous);
-    assert_eq!(retry.candidates, ["notes/retry.md", "결정/retry.md"]);
+    assert_eq!(
+        retry.candidates,
+        [
+            WikiNoteCandidate {
+                path: String::from("notes/retry.md"),
+                open: Some(String::from("notes/retry.md")),
+            },
+            WikiNoteCandidate {
+                path: String::from("결정/retry.md"),
+                open: Some(String::from("결정/retry.md")),
+            },
+        ]
+    );
     let other = wiki.open("notes/retry.md").unwrap();
     assert_eq!(other.backlinks.len(), 1);
     assert_eq!(
@@ -169,11 +182,125 @@ fn an_ambiguous_folder_candidate_is_spelled_as_a_folder() {
     let shown = wiki.open("from.md").unwrap();
     let link = &shown.links[0];
     assert_eq!(link.state, LinkState::Ambiguous);
-    // The screen offers Open for names ending in .md; the folder ends in / and stays readable only.
-    assert_eq!(link.candidates, ["a/retry.md/", "b/retry.md"]);
+    // The folder is shown with a trailing /; whether it opens comes from the index, not from that spelling.
+    assert_eq!(
+        link.candidates,
+        [
+            WikiNoteCandidate {
+                path: String::from("a/retry.md/"),
+                open: None,
+            },
+            WikiNoteCandidate {
+                path: String::from("b/retry.md"),
+                open: Some(String::from("b/retry.md")),
+            },
+        ]
+    );
     assert_eq!(link.candidates_total, 2);
     let back = wiki.open("b/retry.md").unwrap();
     assert_eq!(back.backlinks[0].state, BacklinkState::Ambiguous);
+}
+
+/// Every Open argument the answer offers is one the note reader accepts, and every refused path stays listed without
+/// one. The ambiguous `[[retry]]` covers an ordinary note, a Unicode compatibility spelling of `.md`, an attachment, a
+/// folder named like a note and a Markdown path longer than the reader takes; the long note is also a direct link and a
+/// backlink.
+#[test]
+fn note_actions_are_what_the_note_reader_opens() {
+    let wiki = Wiki::new();
+    let long = format!(
+        "{}/{}/{}/{}/retry.md",
+        "l".repeat(100),
+        "m".repeat(100),
+        "n".repeat(100),
+        "o".repeat(112)
+    );
+    assert_eq!(long.chars().count(), 424);
+    wiki.write("docs/wiki/b/retry.md", "# Ordinary\n");
+    wiki.write(
+        "docs/wiki/a/retry\u{FF0E}\u{FF4D}\u{FF44}",
+        "# Wide\n[[index]]\n",
+    );
+    wiki.write("docs/wiki/c/retry", "attachment");
+    wiki.write("docs/wiki/d/retry.md/inside.md", "# Inside\n");
+    wiki.write(&format!("docs/wiki/{long}"), "# Long\n[[index]]\n");
+    wiki.write(
+        "docs/wiki/index.md",
+        &format!(
+            "# Index\n[[retry]]\n[long]({long})\n[ordinary](b/retry.md)\n[folder](d/retry.md)\n"
+        ),
+    );
+    let shown = wiki.open("index.md").unwrap();
+    let opens = |path: &str| wiki.open(path).is_ok();
+
+    let retry = shown
+        .links
+        .iter()
+        .find(|link| link.target == "retry")
+        .unwrap();
+    assert_eq!(retry.state, LinkState::Ambiguous);
+    let listed: Vec<(&str, Option<&str>)> = retry
+        .candidates
+        .iter()
+        .map(|candidate| (candidate.path.as_str(), candidate.open.as_deref()))
+        .collect();
+    let wide = "a/retry\u{FF0E}\u{FF4D}\u{FF44}";
+    assert_eq!(
+        listed,
+        [
+            (wide, Some(wide)),
+            ("b/retry.md", Some("b/retry.md")),
+            ("c/retry", None),
+            ("d/retry.md/", None),
+            (long.as_str(), None),
+        ]
+    );
+    assert_eq!(retry.candidates_total, 5);
+    for candidate in &retry.candidates {
+        // The reader is asked with the shown path: an action exists exactly when the reader opens it.
+        assert_eq!(
+            candidate.open.is_some(),
+            opens(&candidate.path),
+            "{:?}",
+            candidate.path
+        );
+        if let Some(open) = &candidate.open {
+            assert!(opens(open), "{open:?}");
+        }
+    }
+    for link in shown.links.iter().filter(|link| link.path.is_some()) {
+        let path = link.path.as_deref().unwrap();
+        assert_eq!(link.open.is_some(), opens(path), "{path:?}");
+    }
+    // The written target is bounded for display; the link is found by where it leads.
+    let direct = shown
+        .links
+        .iter()
+        .find(|link| link.path.as_deref() == Some(long.as_str()))
+        .unwrap();
+    assert_eq!(
+        (direct.state, direct.open.as_deref()),
+        (LinkState::Note, None)
+    );
+    let folder = shown
+        .links
+        .iter()
+        .find(|link| link.target == "d/retry.md")
+        .unwrap();
+    assert_eq!(
+        (folder.state, folder.open.as_deref()),
+        (LinkState::Folder, None)
+    );
+
+    let backlinks: Vec<(&str, Option<&str>)> = shown
+        .backlinks
+        .iter()
+        .map(|link| (link.path.as_str(), link.open.as_deref()))
+        .collect();
+    assert_eq!(backlinks, [(wide, Some(wide)), (long.as_str(), None)]);
+    for link in &shown.backlinks {
+        assert_eq!(link.open.is_some(), opens(&link.path), "{:?}", link.path);
+    }
 }
 
 #[test]

@@ -75,9 +75,20 @@ pub struct WikiNoteLink {
     pub state: LinkState,
     /// The file or folder it leads to, relative to the wiki, for `note`, `file` and `folder`.
     pub path: Option<String>,
-    /// For `ambiguous`: the first files and folders that answer to it, by path; a folder ends in `/`.
-    pub candidates: Vec<String>,
+    /// What [`note`] accepts to open where it leads, or `None` when the note reader refuses it (see [`openable`]).
+    pub open: Option<String>,
+    /// For `ambiguous`: the first files and folders that answer to it, by path.
+    pub candidates: Vec<WikiNoteCandidate>,
     pub candidates_total: usize,
+}
+
+/// One file or folder an ambiguous link may mean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WikiNoteCandidate {
+    /// Relative to the wiki, as spelled on disk, for display; a folder ends in `/`.
+    pub path: String,
+    /// What [`note`] accepts to open it, or `None` when the note reader refuses it (see [`openable`]).
+    pub open: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -93,6 +104,8 @@ pub enum BacklinkState {
 pub struct WikiBacklink {
     /// The linking note, relative to the wiki.
     pub path: String,
+    /// What [`note`] accepts to open it, or `None` when the note reader refuses it (see [`openable`]).
+    pub open: Option<String>,
     pub title: Option<String>,
     pub line: usize,
     pub count: usize,
@@ -210,6 +223,16 @@ fn found(entry: &(String, EntryKind)) -> Resolution {
         state,
         path: Some(path.clone()),
         candidates: Vec::new(),
+    }
+}
+
+/// The argument [`note`] accepts for an indexed entry: its spelling on disk when the index holds it as a file and the
+/// note path rules ([`rel_note`]) take that spelling, else `None`. Folders, attachments and paths the rules refuse
+/// (too long, too deep, not a note) have no action; a trailing `/` written for display is never part of the lookup.
+fn openable(index: &Index, path: &str) -> Option<String> {
+    match index.entries.get(&path_key(path)) {
+        Some((spelled, EntryKind::File)) if rel_note(spelled).is_ok() => Some(spelled.clone()),
+        _ => None,
     }
 }
 
@@ -507,6 +530,10 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
         }
         seen.insert(key, links.len());
         let candidates_total = resolution.candidates.len();
+        let open = resolution
+            .path
+            .as_deref()
+            .and_then(|path| openable(index, path));
         links.push(WikiNoteLink {
             target: bounded(&link.target, 0, TARGET_CHARS_MAX),
             wiki: link.wiki,
@@ -514,14 +541,18 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
             count: 1,
             state: resolution.state,
             path: resolution.path,
-            // A folder may be named like a note (retry.md/); the trailing / keeps it from being offered to open.
+            open,
+            // A folder may be named like a note (retry.md/): its display ends in /, and the action comes from the index.
             candidates: resolution
                 .candidates
                 .into_iter()
                 .take(NOTE_CANDIDATES_MAX)
-                .map(|path| match index.entries.get(&path_key(&path)) {
-                    Some((_, EntryKind::Folder)) => format!("{path}/"),
-                    _ => path,
+                .map(|path| WikiNoteCandidate {
+                    open: openable(index, &path),
+                    path: match index.entries.get(&path_key(&path)) {
+                        Some((_, EntryKind::Folder)) => format!("{path}/"),
+                        _ => path,
+                    },
                 })
                 .collect(),
             candidates_total,
@@ -597,6 +628,7 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
                     None => {
                         hit = Some(WikiBacklink {
                             path: path.clone(),
+                            open: openable(index, path),
                             title: None,
                             line: link.line,
                             count: 1,
