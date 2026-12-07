@@ -22,8 +22,7 @@ const NAMES = [
 /** Commands that a translated sign-in hint from core tells the person to run. */
 const COMMANDS = ["opencode", "/connect", "gemini", "agy"];
 
-/** Words of the settings file that a translated sentence from core quotes: a table, a key, a provider's id, the default embedding model. */
-const SETTINGS_WORDS = ["[sections]", "[stages]", "[impact]", "rerank", "typesafe", "bge-m3"];
+const SETTINGS_WORDS = ["[sections]", "[stages]", "[impact]", "rerank", "typesafe", "bge-m3", "qwen3-embedding:0.6b"];
 
 /** Where a value is shown as it is: a path, a command, a code, or a sentence marked as English. */
 const AS_IT_IS = '[translate="no"], code, kbd, [lang="en"], script, style';
