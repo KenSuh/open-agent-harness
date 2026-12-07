@@ -4,12 +4,14 @@
   "hits": [
     {
       "file": "decisions/2026-release.md",
+      "open": "decisions/2026-release.md",
       "line": 12,
       "heading": "Release plan",
       "context": "The release plan moves to the first week of March."
     },
     {
       "file": "index.md",
+      "open": null,
       "line": 4,
       "heading": null,
       "context": "- [[2026-release]] release plan"

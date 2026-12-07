@@ -1025,8 +1025,12 @@ pub struct WikiSearchRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WikiSearchHit {
-    /// Relative to the wiki folder, as spelled on disk.
+    /// Relative to the wiki folder, as spelled on disk, for display.
     pub file: String,
+    /// What [`note`] accepts to open the file, or `None` when the note reader refuses it: a path the note rules do
+    /// not take, or a name another entry shares by portable key in its folder or a folder above. The same rule as a
+    /// note's links and backlinks; it is never inferred from `file`.
+    pub open: Option<String>,
     /// Counted from 1.
     pub line: usize,
     /// The nearest heading above the line, without its `#` marks.
@@ -1099,7 +1103,7 @@ pub fn search(
         },
         bytes: 0,
     };
-    run.walk(&located.deepest, "", 0);
+    run.walk(&located.deepest, "", 0, true);
     Ok(run.result)
 }
 
@@ -1148,8 +1152,8 @@ impl SearchRun {
         self.skip(path, reason);
     }
 
-    /// Whether the search goes on.
-    fn walk(&mut self, folder: &Folder, prefix: &str, depth: usize) -> bool {
+    /// Whether the search goes on. `reached` as for [`note::Reach::of`].
+    fn walk(&mut self, folder: &Folder, prefix: &str, depth: usize, reached: bool) -> bool {
         let listing = match folder.list(FOLDER_ENTRIES_MAX) {
             Ok(listing) => listing,
             Err(err) => {
@@ -1159,7 +1163,9 @@ impl SearchRun {
             }
         };
         self.result.truncated |= listing.truncated;
-        for entry in listing.entries {
+        // Built from the whole listing, before hidden names, links and other files are left out.
+        let reach = note::Reach::of(&listing, reached);
+        for entry in &listing.entries {
             if entry.name.starts_with('.') {
                 continue;
             }
@@ -1176,7 +1182,7 @@ impl SearchRun {
                 }
                 EntryKind::Folder => match folder.folder(&entry.name) {
                     Ok(child) => {
-                        if !self.walk(&child, &path, depth + 1) {
+                        if !self.walk(&child, &path, depth + 1, reach.reaches(entry)) {
                             return false;
                         }
                     }
@@ -1196,7 +1202,7 @@ impl SearchRun {
                             self.bytes += bytes.len() as u64;
                             match String::from_utf8(bytes) {
                                 Ok(text) => {
-                                    if !self.scan(&path, &text) {
+                                    if !self.scan(&path, reach.reaches(entry), &text) {
                                         return false;
                                     }
                                 }
@@ -1211,12 +1217,14 @@ impl SearchRun {
         true
     }
 
-    /// Adds the hits of one file. Whether the search goes on.
-    fn scan(&mut self, path: &str, text: &str) -> bool {
+    /// Adds the hits of one file, each with the file's open argument ([`note::action`] with `reached`). Whether the
+    /// search goes on.
+    fn scan(&mut self, path: &str, reached: bool, text: &str) -> bool {
         let folded = fold(text);
         if !self.terms.iter().all(|term| folded.contains(term.as_str())) {
             return true;
         }
+        let open = note::action(path, reached);
         let mut heading: Option<String> = None;
         let mut fence: Option<(char, usize)> = None;
         let mut frontmatter = false;
@@ -1246,6 +1254,7 @@ impl SearchRun {
             }
             self.result.hits.push(WikiSearchHit {
                 file: path.to_string(),
+                open: open.clone(),
                 line: index + 1,
                 heading: heading.clone(),
                 context: context(line, &self.terms[0]),

@@ -295,11 +295,12 @@ export const syntheticWikiSearch: WikiSearchDto = {
   hits: [
     {
       file: "결정/2026-출시-계획.md",
+      open: "결정/2026-출시-계획.md",
       line: 12,
       heading: "출시 계획",
       context: "출시는 3월 첫째 주로 옮긴다. 결제 모듈 점검이 먼저다.",
     },
-    { file: "index.md", line: 4, heading: null, context: "- [[2026-출시-계획]] 출시 계획" },
+    { file: "index.md", open: "index.md", line: 4, heading: null, context: "- [[2026-출시-계획]] 출시 계획" },
   ],
   truncated: false,
   files_searched: 42,

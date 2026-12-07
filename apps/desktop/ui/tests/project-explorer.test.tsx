@@ -172,6 +172,50 @@ describe("Wiki note explorer", () => {
     expect(focal(wiki())).toBe("Wide");
   });
 
+  it("opens a search hit only with the open path core gives and keeps a hit without one as evidence", async () => {
+    // Hits as core answers them: a colliding spelling and an over-long Markdown path have no open path; a fullwidth .md does.
+    const wide = "w/wide\uFF0E\uFF4D\uFF44";
+    const long = ["l".repeat(100), "m".repeat(100), "n".repeat(100), "o".repeat(112), "retry.md"].join("/");
+    const t = transport();
+    t.override.projectWikiSearch = async ({ project_id }) => ({
+      ...sampleWiki.search,
+      project_id,
+      truncated: false,
+      skipped: [],
+      skipped_total: 0,
+      hits: [
+        { file: "a/retry.md", open: null, line: 2, heading: "Note", context: "needle here" },
+        { file: "b/retry.md", open: "b/retry.md", line: 2, heading: "Note", context: "needle here" },
+        { file: long, open: null, line: 2, heading: "Note", context: "needle here" },
+        { file: wide, open: wide, line: 2, heading: "Note", context: "needle here" },
+      ],
+    });
+    t.override.projectWikiNote = async (req) => ({
+      ...sampleWikiNote(req.project_id, "index.md"),
+      path: req.input.note,
+      title: "Opened " + req.input.note,
+      links: [],
+      backlinks: [],
+      links_total: 0,
+      backlinks_total: 0,
+    });
+    await openPage(t);
+    await click(button("Wiki Setup & Search"));
+    await type(document.getElementById("project-wiki-query") as HTMLInputElement, "needle");
+    await click(button("Search"));
+    const hits = Array.from(document.querySelectorAll<HTMLElement>(".wiki-hits li"));
+    expect(hits.map((hit) => hit.querySelector("code")?.textContent)).toEqual(["a/retry.md:2", "b/retry.md:2", long + ":2", wide + ":2"]);
+    expect(hits.map((hit) => hit.querySelector(".wiki-hit-open") !== null)).toEqual([false, true, false, true]);
+    for (const hit of hits) {
+      expect(hit.textContent).toContain("under “Note”");
+      expect(hit.querySelector(".wiki-hit-context")?.textContent).toBe("needle here");
+    }
+    expect(document.querySelector(".wiki-search-status")?.textContent).toBe("4 matches for “needle” in 42 files.");
+    await click(hits[3]!.querySelector<HTMLButtonElement>(".wiki-hit-open")!);
+    expect(t.wikiNoteRequests).toEqual([{ project_id: id, input: { dir: "notes", note: wide } }]);
+    expect(focal(wiki())).toBe("Opened " + wide);
+  });
+
   it("explains a missing note and recovers through Try Again or the wiki index", async () => {
     const t = await openPage();
     await click(button("Wiki Setup & Search"));

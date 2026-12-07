@@ -420,12 +420,14 @@ fn search_samples() {
             hits: vec![
                 WikiSearchHit {
                     file: String::from("decisions/2026-release.md"),
+                    open: Some(String::from("decisions/2026-release.md")),
                     line: 12,
                     heading: Some(String::from("Release plan")),
                     context: String::from("The release plan moves to the first week of March."),
                 },
                 WikiSearchHit {
                     file: String::from("index.md"),
+                    open: None,
                     line: 4,
                     heading: None,
                     context: String::from("- [[2026-release]] release plan"),

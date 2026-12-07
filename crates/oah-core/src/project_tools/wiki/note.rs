@@ -18,6 +18,7 @@ use super::{
     locate, path_key, portable_name, project_folder, rel_dir,
 };
 use crate::fsx::Fingerprint;
+use crate::fsx::skill_publish::{Entry, Listing, Lookup};
 use crate::review::identity::{portable_component_key, portable_paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -183,22 +184,70 @@ fn rel_note(text: &str) -> Result<Vec<String>, WikiError> {
     Ok(parts)
 }
 
-/// Every name of the wiki by its portable key, and the keys of each last component.
+/// One walked folder of the wiki as [`note`] reaches it: the one rule behind every Open the Project Wiki offers, for a
+/// search hit as for a link, an ambiguous candidate or a backlink.
+///
+/// [`open_note`] takes a path that [`rel_note`] accepts and looks each component up with [`Folder::lookup`], which
+/// refuses a name another entry of the same folder shares by portable key. So a path opens exactly when the rules take
+/// it and every component is the only entry of its folder with that key ([`Lookup::reaches`]), whatever kind the
+/// other entries are (a folder, a file, a link, a hidden name). A walk carries this from a folder to its children
+/// instead of looking every path up again: `reached` says each component above the folder was the only one with its
+/// key, and the folder's own complete listing decides its entries. A truncated listing proves nothing, so nothing in
+/// or below it is offered; the walk already reports it as partial. Only the action is decided here: what the file
+/// holds, I/O errors and changes since the walk are reported by [`note`] when the path is opened.
+pub(super) struct Reach<'a> {
+    lookup: Option<Lookup<'a>>,
+}
+
+impl<'a> Reach<'a> {
+    /// The folder whose complete listing is `listing`; `reached` for the wiki folder itself.
+    pub(super) fn of(listing: &'a Listing, reached: bool) -> Self {
+        Self {
+            lookup: if reached { listing.lookup().ok() } else { None },
+        }
+    }
+
+    /// Whether looking up `entry`'s name in this folder, reached from the wiki folder, answers `entry` itself. A child
+    /// folder is walked with this as its `reached`.
+    pub(super) fn reaches(&self, entry: &Entry) -> bool {
+        self.lookup
+            .as_ref()
+            .is_some_and(|lookup| lookup.reaches(entry))
+    }
+}
+
+/// The argument [`note`] accepts for a file at `path` (relative to the wiki, as spelled on disk) that a walk found
+/// with [`Reach::reaches`] as `reached`: that same spelling when it is reached and the note path rules take it, else
+/// `None`, and the file stays evidence only. Never another spelling. Callers apply it only to what they emit.
+pub(super) fn action(path: &str, reached: bool) -> Option<String> {
+    (reached && rel_note(path).is_ok()).then(|| path.to_string())
+}
+
+/// Every name of the wiki by its portable key, with its spelling, its kind and whether [`Reach::reaches`] reached it,
+/// and the keys of each last component.
 #[derive(Default)]
 struct Index {
-    entries: BTreeMap<String, (String, EntryKind)>,
+    entries: BTreeMap<String, (String, EntryKind, bool)>,
     by_name: BTreeMap<String, Vec<String>>,
 }
 
 impl Index {
-    fn add(&mut self, path: &str, kind: EntryKind) {
+    /// Adds one name. Two names with one key keep the later spelling as evidence, unreached: [`Reach`] already
+    /// refused both, and the index never opens another spelling.
+    fn add(&mut self, path: &str, kind: EntryKind, reached: bool) {
         let key = path_key(path);
         let last = key.rsplit('/').next().unwrap_or(&key).to_string();
         self.by_name.entry(last).or_default().push(key.clone());
-        self.entries.insert(key, (path.to_string(), kind));
+        let shared = self
+            .entries
+            .insert(key.clone(), (path.to_string(), kind, reached))
+            .is_some();
+        if shared && let Some(entry) = self.entries.get_mut(&key) {
+            entry.2 = false;
+        }
     }
 
-    fn get(&self, key: &str) -> Option<&(String, EntryKind)> {
+    fn get(&self, key: &str) -> Option<&(String, EntryKind, bool)> {
         self.entries
             .get(key)
             .or_else(|| self.entries.get(&format!("{key}.md")))
@@ -212,8 +261,8 @@ struct Resolution {
     candidates: Vec<String>,
 }
 
-fn found(entry: &(String, EntryKind)) -> Resolution {
-    let (path, kind) = entry;
+fn found(entry: &(String, EntryKind, bool)) -> Resolution {
+    let (path, kind, _) = entry;
     let state = match kind {
         EntryKind::Folder => LinkState::Folder,
         _ if portable_component_key(path).ends_with(".md") => LinkState::Note,
@@ -226,12 +275,13 @@ fn found(entry: &(String, EntryKind)) -> Resolution {
     }
 }
 
-/// The argument [`note`] accepts for an indexed entry: its spelling on disk when the index holds it as a file and the
-/// note path rules ([`rel_note`]) take that spelling, else `None`. Folders, attachments and paths the rules refuse
-/// (too long, too deep, not a note) have no action; a trailing `/` written for display is never part of the lookup.
+/// The argument [`note`] accepts for an indexed entry ([`action`] over its spelling on disk), else `None`. Folders,
+/// attachments, paths the rules refuse (too long, too deep, not a note) and names another entry shares by portable
+/// key, in their folder or in a folder above, have no action; a trailing `/` written for display is never part of
+/// the lookup.
 fn openable(index: &Index, path: &str) -> Option<String> {
     match index.entries.get(&path_key(path)) {
-        Some((spelled, EntryKind::File)) if rel_note(spelled).is_ok() => Some(spelled.clone()),
+        Some((spelled, EntryKind::File, reached)) => action(spelled, *reached),
         _ => None,
     }
 }
@@ -268,7 +318,7 @@ fn resolve(index: &Index, file: &str, link: &Link) -> Resolution {
                     *candidate == wanted || candidate.ends_with(&format!("/{wanted}"))
                 })
             })
-            .filter_map(|candidate| index.entries.get(candidate).map(|(path, _)| path.clone()))
+            .filter_map(|candidate| index.entries.get(candidate).map(|(path, ..)| path.clone()))
             .collect();
         candidates.sort();
         candidates.dedup();
@@ -380,7 +430,15 @@ struct Walk {
 }
 
 impl Walk {
-    fn folder(&mut self, folder: &Folder, prefix: &str, depth: usize, archived: bool) {
+    /// Indexes one folder and walks its children; `reached` as for [`Reach::of`].
+    fn folder(
+        &mut self,
+        folder: &Folder,
+        prefix: &str,
+        depth: usize,
+        archived: bool,
+        reached: bool,
+    ) {
         let listing = match folder.list(LISTING_MAX) {
             Ok(listing) => listing,
             Err(_) => {
@@ -389,11 +447,13 @@ impl Walk {
             }
         };
         self.truncated |= listing.truncated;
+        // Built from the whole listing, before hidden names, links and names that are not portable are left out.
+        let reach = Reach::of(&listing, reached);
         let mut notes = Notes {
             folder: folder.clone(),
             files: Vec::new(),
         };
-        for entry in listing.entries {
+        for entry in &listing.entries {
             if entry.name.starts_with('.') {
                 continue;
             }
@@ -406,7 +466,7 @@ impl Walk {
                 self.skipped += 1;
                 continue;
             }
-            self.index.add(&path, entry.kind);
+            self.index.add(&path, entry.kind, reach.reaches(entry));
             let key = portable_component_key(&entry.name);
             match entry.kind {
                 EntryKind::Folder if depth == SEARCH_DEPTH_MAX => {
@@ -419,13 +479,14 @@ impl Walk {
                         &path,
                         depth + 1,
                         archived || matches!(key.as_str(), "archive" | "archives"),
+                        reach.reaches(entry),
                     ),
                     Err(_) => self.skipped += 1,
                 },
                 EntryKind::File
                     if !archived && key.ends_with(".md") && !key.starts_with("log_archive_") =>
                 {
-                    notes.files.push((entry.name, path));
+                    notes.files.push((entry.name.clone(), path));
                 }
                 _ => {}
             }
@@ -503,7 +564,7 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
         reason: "it is not UTF-8 text",
     })?;
     let mut walk = Walk::default();
-    walk.folder(&located.deepest, "", 0, false);
+    walk.folder(&located.deepest, "", 0, false, true);
     let me = path_key(&opened.path);
     let index = &walk.index;
 
@@ -550,7 +611,7 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
                 .map(|path| WikiNoteCandidate {
                     open: openable(index, &path),
                     path: match index.entries.get(&path_key(&path)) {
-                        Some((_, EntryKind::Folder)) => format!("{path}/"),
+                        Some((_, EntryKind::Folder, _)) => format!("{path}/"),
                         _ => path,
                     },
                 })
@@ -675,7 +736,7 @@ mod tests {
     fn index(paths: &[(&str, EntryKind)]) -> Index {
         let mut index = Index::default();
         for (path, kind) in paths {
-            index.add(path, *kind);
+            index.add(path, *kind, true);
         }
         index
     }

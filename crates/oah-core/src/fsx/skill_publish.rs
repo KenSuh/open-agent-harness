@@ -18,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod folder;
+pub(crate) use folder::Lookup;
 pub use folder::{Content, Entry, EntryKind, Folder, Listing};
 #[cfg(any(target_os = "macos", windows))]
 mod inventory;

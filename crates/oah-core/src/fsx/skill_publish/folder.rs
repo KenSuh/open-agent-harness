@@ -10,7 +10,7 @@ use super::{ProjectRoot, PublishError};
 #[cfg(any(target_os = "macos", windows))]
 use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
-use crate::review::identity::{portable_component_key, portable_paths};
+use crate::review::identity::portable_paths;
 
 type Result<T> = std::result::Result<T, PublishError>;
 
@@ -38,6 +38,68 @@ pub struct Entry {
 pub struct Listing {
     pub entries: Vec<Entry>,
     pub truncated: bool,
+}
+
+/// A complete [`Listing`] by portable key: what [`Folder::lookup`] answers for any name of that folder, built once
+/// for a caller that already holds the listing (a walk that decides, for every entry, whether a lookup reaches it).
+#[derive(Debug, Clone)]
+pub(crate) struct Lookup<'a> {
+    /// The one entry with each key, or `None` when two or more entries share it.
+    by_key: std::collections::BTreeMap<String, Option<&'a Entry>>,
+}
+
+impl Listing {
+    /// The lookup rule over this listing. Every entry counts, whatever its kind (a folder, a file, a link or a name
+    /// that is not Unicode), hidden or not. An error when the listing is truncated: a name past the limit could share
+    /// a key, so no name can be proven unique.
+    pub(crate) fn lookup(&self) -> Result<Lookup<'_>> {
+        self.view(None)
+    }
+
+    /// [`Listing::lookup`], keeping only the key of `only` when it is given: one linear pass that holds at most the
+    /// entries sharing that key, for a single name.
+    fn view(&self, only: Option<&str>) -> Result<Lookup<'_>> {
+        use crate::review::identity::portable_component_key;
+
+        if self.truncated {
+            return Err(PublishError::Io(std::io::Error::other(
+                "the folder holds too many entries to look a name up in",
+            )));
+        }
+        let only = only.map(portable_component_key);
+        let mut by_key = std::collections::BTreeMap::new();
+        for entry in &self.entries {
+            let key = portable_component_key(&entry.name);
+            if only.as_ref().is_some_and(|only| *only != key) {
+                continue;
+            }
+            by_key
+                .entry(key)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(entry));
+        }
+        Ok(Lookup { by_key })
+    }
+}
+
+impl<'a> Lookup<'a> {
+    /// The entry `name` names on a file system that ignores case and Unicode form, with its spelling on disk.
+    /// `UnsafePath` when two entries share the name that way.
+    pub(crate) fn get(&self, name: &str) -> Result<Option<&'a Entry>> {
+        match self
+            .by_key
+            .get(&crate::review::identity::portable_component_key(name))
+        {
+            None => Ok(None),
+            Some(Some(entry)) => Ok(Some(*entry)),
+            Some(None) => Err(PublishError::UnsafePath),
+        }
+    }
+
+    /// Whether a lookup of `entry`'s own name answers `entry` itself: no other entry shares its key.
+    pub(crate) fn reaches(&self, entry: &Entry) -> bool {
+        matches!(self.get(&entry.name), Ok(Some(found)) if found == entry)
+    }
 }
 
 /// A bounded read: the whole file, or only the fact that it is larger than the limit.
@@ -107,26 +169,12 @@ impl Folder {
     }
 
     /// The entry `name` names on a file system that ignores case and Unicode form, with its spelling on disk.
-    /// `UnsafePath` when two entries share the name that way.
+    /// `UnsafePath` when two entries share the name that way. The rule is [`Listing::lookup`] over at most
+    /// [`LOOKUP_ENTRIES_MAX`] names.
     pub fn lookup(&self, name: &str) -> Result<Option<Entry>> {
         leaf(name)?;
-        let key = portable_component_key(name);
-        let mut found: Option<Entry> = None;
         let listing = self.list(LOOKUP_ENTRIES_MAX)?;
-        if listing.truncated {
-            return Err(PublishError::Io(std::io::Error::other(
-                "the folder holds too many entries to look a name up in",
-            )));
-        }
-        for entry in listing.entries {
-            if portable_component_key(&entry.name) == key {
-                if found.is_some() {
-                    return Err(PublishError::UnsafePath);
-                }
-                found = Some(entry);
-            }
-        }
-        Ok(found)
+        Ok(listing.view(Some(name))?.get(name)?.cloned())
     }
 
     /// Opens the real child folder spelled exactly `name`, on the same volume.

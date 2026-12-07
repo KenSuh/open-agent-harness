@@ -1041,8 +1041,8 @@ export type WikiSkipReason = "link" | "not-portable" | "oversized" | "not-text" 
 export interface WikiSearchDto {
   project_id: string;
   dir: string;
-  /** `file` is relative to `dir`; `line` counts from 1; `heading` is the nearest heading above the line. */
-  hits: { file: string; line: number; heading: string | null; context: string }[];
+  /** `file` is relative to `dir`, for display; `open` is what the note reader accepts, or `null` when it refuses the file (core decides it, the screen never infers it from `file`); `line` counts from 1; `heading` is the nearest heading above the line. */
+  hits: { file: string; open: string | null; line: number; heading: string | null; context: string }[];
   truncated: boolean;
   files_searched: number;
   skipped: { path: string; reason: WikiSkipReason }[];

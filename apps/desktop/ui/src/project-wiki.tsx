@@ -730,8 +730,8 @@ function SearchView({
           {result.hits.map((hit) => (
             <li key={hit.file + ":" + String(hit.line)}>
               <span>
-                {hit.file.toLowerCase().endsWith(".md") ? (
-                  <button type="button" className="wiki-hit-open" onClick={() => onOpen(hit.file)}>
+                {hit.open !== null ? (
+                  <button type="button" className="wiki-hit-open" onClick={() => onOpen(hit.open!)}>
                     <code translate="no">
                       {hit.file}:{hit.line}
                     </code>
