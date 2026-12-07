@@ -11,6 +11,7 @@ from unittest import mock
 
 from oah.impact import defaultbranch, gatebind, kinds, lexical, mapstore, query
 from oah.impact.defaults import effective
+from oah.impact.errors import ImpactError
 from tests.helpers import git_commit, git_env, make_git_repo, make_tmp_dir
 from tests.test_impact_map import run_impact
 from tests.test_impact_default_branch import RemoteTestCase
@@ -64,6 +65,33 @@ class KindsTest(unittest.TestCase):
 
 
 class LexicalTest(unittest.TestCase):
+    def test_large_worktree_scan_uses_the_same_matchers_when_git_patterns_time_out(self):
+        repo = make_git_repo(self)
+        note = "docs/설계.md"
+        entity = "audit_log"
+        git_commit(repo, {
+            "ref.txt": f"{note}\nSELECT * FROM Audit_Log\nSELECT * FROM old_audit_log\n",
+            "binary.dat": f"\x00{note}\nAudit_Log\n".encode(),
+            "relative.txt": note.replace("/", "\\") + "\n",
+            ".gitignore": "ignored.txt\n",
+        })
+        for name in ("extra.txt", "ignored.txt"):
+            (repo / name).write_text(f"{note}\nAudit_Log\n", encoding="utf-8")
+        files = {name: "other" for name in ("ref.txt", "extra.txt", "binary.dat", "relative.txt", "ignored.txt")}
+        distractors = {f"synthetic_identifier_{number:04d}" for number in range(4100)}
+        lexical_rows = mapstore.scan_lexical(repo, None, {note}, files, None, 10)
+        database_rows = mapstore.scan_db(repo, None, {entity}, files, None, 10)
+        self.assertEqual(sorted(lexical_rows[note]), [["extra.txt", 1, ""], ["ref.txt", 1, ""]])
+        self.assertEqual(sorted(database_rows[entity]), [["extra.txt", 2], ["ref.txt", 2]])
+
+        with mock.patch.object(lexical, "grep", side_effect=ImpactError("OAH_IMPACT_GIT_TIMEOUT", "Git pattern scan timed out")):
+            large_lexical = mapstore.scan_lexical(repo, None, {note, *distractors}, files, None, 10)
+            large_database = mapstore.scan_db(repo, None, {entity, *distractors}, files, None, 10)
+            changed_lexical = mapstore.scan_lexical(repo, None, {note, *distractors}, files, ["extra.txt"], 10)
+        self.assertEqual(sorted(large_lexical[note]), sorted(lexical_rows[note]))
+        self.assertEqual(sorted(large_database[entity]), sorted(database_rows[entity]))
+        self.assertEqual(changed_lexical, {note: [["extra.txt", 1, ""]]})
+
     def test_many_patterns_preserve_literal_search_and_git_scope(self):
         repo = make_git_repo(self)
         literal = r"단계/설계.[v1]{a}(b)+?$\z|.md"

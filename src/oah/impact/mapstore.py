@@ -37,7 +37,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Iterable, Mapping
+from typing import Collection, Iterable, Mapping
 
 import oah
 from oah.atomic import write_text_atomic
@@ -53,6 +53,7 @@ from oah.paths import git_argv, repo_info, state_dir
 MAP_SCHEMA = 2
 STRONG_KINDS = ("workflow", "manifest", "config")
 PATHS_PER_CALL = 8000  # characters of pathspec per git call, well under the Windows command-line limit
+STREAM_NEEDLES = 4096
 BUILD_ATTEMPTS = 3
 # Most specific first: an untracked config file is also a working-tree input, but "config changed" says more.
 MANIFEST_ORDER = (("worktree", "worktree changed"), ("head", "HEAD moved"), ("index", "index changed"),
@@ -403,10 +404,28 @@ def _flag(kind: str, text: str, needle: str) -> str:
     return ""
 
 
+def _nonbinary_worktree_lines(root: pathlib.Path, paths: list[str] | None, files: Collection[str],
+                             timeout: float) -> Iterable[tuple[str, int, str]]:
+    for chunk in [None] if paths is None else _chunks(paths):
+        listing = _git(root, "grep", "-l", "-I", "-z", "--no-color", "--untracked", "-e", ".", "--", *(chunk or []),
+                       timeout=timeout, ok=(0, 1))
+        for path in listing.split("\0"):
+            if not path or path not in files or not _safe_worktree_path(root, path) or not (root / path).is_file():
+                continue
+            try:
+                with (root / path).open("rb") as file:
+                    for line, raw in enumerate(file, 1):
+                        yield path, line, raw.decode("utf-8", errors="replace").removesuffix("\n")
+            except FileNotFoundError:
+                continue
+
+
 def _grep_lines(root: pathlib.Path, rev: str | None, needles: set[str], paths: list[str] | None, timeout: float,
-                ignore_case: bool = False) -> list[tuple[str, int, str]]:
+                ignore_case: bool = False, *, worktree_files: Collection[str] | None = None) -> Iterable[tuple[str, int, str]]:
     if not needles:
         return []
+    if rev is None and worktree_files is not None and len(needles) >= STREAM_NEEDLES:
+        return _nonbinary_worktree_lines(root, paths, worktree_files, timeout)
     if rev is not None and _bare(root):
         mode, patterns = lexical.grep_patterns(needles, ignore_case=ignore_case)
         if not patterns or paths == []:
@@ -430,10 +449,15 @@ def scan_lexical(root: pathlib.Path, rev: str | None, needles: set[str], files: 
                  paths: list[str] | None, timeout: float) -> dict[str, list[list]]:
     """{needle: [[source, line, flag]]}; flag is pin, exec, wikilink or empty. rev None is the working tree."""
     hits: dict[str, list[list]] = {}
-    for source, number, text in _grep_lines(root, rev, needles, paths, timeout):
+    for source, number, text in _grep_lines(root, rev, needles, paths, timeout, worktree_files=files):
         if source not in files:
             continue
-        for needle in lexical.find_needles(text, needles):
+        matches = lexical.find_needles(text, needles)
+        # A normalized Windows path alone may match the token matcher without matching Git's literal prefilter.
+        if (matches and "\\" in text and not any(needle in text for needle in matches)
+                and not any(needle in text for needle in needles)):
+            continue
+        for needle in matches:
             hits.setdefault(needle, []).append([source, number, _flag(files[source], text, needle)])
     return hits
 
@@ -442,7 +466,7 @@ def scan_db(root: pathlib.Path, rev: str | None, names: set[str], files: Mapping
             paths: list[str] | None, timeout: float) -> dict[str, list[list]]:
     """{name: [[source, line]]} for DB entity names used as identifiers anywhere, ignoring case."""
     hits: dict[str, list[list]] = {}
-    for source, number, text in _grep_lines(root, rev, names, paths, timeout, ignore_case=True):
+    for source, number, text in _grep_lines(root, rev, names, paths, timeout, ignore_case=True, worktree_files=files):
         if source not in files:
             continue
         for name in lexical.find_identifiers(text, names):
