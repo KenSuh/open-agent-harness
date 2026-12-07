@@ -104,8 +104,9 @@ select:disabled {
 
 .titlebar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 8px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -116,8 +117,16 @@ select:disabled {
 }
 
 /* The current project in the title bar: a small label, the name, then its kind. The name gives way first. */
+/* Wraps to a second row rather than squeezing the project name under its shortcut buttons. */
+.titlebar-project {
+  flex: 1 1 340px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .project-context {
-  flex: 1;
   min-width: 0;
   display: flex;
   align-items: baseline;
@@ -142,6 +151,16 @@ strong.project-name {
   color: var(--text);
 }
 
+.project-shortcuts {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.project-shortcuts button {
+  white-space: nowrap;
+}
+
 .chip {
   flex-shrink: 0;
   display: inline-block;
@@ -162,6 +181,7 @@ strong.project-name {
 }
 
 .titlebar-actions {
+  margin-left: auto;
   display: flex;
   flex-shrink: 0;
   align-items: center;

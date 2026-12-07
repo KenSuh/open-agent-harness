@@ -810,6 +810,7 @@ export function ProjectWikiPanel({
   onChanged,
   onApplied,
   onClose,
+  indexRequest = 0,
   ref,
 }: {
   transport: Transport;
@@ -819,6 +820,8 @@ export function ProjectWikiPanel({
   /** An apply of the reviewed plan finished for this project; `complete` says whether everything is in place. */
   onApplied?: (result: WikiApplyDto) => void;
   onClose: () => void;
+  /** A new non-zero number asks for the wiki's `index.md`; without a usable one the panel itself is shown. */
+  indexRequest?: number;
   ref?: Ref<WikiPanelHandle>;
 }) {
   const t = useT();
@@ -826,7 +829,9 @@ export function ProjectWikiPanel({
   const [search, setSearch] = useState<SearchState>(NO_SEARCH);
   /** The note open in the explorer, for the wiki folder it was opened from. */
   const [reading, setReading] = useState<{ dir: string; note: string } | null>(null);
+  const [wantsIndex, setWantsIndex] = useState(false);
   const step = useRef(0);
+  const askedIndex = useRef(0);
   const searchStep = useRef(0);
   const panel = useRef<HTMLElement>(null);
   const { overview, phase, busy, failure } = state;
@@ -884,8 +889,23 @@ export function ProjectWikiPanel({
   const phaseName = phase.name;
   const waiting = busy !== null;
   useEffect(() => {
-    panel.current?.focus();
+    // The person may have gone on to the Impact Map explorer while this was loading.
+    if (!document.activeElement?.closest(".impact-explorer")) panel.current?.focus();
   }, [phaseName, waiting]);
+
+  useEffect(() => {
+    if (indexRequest === 0 || indexRequest === askedIndex.current) return;
+    askedIndex.current = indexRequest;
+    panel.current?.scrollIntoView?.({ block: "start" });
+    panel.current?.focus({ preventScroll: true });
+    // A preview being made, reviewed or applied is kept as it is.
+    if (phase.name === "review" || phase.name === "apply" || busy === "preview") return;
+    setReading(null);
+    setWantsIndex(true);
+    // The folders are read again, so an index made since the last look is found.
+    if (busy === null) void readOverview();
+    // Only a new request acts; the panel's state is read as it is at that moment.
+  }, [indexRequest]);
 
   const preview = async (request: WikiActionReq) => {
     if (busy || phase.name === "apply") return;
@@ -1039,6 +1059,17 @@ export function ProjectWikiPanel({
   const found = overview !== null && picked !== null && overview.candidates.some((candidate) => candidate.dir === picked);
   const inUse = overview && (overview.target.state === "ready" || overview.target.state === "incomplete") ? overview.target.dir : null;
   const searchDir = found ? picked : inUse;
+
+  useEffect(() => {
+    if (!wantsIndex || busy !== null) return;
+    setWantsIndex(false);
+    if (!overview || searchDir === null) return;
+    const { state: target } = overview.target;
+    // A setting that leads nowhere shows its recovery, not another folder's notes.
+    if (target === "configured-missing" || target === "unavailable") return;
+    const candidate = overview.candidates.find((item) => item.dir === searchDir);
+    if (candidate ? candidate.index : target === "ready") setReading({ dir: searchDir, note: "index.md" });
+  }, [wantsIndex, busy, overview, searchDir]);
 
   const runSearch = async () => {
     if (search.busy || searchDir === null) return;

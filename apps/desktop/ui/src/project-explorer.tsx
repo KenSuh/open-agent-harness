@@ -322,7 +322,7 @@ export function WikiNoteExplorer({
   // A new focal note takes keyboard focus, so a drill-down lands on what was opened.
   const ready = answer.note?.path ?? null;
   useEffect(() => {
-    if (ready !== null) focal.current?.focus();
+    if (ready !== null && !document.activeElement?.closest(".impact-explorer")) focal.current?.focus();
   }, [ready]);
 
   const open = (path: string) => {
@@ -684,11 +684,14 @@ export function ImpactExplorer({
   projectId,
   projectName,
   runs,
+  needsBuild = false,
 }: {
   transport: Transport;
   projectId: string;
   projectName: string;
   runs: MapRuns;
+  /** No map is stored yet, so Build is offered before anything is asked. */
+  needsBuild?: boolean;
 }) {
   const { t } = useI18n();
   const ids = useId();
@@ -753,7 +756,7 @@ export function ImpactExplorer({
 
   const ready = answer.dto?.query?.target ?? null;
   useEffect(() => {
-    if (ready !== null) focal.current?.focus();
+    if (ready !== null && !document.activeElement?.closest(".wiki-panel")) focal.current?.focus();
   }, [ready]);
 
   const explore = (target: string) => {
@@ -791,7 +794,7 @@ export function ImpactExplorer({
     { key: "possible", count: counts.mention, tone: "uncertain" },
   ];
   const labels = { confirmed: t("Confirmed"), linked: t("Linked"), possible: t("Possible") };
-  const reason = query?.coverage.map_reason ?? (dto?.state === "missing" ? "missing" : null);
+  const reason = query?.coverage.map_reason ?? (dto?.state === "missing" || (!dto && needsBuild) ? "missing" : null);
   const refusal = dto?.refusal ?? query?.refusal ?? null;
   const refusalText = refusal ? (TARGET_REFUSAL[refusal] ?? REFUSALS[refusal] ?? null) : null;
   const left = query ? query.matched - answer.rows.length : 0;
@@ -799,7 +802,7 @@ export function ImpactExplorer({
   const card = (row: ImpactQueryRowDto) => <RowCard row={row} target={query?.target ?? ""} onExplore={explore} />;
 
   return (
-    <section className="explorer impact-explorer" aria-labelledby={ids + "-title"} data-state={answer.busy ? "busy" : answer.error ? "error" : dto ? "ready" : "idle"}>
+    <section className="explorer impact-explorer" tabIndex={-1} aria-labelledby={ids + "-title"} data-state={answer.busy ? "busy" : answer.error ? "error" : dto ? "ready" : "idle"}>
       <h4 id={ids + "-title"}>{t("Impact Map Explorer")}</h4>
       <form className="explorer-ask" role="search" onSubmit={submit}>
         <label htmlFor={ids + "-target"}>{t("File or database entity")}</label>
@@ -857,16 +860,18 @@ export function ImpactExplorer({
           {refusalText ? t(refusalText) : t("OAH could not complete the Impact Map operation.")} <span translate="no">{refusal}</span>
         </p>
       ) : null}
-      {dto && reason ? (
-        <div className="explorer-problem" data-map={dto.state ?? ""} data-reason={reason}>
+      {reason ? (
+        <div className="explorer-problem" data-map={dto?.state ?? ""} data-reason={reason}>
           <p className={reason === "changed" ? "notice" : "status-error"}>{t(MAP_REASON[reason])}</p>
           <div className="tool-settings-actions">
             <button type="button" className="tool-save" aria-disabled={mapBusy} onClick={() => (mapBusy ? undefined : refresh())}>
               {mapBusy ? t("Building the map locally…") : reason === "missing" ? t("Build Impact Map") : t("Refresh Impact Map")}
             </button>
-            <button type="button" onClick={again}>
-              {t("Try Again")}
-            </button>
+            {dto ? (
+              <button type="button" onClick={again}>
+                {t("Try Again")}
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}

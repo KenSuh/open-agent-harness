@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import { AgentRoster, AgentsView } from "./agents";
-import { ProjectTools, TeamWorkflow } from "./workflow";
+import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut } from "./workflow";
 import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
 import { PreparationStatus } from "./project-setup";
 import { createProjectSetup } from "./projectSetup";
@@ -176,6 +176,13 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   // The project whose Project Tools started an integration run: that page stays mounted, hidden, while another page is
   // shown, so the run and its result live on. A project change remounts it, which stops the run and drops late events.
   const [keptTools, setKeptTools] = useState<string | null>(null);
+  // A title-bar shortcut on its way to Project Tools, which takes it once.
+  const [shortcut, setShortcut] = useState<ProjectShortcut | null>(null);
+  const shortcutSeq = useRef(0);
+  const openShortcut = (projectId: string, target: ProjectShortcut["target"]) => {
+    setView({ page: "project-tools" });
+    setShortcut({ projectId, target, seq: ++shortcutSeq.current });
+  };
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
 
@@ -252,6 +259,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
     <div className="app">
       <header className="titlebar">
         <span className="brand" translate="no">Open Agent Harness</span>
+        <div className="titlebar-project">
         <div className="project-context" aria-live="polite">
           {project ? (
             <>
@@ -262,6 +270,17 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
           ) : (
             <span className="project-name">{t("No project open")}</span>
           )}
+        </div>
+        {project ? (
+          <div className="project-shortcuts">
+            <button type="button" id={WIKI_SHORTCUT_ID} onClick={() => openShortcut(project.id, "wiki")}>
+              {t("Wiki")}
+            </button>
+            <button type="button" id="project-shortcut-map" onClick={() => openShortcut(project.id, "impact-map")}>
+              {t("Impact Map")}
+            </button>
+          </div>
+        ) : null}
         </div>
         {project ? (
           <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "project-tools" })} />
@@ -398,6 +417,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                     transport={transport} projectId={toolsProject.id} projectName={projectName(toolsProject)}
                     mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(toolsProject)}
                     onOpenSettings={() => setView({ page: "settings" })}
+                    shortcut={shortcut?.projectId === toolsProject.id ? shortcut : null}
+                    onShortcutTaken={() => setShortcut(null)}
                     onKeepRun={(keep) => {
                       const id = toolsProject.id;
                       setKeptTools((now) => (keep ? id : now === id ? null : now));

@@ -735,6 +735,8 @@ function Assignments({ transport, projectId, onConfigUpgraded }: {
 type ToolsLoad = { value: ProjectToolsDto | null; checking: boolean; error: ErrorDto | null };
 
 const WIKI_OPEN_ID = "project-wiki-open";
+/** The title bar's Wiki button (App), where focus returns after a panel it opened closes. */
+export const WIKI_SHORTCUT_ID = "project-shortcut-wiki";
 
 const TOOL_PATH_BASE: Record<ToolPathBase, MessageId> = {
   project: "in the project",
@@ -906,6 +908,13 @@ function OpenWork({
   );
 }
 
+/** A title-bar button: which view of which project to land on. A new `seq` is a new activation. */
+export interface ProjectShortcut {
+  readonly projectId: string;
+  readonly target: "wiki" | "impact-map";
+  readonly seq: number;
+}
+
 /** What the hidden status line says: the result of Check Again, or the text of a save. */
 type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { kind: "text"; text: string } | null;
 
@@ -916,7 +925,7 @@ type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { ki
  * button is pressed, and saved only after a preview of the exact changes is confirmed; a step this app cannot do yet
  * is described in the card's text and has no button.
  */
-export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun }: {
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, shortcut, onShortcutTaken }: {
   transport: Transport;
   projectId: string;
   /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
@@ -931,6 +940,9 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   onOpenSettings: () => void;
   /** An existing-document integration started here (true) or its section went away (false). */
   onKeepRun?: (keep: boolean) => void;
+  /** A title-bar shortcut for this project, not yet taken. It only opens and focuses; nothing is written or built. */
+  shortcut?: ProjectShortcut | null;
+  onShortcutTaken?: () => void;
 }) {
   const { locale, t, loose } = useI18n();
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
@@ -947,6 +959,10 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   /** Which button opened the wiki panel, so focus goes back to it when the panel closes. */
   const wikiOpener = useRef(WIKI_OPEN_ID);
   const [moreOpen, setMoreOpen] = useState(false);
+  /** The wiki panel's "show the index" request from a shortcut; 0 when it was opened another way. */
+  const [indexRequest, setIndexRequest] = useState(0);
+  /** Where a shortcut still has to move focus, once that part of the page is there. */
+  const [landing, setLanding] = useState<ProjectShortcut["target"] | "open-work" | null>(null);
   const mapRun = useMapRun(mapRuns, projectId);
   const prep = usePreparation(setup, projectId);
 
@@ -1047,6 +1063,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     open: wikiOpen,
     show: () => {
       wikiOpener.current = WIKI_OPEN_ID;
+      setIndexRequest(0);
       setWikiFor(projectId);
     },
     panel: wikiOpen ? (
@@ -1056,7 +1073,11 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
         projectId={projectId}
         onChanged={() => void check(false)}
         onApplied={(result) => setup.resume(projectId, result)}
-        onClose={() => setWikiFor(null)}
+        indexRequest={indexRequest}
+        onClose={() => {
+          setIndexRequest(0);
+          setWikiFor(null);
+        }}
       />
     ) : null,
   };
@@ -1068,6 +1089,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       return;
     }
     wikiOpener.current = PREP_WIKI_ACTION_ID;
+    setIndexRequest(0);
     setMoreOpen(true);
     setWikiFor(projectId);
   };
@@ -1079,6 +1101,50 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     panel.scrollIntoView?.({ block: "start" });
     panel.focus({ preventScroll: true });
   };
+
+  useEffect(() => {
+    if (!shortcut) return;
+    onShortcutTaken?.();
+    setMoreOpen(true);
+    if (shortcut.target === "impact-map") {
+      // A wiki panel that is only waiting to appear would take the focus later, so that request is dropped.
+      if (!tools.value) setWikiFor(null);
+      setLanding("impact-map");
+      return;
+    }
+    // Open settings keep their unsaved edit: the person is taken to them instead.
+    if (settings.editor) {
+      setLanding("open-work");
+      return;
+    }
+    wikiOpener.current = WIKI_SHORTCUT_ID;
+    setIndexRequest(shortcut.seq);
+    setWikiFor(projectId);
+    setLanding("wiki");
+    // Only a new activation acts; the rest is read as it is at that moment.
+  }, [shortcut]);
+
+  useEffect(() => {
+    if (!landing || !moreOpen) return;
+    if (landing === "open-work") {
+      showOpenWork();
+      setLanding(null);
+      return;
+    }
+    if (!tools.value && !tools.error) return;
+    setLanding(null);
+    const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector);
+    // The wiki panel takes the focus itself; only a failed check leaves the shortcut to show why.
+    const target = !tools.value
+      ? find(".error-box")
+      : landing === "impact-map"
+        ? find(".impact-explorer") ?? find('.tool-card[data-tool="impact-map"]')
+        : null;
+    if (!target) return;
+    if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+    target.scrollIntoView?.({ block: "start" });
+    target.focus({ preventScroll: true });
+  }, [landing, moreOpen, tools]);
 
   const toolName = (id: ProjectToolId) => loose(tools.value?.tools.find((tool) => tool.id === id)?.name ?? id);
   const announced = !announcement
@@ -1216,7 +1282,8 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
         <p className="muted">{t("Checking the project tools…")}</p>
       ) : null}
       {tools.value?.tools.some((tool) => tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state)) ? (
-        <ImpactExplorer key={projectId} transport={transport} projectId={projectId} projectName={projectName} runs={mapRuns} />
+        <ImpactExplorer key={projectId} transport={transport} projectId={projectId} projectName={projectName} runs={mapRuns}
+          needsBuild={tools.value.tools.some((tool) => tool.id === "impact-map" && tool.state === "ready")} />
       ) : null}
       </details>
     </section>
