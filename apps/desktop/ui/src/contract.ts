@@ -564,6 +564,81 @@ export interface ImpactMapRunDto {
   graph_summary?: ImpactGraphSummaryDto | null;
 }
 
+/** Which rows a page of an Impact Map query holds: confirmed bindings (pin, exec), links, or uncertain mentions. */
+export type ImpactQueryGroup = "confirmed" | "linked" | "possible";
+export type ImpactBinding = "pin" | "exec" | "link" | "mention";
+export type ImpactLayer = "gates" | "lexical" | "db" | "wiki" | "graph" | "cochange";
+export type ImpactMapState = "fresh" | "stale" | "missing" | "no_commit" | "not_a_repository" | "unavailable";
+export type ImpactLayerState = "available" | "none" | "invalid" | "unavailable";
+
+/** `project_impact_query`'s input: a file relative to the project, or `db_table:NAME` / `db_routine:NAME`. */
+export interface ImpactQueryReq {
+  target: string;
+  offset: number | null;
+  group: ImpactQueryGroup | null;
+}
+
+/** One row of a page; `source` is relative to the project and `entity` a `db_*` name its detail refers to. */
+export interface ImpactQueryRowDto {
+  /** Stable across pages: binding, layer, source and line. */
+  id: string;
+  binding: ImpactBinding;
+  layer: ImpactLayer;
+  kind: string;
+  source: string;
+  line: number | null;
+  detail: string;
+  score: number;
+  entity: string | null;
+}
+
+/** Why the stored map does not answer as current; `tool-changed` is a map another OAH version made, read only after a rebuild. */
+export type ImpactMapReason = "missing" | "unreadable" | "older-format" | "tool-changed" | "digest-mismatch" | "other-worktree" | "changed";
+
+export interface ImpactQueryCoverageDto {
+  map: ImpactMapState;
+  map_reason: ImpactMapReason | null;
+  graph: ImpactGraphState;
+  gates: ImpactLayerState;
+  gate_count: number;
+  db: ImpactLayerState;
+  history: number;
+  ambiguous: { name: string; files: number }[];
+  ambiguous_total: number;
+  excluded_total: number;
+  sql_unparsed: number;
+  complete: boolean;
+}
+
+export interface ImpactQueryResultDto {
+  target: string;
+  kind: "file" | "db-table" | "db-routine" | "db-grant";
+  known: boolean;
+  refusal: string | null;
+  file_kind: string | null;
+  /** Distinct rows in every group, and in the asked group. */
+  total: number;
+  matched: number;
+  offset: number;
+  page: number;
+  group: ImpactQueryGroup | null;
+  counts: Record<ImpactBinding, number>;
+  layers: Partial<Record<ImpactLayer, number>>;
+  rows: ImpactQueryRowDto[];
+  coverage: ImpactQueryCoverageDto;
+}
+
+/** `project_impact_query`: read only. `refusal` is set and `query` null when nothing could be read. */
+export interface ImpactQueryDto {
+  project_id: string;
+  target: string;
+  state: ImpactMapState | null;
+  refusal: string | null;
+  head: string | null;
+  map_commit: string | null;
+  query: ImpactQueryResultDto | null;
+}
+
 export interface ImpactMapFactsDto {
   updated_at: string | null;
   files: number | null;
@@ -900,6 +975,53 @@ export interface WikiApplyDto {
   };
   /** Every file is in place and the settings lead to `dir`. */
   complete: boolean;
+}
+
+/** `project_wiki_note`'s input: a note relative to the wiki folder. Without `dir` the wiki folder in use is read. */
+export interface WikiNoteReq {
+  dir: string | null;
+  note: string;
+}
+
+export type WikiLinkState = "note" | "file" | "folder" | "ambiguous" | "missing" | "outside";
+
+export interface WikiNoteLinkDto {
+  target: string;
+  wiki: boolean;
+  line: number;
+  count: number;
+  state: WikiLinkState;
+  path: string | null;
+  candidates: string[];
+  candidates_total: number;
+}
+
+export interface WikiBacklinkDto {
+  path: string;
+  title: string | null;
+  line: number;
+  count: number;
+  state: "confirmed" | "ambiguous";
+}
+
+/** `project_wiki_note`: one note as bounded plain text, its links and the notes that link to it. Paths are relative to `dir`. */
+export interface WikiNoteDto {
+  project_id: string;
+  dir: string;
+  path: string;
+  title: string | null;
+  revision: string;
+  bytes: number;
+  text: string;
+  text_truncated: boolean;
+  links: WikiNoteLinkDto[];
+  links_total: number;
+  backlinks: WikiBacklinkDto[];
+  backlinks_total: number;
+  files_scanned: number;
+  names_indexed: number;
+  scan_truncated: boolean;
+  skipped_total: number;
 }
 
 export type WikiSkipReason = "link" | "not-portable" | "oversized" | "not-text" | "unreadable" | "too-deep";

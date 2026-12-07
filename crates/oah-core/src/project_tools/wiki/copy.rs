@@ -660,11 +660,11 @@ fn write_copy(
 // ---------------------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Link {
-    line: usize,
-    target: String,
+pub(super) struct Link {
+    pub(super) line: usize,
+    pub(super) target: String,
     /// `[[name]]`: found by name anywhere in the vault. Otherwise a Markdown path relative to the note.
-    wiki: bool,
+    pub(super) wiki: bool,
 }
 
 enum Resolved {
@@ -675,7 +675,7 @@ enum Resolved {
 }
 
 /// The links of a note, outside its frontmatter, fenced code blocks and inline code.
-fn links_of(text: &str) -> Vec<Link> {
+pub(super) fn links_of(text: &str) -> Vec<Link> {
     let mut links = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut frontmatter = false;

@@ -450,6 +450,18 @@ and related notes. The wiki's `index.md` links to them, and the source files sta
 The Impact Map step shows the stored build time when available. The optional Graphify check shows the
 size of a verified graph.
 
+**Explore a note or a subject.** In the wiki panel, **Open index.md** or a search match opens that note as
+plain text. Its links and the notes that link to it appear below it, grouped by how certain they are.
+Ambiguous and broken links have their own groups. Selecting a relation shows its evidence and lets you open
+it next. **Back** returns along the path you took.
+The **Impact Map Explorer** reads the stored map for a file, `db_table:NAME` or `db_routine:NAME`. It shows
+the rows in three groups. **Confirmed** is pin and exec, **linked** is link and **possible** is mention.
+It loads 50 rows at a time. A coverage list states what the answer left out: graph state, unread gate
+ledgers, ambiguous names, unparsed SQL, the default-branch map and files the map does not list.
+Each answer is one bounded read that builds and runs nothing. A missing map shows **Build** with its
+reason. A map made by another OAH version, settings or worktree shows **Refresh**. An answer for an older
+request or another project is dropped.
+
 ## Designs
 
 `oah design` keeps the design of each product you build with oah: what it should do, how that changed, and which

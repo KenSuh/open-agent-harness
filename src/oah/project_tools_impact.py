@@ -2,7 +2,8 @@
 """The Impact Map operation behind Team Workflow (project tools).
 
 Two entries, `status` (read only) and `refresh` (build the first map, then keep it fresh), each for exactly one
-worktree and entirely offline. Both call the existing map store (`oah.impact.mapstore.status` and
+worktree and entirely offline. A third, `query`, is read only too: it answers one bounded neighbourhood (a file or
+a `db_table:`/`db_routine:` entity) from the stored map, one page at a time, and never builds or refreshes it. Both call the existing map store (`oah.impact.mapstore.status` and
 `ensure_fresh`), so the map file, its lock and its freshness rules are the ones `oah impact` already uses:
 `<state>/impact/maps/<worktree key>.json`, where `<state>` is `OAH_STATE_DIR` or else `<git common dir>/oah`.
 
@@ -40,14 +41,17 @@ import pathlib
 import re
 import stat
 import sys
+import unicodedata
 from dataclasses import dataclass, field
-from typing import Iterator, Mapping
+from typing import Iterator, Mapping, Sequence
 
 import oah
 from oah import paths
 from oah.config import CONFIG_RELATIVE_PATH
 from oah.engines.proc import Resolved, is_batch, run_command
-from oah.impact import mapstore, query
+from oah.impact import mapstore
+from oah.impact import query as query_module
+from oah.impact.errors import ImpactError
 from oah.impact.defaults import configured
 
 RUNNER_NAME = "oah-project-tools"
@@ -65,6 +69,12 @@ FILTER_LIMIT = 64         # filter drivers one run will neutralise
 LIST_LIMIT = 100
 WARNING_LIMIT = 20
 TEXT_LIMIT = 2000
+QUERY_PAGE = 50           # rows of one neighbourhood page
+QUERY_TARGET_LIMIT = 1024  # characters of a query target
+QUERY_DETAIL_LIMIT = 300  # characters of one row's detail
+QUERY_AMBIGUOUS_LIMIT = 10
+# Which bindings each evidence group holds: confirmed bindings stay apart from uncertain mentions.
+QUERY_GROUPS = {"confirmed": ("pin", "exec"), "linked": ("link",), "possible": ("mention",)}
 KEPT_GIT_ENV = frozenset({"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"})
 SAFE_GIT_ENV = {
     "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_PAGER": "cat",
@@ -137,8 +147,15 @@ class Outcome:
     error: dict | None = None
     warnings: tuple[str, ...] = ()
     tool: str | None = "impact"
+    query: dict | None = None
 
     def to_json(self) -> dict:
+        document = self._json()
+        if self.action == "query":
+            document["query"] = self.query
+        return document
+
+    def _json(self) -> dict:
         return {"schema": SCHEMA, "tool": self.tool, "action": self.action, "ok": self.ok, "state": self.state,
                 "reason": _clip(self.reason), "performed": self.performed, "changed": self.changed,
                 "root": self.root, "branch": self.branch, "head": self.head, "store": self.store, "map": self.map,
@@ -159,6 +176,7 @@ class _Facts:
     head: str | None = None
     store: dict | None = None
     git: dict | None = None
+    request: "QueryRequest | None" = None
 
     def outcome(self, *, ok: bool, state: str, **fields: object) -> Outcome:
         return Outcome(action=self.action, ok=ok, state=state, root=self.root, branch=self.branch, head=self.head,
@@ -169,8 +187,8 @@ class _Facts:
                             error={"code": code, "message": _clip(message)})
 
     def prerequisite(self, state: str, code: str, message: str) -> Outcome:
-        """Something the user has to do first: a state for status, a refusal for refresh."""
-        if self.action == "status":
+        """Something the user has to do first: a state for status and query, a refusal for refresh."""
+        if self.action in ("status", "query"):
             return self.outcome(ok=True, state=state, reason=message)
         return self.failed(code, message, state)
 
@@ -191,14 +209,49 @@ def refresh(root: str | os.PathLike, *, selected: bool = False, git: str | None 
     return _operate("refresh", root, selected, git)
 
 
+@dataclass(frozen=True)
+class QueryRequest:
+    """One neighbourhood to read: a file path relative to the worktree or a db_* entity, a page and a group."""
+
+    target: str
+    offset: int = 0
+    group: str | None = None  # confirmed, linked, possible or None for every row
+
+
+def query(root: str | os.PathLike, *, target: str, offset: int = 0, group: str | None = None,
+          selected: bool = False, git: str | None = None) -> Outcome:
+    """Read only: one page of the stored map's rows for one target. Never builds, refreshes or locks the map."""
+    problem = query_problem(target, offset, group)
+    if problem:
+        return failure("query", os.fspath(root), "OAH_IMPACT_TARGET_INVALID", problem)
+    return _operate("query", root, selected, git, QueryRequest(target, offset, group))
+
+
+def query_problem(target: str, offset: int, group: str | None) -> str | None:
+    """Why a query request cannot be read, or None. A path must stay inside the worktree."""
+    if group is not None and group not in QUERY_GROUPS:
+        return f"group must be one of {', '.join(QUERY_GROUPS)}"
+    if not isinstance(offset, int) or offset < 0 or offset > 1_000_000:
+        return "offset must be a whole number from 0"
+    if not target or len(target) > QUERY_TARGET_LIMIT or any(ord(c) < 32 or ord(c) == 127 for c in target):
+        return f"the target must be 1 to {QUERY_TARGET_LIMIT} printable characters"
+    if query_module.normalize_entity(target):
+        return None
+    problem = _unsafe_relative(target)
+    if problem:
+        return f"the file {problem}; name a file relative to the project, written with /"
+    return None
+
+
 def failure(action: str | None, root: str, code: str, message: str, *, tool: str | None = "impact") -> Outcome:
     """A failed Outcome for a caller that could not start the operation at all."""
     return Outcome(action=action, ok=False, state="unavailable", reason=message, root=root, tool=tool,
                    error={"code": code, "message": _clip(message)})
 
 
-def _operate(action: str, root: str | os.PathLike, selected: bool, git: str | None) -> Outcome:
-    facts = _Facts(action, os.fspath(root))
+def _operate(action: str, root: str | os.PathLike, selected: bool, git: str | None,
+             request: QueryRequest | None = None) -> Outcome:
+    facts = _Facts(action, os.fspath(root), request=request)
     try:
         if selected:
             return _selected_run(facts, git)
@@ -258,6 +311,8 @@ def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None
                    "source": paths.STATE_ENV if where.get(paths.STATE_ENV) else "git-common-dir"}
     if info.head is None:
         return facts.prerequisite("no_commit", "OAH_IMPACT_NO_COMMIT", NO_COMMIT)
+    if facts.action == "query" and facts.request is not None:
+        return _query_step(facts, info, env, settings, strict=strict)
     if facts.action == "status":
         found, reason = mapstore.status(info.root, env=env, settings=settings)
         state, performed, changed = ("missing" if found is None else found.action), "none", 0
@@ -272,7 +327,7 @@ def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None
                          map=_map_summary(found) if found is not None else None, graph=graph)
 
 
-def _map_summary(info: mapstore.MapInfo) -> dict[str, object]:
+def _map_summary(info: mapstore.MapInfo, stored: dict | None = None) -> dict[str, object]:
     """The stored map in a bounded shape: its identity, and whether uncommitted work went into it."""
     summary: dict[str, object] = {"commit": info.commit, "updated_at": None, "files": None, "manifest": info.manifest_digest,
                "tool": info.tool_digest, "result": info.result_digest, "dirty": 0, "untracked": 0,
@@ -280,7 +335,7 @@ def _map_summary(info: mapstore.MapInfo) -> dict[str, object]:
                "excluded_total": len(info.excluded_paths), "sql_unparsed": len(info.sql_unparsed),
                "warnings": [_clip(text, 500) for text in info.warnings()[:WARNING_LIMIT]]}
     try:
-        stored = mapstore.load(info.path)
+        stored = mapstore.load(info.path) if stored is None else stored
     except (OSError, ValueError):
         return summary
     if (stored.get("commit"), stored.get("result"), stored.get("manifest_digest")) != (
@@ -298,6 +353,156 @@ def _map_summary(info: mapstore.MapInfo) -> dict[str, object]:
                    files=len(files) if isinstance(files, dict) else None, dirty=dirty, untracked=untracked,
                    includes_uncommitted=bool(dirty or untracked))
     return summary
+
+
+# --- one neighbourhood ----------------------------------------------------------------------------------
+
+def _query_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None,
+                settings: dict | None, *, strict: bool) -> Outcome:
+    """Answer one page of the stored map. A stale map still answers, labelled stale; a missing one answers nothing."""
+    request = facts.request
+    assert request is not None
+    current = configured(info.root) if settings is None else settings
+    top, path, current = mapstore._context(info.root, env, current)
+    manifest, _inputs = mapstore.take_manifest(top, current, mapstore._state(path))
+    stored, reason, _incremental = mapstore._judge(path, manifest)
+    graph = graph_attachment(info.root, current, info.head, strict=strict)
+    # _judge already checked the result and manifest digests of every map it returns with a usable reason. A map
+    # made for another worktree (a cache slot copied or swapped) holds another checkout's rows: it never answers.
+    usable = stored is not None and reason not in UNUSABLE_REASONS
+    if stored is None or not usable:
+        state = "missing" if stored is None else "stale"
+        answer = neighborhood(None, request, settings=current, graph=None)
+        answer["coverage"].update(map=state, graph=graph.state, map_reason=_map_reason(stored, reason))
+        return facts.outcome(ok=True, state=state, reason=reason, graph=graph, query=answer)
+    found = mapstore._info(stored, path, "stale" if reason else "fresh", reason=reason)
+    gates, gate_state = _gates(info.root, current)
+    answer = neighborhood(stored["data"], request, settings=current, gates=gates,
+                          graph=graph.graph if graph.state == "available" else None)
+    answer["coverage"].update(map=found.action, map_reason=_map_reason(stored, reason) if reason else None,
+                              graph=graph.state, gates=gate_state, gate_count=len(gates),
+                              excluded_total=len(found.excluded_paths), sql_unparsed=len(found.sql_unparsed))
+    answer["coverage"]["complete"] = (found.action == "fresh" and gate_state != "invalid"
+                                      and not found.excluded_paths and not found.sql_unparsed
+                                      and answer["coverage"]["ambiguous_total"] == 0)
+    return facts.outcome(ok=True, state=found.action, reason="" if found.action == "fresh" else reason,
+                         map=_map_summary(found, stored), graph=graph, query=answer)
+
+
+UNUSABLE_REASONS = ("tool changed", "result digest mismatch", "worktree changed")
+
+
+def _map_reason(stored: dict | None, reason: str) -> str:
+    """Why the stored map cannot answer as current, in one fixed word: missing, unreadable, older-format,
+    tool-changed (another OAH version or settings made it), digest-mismatch, other-worktree (made for another
+    checkout), or changed (this checkout moved on)."""
+    if stored is None:
+        return {"missing": "missing", "older map format": "older-format"}.get(reason, "unreadable")
+    return {"tool changed": "tool-changed", "result digest mismatch": "digest-mismatch",
+            "worktree changed": "other-worktree"}.get(reason, "changed")
+
+
+def _gates(root: pathlib.Path, settings: Mapping) -> tuple[list, str]:
+    """The worktree's gate ledgers, read with the run's own settings; (gates, available|none|invalid). A broken
+    ledger leaves the gate layer out instead of failing the whole answer."""
+    from oah.gates import parse_ledger
+    from oah.impact.gatebind import GateRef
+
+    try:
+        relatives = mapstore._ledgers(root, settings)
+        gates = []
+        for relative in relatives:
+            if not mapstore._safe_worktree_path(root, relative):
+                return [], "invalid"
+            ledger = parse_ledger(root / pathlib.PurePosixPath(relative))
+            if ledger.errors:
+                return [], "invalid"
+            gates.extend(GateRef(relative, gate.id, gate.check or "", gate.expect or "") for gate in ledger.gates)
+    except (OSError, ValueError, ImpactError):
+        return [], "invalid"
+    return gates, "available" if relatives else "none"
+
+
+def _map_path(files: Mapping[str, str], target: str) -> str | None:
+    """The map's own spelling of target: the same text, else the one path equal to it in NFC."""
+    if target in files:
+        return target
+    wanted = unicodedata.normalize("NFC", target)
+    found = [path for path in files if unicodedata.normalize("NFC", path) == wanted]
+    return found[0] if len(found) == 1 else None
+
+
+ENTITY_IN_DETAIL = re.compile(r"db_(?:table|routine|grant):[^\s,()]+")
+
+
+def _entity_in(detail: str, target: str) -> str | None:
+    """The first db_* entity a row's detail names other than the target, so the next neighbourhood is one step away."""
+    for found in ENTITY_IN_DETAIL.findall(detail):
+        entity = query_module.normalize_entity(found)
+        if entity and entity != target and len(entity) <= QUERY_TARGET_LIMIT:
+            return entity
+    return None
+
+
+def _row_id(row: query_module.Row) -> str:
+    """A row's stable identity, the key merge_maps uses: binding, layer, source and line (the target is fixed)."""
+    return f"{row.binding}|{row.layer}|{row.source}|{'' if row.line is None else row.line}"
+
+
+def neighborhood(data: Mapping | None, request: QueryRequest, *, settings: Mapping, gates: Sequence = (),
+                 graph: Mapping | None = None) -> dict:
+    """One bounded page of the rows for request.target, deduplicated by stable id, with counts per binding and
+    layer and what the answer could not cover. data None is a map that cannot be read: nothing is known."""
+    entity = query_module.normalize_entity(request.target)
+    files = data["files"] if data is not None else {}
+    refusal = None
+    rows: list[query_module.Row] = []
+    if entity:
+        target, kind, file_kind = entity, entity.split(":", 1)[0], None
+        if data is not None:
+            try:
+                rows = query_module.query(data, [entity], settings=settings)
+            except ImpactError as exc:
+                refusal = exc.code
+        known = data is not None and refusal is None
+    else:
+        spelled = _map_path(files, request.target)
+        target, kind = spelled or request.target, "file"
+        known = spelled is not None
+        file_kind = files.get(target)
+        if known:
+            rows = query_module.query(data, [target], gates=gates, graph=graph, settings=settings)
+    unique: dict[str, query_module.Row] = {}
+    for row in rows:
+        unique.setdefault(_row_id(row), row)
+    counts = {binding: 0 for binding in query_module.BINDINGS}
+    layers: dict[str, int] = {}
+    for row in unique.values():
+        counts[row.binding] += 1
+        layers[row.layer] = layers.get(row.layer, 0) + 1
+    wanted = QUERY_GROUPS.get(request.group or "")
+    matched = [(key, row) for key, row in unique.items() if wanted is None or row.binding in wanted]
+    page = matched[request.offset:request.offset + QUERY_PAGE]
+    skipped = query_module.ambiguous(data, [target], settings) if data is not None and kind == "file" and known else []
+    return {
+        "target": target, "kind": kind, "known": known, "refusal": refusal, "file_kind": file_kind,
+        "total": len(unique), "matched": len(matched), "offset": request.offset, "page": QUERY_PAGE,
+        "group": request.group, "counts": counts, "layers": layers,
+        "rows": [{"id": _clip(key, QUERY_TARGET_LIMIT + 64), "binding": row.binding, "layer": row.layer,
+                  "kind": row.kind, "source": row.source, "line": row.line,
+                  "detail": _clip(row.detail, QUERY_DETAIL_LIMIT), "score": max(int(row.score), 0),
+                  "entity": _entity_in(row.detail, target)}
+                 for key, row in page],
+        "coverage": {
+            "map": "missing", "map_reason": "missing", "graph": "absent", "gates": "none", "gate_count": 0,
+            "db": "available" if data is not None and data.get("db") else "unavailable",
+            "history": len(data.get("history") or []) if data is not None else 0,
+            "ambiguous": [{"name": _clip(item["name"], 200), "files": int(item["files"])}
+                          for item in skipped[:QUERY_AMBIGUOUS_LIMIT]],
+            "ambiguous_total": len(skipped), "excluded_total": 0, "sql_unparsed": 0,
+            "complete": False,
+        },
+    }
 
 
 # --- the graphify attachment ---------------------------------------------------------------------------
@@ -324,7 +529,7 @@ def graph_attachment(root: pathlib.Path, settings: Mapping, head: str | None, *,
         return GraphAttachment("unproven", f"{name} is not a regular file", name)
     if found.st_size > GRAPH_LIMIT:
         return GraphAttachment("unproven", f"{name} is larger than {GRAPH_LIMIT} bytes, so it is not read", name)
-    graph, verdict, reason, recorded = query.graph_identity(root, settings, head)
+    graph, verdict, reason, recorded = query_module.graph_identity(root, settings, head)
     if graph is None:
         return GraphAttachment("unproven", reason, name)
     files = {node: file for node, file in graph["files"].items() if _unsafe_relative(file) is None}

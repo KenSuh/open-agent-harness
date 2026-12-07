@@ -10,6 +10,8 @@ import type {
   BannerDto,
   ImpactMapRunDto,
   ImpactMapRunReq,
+  ImpactQueryDto,
+  ImpactQueryReq,
   InstalledSkillDto,
   InstalledSkillManagementDto,
   InstalledSkillTarget,
@@ -52,6 +54,8 @@ import type {
   WikiPlanDto,
   WikiSearchDto,
   WikiSearchReq,
+  WikiNoteDto,
+  WikiNoteReq,
   WikiIndexInput,
   WikiIndexReply,
   WikiImportInput,
@@ -130,6 +134,10 @@ export interface Transport {
   /** Applies the request exactly as the plan `plan_id` names showed it; `taskCancel` stops it before the next file. */
   startProjectWikiApply(req: WorkflowProjectReq<WikiApplyReq>, onEvent: (event: TaskEvent<WikiApplyDto>) => void): Promise<TaskId>;
   projectWikiSearch(req: WorkflowProjectReq<WikiSearchReq>): Promise<WikiSearchDto>;
+  /** Reads only: one note as bounded plain text, the links it makes and the notes that link to it. */
+  projectWikiNote(req: WorkflowProjectReq<WikiNoteReq>): Promise<WikiNoteDto>;
+  /** Reads only: one bounded page of the stored Impact Map's rows for a file or a `db_*` entity. */
+  projectImpactQuery(req: WorkflowProjectReq<ImpactQueryReq>): Promise<ImpactQueryDto>;
   /**
    * One step of an existing-document import: list candidate files, preview a chosen batch (the only read of their
    * text), prepare a text request for a chosen agent (nothing is sent), or write the previewed note once approved.

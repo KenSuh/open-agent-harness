@@ -9,6 +9,7 @@ import type {
   ApplyProjectSkillDto,
   BannerDto,
   ImpactMapRunDto,
+  ImpactQueryDto,
   InstalledSkillDto,
   InstalledSkillManagementDto,
   LinkedSkillSourceDto,
@@ -34,6 +35,7 @@ import type {
   WikiApplyDto,
   WikiPlanDto,
   WikiSearchDto,
+  WikiNoteDto,
   WikiIndexReply,
   WikiImportReply,
   WikiImportRunDto,
@@ -116,6 +118,8 @@ export function createTauriTransport(): Transport {
       return call<TaskId>("start_project_wiki_apply", req, { onEvent: channel });
     },
     projectWikiSearch: (req) => call<WikiSearchDto>("project_wiki_search", req),
+    projectWikiNote: (req) => call<WikiNoteDto>("project_wiki_note", req),
+    projectImpactQuery: (req) => call<ImpactQueryDto>("project_impact_query", req),
     projectWikiImport: (req) => call<WikiImportReply>("project_wiki_import", req),
     startProjectWikiImport(req, onEvent) {
       const channel = new Channel<TaskEvent<WikiImportRunDto>>();

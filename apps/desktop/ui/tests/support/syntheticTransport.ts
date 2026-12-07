@@ -1,6 +1,7 @@
 // 한국어: 합성 응답만 돌려주는 가짜 전송 계층 — 시각 기준선 하니스와 한국어 화면 테스트가 같은 화면 사례를 쓴다 (실제 경로·계정·자격 증명 없음).
 import type { AgentStatusDto, Theme } from "../../src/contract";
 import type { LanguageChoice } from "../../src/i18n";
+import { sampleImpactQuery } from "./explorerSamples";
 import { createFakeTransport, sampleSettings, type FakeTransport } from "./fakeTransport";
 import {
   syntheticAgentList,
@@ -42,6 +43,8 @@ export interface SyntheticCase {
   wiki?: "ready" | "choose";
   /** How a started document integration goes: it finishes, or holds at the agent step. */
   wikiImport?: "finish" | "hold";
+  /** How the stored map answers an explorer query: from the current map, or as a map another OAH version made. */
+  impactQuery?: "fresh" | "tool-changed";
 }
 
 /** 102 made-up documents of the synthetic project, in two folders. */
@@ -57,6 +60,7 @@ export function createSyntheticTransport({
   pluginChecks = "answer",
   wiki = "ready",
   wikiImport = "finish",
+  impactQuery = "fresh",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   // The picker answers with the other work tree of the same made-up project.
@@ -102,6 +106,27 @@ export function createSyntheticTransport({
   t.override.projectToolsStatus = async (req) => ({ ...syntheticTools[map], project_id: req.project_id });
   t.override.projectWikiOverview = async (req) => ({ ...(wiki === "choose" ? syntheticWikiChoice : syntheticWikiOverview), project_id: req.project_id });
   t.override.projectWikiSearch = async (req) => ({ ...syntheticWikiSearch, project_id: req.project_id });
+  // The fake transport's explorer answers are already synthetic: a small Korean wiki and a map with more rows than one page.
+  if (impactQuery === "tool-changed") {
+    t.override.projectImpactQuery = async (req) => {
+      const fresh = sampleImpactQuery(req.project_id, req.input);
+      const query = fresh.query!;
+      return {
+        ...fresh,
+        state: "stale",
+        query: {
+          ...query,
+          known: false,
+          total: 0,
+          matched: 0,
+          rows: [],
+          counts: { pin: 0, exec: 0, link: 0, mention: 0 },
+          layers: {},
+          coverage: { ...query.coverage, map: "stale", map_reason: "tool-changed" },
+        },
+      };
+    };
+  }
   // Document integration: a complete list of 102 names, two runnable agents with Jev ready, and a run that reports real phases.
   t.override.projectWikiImport = async (req) => {
     if (req.input.action === "scan") {

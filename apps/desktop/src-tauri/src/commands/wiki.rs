@@ -1,6 +1,6 @@
 // 위키 IPC 명령: 프로젝트 위키의 개요·미리보기·적용 시작·검색을 oah-core 호출 하나로 넘기고 결과만 돌려준다.
-//! The Project Wiki commands: `project_wiki_overview`, `project_wiki_plan`, `start_project_wiki_apply` and
-//! `project_wiki_search`. Each takes one `req` (`{ project_id, input }`); the start command also takes the task
+//! The Project Wiki commands: `project_wiki_overview`, `project_wiki_plan`, `start_project_wiki_apply`,
+//! `project_wiki_search` and `project_wiki_note`. Each takes one `req` (`{ project_id, input }`); the start command also takes the task
 //! channel `on_event`. Core checks the project id against the session's open project and takes the project folder
 //! from the selection made when it was opened; no command here receives a path to a folder outside that project.
 //!
@@ -13,8 +13,8 @@ use std::sync::Arc;
 use oah_core::app::{self, Ctx};
 use oah_core::dto::{
     Empty, ProjectWikiDto, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiImportDto,
-    WikiImportReply, WikiImportReq, WikiImportRunDto, WikiImportRunReq, WikiPlanDto, WikiSearchDto,
-    WikiSearchReq, WorkflowProjectReq,
+    WikiImportReply, WikiImportReq, WikiImportRunDto, WikiImportRunReq, WikiNoteDto, WikiNoteReq,
+    WikiPlanDto, WikiSearchDto, WikiSearchReq, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId, TaskState};
 use oah_core::{Error, ErrorDto};
@@ -62,6 +62,14 @@ pub async fn project_wiki_search(
     shell: State<'_, Shell>,
 ) -> Result<WikiSearchDto, ErrorDto> {
     read(shell, move |ctx| app::project_wiki_search(ctx, req)).await
+}
+
+#[tauri::command]
+pub async fn project_wiki_note(
+    req: WorkflowProjectReq<WikiNoteReq>,
+    shell: State<'_, Shell>,
+) -> Result<WikiNoteDto, ErrorDto> {
+    read(shell, move |ctx| app::project_wiki_note(ctx, req)).await
 }
 
 #[tauri::command]

@@ -22,11 +22,16 @@
 
 mod copy;
 pub(crate) mod import;
+mod note;
 
 pub use copy::{
     COPY_BYTES_MAX, COPY_DEPTH_MAX, COPY_FILE_BYTES_MAX, COPY_FILES_MAX, CopyAction, CopyBlock,
     CopyBlocked, CopyFile, LinkNote, WikiCopyPlan, WikiCopyReport, WikiCopyRequest, apply_copy,
     apply_copy_watched, plan_copy,
+};
+pub use note::{
+    BacklinkState, LinkState, NOTE_BACKLINKS_MAX, NOTE_CHARS_MAX, NOTE_LINKS_MAX, WikiBacklink,
+    WikiNote, WikiNoteLink, WikiNoteRequest, note,
 };
 
 use crate::error::Coded;
@@ -155,6 +160,20 @@ pub enum WikiError {
     Home,
     /// The caller's watch stopped the apply between two files. What was written stays; the rest was not started.
     Stopped,
+    /// The note path is not a Markdown file path inside the wiki folder.
+    NoteInvalid {
+        note: String,
+        reason: String,
+    },
+    /// No such note in the wiki folder now. It may have been moved or deleted.
+    NoteMissing {
+        note: String,
+    },
+    /// The note is there and cannot be shown as text.
+    NoteUnreadable {
+        note: String,
+        reason: &'static str,
+    },
 }
 
 impl Coded for WikiError {
@@ -174,6 +193,9 @@ impl Coded for WikiError {
             WikiError::Io { .. } => "OAH_WIKI_IO",
             WikiError::Home => "OAH_WIKI_HOME_SCOPE",
             WikiError::Stopped => "OAH_WIKI_STOPPED",
+            WikiError::NoteInvalid { .. } => "OAH_WIKI_NOTE_INVALID",
+            WikiError::NoteMissing { .. } => "OAH_WIKI_NOTE_MISSING",
+            WikiError::NoteUnreadable { .. } => "OAH_WIKI_NOTE_UNREADABLE",
         }
     }
 
@@ -224,6 +246,15 @@ impl Coded for WikiError {
             WikiError::Stopped => {
                 "stopped before the next file; the files already written stay and the rest was not started"
                     .to_string()
+            }
+            WikiError::NoteInvalid { note, reason } => {
+                format!("the note {note:?} cannot be opened: {reason}")
+            }
+            WikiError::NoteMissing { note } => {
+                format!("the note {note} is not in the wiki folder now; it may have been moved or deleted")
+            }
+            WikiError::NoteUnreadable { note, reason } => {
+                format!("the note {note} cannot be shown: {reason}")
             }
         }
     }

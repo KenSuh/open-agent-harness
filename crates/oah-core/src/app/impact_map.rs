@@ -2,11 +2,12 @@ use super::{Ctx, lock};
 use crate::Error;
 use crate::dto::{
     ImpactGraphState, ImpactGraphSummaryDto, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq,
-    ImpactMapSummaryDto, WorkflowProjectReq,
+    ImpactMapSummaryDto, ImpactQueryDto, ImpactQueryReq, WorkflowProjectReq,
 };
 use crate::paths::ProjectKind;
 use crate::project_tools::runner::{
-    GraphState, ImpactAction, ImpactRequest, MapState, Performed, ProjectTools,
+    GraphState, ImpactAction, ImpactRequest, MapState, Performed, ProjectTools, QUERY_TARGET_MAX,
+    QueryRequest,
 };
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
@@ -103,5 +104,86 @@ pub fn run_impact_map(
                 nodes: graph.nodes,
                 edges: graph.edges,
             }),
+    })
+}
+
+/// Whether core sends a query target to the tool: a `db_table:`, `db_routine:` or `db_grant:` entity, or a file
+/// written relative to the project with `/` that never climbs out of it. Anything else is refused before a start.
+fn query_target(target: &str) -> bool {
+    let printable = !target.is_empty()
+        && target.chars().count() <= QUERY_TARGET_MAX
+        && !target.chars().any(char::is_control);
+    let entity = ["db_table:", "db_routine:", "db_grant:"]
+        .iter()
+        .any(|prefix| {
+            target
+                .strip_prefix(prefix)
+                .is_some_and(|name| !name.trim().is_empty())
+        });
+    let drive = target.as_bytes().get(1) == Some(&b':');
+    let path = !target.starts_with('/')
+        && !target.contains('\\')
+        && !drive
+        && !target.split('/').any(|part| part == "..");
+    printable && (entity || path)
+}
+
+/// `project_impact_query`: one bounded neighbourhood of the open project's stored map, read only. The answer is used
+/// only while the project of this request is still the selected one.
+pub fn project_impact_query(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<ImpactQueryReq>,
+    runner: PathBuf,
+) -> Result<ImpactQueryDto, Error> {
+    let refused = |code: &str| ImpactQueryDto {
+        project_id: req.project_id.clone(),
+        target: req.input.target.clone(),
+        state: None,
+        refusal: Some(code.to_owned()),
+        head: None,
+        map_commit: None,
+        query: None,
+    };
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != req.project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let (root, pin) = {
+        let selected = lock(&ctx.session.project);
+        let open = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
+        if open.opened.id != req.project_id {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        if !matches!(open.opened.project.kind, ProjectKind::Git { .. }) {
+            return Ok(refused("OAH_PROJECT_TOOLS_GIT_LAYOUT"));
+        }
+        (open.opened.project.root.clone(), open.skill_root.clone()?)
+    };
+    if !query_target(&req.input.target) {
+        return Ok(refused("OAH_IMPACT_TARGET_INVALID"));
+    }
+    pin.verify_selection()?;
+    let answer = ProjectTools::new(runner).impact_query(
+        ctx,
+        &QueryRequest {
+            root: &root,
+            git: None,
+            target: &req.input.target,
+            offset: req.input.offset.unwrap_or(0),
+            group: req.input.group,
+        },
+    )?;
+    // A project opened while the tool ran makes this answer another project's.
+    if !ctx.session.holds_selection(held.selection, &req.project_id) {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    Ok(ImpactQueryDto {
+        project_id: req.project_id,
+        target: req.input.target,
+        state: Some(answer.reply.state),
+        refusal: answer.reply.refusal,
+        head: answer.reply.head,
+        map_commit: answer.reply.map.map(|map| map.commit),
+        query: answer.query,
     })
 }

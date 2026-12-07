@@ -4,6 +4,8 @@
     oah-project-tools --version
     oah-project-tools impact status  --root <absolute folder> [--git <absolute git executable>]
     oah-project-tools impact refresh --root <absolute folder> [--git <absolute git executable>]
+    oah-project-tools impact query   --root <absolute folder> --target <path|db_table:NAME|db_routine:NAME>
+                                     [--offset N] [--group confirmed|linked|possible] [--git <absolute git executable>]
     oah-project-tools jev wiki-status --root <absolute folder>
     oah-project-tools jev wiki-judge  --root <absolute folder>  # reads JSON on stdin
 
@@ -16,7 +18,8 @@ and a newline on standard output (the shape is `oah.project_tools_impact.Outcome
     70  an unexpected failure (error.code OAH_PROJECT_TOOLS_INTERNAL)
 
 `status` is read only. `refresh` builds the first map and afterwards updates it; a map that is already fresh is left
-untouched (performed is "none"). Both always run in app-selected mode: the folder is untrusted, git is pinned and
+untouched (performed is "none"). `query` is read only like `status` and adds one bounded page of the stored map's
+rows for one target under "query". All three always run in app-selected mode: the folder is untrusted, git is pinned and
 hardened, and nothing reaches the network.
 
 The Impact Map action reads nothing from standard input. Jev and wiki-index take bounded input on a pipe.
@@ -41,16 +44,18 @@ from oah import project_tools_impact as impact
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_INTERNAL = 0, 1, 69, 70
 GROUPS = {
-    "impact": ("status", "refresh"),
+    "impact": ("status", "refresh", "query"),
     "jev": ("status", "prepare", "enable", "disable", "key-state", "store-key", "delete-key", "prepare-test", "test",
             "wiki-status", "wiki-judge"),
     "wiki-index": ("status", "probe", "build", "search"),
 }
 OPTIONS = ("--root", "--git")
+QUERY_OPTIONS = ("--target", "--offset", "--group")  # impact query only
 OUTPUT_LIMIT = 1 << 18  # bytes of one answer
 STOP_SIGNALS = ("SIGTERM", "SIGHUP")  # how a caller ends a run on POSIX
 USAGE = ("usage: oah-project-tools --version | <impact|jev|wiki-index> <action> --root <absolute folder> "
-         "[--git <absolute git executable> (impact only)]")
+         "[--git <absolute git executable> (impact only)] "
+         "[--target <path|db_*:NAME> --offset N --group G (impact query only)]")
 
 
 class _Usage(Exception):
@@ -69,7 +74,8 @@ def _parse(args: Sequence[str]) -> tuple[str, str, dict[str, str]]:
     rest = list(args[2:])
     while rest:
         name = rest.pop(0)
-        if name not in OPTIONS or (name == "--git" and group != "impact"):
+        query = group == "impact" and args[1] == "query"
+        if (name not in OPTIONS and not (query and name in QUERY_OPTIONS)) or (name == "--git" and group != "impact"):
             raise _Usage("unknown option for this group")
         if name in options:
             raise _Usage(f"{name} was given twice")
@@ -78,6 +84,12 @@ def _parse(args: Sequence[str]) -> tuple[str, str, dict[str, str]]:
         options[name] = rest.pop(0)
     if "--root" not in options:
         raise _Usage("--root is required")
+    if group == "impact" and args[1] == "query":
+        if "--target" not in options:
+            raise _Usage("--target is required")
+        offset = options.get("--offset", "0")
+        if not offset.isascii() or not offset.isdigit():
+            raise _Usage("--offset needs a whole number")
     return group, args[1], options
 
 
@@ -174,8 +186,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             problem = _bundle_problem()
             if problem:
                 raise RuntimeError(problem)
-            operation = impact.status if action == "status" else impact.refresh
-            outcome = operation(root, selected=True, git=options.get("--git"))
+            if action == "query":
+                outcome = impact.query(root, target=options["--target"], offset=int(options.get("--offset", "0")),
+                                       group=options.get("--group"), selected=True, git=options.get("--git"))
+            else:
+                operation = impact.status if action == "status" else impact.refresh
+                outcome = operation(root, selected=True, git=options.get("--git"))
             code = EXIT_OK if outcome.ok else EXIT_REFUSED
         except Exception as exc:  # the caller still gets an answer in the contract's shape
             outcome = impact.failure(action, root, "OAH_PROJECT_TOOLS_INTERNAL", f"{type(exc).__name__}: {exc}")

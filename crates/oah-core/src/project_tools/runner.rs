@@ -11,7 +11,8 @@
 //!   app's own executable, or the copy a development build stages under a platform name. The app builds that
 //!   path itself. Never a project path, a configured command or a name looked up on `PATH`.
 //! - Version. `--version` must print exactly `oah-project-tools <VERSION>` before every action.
-//! - Arguments. `impact status|refresh --root <root> [--git <git>]` and nothing else. Paths go as native strings.
+//! - Arguments. `impact status|refresh --root <root> [--git <git>]`, and `impact query` with the same options plus
+//!   `--target <path|db_*:NAME> --offset <n> [--group <group>]`, and nothing else. Paths go as native strings.
 //! - Environment. Cleared, then only the variables of [`PASSED`] from the session's environment, `PATH` reduced
 //!   to its absolute entries outside the project (and only when no Git program is given), and `OAH_STATE_DIR`
 //!   resolved the way [`crate::paths::locate_project`] resolves it, so the tool writes the map where the Impact
@@ -36,7 +37,8 @@ use crate::paths::Env;
 use crate::proc::Output;
 use crate::proc::tree::{TreeError, TreeRun, run_tree, run_tree_input};
 use crate::tasks::{CancelToken, Progress, ProgressSink};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -123,6 +125,8 @@ pub enum ImpactAction {
     Status,
     /// Build the first map, or bring the stored one up to date.
     Refresh,
+    /// Read one bounded neighbourhood from the stored map. Changes nothing.
+    Query,
 }
 
 impl ImpactAction {
@@ -131,6 +135,7 @@ impl ImpactAction {
         match self {
             ImpactAction::Status => "status",
             ImpactAction::Refresh => "refresh",
+            ImpactAction::Query => "query",
         }
     }
 
@@ -139,6 +144,7 @@ impl ImpactAction {
         match self {
             ImpactAction::Status => "impact-status",
             ImpactAction::Refresh => "impact-refresh",
+            ImpactAction::Query => "impact-query",
         }
     }
 }
@@ -156,7 +162,7 @@ pub struct ImpactRequest<'a> {
 }
 
 /// Where a project's map stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MapState {
     Fresh,
@@ -191,7 +197,7 @@ pub struct MapSummary {
 }
 
 /// What an existing graph file is worth for the current commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphState {
     Absent,
@@ -430,6 +436,50 @@ impl ProjectTools {
         progress: &dyn ProgressSink,
         request: &ImpactRequest<'_>,
     ) -> Result<ImpactReply, RunnerError> {
+        self.impact_with(env, cancel, progress, request, &[])
+            .map(|(reply, _)| reply)
+    }
+
+    /// Reads one page of the stored map's rows for one target: a file relative to the project or a `db_*:` entity.
+    /// Read only, like a status; the tool's answer is checked like any other, then every value of its page.
+    pub fn impact_query(
+        &self,
+        ctx: &Ctx<'_>,
+        request: &QueryRequest<'_>,
+    ) -> Result<ImpactQueryReply, RunnerError> {
+        let offset = request.offset.to_string();
+        let mut extra = vec![
+            OsStr::new("--target"),
+            OsStr::new(request.target),
+            OsStr::new("--offset"),
+            OsStr::new(&offset),
+        ];
+        if let Some(group) = request.group {
+            extra.extend([OsStr::new("--group"), OsStr::new(group.word())]);
+        }
+        let (reply, output) = self.impact_with(
+            ctx.env,
+            ctx.cancel,
+            ctx.progress,
+            &ImpactRequest {
+                action: ImpactAction::Query,
+                root: request.root,
+                git: request.git,
+            },
+            &extra,
+        )?;
+        let query = read_query(&output, request, reply.refusal.is_some())?;
+        Ok(ImpactQueryReply { reply, query })
+    }
+
+    fn impact_with(
+        &self,
+        env: &Env,
+        cancel: &CancelToken,
+        progress: &dyn ProgressSink,
+        request: &ImpactRequest<'_>,
+        extra: &[&OsStr],
+    ) -> Result<(ImpactReply, Output), RunnerError> {
         let ImpactRequest { action, root, git } = *request;
         if !root.is_absolute() || git.is_some_and(|git| !git.is_absolute()) {
             return Err(RunnerError::Request);
@@ -464,8 +514,9 @@ impl ProjectTools {
         if let Some(git) = git {
             args.extend([OsStr::new("--git"), git.as_os_str()]);
         }
+        args.extend_from_slice(extra);
         let (deadline, changes) = match action {
-            ImpactAction::Status => (self.deadlines.status, false),
+            ImpactAction::Status | ImpactAction::Query => (self.deadlines.status, false),
             ImpactAction::Refresh => (self.deadlines.refresh, true),
         };
         let output = self
@@ -473,7 +524,7 @@ impl ProjectTools {
             .map_err(|error| RunnerError::from_run(error, changes))?;
         let reply = read_answer(action, root, &output)?;
         step(STEPS);
-        Ok(reply)
+        Ok((reply, output))
     }
 
     /// The folder of the installed tool, or `Unavailable` for any other path. Starts nothing.
@@ -651,7 +702,7 @@ fn read_answer(
         (true, false, Some(error)) if is_code(&error.code) => Some(error.code),
         _ => return Err(ReplyProblem::Outcome.into()),
     };
-    let changed_by_status = action == ImpactAction::Status
+    let changed_by_status = action != ImpactAction::Refresh
         && (answer.performed != Performed::None || answer.changed != 0);
     let commits = answer
         .head
@@ -703,6 +754,272 @@ fn is_commit_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One neighbourhood of the stored map
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The rows of one page, at most. The tool prints its own page size, which must not be larger.
+pub const QUERY_PAGE_MAX: u64 = 200;
+/// The longest query target, row path or entity, in characters.
+pub const QUERY_TARGET_MAX: usize = 1024;
+const QUERY_TEXT_MAX: usize = 400;
+const QUERY_NAMES_MAX: usize = 20;
+
+/// Which rows a page holds: confirmed bindings (pin, exec), links, or uncertain mentions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryGroup {
+    Confirmed,
+    Linked,
+    Possible,
+}
+
+impl QueryGroup {
+    fn word(self) -> &'static str {
+        match self {
+            QueryGroup::Confirmed => "confirmed",
+            QueryGroup::Linked => "linked",
+            QueryGroup::Possible => "possible",
+        }
+    }
+}
+
+/// One query: `root` as for [`ImpactRequest`], and a target that core checked before.
+#[derive(Debug, Clone, Copy)]
+pub struct QueryRequest<'a> {
+    pub root: &'a Path,
+    pub git: Option<&'a Path>,
+    pub target: &'a str,
+    pub offset: u64,
+    pub group: Option<QueryGroup>,
+}
+
+/// How strongly a row is bound to the target, in OAH's order: pin and exec are confirmed, link is a deterministic
+/// reference, mention is uncertain evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryBinding {
+    Pin,
+    Exec,
+    Link,
+    Mention,
+}
+
+/// The map layer a row comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryLayer {
+    Gates,
+    Lexical,
+    Db,
+    Wiki,
+    Graph,
+    Cochange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryTargetKind {
+    File,
+    DbTable,
+    DbRoutine,
+    DbGrant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryLayerState {
+    Available,
+    None,
+    Invalid,
+    Unavailable,
+}
+
+/// One row of a page. `source` is relative to the project; `entity` a `db_*:` name the detail refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QueryRow {
+    pub id: String,
+    pub binding: QueryBinding,
+    pub layer: QueryLayer,
+    pub kind: String,
+    pub source: String,
+    pub line: Option<u64>,
+    pub detail: String,
+    pub score: u64,
+    #[serde(default)]
+    pub entity: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct QueryCounts {
+    pub pin: u64,
+    pub exec: u64,
+    pub link: u64,
+    pub mention: u64,
+}
+
+/// A name the lexical layer did not search because too many files share it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QueryAmbiguous {
+    pub name: String,
+    pub files: u64,
+}
+
+/// Why the stored map does not answer as current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryMapReason {
+    Missing,
+    Unreadable,
+    OlderFormat,
+    /// Another OAH version or other settings made the map; it is not read until it is rebuilt.
+    ToolChanged,
+    DigestMismatch,
+    /// The map was made for another worktree; it is not read.
+    OtherWorktree,
+    /// The checkout moved on since the map was made; its rows still answer, labelled stale.
+    Changed,
+}
+
+/// What the answer covers, and what it could not.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QueryCoverage {
+    pub map: MapState,
+    #[serde(default)]
+    pub map_reason: Option<QueryMapReason>,
+    pub graph: GraphState,
+    pub gates: QueryLayerState,
+    pub gate_count: u64,
+    pub db: QueryLayerState,
+    pub history: u64,
+    pub ambiguous: Vec<QueryAmbiguous>,
+    pub ambiguous_total: u64,
+    pub excluded_total: u64,
+    pub sql_unparsed: u64,
+    pub complete: bool,
+}
+
+/// One checked page of a neighbourhood.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QueryResult {
+    /// The map's own spelling of the target.
+    pub target: String,
+    pub kind: QueryTargetKind,
+    /// Whether the map knows the target.
+    pub known: bool,
+    /// Why an entity is not known (`OAH_IMPACT_UNKNOWN_ENTITY`, `OAH_IMPACT_DB_UNAVAILABLE`).
+    pub refusal: Option<String>,
+    pub file_kind: Option<String>,
+    /// Distinct rows in every group, and in the asked group.
+    pub total: u64,
+    pub matched: u64,
+    pub offset: u64,
+    pub page: u64,
+    pub group: Option<QueryGroup>,
+    pub counts: QueryCounts,
+    pub layers: BTreeMap<QueryLayer, u64>,
+    pub rows: Vec<QueryRow>,
+    pub coverage: QueryCoverage,
+}
+
+/// A query's reply: the checked answer, and its page when the tool did not refuse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactQueryReply {
+    pub reply: ImpactReply,
+    pub query: Option<QueryResult>,
+}
+
+/// Text that may be shown: at most `limit` characters, none of them a control character.
+fn shown_text(text: &str, limit: usize) -> bool {
+    text.chars().count() <= limit && !text.chars().any(char::is_control)
+}
+
+/// A path relative to the project, as the map writes it: never absolute and never above the project.
+fn relative_path(path: &str) -> bool {
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    !path.is_empty()
+        && shown_text(path, QUERY_TARGET_MAX)
+        && !path.starts_with(['/', '\\'])
+        && !drive
+        && !path.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// A `db_table:`, `db_routine:` or `db_grant:` entity.
+fn entity_name(text: &str) -> bool {
+    ["db_table:", "db_routine:", "db_grant:"]
+        .iter()
+        .any(|prefix| {
+            text.strip_prefix(prefix)
+                .is_some_and(|name| !name.trim().is_empty())
+        })
+        && shown_text(text, QUERY_TARGET_MAX)
+}
+
+/// A file kind word such as `code`, `migration` or `gate`.
+fn kind_word(word: &str) -> bool {
+    (1..=32).contains(&word.len())
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+}
+
+fn read_query(
+    output: &Output,
+    request: &QueryRequest<'_>,
+    refused: bool,
+) -> Result<Option<QueryResult>, RunnerError> {
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|_| ReplyProblem::Malformed)?;
+    let value = document
+        .get("query")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if value.is_null() {
+        return match refused {
+            true => Ok(None),
+            false => Err(ReplyProblem::Malformed.into()),
+        };
+    }
+    let query = QueryResult::deserialize(value).map_err(|_| ReplyProblem::Malformed)?;
+    let target_ok = match query.kind {
+        QueryTargetKind::File => relative_path(&query.target),
+        _ => entity_name(&query.target),
+    };
+    let rows_ok = query.rows.iter().all(|row| {
+        shown_text(&row.id, QUERY_TARGET_MAX + 64)
+            && kind_word(&row.kind)
+            && relative_path(&row.source)
+            && shown_text(&row.detail, QUERY_TEXT_MAX)
+            && row.entity.as_deref().is_none_or(entity_name)
+    });
+    let mut ids = std::collections::BTreeSet::new();
+    let unique = query.rows.iter().all(|row| ids.insert(row.id.as_str()));
+    let names_ok = query.coverage.ambiguous.len() <= QUERY_NAMES_MAX
+        && query
+            .coverage
+            .ambiguous
+            .iter()
+            .all(|item| shown_text(&item.name, QUERY_TEXT_MAX));
+    let counted = query.counts.pin + query.counts.exec + query.counts.link + query.counts.mention;
+    if !target_ok
+        || !rows_ok
+        || !unique
+        || !names_ok
+        || query.offset != request.offset
+        || query.group != request.group
+        || query.page == 0
+        || query.page > QUERY_PAGE_MAX
+        || query.rows.len() as u64 > query.page
+        || query.matched > query.total
+        || counted != query.total
+        || !query.refusal.as_deref().is_none_or(is_code)
+        || !query.file_kind.as_deref().is_none_or(kind_word)
+    {
+        return Err(ReplyProblem::Value.into());
+    }
+    Ok(Some(query))
 }
 
 /// A branch name that can be shown: not empty, not overlong, and without control characters.

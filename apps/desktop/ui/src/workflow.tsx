@@ -26,6 +26,7 @@ import { ProjectWikiIndex } from "./project-wiki-index";
 import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project-tools-settings";
 import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
 import { ImpactMapActions, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
+import { ImpactExplorer } from "./project-explorer";
 import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
 import { ProjectWikiImport, useWikiConfirmed } from "./project-wiki-import";
 import type { ProjectSetup } from "./projectSetup";
@@ -1213,6 +1214,9 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
         </div>
       ) : tools.checking ? (
         <p className="muted">{t("Checking the project tools…")}</p>
+      ) : null}
+      {tools.value?.tools.some((tool) => tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state)) ? (
+        <ImpactExplorer key={projectId} transport={transport} projectId={projectId} projectName={projectName} runs={mapRuns} />
       ) : null}
       </details>
     </section>

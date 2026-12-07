@@ -7,7 +7,7 @@
 
 use crate::error::ErrorDto;
 use crate::project_tools::wiki::{
-    ApplyItem, CopyBlocked, LinkNote, WikiCandidate, WikiSearchHit, WikiSkip,
+    ApplyItem, CopyBlocked, LinkNote, WikiCandidate, WikiNote, WikiSearchHit, WikiSkip,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,25 @@ pub struct WikiSearchReq {
     pub query: String,
     #[serde(default)]
     pub max_hits: Option<usize>,
+}
+
+/// `project_wiki_note`'s input: one note of the wiki folder. Without `dir` the wiki folder in use is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WikiNoteReq {
+    /// The folder the settings name or one of the folders the overview lists.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Relative to the wiki folder, written with `/`, ending in `.md`.
+    pub note: String,
+}
+
+/// `project_wiki_note`: the note as bounded plain text, the links it makes and the notes that link to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WikiNoteDto {
+    pub project_id: String,
+    #[serde(flatten)]
+    pub note: WikiNote,
 }
 
 /// `[wiki] dir` as the settings file has it.

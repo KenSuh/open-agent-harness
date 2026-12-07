@@ -28,8 +28,8 @@ mod trending;
 
 pub use crate::project_tools::wiki_actions::{
     WIKI_APPLY, project_wiki_apply, project_wiki_import, project_wiki_import_with_runner,
-    project_wiki_overview, project_wiki_plan, project_wiki_search, run_project_wiki_import,
-    wiki_apply_key, wiki_import_key,
+    project_wiki_note, project_wiki_overview, project_wiki_plan, project_wiki_search,
+    run_project_wiki_import, wiki_apply_key, wiki_import_key,
 };
 pub use crate::workflow::{
     preset_apply, project_tools_apply, project_tools_apply_in, project_tools_plan,
@@ -46,7 +46,7 @@ pub use doctor::{
     Doctor, doctor, doctor_exit, doctor_project_commands, doctor_project_commands_with,
     doctor_with, doctor_with_options,
 };
-pub use impact_map::{impact_map_key, run_impact_map};
+pub use impact_map::{impact_map_key, project_impact_query, run_impact_map};
 pub use installed::skills_installed;
 pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,

@@ -20,7 +20,7 @@
 
 use super::wiki::{
     self, ApplyItem, CopyAction, FileAction, ItemStatus, SetupMode, WikiCopyPlan, WikiCopyRequest,
-    WikiError, WikiSearchRequest, WikiSetupPlan, WikiSetupRequest,
+    WikiError, WikiNoteRequest, WikiSearchRequest, WikiSetupPlan, WikiSetupRequest,
 };
 use crate::app::Ctx;
 use crate::config::{
@@ -31,10 +31,10 @@ use crate::dto::{
     Empty, ProjectWikiDto, SignInDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
     WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
     WikiImportDto, WikiImportJevAvailability, WikiImportReply, WikiImportReq, WikiImportRunDto,
-    WikiImportRunReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto,
-    WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
-    WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
-    WorkflowProjectReq, rfc3339_utc,
+    WikiImportRunReq, WikiNoteDto, WikiNoteReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode,
+    WikiProblemDto, WikiSearchDto, WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto,
+    WikiSettingValue, WikiSettingsPlanDto, WikiSettingsResultDto, WikiSettingsState, WikiTargetDto,
+    WikiTargetState, WikiUpgradeDto, WorkflowProjectReq, rfc3339_utc,
 };
 use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
@@ -734,10 +734,49 @@ fn apply_guarded(
 /// Searches the Markdown text of the wiki folder: the folder in use, or the named one when it is the folder the
 /// settings name or one that was found. Reads only, within the bounds of [`wiki::search`].
 pub fn search_at(scope: &WikiScope, request: &WikiSearchReq) -> Result<WikiSearchDto, Error> {
+    let dir = read_dir_at(scope, &request.dir)?;
+    let found = wiki::search(
+        &scope.pin,
+        &WikiSearchRequest {
+            dir,
+            query: request.query.clone(),
+            max_hits: request.max_hits,
+        },
+    )?;
+    Ok(WikiSearchDto {
+        project_id: scope.project_id.clone(),
+        dir: found.dir,
+        hits: found.hits,
+        truncated: found.truncated,
+        files_searched: found.files_searched,
+        skipped: found.skipped,
+        skipped_total: found.skipped_total,
+    })
+}
+
+/// One note of the wiki folder and its bounded neighbourhood: the same folder rule as [`search_at`].
+pub fn note_at(scope: &WikiScope, request: &WikiNoteReq) -> Result<WikiNoteDto, Error> {
+    let dir = read_dir_at(scope, &request.dir)?;
+    let note = wiki::note(
+        &scope.pin,
+        &WikiNoteRequest {
+            dir,
+            note: request.note.clone(),
+        },
+    )?;
+    Ok(WikiNoteDto {
+        project_id: scope.project_id.clone(),
+        note,
+    })
+}
+
+/// The folder a read uses: the one named when it is the configured folder or one that was found, else the folder
+/// in use. A wiki that a setup would still create is missing.
+fn read_dir_at(scope: &WikiScope, dir: &Option<String>) -> Result<String, Error> {
     let configured = || -> Result<Option<String>, Error> {
         Ok(configured_dir(&plan_tools_save(&scope.binding(), &[])?))
     };
-    let dir = match &request.dir {
+    Ok(match dir {
         Some(dir) => {
             // An unreadable settings file does not stop a search in a folder that was found.
             if configured().ok().flatten().as_deref() != Some(dir.as_str()) {
@@ -759,23 +798,6 @@ pub fn search_at(scope: &WikiScope, request: &WikiSearchReq) -> Result<WikiSearc
             }
             plan.dir
         }
-    };
-    let found = wiki::search(
-        &scope.pin,
-        &WikiSearchRequest {
-            dir,
-            query: request.query.clone(),
-            max_hits: request.max_hits,
-        },
-    )?;
-    Ok(WikiSearchDto {
-        project_id: scope.project_id.clone(),
-        dir: found.dir,
-        hits: found.hits,
-        truncated: found.truncated,
-        files_searched: found.files_searched,
-        skipped: found.skipped,
-        skipped_total: found.skipped_total,
     })
 }
 
@@ -875,6 +897,15 @@ pub fn project_wiki_apply(
         ctx.session.publish_project(stamp, read);
     }
     Ok(applied.dto)
+}
+
+/// `project_wiki_note`: [`note_at`] for the open project.
+pub fn project_wiki_note(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiNoteReq>,
+) -> Result<WikiNoteDto, Error> {
+    let (_, scope) = open_scope(ctx, &req.project_id)?;
+    note_at(&scope, &req.input)
 }
 
 /// `project_wiki_search`: [`search_at`] for the open project.

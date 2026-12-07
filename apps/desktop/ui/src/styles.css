@@ -1512,6 +1512,361 @@ button[aria-disabled="true"] {
   color: var(--muted);
 }
 
+/* Project explorer: the focal item above its relations, grouped and scrollable. One column at every width, so a
+   narrow window keeps the same order; the picture is decorative and every relation is a button in a list. */
+.explorer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.impact-explorer {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.wiki-explorer {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.explorer h4,
+.explorer h5,
+.explorer h6,
+.explorer p {
+  margin: 0;
+}
+
+.explorer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.explorer-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-width: 560px;
+}
+
+.explorer-ask label,
+.explorer-filter label {
+  font-weight: 600;
+}
+
+.explorer input[type="text"],
+.explorer input[type="search"],
+.explorer select {
+  flex: 1 1 200px;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 10px;
+}
+
+.explorer-status:empty {
+  display: none;
+}
+
+.explorer-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.explorer-trail li + li::before {
+  content: "›";
+  margin-right: 6px;
+}
+
+.explorer-problem {
+  display: grid;
+  gap: 6px;
+}
+
+.explorer-focal {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.explorer-focal h6 {
+  font-size: 1.05em;
+}
+
+.explorer-text {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.92em;
+}
+
+.explorer-glyph {
+  width: 100%;
+  max-width: 360px;
+  height: auto;
+}
+
+.glyph-edge {
+  stroke-width: 1.5;
+}
+
+.glyph-edge.glyph-uncertain,
+.glyph-edge.glyph-broken {
+  stroke-dasharray: 4 3;
+}
+
+.glyph-confirmed {
+  stroke: var(--good);
+  fill: var(--good);
+}
+
+.glyph-linked {
+  stroke: var(--accent);
+  fill: var(--accent);
+}
+
+.glyph-uncertain {
+  stroke: var(--muted);
+  fill: var(--surface);
+}
+
+.glyph-broken {
+  stroke: var(--danger);
+  fill: var(--surface);
+}
+
+.glyph-node.glyph-uncertain,
+.glyph-node.glyph-broken {
+  stroke-width: 1.5;
+}
+
+.glyph-focal {
+  fill: var(--accent);
+}
+
+.glyph-more {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.explorer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend-mark {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border: 1.5px solid;
+  border-radius: 50%;
+}
+
+.legend-mark.glyph-confirmed {
+  border-color: var(--good);
+  background: var(--good);
+}
+
+.legend-mark.glyph-linked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.legend-mark.glyph-uncertain {
+  border-style: dashed;
+  border-color: var(--muted);
+}
+
+.legend-mark.glyph-broken {
+  border-style: dashed;
+  border-color: var(--danger);
+}
+
+.explorer-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.explorer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.explorer-filter {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 200px;
+  max-width: 360px;
+}
+
+.explorer-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.explorer-group h6 {
+  font-size: 0.92em;
+}
+
+.explorer-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--border);
+}
+
+.explorer-group[data-tone="confirmed"] {
+  border-left-color: var(--good);
+}
+
+.explorer-group[data-tone="linked"] {
+  border-left-color: var(--accent);
+}
+
+.explorer-group[data-tone="uncertain"] {
+  border-left-style: dashed;
+  border-left-color: var(--muted);
+}
+
+.explorer-group[data-tone="broken"] {
+  border-left-style: dashed;
+  border-left-color: var(--danger);
+}
+
+.explorer-items {
+  display: grid;
+  gap: 2px;
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.explorer-items > li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
+.explorer-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+  background: transparent;
+}
+
+.explorer-item:hover,
+.explorer-items > li[data-selected] > .explorer-item {
+  border-color: var(--accent);
+}
+
+.explorer-card {
+  display: grid;
+  gap: 6px;
+  margin: 2px 0 6px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+
+.explorer-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0;
+}
+
+.explorer-facts dt {
+  font-weight: 600;
+}
+
+.explorer-facts dd {
+  margin: 0;
+}
+
+.explorer-badge {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.85em;
+}
+
+.explorer-badge[data-binding="pin"],
+.explorer-badge[data-binding="exec"] {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.explorer-badge[data-binding="mention"] {
+  border-style: dashed;
+}
+
+.explorer-candidates {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.explorer-coverage-list summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.explorer-coverage-list[data-complete="false"] summary {
+  color: var(--text);
+}
+
+.wiki-hit-open {
+  padding: 0 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .explorer-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

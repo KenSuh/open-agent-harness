@@ -73,6 +73,7 @@ interface Scenario {
   pluginChecks?: "answer" | "hold" | "fail";
   wiki?: "ready" | "choose";
   wikiImport?: "finish" | "hold";
+  impactQuery?: "fresh" | "tool-changed";
 }
 
 const importOpen: Step[] = [...toTools, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
@@ -90,6 +91,46 @@ const SCENARIOS: Record<string, Scenario> = {
     opened: true,
     steps: [...toTools, press("#project-wiki-open"), fill("#project-wiki-query", "출시"), shown(".wiki-search-status")],
     focus: ".wiki-panel",
+  },
+  "wiki-note": {
+    opened: true,
+    steps: [
+      ...toTools, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
+      press(/2026-출시-계획\.md/, ".wiki-explorer .explorer-item"), press(".wiki-explorer .explorer-card .tool-save"),
+      shown('.wiki-explorer .explorer-focal[data-note="결정/2026-출시-계획.md"]'), press(/회의록/, ".wiki-explorer .explorer-item"),
+    ],
+    focus: ".wiki-explorer",
+  },
+  "wiki-note-hub": {
+    opened: true,
+    steps: [
+      ...toTools, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
+      press(/허브\.md/, ".wiki-explorer .explorer-item"), press(".wiki-explorer .explorer-card .tool-save"),
+      shown('.wiki-explorer .explorer-focal[data-note="허브.md"]'),
+    ],
+    focus: ".wiki-explorer",
+  },
+  "impact-file": {
+    opened: true,
+    steps: [
+      ...toTools, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer .explorer-focal"),
+      press('.impact-explorer .explorer-group[data-tone="linked"] .explorer-item'),
+    ],
+    focus: ".impact-explorer",
+  },
+  "impact-table": {
+    opened: true,
+    steps: [
+      ...toTools, fill('.impact-explorer input[type="text"]', "db_table:orders"), shown(".impact-explorer .explorer-focal"),
+      press('.impact-explorer .explorer-group[data-tone="uncertain"] .explorer-item'),
+    ],
+    focus: ".impact-explorer",
+  },
+  "impact-stale": {
+    opened: true,
+    impactQuery: "tool-changed",
+    steps: [...toTools, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer [data-reason]")],
+    focus: ".impact-explorer",
   },
   "wiki-index": {
     opened: true,
@@ -249,6 +290,7 @@ async function run(): Promise<void> {
           pluginChecks: scenario.pluginChecks,
           wiki: scenario.wiki,
           wikiImport: scenario.wikiImport,
+          impactQuery: scenario.impactQuery,
           theme,
           language,
         })}

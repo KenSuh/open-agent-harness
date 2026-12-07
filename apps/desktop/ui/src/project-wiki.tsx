@@ -19,6 +19,7 @@ import type {
   WikiSkipReason,
 } from "./contract";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
+import { WikiNoteExplorer } from "./project-explorer";
 import { showValue } from "./project-tools-settings";
 import { toErrorDto, type Transport } from "./transport/types";
 
@@ -660,11 +661,14 @@ function SearchView({
   search,
   onQuery,
   onSubmit,
+  onOpen,
 }: {
   dir: string;
   search: SearchState;
   onQuery: (query: string) => void;
   onSubmit: () => void;
+  /** Opens a note of `dir` in the note explorer. */
+  onOpen: (note: string) => void;
 }) {
   const t = useT();
   const { result } = search;
@@ -696,6 +700,11 @@ function SearchView({
           {t("Looks through the Markdown files on this computer. Nothing is sent anywhere and no index is made.")}
         </span>
       </form>
+      <div className="tool-settings-actions">
+        <button type="button" onClick={() => onOpen("index.md")}>
+          {rich(t("Open {path}"), { path: <code translate="no">index.md</code> })}
+        </button>
+      </div>
       <p className="wiki-search-status" role="status">
         {search.busy
           ? t("Searching…")
@@ -721,9 +730,17 @@ function SearchView({
           {result.hits.map((hit) => (
             <li key={hit.file + ":" + String(hit.line)}>
               <span>
-                <code translate="no">
-                  {hit.file}:{hit.line}
-                </code>
+                {hit.file.toLowerCase().endsWith(".md") ? (
+                  <button type="button" className="wiki-hit-open" onClick={() => onOpen(hit.file)}>
+                    <code translate="no">
+                      {hit.file}:{hit.line}
+                    </code>
+                  </button>
+                ) : (
+                  <code translate="no">
+                    {hit.file}:{hit.line}
+                  </code>
+                )}
                 {hit.heading ? <span className="muted"> {t("under “{heading}”", { heading: hit.heading })}</span> : null}
               </span>
               <span className="wiki-hit-context">{hit.context}</span>
@@ -807,6 +824,8 @@ export function ProjectWikiPanel({
   const t = useT();
   const [state, setState] = useState<PanelState>(INITIAL);
   const [search, setSearch] = useState<SearchState>(NO_SEARCH);
+  /** The note open in the explorer, for the wiki folder it was opened from. */
+  const [reading, setReading] = useState<{ dir: string; note: string } | null>(null);
   const step = useRef(0);
   const searchStep = useRef(0);
   const panel = useRef<HTMLElement>(null);
@@ -1137,12 +1156,22 @@ export function ProjectWikiPanel({
           </button>
         ) : null}
       </div>
-      {showOverview && searchDir !== null ? (
+      {showOverview && searchDir !== null && reading?.dir === searchDir ? (
+        <WikiNoteExplorer
+          key={searchDir}
+          transport={transport}
+          projectId={projectId}
+          dir={searchDir}
+          note={reading.note}
+          onClose={() => setReading(null)}
+        />
+      ) : showOverview && searchDir !== null ? (
         <SearchView
           dir={searchDir}
           search={search}
           onQuery={(query) => setSearch((now) => ({ ...now, query, note: null }))}
           onSubmit={() => void runSearch()}
+          onOpen={(note) => setReading({ dir: searchDir, note })}
         />
       ) : null}
       <div className="tool-settings-actions">

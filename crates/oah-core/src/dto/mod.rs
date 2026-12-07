@@ -44,7 +44,7 @@ pub use discovery::{
 };
 pub use impact_map::{
     ImpactGraphState, ImpactGraphSummaryDto, ImpactMapAction, ImpactMapRunDto, ImpactMapRunReq,
-    ImpactMapSummaryDto,
+    ImpactMapSummaryDto, ImpactQueryDto, ImpactQueryReq,
 };
 pub use notice::{NoticeDto, NoticeLevel};
 pub use plan::{ApplyReportDto, BasisDto, ChangePlanDto, ItemResultDto, PlanItemDto};
@@ -71,8 +71,8 @@ pub use skills::{
 pub use task::{Progress, TaskCancelReq, TaskEvent, TaskId, TaskSnapshotDto, TaskState};
 pub use wiki::{
     ProjectWikiDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq, WikiBackupDto,
-    WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction, WikiPlanDto,
-    WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto, WikiSearchReq,
+    WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction, WikiNoteDto, WikiNoteReq,
+    WikiPlanDto, WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto, WikiSearchReq,
     WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
     WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
 };

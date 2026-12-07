@@ -986,3 +986,91 @@ mod with_a_tool {
         assert!(!stand.bin("ran").exists());
     }
 }
+
+fn query_answer(root: &Path) -> Value {
+    let mut document = answer("query", root);
+    document["query"] = json!({
+        "target": "src/app.py", "kind": "file", "known": true, "refusal": null, "file_kind": "code",
+        "total": 2, "matched": 2, "offset": 0, "page": 50, "group": null,
+        "counts": {"pin": 1, "exec": 0, "link": 0, "mention": 1},
+        "layers": {"gates": 1, "lexical": 1},
+        "rows": [
+            {"id": "pin|gates|GATES.md|3", "binding": "pin", "layer": "gates", "kind": "gate", "source": "GATES.md",
+             "line": 3, "detail": "G1 check", "score": 0, "entity": null},
+            {"id": "mention|lexical|문서/안내.md|1", "binding": "mention", "layer": "lexical", "kind": "doc",
+             "source": "문서/안내.md", "line": 1, "detail": "stem", "score": 1, "entity": "db_table:orders"},
+        ],
+        "coverage": {"map": "fresh", "map_reason": null, "graph": "absent", "gates": "available", "gate_count": 1, "db": "unavailable",
+                     "history": 3, "ambiguous": [{"name": "app", "files": 40}], "ambiguous_total": 1,
+                     "excluded_total": 0, "sql_unparsed": 0, "complete": false},
+    });
+    document
+}
+
+fn query_request(root: &Path) -> QueryRequest<'_> {
+    QueryRequest {
+        root,
+        git: None,
+        target: "src/app.py",
+        offset: 0,
+        group: None,
+    }
+}
+
+#[test]
+fn a_query_page_becomes_checked_rows_and_bad_values_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let document = query_answer(dir.path());
+    let output = printed(0, &document);
+    let page = read_query(&output, &query_request(dir.path()), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.rows.len(), 2);
+    assert_eq!(page.rows[1].source, "문서/안내.md");
+    assert_eq!(page.coverage.gates, QueryLayerState::Available);
+    // The base answer of a query is checked like a status: read only, this action, this folder.
+    assert!(read_answer(ImpactAction::Query, dir.path(), &output).is_ok());
+
+    let broken: [(&str, Value); 9] = [
+        ("/rows/0/source", json!("/etc/passwd")),
+        ("/rows/0/source", json!("../outside.py")),
+        ("/rows/0/source", json!("C:/x.py")),
+        ("/rows/0/detail", json!("bad\u{0007}text")),
+        ("/rows/1/id", json!("pin|gates|GATES.md|3")),
+        ("/rows/0/entity", json!("orders")),
+        ("/offset", json!(50)),
+        ("/total", json!(5)),
+        ("/refusal", json!("not a code")),
+    ];
+    for (pointer, value) in broken {
+        let mut wrong = document.clone();
+        *wrong["query"].pointer_mut(pointer).unwrap() = value;
+        assert!(
+            matches!(
+                read_query(&printed(0, &wrong), &query_request(dir.path()), false),
+                Err(RunnerError::Reply(ReplyProblem::Value))
+            ),
+            "{pointer}"
+        );
+    }
+    let mut asked_other_group = query_request(dir.path());
+    asked_other_group.group = Some(QueryGroup::Possible);
+    assert!(read_query(&output, &asked_other_group, false).is_err());
+
+    // A refusal carries no page; an answer without one when nothing was refused is malformed.
+    let mut refused = document.clone();
+    refused["query"] = Value::Null;
+    assert_eq!(
+        read_query(&printed(69, &refused), &query_request(dir.path()), true).unwrap(),
+        None
+    );
+    assert!(read_query(&printed(0, &refused), &query_request(dir.path()), false).is_err());
+
+    // A query that reports a change is not a query.
+    let mut changed = document;
+    changed["performed"] = json!("refreshed");
+    assert!(matches!(
+        read_answer(ImpactAction::Query, dir.path(), &printed(0, &changed)),
+        Err(RunnerError::Reply(ReplyProblem::Value))
+    ));
+}

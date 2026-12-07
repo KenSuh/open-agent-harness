@@ -39,6 +39,8 @@ import type {
   WikiPlanDto,
   WikiSearchDto,
   WikiSearchReq,
+  WikiNoteReq,
+  ImpactQueryReq,
   WikiIndexInput,
   WikiIndexReply,
   WikiImportInput,
@@ -73,6 +75,7 @@ import wikiApplyDone from "../../../../../crates/oah-core/tests/dto_samples/wiki
 import wikiApplyStopped from "../../../../../crates/oah-core/tests/dto_samples/wiki/apply_stopped.json";
 import wikiApplySettingsStale from "../../../../../crates/oah-core/tests/dto_samples/wiki/apply_settings_stale.json";
 import wikiSearch from "../../../../../crates/oah-core/tests/dto_samples/wiki/search.json";
+import { sampleImpactQuery, sampleWikiNote } from "./explorerSamples";
 
 /** The shared Team Workflow samples (crates/oah-core/tests/dto_samples/workflow), byte-compared by core's own test. */
 export const sampleWorkflow = {
@@ -311,6 +314,9 @@ export interface FakeTransport extends Transport {
   wikiPlanRequests: WorkflowProjectReq<WikiActionReq>[];
   wikiApplyRequests: WorkflowProjectReq<WikiApplyReq>[];
   wikiSearchRequests: WorkflowProjectReq<WikiSearchReq>[];
+  /** Every `project_wiki_note` and `project_impact_query` request, in order. */
+  wikiNoteRequests: WorkflowProjectReq<WikiNoteReq>[];
+  impactQueryRequests: WorkflowProjectReq<ImpactQueryReq>[];
   /** Every `project_wiki_import` request, in order. */
   wikiImportRequests: WorkflowProjectReq<WikiImportInput>[];
   /** Every `start_project_wiki_import` request, in order. */
@@ -723,6 +729,8 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     wikiPlanRequests: [],
     wikiApplyRequests: [],
     wikiSearchRequests: [],
+    wikiNoteRequests: [],
+    impactQueryRequests: [],
     async projectWikiOverview(req) {
       fake.calls.push("project_wiki_overview");
       // Like core: the answer names the project the request named.
@@ -759,6 +767,16 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       return `wiki-import-${importRunSinks.length}`;
     },
     emitWikiImportRun: (event, index = importRunSinks.length - 1) => importRunSinks[index]?.(event),
+    async projectWikiNote(req) {
+      fake.calls.push("project_wiki_note");
+      fake.wikiNoteRequests.push(req);
+      return fake.override.projectWikiNote ? fake.override.projectWikiNote(req) : sampleWikiNote(req.project_id, req.input.note);
+    },
+    async projectImpactQuery(req) {
+      fake.calls.push("project_impact_query");
+      fake.impactQueryRequests.push(req);
+      return fake.override.projectImpactQuery ? fake.override.projectImpactQuery(req) : sampleImpactQuery(req.project_id, req.input);
+    },
     async projectWikiSearch(req) {
       fake.calls.push("project_wiki_search");
       fake.wikiSearchRequests.push(req);
