@@ -329,8 +329,7 @@ fn title_of(text: &str) -> Option<String> {
 /// The note's text for a plain-text reader: control characters other than line breaks and tabs become spaces.
 fn plain(text: &str) -> (String, bool) {
     let mut out = String::new();
-    let mut count = 0;
-    for c in text.chars() {
+    for (count, c) in text.chars().enumerate() {
         if count == NOTE_CHARS_MAX {
             return (out, true);
         }
@@ -339,7 +338,6 @@ fn plain(text: &str) -> (String, bool) {
         } else {
             c
         });
-        count += 1;
     }
     (out, false)
 }
