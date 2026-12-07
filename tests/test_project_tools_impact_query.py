@@ -55,7 +55,7 @@ class QueryTest(unittest.TestCase):
         self.assertNotEqual(self.query("src/util.py").query["map_id"], seen.query["map_id"])
         table = self.query("db_table:ORDERS")
         rows = table.query["rows"]
-        self.assertEqual((table.query["target"], table.query["kind"]), ("db_table:orders", "db_table"))
+        self.assertEqual((table.query["target"], table.query["kind"]), ("db_table:orders", "db-table"))
         self.assertTrue({"src/repo.py", "db/001_init.sql"} <= {row["source"] for row in rows})
         self.assertTrue(all(row["binding"] == "link" for row in rows))
         # The foreign key's detail names the next entity to explore.
@@ -102,6 +102,24 @@ class QueryTest(unittest.TestCase):
         self.assertNotEqual(identity(), calls)
         graph.unlink()
         self.assertEqual(identity(), plain)
+
+    def test_every_database_target_answers_with_the_wire_spelling_of_its_kind(self):
+        # The desktop bridge and screen read db-table, db-routine and db-grant; target keeps its db_*: prefix.
+        wire = {"db_table:orders": "db-table", "db_routine:missing_proc": "db-routine",
+                "db_grant:missing_role": "db-grant"}
+
+        def answers() -> dict:
+            return {target: self.query(target).query for target in wire}
+
+        for target, answer in answers().items():  # no map yet
+            self.assertEqual((answer["target"], answer["kind"], answer["known"], answer["coverage"]["map"]),
+                             (target, wire[target], False, "missing"))
+        impact.refresh(str(self.repo), selected=True)
+        for target, answer in answers().items():
+            known = target == "db_table:orders"
+            self.assertEqual((answer["target"], answer["kind"], answer["known"], answer["refusal"]),
+                             (target, wire[target], known, None if known else "OAH_IMPACT_UNKNOWN_ENTITY"))
+        self.assertEqual(self.query("src/util.py").query["kind"], "file")
 
     def test_an_unknown_entity_or_file_is_not_known_and_the_answer_says_why(self):
         impact.refresh(str(self.repo), selected=True)

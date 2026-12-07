@@ -469,7 +469,8 @@ def neighborhood(data: Mapping | None, request: QueryRequest, *, settings: Mappi
     refusal = None
     rows: list[query_module.Row] = []
     if entity:
-        target, kind, file_kind = entity, entity.split(":", 1)[0], None
+        # The wire word of the bridge and the screen is db-table/db-routine/db-grant; target keeps its db_*: prefix.
+        target, kind, file_kind = entity, entity.split(":", 1)[0].replace("_", "-"), None
         if data is not None:
             try:
                 rows = query_module.query(data, [entity], settings=settings)
