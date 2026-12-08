@@ -85,6 +85,9 @@
 
 ## 번들 스킬 (`skills/` 에 그대로 포함)
 
+Orca는 독립 스킬 이름을 `orca-computer-use`로 변경했다. OAH에서는 `oah skills install computer-use`로
+설치하며, `[skills]` 선택 규칙과 제외 목록에서 두 이름을 모두 사용할 수 있다.
+
 | 이름 | 출처 | 고정 커밋 | 라이선스 | 판정 | 설치 |
 |---|---|---|---|---|---|
 | `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |

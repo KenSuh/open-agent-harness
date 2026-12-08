@@ -93,6 +93,9 @@ For the same skill name, `oah` uses the first copy it finds:
 
 ## Bundled skills (vendored under `skills/`)
 
+Orca renamed the standalone skill to `orca-computer-use`. OAH installs it with `oah skills install computer-use`
+and accepts either name in `[skills]` selection rules and exclusions.
+
 | Name | Source | Pinned commit | License | Verdict | Install |
 |---|---|---|---|---|---|
 | `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |
