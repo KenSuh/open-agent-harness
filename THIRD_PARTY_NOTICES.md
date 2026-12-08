@@ -142,12 +142,12 @@ load and privacy checks pass.
 
 | Skill | Upstream (path at the pinned commit) | Commit | License | Copyright | Files kept |
 |---|---|---|---|---|---|
-| `computer-use` | [stablyai/orca](https://github.com/stablyai/orca) `skills/computer-use` | `a0cd1644f320f1327f7495650a816111b495f3cd` | MIT | Lovecast Inc. | `LICENSE` |
-| `orca-cli` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orca-cli` | `a0cd1644f320f1327f7495650a816111b495f3cd` | MIT | Lovecast Inc. | `LICENSE` |
-| `orchestration` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orchestration` | `a0cd1644f320f1327f7495650a816111b495f3cd` | MIT | Lovecast Inc. | `LICENSE` |
-| `typesafe-ai` | [typesafe-ai/skills](https://github.com/typesafe-ai/skills) `skills/typesafe-ai` | `65a39f393687675ce170e6094757de20370365b9` | MIT | TypeSafe AI | `LICENSE` |
-| `skill-creator` | [anthropics/skills](https://github.com/anthropics/skills) `skills/skill-creator` | `dbd4588f9e1033efb41dad4bef2f7947c8993d44` | Apache-2.0 | not stated in the license file | `LICENSE.txt` |
-| `mattpocock-skills` | [mattpocock/skills](https://github.com/mattpocock/skills) `skills` | `49dd158d1076134a641b33efb035946536778336` | MIT | Matt Pocock | `LICENSE` |
+| `computer-use` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orca-computer-use` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
+| `orca-cli` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orca-cli` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
+| `orchestration` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orchestration` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
+| `typesafe-ai` | [typesafe-ai/skills](https://github.com/typesafe-ai/skills) `skills/typesafe-ai` | `302eea662c54bca6730873fe245bec1d69ebc23d` | MIT | TypeSafe AI | `LICENSE` |
+| `skill-creator` | [anthropics/skills](https://github.com/anthropics/skills) `skills/skill-creator` | `c82f95bc9d46711013adb11f692bcd915f559ce0` | Apache-2.0 | not stated in the license file | `LICENSE.txt` |
+| `mattpocock-skills` | [mattpocock/skills](https://github.com/mattpocock/skills) `skills` | `b2fb44151ea2afdfc7a15b5928eff495285e2dc4` | MIT | Matt Pocock | `LICENSE` |
 | `codex-plugin-cc` | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `plugins/codex` | `db52e28f4d9ded852ab3942cea316258ae4ef346` | Apache-2.0 | OpenAI (per NOTICE) | `LICENSE`, `NOTICE` |
-| `humanize-korean` | [epoko77-ai/im-not-ai](https://github.com/epoko77-ai/im-not-ai) `skills`, `scripts`, `agents`, `.claude-plugin` | `b37e0206d31fffd9149bf57168d4d62eb2086bee` | MIT | epoko77-ai | `LICENSE` |
-| `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `skills` | `2ed6c52c9d7e5e56942508591085fd45dea277d3` | MIT | DietrichGebert | `LICENSE` |
+| `humanize-korean` | [epoko77-ai/im-not-ai](https://github.com/epoko77-ai/im-not-ai) `skills`, `scripts`, `agents`, `.claude-plugin` | `382d899021b4fa0d46b84d184292519a2969eeec` | MIT | epoko77-ai | `LICENSE` |
+| `ponytail` | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) `skills` | `ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10` | MIT | DietrichGebert | `LICENSE` |
