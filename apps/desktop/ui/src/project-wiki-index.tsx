@@ -221,7 +221,7 @@ function headline(outcome: Outcome, t: Translate): string {
 /** What searching by meaning needs, as the order a person follows. OAH installs, starts and downloads none of the tools. */
 const SEMANTIC_NEEDS: readonly MessageId[] = [
   "Commit your notes to Git. The index reads only committed notes.",
-  "Install gbrain, start Ollama and pull your project's embedding model. New projects default to qwen3-embedding:0.6b. Existing BGE-M3 indexes can keep using bge-m3.",
+  "Install gbrain, start Ollama and pull your project's embedding model. New projects default to bge-m3:latest. Existing qwen3-embedding:0.6b indexes keep their model.",
   "Different tool path or port? Set it in Local Tools Setup.",
   "Choose Check Tools, then Build Index.",
 ];

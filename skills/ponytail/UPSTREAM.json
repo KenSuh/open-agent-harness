@@ -1,16 +1,18 @@
 {
-  "commit": "2ed6c52c9d7e5e56942508591085fd45dea277d3",
+  "commit": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
   "executables": [],
-  "fetched": "2026-10-23",
+  "fetched": "2026-12-08",
   "files": {
     "LICENSE": "715d483338cea4365f0d91a27799cf61226d6bcf",
-    "ponytail-audit/SKILL.md": "5582d10335daff5b5947f9b77927fbc97f2047f3",
-    "ponytail-debt/SKILL.md": "ecbc0ca8161b25ced3b4f728398c2ec33988a777",
-    "ponytail-gain/SKILL.md": "012e37b6bf31da1ed4bf936ec8aff53974d5291e",
-    "ponytail-help/SKILL.md": "ba145c0ebb7c7e5682bb2f36047af3bf2030d470",
-    "ponytail-review/SKILL.md": "e137a855bd87119a4517895a1000a59b0999e1b8",
-    "ponytail/SKILL.md": "02c0712c86277d49d18a77da3a2b825657bf02d1"
+    "plugin.json": "caa13e7a606251db6c7c0808c85b6a399d1c55fc",
+    "ponytail-audit/SKILL.md": "ff9a95480700600fe2664d2d0906a4d750b2da0b",
+    "ponytail-debt/SKILL.md": "3124f520a65d2a4fa75a2f5db6225c38ebdb8620",
+    "ponytail-gain/SKILL.md": "1edff0e461fad6b671733ea6796aea9e417e266b",
+    "ponytail-help/SKILL.md": "34fccb3ff542b3b8d4d131e6120a1812c9c4617a",
+    "ponytail-review/SKILL.md": "a50e3ac6ded6fccc9edae34ce37877bbce11e3fa",
+    "ponytail/SKILL.md": "d64edd32265ba21cbf5270158f04e97d96925f27"
   },
+  "include": [],
   "license_file": "LICENSE",
   "license_path": "LICENSE",
   "license_sha256": "fb1bc6909ac3ef82d5c22106e32ef682b0cff66788fa915fb9b53b15c9d2f3ab",

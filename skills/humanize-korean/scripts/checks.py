@@ -18,7 +18,9 @@ or from the CLI:
 
 Failure codes (stable API — tests and fixtures reference these):
     empty_output       output is blank
-    hayeot_injection   '하였' count increased vs original
+    hayeot_injection   '하였' count increased vs original. Exception: when
+                       the original is pure 하였체 (no '했' at all), clause
+                       splitting may add up to one '하였' per new sentence
     cliche_injection   a boilerplate phrase appeared/increased vs original
     colloquial_erased  colloquial sentence endings (해요체) wiped out
     heading_lost       a heading line disappeared entirely
@@ -62,6 +64,25 @@ def _norm_ws(s: str) -> str:
 # ===========================================================================
 
 HAYEOT_RE = re.compile(r"하였")
+HAESS_RE = re.compile(r"했")
+
+# '하였' 증가가 곧 격식 상향은 아니다. 등위절 분절("확인하고, 명시하였다" →
+# "확인하였다. 명시하였다.")은 공유되던 과거 표지를 문장마다 하나씩 요구하므로
+# 같은 register 안에서도 '하였' 을 늘린다. 새 표지는 원문의 과거 문체를
+# 물려받는다 — 원문에 '했' 이 없고 '하였' 만 있으면(순수 '하였'체) 물려받을 수
+# 있는 형태가 '하였' 뿐이라 증가가 상향이 아니다. '했' 이 하나라도 있거나 과거
+# 표지가 아예 없는 원문은 기존대로 증가 자체를 FAIL 로 본다.
+#
+# 허용량은 새로 생긴 문장 수까지다. 분절은 문장을 늘리고, 현재형을 과거형으로
+# 바꾸는 시제 변경("공개한다" → "공개하였다")은 늘리지 않는다. 상한 없이 열면
+# 시제 변경이 P0~P5 전부를 통과한다. 문장 경계는 종결 부호 + 공백·끝으로 센다
+# — "3.5%" 같은 소수점은 뒤에 공백이 없어 세지 않는다.
+SENT_END_RE = re.compile(r"[.?!…]+(?=\s|$)")
+# 단, 이미 '하였'을 단 연결어미("실시하였고,")를 자른 분절은 새 표지를 요구하지 않는다
+# ("실시하였다."로 끝맺을 뿐 '하였' 수는 그대로). 그 분절까지 허용량에 넣으면 남는 몫이
+# 다른 문장의 시제 변경("제시한다" → "제시하였다")을 통과시켰다. 그래서 이런 연결어미가
+# 줄어든 만큼은 허용량에서 뺀다.
+HAYEOT_CONN_RE = re.compile(r"하였(?:고|으며|으나|으니|으므로|는데|지만)")
 
 # Boilerplate phrases the rewriter must never ADD. Increase-only gate:
 # if the original already contains one, keeping it is not a failure.
@@ -102,7 +123,13 @@ def check_register(original: str, output: str) -> list[Failure]:
 
     a = len(HAYEOT_RE.findall(original))
     b = len(HAYEOT_RE.findall(output))
-    if b > a:
+    pure_hayeot = a > 0 and not HAESS_RE.search(original)
+    new_sents = len(SENT_END_RE.findall(output)) - len(SENT_END_RE.findall(original))
+    hayeot_conn_split = max(
+        0, len(HAYEOT_CONN_RE.findall(original)) - len(HAYEOT_CONN_RE.findall(output))
+    )
+    allowed = max(0, new_sents - hayeot_conn_split) if pure_hayeot else 0
+    if b - a > allowed:
         fails.append(Failure(
             "hayeot_injection",
             f"'하였' 계열이 원문 {a}회 → 윤문본 {b}회로 늘었습니다 (격식 상향 주입)",
@@ -226,6 +253,27 @@ def extract_defs(text: str) -> dict[str, str]:
     return defs
 
 
+# Other marker styles a 「N) 」 definition may belong to: superscript
+# ("…다.³⁾", "…다³") and bracket ("…다[3]"). Used only to decide which
+# 「N) 」 lines are definitions; count/anchor checks stay on _INLINE_MARKER.
+# Superscripts right after a Latin letter or digit are units ("m²", "cm³").
+_SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+_SUP_MARKER = re.compile(r"(?<![A-Za-z0-9])([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})⁾?")
+_BRACKET_MARKER = re.compile(r"(?<=\S)\[(\d{1,3})\]")
+
+
+def _referenced_numbers(text: str) -> set[str]:
+    """Footnote numbers that have a marker somewhere outside 「N) 」 lines."""
+    nums = {n for n, _ in extract_inline_markers(text)}
+    for line in text.splitlines():
+        if _DEF_LINE.match(line):
+            continue
+        nums.update(m.group(1).translate(_SUP_DIGITS)
+                    for m in _SUP_MARKER.finditer(line))
+        nums.update(m.group(1) for m in _BRACKET_MARKER.finditer(line))
+    return nums
+
+
 def _nearest_num_before(text: str, pos: int) -> str | None:
     seg = text[max(0, pos - ANCHOR_WINDOW):pos]
     nums = _NUM_TOKEN.findall(seg)
@@ -236,7 +284,12 @@ def check_footnotes(original: str, output: str) -> list[Failure]:
     fails: list[Failure] = []
     in_markers = extract_inline_markers(original)
     out_markers = extract_inline_markers(output)
-    if not in_markers and not extract_defs(original):
+    # A 「N) 」 line is a footnote definition only if the body carries a
+    # marker with the same number; otherwise it is a numbered list item
+    # ("1) 2) 3)"), which a rewrite may legitimately touch.
+    refs = _referenced_numbers(original)
+    in_defs = {n: c for n, c in extract_defs(original).items() if n in refs}
+    if not in_markers and not in_defs:
         return fails  # original has no footnotes; nothing to protect
 
     if len(out_markers) < len(in_markers):
@@ -265,14 +318,19 @@ def check_footnotes(original: str, output: str) -> list[Failure]:
     # marker (numbers are immutable under the skill's iron rules, so they
     # survive a legitimate rewrite). Markers with no nearby number in the
     # original are skipped — count/set checks still cover their existence.
-    out_first_pos = {}
+    # The k-th marker of a number is compared with the k-th marker of the same
+    # number in the output; a missing k-th marker is left to the count check.
+    out_pos: dict[str, list[int]] = {}
     for n, p in out_markers:
-        out_first_pos.setdefault(n, p)
+        out_pos.setdefault(n, []).append(p)
+    seen: dict[str, int] = {}
     for num, pos in in_markers:
+        k = seen.get(num, 0)
+        seen[num] = k + 1
         anchor = _nearest_num_before(original, pos)
-        if anchor is None or num not in out_first_pos:
+        if anchor is None or k >= len(out_pos.get(num, [])):
             continue
-        out_anchor = _nearest_num_before(output, out_first_pos[num])
+        out_anchor = _nearest_num_before(output, out_pos[num][k])
         if out_anchor != anchor:
             fails.append(Failure(
                 "footnote_anchor",
@@ -280,7 +338,6 @@ def check_footnotes(original: str, output: str) -> list[Failure]:
                 f"(인접 수치 앵커 '{anchor}' → '{out_anchor}'): 인용 출처 변조 위험",
             ))
 
-    in_defs = extract_defs(original)
     out_defs = extract_defs(output)
     for num, content in in_defs.items():
         if num not in out_defs:
@@ -396,7 +453,10 @@ _SPEECH_MARK_RE = re.compile(
 # 인용 닫힘 직후의 "~고/~라고 + 용언"은 동사가 무엇이든 발화·전거 구문이다
 # ("…"고 말했다 / "…"라고 보고하였다 / "…"으로 정의한다). 어휘 사전은 새는 반면
 # (실측: "보고하였다" 누락으로 학술 인용이 무보호), 이 구조 신호는 포괄적이다.
-_ATTRIB_AFTER_RE = re.compile(r'^[""\"]?\s*(?:[이으]?라고|고|[으]?로)\s*[가-힣]{1,8}(?:하|했|한다|된다|였|입니다)')
+# 맨 앞 문자 클래스는 extract_quotes 가 뽑는 닫는 따옴표 전부(" ” 」 』)다 — 예전 클래스는
+# 세 글자가 모두 ASCII 0x22 라 둥근 따옴표·낫표 뒤에서 한 번도 매칭되지 않았다.
+# 용언 앞 음절은 0개부터 — "…"고 했다 / "…"라고 한다 처럼 맨 '하다' 활용이 가장 흔하다.
+_ATTRIB_AFTER_RE = re.compile(r'^["”」』]?\s*(?:[이으]?라고|고|[으]?로)\s*[가-힣]{0,8}(?:하|했|한다|된다|였|입니다)')
 
 
 def _is_protected_quote(original: str, span: str) -> bool:

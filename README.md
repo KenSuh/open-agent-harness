@@ -19,14 +19,14 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
 
-**Download OAH Desktop v1.7.7**
+**Download OAH Desktop v1.7.8**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/OAH_1.7.7_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/OAH_1.7.7_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.7) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/SHA256SUMS) · [Source CLI](#source-cli)
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.8) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
@@ -34,6 +34,11 @@
 </picture>
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
+
+## Bundled toolkit and wiki search in v1.7.8
+
+- New semantic wiki indexes default to `bge-m3:latest` in Ollama. Existing Qwen3 indexes keep their model so they can still be searched and rebuilt.
+- The bundled Orca, TypeSafe and skill-creator skills and the Matt Pocock, Ponytail and Humanize Korean plugins have updated upstream pins. The Context7 template uses 4.9.7. See the [toolkit catalog](docs/toolkit.md#bundled-skills-vendored-under-skills).
 
 ## One-click project tools in v1.7.7
 
@@ -86,7 +91,7 @@
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.7.7 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.7.8 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -182,9 +187,9 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
 - **Project Wiki.** Open **Wiki Setup & Search**, or **Search the Wiki** once the wiki step is complete, to choose a
   Markdown folder, review a setup or create a wiki. Use the
   text search in that panel to find notes. To search by meaning, commit your notes to Git and install gbrain.
-  Start Ollama and run `ollama pull qwen3-embedding:0.6b` for a new project, or pull the model set in the project's
-  settings. An existing BGE-M3 index keeps using `bge-m3` when the project model is blank. To switch an existing
-  index to Qwen, set `qwen3-embedding:0.6b` as the project model and rebuild the index. In **Local Wiki Index**,
+  Start Ollama and run `ollama pull bge-m3:latest` for a new project, or pull the model set in the project's
+  settings. Existing BGE-M3 and Qwen3 indexes keep using their model when the project model is blank. To switch models,
+  select the desired model in the project settings and rebuild the index. In **Local Wiki Index**,
   select **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
 - **Impact Map.** Preparation builds or refreshes it once the worktree has its first commit. A plain folder has no
   Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
@@ -241,18 +246,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/open-agent-harness-v1.7.7.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/open-agent-harness-v1.7.7.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.7.7
+oah 1.7.8
 ```
 
 ### Alternative: initialize a separate project with the source CLI

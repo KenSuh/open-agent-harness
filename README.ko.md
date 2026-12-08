@@ -19,14 +19,14 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성합니다.** Git 프로젝트를 열고 **팀 워크플로**에서 설계·구현·리뷰·수정을 맡을 에이전트를 고른 뒤 프로젝트 규칙을 동기화합니다.
 
-**OAH 데스크톱 v1.7.7 다운로드**
+**OAH 데스크톱 v1.7.8 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/OAH_1.7.7_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/OAH_1.7.7_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.7) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/SHA256SUMS) · [소스 CLI](#소스-cli)
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.8) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-ko-dark.svg">
@@ -34,6 +34,11 @@
 </picture>
 
 [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.6.0 화면을 보며 따라 할 수 있습니다.
+
+## v1.7.8 기본 툴킷과 위키 검색
+
+- 새 위키의 의미 검색 색인은 Ollama의 `bge-m3:latest`를 기본으로 사용합니다. 기존 Qwen3 색인은 같은 모델로 계속 검색하고 다시 만들 수 있습니다.
+- 기본 제공 Orca·TypeSafe·skill-creator 스킬과 Matt Pocock·Ponytail·Humanize Korean 플러그인의 버전을 갱신했습니다. Context7 템플릿은 4.9.7을 사용합니다. [툴킷 카탈로그](docs/ko/toolkit.md)에서 각 버전을 확인할 수 있습니다.
 
 ## v1.7.7 프로젝트 위키와 영향 지도 바로가기
 
@@ -86,7 +91,7 @@
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.7.7 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.7.8 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
@@ -176,9 +181,9 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 - **프로젝트 위키.** **위키 준비 및 검색**(위키 단계가 끝난 뒤에는 **위키 검색**)에서 Markdown 노트 폴더를 고르거나
   설정을 검토하거나 위키를 만든다. 같은 화면에서
   노트의 글자를 검색한다. 의미로 찾으려면 노트를 Git에 커밋하고 gbrain을 설치한다. Ollama를 실행한 뒤
-  새 프로젝트에서는 `ollama pull qwen3-embedding:0.6b`를 실행한다. 프로젝트에서 모델을 지정했다면 그 모델을 내려받는다.
-  모델 설정이 비어 있는 기존 BGE-M3 인덱스는 `bge-m3`를 계속 사용한다. Qwen으로 바꾸려면 프로젝트 모델을
-  `qwen3-embedding:0.6b`로 지정하고 인덱스를 다시 만든다. **로컬 위키 인덱스**에서 **도구 확인**, **인덱스 만들기**를
+  새 프로젝트에서는 `ollama pull bge-m3:latest`를 실행한다. 프로젝트에서 모델을 지정했다면 그 모델을 내려받는다.
+  모델 설정이 비어 있는 기존 BGE-M3와 Qwen3 인덱스는 각자 사용하던 모델을 계속 쓴다. 모델을 바꾸려면 프로젝트에서
+  원하는 모델을 지정하고 인덱스를 다시 만든다. **로컬 위키 인덱스**에서 **도구 확인**, **인덱스 만들기**를
   차례로 누른다. gbrain 경로나 Ollama 포트를 지정해야 하면 **로컬 도구 설정**을 연다.
 - **영향 지도.** 첫 커밋이 있는 작업 폴더라면 준비 과정이 지도를 만들거나 새로 고친다. 일반 폴더에는 영향 지도가 없다.
   체크아웃이 바뀌면 **영향 지도 새로 고침**을 누른다. 이미 Graphify 파일이 있다면 선택 기능인 **Graphify 확인**으로 현재 체크아웃과 맞는지 볼 수 있다.
@@ -235,18 +240,18 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/open-agent-harness-v1.7.7.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.7/open-agent-harness-v1.7.7.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.7.7
+oah 1.7.8
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기

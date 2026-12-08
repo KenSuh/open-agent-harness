@@ -2,5 +2,5 @@
 # env_vars passes CONTEXT7_API_KEY from your environment; no value is ever written here.
 [mcp_servers.context7]
 command = "npx"
-args = ["-y", "@upstash/context7-mcp@4.4.4"]
+args = ["-y", "@upstash/context7-mcp@4.9.7"]
 env_vars = ["CONTEXT7_API_KEY"]

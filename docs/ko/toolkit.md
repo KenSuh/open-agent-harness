@@ -87,15 +87,15 @@
 
 | 이름 | 출처 | 고정 커밋 | 라이선스 | 판정 | 설치 |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
-| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `a0cd1644f320` | MIT | vendor | `oah skills install orca-cli` |
-| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `a0cd1644f320` | MIT | vendor | `oah skills install orchestration` |
-| `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `65a39f393687` | MIT | vendor | `oah skills install typesafe-ai` |
-| `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `dbd4588f9e10` | Apache-2.0 | vendor | `oah skills install skill-creator` |
-| `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `49dd158d1076` | MIT | vendor | `oah skills install mattpocock-skills` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |
+| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
+| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
+| `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |
+| `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `c82f95bc9d46` | Apache-2.0 | vendor | `oah skills install skill-creator` |
+| `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `b2fb44151ea2` | MIT | vendor | `oah skills install mattpocock-skills` |
 | `codex-plugin-cc` | <https://github.com/openai/codex-plugin-cc> `plugins/codex` | `db52e28f4d9d` | Apache-2.0 | vendor | `oah skills install codex-plugin-cc` |
-| `ponytail` | <https://github.com/DietrichGebert/ponytail> `skills` | `2ed6c52c9d7e` | MIT | vendor | `oah skills install ponytail` |
-| `humanize-korean` | <https://github.com/epoko77-ai/im-not-ai> `skills`, `scripts`, `agents`, `.claude-plugin` | `b37e0206d31f` | MIT | vendor, 선택 사용, regional: Korean (다음 작업에만 고름: korean-prose) | `oah skills install humanize-korean` |
+| `ponytail` | <https://github.com/DietrichGebert/ponytail> `skills` | `ebd8654c2c62` | MIT | vendor | `oah skills install ponytail` |
+| `humanize-korean` | <https://github.com/epoko77-ai/im-not-ai> `skills`, `scripts`, `agents`, `.claude-plugin` | `382d899021b4` | MIT | vendor, 선택 사용, regional: Korean (다음 작업에만 고름: korean-prose) | `oah skills install humanize-korean` |
 
 ## 연결 스킬·플러그인
 
@@ -120,7 +120,7 @@ context7은 코딩 에이전트가 요청할 때 최신 라이브러리·프레�
 
 | 이름 | 출처 | 버전 | 라이선스 | 판정 | 설치 |
 |---|---|---|---|---|---|
-| `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.4.4` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
+| `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.9.7` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
 | `mcp-openai` | <https://github.com/mzxrai/mcp-openai> | `@mzxrai/mcp-openai@0.1.1` | MIT | template | `mcp/claude/mcp-openai.json`, `mcp/codex/mcp-openai.toml` |
 | `aside` | <https://aside.com/> | CLI 1.26.1010.1739 | LicenseRef-Proprietary | link | <https://aside.com/download> 에서 받은 뒤 `aside mcp` 로 등록한다 |
 | `openaiDeveloperDocs` | <https://developers.openai.com/mcp> | 호스팅 서비스 | NOASSERTION | link | `codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` |

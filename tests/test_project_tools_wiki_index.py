@@ -354,7 +354,7 @@ class IndexCase(unittest.TestCase):
 
 
 class StatusTest(IndexCase):
-    def test_desktop_default_uses_qwen_and_preserves_a_bge_index(self):
+    def test_desktop_defaults_to_bge_and_preserves_an_existing_qwen_index(self):
         qwen = "qwen3-embedding:0.6b"
         bge = "bge-m3:latest"
         self.ollama.models.append({**self.ollama.models[0], "name": qwen, "model": qwen, "digest": "30" * 32})
@@ -365,12 +365,14 @@ class StatusTest(IndexCase):
             return run_wiki_index(action, self.repo, io.BytesIO(json.dumps({**request, "model": model}).encode()))
 
         with mock.patch.dict(os.environ, {"OAH_HOME": str(self.state_root.parent)}):
-            self.assertEqual(index("probe")["model"]["name"], qwen)
-            self.assertTrue(self.build()["ok"])
             self.assertEqual(index("probe")["model"]["name"], bge)
+            self.assertTrue(self.build(tools={**self.tools, "embedding_model": qwen})["ok"])
+            current = self.generation()
+            self.assertEqual(index("probe")["model"]["name"], qwen)
             self.assertEqual(index("status")["state"], "ready")
-            self.assertEqual(index("probe", qwen)["model"]["name"], qwen)
-            self.assertEqual(index("status", qwen)["state"], "stale")
+            self.assertEqual(index("probe", bge)["model"]["name"], bge)
+            self.assertEqual(index("status", bge)["state"], "stale")
+            self.assertEqual(self.generation(), current)
 
     def test_status_only_reads_before_and_after_a_build(self):
         before = dict(os.environ)

@@ -95,15 +95,15 @@ For the same skill name, `oah` uses the first copy it finds:
 
 | Name | Source | Pinned commit | License | Verdict | Install |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
-| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `a0cd1644f320` | MIT | vendor | `oah skills install orca-cli` |
-| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `a0cd1644f320` | MIT | vendor | `oah skills install orchestration` |
-| `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `65a39f393687` | MIT | vendor | `oah skills install typesafe-ai` |
-| `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `dbd4588f9e10` | Apache-2.0 | vendor | `oah skills install skill-creator` |
-| `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `49dd158d1076` | MIT | vendor | `oah skills install mattpocock-skills` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |
+| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
+| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
+| `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |
+| `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `c82f95bc9d46` | Apache-2.0 | vendor | `oah skills install skill-creator` |
+| `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `b2fb44151ea2` | MIT | vendor | `oah skills install mattpocock-skills` |
 | `codex-plugin-cc` | <https://github.com/openai/codex-plugin-cc> `plugins/codex` | `db52e28f4d9d` | Apache-2.0 | vendor | `oah skills install codex-plugin-cc` |
-| `ponytail` | <https://github.com/DietrichGebert/ponytail> `skills` | `2ed6c52c9d7e` | MIT | vendor | `oah skills install ponytail` |
-| `humanize-korean` | <https://github.com/epoko77-ai/im-not-ai> `skills`, `scripts`, `agents`, `.claude-plugin` | `b37e0206d31f` | MIT | vendor, opt-in, regional: Korean (selected only for: korean-prose) | `oah skills install humanize-korean` |
+| `ponytail` | <https://github.com/DietrichGebert/ponytail> `skills` | `ebd8654c2c62` | MIT | vendor | `oah skills install ponytail` |
+| `humanize-korean` | <https://github.com/epoko77-ai/im-not-ai> `skills`, `scripts`, `agents`, `.claude-plugin` | `382d899021b4` | MIT | vendor, opt-in, regional: Korean (selected only for: korean-prose) | `oah skills install humanize-korean` |
 
 ## Linked skills and plugins
 
@@ -129,7 +129,7 @@ change in your MCP config; oah never edits the pin for you.
 
 | Name | Source | Version | License | Verdict | Install |
 |---|---|---|---|---|---|
-| `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.4.4` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
+| `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.9.7` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
 | `mcp-openai` | <https://github.com/mzxrai/mcp-openai> | `@mzxrai/mcp-openai@0.1.1` | MIT | template | `mcp/claude/mcp-openai.json`, `mcp/codex/mcp-openai.toml` |
 | `aside` | <https://aside.com/> | CLI 1.26.1010.1739 | LicenseRef-Proprietary | link | Download it from <https://aside.com/download>, then run `aside mcp` to register it |
 | `openaiDeveloperDocs` | <https://developers.openai.com/mcp> | hosted service | NOASSERTION | link | `codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` |

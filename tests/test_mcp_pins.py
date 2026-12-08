@@ -113,11 +113,12 @@ class PinConsistencyTest(unittest.TestCase):
         self.assertEqual(sorted(template_pins(REPO)), sorted(t for entry in catalog.mcp for t in entry.templates))
 
     def test_changing_one_pin_in_one_place_is_caught(self):
+        context7 = next(entry for entry in load_catalog().mcp if entry.name == "context7")
         edits = {
-            "claude template": ("mcp/claude/context7.json", "@upstash/context7-mcp@4.4.4", "@upstash/context7-mcp@4.4.5"),
+            "claude template": ("mcp/claude/context7.json", context7.spec, f"{context7.package}@0.0.0"),
             "codex template": ("mcp/codex/mcp-openai.toml", "@mzxrai/mcp-openai@0.1.1", "@mzxrai/mcp-openai@0.1.2"),
-            "catalog": (CATALOG.as_posix(), '"version": "4.4.4"', '"version": "4.5.0"'),
-            "page": (PAGE.as_posix(), "`@upstash/context7-mcp@4.4.4`", "`@upstash/context7-mcp@4.4.9`"),
+            "catalog": (CATALOG.as_posix(), f'"version": "{context7.version}"', '"version": "0.0.0"'),
+            "page": (PAGE.as_posix(), f"`{context7.spec}`", f"`{context7.package}@0.0.0`"),
         }
         for where, (relative, old, new) in edits.items():
             with self.subTest(where=where):

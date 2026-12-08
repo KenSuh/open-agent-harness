@@ -15,8 +15,8 @@ _JEV_PROJECT_ACTIONS = ("status", "prepare", "enable", "disable")
 _JEV_COMMANDS = {"store-key": "key-store", "delete-key": "key-delete",
                  "prepare-test": "test-prepare", "test": "test-run"}
 INPUT_LIMIT = 64 * 1024
-DEFAULT_MODEL = "qwen3-embedding:0.6b"
-LEGACY_MODEL = "bge-m3:latest"
+DEFAULT_MODEL = "bge-m3:latest"
+PREVIOUS_DEFAULT_MODEL = "qwen3-embedding:0.6b"
 _STATUS = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 _INDEX_CODE = re.compile(r"OAH_WIKI_INDEX_[A-Z0-9_]{1,46}\Z")
 
@@ -145,7 +145,9 @@ def _index_tools(root: pathlib.Path, model: str, gbrain: str, entry: str, port: 
     command = (program, "run", entry) if entry else (program,)
     if not model:
         active = wiki.summary(root).get("active")
-        model = LEGACY_MODEL if active and active["model"].get("resolved") == LEGACY_MODEL else DEFAULT_MODEL
+        model = DEFAULT_MODEL
+        if active and active["model"].get("resolved") == PREVIOUS_DEFAULT_MODEL:
+            model = PREVIOUS_DEFAULT_MODEL
     return wiki.LocalTools(command, f"http://127.0.0.1:{port}", model)
 
 

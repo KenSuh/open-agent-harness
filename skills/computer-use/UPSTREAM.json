@@ -1,11 +1,12 @@
 {
-  "commit": "a0cd1644f320f1327f7495650a816111b495f3cd",
+  "commit": "bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356",
   "executables": [],
-  "fetched": "2026-10-23",
+  "fetched": "2026-12-08",
   "files": {
     "LICENSE": "fbf46fc17dacb1f65e03e2b6290eb53ba94b149d",
-    "SKILL.md": "8c89c613921e128af2c73b17c9b8816caab38afa"
+    "SKILL.md": "7053c35895cd02d0971cf1f47a219abd9b614648"
   },
+  "include": [],
   "license_file": "LICENSE",
   "license_path": "LICENSE",
   "license_sha256": "ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3",
@@ -14,5 +15,5 @@
   "ref": "main",
   "repository": "https://github.com/stablyai/orca",
   "spdx": "MIT",
-  "subpath": "skills/computer-use"
+  "subpath": "skills/orca-computer-use"
 }
