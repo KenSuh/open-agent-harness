@@ -38,7 +38,7 @@
 ## v1.7.8 기본 툴킷과 위키 검색
 
 - 새 위키의 의미 검색 색인은 Ollama의 `bge-m3:latest`를 기본으로 사용합니다. 기존 Qwen3 색인은 같은 모델로 계속 검색하고 다시 만들 수 있습니다.
-- 기본 제공 Orca·TypeSafe·skill-creator 스킬과 Matt Pocock·Ponytail·Humanize Korean 플러그인의 버전을 갱신했습니다. Context7 템플릿은 4.9.7을 사용합니다. [툴킷 카탈로그](docs/ko/toolkit.md)에서 각 버전을 확인할 수 있습니다.
+- 기본 제공 Orca CLI·오케스트레이션·TypeSafe·skill-creator 스킬과 Matt Pocock·Ponytail·Humanize Korean 플러그인의 버전을 갱신했습니다. Context7 템플릿은 4.9.7을 사용합니다. [툴킷 카탈로그](docs/ko/toolkit.md)에서 각 버전을 확인할 수 있습니다.
 
 ## v1.7.7 프로젝트 위키와 영향 지도 바로가기
 

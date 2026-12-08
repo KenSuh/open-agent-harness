@@ -38,7 +38,7 @@
 ## Bundled toolkit and wiki search in v1.7.8
 
 - New semantic wiki indexes default to `bge-m3:latest` in Ollama. Existing Qwen3 indexes keep their model so they can still be searched and rebuilt.
-- The bundled Orca, TypeSafe and skill-creator skills and the Matt Pocock, Ponytail and Humanize Korean plugins have updated upstream pins. The Context7 template uses 4.9.7. See the [toolkit catalog](docs/toolkit.md#bundled-skills-vendored-under-skills).
+- Updated the bundled Orca CLI, orchestration, TypeSafe and skill-creator skills and the Matt Pocock, Ponytail and Humanize Korean plugins. The Context7 template uses 4.9.7. See the [toolkit catalog](docs/toolkit.md#bundled-skills-vendored-under-skills).
 
 ## One-click project tools in v1.7.7
 

@@ -228,26 +228,6 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(ids(selection), {"test-driven-development", "verification-before-completion"})
         self.assertEqual({item.reason for item in selection.unavailable}, {"excluded by [skills] exclude"})
 
-    def test_orca_computer_use_rename_preserves_rules_exclusions_and_precedence(self) -> None:
-        make_skill(self.fx.kit, "computer-use", name="orca-computer-use")
-        settings = {"rules": [{"skill": "computer-use"}]}
-        selection = self.select("docs", "initial", "low", ["a.md"], settings=settings)
-        self.assertEqual(ids(selection), {"orca-computer-use"})
-
-        for requested, excluded in [("orca-computer-use", "computer-use"),
-                                    ("computer-use", "orca-computer-use")]:
-            with self.subTest(requested=requested, excluded=excluded):
-                settings = {"rules": [{"skill": requested}], "exclude": [excluded]}
-                selection = self.select("docs", "initial", "low", ["a.md"], settings=settings)
-                self.assertEqual(ids(selection), set())
-                self.assertEqual([item.reason for item in selection.unavailable],
-                                 ["excluded by [skills] exclude"])
-
-        make_skill(self.fx.project, "computer-use", name="computer-use")
-        settings = {"rules": [{"skill": "orca-computer-use"}, {"skill": "computer-use"}]}
-        selection = self.select("docs", "initial", "low", ["a.md"], settings=settings)
-        self.assertEqual([(skill.id, skill.origin) for skill in selection.skills], [("computer-use", "project")])
-
     def test_user_rules_from_config(self) -> None:
         (self.fx.repo / ".oah").mkdir(parents=True)
         (self.fx.repo / ".oah" / "config.toml").write_text(

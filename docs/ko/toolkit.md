@@ -85,12 +85,12 @@
 
 ## 번들 스킬 (`skills/` 에 그대로 포함)
 
-Orca는 독립 스킬 이름을 `orca-computer-use`로 변경했다. OAH에서는 `oah skills install computer-use`로
-설치하며, `[skills]` 선택 규칙과 제외 목록에서 두 이름을 모두 사용할 수 있다.
+OAH 1.7.8은 기존 선택·제외 규칙과 Codex 프로필 설정이 계속 적용되도록 `computer-use` 핀을 유지한다.
+설치된 스킬은 사용자가 실행하는 Orca CLI에 포함된 가이드를 불러온다.
 
 | 이름 | 출처 | 고정 커밋 | 라이선스 | 판정 | 설치 |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
 | `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
 | `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
 | `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |

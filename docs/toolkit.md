@@ -93,12 +93,12 @@ For the same skill name, `oah` uses the first copy it finds:
 
 ## Bundled skills (vendored under `skills/`)
 
-Orca renamed the standalone skill to `orca-computer-use`. OAH installs it with `oah skills install computer-use`
-and accepts either name in `[skills]` selection rules and exclusions.
+OAH 1.7.8 keeps the `computer-use` pin so existing selection, exclusion, and Codex profile settings continue
+to apply. The installed skill loads the guide shipped with the user's Orca CLI.
 
 | Name | Source | Pinned commit | License | Verdict | Install |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/orca-computer-use` | `bfa2379e8bb8` | MIT | vendor | `oah skills install computer-use` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
 | `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
 | `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
 | `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |

@@ -142,7 +142,7 @@ load and privacy checks pass.
 
 | Skill | Upstream (path at the pinned commit) | Commit | License | Copyright | Files kept |
 |---|---|---|---|---|---|
-| `computer-use` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orca-computer-use` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
+| `computer-use` | [stablyai/orca](https://github.com/stablyai/orca) `skills/computer-use` | `a0cd1644f320f1327f7495650a816111b495f3cd` | MIT | Lovecast Inc. | `LICENSE` |
 | `orca-cli` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orca-cli` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
 | `orchestration` | [stablyai/orca](https://github.com/stablyai/orca) `skills/orchestration` | `bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356` | MIT | Lovecast Inc. | `LICENSE` |
 | `typesafe-ai` | [typesafe-ai/skills](https://github.com/typesafe-ai/skills) `skills/typesafe-ai` | `302eea662c54bca6730873fe245bec1d69ebc23d` | MIT | TypeSafe AI | `LICENSE` |

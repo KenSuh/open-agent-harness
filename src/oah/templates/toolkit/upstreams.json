@@ -5,16 +5,16 @@
       "name": "computer-use",
       "kind": "skill",
       "repository": "https://github.com/stablyai/orca",
-      "subpath": "skills/orca-computer-use",
-      "ref": "main",
-      "commit": "bfa2379e8bb8c9461a0e3c7203e5f3f6cf831356",
+      "subpath": "skills/computer-use",
+      "ref": "a0cd1644f320f1327f7495650a816111b495f3cd",
+      "commit": "a0cd1644f320f1327f7495650a816111b495f3cd",
       "spdx": "MIT",
       "license_path": "LICENSE",
       "notice_paths": [],
       "skills": [
         "."
       ],
-      "purpose": "Drive the GUI of local app windows in the background through the Orca CLI. Needs the Orca app.",
+      "purpose": "Drive the GUI of visible local app windows through the Orca CLI. Needs the Orca app.",
       "official_install": "npx skills add stablyai/orca"
     },
     {

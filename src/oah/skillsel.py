@@ -113,11 +113,6 @@ DEFAULTS = {
 
 # Reading skills ----------------------------------------------------------------------------------
 
-def _comparison_id(value: str) -> str:
-    folded = value.casefold()
-    return "computer-use" if folded == "orca-computer-use" else folded
-
-
 def _scalar(text: str) -> str:
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] == "'":
@@ -260,7 +255,7 @@ def installed(roots: Sequence[SkillRoot]) -> InstalledSet:
     shadowed: dict[str, list[InstalledSkill]] = {}
     keys: dict[str, str] = {}
     for _, skill in found:
-        folded = _comparison_id(skill.id)
+        folded = skill.id.casefold()
         if folded in keys:
             shadowed.setdefault(keys[folded], []).append(skill)
         else:
@@ -590,9 +585,8 @@ def _matches(rule: _Rule, kind: str, stage: str, risk: str, kinds: set[str]) -> 
 
 def _find(found: InstalledSet, wanted: str) -> InstalledSkill | None:
     target = wanted.casefold()
-    comparison = _comparison_id(target)
     for skill in found.skills.values():  # already in precedence order
-        if _comparison_id(skill.id) == comparison or skill.id.casefold().endswith(":" + target):
+        if skill.id.casefold() == target or skill.id.casefold().endswith(":" + target):
             allowed = parse_frontmatter(skill.text).get("disable-model-invocation", "false").lower() == "false"
             return skill if allowed else None
     return None
@@ -642,7 +636,7 @@ def select(kind: str, stage: str, risk: str, scope_paths: Sequence[str], *, root
                                 "it was skipped")
             else:
                 rules.append(rule)
-    excluded = {_comparison_id(str(item)) for item in option("exclude")}
+    excluded = {str(item).casefold() for item in option("exclude")}
 
     chosen: dict[str, tuple[InstalledSkill, list[str]]] = {}
     unavailable: dict[str, str] = {}
@@ -655,7 +649,7 @@ def select(kind: str, stage: str, risk: str, scope_paths: Sequence[str], *, root
         if skill is None:
             unavailable.setdefault(rule.skills[0], f"not installed ({reason})")
             continue
-        if _comparison_id(skill.id) in excluded or _comparison_id(skill.name) in excluded:
+        if skill.id.casefold() in excluded or skill.name.casefold() in excluded:
             unavailable.setdefault(skill.id, "excluded by [skills] exclude")
             continue
         entry = chosen.setdefault(skill.id, (skill, []))
