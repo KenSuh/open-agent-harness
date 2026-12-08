@@ -365,9 +365,14 @@ class McpNoticeDoctorTest(unittest.TestCase):
     """oah doctor shows the last recorded MCP pin notice per entry, from updates.jsonl, offline."""
 
     def setUp(self):
+        from oah.toolkit.catalog import load_catalog
         from tests.fixtures.toolkit.registry import forbid_network
 
         forbid_network(self)
+        self.pinned = next(entry.version for entry in load_catalog().mcp if entry.name == "context7")
+        major, minor, patch = map(int, self.pinned.split("."))
+        self.intermediate = f"{major}.{minor}.{patch + 1}"
+        self.latest = f"{major}.{minor}.{patch + 2}"
         self.repo = make_git_repo(self)
         self.state = make_tmp_dir(self) / "state"
         self.log = self.state / "toolkit" / "updates.jsonl"
@@ -376,8 +381,10 @@ class McpNoticeDoctorTest(unittest.TestCase):
     def write_log(self, *records):
         self.log.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
-    def notice(self, item="context7", old="4.4.4", new="4.5.0", ts="2026-10-27T09:00:00Z"):
-        return {"item": item, "kind": "mcp", "status": "notice", "old_version": old, "new_version": new,
+    def notice(self, item: object = "context7", new: str | None = None,
+               ts: str = "2026-10-27T09:00:00Z") -> dict[str, object]:
+        return {"item": item, "kind": "mcp", "status": "notice", "old_version": self.pinned,
+                "new_version": self.latest if new is None else new,
                 "reasons": [], "ts": ts, "why": "update"}
 
     def doctor(self, *, json_output=False):
@@ -393,26 +400,24 @@ class McpNoticeDoctorTest(unittest.TestCase):
         return code, out.getvalue()
 
     def test_doctor_shows_last_mcp_notice_without_network(self):
-        self.write_log(self.notice(new="4.4.9", ts="2026-10-26T09:00:00Z"),
-                       {"item": "context7", "kind": "mcp", "status": "unused(offline)", "old_version": "4.4.4",
+        self.write_log(self.notice(new=self.intermediate, ts="2026-10-26T09:00:00Z"),
+                       {"item": "context7", "kind": "mcp", "status": "unused(offline)", "old_version": self.pinned,
                         "new_version": "", "reasons": [], "ts": "2026-10-26T10:00:00Z", "why": "automatic"},
                        self.notice(), {"item": "demo", "status": "advanced", "old_commit": "a" * 40,
                                        "new_commit": "b" * 40, "reasons": [], "ts": "2026-10-27T09:00:00Z"})
         code, out = self.doctor()
         self.assertEqual(code, 0, out)
         self.assertIn("context7", out)
-        self.assertIn("4.4.4 -> 4.5.0", out)
-        self.assertNotIn("4.4.9", out)
+        self.assertIn(f"{self.pinned} -> {self.latest}", out)
+        self.assertNotIn(self.intermediate, out)
         self.assertIn("MCP config", out)
         code, out = self.doctor(json_output=True)
         notices = json.loads(out)["mcp_notices"]
-        self.assertEqual([(n["item"], n["pinned"], n["latest"]) for n in notices], [("context7", "4.4.4", "4.5.0")])
+        self.assertEqual([(n["item"], n["pinned"], n["latest"]) for n in notices],
+                         [("context7", self.pinned, self.latest)])
 
     def test_doctor_hides_notice_once_the_pin_is_bumped(self):
-        from oah.toolkit.catalog import load_catalog
-
-        pinned = {entry.name: entry.version for entry in load_catalog().mcp}["context7"]
-        self.write_log(self.notice(old="4.4.0", new=pinned))
+        self.write_log({**self.notice(new=self.pinned), "old_version": "0.0.0"})
         code, out = self.doctor(json_output=True)
         self.assertEqual(json.loads(out)["mcp_notices"], [])
         _, text = self.doctor()
@@ -441,11 +446,11 @@ class McpNoticeDoctorTest(unittest.TestCase):
                 code, out = self.doctor(json_output=True)
                 self.assertEqual(code, 0, out)
                 self.assertEqual(json.loads(out)["mcp_notices"], [])
-                self.write_log(self.notice(), self.notice(item=item, new="9.9.9"))
+                self.write_log(self.notice(), self.notice(item=item, new=self.intermediate))
                 code, out = self.doctor()
                 self.assertEqual(code, 0, out)
-                self.assertIn("4.4.4 -> 4.5.0", out)
-                self.assertNotIn("9.9.9", out)
+                self.assertIn(f"{self.pinned} -> {self.latest}", out)
+                self.assertNotIn(self.intermediate, out)
 
 
 class ModelChoiceDoctorTest(unittest.TestCase):
