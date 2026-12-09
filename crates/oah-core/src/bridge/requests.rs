@@ -95,90 +95,130 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
             "Use 3 to 8,000 characters of printable plain text.",
         ));
     }
-    let literal = normalize_question(question);
-    let decoded_once = normalize_question(&percent_decode(&literal));
-    let text = normalize_question(&percent_decode(&decoded_once));
-    let tokens: Vec<_> = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
-        .filter(|token| !token.is_empty())
-        .collect();
-    let blocked = tokens.iter().any(|token| {
-        token.starts_with(".env")
-            || matches!(
-                *token,
-                ".ssh"
-                    | ".aws"
-                    | ".gnupg"
-                    | ".kube"
-                    | ".docker"
-                    | ".azure"
-                    | ".netrc"
-                    | ".git-credentials"
-                    | ".npmrc"
-                    | ".pypirc"
-                    | ".pgpass"
-                    | ".multiagent"
-                    | ".gemini"
-                    | ".codex"
-                    | ".claude"
-                    | "graphify-out"
-                    | "memory.md"
-                    | "id_ed25519"
-                    | "id_rsa"
-                    | "id_ecdsa"
-                    | "id_dsa"
-                    | "gcloud"
-                    | "known_hosts"
-                    | "authorized_keys"
-                    | "credentials.json"
-                    | "secrets.json"
-            )
-            || [".pem", ".key", ".p12", ".pfx", ".crt", ".cer", ".der"]
-                .iter()
-                .any(|suffix| token.ends_with(suffix))
-            || [
-                "ghp_",
-                "gho_",
-                "ghs_",
-                "ghu_",
-                "github_pat_",
-                "sk-",
-                "xoxb-",
-                "xoxp-",
-                "xapp-",
-                "xoxa-",
-                "glpat-",
-                "sk_live_",
-                "rk_live_",
-                "npm_",
-                "akia",
-                "asia",
-                "aiza",
-                "ya29.",
-                "whsec_",
-            ]
-            .iter()
-            .any(|prefix| token.starts_with(prefix) && token.len() >= 20)
-            || (token.starts_with("eyj")
-                && token.split('.').filter(|part| !part.is_empty()).count() == 3
-                && token.len() >= 24)
-    }) || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
-        || contains_local_reference(&text)
-        || [&literal, &decoded_once, &text]
-            .into_iter()
-            .any(|input| contains_web_credentials(input))
-        || (text.contains("-----begin ")
-            && (text.contains("private key-----")
-                || text.contains("private key block-----")
-                || text.contains("certificate-----")))
-        || text.lines().any(credential_assignment);
-    if blocked {
+    if contains_sensitive_data(question) {
         return Err(BridgeError::Refused(
             "OAH_BRIDGE_SENSITIVE",
             "The question contains a blocked file reference or a possible credential. Ask without private details.".into(),
         ));
     }
     Ok(question)
+}
+
+fn contains_sensitive_data(question: &str) -> bool {
+    let mut text = question.to_ascii_lowercase();
+    for remaining_decodes in (0..=2).rev() {
+        if sensitive_in_text(&text) {
+            return true;
+        }
+        let normalized = text.nfkc().collect::<String>().to_ascii_lowercase();
+        if normalized != text && sensitive_in_text(&normalized) {
+            return true;
+        }
+        if remaining_decodes == 0 {
+            break;
+        }
+        text = percent_decode(&normalized).to_ascii_lowercase();
+        if text == normalized {
+            break;
+        }
+    }
+    false
+}
+
+fn sensitive_in_text(text: &str) -> bool {
+    let tokens: Vec<_> = text
+        .split(|character: char| !token_character(character))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let tokens_after_escape_prefix = text.match_indices('%').filter_map(|(index, _)| {
+        let tail = &text[index + 1..];
+        let first = tail.as_bytes().first()?;
+        if !first.is_ascii_hexdigit() {
+            return None;
+        }
+        tail[1..]
+            .split(|character: char| !token_character(character))
+            .next()
+    });
+    tokens
+        .iter()
+        .copied()
+        .chain(tokens_after_escape_prefix)
+        .any(sensitive_token)
+        || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
+        || contains_local_reference(text)
+        || contains_web_credentials(text)
+        || (text.contains("-----begin ")
+            && (text.contains("private key-----")
+                || text.contains("private key block-----")
+                || text.contains("certificate-----")))
+        || text.lines().any(credential_assignment)
+}
+
+fn token_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+}
+
+fn sensitive_token(token: &str) -> bool {
+    token.starts_with(".env")
+        || matches!(
+            token,
+            ".ssh"
+                | ".aws"
+                | ".gnupg"
+                | ".kube"
+                | ".docker"
+                | ".azure"
+                | ".netrc"
+                | ".git-credentials"
+                | ".npmrc"
+                | ".pypirc"
+                | ".pgpass"
+                | ".multiagent"
+                | ".gemini"
+                | ".codex"
+                | ".claude"
+                | "graphify-out"
+                | "memory.md"
+                | "id_ed25519"
+                | "id_rsa"
+                | "id_ecdsa"
+                | "id_dsa"
+                | "gcloud"
+                | "known_hosts"
+                | "authorized_keys"
+                | "credentials.json"
+                | "secrets.json"
+        )
+        || [".pem", ".key", ".p12", ".pfx", ".crt", ".cer", ".der"]
+            .iter()
+            .any(|suffix| token.ends_with(suffix))
+        || [
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "github_pat_",
+            "sk-",
+            "xoxb-",
+            "xoxp-",
+            "xapp-",
+            "xoxa-",
+            "glpat-",
+            "sk_live_",
+            "rk_live_",
+            "npm_",
+            "akia",
+            "asia",
+            "aiza",
+            "ya29.",
+            "whsec_",
+        ]
+        .iter()
+        .any(|prefix| token.starts_with(prefix) && token.len() >= 20)
+        || (token.starts_with("eyj")
+            && token.split('.').filter(|part| !part.is_empty()).count() == 3
+            && token.len() >= 24)
 }
 
 fn contains_local_reference(text: &str) -> bool {
@@ -241,14 +281,14 @@ fn authority_candidate(text: &str) -> &str {
 fn contains_web_credentials(text: &str) -> bool {
     text.match_indices("http").any(|(index, _)| {
         web_scheme_tail(&text[index..]).is_some_and(|address| {
-            let authority = authority_candidate(address.trim_start_matches(['/', '\\']));
+            let authority = address
+                .trim_start_matches(['/', '\\'])
+                .split(|character: char| character == '/' || character.is_ascii_whitespace())
+                .next()
+                .unwrap_or_default();
             authority.contains('@')
         })
     })
-}
-
-fn normalize_question(input: &str) -> String {
-    input.nfkc().collect::<String>().to_ascii_lowercase()
 }
 
 fn hex_octet(high: u8, low: u8) -> Option<u8> {
@@ -506,6 +546,47 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unicode_normalization_never_discards_web_userinfo_evidence() {
+        for joiner in ['´', '¨', '¯', '¸', '／', '\u{00a0}'] {
+            let raw = joiner.to_string();
+            let escaped: String = raw.bytes().map(|byte| format!("%{byte:02X}")).collect();
+            let twice_escaped = escaped.replace('%', "%25");
+            for scheme in ["https://", "https:", "HTTP:"] {
+                for userinfo in ["first.last", "first.last:2024"] {
+                    for spelling in [&raw, &escaped, &twice_escaped] {
+                        let question =
+                            format!("Read {scheme}{userinfo}{spelling}sample@example.com/guide");
+                        assert_eq!(
+                            validate_question(&question).map_err(|error| error.code()),
+                            Err("OAH_BRIDGE_SENSITIVE"),
+                            "{question}"
+                        );
+                    }
+                }
+            }
+        }
+        let ordinary = "Read 「HTTPS://example.com/guide」 and contact team@example.com.";
+        assert_eq!(validate_question(ordinary).ok(), Some(ordinary));
+    }
+
+    #[test]
+    fn percent_decoding_never_hides_a_visible_private_pattern() {
+        for question in [
+            "Review %2f:/synthetic/draft.txt",
+            "Review %2credentials.json",
+            "Review %2authorized_keys",
+            "Review %252f:/synthetic/draft.txt",
+            "Review %252credentials.json",
+        ] {
+            assert_eq!(
+                validate_question(question).map_err(|error| error.code()),
+                Err("OAH_BRIDGE_SENSITIVE"),
+                "{question}"
+            );
         }
     }
 
