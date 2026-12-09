@@ -13,9 +13,9 @@ afterEach(async () => {
 
 /** Names that are the same in every language: products, formats, keys. Longest first. */
 const NAMES = [
-  "Open Agent Harness", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
-  "TypeSafe", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
-  "Windows", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
+  "Open Agent Harness", "Bridge on Gemini", "Google Cloud", "Code Assist", "Gemini CLI", "Copilot CLI", "Claude Code", "Antigravity", "Homebrew",
+  "TypeSafe", "Node.js", "Graphify", "OpenCode", "Markdown", "Obsidian", "GitHub", "Copilot", "English", "Gemini", "Claude",
+  "Windows", "Chrome", "Google", "Cursor", "Ollama", "gbrain", "Codex", "ASCII", "macOS", "PATH", "Ctrl", "OAH", "Jev", "Git", "Bun",
   "Cmd", "IAM", "API", "CLI", "IDE", "Python", "DB",
 ];
 
@@ -655,6 +655,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(title()).toBe("설정");
     expect(one("#language-title").textContent).toBe("언어");
     expect(one("#jev-key-title").textContent).toBe("Jev API 키");
+    expect(one(".bridge-settings h2").textContent).toBe("Bridge on Gemini 연동");
     expect(leftInEnglish(content())).toEqual([]);
   });
 

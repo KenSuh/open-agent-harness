@@ -1339,11 +1339,13 @@ strong.project-name {
 }
 
 .jev-key-settings,
+.bridge-settings,
 .language-settings {
   max-width: 640px;
 }
 
 .jev-key-settings h2,
+.bridge-settings h2,
 .language-settings h2 {
   margin-block: 0 6px;
 }
@@ -1375,6 +1377,64 @@ strong.project-name {
 .jev-key-feedback:empty {
   min-height: 0;
   margin: 0;
+}
+
+.bridge-settings .bridge-state,
+.bridge-settings .bridge-unsaved {
+  margin: 0;
+}
+
+.bridge-settings .bridge-notes {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.bridge-settings .bridge-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bridge-settings .bridge-checkout {
+  display: grid;
+  gap: 4px;
+}
+
+.bridge-settings .bridge-checkout input {
+  width: 100%;
+  max-width: 448px;
+}
+
+.bridge-settings .bridge-checkout p {
+  margin: 0;
+}
+
+.bridge-settings .bridge-setup {
+  display: grid;
+  gap: 6px;
+}
+
+.bridge-settings .bridge-setup h3,
+.bridge-settings .bridge-setup p {
+  margin: 0;
+}
+
+.bridge-setup[data-setup-phase="ready"] .bridge-setup-state {
+  color: var(--accent);
+}
+
+.bridge-feedback:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+.bridge-state[data-bridge-state="on"],
+.bridge-feedback[data-tone="success"] {
+  color: var(--accent);
+}
+
+.bridge-feedback[data-tone="error"] {
+  color: var(--danger);
 }
 
 .jev-key-state[data-key-state="present"],

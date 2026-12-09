@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.7.8"
+version = "1.7.9"
 dependencies = [
  "clap",
  "oah-core",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.7.8"
+version = "1.7.9"
 dependencies = [
  "oah-core",
  "serde_json",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.7.8"
+version = "1.7.9"
 dependencies = [
  "caseless",
  "dom_query 0.29.0",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.7.8"
+version = "1.7.9"
 dependencies = [
  "oah-core",
  "serde",
@@ -4577,6 +4577,7 @@ dependencies = [
  "serde",
  "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
+ "toml_write",
  "winnow 0.7.15",
 ]
 
@@ -4600,6 +4601,12 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow 1.0.5",
 ]
+
+[[package]]
+name = "toml_write"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "toml_writer"

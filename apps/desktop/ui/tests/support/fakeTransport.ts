@@ -51,6 +51,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
+import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupPhase, BridgeSetupReq } from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
 import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
@@ -305,6 +306,17 @@ export interface FakeTransport extends Transport {
   /** Every `project_jev_action` request, in order (a store-key request holds the fake key the test typed). */
   jevRequests: JevActionReq[];
   deviceJevRequests: JevDeviceInput[];
+  /** Every `bridge_get` and `bridge_set` call, in order, with the `req` the production transport would send. */
+  bridgeRequests: ({ command: "bridge_get"; req: Record<string, never> } | { command: "bridge_set"; req: BridgeSetReq })[];
+  /** The device-wide Bridge on Gemini setting the fake core holds; a new device is off with no checkout. */
+  bridge: BridgeSettingsDto;
+  /** Every `bridge_setup` call, in order, with the `req` the production transport would send. */
+  bridgeSetupRequests: BridgeSetupReq[];
+  /**
+   * The phase the fake core answers to `bridge_setup` without an override: `off` while the setting is off, otherwise
+   * this value (`ready` by default). Nothing reaches Chrome or Gemini.
+   */
+  bridgeSetupPhase: BridgeSetupPhase;
   wikiIndexRequests: WorkflowProjectReq<WikiIndexInput>[];
   /** Sends one event to the n-th (default: latest) local wiki index task channel. */
   emitWikiIndex(event: TaskEvent<WikiIndexReply>, index?: number): void;
@@ -694,6 +706,25 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     toolsApplyRequests: [],
     jevRequests: [],
     deviceJevRequests: [],
+    bridgeRequests: [],
+    bridge: { enabled: false, checkout: null },
+    bridgeSetupRequests: [],
+    bridgeSetupPhase: "ready",
+    async bridgeGet() {
+      fake.bridgeRequests.push({ command: "bridge_get", req: {} });
+      return fake.override.bridgeGet ? fake.override.bridgeGet() : { ...fake.bridge };
+    },
+    async bridgeSet(req) {
+      fake.bridgeRequests.push({ command: "bridge_set", req: { enabled: req.enabled, checkout: req.checkout } });
+      if (fake.override.bridgeSet) return fake.override.bridgeSet(req);
+      fake.bridge = { enabled: req.enabled, checkout: req.checkout };
+      return { ...fake.bridge };
+    },
+    async bridgeSetup(req) {
+      fake.bridgeSetupRequests.push({ action: req.action });
+      if (fake.override.bridgeSetup) return fake.override.bridgeSetup(req);
+      return { phase: fake.bridge.enabled ? fake.bridgeSetupPhase : "off" };
+    },
     async deviceJevAction(input) {
       fake.deviceJevRequests.push(input);
       if (fake.override.deviceJevAction) return fake.override.deviceJevAction(input);

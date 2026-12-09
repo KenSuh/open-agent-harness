@@ -240,6 +240,46 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     expect(received).toEqual([{ event: "cancelled" }]);
   });
 
+  it("calls bridge_get with an empty req and bridge_set with exactly enabled and checkout under req", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValueOnce({ enabled: false, checkout: null });
+    expect(await t.bridgeGet()).toEqual({ enabled: false, checkout: null });
+    invoke.mockResolvedValueOnce({ enabled: true, checkout: "/opt/bridge-on-gemini" });
+    const extra = { enabled: true, checkout: "/opt/bridge-on-gemini", note: "not sent" };
+    expect(await t.bridgeSet(extra)).toEqual({ enabled: true, checkout: "/opt/bridge-on-gemini" });
+    invoke.mockResolvedValueOnce({ enabled: false, checkout: null });
+    await t.bridgeSet({ enabled: false, checkout: null });
+    expect(invoke.mock.calls).toEqual([
+      ["bridge_get", { req: {} }],
+      ["bridge_set", { req: { enabled: true, checkout: "/opt/bridge-on-gemini" } }],
+      ["bridge_set", { req: { enabled: false, checkout: null } }],
+    ]);
+    invoke.mockRejectedValueOnce({ code: "OAH_BRIDGE_COLLISION", message: "taken", hint: "rename it" });
+    await expect(t.bridgeSet({ enabled: true, checkout: "/x" })).rejects.toEqual({ code: "OAH_BRIDGE_COLLISION", message: "taken", hint: "rename it" });
+  });
+
+  it("calls bridge_setup with exactly the action under req and keeps only a known phase", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValueOnce({ phase: "needs_chrome_debugging", port: 9222 });
+    expect(await t.bridgeSetup({ action: "prepare" })).toEqual({ phase: "needs_chrome_debugging" });
+    invoke.mockResolvedValueOnce({ phase: "ready" });
+    const extra = { action: "check" as const, account: "not sent" };
+    expect(await t.bridgeSetup(extra)).toEqual({ phase: "ready" });
+    invoke.mockResolvedValueOnce({ phase: "off" });
+    await t.bridgeSetup({ action: "status" });
+    expect(invoke.mock.calls).toEqual([
+      ["bridge_setup", { req: { action: "prepare" } }],
+      ["bridge_setup", { req: { action: "check" } }],
+      ["bridge_setup", { req: { action: "status" } }],
+    ]);
+    invoke.mockResolvedValueOnce({ phase: "signed_in_as_someone" });
+    await expect(t.bridgeSetup({ action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_SETUP_REPLY_INVALID" });
+    await expect(t.bridgeSetup({ action: "install" as never })).rejects.toMatchObject({ code: "UI_BRIDGE_SETUP_REQUEST_INVALID" });
+    expect(invoke).toHaveBeenCalledTimes(4);
+    invoke.mockRejectedValueOnce({ code: "OAH_BRIDGE_CHROME_UNREACHABLE", message: "Chrome did not answer.", hint: null });
+    await expect(t.bridgeSetup({ action: "check" })).rejects.toEqual({ code: "OAH_BRIDGE_CHROME_UNREACHABLE", message: "Chrome did not answer.", hint: null });
+  });
+
   it("calls github_trending with one req holding the force_refresh boolean", async () => {
     const answer = { status: "live", fetched_at_ms: 1, next_refresh_at_ms: 2, message: null, repositories: [] };
     invoke.mockResolvedValue(answer);

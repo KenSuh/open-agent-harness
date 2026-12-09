@@ -41,6 +41,7 @@ import type {
   WikiImportRunDto,
   WorkflowDto,
 } from "../contract";
+import { isBridgeSetupAction, parseBridgeSetup, type BridgeSettingsDto } from "../bridgeContract";
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
@@ -128,6 +129,18 @@ export function createTauriTransport(): Transport {
     },
     projectJevAction: (req) => call<JevReply>("project_jev_action", req),
     deviceJevAction: (input) => call<JevDeviceReply>("device_jev_action", input),
+    bridgeGet: () => call<BridgeSettingsDto>("bridge_get"),
+    // Only the two contract fields go out, whatever else the caller's object holds.
+    bridgeSet: (req) => call<BridgeSettingsDto>("bridge_set", { enabled: req.enabled, checkout: req.checkout }),
+    // Only a known action goes out, and only a known phase comes back.
+    async bridgeSetup(req) {
+      if (!isBridgeSetupAction(req.action)) {
+        throw { code: "UI_BRIDGE_SETUP_REQUEST_INVALID", message: "OAH does not know this Chrome setup step.", hint: null };
+      }
+      const reply = parseBridgeSetup(await call<unknown>("bridge_setup", { action: req.action }));
+      if (!reply) throw { code: "UI_BRIDGE_SETUP_REPLY_INVALID", message: "OAH could not read the Chrome setup state.", hint: null };
+      return reply;
+    },
     startWikiIndex(req, onEvent) {
       const channel = new Channel<TaskEvent<WikiIndexReply>>();
       channel.onmessage = onEvent;

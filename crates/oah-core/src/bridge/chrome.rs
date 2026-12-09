@@ -1,0 +1,264 @@
+use super::{BridgeError, browser, setup::Phase};
+use crate::paths::{self, Env};
+use crate::proc::background_command;
+use crate::proc::resolve::{self, Resolution, Rule};
+use crate::tasks::CancelToken;
+use serde::Deserialize;
+use serde_json::json;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+const MODULE: &str = "src/chrome-autoconnect.mjs";
+const SHA: &str = "60a820fd04273f3d4aa43cc87b74316ea3ca87cfdfa1d46471144fac3ef47f9c";
+const RUNNER: &str = include_str!("chrome.mjs");
+const MAX_ANSWER: u64 = 512 * 1024;
+
+pub(super) fn compatible_checkout(path: &Path) -> Result<PathBuf, BridgeError> {
+    if !path.is_absolute() {
+        return Err(BridgeError::invalid(
+            "Use an absolute Bridge on Gemini folder.",
+        ));
+    }
+    let checkout = paths::canonical_folder(path)?;
+    #[cfg(windows)]
+    if !matches!(
+        checkout.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))
+    ) {
+        return Err(BridgeError::invalid(
+            "Choose a Bridge on Gemini folder on this device.",
+        ));
+    }
+    if checkout.to_str().is_none() {
+        return Err(BridgeError::invalid(
+            "The Bridge on Gemini folder must be valid Unicode.",
+        ));
+    }
+    let (file, metadata) = crate::fsx::open_regular(&checkout.join(MODULE))
+        .map_err(|_| BridgeError::invalid("Cannot read the Bridge on Gemini Chrome adapter."))?;
+    let mut data = Vec::new();
+    file.take(65_537)
+        .read_to_end(&mut data)
+        .map_err(BridgeError::io)?;
+    if metadata.len() > 65_536 || crate::fsx::Fingerprint::of(&data).to_hex() != SHA {
+        return Err(BridgeError::invalid(
+            "The local Chrome adapter differs from supported Bridge on Gemini commit 8ecf68f2979c.",
+        ));
+    }
+    Ok(checkout)
+}
+
+pub(super) fn discover_checkout(env: &Env) -> Result<PathBuf, BridgeError> {
+    let home = paths::user_home(env)?;
+    ["Projects/bridge-on-gemini", "bridge-on-gemini"]
+        .into_iter()
+        .find_map(|folder| compatible_checkout(&home.join(folder)).ok())
+        .ok_or_else(|| BridgeError::invalid("Choose your installed Bridge on Gemini checkout."))
+}
+
+pub(super) fn node(env: &Env) -> Result<PathBuf, BridgeError> {
+    if let Resolution::Found(node) = resolve::resolve(env, "node", Rule::host())
+        && node.argv.len() == 1
+    {
+        return Ok(node.source);
+    }
+    Err(BridgeError::invalid(
+        "Install Node.js 22 or newer and make node available on PATH.",
+    ))
+}
+
+pub(super) struct Ask<'a> {
+    pub checkout: &'a Path,
+    pub device: &'a Path,
+    pub generation: u64,
+    pub question: &'a str,
+    pub deep_research: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Answer {
+    response: Option<String>,
+    reason: Option<String>,
+    phase: Option<Phase>,
+}
+
+pub(super) struct Client {
+    checkout: PathBuf,
+    generation: u64,
+    worker: Child,
+    input: ChildStdin,
+    answers: Receiver<Answer>,
+}
+
+impl Client {
+    pub(super) fn start(env: &Env, checkout: &Path, generation: u64) -> Result<Self, BridgeError> {
+        let program = node(env)?;
+        let home = paths::user_home(env)?;
+        let env_vars = [
+            "HOME",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "SystemRoot",
+            "WINDIR",
+        ]
+        .into_iter()
+        .filter_map(|name| env.var(name).map(|value| (name, value)));
+        let mut worker = background_command(&program)
+            .args(["--input-type=module", "--eval", RUNNER])
+            .current_dir(home)
+            .env_clear()
+            .envs(env_vars)
+            .env("BRIDGE_NO_AUTO_OPEN", "1")
+            .env("CHROME_DEVTOOLS_ACTIVE_PORT", browser::endpoint_file(env)?)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| transport_error("The local Chrome adapter could not start."))?;
+        let input = worker.stdin.take().expect("piped adapter stdin");
+        let output = worker.stdout.take().expect("piped adapter stdout");
+        let (sender, answers) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let Ok(size) = (&mut output)
+                    .take(MAX_ANSWER + 1)
+                    .read_until(b'\n', &mut line)
+                else {
+                    break;
+                };
+                if size == 0 || size as u64 > MAX_ANSWER {
+                    break;
+                }
+                let Ok(answer) = serde_json::from_slice(&line) else {
+                    break;
+                };
+                if sender.try_send(answer).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            checkout: checkout.into(),
+            generation,
+            worker,
+            input,
+            answers,
+        })
+    }
+
+    pub(super) fn usable(&mut self, checkout: &Path, generation: u64) -> bool {
+        self.checkout == checkout
+            && self.generation == generation
+            && matches!(self.worker.try_wait(), Ok(None))
+    }
+
+    pub(super) fn ask(
+        &mut self,
+        request: Ask<'_>,
+        cancel: &CancelToken,
+    ) -> Result<Answer, BridgeError> {
+        let input = json!({
+            "action": "ask",
+            "adapter": request.checkout.join(MODULE),
+            "checkout": request.checkout,
+            "sha": SHA,
+            "device": request.device,
+            "generation": request.generation,
+            "prompt": request.question,
+            "deepResearch": request.deep_research,
+        });
+        let budget = if request.deep_research { 1_900 } else { 260 };
+        self.exchange(input, cancel, budget)
+    }
+
+    pub(super) fn check(&mut self, device: &Path) -> Result<Phase, BridgeError> {
+        let input = json!({
+            "action":"check",
+            "adapter": self.checkout.join(MODULE),
+            "checkout": self.checkout,
+            "sha": SHA,
+            "device": device,
+            "generation": self.generation,
+        });
+        let answer = self.exchange(input, &CancelToken::new(), 65)?;
+        match answer.phase {
+            Some(phase) => Ok(phase),
+            None => answer.response().map(|_| Phase::GeminiSignInUnverified),
+        }
+    }
+
+    fn exchange(
+        &mut self,
+        input: serde_json::Value,
+        cancel: &CancelToken,
+        budget: u64,
+    ) -> Result<Answer, BridgeError> {
+        if cancel.is_cancelled() {
+            return Err(request_ended());
+        }
+        let mut input = serde_json::to_vec(&input)
+            .map_err(|_| BridgeError::invalid("The bridge request cannot be encoded."))?;
+        input.push(b'\n');
+        self.input.write_all(&input).map_err(|_| request_ended())?;
+        let deadline = Instant::now() + Duration::from_secs(budget);
+        loop {
+            if cancel.is_cancelled() || Instant::now() >= deadline {
+                return Err(request_ended());
+            }
+            match self.answers.recv_timeout(Duration::from_millis(100)) {
+                Ok(answer) => return Ok(answer),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err(request_ended()),
+            }
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.worker.kill();
+        let _ = self.worker.wait();
+    }
+}
+
+impl Answer {
+    pub(super) fn end_connection(&self) -> bool {
+        matches!(self.reason.as_deref(), Some("node" | "adapter" | "off"))
+    }
+
+    pub(super) fn response(self) -> Result<String, BridgeError> {
+        if let Some(response) = self.response {
+            return Ok(response);
+        }
+        Err(transport_error(match self.reason.as_deref() {
+            Some("node") => "Use Node.js 22 or newer.",
+            Some("adapter") => {
+                "The local Chrome adapter changed. Select a compatible checkout in Settings."
+            }
+            Some("off") => "Gemini Bridge was turned off or reconfigured.",
+            Some("sign_in") => "Open Gemini in Chrome and verify that you are signed in.",
+            Some("debugging") => {
+                "Open Chrome's remote debugging settings and enable local debugging."
+            }
+            _ => {
+                "Open Gemini in Chrome, enable local remote debugging, and check Chrome's approval prompt."
+            }
+        }))
+    }
+}
+
+fn request_ended() -> BridgeError {
+    transport_error("The local Chrome request could not finish.")
+}
+
+fn transport_error(text: &str) -> BridgeError {
+    BridgeError::Refused("OAH_BRIDGE_CHROME", text.into())
+}

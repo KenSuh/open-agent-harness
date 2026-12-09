@@ -65,6 +65,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../contract";
+import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupDto, BridgeSetupReq } from "../bridgeContract";
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
 import type {
   GithubTrendingDto,
@@ -151,6 +152,15 @@ export interface Transport {
   /** One Jev action of one project (consent, device key, connection check). Only a `store-key` input carries a key; no answer can. */
   projectJevAction(req: JevActionReq): Promise<JevReply>;
   deviceJevAction(input: JevDeviceInput): Promise<JevDeviceReply>;
+  /** Reads only: the device-wide Bridge on Gemini setting. Sends `{ req: {} }`. */
+  bridgeGet(): Promise<BridgeSettingsDto>;
+  /** Saves the device-wide Bridge on Gemini setting; answers the saved setting. Nothing is sent to Gemini. */
+  bridgeSet(req: BridgeSetReq): Promise<BridgeSettingsDto>;
+  /**
+   * One Chrome setup step for Bridge on Gemini; answers only the phase. `status` never starts Chrome or asks for the
+   * connection. Nothing is sent to Gemini. Sends `{ req: { action } }`.
+   */
+  bridgeSetup(req: BridgeSetupReq): Promise<BridgeSetupDto>;
   /** One explicit local wiki index action (status, probe, build or search); progress and the answer arrive on the channel. */
   startWikiIndex(req: WorkflowProjectReq<WikiIndexInput>, onEvent: (event: TaskEvent<WikiIndexReply>) => void): Promise<TaskId>;
   /** Reads only: the plugins one agent reports as installed, with its own enablement, version, source and scope. */

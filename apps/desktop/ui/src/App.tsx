@@ -12,6 +12,7 @@ import { InstalledView } from "./installed";
 import { PluginManagement } from "./plugins";
 import { AppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
+import { BridgeSettings } from "./bridge-settings";
 import { LanguageSettings } from "./language-settings";
 import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
@@ -434,6 +435,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                     onChange={(choice) => void c.setLanguage(choice)}
                   />
                   <JevKeySettings transport={transport} />
+                  <BridgeSettings transport={transport} />
                 </>
               ) : page === "team-workflow" ? (
                 project ? (

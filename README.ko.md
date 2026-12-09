@@ -19,14 +19,14 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성합니다.** Git 프로젝트를 열고 **팀 워크플로**에서 설계·구현·리뷰·수정을 맡을 에이전트를 고른 뒤 프로젝트 규칙을 동기화합니다.
 
-**OAH 데스크톱 v1.7.8 다운로드**
+**OAH 데스크톱 v1.7.9 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/OAH_1.7.8_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/OAH_1.7.9_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/OAH_1.7.9_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.8) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/SHA256SUMS) · [소스 CLI](#소스-cli)
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.9) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-ko-dark.svg">
@@ -34,6 +34,16 @@
 </picture>
 
 [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)에서 OAH 데스크톱 v1.6.0 화면을 보며 따라 할 수 있습니다.
+
+## v1.7.9 Bridge on Gemini
+
+OAH 데스크톱의 **설정 → Bridge on Gemini**에서 스위치를 켜세요. 현재 Chrome 세션에서 Gemini 로그인을 이미 확인했다면 스위치만으로 적용됩니다. macOS나 Windows에 Chrome이 없으면 OAH가 정식판을 설치하고 Gemini 로그인 페이지를 엽니다. 디버깅 설정이 필요하면 `chrome://inspect/#remote-debugging`를 엽니다. Chrome에서 원격 디버깅을 켜고 연결 창에서 **허용**을 누르세요. OAH는 질문을 보내지 않고 Gemini 로그인 여부를 확인합니다.
+
+Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013)이 필요합니다. OAH는 `~/Projects/bridge-on-gemini`와 `~/bridge-on-gemini`에서 설치본을 찾습니다. 다른 위치에 있다면 설치 폴더를 입력하세요. 대화형 터미널에서는 `oah bridge on`으로 같은 설정을 시작하고, `oah bridge setup --check`로 로그인 확인, `oah bridge setup --status`로 설정 상태 확인, `oah bridge off`로 끄기를 할 수 있습니다.
+
+등록을 바꿨다면 agy, Claude Code, Codex 세션을 다시 열거나 새로고침하세요. OAH는 `oah-gemini-planner`를 등록합니다. 별도로 설치한 `bridge` 스킬이 있으면 OAH 스킬은 `/oah-bridge`(Codex는 `$oah-bridge`)로 등록됩니다.
+
+기본값은 OFF입니다. ON이면 확인된 대화형 터미널의 에이전트가 설계·탐색·원인 분석에 필요할 때 Gemini 웹에 자동으로 물어볼 수 있습니다. `/bridge`와 Codex의 `$bridge`로 직접 요청할 수도 있습니다. 같은 에이전트 세션의 후속 질문은 승인된 로컬 Chrome 연결을 다시 사용합니다. 연결이 끊기면 Chrome이 다시 승인을 요청할 수 있습니다. Gemini에는 질문 텍스트만 보내며, 알려진 민감 경로와 자격 증명 형식을 차단합니다. 파일 첨부와 무인 워커 요청은 거절합니다. Gemini 답변은 참고 자료로 사용합니다.
 
 ## v1.7.8 기본 툴킷과 위키 검색
 
@@ -91,7 +101,7 @@
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.7.8 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.7.9 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
@@ -240,18 +250,18 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.8/open-agent-harness-v1.7.8.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/open-agent-harness-v1.7.9.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/open-agent-harness-v1.7.9.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.7.8
+oah 1.7.9
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기

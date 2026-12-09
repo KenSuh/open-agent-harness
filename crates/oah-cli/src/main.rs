@@ -23,6 +23,7 @@ fn cli() -> Command {
         .subcommand(cmd::sections::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
+        .subcommand(cmd::bridge::command())
         .subcommand(cmd::skills::command())
         .subcommand(cmd::hook::command())
 }
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
         Some(("sections", matches)) => cmd::sections::run(matches),
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
+        Some(("bridge", matches)) => cmd::bridge::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
         Some(("hook", matches)) => cmd::hook::run(matches),
         _ => {

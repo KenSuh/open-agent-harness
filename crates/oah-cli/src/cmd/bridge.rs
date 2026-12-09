@@ -1,0 +1,163 @@
+mod mcp;
+
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use oah_core::bridge::{self, BridgeStatus, SetBridge, SetupAction};
+use oah_core::paths::Env;
+use serde_json::json;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+pub fn command() -> Command {
+    Command::new("bridge")
+        .about("Manage the local Bridge on Gemini integration")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .global(true)
+                .action(ArgAction::SetTrue),
+        )
+        .subcommand(Command::new("status").about("Show the device setting"))
+        .subcommand(
+            Command::new("on")
+                .about("Enable and register for agy, Claude Code and Codex")
+                .arg(
+                    Arg::new("checkout")
+                        .long("checkout")
+                        .value_parser(value_parser!(PathBuf))
+                        .help("Absolute path to your compatible Bridge on Gemini installation"),
+                ),
+        )
+        .subcommand(Command::new("off").about("Disable and remove OAH's registrations"))
+        .subcommand(
+            Command::new("setup")
+                .about("Prepare Chrome or check Gemini sign-in")
+                .arg(Arg::new("check").long("check").action(ArgAction::SetTrue))
+                .arg(
+                    Arg::new("status")
+                        .long("status")
+                        .conflicts_with("check")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            Command::new("mcp").hide(true).arg(
+                Arg::new("device")
+                    .long("device")
+                    .required(true)
+                    .value_parser(value_parser!(PathBuf)),
+            ),
+        )
+}
+
+pub fn run(matches: &ArgMatches) -> ExitCode {
+    let Some((action, args)) = matches.subcommand() else {
+        return ExitCode::from(super::USAGE);
+    };
+    let mut env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => {
+            return super::refuse(&super::fallback_env(), &error.into(), args.get_flag("json"));
+        }
+    };
+    let json_output = args.get_flag("json");
+    let result = match action {
+        "status" => bridge::status(&env),
+        "on" | "off" => match std::env::current_exe() {
+            Ok(cli) => bridge::configure(
+                &env,
+                &cli,
+                SetBridge {
+                    enabled: action == "on",
+                    checkout: args.get_one::<PathBuf>("checkout").cloned(),
+                },
+            ),
+            Err(error) => {
+                eprintln!("OAH_BRIDGE_INVALID: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        "mcp" => {
+            let device = args
+                .get_one::<PathBuf>("device")
+                .expect("required device folder");
+            if !device.is_absolute() {
+                return ExitCode::FAILURE;
+            }
+            env.set("OAH_HOME", device);
+            return if mcp::serve(&env).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        "setup" => {
+            let setup = if args.get_flag("status") {
+                SetupAction::Status
+            } else if !bridge::interactive(&env) {
+                eprintln!(
+                    "OAH_BRIDGE_INTERACTIVE_REQUIRED: Run Chrome setup in a local interactive terminal."
+                );
+                return ExitCode::FAILURE;
+            } else if args.get_flag("check") {
+                SetupAction::Check
+            } else {
+                SetupAction::Prepare
+            };
+            return match bridge::setup(&env, setup) {
+                Ok(status) => {
+                    println!("{}", json!(status));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => print_error(&env, error, json_output),
+            };
+        }
+        _ => return ExitCode::from(super::USAGE),
+    };
+    match result {
+        Ok(status) => {
+            if action == "on" && bridge::interactive(&env) {
+                return match bridge::setup(&env, SetupAction::Prepare) {
+                    Ok(setup) => {
+                        if json_output {
+                            println!(
+                                "{}",
+                                json!({"enabled":status.enabled,"checkout":status.checkout,"chrome":setup})
+                            );
+                        } else {
+                            print_status(status, false);
+                            println!("{}", json!(setup));
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => print_error(&env, error, json_output),
+                };
+            }
+            print_status(status, json_output);
+            ExitCode::SUCCESS
+        }
+        Err(error) => print_error(&env, error, json_output),
+    }
+}
+
+fn print_error(env: &Env, error: bridge::BridgeError, json_output: bool) -> ExitCode {
+    let error = error.dto(env);
+    if json_output {
+        println!("{}", json!({"error": error}));
+    } else {
+        eprintln!("{}: {}", error.code, error.message);
+    }
+    ExitCode::FAILURE
+}
+
+fn print_status(status: BridgeStatus, json_output: bool) {
+    if json_output {
+        println!("{}", json!(status));
+    } else {
+        println!(
+            "Bridge on Gemini is {}.",
+            if status.enabled { "ON" } else { "OFF" }
+        );
+    }
+}

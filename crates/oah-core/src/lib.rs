@@ -25,6 +25,7 @@ extern crate self as oah_core;
 
 pub mod agents;
 pub mod app;
+pub mod bridge;
 pub mod config;
 pub mod dto;
 pub mod error;

@@ -81,6 +81,8 @@ jobs:
       - name: UI tests
         working-directory: apps/desktop/ui
         run: npm test
+      - name: Gemini Bridge transport tests
+        run: node --test crates/oah-core/src/bridge/chrome.test.mjs
       - name: Install the stable toolchain
         shell: bash
         run: |
