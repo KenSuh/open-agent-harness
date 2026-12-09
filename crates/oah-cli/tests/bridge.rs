@@ -126,6 +126,13 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
             command.current_dir(value("OAH_TEST_WORKER_CWD"));
             if std::env::args_os().any(|arg| arg == "Nested public fixture") {
                 command.args(["bridge", "run", "codex", "--", "app-server"]);
+            } else if std::env::args_os().any(|arg| arg == "Direct descendant fixture") {
+                command = std::process::Command::new(value("OAH_TEST_WORKER_AGENT"));
+                command.current_dir(value("OAH_TEST_WORKER_CWD")).arg("app-server");
+            } else if std::env::args_os().any(|arg| arg == "Copied launcher fixture") {
+                command = std::process::Command::new(value("OAH_TEST_WORKER_COPY"));
+                command.current_dir(value("OAH_TEST_WORKER_CWD"))
+                    .args(["bridge", "run", "codex", "--", "app-server"]);
             } else {
                 command.args(["bridge", "mcp", "--device"]).arg(value("OAH_TEST_WORKER_DEVICE"));
             }
@@ -147,11 +154,10 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    std::fs::copy(
-        &agent,
-        bin.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .unwrap();
+    let other_agent = bin.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(&agent, &other_agent).unwrap();
+    let copied_launcher = bin.join(format!("copy-oah{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_oah"), &copied_launcher).unwrap();
     let mut path = vec![bin];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(path).unwrap();
@@ -180,6 +186,7 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
             .env("PATH", &path)
             .env("ORCA_TERMINAL_HANDLE", "term_fixture")
             .env("OAH_UNATTENDED", "1")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if let Some((agent, args)) = launch {
@@ -188,6 +195,8 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
                 .args(args)
                 .env("OAH_TEST_WORKER_CWD", mcp_root)
                 .env("OAH_TEST_WORKER_MCP", env!("CARGO_BIN_EXE_oah"))
+                .env("OAH_TEST_WORKER_AGENT", &other_agent)
+                .env("OAH_TEST_WORKER_COPY", &copied_launcher)
                 .env("OAH_TEST_WORKER_DEVICE", &home);
         } else {
             command.args(["bridge", "mcp", "--device"]).arg(&home);
@@ -257,6 +266,18 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
             Some(("claude", &["--print", "Nested public fixture"])),
             "unverified",
         ),
+        (
+            &project,
+            &project,
+            Some(("claude", &["--print", "Direct descendant fixture"])),
+            "unverified",
+        ),
+        (
+            &project,
+            &project,
+            Some(("claude", &["--print", "Copied launcher fixture"])),
+            "unverified",
+        ),
     ] {
         let mut other = run(root, mcp_root, launch);
         let mut input = other.stdin.take().unwrap();
@@ -265,6 +286,16 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         drop(input);
         assert!(other.wait().unwrap().success());
     }
+
+    let settings = home.join(".claude.json");
+    std::fs::write(&settings, r#"{"remoteControlAtStartup":true}"#).unwrap();
+    let mut remote = run(&project, &project, Some(("claude", claude_args)));
+    let mut input = remote.stdin.take().unwrap();
+    let mut output = BufReader::new(remote.stdout.take().unwrap());
+    assert_eq!(status(&mut input, &mut output), "unverified");
+    drop(input);
+    assert!(remote.wait().unwrap().success());
+    std::fs::remove_file(settings).unwrap();
 
     #[cfg(target_os = "macos")]
     {

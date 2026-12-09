@@ -58,7 +58,9 @@ pub(super) fn terminal_host(env: &Env, expected: AgentParent) -> Option<Host> {
                 return None;
             }
             let args = process_arguments(pid)?;
-            if !agent_is_interactive(&name, &args) {
+            if !agent_is_interactive(&name, &args)
+                || crate::bridge::profile::remote_startup(env, &name)
+            {
                 return None;
             }
             #[cfg(target_os = "macos")]
@@ -208,12 +210,14 @@ pub(super) fn terminal_host(env: &Env, expected: AgentParent) -> Option<Host> {
         .collect();
     match agents.as_slice() {
         [] if expected != AgentParent::Required => {}
-        [agent]
-            if expected != AgentParent::Absent
-                && agent_is_interactive(
-                    &executable_name(&agent.name),
-                    &windows_arguments(agent.args.as_deref()?)?,
-                ) => {}
+        [agent] if expected != AgentParent::Absent => {
+            let name = executable_name(&agent.name);
+            if !agent_is_interactive(&name, &windows_arguments(agent.args.as_deref()?)?)
+                || crate::bridge::profile::remote_startup(env, &name)
+            {
+                return None;
+            }
+        }
         _ => return None,
     }
     let host = classify_hosts(

@@ -51,6 +51,8 @@ To allow local workers or unattended CLI use, finish Chrome setup and run `bridg
 
 For local Orca CLI workers, set the agent's custom command in **Orca → Settings → Agents** to the quoted absolute path of the native CLI followed by `bridge run claude --`. Substitute the agent name as needed. The bridge recognizes supported local interactive and print/exec invocations, such as Claude Code `--print`, Codex `exec`, and Antigravity `-p` with a phrase as the prompt. It starts other modes with bridge access disabled. Approved launches register the selected Claude Code or Codex profile under your home. A project permission covers registered Git worktrees or a standalone folder. Use `bridge workers status` to see permission and the registered CLI path, and `bridge workers revoke` to withdraw permission. The Desktop switch applies to every profile managed by the bridge.
 
+Worker access applies to the agent started directly by the native CLI. Use a native provider installation on `PATH` if an npm launcher starts the provider as a separate process. An agent's subprocesses need their own approved launch. If the selected Claude Code or Antigravity profile has remote control enabled at startup, turn it off there and restart the worker to use the local bridge.
+
 ## Bundled toolkit and wiki search in v1.7.8
 
 - New semantic wiki indexes default to `bge-m3:latest` in Ollama. Existing Qwen3 indexes keep their model so they can still be searched and rebuilt.

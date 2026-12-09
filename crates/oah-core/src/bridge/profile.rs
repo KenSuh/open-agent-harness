@@ -12,6 +12,46 @@ const SKILL: &str = include_str!("SKILL.md");
 const CODEX_TIMEOUT_SECS: i64 = 1_920;
 const TOOLS: [&str; 2] = ["bridge_status", "ask_gemini_planner"];
 
+pub(super) fn remote_startup(env: &Env, agent: &str) -> bool {
+    let Ok(home) = paths::user_home(env) else {
+        return true;
+    };
+    match agent {
+        "claude" => {
+            let Ok(profile) = config_dir(env, "CLAUDE_CONFIG_DIR", home.join(".claude")) else {
+                return true;
+            };
+            let account = if env.non_empty("CLAUDE_CONFIG_DIR").is_some() {
+                profile.join(".claude.json")
+            } else {
+                home.join(".claude.json")
+            };
+            [account, profile.join("settings.json")]
+                .iter()
+                .any(|path| remote_setting(path, "remoteControlAtStartup"))
+        }
+        "agy" => remote_setting(
+            &home.join(".gemini/antigravity-cli/settings.json"),
+            "remoteControlEnabled",
+        ),
+        _ => false,
+    }
+}
+
+fn remote_setting(path: &Path, key: &str) -> bool {
+    match read(path) {
+        Ok(None) => false,
+        Ok(Some(bytes)) => {
+            serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).map_or(true, |value| {
+                value
+                    .get(key)
+                    .is_some_and(|enabled| enabled.as_bool() != Some(false))
+            })
+        }
+        Err(_) => true,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Registration {
     cli: String,
@@ -642,6 +682,52 @@ pub(super) fn apply(edits: &[Edit]) -> Result<(), BridgeError> {
 mod tests {
     use super::*;
     use crate::Coded;
+
+    #[test]
+    fn worker_remote_startup_uses_the_selected_provider_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let env = Env::new(root)
+            .unwrap()
+            .with("HOME", root)
+            .with("USERPROFILE", root);
+        let isolated = root.join("isolated claude");
+        let agy = root.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&isolated).unwrap();
+        fs::create_dir_all(&agy).unwrap();
+
+        assert!(!remote_startup(&env, "claude"));
+        assert!(!remote_startup(&env, "agy"));
+        fs::write(
+            root.join(".claude.json"),
+            r#"{"remoteControlAtStartup":true}"#,
+        )
+        .unwrap();
+        assert!(remote_startup(&env, "claude"));
+        assert!(!remote_startup(&env, "codex"));
+
+        let isolated_env = env.clone().with("CLAUDE_CONFIG_DIR", &isolated);
+        fs::write(
+            isolated.join(".claude.json"),
+            r#"{"remoteControlAtStartup":false}"#,
+        )
+        .unwrap();
+        assert!(!remote_startup(&isolated_env, "claude"));
+        fs::write(
+            isolated.join("settings.json"),
+            r#"{"remoteControlAtStartup":true}"#,
+        )
+        .unwrap();
+        assert!(remote_startup(&isolated_env, "claude"));
+
+        let settings = agy.join("settings.json");
+        fs::write(&settings, r#"{"remoteControlEnabled":true}"#).unwrap();
+        assert!(remote_startup(&env, "agy"));
+        fs::write(&settings, r#"{"remoteControlEnabled":false}"#).unwrap();
+        assert!(!remote_startup(&env, "agy"));
+        fs::write(&settings, "[]").unwrap();
+        assert!(remote_startup(&env, "agy"));
+    }
 
     #[test]
     fn isolated_worker_profiles_are_available_and_cleaned_up_on_off() {

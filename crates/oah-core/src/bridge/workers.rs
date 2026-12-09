@@ -139,6 +139,9 @@ fn enroll(env: &Env, agent: &str) -> Result<Option<LaunchFile>, BridgeError> {
     if !state.worker_projects.contains(&scope) {
         return Ok(None);
     }
+    if profile::remote_startup(env, agent) {
+        return Ok(None);
+    }
     let lineage = process::lineage();
     if lineage.iter().any(|ancestor| {
         ancestor.image.file_stem().is_some_and(|name| {
@@ -201,17 +204,13 @@ pub(super) fn authorized(env: &Env) -> bool {
     let Ok(executable) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return false;
     };
-    process::lineage()
-        .iter()
-        .skip(1)
-        .find(|ancestor| {
-            std::fs::canonicalize(&ancestor.image).is_ok_and(|path| path == executable)
-        })
-        .and_then(|launcher| {
-            read_receipt(&receipt_path(&device, launcher.pid))
-                .map(|receipt| (launcher.created, receipt))
-        })
-        .is_some_and(|(created, receipt)| receipt.created == created && receipt.scope == scope)
+    let lineage = process::lineage();
+    let [_, _provider, launcher, ..] = lineage.as_slice() else {
+        return false;
+    };
+    std::fs::canonicalize(&launcher.image).is_ok_and(|path| path == executable)
+        && read_receipt(&receipt_path(&device, launcher.pid))
+            .is_some_and(|receipt| receipt.created == launcher.created && receipt.scope == scope)
 }
 
 fn read_receipt(path: &Path) -> Option<Launch> {
