@@ -105,22 +105,29 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
 }
 
 fn contains_sensitive_data(question: &str) -> bool {
-    let mut text = question.to_ascii_lowercase();
+    let mut forms = vec![question.to_ascii_lowercase()];
     for remaining_decodes in (0..=2).rev() {
-        if sensitive_in_text(&text) {
-            return true;
+        let mut next_forms = Vec::new();
+        for literal in forms {
+            let normalized = literal.nfkc().collect::<String>().to_ascii_lowercase();
+            let candidates =
+                std::iter::once(&literal).chain((normalized != literal).then_some(&normalized));
+            for candidate in candidates {
+                if sensitive_in_text(candidate) {
+                    return true;
+                }
+                if remaining_decodes > 0 && candidate.contains('%') {
+                    let decoded = percent_decode(candidate).to_ascii_lowercase();
+                    if decoded != *candidate && !next_forms.contains(&decoded) {
+                        next_forms.push(decoded);
+                    }
+                }
+            }
         }
-        let normalized = text.nfkc().collect::<String>().to_ascii_lowercase();
-        if normalized != text && sensitive_in_text(&normalized) {
-            return true;
-        }
-        if remaining_decodes == 0 {
+        if next_forms.is_empty() {
             break;
         }
-        text = percent_decode(&normalized).to_ascii_lowercase();
-        if text == normalized {
-            break;
-        }
+        forms = next_forms;
     }
     false
 }
@@ -587,6 +594,33 @@ mod tests {
                 Err("OAH_BRIDGE_SENSITIVE"),
                 "{question}"
             );
+        }
+    }
+
+    #[test]
+    fn mixed_normalization_and_escape_orders_preserve_web_credentials() {
+        for joiner in ['／', '\u{00a0}', '\u{3000}', '´', '¸'] {
+            for (colon, slash, at) in [
+                ("%3A", "%2F", "%40"),
+                ("%253A", "%252F", "%2540"),
+                ("％3A", "%2F", "%40"),
+                (":", "%2F", "%2540"),
+            ] {
+                let question = format!(
+                    "Read https://example.net?next=https{colon}{slash}{slash}sample.user{joiner}token{at}example.com/guide"
+                );
+                assert_eq!(
+                    validate_question(&question).map_err(|error| error.code()),
+                    Err("OAH_BRIDGE_SENSITIVE"),
+                    "{question}"
+                );
+            }
+        }
+        for ordinary in [
+            "Read https://example.net?next=https%3A%2F%2Fexample.com%2Fguide",
+            "Read https://example.net/docs/%EA%B0%80%20notes",
+        ] {
+            assert_eq!(validate_question(ordinary).ok(), Some(ordinary));
         }
     }
 
