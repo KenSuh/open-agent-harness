@@ -1,7 +1,9 @@
+mod lifecycle;
 mod process;
 
-use super::{BridgeError, device_file, read_device, save_device};
+use super::{BridgeError, device_file, profile, read_device, save_device};
 use crate::{
+    agents::{SystemProbe, antigravity},
     fsx::{self, FileLock, LockOptions},
     paths::{self, Env, ProjectKind},
     proc::resolve::{self, Resolution, Resolved, Rule},
@@ -30,6 +32,7 @@ pub enum WorkerAccess {
 pub struct WorkerStatus {
     root: PathBuf,
     allowed: bool,
+    launcher: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,14 +76,27 @@ pub fn worker_access(env: &Env, action: WorkerAccess) -> Result<WorkerStatus, Br
     match action {
         WorkerAccess::Allow if !allowed => state.worker_projects.push(scope.clone()),
         WorkerAccess::Revoke if allowed => state.worker_projects.retain(|entry| entry != &scope),
-        _ => return Ok(WorkerStatus { root, allowed }),
+        _ => return Ok(worker_status(root, allowed, &state)),
     }
     state.generation = state.generation.wrapping_add(1);
     save_device(&file, &state)?;
-    Ok(WorkerStatus {
+    Ok(worker_status(
         root,
-        allowed: state.worker_projects.contains(&scope),
-    })
+        state.worker_projects.contains(&scope),
+        &state,
+    ))
+}
+
+fn worker_status(root: PathBuf, allowed: bool, state: &super::Device) -> WorkerStatus {
+    let launcher = state
+        .registered
+        .as_ref()
+        .map(|entry| entry.launcher().to_owned());
+    WorkerStatus {
+        root,
+        allowed,
+        launcher,
+    }
 }
 
 pub fn run_worker(env: &Env, agent: &str, args: &[OsString]) -> Result<ExitStatus, BridgeError> {
@@ -96,38 +112,41 @@ pub fn run_worker(env: &Env, agent: &str, args: &[OsString]) -> Result<ExitStatu
     let _launch = if remote_or_relocated(args) {
         None
     } else {
-        enroll(env)?
+        enroll(env, agent)?
     };
-    Command::new(program)
-        .args(prefix)
-        .args(args)
-        .current_dir(env.cwd())
-        .status()
-        .map_err(BridgeError::io)
+    let mut command = Command::new(program);
+    command.args(prefix).args(args).current_dir(env.cwd());
+    lifecycle::run(&mut command).map_err(BridgeError::io)
 }
 
 fn remote_or_relocated(args: &[OsString]) -> bool {
     args.iter().any(|argument| {
         let text = argument.to_string_lossy();
         let flag = text.split('=').next().unwrap_or_default();
+        let word = flag.trim_start_matches('-');
         matches!(
-            flag,
-            "--remote"
-                | "--remote-control"
-                | "--remote-agent"
-                | "--cloud"
-                | "--environment"
-                | "--teleport"
-                | "--remote-auth-token-env"
-                | "--cd"
+            word,
+            "remote"
                 | "remote-control"
+                | "rc"
+                | "remote-agent"
+                | "acp"
                 | "cloud"
+                | "environment"
+                | "teleport"
+                | "remote-auth-token-env"
+                | "cd"
+                | "project"
         ) || (flag.starts_with("-C") && !flag.starts_with("--"))
     })
 }
 
-fn enroll(env: &Env) -> Result<Option<LaunchFile>, BridgeError> {
-    if !SUPPORTED {
+fn enroll(env: &Env, agent: &str) -> Result<Option<LaunchFile>, BridgeError> {
+    if !SUPPORTED
+        || ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .iter()
+            .any(|name| env.non_empty(name).is_some())
+    {
         return Ok(None);
     }
     let file = device_file(env)?;
@@ -142,6 +161,16 @@ fn enroll(env: &Env) -> Result<Option<LaunchFile>, BridgeError> {
         return Ok(None);
     }
     let lineage = process::lineage();
+    if lineage.iter().any(|ancestor| {
+        ancestor.image.file_stem().is_some_and(|name| {
+            matches!(
+                name.to_string_lossy().to_ascii_lowercase().as_str(),
+                "sshd" | "sshd-session" | "sshd-auth"
+            )
+        })
+    }) {
+        return Ok(None);
+    }
     let Some(owner) = lineage
         .first()
         .filter(|owner| owner.pid == std::process::id())
@@ -150,6 +179,19 @@ fn enroll(env: &Env) -> Result<Option<LaunchFile>, BridgeError> {
             "OAH could not verify the local agent launcher.",
         ));
     };
+    let _lock = FileLock::acquire(&file, LockOptions::default())?;
+    let mut state = read_device(&file)?;
+    if !state.enabled || !state.worker_projects.contains(&scope) {
+        return Ok(None);
+    }
+    if let Some(registration) = state.registered.as_mut() {
+        registration.accept_worker_launcher(&owner.image)?;
+        let edits = registration.worker_edits(env, agent)?;
+        if !edits.is_empty() {
+            save_device(&file, &state)?;
+            profile::apply(&edits)?;
+        }
+    }
     let path = receipt_path(&file, owner.pid);
     let receipt = Launch {
         scope,
@@ -266,7 +308,12 @@ fn registered_worktree(env: &Env, common: &Path, root: &Path) -> Result<bool, Br
 }
 
 fn resolve_command(env: &Env, name: &str) -> Result<Resolved, BridgeError> {
-    match resolve::resolve(env, name, Rule::host()) {
+    let resolution = if name == "agy" {
+        antigravity::resolve(&SystemProbe::in_directory(env, env.cwd()))
+    } else {
+        resolve::resolve(env, name, Rule::host())
+    };
+    match resolution {
         Resolution::Found(program) => Ok(program),
         _ => Err(BridgeError::invalid(format!(
             "Install {name} and add it to PATH."
@@ -277,6 +324,26 @@ fn resolve_command(env: &Env, name: &str) -> Result<Resolved, BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_cli_modes_and_explicit_relocation_do_not_enroll() {
+        for argument in [
+            "rc",
+            "--rc",
+            "-remote-control",
+            "-remote-agent=true",
+            "--remote-auth-token-env=NAME",
+            "acp",
+            "-Cfolder",
+            "--cd=folder",
+            "-project",
+        ] {
+            assert!(remote_or_relocated(&[argument.into()]), "{argument}");
+        }
+        for argument in ["-p", "exec", "Inspect a public design"] {
+            assert!(!remote_or_relocated(&[argument.into()]), "{argument}");
+        }
+    }
 
     #[test]
     fn a_registered_linked_worktree_shares_a_grant_with_its_project() {

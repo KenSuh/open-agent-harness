@@ -117,6 +117,12 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         fn main() {
             let mut args = std::env::args_os().skip(1);
             let cwd = args.next().unwrap();
+            if cwd == "--fixture-wait" {
+                println!("{}", std::process::id());
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
             let status = std::process::Command::new(args.next().unwrap())
                 .current_dir(cwd)
                 .args(args).status().unwrap();
@@ -214,6 +220,38 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         assert_eq!(status(&mut input, &mut output), "unverified");
         drop(input);
         assert!(other.wait().unwrap().success());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut launch = cli(&home)
+            .current_dir(&project)
+            .env("PATH", &path)
+            .args(["bridge", "run", "claude", "--", "--fixture-wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let receipt = home.join(format!("gemini-worker-{}.json", launch.id()));
+        let mut child_pid = String::new();
+        BufReader::new(launch.stdout.take().unwrap())
+            .read_line(&mut child_pid)
+            .unwrap();
+        assert!(receipt.is_file());
+        let exit = Command::new("/bin/kill")
+            .args(["-TERM", &launch.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(exit.success());
+        assert_eq!(launch.wait().unwrap().code(), Some(143));
+        assert!(!receipt.exists());
+        assert!(
+            !Command::new("/bin/kill")
+                .args(["-0", child_pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     let mut worker = run(&project, &project, true);

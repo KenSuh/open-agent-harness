@@ -16,6 +16,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -49,10 +50,12 @@ pub(super) struct Tree {
 impl Tree {
     /// Starts `command` suspended and without a console window, puts it in a new job, then lets it run.
     pub(super) fn spawn(command: &mut Command) -> io::Result<Tree> {
+        Self::start(command, CREATE_NO_WINDOW)
+    }
+
+    fn start(command: &mut Command, flags: u32) -> io::Result<Tree> {
         let job = new_job()?;
-        let child = command
-            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
-            .spawn()?;
+        let child = command.creation_flags(CREATE_SUSPENDED | flags).spawn()?;
         // From here a failure drops `tree`, which ends the process whether or not it reached the job.
         let tree = Tree {
             child,
@@ -102,6 +105,24 @@ impl Tree {
         // A process that never reached the job is ended directly; one that has ended is left as it is.
         let _ = self.child.kill();
     }
+}
+
+pub(super) fn run_inherited(command: &mut Command) -> io::Result<ExitStatus> {
+    extern "system" fn ignore_wrapper_interrupt(event: u32) -> i32 {
+        i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+
+    // SAFETY: the process-local handler is a static function and allocates no state.
+    let registered = unsafe { SetConsoleCtrlHandler(Some(ignore_wrapper_interrupt), 1) } != 0;
+    let result = Tree::start(command, 0).and_then(|mut tree| {
+        tree.child.wait()?;
+        tree.finish()
+    });
+    if registered {
+        // SAFETY: the same static handler remains registered until removal.
+        unsafe { SetConsoleCtrlHandler(Some(ignore_wrapper_interrupt), 0) };
+    }
+    result
 }
 
 impl Drop for Tree {

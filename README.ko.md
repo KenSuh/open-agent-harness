@@ -39,13 +39,17 @@
 
 OAH 데스크톱의 **설정 → Bridge on Gemini**에서 스위치를 켜세요. 현재 Chrome 세션에서 Gemini 로그인을 이미 확인했다면 스위치만으로 적용됩니다. macOS나 Windows에 Chrome이 없으면 OAH가 정식판을 설치하고 Gemini 로그인 페이지를 엽니다. 디버깅 설정이 필요하면 `chrome://inspect/#remote-debugging`를 엽니다. Chrome에서 원격 디버깅을 켜고 연결 창에서 **허용**을 누르세요. OAH는 질문을 보내지 않고 Gemini 로그인 여부를 확인합니다.
 
-Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013)이 필요합니다. OAH는 `~/Projects/bridge-on-gemini`와 `~/bridge-on-gemini`에서 설치본을 찾습니다. 다른 위치에 있다면 설치 폴더를 입력하세요. 대화형 터미널에서는 `oah bridge on`으로 같은 설정을 시작하고, `oah bridge setup --check`로 로그인 확인, `oah bridge setup --status`로 설정 상태 확인, `oah bridge off`로 끄기를 할 수 있습니다.
+Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013)이 필요합니다. OAH는 `~/Projects/bridge-on-gemini`와 `~/bridge-on-gemini`에서 설치본을 찾습니다. 다른 위치에 있다면 설치 폴더를 입력하세요.
+
+브릿지 명령은 OAH 데스크톱이 설치한 네이티브 CLI를 사용합니다. 기본 경로는 macOS의 `~/.oah/bin/oah`와 Windows의 `%USERPROFILE%\.oah\bin\oah.exe`입니다. `OAH_HOME`을 따로 지정했다면 그곳의 실행 파일을 사용하세요. 대화형 터미널에서 실행 파일 뒤에 `bridge on`, `bridge setup --check`, `bridge setup --status`, `bridge off`를 붙여 각각 켜기, 로그인 확인, 상태 확인, 끄기를 실행할 수 있습니다.
 
 등록을 바꿨다면 agy, Claude Code, Codex 세션을 다시 열거나 새로고침하세요. OAH는 `oah-gemini-planner`를 등록합니다. 별도로 설치한 `bridge` 스킬이 있으면 OAH 스킬은 `/oah-bridge`(Codex는 `$oah-bridge`)로 등록됩니다.
 
 기본값은 OFF입니다. ON이면 확인된 macOS·Windows 로컬 터미널의 에이전트가 설계·탐색·원인 분석에 필요할 때 Gemini 웹에 자동으로 물어볼 수 있습니다. 허용된 세션에서는 `/bridge`와 Codex의 `$bridge`로 직접 요청할 수도 있습니다. 같은 세션의 후속 질문은 승인된 로컬 Chrome 연결을 재사용합니다. Gemini에는 질문 텍스트만 보내며, 링크 안의 패턴을 포함해 알려진 민감 경로와 자격 증명은 거절합니다. Gemini 답변은 참고 자료로 사용합니다.
 
-로컬 워커나 무인 CLI에서 사용하려면 Chrome 설정을 마친 뒤 일반 로컬 터미널의 프로젝트 폴더에서 `oah bridge workers allow`를 실행하세요. 예를 들어 `oah bridge run claude -- -p "공개된 설계 선택지를 정리해줘"`로 에이전트를 시작합니다. `codex`와 `agy`도 같은 방식으로 실행할 수 있습니다. 로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 `oah bridge run claude --`를 입력하고 필요에 따라 에이전트 이름과 OAH 실행 파일 경로를 바꿉니다. 새 명령은 다음 세션부터 적용됩니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. 상태는 `oah bridge workers status`로 보고 `oah bridge workers revoke`로 철회할 수 있습니다. 워커는 준비된 Chrome 세션과 승인된 OAH 실행이 필요합니다. OAH 기기 스위치는 모든 세션에 적용됩니다.
+로컬 워커나 무인 CLI에서 사용하려면 Chrome 설정을 마친 뒤 일반 로컬 터미널의 프로젝트 폴더에서 네이티브 CLI로 `bridge workers allow`를 실행하세요. macOS에서는 예를 들어 `"$HOME/.oah/bin/oah" bridge run claude -- -p "공개된 설계 선택지를 정리해줘"`로 시작합니다. `codex`와 `agy`도 같은 방식으로 실행할 수 있습니다.
+
+로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 따옴표로 감싼 네이티브 CLI 절대 경로와 `bridge run claude --`를 지정하고, 필요에 따라 에이전트 이름을 바꿉니다. 이후 실행에서는 홈 디렉터리 안의 Claude Code 또는 Codex 프로필을 등록하고 준비된 Chrome 세션을 사용합니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. `bridge workers status`로 승인 상태와 등록된 CLI 경로를 확인하고 `bridge workers revoke`로 철회할 수 있습니다. 데스크톱 스위치는 브릿지가 관리하는 모든 프로필에 적용됩니다.
 
 ## v1.7.8 기본 툴킷과 위키 검색
 

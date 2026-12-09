@@ -40,6 +40,11 @@ const TICK: Duration = Duration::from_millis(10);
 /// The most one look drops from a stream of a tree that is being stopped.
 const DISCARDED_PER_TICK: usize = 64;
 
+#[cfg(windows)]
+pub(crate) fn run_inherited(command: &mut Command) -> io::Result<std::process::ExitStatus> {
+    windows::run_inherited(command)
+}
+
 /// One run: the program's absolute path, its arguments, its whole environment and its folder, the deadline, the
 /// byte limit of each stream, and how long a stopped tree may take to end by itself before it is killed.
 #[derive(Debug, Clone, Copy)]

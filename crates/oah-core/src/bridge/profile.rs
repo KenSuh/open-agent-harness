@@ -16,9 +16,11 @@ const TOOLS: [&str; 2] = ["bridge_status", "ask_gemini_planner"];
 pub(super) struct Registration {
     cli: String,
     device: String,
-    agents: [AgentProfile; 3],
+    agents: Vec<AgentProfile>,
     #[serde(default)]
     permissions: Vec<PermissionProfile>,
+    #[serde(default)]
+    owner_home: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,8 +38,10 @@ impl AgentProfile {
         let available = match fs::symlink_metadata(&primary_skill) {
             Ok(metadata) => {
                 metadata.is_dir()
-                    && fs::read_dir(&primary_skill)
+                    && (fs::read_dir(&primary_skill)
                         .is_ok_and(|mut entries| entries.next().is_none())
+                        || read(&primary_skill.join("SKILL.md"))
+                            .is_ok_and(|contents| contents.as_deref() == Some(SKILL.as_bytes())))
             }
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         };
@@ -99,13 +103,113 @@ impl Registration {
         Ok(Self {
             cli,
             device,
-            agents: [
+            agents: vec![
                 AgentProfile::new(agy.join("mcp_config.json"), &agy, false),
                 claude_profile,
                 AgentProfile::new(codex.join("config.toml"), &home.join(".agents"), true),
             ],
             permissions,
+            owner_home: Some(paths::canonical_folder(&home)?),
         })
+    }
+
+    pub(super) fn launcher(&self) -> &str {
+        &self.cli
+    }
+
+    pub(super) fn accept_worker_launcher(&self, executable: &Path) -> Result<(), BridgeError> {
+        if !same_path(Path::new(&self.cli), executable) {
+            return Err(BridgeError::Refused(
+                "OAH_BRIDGE_LAUNCHER",
+                format!(
+                    "Start the worker with the registered native OAH CLI: {}",
+                    self.cli
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn worker_edits(&mut self, env: &Env, name: &str) -> Result<Vec<Edit>, BridgeError> {
+        let (key, config_name, toml) = match name {
+            "claude" => ("CLAUDE_CONFIG_DIR", ".claude.json", false),
+            "codex" => ("CODEX_HOME", "config.toml", true),
+            _ => return Ok(Vec::new()),
+        };
+        let (Some(home), Some(directory)) = (&self.owner_home, env.non_empty(key)) else {
+            return Ok(Vec::new());
+        };
+        let directory = Path::new(directory);
+        if !directory.is_absolute() {
+            return Err(BridgeError::invalid(
+                "Use an absolute agent profile directory.",
+            ));
+        }
+        let directory = paths::canonical_folder(directory)?;
+        let config = directory.join(config_name);
+        let existing = self
+            .agents
+            .iter()
+            .find(|agent| same_path(&agent.config, &config));
+        if existing.is_none() && (&directory == home || !directory.starts_with(home)) {
+            return Err(BridgeError::invalid(
+                "Use an agent profile in the device owner's home. External profiles can be selected when first enabling the device bridge.",
+            ));
+        }
+        let agent = if let Some(existing) = existing {
+            existing.clone()
+        } else if toml {
+            let mut agent = self
+                .agents
+                .iter()
+                .find(|agent| agent.toml)
+                .ok_or_else(|| BridgeError::state("The device is missing its Codex registration."))?
+                .clone();
+            agent.config = config;
+            agent
+        } else {
+            let mut agent = AgentProfile::new(config, &directory, false);
+            agent.claude = true;
+            require_owned_parent(home, agent.skill.parent().expect("skill directory"))?;
+            agent
+        };
+        let mut permissions = Vec::new();
+        if !toml {
+            let settings = directory.join("settings.json");
+            let known = self
+                .permissions
+                .iter()
+                .find(|entry| same_path(&entry.path, &settings));
+            permissions.push(if let Some(known) = known {
+                known.clone()
+            } else {
+                PermissionProfile::resolve(
+                    settings,
+                    TOOLS.map(|tool| format!("mcp__{NAME}__{tool}")),
+                )?
+            });
+        }
+        let additions = Self {
+            cli: self.cli.clone(),
+            device: self.device.clone(),
+            agents: vec![agent.clone()],
+            permissions: permissions.clone(),
+            owner_home: None,
+        };
+        let edits = additions.plan(true)?;
+        if existing.is_none() {
+            self.agents.push(agent);
+        }
+        for permission in permissions {
+            if !self
+                .permissions
+                .iter()
+                .any(|entry| same_path(&entry.path, &permission.path))
+            {
+                self.permissions.push(permission);
+            }
+        }
+        Ok(edits)
     }
 
     fn args(&self) -> [&str; 4] {
@@ -114,6 +218,7 @@ impl Registration {
 
     pub(super) fn plan(&self, enable: bool) -> Result<Vec<Edit>, BridgeError> {
         let mut edits = Vec::new();
+        let mut skills = Vec::<PathBuf>::new();
         for agent in &self.agents {
             let before = read(&agent.config)?;
             let replacement = if before.is_some() || enable {
@@ -134,6 +239,10 @@ impl Registration {
                 });
             }
 
+            if skills.iter().any(|path| same_path(path, &agent.skill)) {
+                continue;
+            }
+            skills.push(agent.skill.clone());
             let before = read(&agent.skill)?;
             let expected = agent.skill_contents();
             let expected = expected.as_bytes();
@@ -414,6 +523,31 @@ fn config_dir(env: &Env, variable: &str, fallback: PathBuf) -> Result<PathBuf, B
     Ok(path)
 }
 
+fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || (left.file_name() == right.file_name()
+            && match (left.parent(), right.parent()) {
+                (Some(left), Some(right)) => fs::canonicalize(left)
+                    .and_then(|left| fs::canonicalize(right).map(|right| left == right))
+                    .unwrap_or(false),
+                _ => false,
+            })
+}
+
+fn require_owned_parent(home: &Path, directory: &Path) -> Result<(), BridgeError> {
+    let existing = directory
+        .ancestors()
+        .find(|path| path.exists())
+        .ok_or_else(|| BridgeError::invalid("Cannot resolve the worker skill directory."))?;
+    if paths::canonical_folder(existing)?.starts_with(home) {
+        Ok(())
+    } else {
+        Err(BridgeError::invalid(
+            "The worker skill directory leaves the device owner's home.",
+        ))
+    }
+}
+
 fn path_string(path: &Path) -> Result<String, BridgeError> {
     if !path.is_absolute() {
         return Err(BridgeError::invalid(
@@ -497,6 +631,65 @@ pub(super) fn apply(edits: &[Edit]) -> Result<(), BridgeError> {
 mod tests {
     use super::*;
     use crate::Coded;
+
+    #[test]
+    fn isolated_worker_profiles_are_available_and_cleaned_up_on_off() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let env = Env::new(root)
+            .unwrap()
+            .with("HOME", root)
+            .with("USERPROFILE", root);
+        let mut registration = Registration::resolve(&env, &root.join("oah")).unwrap();
+        apply(&registration.plan(true).unwrap()).unwrap();
+
+        let codex = root.join("orca accounts").join("codex");
+        let claude = root.join("orca accounts").join("claude");
+        fs::create_dir_all(&codex).unwrap();
+        fs::create_dir_all(&claude).unwrap();
+        let settings = claude.join("settings.json");
+        fs::write(&settings, r#"{"permissions":{"allow":["Read"]}}"#).unwrap();
+        let worker = env
+            .clone()
+            .with("CODEX_HOME", &codex)
+            .with("CLAUDE_CONFIG_DIR", &claude);
+        apply(&registration.worker_edits(&worker, "codex").unwrap()).unwrap();
+        apply(&registration.worker_edits(&worker, "claude").unwrap()).unwrap();
+        let codex_config = codex.join("config.toml");
+        let claude_config = claude.join(".claude.json");
+        let claude_skill = claude.join("skills/bridge/SKILL.md");
+        for path in [&codex_config, &claude_config, &settings] {
+            assert!(fs::read_to_string(path).unwrap().contains(NAME));
+        }
+        assert!(claude_skill.is_file());
+        let mut registration: Registration =
+            serde_json::from_slice(&serde_json::to_vec(&registration).unwrap()).unwrap();
+        assert!(
+            registration
+                .worker_edits(&worker, "codex")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            registration
+                .worker_edits(&worker, "claude")
+                .unwrap()
+                .is_empty()
+        );
+        let outside = tempfile::tempdir().unwrap();
+        assert!(
+            registration
+                .worker_edits(&env.with("CODEX_HOME", outside.path()), "codex")
+                .is_err()
+        );
+        apply(&registration.plan(false).unwrap()).unwrap();
+        for path in [&codex_config, &claude_config, &settings] {
+            assert!(!fs::read_to_string(path).unwrap().contains(NAME));
+        }
+        assert!(fs::read_to_string(settings).unwrap().contains("Read"));
+        assert!(!claude_skill.exists());
+        assert!(!root.join(".agents/skills/bridge/SKILL.md").exists());
+    }
 
     fn fixture() -> (tempfile::TempDir, Registration) {
         let temp = tempfile::tempdir().unwrap();
