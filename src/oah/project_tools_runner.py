@@ -142,12 +142,15 @@ def _extension(group: str, action: str, root: str) -> int:
 
 
 @contextlib.contextmanager
-def _stoppable() -> Iterator[None]:
+def _stoppable(*, exits_process: bool) -> Iterator[None]:
     """While a run is in progress a stop signal raises SystemExit in the main thread, so every pending call
-    unwinds through its own cleanup. The previous handlers are put back afterwards."""
+    unwinds through its own cleanup. A stopped CLI keeps ignoring repeat signals until the process exits."""
     numbers = [getattr(signal, name) for name in STOP_SIGNALS if hasattr(signal, name)]
+    stopping = False
 
     def stop(number: int, _frame: object) -> None:
+        nonlocal stopping
+        stopping = True
         for other in numbers:  # one stop is enough: a second signal must not cut the cleanup short
             signal.signal(other, signal.SIG_IGN)
         raise SystemExit(128 + number)
@@ -161,8 +164,9 @@ def _stoppable() -> Iterator[None]:
     try:
         yield
     finally:
-        for number, handler in previous.items():
-            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if not (exits_process and stopping):
+            for number, handler in previous.items():
+                signal.signal(number, signal.SIG_DFL if handler is None else handler)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -179,7 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit(impact.failure(None, "", "OAH_PROJECT_TOOLS_USAGE", f"{exc}; {USAGE}", tool=None).to_json())
         return EXIT_USAGE
     root = options["--root"]
-    with _stoppable():
+    with _stoppable(exits_process=argv is None):
         if group != "impact":
             return _extension(group, action, root)
         try:

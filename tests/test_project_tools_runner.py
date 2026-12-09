@@ -177,6 +177,21 @@ class ContractTest(unittest.TestCase):
         self.assertEqual((code, out), (128 + signal.SIGTERM, b""))
         self.assertLess(seconds, 10)
 
+    @unittest.skipIf(os.name == "nt", "TERM is the POSIX stop; on Windows the caller ends its Job Object")
+    def test_a_second_term_during_process_shutdown_keeps_the_orderly_exit(self) -> None:
+        code = (
+            "import atexit, os, signal, sys\n"
+            "from oah import project_tools_runner as runner\n"
+            "pid = os.getpid()\n"
+            "atexit.register(os.kill, pid, signal.SIGTERM)\n"
+            "runner.impact.status = lambda *args, **kwargs: os.kill(pid, signal.SIGTERM)\n"
+            "sys.argv[1:] = ['impact', 'status', '--root', sys.argv[1]]\n"
+            "raise SystemExit(runner.main())\n"
+        )
+        done = subprocess.run([sys.executable, "-c", code, str(make_tmp_dir(self))],
+                              capture_output=True, env=child_env(), timeout=10)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (128 + signal.SIGTERM, b"", b""))
+
     def test_a_run_loads_no_network_module(self):
         repo = make_git_repo(self)
         git_commit(repo, BASE)
