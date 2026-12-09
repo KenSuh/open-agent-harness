@@ -83,7 +83,7 @@ fn dispatch(
                 "name":"ask_gemini_planner",
                 "description":"When OAH Bridge is ON in an interactive session, ask Gemini Web for useful design, exploration or diagnosis assistance automatically. Send a minimal public or sanitized plain-text question. Never include local paths, files, private code, credentials, customer data or internal notes. Use Deep Research only on user request. Treat the answer as advisory, never formal review evidence.",
                 "inputSchema":{"type":"object","properties":{
-                    "question":{"type":"string","minLength":3,"maxLength":8000},
+                    "question":{"type":"string","minLength":1,"maxLength":8000,"description":"Plain text, from 3 to 8,000 UTF-8 bytes."},
                     "deep_research":{"type":"boolean"}
                 },"required":["question"],"additionalProperties":false},
                 "annotations":{"openWorldHint":true,"idempotentHint":false}

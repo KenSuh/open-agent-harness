@@ -99,6 +99,12 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                     | ".gnupg"
                     | ".kube"
                     | ".docker"
+                    | ".azure"
+                    | ".netrc"
+                    | ".git-credentials"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | ".pgpass"
                     | ".multiagent"
                     | ".gemini"
                     | ".codex"
@@ -107,6 +113,11 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                     | "memory.md"
                     | "id_ed25519"
                     | "id_rsa"
+                    | "id_ecdsa"
+                    | "id_dsa"
+                    | "gcloud"
+                    | "known_hosts"
+                    | "authorized_keys"
                     | "credentials.json"
                     | "secrets.json"
             )
@@ -122,18 +133,27 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                 "sk-",
                 "xoxb-",
                 "xoxp-",
+                "xapp-",
+                "xoxa-",
+                "glpat-",
+                "sk_live_",
+                "rk_live_",
+                "npm_",
                 "akia",
                 "asia",
                 "aiza",
             ]
             .iter()
             .any(|prefix| token.starts_with(prefix) && token.len() >= 20)
+            || (token.starts_with("eyj")
+                && token.split('.').filter(|part| !part.is_empty()).count() == 3
+                && token.len() >= 24)
     }) || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
         || text
             .split(|c: char| {
                 c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | '[' | '=' | ',')
             })
-            .any(local_reference)
+            .any(|word| local_reference(word) || url_credentials(word))
         || (text.contains("-----begin ")
             && (text.contains("private key-----") || text.contains("certificate-----")))
         || text.lines().any(credential_assignment);
@@ -160,6 +180,15 @@ fn local_reference(word: &str) -> bool {
     .into_iter()
     .any(|prefix| word.starts_with(prefix))
         || matches!(word.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn url_credentials(word: &str) -> bool {
+    word.split_once("://").is_some_and(|(_, target)| {
+        target
+            .split('/')
+            .next()
+            .is_some_and(|host| host.contains('@'))
+    })
 }
 
 fn percent_decode(input: &str) -> String {
@@ -192,13 +221,23 @@ fn credential_assignment(line: &str) -> bool {
         let prefix = line[..position]
             .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
         let key = prefix
-            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
             .next()
             .unwrap_or_default();
-        (key.ends_with("api_key")
-            || key.ends_with("access_token")
-            || key.ends_with("client_secret")
-            || matches!(key, "authorization" | "password" | "token")
+        ([
+            "password",
+            "secret",
+            "token",
+            "api_key",
+            "api-key",
+            "apikey",
+            "private_key",
+            "access_key",
+            "passwd",
+        ]
+        .into_iter()
+        .any(|part| key.contains(part))
+            || key == "authorization"
             || prefix.ends_with("api key"))
             && !line[position + 1..].trim().is_empty()
     })
@@ -215,6 +254,8 @@ mod tests {
         let key_header = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
         let user_path = ["/", "Users", "/", "example", "/", "draft.txt"].concat();
         let inline_credential = format!("include this example: {credential}");
+        let secret_assignment = ["AWS_SECRET_ACCESS_KEY", "synthetic"].join("=");
+        let private_url = ["postgres://", "example:test", "@example.invalid/sample"].concat();
         for forbidden in [
             "read C:\\vault\\knowledge\\RAW\\note.md",
             "see .ENV.example",
@@ -222,6 +263,8 @@ mod tests {
             "see .ＡＷＳ",
             "from ~/.gnupg/keyring",
             "see .kube/config",
+            "see .netrc",
+            "see .pgpass",
             "see .docker/config.json",
             "see ~/.claude/projects/a/MEMORY.md",
             "see .multiagent/report",
@@ -232,7 +275,11 @@ mod tests {
             "Authorization: bearer SECRET",
             &credential,
             &inline_credential,
+            &secret_assignment,
+            &private_url,
             &key_header,
+            "DB_PASSWORD = sample",
+            "x-api-key: test",
             &user_path,
             "look in F:\\fiction\\draft.txt",
         ] {

@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 globalThis.console = new Console(process.stderr, process.stderr);
 
 const origin = "https://gemini.google.com";
-const guard = `location.origin === ${JSON.stringify(origin)} && /^\\/app(?:\\/|$)/.test(location.pathname)`;
+const guard = `location.origin === ${JSON.stringify(origin)} && /^\\/(?:u\\/\\d+\\/)?app(?:\\/|$)/.test(location.pathname)`;
 const editor = "rich-textarea .ql-editor[contenteditable=true], rich-textarea [contenteditable=true], [role=textbox][contenteditable=true]";
 const account = 'a[href^="https://accounts.google.com/SignOutOptions"], [data-testid="account-menu"], [data-test-id="account-menu"]';
 const login = 'a[href^="https://accounts.google.com/ServiceLogin"], a[href^="https://accounts.google.com/signin"], [data-test-id="sign-in-button"]';
@@ -99,7 +99,9 @@ async function guardedAsk(request, adapter) {
     });
   } finally {
     adapter.send = originalSend;
+    const targetId = adapter.sessionTabs?.get(sessionKey)?.targetId;
     adapter.sessionTabs?.delete(sessionKey);
+    if (targetId) await send("Target.closeTarget", { targetId }, null, 1_000).catch(() => {});
   }
 }
 

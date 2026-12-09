@@ -1,13 +1,31 @@
+mod os;
+
 use crate::paths::Env;
 use crate::proc::resolve::{self, Resolution, Rule};
 use serde_json::Value;
-use std::ffi::OsStr;
-#[cfg(windows)]
-use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(super) const FORWARDED_ENV: [&str; 8] = [
+    "ORCA_TERMINAL_HANDLE",
+    "ORCA_CLI_COMMAND",
+    "ORCA_USER_DATA_PATH",
+    "TERM_PROGRAM",
+    "CI",
+    "GITHUB_ACTIONS",
+    "OAH_UNATTENDED",
+    "ORCA_DISPATCH_ID",
+];
+
 pub fn interactive(env: &Env) -> bool {
+    eligible(env, true)
+}
+
+pub fn interactive_setup(env: &Env) -> bool {
+    eligible(env, false)
+}
+
+fn eligible(env: &Env, needs_agent: bool) -> bool {
     if env.vars().any(|(name, value)| {
         let key = name.to_string_lossy().to_ascii_uppercase();
         !value.is_empty()
@@ -17,87 +35,195 @@ pub fn interactive(env: &Env) -> bool {
                     key.as_str(),
                     "CI" | "GITHUB_ACTIONS" | "OAH_UNATTENDED" | "ORCA_DISPATCH_ID"
                 ))
-    }) || !foreground_terminal()
-    {
+    }) {
         return false;
     }
-    match env
-        .non_empty("ORCA_TERMINAL_HANDLE")
-        .and_then(|handle| handle.to_str())
-    {
-        Some(handle) if handle.starts_with("term_") => orca_user_terminal(env, handle),
-        None if env.non_empty("ORCA_TERMINAL_HANDLE").is_none()
-            && env.non_empty("ORCA_AGENT_SESSION_ID").is_none() =>
-        {
-            true
+    match os::terminal_host(env, needs_agent) {
+        Some(os::Host::Orca) => env
+            .non_empty("ORCA_TERMINAL_HANDLE")
+            .and_then(|handle| handle.to_str())
+            .filter(|handle| handle.starts_with("term_"))
+            .is_some_and(|handle| orca_user_terminal(env, handle)),
+        Some(os::Host::Desktop) => {
+            env.non_empty("ORCA_TERMINAL_HANDLE").is_none()
+                && env.non_empty("ORCA_AGENT_SESSION_ID").is_none()
+                && !env
+                    .var("TERM_PROGRAM")
+                    .is_some_and(|name| name.eq_ignore_ascii_case("orca"))
         }
-        _ => false,
+        None => false,
     }
 }
 
-#[cfg(unix)]
-fn foreground_terminal() -> bool {
-    std::fs::File::open("/dev/tty").is_ok_and(|terminal| {
-        rustix::termios::tcgetpgrp(&terminal).is_ok_and(|group| group == rustix::process::getpgrp())
-    })
-}
-
-#[cfg(windows)]
-fn foreground_terminal() -> bool {
-    std::fs::File::open("CONIN$").is_ok_and(|terminal| terminal.is_terminal())
+fn orca_program(env: &Env) -> Option<PathBuf> {
+    if let Some(command) = env.non_empty("ORCA_CLI_COMMAND") {
+        let path = Path::new(command);
+        if path.is_absolute() {
+            return Some(path.into());
+        }
+        if !matches!(path.to_str(), Some("orca" | "orca-ide")) {
+            return None;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let bundled = PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    let command = if cfg!(target_os = "linux") {
+        "orca-ide"
+    } else {
+        "orca"
+    };
+    match resolve::resolve(env, command, Rule::host()) {
+        Resolution::Found(program) if program.argv.len() == 1 => Some(program.source),
+        _ => None,
+    }
 }
 
 fn orca_user_terminal(env: &Env, handle: &str) -> bool {
-    let command = env
-        .non_empty("ORCA_CLI_COMMAND")
-        .unwrap_or(OsStr::new("orca"));
-    let path = Path::new(command);
-    let program = if path.is_absolute() {
-        path.to_path_buf()
-    } else if command == "orca" {
-        let Resolution::Found(executable) = resolve::resolve(env, "orca", Rule::host()) else {
-            return false;
-        };
-        executable.source
-    } else {
+    let Some(program) = orca_program(env) else {
         return false;
     };
-    let args = [
-        "orchestration",
-        "run-current",
-        "--from",
-        handle,
-        "--environment",
-        "local",
-        "--json",
-        "--full",
-    ];
-    crate::proc::run_args(env, &program, &args, Duration::from_secs(2), 32_768)
-        .is_ok_and(|output| output.status.success() && no_orchestration_run(&output.stdout))
+    let Ok(mut all_runs_environment) = Env::new(env.cwd()) else {
+        return false;
+    };
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "PATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "WINDIR",
+        "TMPDIR",
+        "TEMP",
+        "ORCA_USER_DATA_PATH",
+    ] {
+        if let Some(value) = env.var(key) {
+            all_runs_environment.set(key, value);
+        }
+    }
+    let Some(terminal) = orca_result(
+        &all_runs_environment,
+        &program,
+        &["terminal", "show", "--terminal", handle],
+    ) else {
+        return false;
+    };
+    let terminal = &terminal["terminal"];
+    if terminal["handle"] != handle
+        || terminal["executionHostId"] != "local"
+        || terminal["connected"] != true
+        || terminal["writable"] != true
+        || terminal["orphaned"] != false
+    {
+        return false;
+    }
+    std::thread::scope(|scope| {
+        let states = [
+            "active",
+            "reclaimable",
+            "retained",
+            "release_pending",
+            "release_unknown",
+        ];
+        let checks = states.map(|state| {
+            let local = &all_runs_environment;
+            let program = &program;
+            scope.spawn(move || no_matching_worker(local, program, state, handle))
+        });
+        checks
+            .map(|check| check.join().unwrap_or(false))
+            .into_iter()
+            .all(|matched| matched)
+    })
 }
 
-fn no_orchestration_run(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|output| {
-        output["ok"] == true && output["result"].get("run").is_some_and(Value::is_null)
-    })
+fn orca_result(env: &Env, program: &Path, args: &[&str]) -> Option<Value> {
+    let args: Vec<_> = args
+        .iter()
+        .copied()
+        .chain(["--environment", "local", "--json"])
+        .collect();
+    let output =
+        crate::proc::run_args(env, program, &args, Duration::from_secs(3), 2 * 1024 * 1024).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let row: Value = serde_json::from_slice(&output.stdout).ok()?;
+    (row["ok"] == true).then(|| row["result"].clone())
+}
+
+fn no_matching_worker(env: &Env, program: &Path, state: &str, handle: &str) -> bool {
+    let mut cursor = String::new();
+    for _ in 0..32 {
+        let mut args = vec![
+            "orchestration",
+            "worker-list",
+            "--terminal-state",
+            state,
+            "--limit",
+            "100",
+            "--full",
+        ];
+        if !cursor.is_empty() {
+            args.extend(["--cursor", &cursor]);
+        }
+        let Some(page) = orca_result(env, program, &args) else {
+            return false;
+        };
+        match worker_page(&page, state, handle) {
+            Some(None) => return true,
+            Some(Some(next)) if !next.is_empty() && next != cursor => cursor = next.into(),
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn worker_page<'a>(page: &'a Value, state: &str, handle: &str) -> Option<Option<&'a str>> {
+    if page["scope"]["source"] != "all" {
+        return None;
+    }
+    for worker in page["workers"].as_array()? {
+        let agent = worker["agentTerminalHandle"].as_str();
+        let resource = worker["resource"]["terminalHandle"].as_str();
+        if agent == Some(handle)
+            || resource == Some(handle)
+            || (!worker.is_object() || (state == "active" && agent.is_none() && resource.is_none()))
+        {
+            return None;
+        }
+    }
+    match page["page"]["hasMore"].as_bool()? {
+        false => Some(None),
+        true => page["page"]["nextCursor"].as_str().map(Some),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::no_orchestration_run;
+    use super::worker_page;
+    use serde_json::json;
 
     #[test]
-    fn orca_requires_an_explicit_unbound_terminal_receipt() {
-        assert!(no_orchestration_run(
-            br#"{"ok":true,"result":{"run":null}}"#
-        ));
-        for output in [
-            r#"{"ok":true,"result":{"run":{"id":"run_test"}}}"#,
-            r#"{"ok":true,"result":{}}"#,
-            r#"{"ok":false,"error":{"code":"consumer_fenced"}}"#,
-            "unreachable",
-        ] {
-            assert!(!no_orchestration_run(output.as_bytes()), "{output}");
-        }
+    fn worker_inventory_must_cover_all_runs_and_every_page() {
+        let mut receipt = json!({"scope":{"source":"all"},"page":{"hasMore":true,"nextCursor":"next"},
+            "workers":[{"agentTerminalHandle":"term_other","resource":{"terminalHandle":"term_resource"}}]});
+        assert_eq!(
+            worker_page(&receipt, "retained", "term_user"),
+            Some(Some("next"))
+        );
+        assert_eq!(worker_page(&receipt, "retained", "term_other"), None);
+        assert_eq!(worker_page(&receipt, "retained", "term_resource"), None);
+        receipt["page"]["hasMore"] = false.into();
+        assert_eq!(worker_page(&receipt, "active", "term_user"), Some(None));
+        receipt["workers"][0] = json!({"agentTerminalHandle":null});
+        assert_eq!(worker_page(&receipt, "active", "term_user"), None);
+        receipt["scope"]["source"] = "bound".into();
+        assert_eq!(worker_page(&receipt, "retained", "term_user"), None);
     }
 }

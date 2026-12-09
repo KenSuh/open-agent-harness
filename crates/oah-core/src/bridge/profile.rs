@@ -1,4 +1,4 @@
-use super::BridgeError;
+use super::{BridgeError, session::FORWARDED_ENV};
 use crate::fsx;
 use crate::paths::{self, Env};
 use serde::{Deserialize, Serialize};
@@ -226,10 +226,18 @@ impl Registration {
             .get(NAME)
             .and_then(Item::as_table_like)
             .is_some_and(|item| {
-                item.len() == 4
+                item.len() == 5
                     && item.get("command").and_then(Item::as_str) == Some(&self.cli)
                     && item.get("tool_timeout_sec").and_then(Item::as_integer)
                         == Some(CODEX_TIMEOUT_SECS)
+                    && item
+                        .get("env_vars")
+                        .and_then(Item::as_array)
+                        .is_some_and(|vars| {
+                            vars.iter()
+                                .map(toml_edit::Value::as_str)
+                                .eq(FORWARDED_ENV.into_iter().map(Some))
+                        })
                     && item
                         .get("args")
                         .and_then(Item::as_array)
@@ -259,6 +267,10 @@ impl Registration {
                 let mut row = Table::new();
                 row.insert("command", toml_edit::value(&self.cli));
                 row.insert("tool_timeout_sec", toml_edit::value(CODEX_TIMEOUT_SECS));
+                row.insert(
+                    "env_vars",
+                    toml_edit::value(FORWARDED_ENV.into_iter().collect::<toml_edit::Array>()),
+                );
                 row.insert(
                     "args",
                     toml_edit::value(self.args().into_iter().collect::<toml_edit::Array>()),

@@ -103,6 +103,10 @@ test("the prompt enters only the Gemini application origin and path", { timeout:
     assert.deepEqual(await ask(), { response: "stub Gemini response 1" });
     await stop();
   });
+  await invoke(true, "https://gemini.google.com/u/1/app", async ({ ask, stop }) => {
+    assert.deepEqual(await ask(), { response: "stub Gemini response 1" });
+    await stop();
+  });
   for (const url of [
     "https://gemini.google.com.example.com/app",
     "https://gemini.google.com/accounts",

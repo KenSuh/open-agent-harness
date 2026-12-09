@@ -95,7 +95,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         "setup" => {
             let setup = if args.get_flag("status") {
                 SetupAction::Status
-            } else if !bridge::interactive(&env) {
+            } else if !bridge::interactive_setup(&env) {
                 eprintln!(
                     "OAH_BRIDGE_INTERACTIVE_REQUIRED: Run Chrome setup in a local interactive terminal."
                 );
@@ -117,7 +117,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     };
     match result {
         Ok(status) => {
-            if action == "on" && bridge::interactive(&env) {
+            if action == "on" && bridge::interactive_setup(&env) {
                 return match bridge::setup(&env, SetupAction::Prepare) {
                     Ok(setup) => {
                         if json_output {

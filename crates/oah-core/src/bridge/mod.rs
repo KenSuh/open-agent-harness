@@ -6,7 +6,7 @@ mod session;
 mod setup;
 
 pub use requests::{Planner, Prompt};
-pub use session::interactive;
+pub use session::{interactive, interactive_setup};
 pub use setup::{SetupAction, SetupStatus, setup};
 
 use crate::fsx::{self, FileLock, LockOptions};

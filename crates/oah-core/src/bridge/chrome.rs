@@ -22,13 +22,15 @@ pub(super) fn compatible_checkout(path: &Path) -> Result<PathBuf, BridgeError> {
             "Use an absolute Bridge on Gemini folder.",
         ));
     }
+    #[cfg(windows)]
+    if !local_drive(path) {
+        return Err(BridgeError::invalid(
+            "Choose a Bridge on Gemini folder on this device.",
+        ));
+    }
     let checkout = paths::canonical_folder(path)?;
     #[cfg(windows)]
-    if !matches!(
-        checkout.components().next(),
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))
-    ) {
+    if !local_drive(&checkout) {
         return Err(BridgeError::invalid(
             "Choose a Bridge on Gemini folder on this device.",
         ));
@@ -50,6 +52,15 @@ pub(super) fn compatible_checkout(path: &Path) -> Result<PathBuf, BridgeError> {
         ));
     }
     Ok(checkout)
+}
+
+#[cfg(windows)]
+fn local_drive(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))
+    )
 }
 
 pub(super) fn discover_checkout(env: &Env) -> Result<PathBuf, BridgeError> {
