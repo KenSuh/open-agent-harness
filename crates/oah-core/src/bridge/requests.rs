@@ -95,12 +95,7 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
             "Use 3 to 8,000 characters of printable plain text.",
         ));
     }
-    let normalized = question
-        .nfkc()
-        .collect::<String>()
-        .to_ascii_lowercase()
-        .replace('\\', "/");
-    let text = percent_decode(&percent_decode(&normalized));
+    let text = decoded_text(question);
     let tokens: Vec<_> = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
         .filter(|token| !token.is_empty())
@@ -166,8 +161,7 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                 && token.split('.').filter(|part| !part.is_empty()).count() == 3
                 && token.len() >= 24)
     }) || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
-        || contains_local_reference(&text)
-        || url_credentials(&text)
+        || contains_untrusted_reference(question)
         || (text.contains("-----begin ")
             && (text.contains("private key-----")
                 || text.contains("private key block-----")
@@ -182,7 +176,8 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
     Ok(question)
 }
 
-fn contains_local_reference(text: &str) -> bool {
+fn contains_untrusted_reference(question: &str) -> bool {
+    let text = question.to_ascii_lowercase();
     let mut checked = 0;
     for (index, _) in text.match_indices("http") {
         if index < checked {
@@ -196,19 +191,17 @@ fn contains_local_reference(text: &str) -> bool {
         let Some(length) = web_url_length(&text[index..]) else {
             continue;
         };
-        if local_reference(&text[checked..index]) {
+        if untrusted_reference(&text[checked..index]) {
             return true;
         }
         checked = index + length;
     }
-    local_reference(&text[checked..])
+    untrusted_reference(&text[checked..])
 }
 
 fn web_url_length(text: &str) -> Option<usize> {
-    let authority = text
-        .strip_prefix("https://")
-        .or_else(|| text.strip_prefix("http://"))?;
-    if authority.starts_with('/') {
+    let address = web_scheme_tail(text)?.strip_prefix("//")?;
+    if address.starts_with('/') || authority_candidate(address).contains(['@', '\\']) {
         return None;
     }
     let end = text
@@ -231,20 +224,64 @@ fn web_url_length(text: &str) -> Option<usize> {
                         | ']'
                         | ','
                         | ';'
+                        | '\\'
                 )
         })
         .unwrap_or(text.len());
     let url = url::Url::parse(&text[..end]).ok()?;
     let domain = url.domain()?.trim_end_matches('.');
-    (url.username().is_empty()
-        && url.password().is_none()
-        && domain.contains('.')
-        && !domain.ends_with(".localhost")
-        && !domain.ends_with(".local"))
-    .then_some(end)
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || !domain.contains('.')
+        || domain.ends_with(".localhost")
+        || domain.ends_with(".local")
+    {
+        return None;
+    }
+    let scheme_end = text.len() - address.len();
+    let Some(path_offset) = text[scheme_end..end].find('/') else {
+        return Some(end);
+    };
+    let path_start = scheme_end + path_offset;
+    Some(path_start + public_path_length(&text[path_start..end]))
 }
 
-fn local_reference(text: &str) -> bool {
+fn web_scheme_tail(text: &str) -> Option<&str> {
+    text.strip_prefix("https:")
+        .or_else(|| text.strip_prefix("http:"))
+}
+
+fn authority_candidate(text: &str) -> &str {
+    text.split(|character: char| character == '/' || character.is_whitespace())
+        .next()
+        .unwrap_or_default()
+}
+
+fn public_path_length(path: &str) -> usize {
+    let mut bytes = path.bytes().enumerate();
+    while let Some((offset, byte)) = bytes.next() {
+        let allowed = match byte {
+            b'/' => true,
+            b'%' => bytes
+                .next()
+                .zip(bytes.next())
+                .and_then(|((_, high), (_, low))| hex_octet(high, low))
+                .is_some_and(|decoded| decoded == b' ' || public_path_byte(decoded)),
+            byte => public_path_byte(byte),
+        };
+        if !allowed {
+            return offset;
+        }
+    }
+    path.len()
+}
+
+fn public_path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || !byte.is_ascii() || matches!(byte, b'-' | b'_' | b'.' | b'~')
+}
+
+fn untrusted_reference(input: &str) -> bool {
+    let text = decoded_text(input);
     LOCAL_PATH_PREFIXES
         .into_iter()
         .any(|prefix| text.contains(prefix))
@@ -252,17 +289,22 @@ fn local_reference(text: &str) -> bool {
             .as_bytes()
             .windows(3)
             .any(|part| matches!(part, [drive, b':', b'/'] if drive.is_ascii_alphabetic()))
+        || text.match_indices("http").any(|(index, _)| {
+            web_scheme_tail(&text[index..]).is_some_and(|address| {
+                authority_candidate(address.trim_start_matches('/')).contains('@')
+            })
+        })
 }
 
-fn url_credentials(text: &str) -> bool {
-    text.match_indices("://").any(|(index, _)| {
-        text[index + 3..]
-            .split(|c: char| {
-                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"' | '<' | '>' | '`')
-            })
-            .next()
-            .is_some_and(|host| host.contains('@'))
-    })
+fn decoded_text(input: &str) -> String {
+    let normalized: String = input.nfkc().collect();
+    percent_decode(&percent_decode(&normalized))
+}
+
+fn hex_octet(high: u8, low: u8) -> Option<u8> {
+    let high = char::from(high).to_digit(16)?;
+    let low = char::from(low).to_digit(16)?;
+    u8::try_from(high * 16 + low).ok()
 }
 
 fn percent_decode(input: &str) -> String {
@@ -272,12 +314,9 @@ fn percent_decode(input: &str) -> String {
         if byte == b'%' {
             let suffix = bytes.as_slice();
             if let [high, low, ..] = suffix
-                && let (Some(high), Some(low)) = (
-                    char::from(*high).to_digit(16),
-                    char::from(*low).to_digit(16),
-                )
+                && let Some(octet) = hex_octet(*high, *low)
             {
-                output.push((high * 16 + low) as u8);
+                output.push(octet);
                 bytes.next();
                 bytes.next();
                 continue;
@@ -426,6 +465,55 @@ mod tests {
             );
         }
         assert!(validate_question("Compare <https://example.com/users/profile> and https://example.com/docs/etc/guide.").is_ok());
+    }
+
+    #[test]
+    fn public_path_exception_never_hides_url_credentials() {
+        for user in ["sample", "first.last"] {
+            for prefix in ["", "2024", "sample"] {
+                for byte in (0x21_u8..=0x7e).filter(u8::is_ascii_punctuation) {
+                    let escaped = format!("%{byte:02X}");
+                    let twice_escaped = format!("%25{byte:02X}");
+                    let raw_userinfo_character =
+                        (byte != b'/').then(|| char::from(byte).to_string());
+                    for candidate in [escaped, twice_escaped]
+                        .into_iter()
+                        .chain(raw_userinfo_character)
+                    {
+                        let question = format!(
+                            "Inspect https://{user}:{prefix}{candidate}sample@example.com/repo"
+                        );
+                        assert_eq!(
+                            validate_question(&question).map_err(|error| error.code()),
+                            Err("OAH_BRIDGE_SENSITIVE"),
+                            "{question}"
+                        );
+                    }
+                }
+            }
+        }
+        for question in [
+            "Inspect HTTPS:sample:example@example.com/repo",
+            "Inspect https:/sample:example@example.com/repo",
+            "Inspect https://example.com/repo?q=%252Fusers%252Fsample",
+            "Inspect https://example.com/repo#%2Fusers%2Fsample",
+            "Inspect https://example.com/repo&&/users/sample",
+            "Inspect https://example.com/repo%26%26%2Fusers%2Fsample",
+        ] {
+            assert_eq!(
+                validate_question(question).map_err(|error| error.code()),
+                Err("OAH_BRIDGE_SENSITIVE"),
+                "{question}"
+            );
+        }
+        for question in [
+            "Compare https://example.com:8443/users/profile.",
+            "See <HTTPS://example.com/docs/Release%20notes/users/profile>.",
+            "Review https://example.com/guide?edition=latest#intro.",
+            "Read https://example.com/users/profile with team@example.com.",
+        ] {
+            assert_eq!(validate_question(question).ok(), Some(question));
+        }
     }
 
     #[test]
