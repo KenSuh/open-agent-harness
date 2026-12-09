@@ -297,7 +297,7 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
     let Some((_, args)) = args.split_first() else {
         return false;
     };
-    let mut args = args.iter().map(String::as_str);
+    let mut args = args.iter().map(String::as_str).peekable();
     while let Some(arg) = args.next() {
         if arg == "--" {
             break;
@@ -306,39 +306,75 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
             Some((flag, _)) => (flag, true),
             None => (arg, false),
         };
-        let option = if name == "agy" {
-            flag.trim_start_matches('-')
-        } else {
-            flag.trim_start_matches("--")
-        };
-        if flag.starts_with('-')
-            && (matches!(
-                option,
-                "print"
-                    | "non-interactive"
-                    | "headless"
-                    | "print-only"
-                    | "remote-control"
-                    | "remote-agent"
-                    | "rc"
-            ) || (name == "agy" && option == "prompt")
-                || (name == "codex" && matches!(option, "remote" | "cloud"))
-                || (name != "codex"
-                    && flag.starts_with("-p")
-                    && !flag.starts_with("--")
-                    && !matches!(flag, "-prompt-interactive" | "-project" | "-print-timeout")))
-        {
-            return false;
-        }
         if flag.starts_with('-') {
-            if !inline && takes_argument(name, flag) && args.next().is_none() {
+            if excluded_option(name, flag) {
                 return false;
+            }
+            if !inline {
+                let has_plain_value = args.peek().is_some_and(|next| !next.starts_with('-'));
+                if takes_argument(name, flag) {
+                    if (!has_plain_value && name != "agy") || args.next().is_none() {
+                        return false;
+                    }
+                } else if name == "claude" && optional_claude_value(flag) && has_plain_value {
+                    args.next();
+                }
             }
         } else if excluded_mode(name, arg) {
             return false;
         }
     }
     is_agent(name)
+}
+
+fn excluded_option(name: &str, flag: &str) -> bool {
+    let option = if name == "agy" {
+        flag.trim_start_matches('-')
+    } else {
+        flag.trim_start_matches("--")
+    };
+    if matches!(
+        option,
+        "print"
+            | "non-interactive"
+            | "headless"
+            | "print-only"
+            | "remote-control"
+            | "remote-agent"
+            | "rc"
+    ) {
+        return true;
+    }
+    match name {
+        "codex" => matches!(option, "remote" | "cloud" | "remote-auth-token-env"),
+        "claude" => {
+            matches!(
+                option,
+                "cloud" | "environment" | "bg" | "background" | "teleport"
+            ) || flag
+                .strip_prefix('-')
+                .is_some_and(|short| !short.starts_with('-') && short.contains('p'))
+        }
+        "agy" => {
+            option == "prompt"
+                || (flag.starts_with("-p")
+                    && !matches!(flag, "-prompt-interactive" | "-project" | "-print-timeout"))
+        }
+        _ => false,
+    }
+}
+
+fn optional_claude_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-d" | "--debug"
+            | "-r"
+            | "--resume"
+            | "-w"
+            | "--worktree"
+            | "--from-pr"
+            | "--prompt-suggestions"
+    )
 }
 
 fn excluded_mode(name: &str, arg: &str) -> bool {
@@ -355,7 +391,18 @@ fn excluded_mode(name: &str, arg: &str) -> bool {
                 | "cloud"
                 | "apply"
         ),
-        "claude" => matches!(arg, "remote-control" | "rc" | "setup-token" | "mcp"),
+        "claude" => matches!(
+            arg,
+            "remote-control"
+                | "rc"
+                | "setup-token"
+                | "mcp"
+                | "agents"
+                | "attach"
+                | "logs"
+                | "respawn"
+                | "ultrareview"
+        ),
         "agy" => matches!(arg, "acp" | "remote-control" | "mic-serve" | "mcp"),
         _ => false,
     }
@@ -384,7 +431,6 @@ fn takes_argument(name: &str, flag: &str) -> bool {
                 | "--oss-provider"
                 | "--local-provider"
                 | "--service-tier"
-                | "--remote-auth-token-env"
         ),
         "agy" => matches!(
             flag.trim_start_matches('-'),
@@ -407,9 +453,8 @@ fn takes_argument(name: &str, flag: &str) -> bool {
         ),
         "claude" => matches!(
             flag,
-            "-m" | "-r"
+            "-m" | "-n"
                 | "--model"
-                | "--resume"
                 | "--session-id"
                 | "--name"
                 | "--effort"
@@ -483,6 +528,22 @@ mod tests {
             ("claude", &["--print"], false),
             ("claude", &["-pPrompt"], false),
             ("claude", &["--remote-control=example"], false),
+            ("claude", &["--resume", "-p", "example"], false),
+            ("claude", &["-r", "--remote-control"], false),
+            ("claude", &["--resume"], true),
+            ("claude", &["-r"], true),
+            ("claude", &["--resume", "mcp"], true),
+            ("claude", &["--resume", "--", "-p"], true),
+            ("claude", &["--model", "--print"], false),
+            ("claude", &["-cp", "example"], false),
+            ("claude", &["-rp"], false),
+            ("claude", &["-dp"], false),
+            ("claude", &["--cloud"], false),
+            ("claude", &["--bg"], false),
+            ("claude", &["--background"], false),
+            ("claude", &["--teleport"], false),
+            ("claude", &["ultrareview"], false),
+            ("claude", &["-n", "local project", "example"], true),
             ("agy", &["-p", "example"], false),
             ("agy", &["-p=example"], false),
             ("agy", &["--prompt=example"], false),
