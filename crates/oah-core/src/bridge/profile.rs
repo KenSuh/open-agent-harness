@@ -33,7 +33,15 @@ struct AgentProfile {
 impl AgentProfile {
     fn new(config: PathBuf, skills: &Path, toml: bool) -> Self {
         let primary_skill = skills.join("skills/bridge");
-        let skill = if primary_skill.exists() {
+        let available = match fs::symlink_metadata(&primary_skill) {
+            Ok(metadata) => {
+                metadata.is_dir()
+                    && fs::read_dir(&primary_skill)
+                        .is_ok_and(|mut entries| entries.next().is_none())
+            }
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        let skill = if !available {
             skills.join("skills/oah-bridge")
         } else {
             primary_skill
@@ -504,7 +512,7 @@ mod tests {
 
     #[test]
     fn all_three_profiles_round_trip_without_losing_other_servers() {
-        let (_temp, registration) = fixture();
+        let (temp, registration) = fixture();
         let mut originals = Vec::new();
         for agent in &registration.agents {
             fs::create_dir_all(agent.config.parent().unwrap()).unwrap();
@@ -538,6 +546,18 @@ mod tests {
                     serde_json::from_str::<Value>(original).unwrap()
                 );
             }
+        }
+        let home = temp.path();
+        let env = Env::new(home)
+            .unwrap()
+            .with("HOME", home)
+            .with("USERPROFILE", home)
+            .with("CODEX_HOME", home.join("codex profile"));
+        let reenabled = Registration::resolve(&env, &home.join("oah")).unwrap();
+        apply(&reenabled.plan(true).unwrap()).unwrap();
+        for (agent, previous) in reenabled.agents.iter().zip(&registration.agents) {
+            assert_eq!(agent.skill, previous.skill);
+            assert_eq!(fs::read(&agent.skill).unwrap(), SKILL.as_bytes());
         }
     }
 

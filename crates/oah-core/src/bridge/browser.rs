@@ -141,9 +141,9 @@ pub(super) fn install(env: &Env) -> Result<PathBuf, BridgeError> {
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = env;
-        return Err(failed(
+        Err(failed(
             "Install Google Chrome for this platform, then retry Bridge setup.",
-        ));
+        ))
     }
     #[cfg(any(target_os = "macos", windows))]
     installed(env)
@@ -233,31 +233,9 @@ fn install_macos(env: &Env) -> Result<(), BridgeError> {
 
 #[cfg(windows)]
 fn install_windows(env: &Env) -> Result<(), BridgeError> {
-    use crate::proc::resolve::{self, Resolution, Rule};
-    if let Resolution::Found(winget) = resolve::resolve(env, "winget", Rule::host())
-        && succeeded(
-            env,
-            &winget.source,
-            &[
-                "install",
-                "--id",
-                "Google.Chrome",
-                "--exact",
-                "--source",
-                "winget",
-                "--no-upgrade",
-                "--accept-source-agreements",
-                "--accept-package-agreements",
-            ]
-            .map(OsStr::new),
-            240,
-            "Windows Package Manager could not install Chrome.",
-        )
-        .is_ok()
-        && installed(env).is_some()
-    {
-        return Ok(());
-    }
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
     let system = PathBuf::from(
         env.non_empty("SystemRoot")
             .ok_or_else(|| failed("Windows SystemRoot is missing."))?,
@@ -271,6 +249,11 @@ fn install_windows(env: &Env) -> Result<(), BridgeError> {
         "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
         &msi,
     )?;
+    let _installer = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&msi)
+        .map_err(BridgeError::io)?;
     let mut signature_env = env.clone();
     signature_env.set("OAH_BRIDGE_CHROME_INSTALLER", &msi);
     succeeded(
@@ -307,6 +290,11 @@ fn download(env: &Env, curl: &Path, url: &'static str, file: &Path) -> Result<()
             OsStr::new("--silent"),
             OsStr::new("--show-error"),
             OsStr::new("--proto"),
+            OsStr::new("=https"),
+            OsStr::new("--location"),
+            OsStr::new("--max-redirs"),
+            OsStr::new("5"),
+            OsStr::new("--proto-redir"),
             OsStr::new("=https"),
             OsStr::new("--max-time"),
             OsStr::new("180"),

@@ -70,7 +70,11 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
                 &cli,
                 SetBridge {
                     enabled: action == "on",
-                    checkout: args.get_one::<PathBuf>("checkout").cloned(),
+                    checkout: if action == "on" {
+                        args.get_one::<PathBuf>("checkout").cloned()
+                    } else {
+                        None
+                    },
                 },
             ),
             Err(error) => {
@@ -96,10 +100,14 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             let setup = if args.get_flag("status") {
                 SetupAction::Status
             } else if !bridge::interactive_setup(&env) {
-                eprintln!(
-                    "OAH_BRIDGE_INTERACTIVE_REQUIRED: Run Chrome setup in a local interactive terminal."
+                return print_error(
+                    &env,
+                    bridge::BridgeError::Refused(
+                        "OAH_BRIDGE_INTERACTIVE_REQUIRED",
+                        "Run Chrome setup in a local interactive terminal.".into(),
+                    ),
+                    json_output,
                 );
-                return ExitCode::FAILURE;
             } else if args.get_flag("check") {
                 SetupAction::Check
             } else {

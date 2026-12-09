@@ -69,7 +69,7 @@ impl Planner {
 
 fn validate_question(question: &str) -> Result<&str, BridgeError> {
     let question = question.trim();
-    if !(3..=8_000).contains(&question.len())
+    if !(3..=8_000).contains(&question.chars().count())
         || question.chars().any(|character| {
             let kind = get_general_category(character);
             (kind == GeneralCategory::Control && !matches!(character, '\n' | '\r' | '\t'))
@@ -77,7 +77,7 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
         })
     {
         return Err(BridgeError::invalid(
-            "Use 3 to 8,000 UTF-8 bytes of printable plain text.",
+            "Use 3 to 8,000 characters of printable plain text.",
         ));
     }
     let normalized = question
@@ -142,6 +142,8 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                 "akia",
                 "asia",
                 "aiza",
+                "ya29.",
+                "whsec_",
             ]
             .iter()
             .any(|prefix| token.starts_with(prefix) && token.len() >= 20)
@@ -151,11 +153,24 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
     }) || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
         || text
             .split(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | '[' | '=' | ',')
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\'' | '`' | '(' | '[' | '<' | '{' | '=' | ',' | ';'
+                    )
             })
-            .any(|word| local_reference(word) || url_credentials(word))
+            .any(|word| {
+                url_credentials(word)
+                    || local_reference(word)
+                    || word.match_indices(':').any(|(position, _)| {
+                        let suffix = &word[position + 1..];
+                        !suffix.starts_with("//") && local_reference(suffix)
+                    })
+            })
         || (text.contains("-----begin ")
-            && (text.contains("private key-----") || text.contains("certificate-----")))
+            && (text.contains("private key-----")
+                || text.contains("private key block-----")
+                || text.contains("certificate-----")))
         || text.lines().any(credential_assignment);
     if blocked {
         return Err(BridgeError::Refused(
@@ -174,6 +189,10 @@ fn local_reference(word: &str) -> bool {
         "/private/",
         "/tmp/",
         "/var/",
+        "/etc/",
+        "/root/",
+        "/volumes/",
+        "/opt/",
         "~/",
         "//",
     ]
@@ -232,7 +251,9 @@ fn credential_assignment(line: &str) -> bool {
             "api-key",
             "apikey",
             "private_key",
+            "private-key",
             "access_key",
+            "access-key",
             "passwd",
         ]
         .into_iter()
@@ -256,6 +277,9 @@ mod tests {
         let inline_credential = format!("include this example: {credential}");
         let secret_assignment = ["AWS_SECRET_ACCESS_KEY", "synthetic"].join("=");
         let private_url = ["postgres://", "example:test", "@example.invalid/sample"].concat();
+        let oauth = ["ya", "29.", "synthetic", "_token_12345"].concat();
+        let webhook = ["wh", "sec_", "synthetic", "_token_12345"].concat();
+        let pgp = ["-----BEGIN", "PGP PRIVATE KEY BLOCK-----"].join(" ");
         for forbidden in [
             "read C:\\vault\\knowledge\\RAW\\note.md",
             "see .ENV.example",
@@ -282,6 +306,14 @@ mod tests {
             "x-api-key: test",
             &user_path,
             "look in F:\\fiction\\draft.txt",
+            "look at path:/etc/service/settings",
+            "look at <file:///opt/application/settings>",
+            "look at {example:/root/preferences}",
+            "private-key: sample string",
+            "access-key: sample string",
+            &oauth,
+            &webhook,
+            &pgp,
         ] {
             assert_eq!(
                 validate_question(forbidden).unwrap_err().code(),

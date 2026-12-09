@@ -26,6 +26,19 @@ fn default_status_and_existing_mcp_follow_the_off_switch() {
         json!({"enabled":false,"checkout":null})
     );
     assert!(!folder.join("gemini-bridge.json").exists());
+    let off = cli(folder)
+        .args(["bridge", "off", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&off.stdout).unwrap(),
+        json!({"enabled":false,"checkout":null})
+    );
     let mut mcp = cli(folder)
         .args(["bridge", "mcp", "--device"])
         .arg(folder)
