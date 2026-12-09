@@ -115,17 +115,21 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         &source,
         r#"
         fn main() {
-            let mut args = std::env::args_os().skip(1);
-            let cwd = args.next().unwrap();
-            if cwd == "--fixture-wait" {
+            if std::env::var_os("OAH_TEST_WORKER_WAIT").is_some() {
                 println!("{}", std::process::id());
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
-            let status = std::process::Command::new(args.next().unwrap())
-                .current_dir(cwd)
-                .args(args).status().unwrap();
+            let value = |key| std::env::var_os(key).unwrap();
+            let mut command = std::process::Command::new(value("OAH_TEST_WORKER_MCP"));
+            command.current_dir(value("OAH_TEST_WORKER_CWD"));
+            if std::env::args_os().any(|arg| arg == "Nested public fixture") {
+                command.args(["bridge", "run", "codex", "--", "app-server"]);
+            } else {
+                command.args(["bridge", "mcp", "--device"]).arg(value("OAH_TEST_WORKER_DEVICE"));
+            }
+            let status = command.status().unwrap();
             std::process::exit(status.code().unwrap_or(1));
         }
     "#,
@@ -143,6 +147,11 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
+    std::fs::copy(
+        &agent,
+        bin.join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
     let mut path = vec![bin];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(path).unwrap();
@@ -163,7 +172,8 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
     };
     write_grants(true, 1);
 
-    let run = |root: &Path, mcp_root: &Path, wrapped: bool| {
+    let claude_args: &[&str] = &["--print", "Summarize a public design"];
+    let run = |root: &Path, mcp_root: &Path, launch: Option<(&str, &[&str])>| {
         let mut command = cli(&home);
         command
             .current_dir(root)
@@ -172,17 +182,17 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
             .env("OAH_UNATTENDED", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        if wrapped {
+        if let Some((agent, args)) = launch {
             command
-                .args(["bridge", "run", "claude", "--"])
-                .arg(mcp_root)
-                .arg(env!("CARGO_BIN_EXE_oah"));
+                .args(["bridge", "run", agent, "--"])
+                .args(args)
+                .env("OAH_TEST_WORKER_CWD", mcp_root)
+                .env("OAH_TEST_WORKER_MCP", env!("CARGO_BIN_EXE_oah"))
+                .env("OAH_TEST_WORKER_DEVICE", &home);
+        } else {
+            command.args(["bridge", "mcp", "--device"]).arg(&home);
         }
-        command
-            .args(["bridge", "mcp", "--device"])
-            .arg(&home)
-            .spawn()
-            .unwrap()
+        command.spawn().unwrap()
     };
     let call = |input: &mut std::process::ChildStdin,
                 arguments: Value,
@@ -209,15 +219,49 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         );
         serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()["access"].clone()
     };
-    for (root, mcp_root, wrapped) in [
-        (&project, &project, false),
-        (&unapproved, &unapproved, true),
-        (&project, &unapproved, true),
+    for (root, mcp_root, launch, expected) in [
+        (&project, &project, None, "unverified"),
+        (
+            &unapproved,
+            &unapproved,
+            Some(("claude", claude_args)),
+            "unverified",
+        ),
+        (
+            &project,
+            &unapproved,
+            Some(("claude", claude_args)),
+            "unverified",
+        ),
+        (
+            &project,
+            &project,
+            Some(("codex", &["app-server", "--listen", "ws://127.0.0.1:4500"])),
+            "unverified",
+        ),
+        (
+            &project,
+            &project,
+            Some(("codex", &["exec-server", "--listen=ws://127.0.0.1:4500"])),
+            "unverified",
+        ),
+        (
+            &project,
+            &project,
+            Some(("codex", &["exec", "--json", "Summarize a public design"])),
+            "worker",
+        ),
+        (
+            &project,
+            &project,
+            Some(("claude", &["--print", "Nested public fixture"])),
+            "unverified",
+        ),
     ] {
-        let mut other = run(root, mcp_root, wrapped);
+        let mut other = run(root, mcp_root, launch);
         let mut input = other.stdin.take().unwrap();
         let mut output = BufReader::new(other.stdout.take().unwrap());
-        assert_eq!(status(&mut input, &mut output), "unverified");
+        assert_eq!(status(&mut input, &mut output), expected);
         drop(input);
         assert!(other.wait().unwrap().success());
     }
@@ -227,7 +271,8 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         let mut launch = cli(&home)
             .current_dir(&project)
             .env("PATH", &path)
-            .args(["bridge", "run", "claude", "--", "--fixture-wait"])
+            .env("OAH_TEST_WORKER_WAIT", "1")
+            .args(["bridge", "run", "claude", "--"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -254,7 +299,7 @@ fn approved_worker_access_requires_live_launcher_and_project_permission() {
         );
     }
 
-    let mut worker = run(&project, &project, true);
+    let mut worker = run(&project, &project, Some(("claude", claude_args)));
     let mut input = worker.stdin.take().unwrap();
     let mut output = BufReader::new(worker.stdout.take().unwrap());
     assert_eq!(status(&mut input, &mut output), "worker");

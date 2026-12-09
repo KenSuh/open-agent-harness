@@ -49,7 +49,7 @@ Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.co
 
 로컬 워커나 무인 CLI에서 사용하려면 Chrome 설정을 마친 뒤 일반 로컬 터미널의 프로젝트 폴더에서 네이티브 CLI로 `bridge workers allow`를 실행하세요. macOS에서는 예를 들어 `"$HOME/.oah/bin/oah" bridge run claude -- -p "공개된 설계 선택지를 정리해줘"`로 시작합니다. `codex`와 `agy`도 같은 방식으로 실행할 수 있습니다.
 
-로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 따옴표로 감싼 네이티브 CLI 절대 경로와 `bridge run claude --`를 지정하고, 필요에 따라 에이전트 이름을 바꿉니다. 이후 실행에서는 홈 디렉터리 안의 Claude Code 또는 Codex 프로필을 등록하고 준비된 Chrome 세션을 사용합니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. `bridge workers status`로 승인 상태와 등록된 CLI 경로를 확인하고 `bridge workers revoke`로 철회할 수 있습니다. 데스크톱 스위치는 브릿지가 관리하는 모든 프로필에 적용됩니다.
+로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 따옴표로 감싼 네이티브 CLI 절대 경로와 `bridge run claude --`를 지정하고, 필요에 따라 에이전트 이름을 바꿉니다. 브릿지는 지원되는 로컬 대화형 세션과 Claude Code `--print`, Codex `exec`, Antigravity `-p`처럼 문장으로 요청하는 로컬 실행에 적용됩니다. 다른 모드는 브릿지 접근을 끈 상태로 실행합니다. 승인된 실행에서는 홈 디렉터리 안의 Claude Code 또는 Codex 프로필을 등록합니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. `bridge workers status`로 승인 상태와 등록된 CLI 경로를 확인하고 `bridge workers revoke`로 철회할 수 있습니다. 데스크톱 스위치는 브릿지가 관리하는 모든 프로필에 적용됩니다.
 
 ## v1.7.8 기본 툴킷과 위키 검색
 

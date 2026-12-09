@@ -118,7 +118,12 @@ impl Registration {
     }
 
     pub(super) fn accept_worker_launcher(&self, executable: &Path) -> Result<(), BridgeError> {
-        if !same_path(Path::new(&self.cli), executable) {
+        if !fs::canonicalize(&self.cli)
+            .and_then(|registered| {
+                fs::canonicalize(executable).map(|current| registered == current)
+            })
+            .unwrap_or(false)
+        {
             return Err(BridgeError::Refused(
                 "OAH_BRIDGE_LAUNCHER",
                 format!(
@@ -130,14 +135,18 @@ impl Registration {
         Ok(())
     }
 
-    pub(super) fn worker_edits(&mut self, env: &Env, name: &str) -> Result<Vec<Edit>, BridgeError> {
+    pub(super) fn worker_edits(
+        &mut self,
+        env: &Env,
+        name: &str,
+    ) -> Result<(bool, Vec<Edit>), BridgeError> {
         let (key, config_name, toml) = match name {
             "claude" => ("CLAUDE_CONFIG_DIR", ".claude.json", false),
             "codex" => ("CODEX_HOME", "config.toml", true),
-            _ => return Ok(Vec::new()),
+            _ => return Ok((false, Vec::new())),
         };
         let (Some(home), Some(directory)) = (&self.owner_home, env.non_empty(key)) else {
-            return Ok(Vec::new());
+            return Ok((false, Vec::new()));
         };
         let directory = Path::new(directory);
         if !directory.is_absolute() {
@@ -197,7 +206,8 @@ impl Registration {
             owner_home: None,
         };
         let edits = additions.plan(true)?;
-        if existing.is_none() {
+        let mut added = existing.is_none();
+        if added {
             self.agents.push(agent);
         }
         for permission in permissions {
@@ -207,9 +217,10 @@ impl Registration {
                 .any(|entry| same_path(&entry.path, &permission.path))
             {
                 self.permissions.push(permission);
+                added = true;
             }
         }
-        Ok(edits)
+        Ok((added, edits))
     }
 
     fn args(&self) -> [&str; 4] {
@@ -644,21 +655,30 @@ mod tests {
         apply(&registration.plan(true).unwrap()).unwrap();
 
         let codex = root.join("orca accounts").join("codex");
+        let mirrored_codex = root.join("orca accounts").join("mirrored codex");
         let claude = root.join("orca accounts").join("claude");
         fs::create_dir_all(&codex).unwrap();
+        fs::create_dir_all(&mirrored_codex).unwrap();
         fs::create_dir_all(&claude).unwrap();
+        let mirrored_config = mirrored_codex.join("config.toml");
+        fs::copy(root.join(".codex/config.toml"), &mirrored_config).unwrap();
+        let (added, edits) = registration
+            .worker_edits(&env.clone().with("CODEX_HOME", &mirrored_codex), "codex")
+            .unwrap();
+        assert!(added);
+        assert!(edits.is_empty());
         let settings = claude.join("settings.json");
         fs::write(&settings, r#"{"permissions":{"allow":["Read"]}}"#).unwrap();
         let worker = env
             .clone()
             .with("CODEX_HOME", &codex)
             .with("CLAUDE_CONFIG_DIR", &claude);
-        apply(&registration.worker_edits(&worker, "codex").unwrap()).unwrap();
-        apply(&registration.worker_edits(&worker, "claude").unwrap()).unwrap();
+        apply(&registration.worker_edits(&worker, "codex").unwrap().1).unwrap();
+        apply(&registration.worker_edits(&worker, "claude").unwrap().1).unwrap();
         let codex_config = codex.join("config.toml");
         let claude_config = claude.join(".claude.json");
         let claude_skill = claude.join("skills/bridge/SKILL.md");
-        for path in [&codex_config, &claude_config, &settings] {
+        for path in [&codex_config, &claude_config, &settings, &mirrored_config] {
             assert!(fs::read_to_string(path).unwrap().contains(NAME));
         }
         assert!(claude_skill.is_file());
@@ -668,12 +688,14 @@ mod tests {
             registration
                 .worker_edits(&worker, "codex")
                 .unwrap()
+                .1
                 .is_empty()
         );
         assert!(
             registration
                 .worker_edits(&worker, "claude")
                 .unwrap()
+                .1
                 .is_empty()
         );
         let outside = tempfile::tempdir().unwrap();
@@ -683,12 +705,29 @@ mod tests {
                 .is_err()
         );
         apply(&registration.plan(false).unwrap()).unwrap();
-        for path in [&codex_config, &claude_config, &settings] {
+        for path in [&codex_config, &claude_config, &settings, &mirrored_config] {
             assert!(!fs::read_to_string(path).unwrap().contains(NAME));
         }
         assert!(fs::read_to_string(settings).unwrap().contains("Read"));
         assert!(!claude_skill.exists());
         assert!(!root.join(".agents/skills/bridge/SKILL.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_and_registered_cli_identify_the_same_launcher() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let real = root.join("native-oah");
+        let alias = root.join("oah");
+        fs::write(&real, b"fixture").unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let env = Env::new(root).unwrap().with("HOME", root);
+        let registration = Registration::resolve(&env, &alias).unwrap();
+        assert!(registration.accept_worker_launcher(&real).is_ok());
+        let distinct = root.join("copy");
+        fs::copy(&real, &distinct).unwrap();
+        assert!(registration.accept_worker_launcher(&distinct).is_err());
     }
 
     fn fixture() -> (tempfile::TempDir, Registration) {

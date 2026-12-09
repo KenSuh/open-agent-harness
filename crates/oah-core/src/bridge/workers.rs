@@ -1,3 +1,4 @@
+mod invocation;
 mod lifecycle;
 mod process;
 
@@ -109,36 +110,14 @@ pub fn run_worker(env: &Env, agent: &str, args: &[OsString]) -> Result<ExitStatu
     let (program, prefix) = argv
         .split_first()
         .ok_or_else(|| BridgeError::invalid("The agent command is empty."))?;
-    let _launch = if remote_or_relocated(args) {
-        None
-    } else {
+    let _launch = if invocation::allows(agent, args) {
         enroll(env, agent)?
+    } else {
+        None
     };
     let mut command = Command::new(program);
     command.args(prefix).args(args).current_dir(env.cwd());
     lifecycle::run(&mut command).map_err(BridgeError::io)
-}
-
-fn remote_or_relocated(args: &[OsString]) -> bool {
-    args.iter().any(|argument| {
-        let text = argument.to_string_lossy();
-        let flag = text.split('=').next().unwrap_or_default();
-        let word = flag.trim_start_matches('-');
-        matches!(
-            word,
-            "remote"
-                | "remote-control"
-                | "rc"
-                | "remote-agent"
-                | "acp"
-                | "cloud"
-                | "environment"
-                | "teleport"
-                | "remote-auth-token-env"
-                | "cd"
-                | "project"
-        ) || (flag.starts_with("-C") && !flag.starts_with("--"))
-    })
 }
 
 fn enroll(env: &Env, agent: &str) -> Result<Option<LaunchFile>, BridgeError> {
@@ -186,11 +165,11 @@ fn enroll(env: &Env, agent: &str) -> Result<Option<LaunchFile>, BridgeError> {
     }
     if let Some(registration) = state.registered.as_mut() {
         registration.accept_worker_launcher(&owner.image)?;
-        let edits = registration.worker_edits(env, agent)?;
-        if !edits.is_empty() {
+        let (added, edits) = registration.worker_edits(env, agent)?;
+        if added {
             save_device(&file, &state)?;
-            profile::apply(&edits)?;
         }
+        profile::apply(&edits)?;
     }
     let path = receipt_path(&file, owner.pid);
     let receipt = Launch {
@@ -222,13 +201,17 @@ pub(super) fn authorized(env: &Env) -> bool {
     let Ok(executable) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return false;
     };
-    process::lineage().iter().skip(1).any(|ancestor| {
-        read_receipt(&receipt_path(&device, ancestor.pid)).is_some_and(|receipt| {
-            receipt.created == ancestor.created
-                && receipt.scope == scope
-                && std::fs::canonicalize(&ancestor.image).is_ok_and(|path| path == executable)
+    process::lineage()
+        .iter()
+        .skip(1)
+        .find(|ancestor| {
+            std::fs::canonicalize(&ancestor.image).is_ok_and(|path| path == executable)
         })
-    })
+        .and_then(|launcher| {
+            read_receipt(&receipt_path(&device, launcher.pid))
+                .map(|receipt| (launcher.created, receipt))
+        })
+        .is_some_and(|(created, receipt)| receipt.created == created && receipt.scope == scope)
 }
 
 fn read_receipt(path: &Path) -> Option<Launch> {
@@ -324,26 +307,6 @@ fn resolve_command(env: &Env, name: &str) -> Result<Resolved, BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn remote_cli_modes_and_explicit_relocation_do_not_enroll() {
-        for argument in [
-            "rc",
-            "--rc",
-            "-remote-control",
-            "-remote-agent=true",
-            "--remote-auth-token-env=NAME",
-            "acp",
-            "-Cfolder",
-            "--cd=folder",
-            "-project",
-        ] {
-            assert!(remote_or_relocated(&[argument.into()]), "{argument}");
-        }
-        for argument in ["-p", "exec", "Inspect a public design"] {
-            assert!(!remote_or_relocated(&[argument.into()]), "{argument}");
-        }
-    }
 
     #[test]
     fn a_registered_linked_worktree_shares_a_grant_with_its_project() {
