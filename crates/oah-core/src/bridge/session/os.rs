@@ -298,7 +298,6 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
         return false;
     };
     let mut args = args.iter().map(String::as_str);
-    let mut command = None;
     while let Some(arg) = args.next() {
         if arg == "--" {
             break;
@@ -323,6 +322,7 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
                     | "remote-agent"
                     | "rc"
             ) || (name == "agy" && option == "prompt")
+                || (name == "codex" && matches!(option, "remote" | "cloud"))
                 || (name != "codex"
                     && flag.starts_with("-p")
                     && !flag.starts_with("--")
@@ -334,33 +334,29 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
             if !inline && takes_argument(name, flag) && args.next().is_none() {
                 return false;
             }
-        } else if command.is_none() {
-            command = Some(arg);
+        } else if excluded_mode(name, arg) {
+            return false;
         }
     }
+    is_agent(name)
+}
+
+fn excluded_mode(name: &str, arg: &str) -> bool {
     match name {
-        "codex" => !matches!(
-            command,
-            Some(
-                "exec"
-                    | "e"
-                    | "review"
-                    | "app-server"
-                    | "exec-server"
-                    | "remote-control"
-                    | "mcp-server"
-                    | "cloud"
-                    | "apply"
-            )
+        "codex" => matches!(
+            arg,
+            "exec"
+                | "e"
+                | "review"
+                | "app-server"
+                | "exec-server"
+                | "remote-control"
+                | "mcp-server"
+                | "cloud"
+                | "apply"
         ),
-        "claude" => !matches!(
-            command,
-            Some("remote-control" | "rc" | "setup-token" | "mcp")
-        ),
-        "agy" => !matches!(
-            command,
-            Some("acp" | "remote-control" | "mic-serve" | "mcp")
-        ),
+        "claude" => matches!(arg, "remote-control" | "rc" | "setup-token" | "mcp"),
+        "agy" => matches!(arg, "acp" | "remote-control" | "mic-serve" | "mcp"),
         _ => false,
     }
 }
@@ -374,7 +370,9 @@ fn takes_argument(name: &str, flag: &str) -> bool {
                 | "-s"
                 | "-a"
                 | "-C"
+                | "-i"
                 | "--config"
+                | "--image"
                 | "--model"
                 | "--profile"
                 | "--sandbox"
@@ -386,7 +384,6 @@ fn takes_argument(name: &str, flag: &str) -> bool {
                 | "--oss-provider"
                 | "--local-provider"
                 | "--service-tier"
-                | "--remote"
                 | "--remote-auth-token-env"
         ),
         "agy" => matches!(
@@ -471,6 +468,13 @@ mod tests {
     fn interactive_arguments_distinguish_prompts_from_agent_modes() {
         for (name, arguments, expected) in [
             ("codex", &["--model", "example", "exec"][..], false),
+            ("codex", &["-i", "example.png", "exec"], false),
+            ("codex", &["--image", "example.png", "review"], false),
+            ("codex", &["--image", "review", "analyze this image"], true),
+            ("codex", &["--remote=ws://127.0.0.1:9000"], false),
+            ("codex", &["--cloud"], false),
+            ("codex", &["--", "exec"], true),
+            ("codex", &["resume", "--last"], true),
             ("codex", &["exec-server"], false),
             ("codex", &["--remote-control"], false),
             ("codex", &["--model", "example", "-p", "review"], true),

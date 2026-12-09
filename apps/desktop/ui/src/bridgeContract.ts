@@ -28,10 +28,11 @@ export function parseBridgeSettings(value: unknown): BridgeSettingsDto | null {
 }
 
 /**
- * Whether a folder path is absolute and local: `/…` on macOS, or a drive path such as `C:\…` on Windows. Network
- * paths (`\\server\share`, `//server/share`) are not local. Core decides in the end; this only catches typing slips.
+ * Whether a folder path is absolute and local. Windows drive paths can use the verbatim prefix returned by Core
+ * for long paths. Core verifies the actual folder.
  */
 export function isAbsoluteLocalPath(path: string): boolean {
+  if (path.startsWith("\\\\?\\")) return /^[A-Za-z]:\\/.test(path.slice(4));
   if (/^[\\/]{2}/.test(path)) return false;
   return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 }

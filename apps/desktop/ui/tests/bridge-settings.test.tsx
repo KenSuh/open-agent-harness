@@ -203,6 +203,21 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(button("Check sign-in again").getAttribute("data-setup-action")).toBe("check");
   });
 
+  it("re-enables a saved long Windows drive path in one switch", async () => {
+    const t = createFakeTransport();
+    const longCheckout = "\\\\?\\C:\\" + "workspace\\".repeat(30) + "bridge-on-gemini";
+    t.bridge = { enabled: false, checkout: longCheckout };
+    t.bridgeSetupPhase = "ready";
+    await settings(t);
+
+    await click(toggle());
+
+    expect(t.bridge).toEqual({ enabled: true, checkout: longCheckout });
+    expect(state().getAttribute("data-bridge-state")).toBe("on");
+    expect(phase()).toBe("ready");
+    expect(pathField()).toBeNull();
+  });
+
   it("shows a setup step's error and repeats that step on retry", async () => {
     const t = createFakeTransport();
     t.bridge = { enabled: true, checkout };
@@ -294,6 +309,9 @@ describe("Bridge on Gemini in app Settings", () => {
     await submit();
     expect(feedback().textContent).toContain("Enter the full path of a folder on this device");
     expect(pathField()!.value).toBe("\\\\server\\share\\bridge");
+    await typePath("\\\\?\\UNC\\server\\share\\bridge");
+    await submit();
+    expect(feedback().textContent).toContain("Enter the full path of a folder on this device");
     expect(sets(t)).toHaveLength(1);
     await typePath("  " + checkout + " ");
     await click(save());

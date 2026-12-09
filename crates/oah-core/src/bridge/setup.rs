@@ -51,6 +51,9 @@ fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
             LockOptions::default(),
         )?)
     };
+    if matches!(action, SetupAction::Check) {
+        fsx::write_atomic(&verified, b"")?;
+    }
     let (checkout, generation) = active_checkout(env)?;
     let Some(chrome) = browser::installed(env) else {
         if !matches!(action, SetupAction::Prepare) {
@@ -85,13 +88,14 @@ fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
     }
     let phase = chrome::Client::start(env, &checkout, generation)?.check(&device)?;
     require_generation(env, generation)?;
-    if matches!(phase, Phase::Ready) && endpoint(&endpoint_path).as_ref() == Some(&receipt) {
-        fsx::write_atomic(&verified, receipt.as_bytes())?;
-    } else if matches!(
-        phase,
-        Phase::GeminiSignInRequired | Phase::GeminiSignInUnverified
-    ) {
-        fsx::write_atomic(&verified, b"")?;
+    if matches!(phase, Phase::Ready) {
+        match endpoint(&endpoint_path) {
+            Some(current) if current == receipt => {
+                fsx::write_atomic(&verified, receipt.as_bytes())?
+            }
+            Some(_) => return Ok(Phase::ChromeApprovalRequired),
+            None => return Ok(Phase::NeedsChromeDebugging),
+        };
     }
     Ok(phase)
 }
@@ -146,6 +150,73 @@ fn verified_endpoint(path: &Path, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::chrome_port;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_recheck_revokes_readiness_for_the_same_chrome_endpoint() {
+        use super::{Phase, SetupAction, browser, setup_phase};
+        use crate::paths::Env;
+        use std::fs;
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let env = Env::new(root)
+            .unwrap()
+            .with("HOME", root)
+            .with("OAH_HOME", root)
+            .with("PATH", root);
+        let chrome = root.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        fs::create_dir_all(chrome.parent().unwrap()).unwrap();
+        fs::write(chrome, b"").unwrap();
+        fs::write(
+            root.join("gemini-bridge.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "enabled": true, "checkout": root, "registered": null, "generation": 1,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = browser::endpoint_file(&env).unwrap();
+        fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
+        fs::write(
+            endpoint,
+            format!(
+                "{}\n/devtools/browser/abc\n",
+                listener.local_addr().unwrap().port()
+            ),
+        )
+        .unwrap();
+        let node = root.join("node");
+        fs::write(
+            &node,
+            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat \"$HOME/adapter-reply\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        let reply = root.join("adapter-reply");
+        fs::write(&reply, "{\"phase\":\"ready\"}\n").unwrap();
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Check),
+            Ok(Phase::Ready)
+        ));
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Status),
+            Ok(Phase::Ready)
+        ));
+
+        fs::write(&reply, "{\"phase\":\"chrome_approval_required\"}\n").unwrap();
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Check),
+            Ok(Phase::ChromeApprovalRequired)
+        ));
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Status),
+            Ok(Phase::ChromeApprovalRequired)
+        ));
+    }
 
     #[test]
     fn stable_chrome_port_file_is_bounded_and_local() {

@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 const MODULE: &str = "src/chrome-autoconnect.mjs";
@@ -101,8 +101,13 @@ pub(super) struct Client {
     checkout: PathBuf,
     generation: u64,
     worker: Child,
-    input: ChildStdin,
+    input: SyncSender<Packet>,
     answers: Receiver<Answer>,
+}
+
+struct Packet {
+    bytes: Vec<u8>,
+    written: SyncSender<()>,
 }
 
 impl Client {
@@ -131,8 +136,16 @@ impl Client {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| transport_error("The local Chrome adapter could not start."))?;
-        let input = worker.stdin.take().expect("piped adapter stdin");
+        let mut stdin = worker.stdin.take().expect("piped adapter stdin");
         let output = worker.stdout.take().expect("piped adapter stdout");
+        let (input, packets) = mpsc::sync_channel::<Packet>(1);
+        std::thread::spawn(move || {
+            for packet in packets {
+                if stdin.write_all(&packet.bytes).is_err() || packet.written.try_send(()).is_err() {
+                    break;
+                }
+            }
+        });
         let (sender, answers) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut output = BufReader::new(output);
@@ -212,23 +225,36 @@ impl Client {
         cancel: &CancelToken,
         budget: u64,
     ) -> Result<Answer, BridgeError> {
+        let deadline = Instant::now() + Duration::from_secs(budget);
         if cancel.is_cancelled() {
             return Err(request_ended());
         }
-        let mut input = serde_json::to_vec(&input)
+        let mut bytes = serde_json::to_vec(&input)
             .map_err(|_| BridgeError::invalid("The bridge request cannot be encoded."))?;
-        input.push(b'\n');
-        self.input.write_all(&input).map_err(|_| request_ended())?;
-        let deadline = Instant::now() + Duration::from_secs(budget);
-        loop {
-            if cancel.is_cancelled() || Instant::now() >= deadline {
-                return Err(request_ended());
-            }
-            match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return Ok(answer),
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Err(request_ended()),
-            }
+        bytes.push(b'\n');
+        let (written, completion) = mpsc::sync_channel(1);
+        self.input
+            .try_send(Packet { bytes, written })
+            .map_err(|_| request_ended())?;
+        wait(&completion, cancel, deadline)?;
+        wait(&self.answers, cancel, deadline)
+    }
+}
+
+fn wait<T>(
+    receiver: &Receiver<T>,
+    cancel: &CancelToken,
+    deadline: Instant,
+) -> Result<T, BridgeError> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if cancel.is_cancelled() || remaining.is_zero() {
+            return Err(request_ended());
+        }
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(100))) {
+            Ok(value) if !cancel.is_cancelled() => return Ok(value),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => return Err(request_ended()),
         }
     }
 }
@@ -272,4 +298,33 @@ fn request_ended() -> BridgeError {
 
 fn transport_error(text: &str) -> BridgeError {
     BridgeError::Refused("OAH_BRIDGE_CHROME", text.into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stalled_adapter_input_respects_the_request_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let node = home.path().join("node");
+        std::fs::write(&node, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = Env::new(home.path())
+            .unwrap()
+            .with("HOME", home.path())
+            .with("PATH", home.path());
+        let mut client = Client::start(&env, home.path(), 1).unwrap();
+
+        let started = Instant::now();
+        let packet = json!({ "prompt": "x".repeat(512 * 1024) });
+        let result = client.exchange(packet, &CancelToken::new(), 1);
+
+        assert!(matches!(
+            result,
+            Err(BridgeError::Refused("OAH_BRIDGE_CHROME", _))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 }
