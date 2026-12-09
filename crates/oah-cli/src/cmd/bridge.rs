@@ -104,7 +104,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
                     &env,
                     bridge::BridgeError::Refused(
                         "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-                        "Run Chrome setup in a local interactive terminal.".into(),
+                        "Open Chrome setup in OAH Desktop or run it in a supported local macOS or Windows terminal.".into(),
                     ),
                     json_output,
                 );

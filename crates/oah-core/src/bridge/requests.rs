@@ -5,6 +5,21 @@ use serde::Deserialize;
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
+const LOCAL_PATH_PREFIXES: [&str; 12] = [
+    "file://",
+    "/users/",
+    "/home/",
+    "/private/",
+    "/tmp/",
+    "/var/",
+    "/etc/",
+    "/root/",
+    "/volumes/",
+    "/opt/",
+    "~/",
+    "//",
+];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
@@ -36,7 +51,7 @@ impl Planner {
             self.client = None;
             return Err(BridgeError::Refused(
                 "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-                "Gemini Bridge is available from a local interactive agent terminal.".into(),
+                "Use a supported local agent terminal on macOS or Windows. Orca terminals cannot use Gemini Bridge yet.".into(),
             ));
         }
         let question = validate_question(&prompt.question)?;
@@ -151,22 +166,8 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
                 && token.split('.').filter(|part| !part.is_empty()).count() == 3
                 && token.len() >= 24)
     }) || tokens.windows(2).any(|pair| pair == ["knowledge", "raw"])
-        || text
-            .split(|c: char| {
-                c.is_whitespace()
-                    || matches!(
-                        c,
-                        '"' | '\'' | '`' | '(' | '[' | '<' | '{' | '=' | ',' | ';'
-                    )
-            })
-            .any(|word| {
-                url_credentials(word)
-                    || local_reference(word)
-                    || word.match_indices(':').any(|(position, _)| {
-                        let suffix = &word[position + 1..];
-                        !suffix.starts_with("//") && local_reference(suffix)
-                    })
-            })
+        || contains_local_reference(&text)
+        || url_credentials(&text)
         || (text.contains("-----begin ")
             && (text.contains("private key-----")
                 || text.contains("private key block-----")
@@ -181,30 +182,84 @@ fn validate_question(question: &str) -> Result<&str, BridgeError> {
     Ok(question)
 }
 
-fn local_reference(word: &str) -> bool {
-    [
-        "file://",
-        "/users/",
-        "/home/",
-        "/private/",
-        "/tmp/",
-        "/var/",
-        "/etc/",
-        "/root/",
-        "/volumes/",
-        "/opt/",
-        "~/",
-        "//",
-    ]
-    .into_iter()
-    .any(|prefix| word.starts_with(prefix))
-        || matches!(word.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+fn contains_local_reference(text: &str) -> bool {
+    let mut checked = 0;
+    for (index, _) in text.match_indices("http") {
+        if index < checked {
+            continue;
+        }
+        if let Some(previous) = text[..index].bytes().next_back()
+            && (previous.is_ascii_alphanumeric() || matches!(previous, b'_' | b'.' | b'-'))
+        {
+            continue;
+        }
+        let Some(length) = web_url_length(&text[index..]) else {
+            continue;
+        };
+        if local_reference(&text[checked..index]) {
+            return true;
+        }
+        checked = index + length;
+    }
+    local_reference(&text[checked..])
 }
 
-fn url_credentials(word: &str) -> bool {
-    word.split_once("://").is_some_and(|(_, target)| {
-        target
-            .split('/')
+fn web_url_length(text: &str) -> Option<usize> {
+    let authority = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    if authority.starts_with('/') {
+        return None;
+    }
+    let end = text
+        .find(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '?' | '#'
+                        | '"'
+                        | '\''
+                        | '`'
+                        | '<'
+                        | '>'
+                        | '|'
+                        | '{'
+                        | '}'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | ','
+                        | ';'
+                )
+        })
+        .unwrap_or(text.len());
+    let url = url::Url::parse(&text[..end]).ok()?;
+    let domain = url.domain()?.trim_end_matches('.');
+    (url.username().is_empty()
+        && url.password().is_none()
+        && domain.contains('.')
+        && !domain.ends_with(".localhost")
+        && !domain.ends_with(".local"))
+    .then_some(end)
+}
+
+fn local_reference(text: &str) -> bool {
+    LOCAL_PATH_PREFIXES
+        .into_iter()
+        .any(|prefix| text.contains(prefix))
+        || text
+            .as_bytes()
+            .windows(3)
+            .any(|part| matches!(part, [drive, b':', b'/'] if drive.is_ascii_alphabetic()))
+}
+
+fn url_credentials(text: &str) -> bool {
+    text.match_indices("://").any(|(index, _)| {
+        text[index + 3..]
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"' | '<' | '>' | '`')
+            })
             .next()
             .is_some_and(|host| host.contains('@'))
     })
@@ -337,6 +392,40 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Prompt>(raw).is_err());
         }
+    }
+
+    #[test]
+    fn sensitive_path_matching_is_independent_of_shell_and_prose_punctuation() {
+        let home = ["/", "Users", "/sample/report.txt"].concat();
+        for prefix in LOCAL_PATH_PREFIXES.into_iter().chain(["q:/"]) {
+            let reference = format!("{prefix}sample/file");
+            for preceding in (0x21_u8..=0x7e)
+                .map(char::from)
+                .filter(char::is_ascii_punctuation)
+            {
+                let question =
+                    format!("Inspect a command with {preceding}{reference} after its options");
+                assert_eq!(
+                    validate_question(&question).unwrap_err().code(),
+                    "OAH_BRIDGE_SENSITIVE"
+                );
+            }
+        }
+        for question in [
+            format!("Explain git -C{home} status"),
+            format!("Explain curl -d @{home} https://example.com/articles"),
+            format!("Review https://example.com/articles?file={home}"),
+            format!("Review https://example.com/articles#{home}"),
+            format!("Review https://example.com/articles>{home}"),
+            "Review https:///users/sample/report.txt".into(),
+            "Review http://127.0.0.1/users/sample/report.txt".into(),
+        ] {
+            assert_eq!(
+                validate_question(&question).unwrap_err().code(),
+                "OAH_BRIDGE_SENSITIVE"
+            );
+        }
+        assert!(validate_question("Compare <https://example.com/users/profile> and https://example.com/docs/etc/guide.").is_ok());
     }
 
     #[test]

@@ -78,6 +78,9 @@ fn default_status_and_existing_mcp_follow_the_off_switch() {
         .collect();
     assert_eq!(rows[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(rows[1]["result"]["tools"].as_array().unwrap().len(), 2);
+    let question = &rows[1]["result"]["tools"][1]["inputSchema"]["properties"]["question"];
+    assert_eq!(question["minLength"], 3);
+    assert_eq!(question["maxLength"], 8000);
     assert_eq!(rows[2]["result"]["isError"], true);
     assert!(
         rows[2]["result"]["content"][0]["text"]

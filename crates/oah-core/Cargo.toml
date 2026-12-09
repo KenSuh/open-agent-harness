@@ -18,6 +18,7 @@ toml_edit = { version = "=0.22.27", default-features = false, features = ["parse
 unicode-general-category = "=0.5.1"
 unicode-normalization = "=0.1.21"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
+url = "2.5.8"
 
 [target."cfg(unix)".dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process", "termios"] }

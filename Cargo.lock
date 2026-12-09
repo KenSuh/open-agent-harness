@@ -2451,6 +2451,7 @@ dependencies = [
  "unicode-general-category",
  "unicode-normalization",
  "ureq",
+ "url",
  "winapi-util",
  "windows-sys 0.61.2",
 ]

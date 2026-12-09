@@ -43,7 +43,7 @@ Use Node.js 22 or newer and a compatible [Bridge on Gemini checkout](https://git
 
 Restart or reload agy, Claude Code and Codex after changing their registrations. OAH registers `oah-gemini-planner`. If a separate `bridge` skill already exists, OAH adds `/oah-bridge` (or `$oah-bridge` in Codex).
 
-The default is off. When on, agents in verified interactive terminals can ask Gemini Web for design, exploration or diagnosis help automatically. `/bridge` and Codex's `$bridge` also work. Follow-up questions in the same agent session reuse its approved local Chrome connection. Chrome may ask for approval again after a disconnect. Gemini receives only the question text. The bridge blocks known sensitive paths and credentials, accepts no file attachments, and rejects requests from Orca workers, Orca Automations and headless sessions. On Windows, keep the terminal window in the foreground when using the bridge. Gemini's output is advisory.
+The default is off. When on, agents in verified local macOS and Windows terminals can ask Gemini Web for design, exploration or diagnosis help automatically. Use a terminal such as Terminal on macOS or a foreground terminal window on Windows. Orca terminals are blocked until OAH can verify who opened them. `/bridge` and Codex's `$bridge` also work in supported terminals. Follow-up questions in the same agent session reuse its approved local Chrome connection. Chrome may ask for approval again after a disconnect. Gemini receives only the question text. The bridge blocks known sensitive paths and credentials, refuses unattended requests, and accepts no file attachments. Gemini's output is advisory.
 
 ## Bundled toolkit and wiki search in v1.7.8
 
