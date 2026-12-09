@@ -1,11 +1,12 @@
 mod mcp;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use oah_core::bridge::{self, BridgeStatus, SetBridge, SetupAction};
+use oah_core::bridge::{self, BridgeStatus, SetBridge, SetupAction, WorkerAccess};
 use oah_core::paths::Env;
 use serde_json::json;
+use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 
 pub fn command() -> Command {
     Command::new("bridge")
@@ -30,6 +31,30 @@ pub fn command() -> Command {
                 ),
         )
         .subcommand(Command::new("off").about("Disable and remove OAH's registrations"))
+        .subcommand(
+            Command::new("workers")
+                .about("Manage background Bridge access for the current project")
+                .subcommand_required(true)
+                .subcommand(Command::new("status").about("Show worker permission"))
+                .subcommand(Command::new("allow").about("Allow local OAH-launched workers"))
+                .subcommand(Command::new("revoke").about("Revoke worker access")),
+        )
+        .subcommand(
+            Command::new("run")
+                .about("Start an agent with this project's Bridge permission")
+                .arg(
+                    Arg::new("agent")
+                        .required(true)
+                        .value_parser(["claude", "codex", "agy"]),
+                )
+                .arg(
+                    Arg::new("args")
+                        .num_args(0..)
+                        .value_parser(value_parser!(OsString))
+                        .trailing_var_arg(true)
+                        .allow_hyphen_values(true),
+                ),
+        )
         .subcommand(
             Command::new("setup")
                 .about("Prepare Chrome or check Gemini sign-in")
@@ -82,6 +107,34 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        "workers" => {
+            let action = match args.subcommand_name() {
+                Some("status") => WorkerAccess::Status,
+                Some("allow") => WorkerAccess::Allow,
+                Some("revoke") => WorkerAccess::Revoke,
+                _ => return ExitCode::from(super::USAGE),
+            };
+            return match bridge::worker_access(&env, action) {
+                Ok(status) => {
+                    println!("{}", json!(status));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => print_error(&env, error, json_output),
+            };
+        }
+        "run" => {
+            let agent = args.get_one::<String>("agent").expect("required agent");
+            let child_args: Vec<_> = args
+                .get_many::<OsString>("args")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            return match bridge::run_worker(&env, agent, &child_args) {
+                Ok(status) => child_exit(status),
+                Err(error) => print_error(&env, error, json_output),
+            };
+        }
         "mcp" => {
             let device = args
                 .get_one::<PathBuf>("device")
@@ -147,6 +200,19 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         }
         Err(error) => print_error(&env, error, json_output),
     }
+}
+
+fn child_exit(status: ExitStatus) -> ExitCode {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return ExitCode::from(u8::try_from(128 + signal).unwrap_or(1));
+    }
+    ExitCode::from(
+        status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1),
+    )
 }
 
 fn print_error(env: &Env, error: bridge::BridgeError, json_output: bool) -> ExitCode {

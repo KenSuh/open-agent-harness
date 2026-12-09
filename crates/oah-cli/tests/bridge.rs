@@ -96,3 +96,166 @@ fn default_status_and_existing_mcp_follow_the_off_switch() {
             .contains("Use only question text")
     );
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn approved_worker_access_requires_live_launcher_and_project_permission() {
+    use std::io::{BufRead, BufReader};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("device");
+    let project = temp.path().join("project");
+    let unapproved = temp.path().join("other");
+    let bin = temp.path().join("bin");
+    for folder in [&home, &project, &unapproved, &bin] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let source = temp.path().join("fixture.rs");
+    std::fs::write(
+        &source,
+        r#"
+        fn main() {
+            let mut args = std::env::args_os().skip(1);
+            let cwd = args.next().unwrap();
+            let status = std::process::Command::new(args.next().unwrap())
+                .current_dir(cwd)
+                .args(args).status().unwrap();
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    "#,
+    )
+    .unwrap();
+    let agent = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    let compiled = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&agent)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let mut path = vec![bin];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    let project = oah_core::paths::canonical_folder(&project).unwrap();
+    let device = home.join("gemini-bridge.json");
+    let write_grants = |allowed: bool, generation: u64| {
+        let projects = if allowed {
+            vec![json!({"Folder": project})]
+        } else {
+            Vec::new()
+        };
+        let contents = serde_json::to_vec(&json!({
+            "enabled": true, "checkout": temp.path(), "registered": null,
+            "generation": generation, "worker_projects": projects,
+        }))
+        .unwrap();
+        oah_core::fsx::write_atomic(&device, &contents).unwrap();
+    };
+    write_grants(true, 1);
+
+    let run = |root: &Path, mcp_root: &Path, wrapped: bool| {
+        let mut command = cli(&home);
+        command
+            .current_dir(root)
+            .env("PATH", &path)
+            .env("ORCA_TERMINAL_HANDLE", "term_fixture")
+            .env("OAH_UNATTENDED", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if wrapped {
+            command
+                .args(["bridge", "run", "claude", "--"])
+                .arg(mcp_root)
+                .arg(env!("CARGO_BIN_EXE_oah"));
+        }
+        command
+            .args(["bridge", "mcp", "--device"])
+            .arg(&home)
+            .spawn()
+            .unwrap()
+    };
+    let call = |input: &mut std::process::ChildStdin,
+                arguments: Value,
+                output: &mut BufReader<std::process::ChildStdout>| {
+        writeln!(
+            input,
+            "{}",
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params": arguments
+            })
+        )
+        .unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    };
+    let status = |input: &mut std::process::ChildStdin,
+                  output: &mut BufReader<std::process::ChildStdout>| {
+        let result = call(
+            input,
+            json!({"name":"bridge_status","arguments":{}}),
+            output,
+        );
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()["access"].clone()
+    };
+    for (root, mcp_root, wrapped) in [
+        (&project, &project, false),
+        (&unapproved, &unapproved, true),
+        (&project, &unapproved, true),
+    ] {
+        let mut other = run(root, mcp_root, wrapped);
+        let mut input = other.stdin.take().unwrap();
+        let mut output = BufReader::new(other.stdout.take().unwrap());
+        assert_eq!(status(&mut input, &mut output), "unverified");
+        drop(input);
+        assert!(other.wait().unwrap().success());
+    }
+
+    let mut worker = run(&project, &project, true);
+    let mut input = worker.stdin.take().unwrap();
+    let mut output = BufReader::new(worker.stdout.take().unwrap());
+    assert_eq!(status(&mut input, &mut output), "worker");
+    for (question, code) in [
+        (
+            "Read the example from /tmp/synthetic-example",
+            "OAH_BRIDGE_SENSITIVE",
+        ),
+        (
+            "Summarize alternatives for a public interface",
+            "OAH_BRIDGE_CHROME",
+        ),
+    ] {
+        let result = call(
+            &mut input,
+            json!({"name":"ask_gemini_planner","arguments":{"question":question}}),
+            &mut output,
+        );
+        assert_eq!(result["isError"], true);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(code)
+        );
+    }
+
+    write_grants(false, 2);
+    assert_eq!(status(&mut input, &mut output), "unverified");
+    write_grants(true, 3);
+    assert_eq!(status(&mut input, &mut output), "worker");
+    let off = cli(&home).args(["bridge", "off"]).output().unwrap();
+    assert!(off.status.success());
+    assert_eq!(status(&mut input, &mut output), "unverified");
+    drop(input);
+    assert!(worker.wait().unwrap().success());
+    assert!(
+        !home
+            .join(format!("gemini-worker-{}.json", worker.id()))
+            .exists()
+    );
+}

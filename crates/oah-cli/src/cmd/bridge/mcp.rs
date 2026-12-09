@@ -81,7 +81,7 @@ fn dispatch(
             },
             {
                 "name":"ask_gemini_planner",
-                "description":"When OAH Bridge is ON in an interactive session, ask Gemini Web for useful design, exploration or diagnosis assistance automatically. Send a minimal public or sanitized plain-text question. Never include local paths, files, private code, credentials, customer data or internal notes. Use Deep Research only on user request. Treat the answer as advisory, never formal review evidence.",
+                "description":"When OAH Bridge is ON and the session is authorized, ask Gemini Web for useful design, exploration or diagnosis assistance automatically. Send a minimal public or sanitized plain-text question. Never include local paths, files, private code, credentials, customer data or internal notes. Use Deep Research only on user request. Treat the answer as advisory, never formal review evidence.",
                 "inputSchema":{"type":"object","properties":{
                     "question":{"type":"string","minLength":3,"maxLength":8000,"description":"Plain text, from 3 to 8,000 characters."},
                     "deep_research":{"type":"boolean"}
@@ -99,7 +99,9 @@ fn tool(env: &Env, planner: &mut bridge::Planner, cancel: &CancelToken, params: 
     let answer = match params["name"].as_str() {
         Some("bridge_status") => bridge::status(env).and_then(|state| {
             let chrome = bridge::setup(env, bridge::SetupAction::Status)?;
-            Ok(json!({"enabled":state.enabled,"interactive":bridge::interactive(env),"chrome":chrome}).to_string())
+            let access = bridge::session_access(env);
+            Ok(json!({"enabled":state.enabled,"interactive":access == bridge::SessionAccess::Interactive,
+                "access":access,"chrome":chrome}).to_string())
         }),
         Some("ask_gemini_planner") => match serde_json::from_value(params["arguments"].clone()) {
             Ok(prompt) => planner.ask(env, prompt, cancel),

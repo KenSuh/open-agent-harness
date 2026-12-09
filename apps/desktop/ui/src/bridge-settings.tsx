@@ -16,7 +16,7 @@ import { toErrorDto, type Transport } from "./transport/types";
 /** What turning it on means, shown whether it is on or off, so nobody turns it on without reading it. */
 const NOTES: readonly MessageId[] = [
   "When it is on, interactive agent sessions can send eligible text to Gemini when it helps, without a separate request each time.",
-  "Background workers and sessions OAH cannot confirm as interactive cannot send. No files or folder listings are attached, and Gemini’s answers are advice only.",
+  "Background workers in approved projects can use the bridge when started through OAH. Gemini receives question text and returns advice.",
   "Requires Node.js 22 or later and a compatible Bridge on Gemini copy on this device.",
   "Chrome must allow local remote debugging. OAH sets up no tunnel, relay or new browser profile.",
   "Agent sessions that are already open must be restarted or reloaded to pick up a change.",

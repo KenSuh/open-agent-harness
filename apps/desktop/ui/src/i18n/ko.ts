@@ -893,7 +893,7 @@ export const ko = {
   "Checkout folder:": "체크아웃 폴더:",
   "OAH could not read the Bridge on Gemini setting.": "Bridge on Gemini 연동 설정을 읽지 못했습니다.",
   "When it is on, interactive agent sessions can send eligible text to Gemini when it helps, without a separate request each time.": "켜 두면 대화형 에이전트 세션이 도움이 될 때 보낼 수 있는 텍스트를 매번 따로 요청하지 않고 Gemini에 보낼 수 있습니다.",
-  "Background workers and sessions OAH cannot confirm as interactive cannot send. No files or folder listings are attached, and Gemini’s answers are advice only.": "백그라운드 워커와 OAH가 대화형인지 확인할 수 없는 세션은 보낼 수 없습니다. 파일이나 폴더 목록은 첨부되지 않으며 Gemini의 답은 참고용입니다.",
+  "Background workers in approved projects can use the bridge when started through OAH. Gemini receives question text and returns advice.": "승인된 프로젝트에서 OAH로 시작한 백그라운드 워커가 브릿지를 사용할 수 있습니다. Gemini에 전송하는 것은 질문 텍스트이며, 답변은 참고용입니다.",
   "Requires Node.js 22 or later and a compatible Bridge on Gemini copy on this device.": "이 기기에 Node.js 22 이상과 호환되는 Bridge on Gemini 사본이 있어야 합니다.",
   "Chrome must allow local remote debugging. OAH sets up no tunnel, relay or new browser profile.": "Chrome에서 로컬 원격 디버깅을 허용해야 합니다. OAH는 터널, 중계, 새 브라우저 프로필을 만들지 않습니다.",
   "Agent sessions that are already open must be restarted or reloaded to pick up a change.": "이미 열려 있는 에이전트 세션은 다시 시작하거나 다시 불러와야 변경 사항이 반영됩니다.",

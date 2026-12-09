@@ -8,8 +8,15 @@ pub(super) enum Host {
     Desktop,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentParent {
+    Required,
+    Allowed,
+    Absent,
+}
+
 #[cfg(unix)]
-pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
+pub(super) fn terminal_host(env: &Env, expected: AgentParent) -> Option<Host> {
     use std::collections::HashMap;
 
     let terminal = std::fs::File::open("/dev/tty").ok()?;
@@ -43,7 +50,7 @@ pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
             .unwrap_or(program);
         let name = executable_name(program);
         if is_agent(&name) {
-            if agents {
+            if agents || expected == AgentParent::Absent {
                 return None;
             }
             let agent = rustix::process::Pid::from_raw(pid.try_into().ok()?)?;
@@ -54,6 +61,10 @@ pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
             if !agent_is_interactive(&name, &args) {
                 return None;
             }
+            #[cfg(target_os = "macos")]
+            if name == "claude" && !has_terminal_output(env, pid) {
+                return None;
+            }
             agents = true;
         }
         hosts.push(name);
@@ -62,10 +73,20 @@ pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
         }
         pid = parent;
     }
-    if !agents && (needs_agent || rustix::process::getpgrp() != foreground) {
+    if !agents && (expected == AgentParent::Required || rustix::process::getpgrp() != foreground) {
         return None;
     }
     classify_hosts(hosts.iter().map(String::as_str))
+}
+
+#[cfg(target_os = "macos")]
+fn has_terminal_output(env: &Env, pid: u32) -> bool {
+    run(
+        env,
+        Path::new("/usr/sbin/lsof"),
+        &["-nP", "-w", "-a", "-p", &pid.to_string(), "-d", "1", "-Fn"],
+    )
+    .is_some_and(|rows| rows.lines().any(|line| line.starts_with("n/dev/tty")))
 }
 
 #[cfg(target_os = "macos")]
@@ -119,7 +140,7 @@ fn process_arguments(_: u32) -> Option<Vec<String>> {
 }
 
 #[cfg(windows)]
-pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
+pub(super) fn terminal_host(env: &Env, expected: AgentParent) -> Option<Host> {
     use serde::Deserialize;
     use std::io::IsTerminal;
     use std::path::PathBuf;
@@ -186,12 +207,13 @@ pub(super) fn terminal_host(env: &Env, needs_agent: bool) -> Option<Host> {
         .filter(|row| is_agent(&executable_name(&row.name)))
         .collect();
     match agents.as_slice() {
-        [] if !needs_agent => {}
+        [] if expected != AgentParent::Required => {}
         [agent]
-            if agent_is_interactive(
-                &executable_name(&agent.name),
-                &windows_arguments(agent.args.as_deref()?)?,
-            ) => {}
+            if expected != AgentParent::Absent
+                && agent_is_interactive(
+                    &executable_name(&agent.name),
+                    &windows_arguments(agent.args.as_deref()?)?,
+                ) => {}
         _ => return None,
     }
     let host = classify_hosts(
@@ -316,8 +338,16 @@ fn agent_is_interactive(name: &str, args: &[String]) -> bool {
                     if (!has_plain_value && name != "agy") || args.next().is_none() {
                         return false;
                     }
-                } else if name == "claude" && optional_claude_value(flag) && has_plain_value {
-                    args.next();
+                } else if name == "claude" {
+                    if optional_claude_value(flag) {
+                        if has_plain_value {
+                            args.next();
+                        }
+                    } else if args.peek().is_some_and(|next| next.starts_with('-'))
+                        && !claude_switch(flag)
+                    {
+                        return false;
+                    }
                 }
             }
         } else if excluded_mode(name, arg) {
@@ -374,6 +404,23 @@ fn optional_claude_value(flag: &str) -> bool {
             | "--worktree"
             | "--from-pr"
             | "--prompt-suggestions"
+    )
+}
+
+fn claude_switch(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-c" | "--continue"
+            | "--fork-session"
+            | "--bare"
+            | "--verbose"
+            | "--ide"
+            | "--strict-mcp-config"
+            | "--disable-slash-commands"
+            | "--permission-mode-plan"
+            | "--no-session-persistence"
+            | "--dangerously-skip-permissions"
+            | "--allow-dangerously-skip-permissions"
     )
 }
 
@@ -535,6 +582,10 @@ mod tests {
             ("claude", &["--resume", "mcp"], true),
             ("claude", &["--resume", "--", "-p"], true),
             ("claude", &["--model", "--print"], false),
+            ("claude", &["--tools", "--", "-p", "example"], false),
+            ("claude", &["--add-dir", "--", "--bg"], false),
+            ("claude", &["--fallback-model", "-d", "ultrareview"], false),
+            ("claude", &["--continue", "--", "-p"], true),
             ("claude", &["-cp", "example"], false),
             ("claude", &["-rp"], false),
             ("claude", &["-dp"], false),

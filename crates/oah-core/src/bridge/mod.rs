@@ -4,10 +4,30 @@ mod profile;
 mod requests;
 mod session;
 mod setup;
+mod workers;
 
 pub use requests::{Planner, Prompt};
 pub use session::{interactive, interactive_setup};
 pub use setup::{SetupAction, SetupStatus, setup};
+pub use workers::{WorkerAccess, WorkerStatus, run_worker, worker_access};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAccess {
+    Interactive,
+    Worker,
+    Unverified,
+}
+
+pub fn session_access(env: &paths::Env) -> SessionAccess {
+    if workers::authorized(env) {
+        SessionAccess::Worker
+    } else if interactive(env) {
+        SessionAccess::Interactive
+    } else {
+        SessionAccess::Unverified
+    }
+}
 
 use crate::fsx::{self, FileLock, LockOptions};
 use crate::{Coded, Error, ErrorDto, paths};
@@ -83,6 +103,8 @@ struct Device {
     registered: Option<profile::Registration>,
     #[serde(default)]
     generation: u64,
+    #[serde(default)]
+    worker_projects: Vec<workers::Scope>,
 }
 
 #[derive(Deserialize)]

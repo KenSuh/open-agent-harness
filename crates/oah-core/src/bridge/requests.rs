@@ -1,4 +1,4 @@
-use super::{BridgeError, active_checkout, chrome, device_file, interactive};
+use super::{BridgeError, SessionAccess, active_checkout, chrome, device_file, session_access};
 use crate::paths::Env;
 use crate::tasks::CancelToken;
 use serde::Deserialize;
@@ -47,14 +47,23 @@ impl Planner {
                 return Err(error);
             }
         };
-        if !interactive(env) || cancel.is_cancelled() {
+        let access = session_access(env);
+        if cancel.is_cancelled() || access == SessionAccess::Unverified {
             self.client = None;
             return Err(BridgeError::Refused(
                 "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-                "Use a supported local agent terminal on macOS or Windows. Orca terminals cannot use Gemini Bridge yet.".into(),
+                "Use a verified local terminal, or allow workers for this project and start the agent through OAH.".into(),
             ));
         }
         let question = validate_question(&prompt.question)?;
+        if access == SessionAccess::Worker && !super::setup::ready(env)? {
+            self.client = None;
+            return Err(BridgeError::Refused(
+                "OAH_BRIDGE_CHROME",
+                "Finish Chrome setup in OAH Desktop before using Gemini Bridge from a worker."
+                    .into(),
+            ));
+        }
         let device = device_file(env)?;
         if !self
             .client
@@ -633,7 +642,10 @@ mod tests {
             "MAH_ORCA_DISPATCH_CAPABILITY",
             "CI",
         ] {
-            assert!(!interactive(&env.clone().with(name, "test")));
+            assert_eq!(
+                session_access(&env.clone().with(name, "test")),
+                SessionAccess::Unverified
+            );
         }
     }
 }

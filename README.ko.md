@@ -43,7 +43,9 @@ Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.co
 
 등록을 바꿨다면 agy, Claude Code, Codex 세션을 다시 열거나 새로고침하세요. OAH는 `oah-gemini-planner`를 등록합니다. 별도로 설치한 `bridge` 스킬이 있으면 OAH 스킬은 `/oah-bridge`(Codex는 `$oah-bridge`)로 등록됩니다.
 
-기본값은 OFF입니다. ON이면 확인된 macOS·Windows 로컬 터미널의 에이전트가 설계·탐색·원인 분석에 필요할 때 Gemini 웹에 자동으로 물어볼 수 있습니다. macOS의 터미널 앱이나 Windows의 전면 터미널 창에서 사용하세요. Orca 터미널은 누가 열었는지 확인할 수 있을 때까지 차단합니다. 지원되는 터미널에서는 `/bridge`와 Codex의 `$bridge`로 직접 요청할 수도 있습니다. 같은 에이전트 세션의 후속 질문은 승인된 로컬 Chrome 연결을 다시 사용합니다. 연결이 끊기면 Chrome이 다시 승인을 요청할 수 있습니다. Gemini에는 질문 텍스트만 보내며, 알려진 민감 경로와 자격 증명 형식, 무인 요청을 차단합니다. Gemini 답변은 참고 자료로 사용합니다.
+기본값은 OFF입니다. ON이면 확인된 macOS·Windows 로컬 터미널의 에이전트가 설계·탐색·원인 분석에 필요할 때 Gemini 웹에 자동으로 물어볼 수 있습니다. 허용된 세션에서는 `/bridge`와 Codex의 `$bridge`로 직접 요청할 수도 있습니다. 같은 세션의 후속 질문은 승인된 로컬 Chrome 연결을 재사용합니다. Gemini에는 질문 텍스트만 보내며, 링크 안의 패턴을 포함해 알려진 민감 경로와 자격 증명은 거절합니다. Gemini 답변은 참고 자료로 사용합니다.
+
+로컬 워커나 무인 CLI에서 사용하려면 Chrome 설정을 마친 뒤 일반 로컬 터미널의 프로젝트 폴더에서 `oah bridge workers allow`를 실행하세요. 예를 들어 `oah bridge run claude -- -p "공개된 설계 선택지를 정리해줘"`로 에이전트를 시작합니다. `codex`와 `agy`도 같은 방식으로 실행할 수 있습니다. 로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 `oah bridge run claude --`를 입력하고 필요에 따라 에이전트 이름과 OAH 실행 파일 경로를 바꿉니다. 새 명령은 다음 세션부터 적용됩니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. 상태는 `oah bridge workers status`로 보고 `oah bridge workers revoke`로 철회할 수 있습니다. 워커는 준비된 Chrome 세션과 승인된 OAH 실행이 필요합니다. OAH 기기 스위치는 모든 세션에 적용됩니다.
 
 ## v1.7.8 기본 툴킷과 위키 검색
 

@@ -12,17 +12,24 @@ pub(super) const FORWARDED_ENV: [&str; 6] = [
 ];
 
 pub fn interactive(env: &Env) -> bool {
-    eligible(env, true)
+    eligible(env, os::AgentParent::Required)
 }
 
 pub fn interactive_setup(env: &Env) -> bool {
-    eligible(env, false)
+    eligible(env, os::AgentParent::Allowed)
 }
 
-fn eligible(env: &Env, needs_agent: bool) -> bool {
+pub(super) fn interactive_owner(env: &Env) -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && eligible(env, os::AgentParent::Absent)
+}
+
+fn eligible(env: &Env, expected: os::AgentParent) -> bool {
     cfg!(any(target_os = "macos", windows))
         && allows_local_terminal(env)
-        && os::terminal_host(env, needs_agent) == Some(os::Host::Desktop)
+        && os::terminal_host(env, expected) == Some(os::Host::Desktop)
 }
 
 fn allows_local_terminal(env: &Env) -> bool {

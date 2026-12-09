@@ -37,6 +37,10 @@ pub fn setup(env: &Env, action: SetupAction) -> Result<SetupStatus, BridgeError>
     setup_phase(env, action).map(|phase| SetupStatus { phase })
 }
 
+pub(super) fn ready(env: &Env) -> Result<bool, BridgeError> {
+    setup_phase(env, SetupAction::Status).map(|phase| matches!(phase, Phase::Ready))
+}
+
 fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
     if !status(env)?.enabled {
         return Ok(Phase::Off);
