@@ -15,14 +15,26 @@ mod platform {
     use crate::fsx::{FileLock, LockOptions};
     use std::fs::{self, DirBuilder};
     use std::io;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{UnixListener, UnixStream};
 
     pub(in crate::bridge::broker) type Client = UnixStream;
     pub(in crate::bridge::broker) type Server = UnixStream;
+
+    #[derive(Clone, Copy)]
+    pub(in crate::bridge::broker) struct ClientProof(RawFd);
+
+    unsafe extern "C" {
+        fn oah_macos_owns_connected_socket(
+            socket: RawFd,
+            peer_pid: libc::pid_t,
+            peer_fd: RawFd,
+        ) -> libc::c_int;
+    }
 
     fn uid() -> u32 {
         rustix::process::geteuid().as_raw()
@@ -103,7 +115,7 @@ mod platform {
         UnixStream::connect(directory(key).join("bridge.sock")).await
     }
 
-    pub(in crate::bridge::broker) fn peer(stream: &UnixStream) -> io::Result<Process> {
+    pub(in crate::bridge::broker) fn client_peer(stream: &Server) -> io::Result<Process> {
         let peer = stream.peer_cred()?;
         let pid = peer
             .pid()
@@ -116,6 +128,41 @@ mod platform {
             return Err(unauthenticated());
         }
         Ok(identity)
+    }
+
+    pub(in crate::bridge::broker) async fn server_peer(stream: &mut Client) -> io::Result<Process> {
+        stream.write_i32(stream.as_raw_fd()).await?;
+        let fd = stream.read_i32().await?;
+        let peer = client_peer(stream)?;
+        verify_peer_socket(stream, ClientProof(fd), peer.pid)?;
+        Ok(peer)
+    }
+
+    pub(in crate::bridge::broker) async fn client_proof(
+        stream: &mut Server,
+    ) -> io::Result<ClientProof> {
+        stream.read_i32().await.map(ClientProof)
+    }
+
+    pub(in crate::bridge::broker) async fn confirm_server(stream: &mut Server) -> io::Result<()> {
+        stream.write_i32(stream.as_raw_fd()).await
+    }
+
+    pub(in crate::bridge::broker) fn verify_peer_socket(
+        stream: &Server,
+        proof: ClientProof,
+        pid: u32,
+    ) -> io::Result<()> {
+        let pid = libc::pid_t::try_from(pid).map_err(|_| unauthenticated())?;
+        if owns_connected_socket(stream.as_raw_fd(), pid, proof.0) {
+            return Ok(());
+        }
+        Err(unauthenticated())
+    }
+
+    fn owns_connected_socket(socket: RawFd, pid: libc::pid_t, peer: RawFd) -> bool {
+        // SAFETY: The C helper takes scalars and allocates each libproc buffer itself.
+        unsafe { oah_macos_owns_connected_socket(socket, pid, peer) != 0 }
     }
 
     fn socket_peer_uuid(stream: &UnixStream) -> io::Result<[u8; 16]> {
@@ -151,8 +198,88 @@ mod platform {
         false
     }
 
-    pub(in crate::bridge::broker) use peer as client_peer;
-    pub(in crate::bridge::broker) use peer as server_peer;
+    #[cfg(test)]
+    mod tests {
+        use super::{
+            client_peer, client_proof, confirm_server, owns_connected_socket, server_peer,
+            verify_peer_socket,
+        };
+        use std::io;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        use std::process::Command;
+        use std::time::Duration;
+        use tokio::net::{UnixListener, UnixStream as AsyncStream};
+        use tokio::time::timeout;
+
+        #[test]
+        fn macos_requires_the_exclusive_connected_peer_descriptor() {
+            let pid = i32::try_from(std::process::id()).unwrap();
+            let (local, peer) = UnixStream::pair().unwrap();
+            let (_other_local, other_peer) = UnixStream::pair().unwrap();
+
+            assert!(owns_connected_socket(
+                local.as_raw_fd(),
+                pid,
+                peer.as_raw_fd()
+            ));
+            assert!(!owns_connected_socket(
+                local.as_raw_fd(),
+                pid,
+                other_peer.as_raw_fd()
+            ));
+
+            let duplicate = peer.try_clone().unwrap();
+            assert!(!owns_connected_socket(
+                local.as_raw_fd(),
+                pid,
+                peer.as_raw_fd()
+            ));
+            drop(duplicate);
+            assert!(owns_connected_socket(
+                local.as_raw_fd(),
+                pid,
+                peer.as_raw_fd()
+            ));
+        }
+
+        #[tokio::test]
+        async fn macos_authenticates_distinct_peer_processes() {
+            const CHILD_SOCKET: &str = "OAH_TEST_MACOS_PEER_AUTH_SOCKET";
+            const DEADLINE: Duration = Duration::from_secs(5);
+            if let Some(path) = std::env::var_os(CHILD_SOCKET) {
+                let mut client = AsyncStream::connect(path).await.unwrap();
+                let server = timeout(DEADLINE, server_peer(&mut client))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(server.pid, std::process::id());
+                return;
+            }
+
+            let scratch = tempfile::tempdir_in("/tmp").unwrap();
+            let path = scratch.path().join("bridge.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg("macos_authenticates_distinct_peer_processes")
+                .env(CHILD_SOCKET, path)
+                .spawn()
+                .unwrap();
+            let expected = child.id();
+            let authenticated = timeout(DEADLINE, async {
+                let (mut stream, _) = listener.accept().await?;
+                let proof = client_proof(&mut stream).await?;
+                let peer = client_peer(&stream)?;
+                verify_peer_socket(&stream, proof, peer.pid)?;
+                confirm_server(&mut stream).await?;
+                Ok::<_, io::Error>((stream, peer.pid))
+            })
+            .await;
+            assert!(child.wait().unwrap().success());
+            let (_stream, pid) = authenticated.unwrap().unwrap();
+            assert_eq!(pid, expected);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -174,6 +301,9 @@ mod platform {
 
     pub(in crate::bridge::broker) type Client = NamedPipeClient;
     pub(in crate::bridge::broker) type Server = NamedPipeServer;
+
+    #[derive(Clone, Copy)]
+    pub(in crate::bridge::broker) struct ClientProof;
 
     fn name(key: &str) -> String {
         format!(r"\\.\pipe\oah-gemini-{key}")
@@ -224,11 +354,27 @@ mod platform {
             .open(name(key))
     }
 
-    pub(in crate::bridge::broker) fn server_peer(stream: &Client) -> io::Result<Process> {
+    pub(in crate::bridge::broker) async fn server_peer(stream: &mut Client) -> io::Result<Process> {
         let mut pid = 0;
         // SAFETY: The client owns a live pipe handle and `pid` is a writable DWORD.
         let found = unsafe { GetNamedPipeServerProcessId(stream.as_raw_handle(), &mut pid) };
         verified_peer(found, pid)
+    }
+
+    pub(in crate::bridge::broker) async fn client_proof(_: &mut Server) -> io::Result<ClientProof> {
+        Ok(ClientProof)
+    }
+
+    pub(in crate::bridge::broker) async fn confirm_server(_: &mut Server) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub(in crate::bridge::broker) fn verify_peer_socket(
+        _: &Server,
+        _: ClientProof,
+        _: u32,
+    ) -> io::Result<()> {
+        Ok(())
     }
 
     pub(in crate::bridge::broker) fn client_peer(stream: &Server) -> io::Result<Process> {
@@ -265,5 +411,6 @@ mod platform {
 }
 
 pub(super) use platform::{
-    Client, Listener, Server, busy, client_peer, connect, missing, server_peer,
+    Client, Listener, Server, busy, client_peer, client_proof, confirm_server, connect, missing,
+    server_peer, verify_peer_socket,
 };

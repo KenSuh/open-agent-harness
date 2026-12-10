@@ -89,6 +89,10 @@ fn separate_local_clients_share_the_browser_and_stale_requests_fail() {
             assert_eq!(reply.response().unwrap(), "fixture answer");
         }
         let mut abandoned = transport::connect(&address.key).await.unwrap();
+        time::timeout(IO_LIMIT, transport::server_peer(&mut abandoned))
+            .await
+            .unwrap()
+            .unwrap();
         let mut held = worker_request();
         if let Operation::Ask { question, .. } = &mut held.operation {
             *question = "Hold this fixture question.".into();
@@ -242,6 +246,10 @@ fn rejects_a_new_generation_and_cancels_work_on_client_close() {
         let old_queue = queue.clone();
         let old_handler =
             tokio::spawn(async move { handle(obsolete_peer, &old_address, &old_queue).await });
+        time::timeout(IO_LIMIT, transport::server_peer(&mut obsolete))
+            .await
+            .unwrap()
+            .unwrap();
         let replacement = Request {
             generation: 2,
             operation: Operation::Check,
@@ -261,6 +269,10 @@ fn rejects_a_new_generation_and_cancels_work_on_client_close() {
         let mut client = transport::connect(&address.key).await.unwrap();
         let peer = listener.accept().await.unwrap();
         let handler = tokio::spawn(async move { handle(peer, &address, &queue).await });
+        time::timeout(IO_LIMIT, transport::server_peer(&mut client))
+            .await
+            .unwrap()
+            .unwrap();
         let request = Request {
             generation: 1,
             operation: Operation::Check,

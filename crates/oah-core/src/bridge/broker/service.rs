@@ -271,7 +271,15 @@ async fn call(env: &Env, address: &Address, request: Request) -> Reply {
 
 async fn call_once(env: &Env, address: &Address, request: &Request) -> Reply {
     let mut connection = connect(env, address, request.operation.can_start_broker()).await?;
-    let server = transport::server_peer(&connection).map_err(|_| Rejection::Refused)?;
+    let server = time::timeout(IO_LIMIT, transport::server_peer(&mut connection))
+        .await
+        .map_err(|_| Rejection::Unavailable)?
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset => Rejection::Unavailable,
+            _ => Rejection::Refused,
+        })?;
     if server.image.canonicalize().ok().as_deref() != Some(address.daemon.as_path()) {
         return Err(Rejection::Refused);
     }
@@ -384,24 +392,11 @@ async fn listen(
 }
 
 async fn handle(mut connection: transport::Server, address: &Address, queue: &mpsc::Sender<Work>) {
-    let Ok(peer) = peer_at(&connection) else {
-        return;
-    };
-    let cli = peer.image == address.launcher.path;
-    if !cli && !peer.registered(&address.device_home) {
-        return;
-    }
-    let Ok(Ok(request)) = time::timeout(
-        IO_LIMIT,
-        read_frame::<Request>(&mut connection, FRAME_LIMIT),
-    )
-    .await
+    let Ok(Ok((cli, request))) =
+        time::timeout(IO_LIMIT, authenticated_request(&mut connection, address)).await
     else {
         return;
     };
-    if !peer_at(&connection).is_ok_and(|current| current == peer) {
-        return;
-    }
     if !cli && !matches!(request.operation, Operation::Check) {
         reply(&mut connection, Err(Rejection::Refused)).await;
         return;
@@ -427,6 +422,26 @@ async fn handle(mut connection: transport::Server, address: &Address, queue: &mp
         Err(Rejection::Busy)
     };
     reply(&mut connection, result).await;
+}
+
+async fn authenticated_request(
+    connection: &mut transport::Server,
+    address: &Address,
+) -> io::Result<(bool, Request)> {
+    let peer = peer_at(connection)?;
+    let cli = peer.image == address.launcher.path;
+    if !cli && !peer.registered(&address.device_home) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let proof = transport::client_proof(connection).await?;
+    transport::verify_peer_socket(connection, proof, peer.pid)?;
+    transport::confirm_server(connection).await?;
+    let request = read_frame(connection, FRAME_LIMIT).await?;
+    if peer_at(connection)? != peer {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    transport::verify_peer_socket(connection, proof, peer.pid)?;
+    Ok((cli, request))
 }
 
 fn peer_at(connection: &transport::Server) -> io::Result<DesktopPeer> {

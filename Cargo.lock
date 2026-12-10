@@ -2437,6 +2437,7 @@ name = "oah-core"
 version = "1.7.10"
 dependencies = [
  "caseless",
+ "cc",
  "dom_query 0.29.0",
  "jsonc-parser",
  "junction",
