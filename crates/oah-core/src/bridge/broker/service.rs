@@ -277,7 +277,8 @@ async fn call_once(env: &Env, address: &Address, request: &Request) -> Reply {
         .map_err(|error| match error.kind() {
             io::ErrorKind::UnexpectedEof
             | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionReset => Rejection::Unavailable,
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut => Rejection::Unavailable,
             _ => Rejection::Refused,
         })?;
     if server.image.canonicalize().ok().as_deref() != Some(address.daemon.as_path()) {
@@ -434,13 +435,13 @@ async fn authenticated_request(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let proof = transport::client_proof(connection).await?;
-    transport::verify_peer_socket(connection, proof, peer.pid)?;
+    transport::verify_peer_socket(connection, proof, peer.pid).await?;
     transport::confirm_server(connection).await?;
     let request = read_frame(connection, FRAME_LIMIT).await?;
+    transport::verify_peer_socket(connection, proof, peer.pid).await?;
     if peer_at(connection)? != peer {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    transport::verify_peer_socket(connection, proof, peer.pid)?;
     Ok((cli, request))
 }
 

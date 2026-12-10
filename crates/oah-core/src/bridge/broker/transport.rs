@@ -21,15 +21,34 @@ mod platform {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{UnixListener, UnixStream};
+    use tokio::time;
 
     pub(in crate::bridge::broker) type Client = UnixStream;
     pub(in crate::bridge::broker) type Server = UnixStream;
 
+    const SHARED_SOCKET_LIMIT: Duration = Duration::from_millis(250);
+    const SHARED_SOCKET_BACKOFF: Duration = Duration::from_millis(5);
+
     #[derive(Clone, Copy)]
     pub(in crate::bridge::broker) struct ClientProof(RawFd);
 
+    impl ClientProof {
+        fn parse(fd: RawFd) -> io::Result<Self> {
+            if fd <= libc::STDERR_FILENO {
+                return Err(unauthenticated());
+            }
+            Ok(Self(fd))
+        }
+    }
+
+    enum SocketState {
+        Invalid,
+        Exclusive,
+        Shared,
+    }
+
     unsafe extern "C" {
-        fn oah_macos_owns_connected_socket(
+        fn oah_macos_connected_socket_state(
             socket: RawFd,
             peer_pid: libc::pid_t,
             peer_fd: RawFd,
@@ -132,37 +151,54 @@ mod platform {
 
     pub(in crate::bridge::broker) async fn server_peer(stream: &mut Client) -> io::Result<Process> {
         stream.write_i32(stream.as_raw_fd()).await?;
-        let fd = stream.read_i32().await?;
+        let proof = client_proof(stream).await?;
         let peer = client_peer(stream)?;
-        verify_peer_socket(stream, ClientProof(fd), peer.pid)?;
-        Ok(peer)
+        verify_peer_socket(stream, proof, peer.pid).await?;
+        let current = client_peer(stream)?;
+        if current.pid != peer.pid || current.created != peer.created || current.image != peer.image
+        {
+            return Err(unauthenticated());
+        }
+        Ok(current)
     }
 
     pub(in crate::bridge::broker) async fn client_proof(
         stream: &mut Server,
     ) -> io::Result<ClientProof> {
-        stream.read_i32().await.map(ClientProof)
+        ClientProof::parse(stream.read_i32().await?)
     }
 
     pub(in crate::bridge::broker) async fn confirm_server(stream: &mut Server) -> io::Result<()> {
         stream.write_i32(stream.as_raw_fd()).await
     }
 
-    pub(in crate::bridge::broker) fn verify_peer_socket(
-        stream: &Server,
+    pub(in crate::bridge::broker) async fn verify_peer_socket(
+        stream: &impl AsRawFd,
         proof: ClientProof,
         pid: u32,
     ) -> io::Result<()> {
         let pid = libc::pid_t::try_from(pid).map_err(|_| unauthenticated())?;
-        if owns_connected_socket(stream.as_raw_fd(), pid, proof.0) {
-            return Ok(());
-        }
-        Err(unauthenticated())
+        time::timeout(SHARED_SOCKET_LIMIT, async {
+            loop {
+                match connected_socket_state(stream.as_raw_fd(), pid, proof) {
+                    SocketState::Exclusive => return Ok(()),
+                    SocketState::Invalid => return Err(unauthenticated()),
+                    SocketState::Shared => time::sleep(SHARED_SOCKET_BACKOFF).await,
+                }
+            }
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
     }
 
-    fn owns_connected_socket(socket: RawFd, pid: libc::pid_t, peer: RawFd) -> bool {
+    fn connected_socket_state(socket: RawFd, pid: libc::pid_t, peer: ClientProof) -> SocketState {
         // SAFETY: The C helper takes scalars and allocates each libproc buffer itself.
-        unsafe { oah_macos_owns_connected_socket(socket, pid, peer) != 0 }
+        let state = unsafe { oah_macos_connected_socket_state(socket, pid, peer.0) };
+        match state {
+            1 => SocketState::Exclusive,
+            2 => SocketState::Shared,
+            _ => SocketState::Invalid,
+        }
     }
 
     fn socket_peer_uuid(stream: &UnixStream) -> io::Result<[u8; 16]> {
@@ -201,59 +237,86 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::{
-            client_peer, client_proof, confirm_server, owns_connected_socket, server_peer,
-            verify_peer_socket,
+            ClientProof, client_peer, client_proof, confirm_server, server_peer, verify_peer_socket,
         };
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
         use std::io;
         use std::os::fd::AsRawFd;
         use std::os::unix::net::UnixStream;
         use std::process::Command;
         use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{UnixListener, UnixStream as AsyncStream};
-        use tokio::time::timeout;
+        use tokio::time::{sleep, timeout};
 
-        #[test]
-        fn macos_requires_the_exclusive_connected_peer_descriptor() {
-            let pid = i32::try_from(std::process::id()).unwrap();
+        #[tokio::test]
+        async fn macos_requires_the_exclusive_connected_peer_descriptor() {
+            let pid = std::process::id();
             let (local, peer) = UnixStream::pair().unwrap();
             let (_other_local, other_peer) = UnixStream::pair().unwrap();
+            let proof = ClientProof::parse(peer.as_raw_fd()).unwrap();
+            let wrong_peer = ClientProof::parse(other_peer.as_raw_fd()).unwrap();
 
-            assert!(owns_connected_socket(
-                local.as_raw_fd(),
-                pid,
-                peer.as_raw_fd()
-            ));
-            assert!(!owns_connected_socket(
-                local.as_raw_fd(),
-                pid,
-                other_peer.as_raw_fd()
-            ));
+            verify_peer_socket(&local, proof, pid).await.unwrap();
+            assert_eq!(
+                verify_peer_socket(&local, wrong_peer, pid)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied,
+            );
+            for fd in -1..=2 {
+                assert!(ClientProof::parse(fd).is_err());
+            }
 
+            let original = fcntl_getfd(&peer).unwrap();
+            fcntl_setfd(&peer, original & !FdFlags::CLOEXEC).unwrap();
+            let without_cloexec = verify_peer_socket(&local, proof, pid).await;
+            fcntl_setfd(&peer, original).unwrap();
+            assert_eq!(
+                without_cloexec.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+
+        #[tokio::test]
+        async fn macos_waits_for_exclusive_peer_socket() {
+            let pid = std::process::id();
+            let (local, peer) = UnixStream::pair().unwrap();
+            let proof = ClientProof::parse(peer.as_raw_fd()).unwrap();
             let duplicate = peer.try_clone().unwrap();
-            assert!(!owns_connected_socket(
-                local.as_raw_fd(),
-                pid,
-                peer.as_raw_fd()
-            ));
-            drop(duplicate);
-            assert!(owns_connected_socket(
-                local.as_raw_fd(),
-                pid,
-                peer.as_raw_fd()
-            ));
+            let release = async move {
+                sleep(Duration::from_millis(25)).await;
+                drop(duplicate);
+            };
+            let (recheck, ()) = tokio::join!(verify_peer_socket(&local, proof, pid), release);
+            recheck.unwrap();
+
+            let _persistent_duplicate = peer.try_clone().unwrap();
+            assert_eq!(
+                verify_peer_socket(&local, proof, pid)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::TimedOut,
+            );
         }
 
         #[tokio::test]
         async fn macos_authenticates_distinct_peer_processes() {
             const CHILD_SOCKET: &str = "OAH_TEST_MACOS_PEER_AUTH_SOCKET";
-            const DEADLINE: Duration = Duration::from_secs(5);
+            const DEADLINE: Duration = Duration::from_secs(10);
+            const CONNECTIONS: usize = 12;
             if let Some(path) = std::env::var_os(CHILD_SOCKET) {
-                let mut client = AsyncStream::connect(path).await.unwrap();
-                let server = timeout(DEADLINE, server_peer(&mut client))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_ne!(server.pid, std::process::id());
+                for _ in 0..CONNECTIONS {
+                    let mut client = AsyncStream::connect(&path).await.unwrap();
+                    let server = timeout(DEADLINE, server_peer(&mut client))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_ne!(server.pid, std::process::id());
+                    client.write_u8(1).await.unwrap();
+                }
                 return;
             }
 
@@ -266,18 +329,28 @@ mod platform {
                 .spawn()
                 .unwrap();
             let expected = child.id();
+            let spawning = std::thread::spawn(|| {
+                for _ in 0..CONNECTIONS * 2 {
+                    assert!(Command::new("/usr/bin/true").status().unwrap().success());
+                }
+            });
             let authenticated = timeout(DEADLINE, async {
-                let (mut stream, _) = listener.accept().await?;
-                let proof = client_proof(&mut stream).await?;
-                let peer = client_peer(&stream)?;
-                verify_peer_socket(&stream, proof, peer.pid)?;
-                confirm_server(&mut stream).await?;
-                Ok::<_, io::Error>((stream, peer.pid))
+                for _ in 0..CONNECTIONS {
+                    let (mut stream, _) = listener.accept().await?;
+                    let proof = client_proof(&mut stream).await?;
+                    let peer = client_peer(&stream)?;
+                    verify_peer_socket(&stream, proof, peer.pid).await?;
+                    confirm_server(&mut stream).await?;
+                    if stream.read_u8().await? != 1 || peer.pid != expected {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                Ok::<_, io::Error>(())
             })
             .await;
             assert!(child.wait().unwrap().success());
-            let (_stream, pid) = authenticated.unwrap().unwrap();
-            assert_eq!(pid, expected);
+            spawning.join().unwrap();
+            authenticated.unwrap().unwrap();
         }
     }
 }
@@ -369,7 +442,7 @@ mod platform {
         Ok(())
     }
 
-    pub(in crate::bridge::broker) fn verify_peer_socket(
+    pub(in crate::bridge::broker) async fn verify_peer_socket(
         _: &Server,
         _: ClientProof,
         _: u32,
