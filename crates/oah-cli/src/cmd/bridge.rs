@@ -74,6 +74,14 @@ pub fn command() -> Command {
                     .value_parser(value_parser!(PathBuf)),
             ),
         )
+        .subcommand(
+            Command::new("serve-local").hide(true).arg(
+                Arg::new("device")
+                    .long("device")
+                    .required(true)
+                    .value_parser(value_parser!(PathBuf)),
+            ),
+        )
 }
 
 pub fn run(matches: &ArgMatches) -> ExitCode {
@@ -147,6 +155,19 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            };
+        }
+        "serve-local" => {
+            let Some(device) = args
+                .get_one::<PathBuf>("device")
+                .filter(|path| path.is_absolute())
+            else {
+                return ExitCode::FAILURE;
+            };
+            env.set("OAH_HOME", device);
+            return match bridge::serve_local(&env) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => print_error(&env, error, json_output),
             };
         }
         "setup" => {

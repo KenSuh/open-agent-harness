@@ -24,6 +24,7 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
       let questions = 0;
       const sessions = new Set();
       let written;
+      let connected = false;
       const location = new URL(${JSON.stringify(landingUrl)});
       const editor = { isContentEditable: true, focus() {} };
       const document = {
@@ -36,8 +37,14 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
       };
       export const chromeAutoConnect = {
         ws: { close() { console.log("fixture socket closed"); } },
-        async connect() { return {ok:true}; },
+        async connect() {
+          if (!connected) console.log("fixture opened Chrome");
+          connected = true;
+          return {ok:true};
+        },
+        isConnected() { return connected; },
         async askGemini({prompt, sessionKey}) {
+          await this.connect();
           written = undefined;
           if (sessions.has(sessionKey)) throw Error("reused a previous chat");
           sessions.add(sessionKey);
@@ -70,9 +77,9 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
     worker.stderr.setEncoding("utf8").on("data", chunk => { log += chunk; });
     const replies = createInterface({ input: worker.stdout })[Symbol.asyncIterator]();
     await exercise({
-      async ask(question = prompt) {
+      async ask(question = prompt, reuseOnly = false, workerScope) {
         const sha = createHash("sha256").update(source).digest("hex");
-        worker.stdin.write(JSON.stringify({ device, checkout, adapter, prompt: question, sha }) + "\n");
+        worker.stdin.write(JSON.stringify({ device, checkout, adapter, prompt: question, sha, reuseOnly, workerScope }) + "\n");
         const line = await replies.next();
         assert.equal(line.done, false, "adapter closed without a reply");
         return JSON.parse(line.value);
@@ -90,6 +97,9 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
         const [status] = await done;
         assert.equal(status, 0);
         return log;
+      },
+      allowWorkers(scopes) {
+        writeFileSync(device, JSON.stringify({ enabled, checkout, worker_projects: scopes }));
       },
     });
   } finally {
@@ -146,4 +156,27 @@ test("the login check sends no question and a guest cannot submit a prompt", { t
     assert.deepEqual(await ask(), { reason: "sign_in" });
     assert.doesNotMatch(await stop(), /adapter asked a question/);
   }, false, false);
+});
+
+test("workers can reuse an approved Chrome connection and cannot open one", { timeout: 5000 }, async () => {
+  await invoke(true, "https://gemini.google.com/app", async ({ ask, check, stop }) => {
+    assert.deepEqual(await ask(prompt, true), { reason: "approval_required" });
+    assert.deepEqual(await check(), { phase: "ready" });
+    assert.deepEqual(await ask(prompt, true), { response: "stub Gemini response 1" });
+    assert.deepEqual(await ask("Compare another public example.", true), { response: "stub Gemini response 2" });
+    assert.equal((await stop()).match(/fixture opened Chrome/g)?.length, 1);
+  });
+});
+
+test("worker revocation preserves the approved Chrome connection for other sessions", { timeout: 5000 }, async () => {
+  const scope = { Folder: "public fixture" };
+  await invoke(true, "https://gemini.google.com/app", async ({ ask, check, stop, allowWorkers }) => {
+    assert.deepEqual(await check(), { phase: "ready" });
+    allowWorkers([scope]);
+    assert.deepEqual(await ask(prompt, true, scope), { response: "stub Gemini response 1" });
+    allowWorkers([]);
+    assert.deepEqual(await ask(prompt, true, scope), { reason: "worker_revoked" });
+    assert.deepEqual(await ask(prompt), { response: "stub Gemini response 2" });
+    assert.equal((await stop()).match(/fixture opened Chrome/g)?.length, 1);
+  });
 });

@@ -1,4 +1,4 @@
-use super::{BridgeError, browser, setup::Phase};
+use super::{BridgeError, browser, setup::Phase, workers::Scope};
 use crate::paths::{self, Env};
 use crate::proc::background_command;
 use crate::proc::resolve::{self, Resolution, Rule};
@@ -88,9 +88,10 @@ pub(super) struct Ask<'a> {
     pub generation: u64,
     pub question: &'a str,
     pub deep_research: bool,
+    pub worker_scope: Option<&'a Scope>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub(super) struct Answer {
     response: Option<String>,
     reason: Option<String>,
@@ -198,12 +199,18 @@ impl Client {
             "generation": request.generation,
             "prompt": request.question,
             "deepResearch": request.deep_research,
+            "reuseOnly": request.worker_scope.is_some(),
+            "workerScope": request.worker_scope,
         });
         let budget = if request.deep_research { 1_900 } else { 260 };
         self.exchange(input, cancel, budget)
     }
 
-    pub(super) fn check(&mut self, device: &Path) -> Result<Phase, BridgeError> {
+    pub(super) fn check(
+        &mut self,
+        device: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Answer, BridgeError> {
         let input = json!({
             "action":"check",
             "adapter": self.checkout.join(MODULE),
@@ -212,11 +219,7 @@ impl Client {
             "device": device,
             "generation": self.generation,
         });
-        let answer = self.exchange(input, &CancelToken::new(), 65)?;
-        match answer.phase {
-            Some(phase) => Ok(phase),
-            None => answer.response().map(|_| Phase::GeminiSignInUnverified),
-        }
+        self.exchange(input, cancel, 65)
     }
 
     fn exchange(
@@ -267,6 +270,13 @@ impl Drop for Client {
 }
 
 impl Answer {
+    pub(super) fn setup_phase(self) -> Result<Phase, BridgeError> {
+        match self.phase {
+            Some(phase) => Ok(phase),
+            None => self.response().map(|_| Phase::GeminiSignInUnverified),
+        }
+    }
+
     pub(super) fn end_connection(&self) -> bool {
         matches!(self.reason.as_deref(), Some("node" | "adapter" | "off"))
     }
@@ -282,6 +292,12 @@ impl Answer {
             }
             Some("off") => "Gemini Bridge was turned off or reconfigured.",
             Some("sign_in") => "Open Gemini in Chrome and verify that you are signed in.",
+            Some("approval_required") => {
+                "Connect Chrome in OAH Desktop or from a verified local terminal before asking from a worker."
+            }
+            Some("worker_revoked") => {
+                "The project's Gemini Bridge worker permission was withdrawn."
+            }
             Some("debugging") => {
                 "Open Chrome's remote debugging settings and enable local debugging."
             }

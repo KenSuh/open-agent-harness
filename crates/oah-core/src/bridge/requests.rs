@@ -1,4 +1,4 @@
-use super::{BridgeError, SessionAccess, active_checkout, chrome, device_file, session_access};
+use super::{BridgeError, active_checkout, broker, session, workers};
 use crate::paths::Env;
 use crate::tasks::CancelToken;
 use serde::Deserialize;
@@ -28,70 +28,33 @@ pub struct Prompt {
     deep_research: bool,
 }
 
-#[derive(Default)]
-pub struct Planner {
-    client: Option<chrome::Client>,
-}
-
-impl Planner {
-    pub fn ask(
-        &mut self,
-        env: &Env,
-        prompt: Prompt,
-        cancel: &CancelToken,
-    ) -> Result<String, BridgeError> {
-        let (checkout, generation) = match active_checkout(env) {
-            Ok(active) => active,
-            Err(error) => {
-                self.client = None;
-                return Err(error);
-            }
-        };
-        let access = session_access(env);
-        if cancel.is_cancelled() || access == SessionAccess::Unverified {
-            self.client = None;
-            return Err(BridgeError::Refused(
-                "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-                "Use a verified local terminal, or allow workers for this project and start the agent through OAH.".into(),
-            ));
-        }
-        let question = validate_question(&prompt.question)?;
-        if access == SessionAccess::Worker && !super::setup::ready(env)? {
-            self.client = None;
-            return Err(BridgeError::Refused(
-                "OAH_BRIDGE_CHROME",
-                "Finish Chrome setup in OAH Desktop before using Gemini Bridge from a worker."
-                    .into(),
-            ));
-        }
-        let device = device_file(env)?;
-        if !self
-            .client
-            .as_mut()
-            .is_some_and(|client| client.usable(&checkout, generation))
-        {
-            self.client = None;
-            self.client = Some(chrome::Client::start(env, &checkout, generation)?);
-        }
-        let client = self.client.as_mut().expect("started client");
-        let result = client.ask(
-            chrome::Ask {
-                checkout: &checkout,
-                device: &device,
-                generation,
-                question,
-                deep_research: prompt.deep_research,
-            },
-            cancel,
-        );
-        if result.is_err() || result.as_ref().is_ok_and(|answer| answer.end_connection()) {
-            self.client = None;
-        }
-        result?.response()
+pub fn ask(env: &Env, prompt: Prompt, cancel: &CancelToken) -> Result<String, BridgeError> {
+    let (_, generation) = active_checkout(env)?;
+    let worker = workers::grant(env);
+    if cancel.is_cancelled() || (worker.is_none() && !session::interactive(env)) {
+        return Err(BridgeError::Refused(
+            "OAH_BRIDGE_INTERACTIVE_REQUIRED",
+            "Use a verified local terminal, or allow workers for this project and start the agent through OAH.".into(),
+        ));
     }
+    let question = validate_question(&prompt.question)?;
+    if worker.is_some() && !super::setup::ready(env)? {
+        return Err(BridgeError::Refused(
+            "OAH_BRIDGE_CHROME",
+            "Finish Chrome setup in OAH Desktop before using Gemini Bridge from a worker.".into(),
+        ));
+    }
+    broker::ask(
+        env,
+        generation,
+        question,
+        prompt.deep_research,
+        worker,
+        cancel,
+    )
 }
 
-fn validate_question(question: &str) -> Result<&str, BridgeError> {
+pub(super) fn validate_question(question: &str) -> Result<&str, BridgeError> {
     let question = question.trim();
     if !(3..=8_000).contains(&question.chars().count())
         || question.chars().any(|character| {
@@ -366,6 +329,7 @@ fn credential_assignment(line: &str) -> bool {
 mod tests {
     use super::*;
     use crate::Coded;
+    use crate::bridge::{SessionAccess, session_access};
 
     #[test]
     fn refusal_covers_sensitive_paths_and_credentials_before_transport() {

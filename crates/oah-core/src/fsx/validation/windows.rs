@@ -11,6 +11,7 @@ use super::{NAME_ATTEMPTS, io_error, refuse, unique_name};
 use crate::fsx::error::FsxError;
 use descriptor::Descriptor;
 use ffi::User;
+pub(crate) use ffi::process_uses_current_user;
 use handle::{
     WinId, final_path_by_handle, is_plain_dir, is_plain_file, mark_delete_on_close, open_folder,
     require_fixed_drive, retry_removal,

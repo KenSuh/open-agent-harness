@@ -1,6 +1,6 @@
 mod invocation;
 mod lifecycle;
-mod process;
+pub(super) mod process;
 
 use super::{BridgeError, device_file, profile, read_device, save_device};
 use crate::{
@@ -42,6 +42,14 @@ struct Launch {
     created: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkerGrant {
+    launcher: u32,
+    created: u64,
+    scope: Scope,
+}
+
 struct LaunchFile(PathBuf);
 
 impl Drop for LaunchFile {
@@ -79,7 +87,6 @@ pub fn worker_access(env: &Env, action: WorkerAccess) -> Result<WorkerStatus, Br
         WorkerAccess::Revoke if allowed => state.worker_projects.retain(|entry| entry != &scope),
         _ => return Ok(worker_status(root, allowed, &state)),
     }
-    state.generation = state.generation.wrapping_add(1);
     save_device(&file, &state)?;
     Ok(worker_status(
         root,
@@ -186,31 +193,71 @@ fn enroll(env: &Env, agent: &str) -> Result<Option<LaunchFile>, BridgeError> {
 }
 
 pub(super) fn authorized(env: &Env) -> bool {
-    let Ok(device) = device_file(env) else {
-        return false;
-    };
-    let Ok(state) = read_device(&device) else {
-        return false;
-    };
+    grant(env).is_some()
+}
+
+pub(super) fn grant(env: &Env) -> Option<WorkerGrant> {
+    let device = device_file(env).ok()?;
+    let state = read_device(&device).ok()?;
     if !SUPPORTED || !state.enabled || state.worker_projects.is_empty() {
-        return false;
+        return None;
     }
-    let Ok((_, scope)) = project_scope(env) else {
-        return false;
-    };
+    let (_, scope) = project_scope(env).ok()?;
     if !state.worker_projects.contains(&scope) {
-        return false;
+        return None;
     }
-    let Ok(executable) = std::env::current_exe().and_then(std::fs::canonicalize) else {
-        return false;
-    };
+    let executable = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
     let lineage = process::lineage();
     let [_, _provider, launcher, ..] = lineage.as_slice() else {
-        return false;
+        return None;
     };
-    std::fs::canonicalize(&launcher.image).is_ok_and(|path| path == executable)
-        && read_receipt(&receipt_path(&device, launcher.pid))
-            .is_some_and(|receipt| receipt.created == launcher.created && receipt.scope == scope)
+    let grant = WorkerGrant {
+        launcher: launcher.pid,
+        created: launcher.created,
+        scope,
+    };
+    (std::fs::canonicalize(&launcher.image).is_ok_and(|path| path == executable)
+        && grant.matches_receipt(&device))
+    .then_some(grant)
+}
+
+impl WorkerGrant {
+    pub(super) fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    fn matches_receipt(&self, device: &Path) -> bool {
+        read_receipt(&receipt_path(device, self.launcher))
+            .is_some_and(|receipt| receipt.created == self.created && receipt.scope == self.scope)
+    }
+
+    pub(super) fn still_allowed(&self, env: &Env, device: &Path) -> bool {
+        let Ok(state) = read_device(device) else {
+            return false;
+        };
+        let Some(launcher) = process::identity(self.launcher) else {
+            return false;
+        };
+        let cli = match state.registered {
+            Some(registration) => PathBuf::from(registration.launcher()),
+            None => match paths::cli_bin(env) {
+                Ok(cli) => cli,
+                Err(_) => return false,
+            },
+        };
+        state.enabled
+            && state.worker_projects.contains(&self.scope)
+            && launcher.created == self.created
+            && launcher
+                .image
+                .canonicalize()
+                .ok()
+                .zip(cli.canonicalize().ok())
+                .is_some_and(|(image, cli)| image == cli)
+            && self.matches_receipt(device)
+    }
 }
 
 fn read_receipt(path: &Path) -> Option<Launch> {

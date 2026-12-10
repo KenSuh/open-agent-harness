@@ -124,7 +124,7 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(actions(t)).toEqual(["prepare", "check"]);
     expect(phase()).toBe("ready");
     expect(setupText()).toContain("Ready. Gemini sign-in was confirmed in this Chrome session.");
-    expect(setupButton()).toBeNull();
+    expect(setupButton()?.textContent).toBe("Check sign-in again");
   });
 
   it("shows the check as busy while it waits for Chrome's Allow and Google's sign-in", async () => {
@@ -168,6 +168,8 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(phase()).toBe("ready");
     await wait(10_000);
     expect(actions(t)).toEqual(["prepare", "status", "status", "status", "check"]);
+    await click(button("Check sign-in again"));
+    expect(actions(t).at(-1)).toBe("check");
   });
 
   it("stops watching after one minute and offers to open the Chrome setting again", async () => {

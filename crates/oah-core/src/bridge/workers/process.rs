@@ -1,9 +1,34 @@
 use std::path::PathBuf;
 
-pub(super) struct Process {
-    pub(super) pid: u32,
-    pub(super) image: PathBuf,
-    pub(super) created: u64,
+pub(in crate::bridge) struct Process {
+    pub(in crate::bridge) pid: u32,
+    pub(in crate::bridge) image: PathBuf,
+    pub(in crate::bridge) created: u64,
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::bridge) fn identity(pid: u32) -> Option<Process> {
+    let (_, created, image) = process_image(pid)?;
+    Some(Process {
+        pid,
+        created,
+        image,
+    })
+}
+
+#[cfg(windows)]
+pub(in crate::bridge) fn identity(pid: u32) -> Option<Process> {
+    let (created, image) = process_image(pid)?;
+    Some(Process {
+        pid,
+        created,
+        image,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(in crate::bridge) fn identity(_: u32) -> Option<Process> {
+    None
 }
 
 #[cfg(target_os = "macos")]

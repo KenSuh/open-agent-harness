@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "clap",
  "oah-core",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "oah-core",
  "serde_json",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "caseless",
  "dom_query 0.29.0",
@@ -2447,6 +2447,7 @@ dependencies = [
  "sha1",
  "sha2 0.11.1",
  "tempfile",
+ "tokio",
  "toml_edit 0.22.27",
  "unicode-general-category",
  "unicode-normalization",
@@ -2458,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "oah-core",
  "serde",
@@ -4476,7 +4477,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

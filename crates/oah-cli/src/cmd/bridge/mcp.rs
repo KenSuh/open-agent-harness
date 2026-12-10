@@ -32,11 +32,10 @@ pub(super) fn serve(env: &Env) -> io::Result<()> {
         }
         disconnect.cancel();
     });
-    let mut planner = bridge::Planner::default();
     let mut output = io::stdout().lock();
     for line in requests {
         let response = match serde_json::from_slice(&line?) {
-            Ok(message) => dispatch(env, &mut planner, &cancel, &message),
+            Ok(message) => dispatch(env, &cancel, &message),
             Err(_) => Some(error(Value::Null, -32700, "Invalid JSON")),
         };
         if let Some(response) = response {
@@ -48,12 +47,7 @@ pub(super) fn serve(env: &Env) -> io::Result<()> {
     Ok(())
 }
 
-fn dispatch(
-    env: &Env,
-    planner: &mut bridge::Planner,
-    cancel: &CancelToken,
-    message: &Value,
-) -> Option<Value> {
+fn dispatch(env: &Env, cancel: &CancelToken, message: &Value) -> Option<Value> {
     if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
         return Some(error(Value::Null, -32600, "Invalid request"));
     }
@@ -89,13 +83,13 @@ fn dispatch(
                 "annotations":{"openWorldHint":true,"idempotentHint":false}
             }
         ]}),
-        "tools/call" => tool(env, planner, cancel, &message["params"]),
+        "tools/call" => tool(env, cancel, &message["params"]),
         _ => return Some(error(id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-fn tool(env: &Env, planner: &mut bridge::Planner, cancel: &CancelToken, params: &Value) -> Value {
+fn tool(env: &Env, cancel: &CancelToken, params: &Value) -> Value {
     let answer = match params["name"].as_str() {
         Some("bridge_status") => bridge::status(env).and_then(|state| {
             let chrome = bridge::setup(env, bridge::SetupAction::Status)?;
@@ -104,7 +98,7 @@ fn tool(env: &Env, planner: &mut bridge::Planner, cancel: &CancelToken, params: 
                 "access":access,"chrome":chrome}).to_string())
         }),
         Some("ask_gemini_planner") => match serde_json::from_value(params["arguments"].clone()) {
-            Ok(prompt) => planner.ask(env, prompt, cancel),
+            Ok(prompt) => bridge::ask(env, prompt, cancel),
             Err(_) => return text("Use only question text and optional deep_research.", true),
         },
         _ => return text("Unknown Gemini Bridge tool.", true),

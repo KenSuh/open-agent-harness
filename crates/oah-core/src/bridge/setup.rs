@@ -1,4 +1,4 @@
-use super::{BridgeError, active_checkout, browser, chrome, device_file, status};
+use super::{BridgeError, active_checkout, broker, browser, device_file, status};
 use crate::fsx::{self, FileLock, Fingerprint, LockOptions};
 use crate::paths::Env;
 use serde::{Deserialize, Serialize};
@@ -34,14 +34,18 @@ pub struct SetupStatus {
 }
 
 pub fn setup(env: &Env, action: SetupAction) -> Result<SetupStatus, BridgeError> {
-    setup_phase(env, action).map(|phase| SetupStatus { phase })
+    setup_phase(env, action, broker::check).map(|phase| SetupStatus { phase })
 }
 
 pub(super) fn ready(env: &Env) -> Result<bool, BridgeError> {
-    setup_phase(env, SetupAction::Status).map(|phase| matches!(phase, Phase::Ready))
+    setup_phase(env, SetupAction::Status, broker::check).map(|phase| matches!(phase, Phase::Ready))
 }
 
-fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
+fn setup_phase(
+    env: &Env,
+    action: SetupAction,
+    check: impl FnOnce(&Env, u64) -> Result<Phase, BridgeError>,
+) -> Result<Phase, BridgeError> {
     if !status(env)?.enabled {
         return Ok(Phase::Off);
     }
@@ -58,7 +62,7 @@ fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
     if matches!(action, SetupAction::Check) {
         fsx::write_atomic(&verified, b"")?;
     }
-    let (checkout, generation) = active_checkout(env)?;
+    let (_, generation) = active_checkout(env)?;
     let Some(chrome) = browser::installed(env) else {
         if !matches!(action, SetupAction::Prepare) {
             return Ok(Phase::ChromeMissing);
@@ -90,7 +94,7 @@ fn setup_phase(env: &Env, action: SetupAction) -> Result<Phase, BridgeError> {
             Phase::ChromeApprovalRequired
         });
     }
-    let phase = chrome::Client::start(env, &checkout, generation)?.check(&device)?;
+    let phase = check(env, generation)?;
     require_generation(env, generation)?;
     if matches!(phase, Phase::Ready) {
         match endpoint(&endpoint_path) {
@@ -162,7 +166,6 @@ mod tests {
         use crate::paths::Env;
         use std::fs;
         use std::net::TcpListener;
-        use std::os::unix::fs::PermissionsExt;
 
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -193,31 +196,24 @@ mod tests {
             ),
         )
         .unwrap();
-        let node = root.join("node");
-        fs::write(
-            &node,
-            "#!/bin/sh\nIFS= read -r request || exit 1\nexec /bin/cat \"$HOME/adapter-reply\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
-        let reply = root.join("adapter-reply");
-        fs::write(&reply, "{\"phase\":\"ready\"}\n").unwrap();
+        let no_connection = |_: &Env, _: u64| panic!("Status connected to Chrome");
         assert!(matches!(
-            setup_phase(&env, SetupAction::Check),
+            setup_phase(&env, SetupAction::Check, |_, _| Ok(Phase::Ready)),
             Ok(Phase::Ready)
         ));
         assert!(matches!(
-            setup_phase(&env, SetupAction::Status),
+            setup_phase(&env, SetupAction::Status, no_connection),
             Ok(Phase::Ready)
         ));
 
-        fs::write(&reply, "{\"phase\":\"chrome_approval_required\"}\n").unwrap();
         assert!(matches!(
-            setup_phase(&env, SetupAction::Check),
+            setup_phase(&env, SetupAction::Check, |_, _| Ok(
+                Phase::ChromeApprovalRequired
+            )),
             Ok(Phase::ChromeApprovalRequired)
         ));
         assert!(matches!(
-            setup_phase(&env, SetupAction::Status),
+            setup_phase(&env, SetupAction::Status, no_connection),
             Ok(Phase::ChromeApprovalRequired)
         ));
     }

@@ -14,14 +14,16 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null_mut};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     EqualSid, GetLengthSid, GetTokenInformation, IsValidSid, IsWellKnownSid, PSID, TOKEN_QUERY,
     TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 pub(super) fn invalid_data(message: &'static str) -> io::Error {
@@ -118,15 +120,21 @@ pub(super) fn local_app_data() -> Result<PathBuf, FsxError> {
 }
 
 /// This process's validated user SID, copied into owned 4-byte-aligned storage.
+#[derive(PartialEq, Eq)]
 pub(super) struct User {
     sid: Vec<u32>,
 }
 
 impl User {
     pub(super) fn current() -> io::Result<User> {
+        // SAFETY: The pseudo-handle is valid for this process.
+        Self::of_process(unsafe { GetCurrentProcess() })
+    }
+
+    fn of_process(process: HANDLE) -> io::Result<User> {
         let mut raw = null_mut();
-        // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `raw` is writable.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+        // SAFETY: The caller holds the process handle; `raw` is writable.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
         }
         if raw.is_null() || raw == INVALID_HANDLE_VALUE {
@@ -245,4 +253,15 @@ impl User {
         }
         Ok(sid.encode_wide().collect())
     }
+}
+
+pub(crate) fn process_uses_current_user(pid: u32) -> io::Result<bool> {
+    // SAFETY: OpenProcess takes scalar inputs and returns a handle or null.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: A successful OpenProcess transfers ownership to the caller.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    Ok(User::current()? == User::of_process(process.as_raw_handle())?)
 }

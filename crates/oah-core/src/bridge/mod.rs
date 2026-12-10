@@ -1,3 +1,4 @@
+mod broker;
 mod browser;
 mod chrome;
 mod profile;
@@ -6,7 +7,8 @@ mod session;
 mod setup;
 mod workers;
 
-pub use requests::{Planner, Prompt};
+pub use broker::serve_local;
+pub use requests::{Prompt, ask};
 pub use session::{interactive, interactive_setup};
 pub use setup::{SetupAction, SetupStatus, setup};
 pub use workers::{WorkerAccess, WorkerStatus, run_worker, worker_access};

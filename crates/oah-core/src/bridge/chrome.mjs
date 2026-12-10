@@ -45,12 +45,23 @@ function checkActive(request) {
   }
   if (state.enabled !== true || state.checkout !== request.checkout ||
       (state.generation ?? 0) !== (request.generation ?? 0)) reject("off");
+  if (request.workerScope && !state.worker_projects?.some(
+    scope => JSON.stringify(scope) === JSON.stringify(request.workerScope)
+  )) reject("worker_revoked");
 }
 
 async function guardedAsk(request, adapter) {
   const originalSend = adapter.send;
+  const originalConnect = adapter.connect;
   const send = originalSend.bind(adapter);
   const sessionKey = randomUUID();
+  if (request.reuseOnly) {
+    adapter.connect = async () => {
+      checkActive(request);
+      if (!adapter.isConnected()) reject("approval_required");
+      return { ok: true, alreadyConnected: true };
+    };
+  }
   adapter.send = (method, params, session, timeout) => {
     if (method === "Input.insertText") {
       checkActive(request);
@@ -99,6 +110,7 @@ async function guardedAsk(request, adapter) {
     });
   } finally {
     adapter.send = originalSend;
+    adapter.connect = originalConnect;
     const targetId = adapter.sessionTabs?.get(sessionKey)?.targetId;
     adapter.sessionTabs?.delete(sessionKey);
     if (targetId) await send("Target.closeTarget", { targetId }, null, 1_000).catch(() => {});

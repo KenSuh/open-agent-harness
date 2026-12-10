@@ -19,14 +19,14 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
 
-**Download OAH Desktop v1.7.9**
+**Download OAH Desktop v1.7.10**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/OAH_1.7.9_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/OAH_1.7.9_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/OAH_1.7.10_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/OAH_1.7.10_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.9) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/SHA256SUMS) · [Source CLI](#source-cli)
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.10) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
@@ -35,7 +35,7 @@
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
 
-## Bridge on Gemini in v1.7.9
+## Bridge on Gemini in v1.7.10
 
 In OAH Desktop, open **Settings → Bridge on Gemini** and turn the switch on. If OAH has already verified Gemini sign-in in this Chrome session, the switch applies immediately. If setup is needed, OAH installs stable Chrome when missing on macOS or Windows, opens Gemini for sign-in on a new install, and opens `chrome://inspect/#remote-debugging` when needed. Enable remote debugging and choose **Allow** in Chrome's own window. OAH checks Gemini sign-in without sending a question.
 
@@ -45,7 +45,9 @@ The bridge commands use the native CLI installed by OAH Desktop at `~/.oah/bin/o
 
 Restart or reload agy, Claude Code and Codex after changing their registrations. OAH registers `oah-gemini-planner`. If a separate `bridge` skill already exists, OAH adds `/oah-bridge` (or `$oah-bridge` in Codex).
 
-The default is off. When on, agents in verified local macOS and Windows terminals can ask Gemini Web for design, exploration or diagnosis help automatically. `/bridge` and Codex's `$bridge` also work in authorized sessions. Follow-up questions reuse the session's approved local Chrome connection. Gemini receives only the question text. The bridge refuses known sensitive paths and credentials, including in links. Gemini's output is advisory.
+The default is off. When on, agents in verified local macOS and Windows terminals can ask Gemini Web for design, exploration or diagnosis help automatically. `/bridge` and Codex's `$bridge` also work in authorized sessions. Gemini receives only the question text. The bridge refuses known sensitive paths and credentials, including in links. Gemini's output is advisory.
+
+OAH Desktop and eligible agent sessions share one approved Chrome connection. When Chrome disconnects, choose **Check sign-in again** in OAH Desktop or run `bridge setup --check` from a verified local terminal. Approved background workers use the existing connection and report when it needs attention.
 
 To allow local workers or unattended CLI use, finish Chrome setup and run `bridge workers allow` with the native CLI from your project in a regular local terminal. For example, launch Claude with `"$HOME/.oah/bin/oah" bridge run claude -- -p "Summarize the public design choices"` on macOS. The command also accepts `codex` and `agy`.
 
@@ -109,7 +111,7 @@ Worker access applies to the agent started directly by the native CLI. Use a nat
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.7.9 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.7.10 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -264,18 +266,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/open-agent-harness-v1.7.9.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.9/open-agent-harness-v1.7.9.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/open-agent-harness-v1.7.10.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.10/open-agent-harness-v1.7.10.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.7.9
+oah 1.7.10
 ```
 
 ### Alternative: initialize a separate project with the source CLI

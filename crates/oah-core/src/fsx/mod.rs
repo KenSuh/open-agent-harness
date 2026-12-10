@@ -35,4 +35,6 @@ pub(crate) use atomic::{
 pub use error::{FsxError, FsxErrorKind};
 pub use lock::{FileLock, LockOptions};
 pub use selfwrite::{SelfWriteMatch, SelfWrites};
+#[cfg(windows)]
+pub(crate) use validation::process_uses_current_user;
 pub(crate) use validation::validate_private_copy;

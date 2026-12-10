@@ -194,9 +194,8 @@ function phaseAction(phase: BridgeSetupPhase | null): { action: BridgeSetupActio
     case "gemini_sign_in_required":
       return { action: "check", label: "Continue after signing in" };
     case "gemini_sign_in_unverified":
-      return { action: "check", label: "Check sign-in again" };
     case "ready":
-      return null;
+      return { action: "check", label: "Check sign-in again" };
   }
 }
 

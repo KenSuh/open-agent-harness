@@ -57,6 +57,8 @@ mod windows_rules;
 use unix as platform;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(windows)]
+pub(crate) use windows::process_uses_current_user;
 
 /// How many fresh names are tried when a private folder name is already taken.
 const NAME_ATTEMPTS: usize = 16;
