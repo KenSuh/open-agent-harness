@@ -26,6 +26,9 @@ pub async fn bridge_set(req: SetBridge, shell: State<'_, Shell>) -> Result<Bridg
                 ),
             });
         }
+        if req.enabled {
+            bridge::register_desktop(&env).map_err(|error| error.dto(&env))?;
+        }
         bridge::configure(&env, &cli, req).map_err(|error| error.dto(&env))
     })
     .await

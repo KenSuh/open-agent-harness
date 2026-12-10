@@ -1,3 +1,4 @@
+use crate::bridge::workers::process::Process;
 use std::io;
 
 fn unauthenticated() -> io::Error {
@@ -9,10 +10,12 @@ fn unauthenticated() -> io::Error {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::unauthenticated;
+    use super::{Process, unauthenticated};
+    use crate::bridge::workers::process;
     use crate::fsx::{FileLock, LockOptions};
     use std::fs::{self, DirBuilder};
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -73,7 +76,20 @@ mod platform {
         }
 
         pub(in crate::bridge::broker) async fn accept(&mut self) -> io::Result<Server> {
-            self.socket.accept().await.map(|(peer, _)| peer)
+            loop {
+                match self.socket.accept().await {
+                    Ok((peer, _)) => return Ok(peer),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
     }
 
@@ -87,20 +103,41 @@ mod platform {
         UnixStream::connect(directory(key).join("bridge.sock")).await
     }
 
-    pub(in crate::bridge::broker) fn server_pid(stream: &Client) -> io::Result<u32> {
-        peer_pid(stream)
-    }
-
-    pub(in crate::bridge::broker) fn client_pid(stream: &Server) -> io::Result<u32> {
-        peer_pid(stream)
-    }
-
-    fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    pub(in crate::bridge::broker) fn peer(stream: &UnixStream) -> io::Result<Process> {
         let peer = stream.peer_cred()?;
-        peer.pid()
+        let pid = peer
+            .pid()
             .and_then(|pid| u32::try_from(pid).ok())
             .filter(|pid| *pid > 0 && peer.uid() == uid())
-            .ok_or_else(unauthenticated)
+            .ok_or_else(unauthenticated)?;
+        let socket_uuid = socket_peer_uuid(stream)?;
+        let identity = process::identity(pid).ok_or_else(unauthenticated)?;
+        if socket_uuid == [0_u8; 16] || Some(socket_uuid) != process::executable_uuid(pid) {
+            return Err(unauthenticated());
+        }
+        Ok(identity)
+    }
+
+    fn socket_peer_uuid(stream: &UnixStream) -> io::Result<[u8; 16]> {
+        let mut uuid = [0_u8; 16];
+        let mut size = uuid.len() as libc::socklen_t;
+        // SAFETY: The live socket and writable 16-byte UUID buffer match LOCAL_PEERUUID.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERUUID,
+                uuid.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if size as usize != uuid.len() {
+            return Err(unauthenticated());
+        }
+        Ok(uuid)
     }
 
     pub(in crate::bridge::broker) fn missing(error: &io::Error) -> bool {
@@ -109,17 +146,27 @@ mod platform {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
         )
     }
+
+    pub(in crate::bridge::broker) fn busy(_: &io::Error) -> bool {
+        false
+    }
+
+    pub(in crate::bridge::broker) use peer as client_peer;
+    pub(in crate::bridge::broker) use peer as server_peer;
 }
 
 #[cfg(windows)]
 mod platform {
-    use super::unauthenticated;
+    use super::{Process, unauthenticated};
+    use crate::bridge::workers::process;
     use std::io;
     use std::os::windows::io::AsRawHandle;
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
     };
-    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    use windows_sys::Win32::Foundation::{
+        ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED,
+    };
     use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
     use windows_sys::Win32::System::Pipes::{
         GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
@@ -148,11 +195,26 @@ mod platform {
         }
 
         pub(in crate::bridge::broker) async fn accept(&mut self) -> io::Result<Server> {
-            self.accepting.connect().await?;
-            let next = ServerOptions::new()
-                .reject_remote_clients(true)
-                .create(&self.name)?;
-            Ok(std::mem::replace(&mut self.accepting, next))
+            loop {
+                let connected = match self.accepting.connect().await {
+                    Ok(()) => true,
+                    Err(error)
+                        if pipe_error(&error, ERROR_NO_DATA)
+                            || pipe_error(&error, ERROR_BROKEN_PIPE)
+                            || pipe_error(&error, ERROR_PIPE_NOT_CONNECTED) =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(error),
+                };
+                let next = ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&self.name)?;
+                let previous = std::mem::replace(&mut self.accepting, next);
+                if connected {
+                    return Ok(previous);
+                }
+            }
         }
     }
 
@@ -162,34 +224,46 @@ mod platform {
             .open(name(key))
     }
 
-    pub(in crate::bridge::broker) fn server_pid(stream: &Client) -> io::Result<u32> {
+    pub(in crate::bridge::broker) fn server_peer(stream: &Client) -> io::Result<Process> {
         let mut pid = 0;
         // SAFETY: The client owns a live pipe handle and `pid` is a writable DWORD.
         let found = unsafe { GetNamedPipeServerProcessId(stream.as_raw_handle(), &mut pid) };
-        verified_pid(found, pid)
+        verified_peer(found, pid)
     }
 
-    pub(in crate::bridge::broker) fn client_pid(stream: &Server) -> io::Result<u32> {
+    pub(in crate::bridge::broker) fn client_peer(stream: &Server) -> io::Result<Process> {
         let mut pid = 0;
         // SAFETY: The server owns a live pipe handle and `pid` is a writable DWORD.
         let found = unsafe { GetNamedPipeClientProcessId(stream.as_raw_handle(), &mut pid) };
-        verified_pid(found, pid)
+        verified_peer(found, pid)
     }
 
-    fn verified_pid(found: i32, pid: u32) -> io::Result<u32> {
+    fn verified_peer(found: i32, pid: u32) -> io::Result<Process> {
         if found == 0 {
             return Err(io::Error::last_os_error());
         }
         if pid == 0 || !crate::fsx::process_uses_current_user(pid)? {
             return Err(unauthenticated());
         }
-        Ok(pid)
+        process::identity(pid).ok_or_else(unauthenticated)
     }
 
     pub(in crate::bridge::broker) fn missing(error: &io::Error) -> bool {
         error.kind() == io::ErrorKind::NotFound
-            || error.raw_os_error() == i32::try_from(ERROR_PIPE_BUSY).ok()
+    }
+
+    pub(in crate::bridge::broker) fn busy(error: &io::Error) -> bool {
+        pipe_error(error, ERROR_PIPE_BUSY)
+    }
+
+    fn pipe_error(error: &io::Error, code: u32) -> bool {
+        error
+            .raw_os_error()
+            .and_then(|code| u32::try_from(code).ok())
+            == Some(code)
     }
 }
 
-pub(super) use platform::{Listener, Server, client_pid, connect, missing, server_pid};
+pub(super) use platform::{
+    Client, Listener, Server, busy, client_peer, connect, missing, server_peer,
+};

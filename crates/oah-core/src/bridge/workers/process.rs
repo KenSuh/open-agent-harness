@@ -16,6 +16,34 @@ pub(in crate::bridge) fn identity(pid: u32) -> Option<Process> {
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(in crate::bridge) fn executable_uuid(pid: u32) -> Option<[u8; 16]> {
+    #[repr(C)]
+    struct Identifier {
+        uuid: [u8; 16],
+        reserved: [u64; 5],
+    }
+
+    const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
+    let pid = i32::try_from(pid).ok()?;
+    let mut info = Identifier {
+        uuid: [0; 16],
+        reserved: [0; 5],
+    };
+    let size = size_of::<Identifier>() as i32;
+    // SAFETY: This Darwin flavor writes one 56-byte proc_uniqidentifierinfo.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDUNIQIDENTIFIERINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (bytes == size).then_some(info.uuid)
+}
+
 #[cfg(windows)]
 pub(in crate::bridge) fn identity(pid: u32) -> Option<Process> {
     let (created, image) = process_image(pid)?;
@@ -185,7 +213,7 @@ fn process_image(pid: u32) -> Option<(u64, PathBuf)> {
     let got_name = unsafe {
         QueryFullProcessImageNameW(handle.as_raw_handle(), 0, name.as_mut_ptr(), &mut size)
     };
-    if got_times == 0 || got_name == 0 {
+    if got_times == 0 || got_name == 0 || exited.dwHighDateTime != 0 || exited.dwLowDateTime != 0 {
         return None;
     }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);

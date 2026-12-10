@@ -81,6 +81,9 @@ impl Shell {
         let session = Arc::new(Session::new(env));
         let cancel = CancelToken::new();
         app::cli_copy(&session.ctx(&cancel, &NoProgress), bundled);
+        if oah_core::bridge::status(session.env()).is_ok_and(|state| state.enabled) {
+            let _ = oah_core::bridge::register_desktop(session.env());
+        }
         Shell { session }
     }
 

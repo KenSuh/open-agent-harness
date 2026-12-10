@@ -41,31 +41,15 @@ fn separate_local_clients_share_the_browser_and_stale_requests_fail() {
     configure(true, true, 1);
     build_browser_fixture(home);
 
-    let address = Address {
-        device_home: home.to_path_buf(),
-        launcher: launcher.clone(),
-        key: format!(
-            "test-{}",
-            &Fingerprint::of(home.as_os_str().as_encoded_bytes()).to_hex()[..24]
-        ),
-    };
-    let worker_address = Address {
-        device_home: address.device_home.clone(),
-        launcher: address.launcher.clone(),
-        key: address.key.clone(),
-    };
+    let mut address = Address::resolve(&env).unwrap();
+    address.daemon = launcher.clone();
+    let worker_address = address.clone();
     let worker_env = env.clone();
     let worker = std::thread::spawn(move || run(&worker_env, worker_address));
 
     let client = runtime().unwrap();
     client.block_on(async {
-        time::timeout(START_LIMIT, async {
-            while transport::connect(&address.key).await.is_err() {
-                time::sleep(TICK).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_until_listening(&address).await;
         assert!(transport::Listener::bind(&address.key).is_err());
         let worker_request = || Request {
             generation: 1,
@@ -96,8 +80,12 @@ fn separate_local_clients_share_the_browser_and_stale_requests_fail() {
             .setup_phase()
             .unwrap();
         assert!(matches!(checked, Phase::Ready));
-        for request in [worker_request(), worker_request()] {
-            let reply = call(&env, &address, request).await.ok().unwrap();
+        let (first, second) = tokio::join!(
+            call(&env, &address, worker_request()),
+            call(&env, &address, worker_request()),
+        );
+        for result in [first, second] {
+            let reply = result.ok().unwrap();
             assert_eq!(reply.response().unwrap(), "fixture answer");
         }
         assert_eq!(fs::read_to_string(&launches).unwrap(), "started\n");
@@ -110,12 +98,179 @@ fn separate_local_clients_share_the_browser_and_stale_requests_fail() {
         configure(true, true, 2);
         assert!(matches!(
             call(&env, &address, worker_request()).await,
-            Err(Rejection::Reconfigured)
+            Err(Rejection::Reconfigured | Rejection::Disconnected)
         ));
         assert_eq!(fs::read_to_string(&launches).unwrap(), "started\n");
     });
     configure(false, false, 3);
     worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn registered_desktop_can_check_but_cannot_ask() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let device = home.join("gemini-bridge.json");
+    let env = Env::new(home)
+        .unwrap()
+        .with("HOME", home)
+        .with("USERPROFILE", home)
+        .with("OAH_HOME", home)
+        .with("PATH", home);
+    build_browser_fixture(home);
+    let launcher = home.join(format!("node{}", std::env::consts::EXE_SUFFIX));
+    fsx::write_atomic(
+        &device,
+        &serde_json::to_vec(&json!({
+            "enabled": true, "checkout": home, "generation": 1,
+            "registered": { "cli": launcher, "device": home, "agents": [] },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let process = process::identity(std::process::id()).unwrap();
+    let peer = DesktopPeer::from_process(&process).unwrap();
+    let mut address = Address::resolve(&env).unwrap();
+    address.daemon = peer.image.clone();
+    let worker_address = address.clone();
+    let worker_env = env.clone();
+    let worker = std::thread::spawn(move || run(&worker_env, worker_address));
+
+    runtime().unwrap().block_on(async {
+        wait_until_listening(&address).await;
+        let check = || Request {
+            generation: 1,
+            operation: Operation::Check,
+        };
+        assert!(matches!(
+            call(&env, &address, check()).await,
+            Err(Rejection::Unavailable)
+        ));
+        assert!(!home.join("browser-starts").exists());
+
+        let receipt = DesktopPeer::receipt_path(home);
+        fsx::write_atomic(&receipt, &serde_json::to_vec(&peer).unwrap()).unwrap();
+        let reply = call(&env, &address, check()).await.ok().unwrap();
+        assert!(matches!(reply.setup_phase().unwrap(), Phase::Ready));
+        let ask = Request {
+            generation: 1,
+            operation: Operation::Ask {
+                question: "Compare two public designs.".into(),
+                deep_research: false,
+                worker: None,
+            },
+        };
+        assert!(matches!(
+            call(&env, &address, ask).await,
+            Err(Rejection::Refused)
+        ));
+
+        let stale = DesktopPeer {
+            created: peer.created - 1,
+            ..peer
+        };
+        fsx::write_atomic(&receipt, &serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(matches!(
+            call(&env, &address, check()).await,
+            Err(Rejection::Unavailable)
+        ));
+    });
+    fsx::write_atomic(
+        &device,
+        &serde_json::to_vec(&json!({
+            "enabled": false, "checkout": home, "generation": 2, "registered": null,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    worker.join().unwrap().unwrap();
+}
+
+async fn wait_until_listening(address: &Address) {
+    time::timeout(START_LIMIT, async {
+        while transport::connect(&address.key).await.is_err() {
+            time::sleep(TICK).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn closing_a_client_cancels_its_queued_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let env = Env::new(home).unwrap().with("OAH_HOME", home);
+    let own_image = std::env::current_exe().unwrap();
+    fsx::write_atomic(
+        &home.join("gemini-bridge.json"),
+        &serde_json::to_vec(&json!({
+            "enabled": true, "checkout": home, "generation": 1,
+            "registered": { "cli": own_image, "device": home, "agents": [] },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let address = Address::resolve(&env).unwrap();
+
+    runtime().unwrap().block_on(async move {
+        let mut listener = transport::Listener::bind(&address.key).unwrap();
+        let mut client = transport::connect(&address.key).await.unwrap();
+        let peer = listener.accept().await.unwrap();
+        let (queue, mut work) = mpsc::channel(1);
+        let handler = tokio::spawn(async move { handle(peer, &address, &queue).await });
+        let request = Request {
+            generation: 1,
+            operation: Operation::Check,
+        };
+        write_frame(&mut client, &request, FRAME_LIMIT)
+            .await
+            .unwrap();
+        let pending = time::timeout(IO_LIMIT, work.recv()).await.unwrap().unwrap();
+        assert!(!pending.cancel.is_cancelled());
+        drop(client);
+        time::timeout(IO_LIMIT, handler).await.unwrap().unwrap();
+        assert!(pending.cancel.is_cancelled());
+    });
+}
+
+#[test]
+fn broker_accepts_full_unicode_prompt_and_long_scope_frame() {
+    use crate::bridge::requests::validate_question;
+
+    let question = "가".repeat(7_999) + "한";
+    let long_scope = format!("/{}", "oah-worktree/".repeat(900));
+    let request = Request {
+        generation: 1,
+        operation: Operation::Ask {
+            question: validate_question(&question).unwrap().into(),
+            deep_research: false,
+            worker: Some(
+                serde_json::from_value(json!({
+                    "launcher": 123,
+                    "created": 456,
+                    "scope": { "Folder": long_scope },
+                }))
+                .unwrap(),
+            ),
+        },
+    };
+    runtime().unwrap().block_on(async {
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let (written, received) = tokio::join!(
+            async move { write_frame(&mut writer, &request, FRAME_LIMIT).await },
+            read_frame::<Request>(&mut reader, FRAME_LIMIT),
+        );
+        written.unwrap();
+        let Operation::Ask {
+            question: observed, ..
+        } = received.unwrap().operation
+        else {
+            panic!("Expected an Ask request");
+        };
+        assert_eq!(observed, question);
+    });
 }
 
 fn build_browser_fixture(home: &Path) {

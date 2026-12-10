@@ -7,6 +7,7 @@ mod session;
 mod setup;
 mod workers;
 
+pub use broker::register_desktop;
 pub use broker::serve_local;
 pub use requests::{Prompt, ask};
 pub use session::{interactive, interactive_setup};

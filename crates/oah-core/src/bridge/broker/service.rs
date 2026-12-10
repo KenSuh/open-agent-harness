@@ -1,14 +1,14 @@
 use super::{Operation, Rejection, Reply, Request, execute, transport};
-use crate::bridge::{BridgeError, device_file, read_device, workers::process};
+use crate::bridge::{BridgeError, Device, device_file, read_device, workers::process};
 use crate::fsx::{self, Fingerprint};
 use crate::paths::{self, Env};
 use crate::tasks::CancelToken;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -17,38 +17,82 @@ use tokio::time;
 #[cfg(test)]
 mod tests;
 
-const FRAME_LIMIT: u32 = 32 * 1024;
+const FRAME_LIMIT: u32 = 256 * 1024;
 const REPLY_LIMIT: u32 = 513 * 1024;
 const QUEUE_LIMIT: usize = 8;
 const IO_LIMIT: Duration = Duration::from_secs(4);
 const START_LIMIT: Duration = Duration::from_secs(6);
 const TICK: Duration = Duration::from_millis(100);
 
+#[derive(Clone, PartialEq, Eq)]
+struct Launcher {
+    path: PathBuf,
+    bytes: u64,
+    modified: SystemTime,
+}
+
+impl Launcher {
+    fn resolve(env: &Env, device: &Device) -> Result<Self, BridgeError> {
+        let path = match &device.registered {
+            Some(registration) => PathBuf::from(registration.launcher()),
+            None => paths::cli_bin(env)?,
+        };
+        let path = path.canonicalize().map_err(BridgeError::io)?;
+        let metadata = path.metadata().map_err(BridgeError::io)?;
+        Ok(Self {
+            path,
+            bytes: metadata.len(),
+            modified: metadata.modified().map_err(BridgeError::io)?,
+        })
+    }
+
+    fn daemon(&self, home: &Path) -> PathBuf {
+        if !cfg!(windows) {
+            return self.path.clone();
+        }
+        let mut identity = self.path.as_os_str().as_encoded_bytes().to_vec();
+        identity.extend_from_slice(format!("{}:{:?}", self.bytes, self.modified).as_bytes());
+        let stamp = Fingerprint::of(&identity).to_hex();
+        home.join("gemini-bridge-runtime").join(format!(
+            "oah-{}-{}.exe",
+            crate::VERSION,
+            &stamp[..24]
+        ))
+    }
+}
+
+#[derive(Clone)]
 struct Address {
     device_home: PathBuf,
-    launcher: PathBuf,
+    launcher: Launcher,
+    daemon: PathBuf,
+    generation: u64,
     key: String,
 }
 
 impl Address {
     fn resolve(env: &Env) -> Result<Self, BridgeError> {
         let device = device_file(env)?;
-        let device_home = paths::canonical_folder(&paths::oah_home(env)?)?;
-        let launcher = match read_device(&device)?.registered {
-            Some(registration) => PathBuf::from(registration.launcher()),
-            None => paths::cli_bin(env)?,
-        };
-        let launcher = launcher.canonicalize().map_err(BridgeError::io)?;
+        let device_home = paths::oah_home(env)?
+            .canonicalize()
+            .map_err(BridgeError::io)?;
+        let state = read_device(&device)?;
+        let launcher = Launcher::resolve(env, &state)?;
+        let daemon = launcher.daemon(&device_home);
         let digest = Fingerprint::of(device_home.as_os_str().as_encoded_bytes()).to_hex();
         Ok(Self {
             device_home,
             launcher,
+            daemon,
+            generation: state.generation,
             key: format!("v1-{}", &digest[..32]),
         })
     }
 
     fn launch(&self, env: &Env) -> Result<(), BridgeError> {
-        let mut command = crate::proc::background_command(&self.launcher);
+        #[cfg(windows)]
+        self.stage_windows_daemon()?;
+        let mut command = crate::proc::background_command(&self.daemon);
         let mut child = command
             .args(["bridge", "serve-local", "--device"])
             .arg(&self.device_home)
@@ -76,6 +120,82 @@ impl Address {
         std::thread::spawn(move || child.wait());
         Ok(())
     }
+
+    #[cfg(windows)]
+    fn stage_windows_daemon(&self) -> Result<(), BridgeError> {
+        use crate::fsx::{FileLock, LockOptions};
+        use std::convert::Infallible;
+
+        let folder = self.daemon.parent().expect("daemon has a directory");
+        std::fs::create_dir_all(folder).map_err(BridgeError::io)?;
+        let _lock = FileLock::acquire(&self.daemon, LockOptions::default())?;
+        let (source, _) = fsx::read_regular_optional(&self.launcher.path)?
+            .ok_or_else(|| Rejection::Unavailable.error())?;
+        if fsx::read_regular_optional(&self.daemon)?
+            .is_some_and(|(installed, _)| installed == source)
+        {
+            return Ok(());
+        }
+        fsx::publish_executable(&self.daemon, &source, |_| Ok::<(), Infallible>(()))?
+            .unwrap_or_else(|never| match never {});
+        Ok(())
+    }
+
+    fn still_current(&self, env: &Env, device: &Path) -> bool {
+        read_device(device).is_ok_and(|state| {
+            state.enabled
+                && state.generation == self.generation
+                && Launcher::resolve(env, &state).is_ok_and(|launcher| launcher == self.launcher)
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct DesktopPeer {
+    pid: u32,
+    created: u64,
+    image: PathBuf,
+}
+
+impl DesktopPeer {
+    fn from_process(process: &process::Process) -> io::Result<Self> {
+        Ok(Self {
+            pid: process.pid,
+            created: process.created,
+            image: process.image.canonicalize()?,
+        })
+    }
+
+    fn receipt_path(home: &Path) -> PathBuf {
+        home.join("gemini-bridge-desktop.json")
+    }
+
+    fn registered(&self, home: &Path) -> bool {
+        let Ok((file, _)) = fsx::open_regular(&Self::receipt_path(home)) else {
+            return false;
+        };
+        serde_json::from_reader::<_, Self>(file.take(u64::from(FRAME_LIMIT)))
+            .is_ok_and(|receipt| receipt == *self)
+    }
+}
+
+pub fn register_desktop(env: &Env) -> Result<(), BridgeError> {
+    let home = paths::oah_home(env)?;
+    let process =
+        process::identity(std::process::id()).ok_or_else(|| Rejection::Refused.error())?;
+    let peer = DesktopPeer::from_process(&process).map_err(BridgeError::io)?;
+    if !peer
+        .image
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("oah-desktop"))
+    {
+        return Err(Rejection::Refused.error());
+    }
+    std::fs::create_dir_all(&home).map_err(BridgeError::io)?;
+    let receipt = DesktopPeer::receipt_path(&home);
+    let contents = serde_json::to_vec(&peer).map_err(|_| Rejection::Refused.error())?;
+    fsx::write_atomic(&receipt, &contents)?;
+    Ok(())
 }
 
 struct Work {
@@ -120,27 +240,9 @@ async fn cancelled(token: &CancelToken) {
 }
 
 async fn call(env: &Env, address: &Address, request: Request) -> Reply {
-    let mut connection = match transport::connect(&address.key).await {
-        Ok(stream) => stream,
-        Err(error) if transport::missing(&error) && request.operation.can_start_broker() => {
-            address.launch(env).map_err(|_| Rejection::Unavailable)?;
-            time::timeout(START_LIMIT, async {
-                loop {
-                    match transport::connect(&address.key).await {
-                        Ok(stream) => break Ok(stream),
-                        Err(error) if transport::missing(&error) => time::sleep(TICK).await,
-                        Err(_) => break Err(Rejection::Refused),
-                    }
-                }
-            })
-            .await
-            .map_err(|_| Rejection::Unavailable)??
-        }
-        Err(error) if transport::missing(&error) => return Err(Rejection::Disconnected),
-        Err(_) => return Err(Rejection::Refused),
-    };
-    let pid = transport::server_pid(&connection).map_err(|_| Rejection::Refused)?;
-    if peer_image(pid).as_deref() != Some(address.launcher.as_path()) {
+    let mut connection = connect(env, address, request.operation.can_start_broker()).await?;
+    let server = transport::server_peer(&connection).map_err(|_| Rejection::Refused)?;
+    if server.image.canonicalize().ok().as_deref() != Some(address.daemon.as_path()) {
         return Err(Rejection::Refused);
     }
     write_frame(&mut connection, &request, FRAME_LIMIT)
@@ -151,18 +253,50 @@ async fn call(env: &Env, address: &Address, request: Request) -> Reply {
         .map_err(|_| Rejection::Unavailable)?
 }
 
+async fn connect(
+    env: &Env,
+    address: &Address,
+    may_start: bool,
+) -> Result<transport::Client, Rejection> {
+    let deadline = time::Instant::now() + START_LIMIT;
+    let mut launched = false;
+    loop {
+        let retry = match transport::connect(&address.key).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) if transport::busy(&error) => Rejection::Busy,
+            Err(error) if transport::missing(&error) => {
+                if !may_start {
+                    return Err(Rejection::Disconnected);
+                }
+                if !launched {
+                    address.launch(env).map_err(|_| Rejection::Unavailable)?;
+                    launched = true;
+                }
+                Rejection::Unavailable
+            }
+            Err(_) => return Err(Rejection::Refused),
+        };
+        if time::Instant::now() >= deadline {
+            return Err(retry);
+        }
+        time::sleep(TICK).await;
+    }
+}
+
 pub fn serve_local(env: &Env) -> Result<(), BridgeError> {
     let address = Address::resolve(env)?;
     let image = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(BridgeError::io)?;
-    if image != address.launcher {
+    if image != address.daemon {
         return Err(Rejection::Refused.error());
     }
     #[cfg(target_os = "macos")]
-    rustix::process::setsid()
-        .map_err(io::Error::from)
-        .map_err(BridgeError::io)?;
+    if rustix::process::getsid(None) != Ok(rustix::process::getpid()) {
+        rustix::process::setsid()
+            .map_err(io::Error::from)
+            .map_err(BridgeError::io)?;
+    }
     run(env, address)
 }
 
@@ -211,7 +345,7 @@ async fn listen(
                 }
             }
             _ = state_check.tick() => {
-                if !read_device(&device).is_ok_and(|state| state.enabled) {
+                if !address.still_current(env, &device) {
                     return Ok(());
                 }
             }
@@ -220,14 +354,11 @@ async fn listen(
 }
 
 async fn handle(mut connection: transport::Server, address: &Address, queue: &mpsc::Sender<Work>) {
-    let Ok(pid) = transport::client_pid(&connection) else {
+    let Ok(peer) = peer_at(&connection) else {
         return;
     };
-    let Some(image) = peer_image(pid) else {
-        return;
-    };
-    let cli = image == address.launcher;
-    if !cli && !is_desktop_installation(&image, &address.launcher) {
+    let cli = peer.image == address.launcher.path;
+    if !cli && !peer.registered(&address.device_home) {
         return;
     }
     let Ok(Ok(request)) = time::timeout(
@@ -238,6 +369,9 @@ async fn handle(mut connection: transport::Server, address: &Address, queue: &mp
     else {
         return;
     };
+    if !peer_at(&connection).is_ok_and(|current| current == peer) {
+        return;
+    }
     if !cli && !matches!(request.operation, Operation::Check) {
         reply(&mut connection, Err(Rejection::Refused)).await;
         return;
@@ -261,52 +395,16 @@ async fn handle(mut connection: transport::Server, address: &Address, queue: &mp
     reply(&mut connection, result).await;
 }
 
+fn peer_at(connection: &transport::Server) -> io::Result<DesktopPeer> {
+    DesktopPeer::from_process(&transport::client_peer(connection)?)
+}
+
 async fn reply(connection: &mut transport::Server, result: Reply) {
     let _ = time::timeout(IO_LIMIT, async {
         write_frame(connection, &result, REPLY_LIMIT).await?;
         connection.read(&mut [0_u8]).await.map(|_| ())
     })
     .await;
-}
-
-fn peer_image(pid: u32) -> Option<PathBuf> {
-    process::identity(pid)?.image.canonicalize().ok()
-}
-
-fn is_desktop_installation(image: &Path, launcher: &Path) -> bool {
-    image
-        .file_stem()
-        .is_some_and(|name| name.eq_ignore_ascii_case("oah-desktop"))
-        && matching_files(
-            &image.with_file_name(format!("oah{}", std::env::consts::EXE_SUFFIX)),
-            launcher,
-        )
-}
-
-fn matching_files(left: &Path, right: &Path) -> bool {
-    let (Ok((mut left, left_meta)), Ok((mut right, right_meta))) =
-        (fsx::open_regular(left), fsx::open_regular(right))
-    else {
-        return false;
-    };
-    if left_meta.len() == 0 || left_meta.len() != right_meta.len() {
-        return false;
-    }
-    let mut left_buf = [0; 16_384];
-    let mut right_buf = [0; 16_384];
-    let mut remaining = left_meta.len();
-    while remaining > 0 {
-        let size = remaining.min(left_buf.len() as u64) as usize;
-        if left.read_exact(&mut left_buf[..size]).is_err()
-            || right.read_exact(&mut right_buf[..size]).is_err()
-            || left_buf[..size] != right_buf[..size]
-        {
-            return false;
-        }
-        remaining -= size as u64;
-    }
-    left.read(&mut left_buf[..1]).is_ok_and(|n| n == 0)
-        && right.read(&mut right_buf[..1]).is_ok_and(|n| n == 0)
 }
 
 async fn read_frame<T: DeserializeOwned>(

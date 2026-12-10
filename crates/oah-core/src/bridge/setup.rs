@@ -87,8 +87,9 @@ fn setup_phase(
         }
         return Ok(Phase::NeedsChromeDebugging);
     };
+    let ready_receipt = format!("{generation}:{receipt}");
     if !matches!(action, SetupAction::Check) {
-        return Ok(if verified_endpoint(&verified, &receipt) {
+        return Ok(if verified_endpoint(&verified, &ready_receipt) {
             Phase::Ready
         } else {
             Phase::ChromeApprovalRequired
@@ -99,7 +100,7 @@ fn setup_phase(
     if matches!(phase, Phase::Ready) {
         match endpoint(&endpoint_path) {
             Some(current) if current == receipt => {
-                fsx::write_atomic(&verified, receipt.as_bytes())?
+                fsx::write_atomic(&verified, ready_receipt.as_bytes())?
             }
             Some(_) => return Ok(Phase::ChromeApprovalRequired),
             None => return Ok(Phase::NeedsChromeDebugging),
@@ -152,7 +153,10 @@ fn verified_endpoint(path: &Path, expected: &str) -> bool {
         return false;
     };
     let mut actual = Vec::new();
-    file.take(65).read_to_end(&mut actual).is_ok() && actual == expected.as_bytes()
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut actual)
+        .is_ok()
+        && actual == expected.as_bytes()
 }
 
 #[cfg(test)]
@@ -177,14 +181,17 @@ mod tests {
         let chrome = root.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
         fs::create_dir_all(chrome.parent().unwrap()).unwrap();
         fs::write(chrome, b"").unwrap();
-        fs::write(
-            root.join("gemini-bridge.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "enabled": true, "checkout": root, "registered": null, "generation": 1,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        let configure = |enabled, generation| {
+            fs::write(
+                root.join("gemini-bridge.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "enabled": enabled, "checkout": root, "registered": null, "generation": generation,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        configure(true, 1);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = browser::endpoint_file(&env).unwrap();
         fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
@@ -204,6 +211,17 @@ mod tests {
         assert!(matches!(
             setup_phase(&env, SetupAction::Status, no_connection),
             Ok(Phase::Ready)
+        ));
+
+        configure(false, 2);
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Status, no_connection),
+            Ok(Phase::Off)
+        ));
+        configure(true, 3);
+        assert!(matches!(
+            setup_phase(&env, SetupAction::Prepare, no_connection),
+            Ok(Phase::ChromeApprovalRequired)
         ));
 
         assert!(matches!(

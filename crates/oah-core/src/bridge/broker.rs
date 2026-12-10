@@ -13,7 +13,12 @@ mod service;
 mod transport;
 
 #[cfg(any(target_os = "macos", windows))]
-pub use service::serve_local;
+pub use service::{register_desktop, serve_local};
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn register_desktop(_: &Env) -> Result<(), BridgeError> {
+    Ok(())
+}
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn serve_local(_: &Env) -> Result<(), BridgeError> {
