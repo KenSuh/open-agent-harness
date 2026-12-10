@@ -76,6 +76,7 @@ enum Rejection {
     Disconnected,
     Busy,
     Reconfigured,
+    StaleBroker,
     Unavailable,
     Refused,
 }
@@ -91,7 +92,7 @@ impl Rejection {
                 "OAH_BRIDGE_BUSY",
                 "The local Gemini Bridge is busy. Try again shortly.",
             ),
-            Self::Reconfigured => (
+            Self::Reconfigured | Self::StaleBroker => (
                 "OAH_BRIDGE_OFF",
                 "Gemini Bridge was turned off or reconfigured.",
             ),

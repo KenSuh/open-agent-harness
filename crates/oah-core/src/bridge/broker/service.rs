@@ -46,6 +46,15 @@ impl Launcher {
         })
     }
 
+    fn unchanged(&self) -> bool {
+        self.path.metadata().is_ok_and(|metadata| {
+            metadata.len() == self.bytes
+                && metadata
+                    .modified()
+                    .is_ok_and(|modified| modified == self.modified)
+        })
+    }
+
     fn daemon(&self, home: &Path) -> PathBuf {
         if !cfg!(windows) {
             return self.path.clone();
@@ -240,12 +249,33 @@ async fn cancelled(token: &CancelToken) {
 }
 
 async fn call(env: &Env, address: &Address, request: Request) -> Reply {
+    if request.generation != address.generation {
+        return Err(Rejection::Reconfigured);
+    }
+    let device = device_file(env).map_err(|_| Rejection::Unavailable)?;
+    let deadline = time::Instant::now() + START_LIMIT;
+    loop {
+        if !address.still_current(env, &device) {
+            return Err(Rejection::Reconfigured);
+        }
+        let result = call_once(env, address, &request).await;
+        if !matches!(result, Err(Rejection::StaleBroker)) {
+            return result;
+        }
+        if time::Instant::now() >= deadline {
+            return Err(Rejection::Reconfigured);
+        }
+        time::sleep(TICK).await;
+    }
+}
+
+async fn call_once(env: &Env, address: &Address, request: &Request) -> Reply {
     let mut connection = connect(env, address, request.operation.can_start_broker()).await?;
     let server = transport::server_peer(&connection).map_err(|_| Rejection::Refused)?;
     if server.image.canonicalize().ok().as_deref() != Some(address.daemon.as_path()) {
         return Err(Rejection::Refused);
     }
-    write_frame(&mut connection, &request, FRAME_LIMIT)
+    write_frame(&mut connection, request, FRAME_LIMIT)
         .await
         .map_err(|_| Rejection::Unavailable)?;
     read_frame(&mut connection, REPLY_LIMIT)
@@ -292,7 +322,7 @@ pub fn serve_local(env: &Env) -> Result<(), BridgeError> {
         return Err(Rejection::Refused.error());
     }
     #[cfg(target_os = "macos")]
-    if rustix::process::getsid(None) != Ok(rustix::process::getpid()) {
+    if rustix::process::getpgrp() != rustix::process::getpid() {
         rustix::process::setsid()
             .map_err(io::Error::from)
             .map_err(BridgeError::io)?;
@@ -374,6 +404,10 @@ async fn handle(mut connection: transport::Server, address: &Address, queue: &mp
     }
     if !cli && !matches!(request.operation, Operation::Check) {
         reply(&mut connection, Err(Rejection::Refused)).await;
+        return;
+    }
+    if request.generation != address.generation || !address.launcher.unchanged() {
+        reply(&mut connection, Err(Rejection::StaleBroker)).await;
         return;
     }
     let cancel = CancelOnDrop(CancelToken::new());

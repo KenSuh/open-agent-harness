@@ -37,7 +37,9 @@
 
 ## Bridge on Gemini in v1.7.10
 
-In OAH Desktop, open **Settings → Bridge on Gemini** and turn the switch on. If OAH has already verified Gemini sign-in in this Chrome session, the switch applies immediately. If setup is needed, OAH installs stable Chrome when missing on macOS or Windows, opens Gemini for sign-in on a new install, and opens `chrome://inspect/#remote-debugging` when needed. Enable remote debugging and choose **Allow** in Chrome's own window. OAH checks Gemini sign-in without sending a question.
+In OAH Desktop, open **Settings → Bridge on Gemini** and turn the switch on. OAH installs stable Chrome when missing on macOS or Windows, opens Gemini for sign-in on a new install, and opens `chrome://inspect/#remote-debugging` when needed. Enable remote debugging and choose **Allow** in Chrome's own window. OAH checks Gemini sign-in without sending a question.
+
+OAH Desktop and eligible local sessions share the approved connection while it stays open. If Chrome restarts or the connection drops, use **Check sign-in again** in Bridge settings and approve the new connection in Chrome.
 
 Use Node.js 22 or newer and a compatible [Bridge on Gemini checkout](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013). OAH checks for a copy in `~/Projects/bridge-on-gemini` and `~/bridge-on-gemini`. If the copy is elsewhere, enter its folder when prompted.
 

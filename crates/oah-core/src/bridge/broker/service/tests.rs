@@ -88,6 +88,24 @@ fn separate_local_clients_share_the_browser_and_stale_requests_fail() {
             let reply = result.ok().unwrap();
             assert_eq!(reply.response().unwrap(), "fixture answer");
         }
+        let mut abandoned = transport::connect(&address.key).await.unwrap();
+        let mut held = worker_request();
+        if let Operation::Ask { question, .. } = &mut held.operation {
+            *question = "Hold this fixture question.".into();
+        }
+        write_frame(&mut abandoned, &held, FRAME_LIMIT)
+            .await
+            .unwrap();
+        time::timeout(IO_LIMIT, async {
+            while !home.join("pending-request").exists() {
+                time::sleep(TICK).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(abandoned);
+        let remaining = call(&env, &address, worker_request()).await.ok().unwrap();
+        assert_eq!(remaining.response().unwrap(), "fixture answer");
         assert_eq!(fs::read_to_string(&launches).unwrap(), "started\n");
         configure(true, false, 1);
         assert!(matches!(
@@ -198,7 +216,7 @@ async fn wait_until_listening(address: &Address) {
 }
 
 #[test]
-fn closing_a_client_cancels_its_queued_work() {
+fn rejects_a_new_generation_and_cancels_work_on_client_close() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let env = Env::new(home).unwrap().with("OAH_HOME", home);
@@ -216,9 +234,32 @@ fn closing_a_client_cancels_its_queued_work() {
 
     runtime().unwrap().block_on(async move {
         let mut listener = transport::Listener::bind(&address.key).unwrap();
+        let address = Arc::new(address);
+        let (queue, mut work) = mpsc::channel(1);
+        let mut obsolete = transport::connect(&address.key).await.unwrap();
+        let obsolete_peer = listener.accept().await.unwrap();
+        let old_address = address.clone();
+        let old_queue = queue.clone();
+        let old_handler =
+            tokio::spawn(async move { handle(obsolete_peer, &old_address, &old_queue).await });
+        let replacement = Request {
+            generation: 2,
+            operation: Operation::Check,
+        };
+        write_frame(&mut obsolete, &replacement, FRAME_LIMIT)
+            .await
+            .unwrap();
+        let stale_result = time::timeout(IO_LIMIT, read_frame::<Reply>(&mut obsolete, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(stale_result, Err(Rejection::StaleBroker)));
+        assert!(work.try_recv().is_err());
+        drop(obsolete);
+        old_handler.await.unwrap();
+
         let mut client = transport::connect(&address.key).await.unwrap();
         let peer = listener.accept().await.unwrap();
-        let (queue, mut work) = mpsc::channel(1);
         let handler = tokio::spawn(async move { handle(peer, &address, &queue).await });
         let request = Request {
             generation: 1,
@@ -281,11 +322,24 @@ fn build_browser_fixture(home: &Path) {
 use std::io::{self, BufRead, Write};
 fn main() {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
-    let path = std::path::PathBuf::from(home).join("browser-starts");
-    let mut launches = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+    let path = std::path::PathBuf::from(home);
+    let mut launches = std::fs::OpenOptions::new().create(true).append(true).open(path.join("browser-starts")).unwrap();
     launches.write_all(b"started\n").unwrap();
+    let mut holding = false;
     for line in io::stdin().lock().lines() {
-        line.unwrap();
+        let line = line.unwrap();
+        if line == r#"{"action":"cancel"}"# {
+            if holding {
+                println!("{}", r#"{"reason":"cancelled"}"#);
+                holding = false;
+            }
+            continue;
+        }
+        if line.contains("Hold this fixture question.") {
+            std::fs::write(path.join("pending-request"), b"waiting").unwrap();
+            holding = true;
+            continue;
+        }
         println!("{}", r#"{"phase":"ready","response":"fixture answer"}"#);
     }
 }

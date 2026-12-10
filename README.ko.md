@@ -37,7 +37,9 @@
 
 ## v1.7.10 Bridge on Gemini
 
-OAH 데스크톱의 **설정 → Bridge on Gemini**에서 스위치를 켜세요. 현재 Chrome 세션에서 Gemini 로그인을 이미 확인했다면 스위치만으로 적용됩니다. macOS나 Windows에 Chrome이 없으면 OAH가 정식판을 설치하고 Gemini 로그인 페이지를 엽니다. 디버깅 설정이 필요하면 `chrome://inspect/#remote-debugging`를 엽니다. Chrome에서 원격 디버깅을 켜고 연결 창에서 **허용**을 누르세요. OAH는 질문을 보내지 않고 Gemini 로그인 여부를 확인합니다.
+OAH 데스크톱의 **설정 → Bridge on Gemini**에서 스위치를 켜세요. macOS나 Windows에 Chrome이 없으면 OAH가 정식판을 설치하고 Gemini 로그인 페이지를 엽니다. 디버깅 설정이 필요하면 `chrome://inspect/#remote-debugging`을 엽니다. Chrome에서 원격 디버깅을 켜고 연결 창에서 **허용**을 누르세요. OAH는 질문을 보내지 않고 Gemini 로그인 여부를 확인합니다.
+
+OAH 데스크톱과 사용 권한이 있는 로컬 세션은 승인된 연결이 유지되는 동안 그 연결을 공유합니다. Chrome을 다시 시작했거나 연결이 끊겼다면 Bridge 설정에서 **로그인 다시 확인**을 누른 뒤 Chrome에서 새 연결을 승인하세요.
 
 Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013)이 필요합니다. OAH는 `~/Projects/bridge-on-gemini`와 `~/bridge-on-gemini`에서 설치본을 찾습니다. 다른 위치에 있다면 설치 폴더를 입력하세요.
 

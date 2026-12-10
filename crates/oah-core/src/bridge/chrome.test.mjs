@@ -48,6 +48,12 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
           written = undefined;
           if (sessions.has(sessionKey)) throw Error("reused a previous chat");
           sessions.add(sessionKey);
+          if (prompt === "Hold a public fixture question.") {
+            await this.send("Target.createTarget", { url: "https://gemini.google.com/app", fixture: true });
+            console.log("fixture waiting to send");
+            await new Promise(resolve => setTimeout(resolve, 200));
+            console.log("fixture attempted to resume");
+          }
           try {
             await this.send("Input.insertText", {text:prompt}, "session");
           } catch (error) {
@@ -60,9 +66,11 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
         },
         async send(method, params) {
           if (method === "Target.createTarget" && params.url === "https://gemini.google.com/app")
-            return {targetId:"owned-probe"};
+            return {targetId: params.fixture ? "cancelled-tab" : "owned-probe"};
           if (method === "Target.attachToTarget" && params.targetId === "owned-probe")
             return {sessionId:"probe-session"};
+          if (method === "Target.closeTarget" && params.targetId === "cancelled-tab")
+            console.log("fixture closed cancelled tab");
           if (method === "Target.detachFromTarget" || method === "Target.closeTarget") return {};
           if (method !== "Runtime.evaluate") throw Error("unguarded transport");
           try { return {result:{value: vm.runInNewContext(params.expression, {document, location})}}; }
@@ -90,6 +98,12 @@ async function invoke(enabled, landingUrl, exercise, mutate = false, signedIn = 
         const line = await replies.next();
         assert.equal(line.done, false, "adapter closed without a reply");
         return JSON.parse(line.value);
+      },
+      async waitForLog(marker) {
+        while (!log.includes(marker)) await once(worker.stderr, "data");
+      },
+      cancel() {
+        worker.stdin.write('{"action":"cancel"}\n');
       },
       async stop({ disable = false } = {}) {
         if (disable) writeFileSync(device, JSON.stringify({ enabled: false, checkout }));
@@ -165,6 +179,22 @@ test("workers can reuse an approved Chrome connection and cannot open one", { ti
     assert.deepEqual(await ask(prompt, true), { response: "stub Gemini response 1" });
     assert.deepEqual(await ask("Compare another public example.", true), { response: "stub Gemini response 2" });
     assert.equal((await stop()).match(/fixture opened Chrome/g)?.length, 1);
+  });
+});
+
+test("cancelling one question closes its tab and keeps the approved connection", { timeout: 5000 }, async () => {
+  await invoke(true, "https://gemini.google.com/app", async ({ ask, check, cancel, waitForLog, stop }) => {
+    assert.deepEqual(await check(), { phase: "ready" });
+    const pending = ask("Hold a public fixture question.", true);
+    await waitForLog("fixture waiting to send");
+    cancel();
+    assert.deepEqual(await pending, { reason: "cancelled" });
+    await waitForLog("fixture attempted to resume");
+    assert.deepEqual(await ask(prompt, true), { response: "stub Gemini response 1" });
+    const log = await stop();
+    assert.match(log, /fixture closed cancelled tab/);
+    assert.equal(log.match(/fixture adapter asked a question/g)?.length, 1);
+    assert.equal(log.match(/fixture opened Chrome/g)?.length, 1);
   });
 });
 

@@ -15,6 +15,7 @@ const MODULE: &str = "src/chrome-autoconnect.mjs";
 const SHA: &str = "60a820fd04273f3d4aa43cc87b74316ea3ca87cfdfa1d46471144fac3ef47f9c";
 const RUNNER: &str = include_str!("chrome.mjs");
 const MAX_ANSWER: u64 = 512 * 1024;
+const CANCEL_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) fn compatible_checkout(path: &Path) -> Result<PathBuf, BridgeError> {
     if !path.is_absolute() {
@@ -108,7 +109,8 @@ pub(super) struct Client {
 
 struct Packet {
     bytes: Vec<u8>,
-    written: SyncSender<()>,
+    cancel: CancelToken,
+    written: SyncSender<bool>,
 }
 
 impl Client {
@@ -142,7 +144,10 @@ impl Client {
         let (input, packets) = mpsc::sync_channel::<Packet>(1);
         std::thread::spawn(move || {
             for packet in packets {
-                if stdin.write_all(&packet.bytes).is_err() || packet.written.try_send(()).is_err() {
+                let send = !packet.cancel.is_cancelled();
+                if (send && stdin.write_all(&packet.bytes).is_err())
+                    || packet.written.try_send(send).is_err()
+                {
                     break;
                 }
             }
@@ -230,17 +235,50 @@ impl Client {
     ) -> Result<Answer, BridgeError> {
         let deadline = Instant::now() + Duration::from_secs(budget);
         if cancel.is_cancelled() {
-            return Err(request_ended());
+            return Ok(Answer::cancelled());
         }
         let mut bytes = serde_json::to_vec(&input)
             .map_err(|_| BridgeError::invalid("The bridge request cannot be encoded."))?;
         bytes.push(b'\n');
+        let completion = self.queue(bytes, cancel)?;
+        match wait(&completion, cancel, deadline) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Answer::cancelled()),
+            Err(_) if cancel.is_cancelled() => return self.cancel_exchange(Some(&completion)),
+            Err(error) => return Err(error),
+        }
+        match wait(&self.answers, cancel, deadline) {
+            Err(_) if cancel.is_cancelled() || Instant::now() >= deadline => {
+                self.cancel_exchange(None)
+            }
+            result => result,
+        }
+    }
+
+    fn queue(&self, bytes: Vec<u8>, cancel: &CancelToken) -> Result<Receiver<bool>, BridgeError> {
         let (written, completion) = mpsc::sync_channel(1);
         self.input
-            .try_send(Packet { bytes, written })
+            .try_send(Packet {
+                bytes,
+                cancel: cancel.clone(),
+                written,
+            })
             .map_err(|_| request_ended())?;
-        wait(&completion, cancel, deadline)?;
-        wait(&self.answers, cancel, deadline)
+        Ok(completion)
+    }
+
+    fn cancel_exchange(&self, delivery: Option<&Receiver<bool>>) -> Result<Answer, BridgeError> {
+        let deadline = Instant::now() + CANCEL_DRAIN_LIMIT;
+        let cleanup = CancelToken::new();
+        if let Some(delivery) = delivery
+            && !wait(delivery, &cleanup, deadline)?
+        {
+            return Ok(Answer::cancelled());
+        }
+        let completion = self.queue(b"{\"action\":\"cancel\"}\n".to_vec(), &cleanup)?;
+        wait(&completion, &cleanup, deadline)?;
+        wait(&self.answers, &cleanup, deadline)?;
+        Ok(Answer::cancelled())
     }
 }
 
@@ -255,9 +293,9 @@ fn wait<T>(
             return Err(request_ended());
         }
         match receiver.recv_timeout(remaining.min(Duration::from_millis(100))) {
-            Ok(value) if !cancel.is_cancelled() => return Ok(value),
+            Ok(value) => return Ok(value),
             Err(RecvTimeoutError::Timeout) => continue,
-            Ok(_) | Err(RecvTimeoutError::Disconnected) => return Err(request_ended()),
+            Err(RecvTimeoutError::Disconnected) => return Err(request_ended()),
         }
     }
 }
@@ -270,6 +308,14 @@ impl Drop for Client {
 }
 
 impl Answer {
+    fn cancelled() -> Self {
+        Self {
+            response: None,
+            reason: Some("cancelled".into()),
+            phase: None,
+        }
+    }
+
     pub(super) fn setup_phase(self) -> Result<Phase, BridgeError> {
         match self.phase {
             Some(phase) => Ok(phase),
@@ -298,6 +344,7 @@ impl Answer {
             Some("worker_revoked") => {
                 "The project's Gemini Bridge worker permission was withdrawn."
             }
+            Some("cancelled") => "The local Gemini Bridge request ended.",
             Some("debugging") => {
                 "Open Chrome's remote debugging settings and enable local debugging."
             }
