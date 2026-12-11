@@ -27,6 +27,12 @@ pub fn app_lifecycle_ready(req: Empty, lifecycle: State<'_, Lifecycle>, window: 
 }
 
 #[tauri::command]
+pub fn app_lifecycle_writing(req: Empty, shell: State<'_, Shell>) -> bool {
+    let Empty {} = req;
+    shell.project_write_in_progress()
+}
+
+#[tauri::command]
 pub fn app_close(
     req: Empty,
     window: WebviewWindow,
