@@ -40,9 +40,10 @@ export type LifecycleProps = {
 /** The supplied wordmark file as it is; only its label is taken off because the paragraph around it carries the name. */
 const WORDMARK = wordmarkSource.replace(' role="img" aria-label="oah"', ' aria-hidden="true" focusable="false"');
 
+const STARTUP_MIN_MS = 320;
 const STARTUP_LIMIT_MS = 900;
-const STARTUP_FADE_MS = 180;
-const FAREWELL_MS = 450;
+const STARTUP_FADE_MS = 220;
+const FAREWELL_FALLBACK_MS = 850;
 const QUIT_POLL_MS = 1500;
 
 type Strings = {
@@ -337,14 +338,19 @@ function StartupCopy({ lines, version, s }: { lines: Line[]; version: string | n
 
 function Startup({ props, s, reduced, onDone }: { props: LifecycleProps; s: Strings; reduced: boolean; onDone: () => void }) {
   const [photo, setPhoto] = useState(true);
+  const [minimumElapsed, setMinimumElapsed] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [skipped, setSkipped] = useState(false);
-  const leaving = !props.boot || stalled || skipped;
+  const leaving = skipped || stalled || (!props.boot && (minimumElapsed || reduced));
   const doneRef = useLatest(onDone);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setStalled(true), STARTUP_LIMIT_MS);
-    return () => window.clearTimeout(timer);
+    const minimum = window.setTimeout(() => setMinimumElapsed(true), STARTUP_MIN_MS);
+    const limit = window.setTimeout(() => setStalled(true), STARTUP_LIMIT_MS);
+    return () => {
+      window.clearTimeout(minimum);
+      window.clearTimeout(limit);
+    };
   }, []);
 
   useEffect(() => {
@@ -548,7 +554,7 @@ function Farewell({ s, version, text, reduced, onEnd }: { s: Strings; version: s
   const endRef = useLatest(onEnd);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => endRef.current(), reduced ? 0 : FAREWELL_MS);
+    const timer = window.setTimeout(() => endRef.current(), reduced ? 0 : FAREWELL_FALLBACK_MS);
     return () => window.clearTimeout(timer);
   }, [reduced, endRef]);
 
@@ -564,7 +570,11 @@ function Farewell({ s, version, text, reduced, onEnd }: { s: Strings; version: s
   );
   return (
     <div className="lc-boot lc-quit" data-look={photo ? "photo" : undefined}>
-      {photo ? <PhotoStage onError={() => setPhoto(false)}>{copy}</PhotoStage> : copy}
+      <div className="lc-quit-content" onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) endRef.current();
+      }}>
+        {photo ? <PhotoStage onError={() => setPhoto(false)}>{copy}</PhotoStage> : copy}
+      </div>
     </div>
   );
 }

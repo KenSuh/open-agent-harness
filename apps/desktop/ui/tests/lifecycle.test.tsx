@@ -100,7 +100,24 @@ it("shows only the recorded startup results and leaves after boot ends", async (
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
+it("holds fast startup on screen before fading to the app", async () => {
+  reduceMotion(false);
+  const onObscureChange = vi.fn();
+  await mount(view({ boot: false, onObscureChange }));
+
+  await advance(319);
+  expect(button("Skip").disabled).toBe(false);
+  await advance(1);
+  expect(button("Skip").disabled).toBe(true);
+  await advance(219);
+  expect(onObscureChange).toHaveBeenLastCalledWith(true);
+  await advance(1);
+  expect(document.querySelector(".lc-boot")).toBeNull();
+  expect(onObscureChange).toHaveBeenLastCalledWith(false);
+});
+
 it("does not pretend missing state is known once boot ends or stalls", async () => {
+  reduceMotion(false);
   await mount(view({ boot: false, agents: { installed: 3, total: 7 } }));
   expect(lines()).toEqual([
     ["done", "Check agents3 / 7"],
@@ -110,8 +127,12 @@ it("does not pretend missing state is known once boot ends or stalls", async () 
   ]);
   await unmount();
   await mount(view({}));
-  await advance(1100);
-  // Still booting after the bound: the startup screen gives way and says the state was not read yet.
+  await advance(899);
+  expect(button("Skip").disabled).toBe(false);
+  await advance(1);
+  expect(button("Skip").disabled).toBe(true);
+  expect(lines().every(([state]) => state === "none")).toBe(true);
+  await advance(220);
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
@@ -150,11 +171,13 @@ it("shows preparation and work as pending while the app checks for the last proj
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
-it("can be skipped from the keyboard without waiting for boot", async () => {
+it("skips the minimum startup hold while boot is still pending", async () => {
+  reduceMotion(false);
   await mount(view({}));
-  await advance(300);
   await click(button("Skip"));
-  await advance(10);
+  await advance(219);
+  expect(button("Skip").disabled).toBe(true);
+  await advance(1);
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
@@ -218,8 +241,28 @@ it("keeps the session open during an in-app write and offers a safe exit after i
   await click(quit);
   expect(document.querySelector(".lc-farewell")).not.toBeNull();
   expect(byText("h2", "오늘 작업을 닫았습니다")).not.toBeNull();
-  await advance(500);
+  expect(closeApp).not.toHaveBeenCalled();
+  await advance(1);
   expect(closeApp).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the app covered during farewell and bounds the close when the animation event is unavailable", async () => {
+  reduceMotion(false);
+  const events = closeEvents();
+  const closeApp = vi.fn(async () => undefined);
+  const onObscureChange = vi.fn();
+  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, isWriting: async () => false, closeApp, onObscureChange }));
+  await advance(540);
+  await emit(() => events.state.listener?.());
+  await click(button("Quit OAH"));
+
+  await advance(849);
+  expect(closeApp).not.toHaveBeenCalled();
+  expect(onObscureChange).toHaveBeenLastCalledWith(true);
+  await advance(1);
+  expect(closeApp).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".lc-farewell")).not.toBeNull();
+  expect(onObscureChange).toHaveBeenLastCalledWith(true);
 });
 
 it("shows unavailable state when the quit state cannot be read, and works without native callbacks", async () => {
