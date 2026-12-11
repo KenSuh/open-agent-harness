@@ -14,9 +14,14 @@ export type LifecycleActivity = {
   failed: number;
   pending: number;
   landing: number;
+  attention?: number;
 };
 
-export type LifecycleQuitState = { writing: boolean; activity: LifecycleActivity | null };
+export type LifecycleQuitState = {
+  writing: boolean | null;
+  activity: LifecycleActivity | null;
+  nextProject?: string | null;
+};
 
 export type LifecycleProps = {
   version: string | null;
@@ -28,6 +33,7 @@ export type LifecycleProps = {
   onCloseRequest?: (listener: () => void) => Promise<() => void>;
   loadQuitState?: () => Promise<LifecycleQuitState>;
   closeApp?: () => Promise<void>;
+  onObscureChange?: (obscured: boolean) => void;
 };
 
 /** The supplied wordmark file as it is; only its label is taken off because the paragraph around it carries the name. */
@@ -103,6 +109,7 @@ type Strings = {
     pending: (n: number) => string;
     landing: (n: number) => string;
     failed: (n: number) => string;
+    needsReview: (n: number) => string;
   };
   cancel: string;
   quit: string;
@@ -115,7 +122,7 @@ type Strings = {
   byeGeneric: string;
 };
 
-const remaining = (a: LifecycleActivity) => a.running + a.pending + a.landing + a.failed;
+const remaining = (a: LifecycleActivity) => a.running + a.pending + a.landing + a.failed + (a.attention ?? 0);
 
 const STRINGS: Record<Locale, Strings> = {
   en: {
@@ -134,7 +141,7 @@ const STRINGS: Record<Locale, Strings> = {
     leasesOn: (n) => (n === 1 ? "1 active task stays as it is" : n + " active tasks stay as they are"),
     leasesOnBody: "The agents holding them keep going in their terminals.",
     leasesOff: "No active tasks",
-    leasesOffBody: "No agent holds a task now.",
+    leasesOffBody: "No agent holds a task in this project now.",
     checksOn: (n) => (n === 1 ? "1 check remains" : n + " checks remain"),
     checksRunningBody: "Running checks keep going in their sessions. You can see the results the next time you open OAH.",
     checksIdleBody: "You can see them the next time you open OAH.",
@@ -161,6 +168,7 @@ const STRINGS: Record<Locale, Strings> = {
       pending: (n) => "Not run " + n,
       landing: (n) => "At landing " + n,
       failed: (n) => "Failed " + n,
+      needsReview: (n) => "Needs review " + n,
     },
     cancel: "Cancel",
     quit: "Quit OAH",
@@ -188,7 +196,7 @@ const STRINGS: Record<Locale, Strings> = {
     leasesOn: (n) => "작업 중 " + n + "개는 그대로 유지됩니다",
     leasesOnBody: "맡은 에이전트가 터미널에서 계속 진행합니다.",
     leasesOff: "작업 중인 일이 없습니다",
-    leasesOffBody: "지금 작업을 맡은 에이전트가 없습니다.",
+    leasesOffBody: "이 프로젝트에서 작업을 맡은 에이전트가 없습니다.",
     checksOn: (n) => "검증 " + n + "개가 남아 있습니다",
     checksRunningBody: "실행 중인 검증은 세션에서 계속 돌고, 결과는 다음에 열 때 볼 수 있습니다.",
     checksIdleBody: "다음에 열 때 이어서 볼 수 있습니다.",
@@ -215,6 +223,7 @@ const STRINGS: Record<Locale, Strings> = {
       pending: (n) => "미실행 " + n,
       landing: (n) => "착지 시 " + n,
       failed: (n) => "실패 " + n,
+      needsReview: (n) => "확인 필요 " + n,
     },
     cancel: "취소",
     quit: "OAH 종료",
@@ -614,7 +623,7 @@ type Row = { icon: keyof typeof ICON_PATHS; title: string; body: string; seals: 
 
 type QuitView =
   | { status: "loading" }
-  | { status: "ready"; writing: boolean | null; activity: LifecycleActivity | null; activityKnown: boolean };
+  | { status: "ready"; writing: boolean | null; activity: LifecycleActivity | null; nextProject: string | null };
 
 function quitRows(view: QuitView, s: Strings): Row[] {
   if (view.status === "loading") {
@@ -638,6 +647,7 @@ function quitRows(view: QuitView, s: Strings): Row[] {
       if (a.pending > 0) seals.push({ kind: "idle", text: s.seal.pending(a.pending) });
       if (a.landing > 0) seals.push({ kind: "later", text: s.seal.landing(a.landing) });
       if (a.failed > 0) seals.push({ kind: "fail", text: s.seal.failed(a.failed) });
+      if (a.attention) seals.push({ kind: "warn", text: s.seal.needsReview(a.attention) });
       rows.push({ icon: "clipboard", title: s.checksOn(left), body: a.running > 0 ? s.checksRunningBody : s.checksIdleBody, seals });
     } else {
       rows.push({ icon: "clipboard", title: s.checksOff, body: s.checksOffBody, seals: [{ kind: "ok", text: s.seal.safe }] });
@@ -836,6 +846,10 @@ export function Lifecycle(props: LifecycleProps) {
   const phaseRef = useLatest(phase);
   const propsRef = useLatest(props);
   const localeRef = useLatest(locale);
+  const { onObscureChange } = props;
+  useLayoutEffect(() => {
+    onObscureChange?.(phase !== "app");
+  }, [onObscureChange, phase]);
 
   // Native close and quit both arrive here; the parent keeps the window open until closeApp.
   const { onCloseRequest } = props;
@@ -875,19 +889,19 @@ export function Lifecycle(props: LifecycleProps) {
       let next: QuitView;
       if (!load) {
         const activity = propsRef.current.activity;
-        next = { status: "ready", writing: null, activity, activityKnown: activity !== null };
+        next = { status: "ready", writing: null, activity, nextProject: null };
       } else {
         try {
           const state = await load();
-          next = { status: "ready", writing: state.writing, activity: state.activity, activityKnown: state.activity !== null };
+          next = { status: "ready", writing: state.writing, activity: state.activity, nextProject: state.nextProject ?? null };
         } catch {
-          next = { status: "ready", writing: null, activity: null, activityKnown: false };
+          next = { status: "ready", writing: null, activity: null, nextProject: null };
         }
       }
       if (!live) return;
       setView(next);
       const writing = next.status === "ready" && next.writing === true;
-      if (wasWriting && !writing) setNote(STRINGS[localeRef.current].writeDone);
+      if (wasWriting && next.writing === false) setNote(STRINGS[localeRef.current].writeDone);
       wasWriting = writing;
       if (writing) timer = window.setTimeout(read, QUIT_POLL_MS);
     };
@@ -909,7 +923,13 @@ export function Lifecycle(props: LifecycleProps) {
     setToast(s.cancelled);
     const back = opener.current;
     opener.current = null;
-    if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+    if (back instanceof HTMLElement && back.isConnected) {
+      if (onObscureChange) {
+        requestAnimationFrame(() => back.focus({ preventScroll: true }));
+      } else {
+        back.focus({ preventScroll: true });
+      }
+    }
   };
 
   const confirm = () => {
@@ -936,7 +956,7 @@ export function Lifecycle(props: LifecycleProps) {
   const farewellText = (() => {
     const a = view.status === "ready" ? view.activity : props.activity;
     const parts: string[] = [];
-    if (props.project?.restored) parts.push(s.byeNext(props.project.name));
+    if (view.status === "ready" && view.nextProject) parts.push(s.byeNext(view.nextProject));
     if (a && a.active > 0) parts.push(s.byeActive(a.active));
     if (parts.length === 0) parts.push(s.byeGeneric);
     return parts.join(" ");

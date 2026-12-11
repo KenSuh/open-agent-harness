@@ -2,6 +2,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
+import type { LifecycleTransport } from "./transport/lifecycle";
+import { DesktopLifecycle } from "./desktop-lifecycle";
 import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut, type ToolsSection } from "./workflow";
 import { Home, NextStep, type HomeTarget } from "./home";
@@ -206,7 +208,9 @@ function NoProject({ text, busy, onOpen }: { text: string; busy: boolean; onOpen
 type Controller = ReturnType<typeof useController>;
 
 /** `initialPage` is the page the window opens on; without one it opens on Home. */
-export function App({ transport, initialPage }: { transport: Transport; initialPage?: Page }) {
+export function App({ transport, initialPage, lifecycle }: {
+  transport: Transport; initialPage?: Page; lifecycle?: LifecycleTransport;
+}) {
   const c = useController(transport);
   const { locale } = c;
   useEffect(() => {
@@ -214,15 +218,18 @@ export function App({ transport, initialPage }: { transport: Transport; initialP
   }, [locale]);
   return (
     <I18nProvider locale={locale}>
-      <Shell transport={transport} c={c} initialPage={initialPage ?? "home"} />
+      <Shell transport={transport} c={c} initialPage={initialPage ?? "home"} lifecycle={lifecycle} />
     </I18nProvider>
   );
 }
 
-function Shell({ transport, c, initialPage }: { transport: Transport; c: Controller; initialPage: Page }) {
+function Shell({ transport, c, initialPage, lifecycle }: {
+  transport: Transport; c: Controller; initialPage: Page; lifecycle?: LifecycleTransport;
+}) {
   const { t, locale } = useI18n();
   const review = useReview(transport);
   const [view, setView] = useState<View>({ page: initialPage });
+  const [obscured, setObscured] = useState(lifecycle !== undefined);
   // One per window: a run started under one project stays that project's while another project is open.
   const [mapRuns] = useState(createMapRuns);
   // One per window: the preparation a folder pick starts, bound to the project selected now.
@@ -252,14 +259,14 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
   const { startRefresh } = c;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "r") {
+      if (!obscured && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "r") {
         event.preventDefault(); // also stops the webview's own reload
         void startRefresh();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [startRefresh]);
+  }, [startRefresh, obscured]);
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
@@ -336,7 +343,8 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
   }, [picked, shownProjectId, project, setup]);
 
   return (
-    <div className="app">
+    <>
+    <div className="app" inert={obscured}>
       <header className="titlebar">
         <span className="brand" translate="no"><span className="logo-tile"><Wordmark height={11} /></span>Open Agent Harness</span>
         <div className="titlebar-project">
@@ -631,5 +639,10 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
 
       <ToastStack toasts={c.toasts} onDismiss={c.dismissToast} />
     </div>
+    {lifecycle ? (
+      <DesktopLifecycle controller={c} setup={setup} transport={transport} native={lifecycle}
+        projectName={project ? projectName(project) : null} onObscureChange={setObscured} />
+    ) : null}
+    </>
   );
 }

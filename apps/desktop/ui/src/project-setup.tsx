@@ -28,6 +28,10 @@ const OVERALL: Record<Overall, MessageId> = {
 
 const OVERALL_SIGN: Record<Overall, string> = { none: "○", checking: "…", running: "…", attention: "!", ready: "✓", "ready-no-map": "✓", stopped: "○" };
 
+export function preparationLabel(prep: Preparation | undefined, t: Translate): string {
+  return t(OVERALL[overallOf(prep)]);
+}
+
 const WIKI_NOTE: Record<Exclude<WikiNote, "created">, MessageId> = {
   queued: "Waiting for this project's earlier step to finish…",
   reading: "Checking the wiki folder…",
