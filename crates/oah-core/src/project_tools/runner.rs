@@ -280,6 +280,80 @@ pub enum Failure {
     Exit(Option<i32>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidecarRefusal {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl SidecarRefusal {
+    fn database_graph(code: &str) -> Self {
+        const REFUSALS: &[(&str, &str)] = &[
+            (
+                "OAH_GIT_MISSING",
+                "Install Git or add it to PATH to read the Impact Map.",
+            ),
+            (
+                "OAH_NOT_A_REPO",
+                "Git could not open the selected working tree.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_GIT_LAYOUT",
+                "Open a local Git working tree to read its Impact Map.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_GIT_UNSUPPORTED",
+                "The installed Git does not support this Impact Map operation.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_GIT_UNTRUSTED",
+                "OAH could not find a trusted Git executable.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_ROOT_INVALID",
+                "OAH could not open the selected project folder.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_ROOT_MISMATCH",
+                "Open the folder that contains the Git working tree.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_UNSAFE_CONFIG",
+                "Check the project's Git and Impact Map settings.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_UNSAFE_STORE",
+                "OAH could not verify the local Impact Map storage folder.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_IO",
+                "Check access to the project and its Impact Map storage folder.",
+            ),
+            (
+                "OAH_PROJECT_TOOLS_INTERNAL",
+                "The project tools could not prepare the Impact Map read.",
+            ),
+            (
+                "OAH_IMPACT_GIT_TIMEOUT",
+                "Git timed out while checking the Impact Map.",
+            ),
+            (
+                "OAH_IMPACT_GIT_FAILED",
+                "Git could not check the Impact Map.",
+            ),
+        ];
+        let (code, message) = REFUSALS
+            .iter()
+            .copied()
+            .find(|(known, _)| *known == code)
+            .unwrap_or((
+                "OAH_PROJECT_TOOLS_REFUSED",
+                "The project tools refused to read the Impact Map.",
+            ));
+        Self { code, message }
+    }
+}
+
 /// Why a project-tools call gave no answer. Every message is written here; none repeats the tool's own text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunnerError {
@@ -303,6 +377,7 @@ pub enum RunnerError {
     Failed(Failure),
     /// The tool answered, and the answer cannot be used.
     Reply(ReplyProblem),
+    Refused(SidecarRefusal),
 }
 
 impl RunnerError {
@@ -346,6 +421,7 @@ impl Coded for RunnerError {
             RunnerError::Output => "OAH_PROJECT_TOOLS_OUTPUT",
             RunnerError::Failed(_) => "OAH_PROJECT_TOOLS_FAILED",
             RunnerError::Reply(_) => "OAH_PROJECT_TOOLS_REPLY",
+            RunnerError::Refused(refusal) => refusal.code,
         }
     }
 
@@ -388,6 +464,7 @@ impl Coded for RunnerError {
             RunnerError::Reply(problem) => {
                 format!("the project tools gave an answer OAH cannot use: {problem}")
             }
+            RunnerError::Refused(refusal) => refusal.message.into(),
         }
     }
 }
@@ -493,13 +570,14 @@ impl ProjectTools {
             },
             &[],
         )?;
+        if let Some(code) = reply.refusal {
+            return Err(RunnerError::Refused(SidecarRefusal::database_graph(&code)));
+        }
         match reply.state {
-            MapState::Missing | MapState::NoCommit | MapState::NotARepository
-                if reply.refusal.is_none() =>
-            {
+            MapState::Missing | MapState::NoCommit | MapState::NotARepository => {
                 Ok(GraphData::unavailable(WindowGraphState::Missing))
             }
-            MapState::Fresh | MapState::Stale if reply.refusal.is_none() => {
+            MapState::Fresh | MapState::Stale => {
                 #[derive(Deserialize)]
                 struct DatabaseAnswer {
                     database_graph: GraphData,
@@ -524,7 +602,7 @@ impl ProjectTools {
                 }
                 Ok(data)
             }
-            _ => Err(RunnerError::Unavailable),
+            MapState::Unavailable => Err(ReplyProblem::Value.into()),
         }
     }
 

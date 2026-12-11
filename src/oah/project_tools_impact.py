@@ -351,17 +351,15 @@ def _database_step(facts: _Facts, path: pathlib.Path, settings: Mapping[str, obj
                    root: pathlib.Path) -> Outcome:
     try:
         if path.stat().st_size > DATABASE_MAP_LIMIT:
-            data = database_graph(None, stale=True)
-            data["truncated"] = True
             return facts.outcome(ok=True, state="stale", reason="stored map exceeds the graph read limit",
-                                 database_graph=data)
+                                 database_graph={"state": "stale", "nodes": [], "edges": [], "truncated": True})
     except FileNotFoundError:
         return facts.outcome(ok=True, state="missing")
     manifest, _inputs = mapstore.take_manifest(root, settings, mapstore._state(path))
     stored, reason, _incremental = mapstore._judge(path, manifest)
-    if reason == "missing":
-        return facts.outcome(ok=True, state="missing")
-    db = stored["data"].get("db") if stored is not None and reason not in UNUSABLE_REASONS else None
+    if stored is None or reason in UNUSABLE_REASONS:
+        return facts.outcome(ok=True, state="missing", reason=reason)
+    db = stored["data"].get("db")
     data = database_graph(db, stale=bool(reason))
     return facts.outcome(ok=True, state="stale" if reason else "fresh", reason=reason,
                          database_graph=data)

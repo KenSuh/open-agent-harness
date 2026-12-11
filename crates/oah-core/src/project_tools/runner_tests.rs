@@ -535,6 +535,145 @@ mod with_a_tool {
     }
 
     #[test]
+    fn database_graph_reads_evidence_and_distinguishes_stored_map_states() {
+        let stand = Stand::new(&versioned(
+            "[ \"$1:$2:$3\" = impact:database-graph:--root ] && [ \"$#\" -eq 4 ] || exit 1\n/bin/cat \"$here/answer.json\"",
+        ));
+        let session = crate::app::Session::new(stand.env.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &crate::tasks::NoProgress);
+        let mut document = answer("database-graph", &stand.root);
+        for state in ["missing", "not_a_repository", "no_commit"] {
+            document["state"] = json!(state);
+            document["database_graph"] = Value::Null;
+            stand.answer(&document);
+            let graph = stand.tools.database_graph(&ctx, &stand.root).unwrap();
+            assert_eq!(graph.state, WindowGraphState::Missing, "{state}");
+            assert!(graph.nodes.is_empty() && graph.edges.is_empty(), "{state}");
+        }
+        document["state"] = json!("fresh");
+        document["database_graph"] = json!({
+            "state": "empty", "nodes": [], "edges": [], "truncated": false, "unparsed_files": 2
+        });
+        stand.answer(&document);
+        let graph = stand.tools.database_graph(&ctx, &stand.root).unwrap();
+        assert_eq!(
+            (graph.state, graph.unparsed_files),
+            (WindowGraphState::Empty, Some(2))
+        );
+
+        document["database_graph"]["nodes"] = json!([
+            {"id": "db_view:items", "label": "items", "kind": "view", "group": "public"},
+            {"id": "db_table:item", "label": "item", "kind": "table", "group": "public"}
+        ]);
+        document["database_graph"]["edges"] = json!([
+            {"source": "db_view:items", "target": "db_table:item", "relation": "view-source",
+             "path": "db/항목.sql", "line": 9}
+        ]);
+        for (map, graph, expected) in [
+            ("fresh", "ready", WindowGraphState::Ready),
+            ("stale", "stale", WindowGraphState::Stale),
+        ] {
+            document["state"] = json!(map);
+            document["database_graph"]["state"] = json!(graph);
+            stand.answer(&document);
+            let graph = stand.tools.database_graph(&ctx, &stand.root).unwrap();
+            assert_eq!(graph.state, expected);
+            assert_eq!(graph.nodes.len(), 2);
+            let [edge] = graph.edges.as_slice() else {
+                panic!("expected one directed edge")
+            };
+            assert_eq!(
+                (
+                    edge.source.as_str(),
+                    edge.target.as_str(),
+                    edge.path.as_deref(),
+                    edge.line
+                ),
+                (
+                    "db_view:items",
+                    "db_table:item",
+                    Some("db/항목.sql"),
+                    Some(9)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn database_graph_distinguishes_tool_refusals_from_a_missing_executable() {
+        let stand = Stand::new(&versioned("/bin/cat \"$here/answer.json\"\nexit 69"));
+        let session = crate::app::Session::new(stand.env.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &crate::tasks::NoProgress);
+        let mut document = answer("database-graph", &stand.root);
+        document["ok"] = json!(false);
+        document["state"] = json!("unavailable");
+        for code in [
+            "OAH_GIT_MISSING",
+            "OAH_PROJECT_TOOLS_GIT_UNSUPPORTED",
+            "OAH_PROJECT_TOOLS_GIT_LAYOUT",
+            "OAH_PROJECT_TOOLS_UNSAFE_CONFIG",
+            "OAH_PROJECT_TOOLS_UNSAFE_STORE",
+            "OAH_PROJECT_TOOLS_IO",
+        ] {
+            document["error"] = json!({"code": code, "message": "/private/sidecar/diagnostic"});
+            stand.answer(&document);
+            let refused = stand.tools.database_graph(&ctx, &stand.root).unwrap_err();
+            assert_eq!(refused.code(), code);
+            assert!(!refused.message().contains("/private/sidecar/diagnostic"));
+        }
+        let missing = ProjectTools::new(stand.bin("oah-project-tools-not-installed"));
+        assert_eq!(
+            missing.database_graph(&ctx, &stand.root).unwrap_err(),
+            RunnerError::Unavailable
+        );
+    }
+
+    #[test]
+    fn database_graph_refuses_malformed_mismatched_and_oversize_answers() {
+        let stand = Stand::new(&versioned("/bin/cat \"$here/answer.json\""));
+        let session = crate::app::Session::new(stand.env.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &crate::tasks::NoProgress);
+        let mut document = answer("database-graph", &stand.root);
+        let node = json!({"id": "db_table:t", "label": "t", "kind": "table", "group": "public"});
+        let edge =
+            json!({"source": "db_table:t", "target": "db_table:t", "relation": "foreign-key"});
+        for (data, problem) in [
+            (Value::Null, ReplyProblem::Malformed),
+            (
+                json!({"state": "stale", "nodes": [], "edges": [], "truncated": false}),
+                ReplyProblem::Value,
+            ),
+            (
+                json!({"state": "ready", "nodes": vec![node.clone(); NODE_LIMIT + 1], "edges": [], "truncated": true}),
+                ReplyProblem::Value,
+            ),
+            (
+                json!({"state": "ready", "nodes": [node], "edges": vec![edge; EDGE_LIMIT + 1], "truncated": true}),
+                ReplyProblem::Value,
+            ),
+        ] {
+            document["database_graph"] = data;
+            stand.answer(&document);
+            assert_eq!(
+                stand.tools.database_graph(&ctx, &stand.root).unwrap_err(),
+                problem.into()
+            );
+        }
+        fs::write(
+            stand.bin("answer.json"),
+            vec![b' '; DATABASE_ANSWER_LIMIT + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            stand.tools.database_graph(&ctx, &stand.root).unwrap_err(),
+            RunnerError::Output
+        );
+    }
+
+    #[test]
     fn jev_prepare_passes_the_selection_and_refuses_invalid_scopes_before_start() {
         use crate::app::Session;
         use crate::dto::JevInput;

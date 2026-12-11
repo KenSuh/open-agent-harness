@@ -15,6 +15,7 @@
 //!   user returns.
 //! - Every other destination is rejected (`false`) without launching anything.
 
+use crate::commands::graph::Kind;
 use oah_core::agents::profile;
 use oah_core::config::AgentId;
 use oah_core::net::trending::GitHubRepositoryName;
@@ -82,6 +83,26 @@ fn is_app_url(url: &Url, dev_url: Option<&Url>, is_windows: bool) -> bool {
     false
 }
 
+pub(crate) fn is_graph_url(url: &Url, kind: Kind, dev_url: Option<&Url>, is_windows: bool) -> bool {
+    if !is_app_url(url, dev_url, is_windows) || url.path() != "/index.html" {
+        return false;
+    }
+    let (mut graph, mut locale, mut theme) = (false, false, false);
+    for (name, value) in url.query_pairs() {
+        let seen = match (name.as_ref(), value.as_ref()) {
+            ("graph", route) if route == kind.route() => &mut graph,
+            ("locale", "ko" | "en") => &mut locale,
+            ("theme", "light" | "dark" | "system") => &mut theme,
+            _ => return false,
+        };
+        if *seen {
+            return false;
+        }
+        *seen = true;
+    }
+    graph
+}
+
 /// Reports an external browser handoff error in debug builds without logging any URI,
 /// environment, or profile data.
 fn report_handoff_failure<E>(outcome: Result<(), E>) {
@@ -131,12 +152,8 @@ where
             } else {
                 None
             };
-            if let Some(kind) = crate::commands::graph::Kind::from_label(webview.label()) {
-                return is_app_url(url, dev_url, cfg!(windows))
-                    && url.path() == "/index.html"
-                    && url
-                        .query_pairs()
-                        .any(|(name, value)| name == "graph" && value == kind.route());
+            if let Some(kind) = Kind::from_label(webview.label()) {
+                return is_graph_url(url, kind, dev_url, cfg!(windows));
             }
             handle_navigation_for_os(
                 webview.label() == crate::MAIN_WINDOW,
@@ -417,6 +434,50 @@ mod tests {
 
     fn parse(raw: &str) -> Url {
         Url::parse(raw).expect("valid test URL")
+    }
+
+    #[test]
+    fn graph_navigation_admits_one_matching_selector_on_the_local_app_page() {
+        let dev = parse("http://localhost:1420");
+        for (url, kind, windows) in [
+            (
+                "tauri://localhost/index.html?graph=wiki&locale=ko&theme=light",
+                Kind::Wiki,
+                false,
+            ),
+            (
+                "http://tauri.localhost/index.html?graph=database",
+                Kind::Database,
+                true,
+            ),
+            (
+                "http://localhost:1420/index.html?theme=system&graph=database&locale=en",
+                Kind::Database,
+                true,
+            ),
+        ] {
+            assert!(
+                is_graph_url(&parse(url), kind, Some(&dev), windows),
+                "{url}"
+            );
+        }
+        for url in [
+            "tauri://localhost/index.html?graph=database&graph=wiki",
+            "tauri://localhost/index.html?graph=wiki&gr%61ph=wiki",
+            "tauri://localhost/index.html?graph=wiki&other=1",
+            "tauri://localhost/index.html?graph=wiki&locale=ko&locale=en",
+            "tauri://localhost/index.html?graph=wiki&theme=other",
+            "tauri://localhost/index.html?graph=database",
+            "tauri://localhost/index.html?locale=en",
+            "tauri://localhost/other.html?graph=wiki",
+            "https://example.org/index.html?graph=wiki",
+            "http://localhost:1421/index.html?graph=wiki",
+        ] {
+            assert!(
+                !is_graph_url(&parse(url), Kind::Wiki, Some(&dev), false),
+                "{url}"
+            );
+        }
     }
 
     /// Runs the production handler with a spy launcher and returns `(allow_webview, launched_urls)`.

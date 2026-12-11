@@ -1,6 +1,6 @@
 use oah_core::app::graph::GraphProject;
 use serde::{Deserialize, Serialize};
-use tauri::WebviewUrl;
+use tauri::{Manager, Runtime, Url, WebviewWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,7 +71,7 @@ pub struct GraphOpenReq {
 }
 
 impl GraphOpenReq {
-    pub(super) fn app_url(&self) -> WebviewUrl {
+    pub(super) fn app_path(&self) -> String {
         let locale = match self.locale {
             Locale::Ko => "ko",
             Locale::En => "en",
@@ -81,12 +81,38 @@ impl GraphOpenReq {
             Theme::Dark => "dark",
             Theme::System => "system",
         };
-        WebviewUrl::App(
-            format!(
-                "index.html?graph={}&locale={locale}&theme={theme}",
-                self.kind.route()
-            )
-            .into(),
+        format!(
+            "index.html?graph={}&locale={locale}&theme={theme}",
+            self.kind.route()
         )
     }
+
+    pub(super) fn follow_url<R: Runtime>(&self, window: &WebviewWindow<R>) -> tauri::Result<Url> {
+        let url = window
+            .url()?
+            .join(&self.app_path())
+            .map_err(tauri::Error::InvalidUrl)?;
+        let dev_url = window
+            .app_handle()
+            .config()
+            .build
+            .dev_url
+            .as_ref()
+            .filter(|_| tauri::is_dev());
+        if crate::install_links::is_graph_url(&url, self.kind, dev_url, cfg!(windows)) {
+            Ok(url)
+        } else {
+            Err(tauri::Error::InvalidWebviewUrl(
+                "graph navigation requires a local app URL",
+            ))
+        }
+    }
+}
+
+pub(super) fn focus<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    if window.is_minimized()? {
+        window.unminimize()?;
+    }
+    window.show()?;
+    window.set_focus()
 }

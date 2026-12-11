@@ -8,7 +8,7 @@ use oah_core::app::{
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 mod binding;
 #[cfg(all(test, any(target_os = "macos", windows)))]
@@ -107,56 +107,65 @@ pub async fn graph_open<R: tauri::Runtime>(
             let mut bindings = windows.bindings();
             let current = GraphProject::current(&shell.session);
             let bound = bindings.get_mut(&kind).ok_or_else(window_error)?;
-            bound
-                .follow(&current)
-                .then(|| kind.title(bound.locale, current.as_ref()))
+            bound.follow(&current).then(|| {
+                bound.locale = locale;
+                kind.title(locale, current.as_ref())
+            })
         };
         if let Some(title) = title {
+            let url = req.follow_url(&open).map_err(native_error)?;
             open.set_title(&title).map_err(native_error)?;
-            open.reload().map_err(native_error)?;
+            open.navigate(url).map_err(native_error)?;
         }
-        if open.is_minimized().map_err(native_error)? {
-            open.unminimize().map_err(native_error)?;
-        }
-        open.show().map_err(native_error)?;
-        return open.set_focus().map_err(native_error);
+        return window::focus(&open).map_err(native_error);
     }
 
-    let title = {
+    let (title, lifetime) = {
         let mut bindings = windows.bindings();
         let project = GraphProject::current(&shell.session);
         let title = kind.title(locale, project.as_ref());
-        bindings.insert(kind, Binding::new(project, locale));
-        title
+        let binding = Binding::new(project, locale);
+        let lifetime = Arc::clone(&binding.lifetime);
+        bindings.insert(kind, binding);
+        (title, lifetime)
     };
-    let result = WebviewWindowBuilder::new(app, kind.label(), req.app_url())
-        .title(title)
-        .inner_size(1200.0, 800.0)
-        .min_inner_size(800.0, 560.0)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build();
-    if let Err(cause) = result {
-        windows.bindings().remove(&kind);
-        return Err(native_error(cause));
-    }
-    Ok(())
+    let opened =
+        match WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(req.app_path().into()))
+            .title(title)
+            .inner_size(1200.0, 800.0)
+            .min_inner_size(800.0, 560.0)
+            .visible(false)
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()
+        {
+            Ok(opened) => opened,
+            Err(cause) => {
+                windows.retire(kind, &lifetime);
+                return Err(native_error(cause));
+            }
+        };
+    binding::retire_on_destroy(&opened, kind, lifetime);
+    window::focus(&opened).map_err(native_error)
 }
 
-async fn read<R: Send + 'static>(
-    shell: &Shell,
-    task: impl FnOnce(&Ctx<'_>) -> Result<R, oah_core::Error> + Send + 'static,
-) -> Result<R, ErrorDto> {
+async fn read<T: Send + 'static, R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    task: impl FnOnce(&Ctx<'_>) -> Result<T, oah_core::Error> + Send + 'static,
+) -> Result<T, ErrorDto> {
     let shell = Shell {
-        session: Arc::clone(&shell.session),
+        session: Arc::clone(&window.state::<Shell>().session),
     };
-    tauri::async_runtime::spawn_blocking(move || shell.call(task))
+    let result = tauri::async_runtime::spawn_blocking(move || shell.call(task))
         .await
         .map_err(|_| {
             error(
                 "OAH_GRAPH_INTERRUPTED",
                 "The graph read ended before returning a result.",
             )
-        })?
+        })?;
+    #[cfg(all(test, any(target_os = "macos", windows)))]
+    tests::after_read(window);
+    result
 }
 
 #[tauri::command]
@@ -192,7 +201,7 @@ pub async fn graph_read<R: tauri::Runtime>(
             GraphData::unavailable(GraphState::Missing),
         ));
     };
-    let result = read(&shell, move |ctx| match kind {
+    let result = read(&window, move |ctx| match kind {
         Kind::Wiki => graph::project_wiki_graph(ctx, &project),
         Kind::Database => {
             graph::project_database_graph(ctx, &project, bundled::project_tools_source())
@@ -248,7 +257,7 @@ pub async fn graph_note<R: tauri::Runtime>(
         })?;
         (project, Arc::clone(&bound.token), path.clone())
     };
-    let result = read(&shell, move |ctx| {
+    let result = read(&window, move |ctx| {
         graph::project_wiki_graph_note(ctx, &project, &path)
     })
     .await;

@@ -180,8 +180,56 @@ class ContractTest(unittest.TestCase):
         tampered = json.loads(original)
         tampered["data"]["db"]["links"].clear()
         cache.write_text(json.dumps(tampered), encoding="utf-8")
-        refused = graph()["database_graph"]
-        self.assertEqual((refused["state"], refused["nodes"], refused["edges"]), ("stale", [], []))
+        withheld = graph()
+        self.assertEqual((withheld["state"], withheld["database_graph"]), ("missing", None))
+
+        previous_version = json.loads(original)
+        previous_version["tool"] = previous_version["manifest"]["tool"] = "earlier-oah-version"
+        cache.write_text(json.dumps(previous_version), encoding="utf-8")
+        withheld = graph()
+        self.assertEqual((withheld["state"], withheld["database_graph"]), ("missing", None))
+
+        with cache.open("wb") as file:
+            file.truncate(impact.DATABASE_MAP_LIMIT + 1)
+        limited = graph()
+        self.assertEqual(limited["state"], "stale")
+        self.assertEqual(limited["database_graph"], {
+            "state": "stale", "nodes": [], "edges": [], "truncated": True
+        })
+
+    def test_database_graph_marks_dropped_and_renamed_objects_from_stored_sql(self):
+        repo = make_git_repo(self)
+        git_commit(repo, {
+            "db/001_init.sql": "CREATE TABLE old_name (id int);\nCREATE TABLE retired (id int);\n",
+            "db/002_change.sql": "ALTER TABLE old_name RENAME TO new_name;\nDROP TABLE retired;\n",
+        })
+        self.assertTrue(impact.refresh(repo, selected=True).ok)
+
+        answer = document(run_source("impact", "database-graph", "--root", str(repo)))
+        self.assertEqual({(row["label"], row["kind"], row["group"], row["path"])
+                          for row in answer["database_graph"]["nodes"]}, {
+            ("old_name", "table", "removed", "db/002_change.sql"),
+            ("retired", "table", "removed", "db/002_change.sql"),
+            ("new_name", "table", "table", "db/002_change.sql"),
+        })
+
+    def test_database_graph_keeps_rows_with_unavailable_provenance_without_truncation(self):
+        fixture: StoredDatabase = {
+            "entities": {"db_table:items": {"kind": "table", "name": "items", "events": [("/excluded.sql", 2, "create")]}},
+            "links": [("db_table:items", "db_table:items", "foreign-key", "../excluded.sql", 3),
+                      ("db_table:items", "db_table:items", "foreign-key", "db/schema.sql", 0)],
+            "unparsed": [],
+        }
+
+        graph = database_graph(fixture, stale=False)
+        self.assertFalse(graph["truncated"])
+        self.assertEqual((graph["total_nodes"], graph["total_edges"]), (1, 2))
+        self.assertNotIn("path", graph["nodes"][0])
+        missing, partial = graph["edges"]
+        self.assertNotIn("path", missing)
+        self.assertNotIn("line", missing)
+        self.assertEqual(partial["path"], "db/schema.sql")
+        self.assertNotIn("line", partial)
 
     def test_database_graph_retains_totals_when_row_and_byte_budgets_cut_the_payload(self):
         fixture: StoredDatabase = {
@@ -191,10 +239,12 @@ class ContractTest(unittest.TestCase):
                       for line in range(1, EDGE_LIMIT + 2)],
             "unparsed": [],
         }
+        fixture["entities"]["db_grant:reader"] = {"kind": "grant", "name": "reader", "events": []}
         result = database_graph(fixture, stale=False)
         self.assertTrue(result["truncated"])
         self.assertEqual((len(result["nodes"]), len(result["edges"])), (NODE_LIMIT, EDGE_LIMIT))
-        self.assertEqual((result["total_nodes"], result["total_edges"]), (NODE_LIMIT + 1, EDGE_LIMIT + 1))
+        self.assertEqual((result["total_nodes"], result["total_edges"]), (NODE_LIMIT + 2, EDGE_LIMIT + 1))
+        self.assertEqual({row["kind"] for row in result["nodes"]}, {"table"})
         long_path = "db/" + ("한" * 60 + "/") * 3 + "init.sql"
         fixture["links"] = [(source, target, relation, long_path, line)
                             for source, target, relation, _, line in fixture["links"]]

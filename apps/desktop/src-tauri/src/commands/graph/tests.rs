@@ -5,6 +5,7 @@ use oah_core::paths::{Env, canonical_folder};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::Listener;
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -12,6 +13,18 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 
 struct Fixture(PathBuf);
+
+#[derive(Default)]
+struct AfterRead(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+pub(super) fn after_read<R: tauri::Runtime>(window: &WebviewWindow<R>) {
+    if let Some(hook) = window.try_state::<AfterRead>() {
+        let action = hook.0.lock().unwrap().take();
+        if let Some(action) = action {
+            action();
+        }
+    }
+}
 
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -55,6 +68,7 @@ fn graph_ipc_reuses_windows_and_only_reveals_evidence_for_the_bound_selection() 
             session: Arc::new(Session::new(env)),
         })
         .manage(GraphWindows::default())
+        .manage(AfterRead::default())
         .invoke_handler(guard(tauri::generate_handler![
             graph_open,
             graph_read,
@@ -179,6 +193,10 @@ fn graph_ipc_reuses_windows_and_only_reveals_evidence_for_the_bound_selection() 
 
     select("first");
     launch("wiki", "ko", "light").unwrap();
+    assert_eq!(
+        wiki.url().unwrap().query(),
+        Some("graph=wiki&locale=ko&theme=light")
+    );
     let back = request(&wiki, false);
     assert_eq!(back["project_name"], "first");
     assert_ne!(back["nodes"][0]["id"], id);
@@ -188,4 +206,52 @@ fn graph_ipc_reuses_windows_and_only_reveals_evidence_for_the_bound_selection() 
     );
     assert_eq!(request(&db, false)["state"], "project-changed");
     assert!(app.get_webview_window(MAIN_WINDOW).is_some());
+
+    let change_during_read = |project| {
+        let handle = app.handle().clone();
+        let root = fixture.0.join(project);
+        *app.state::<AfterRead>().0.lock().unwrap() = Some(Box::new(move || {
+            handle
+                .state::<Shell>()
+                .call(|ctx| project_open(ctx, &root))
+                .unwrap();
+            selection_changed(&handle);
+        }));
+    };
+    change_during_read("second");
+    assert_eq!(
+        invoke(&wiki, "graph_note", json!({"id": back["nodes"][0]["id"]})).unwrap_err()["code"],
+        "OAH_PROJECT_CHANGED"
+    );
+    let second_again = request(&wiki, true);
+    assert_eq!(second_again["project_name"], "second");
+    change_during_read("first");
+    let changed = request(&wiki, false);
+    assert_eq!(changed["state"], "project-changed");
+    assert_eq!(changed["nodes"], json!([]));
+}
+
+#[test]
+fn closed_window_retires_its_reads_and_cannot_retire_a_reopened_window() {
+    let windows = GraphWindows::default();
+    let wiki = Binding::new(None, Locale::En);
+    let lifetime = Arc::clone(&wiki.lifetime);
+    let pending = Arc::clone(&wiki.token);
+    windows.bindings().insert(Kind::Wiki, wiki);
+    windows
+        .bindings()
+        .insert(Kind::Database, Binding::new(None, Locale::Ko));
+
+    windows.retire(Kind::Wiki, &lifetime);
+    assert!(!windows.bindings().contains_key(&Kind::Wiki));
+    let reopened = Binding::new(None, Locale::Ko);
+    let reopened_read = Arc::clone(&reopened.token);
+    windows.bindings().insert(Kind::Wiki, reopened);
+    windows.retire(Kind::Wiki, &lifetime);
+
+    let bindings = windows.bindings();
+    let active = &bindings[&Kind::Wiki];
+    assert!(!active.holds(&pending, &None));
+    assert!(active.holds(&reopened_read, &None));
+    assert!(bindings.contains_key(&Kind::Database));
 }

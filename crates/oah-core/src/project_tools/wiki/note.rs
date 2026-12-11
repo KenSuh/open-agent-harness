@@ -2,8 +2,7 @@
 //! One note of the Project Wiki and its bounded neighbourhood.
 //!
 //! [`note`] reads one Markdown file of the wiki folder as plain text, at most [`NOTE_CHARS_MAX`] characters, and
-//! answers what it links to and what links to it. Links are read the way a copy plan reads them (`[[name]]` by name
-//! anywhere in the wiki, a Markdown path relative to the note, outside frontmatter, fenced code and inline code).
+//! answers what it links to and what links to it using the graph's Markdown parser and Wiki link resolution.
 //! A `[[name]]` that more than one file answers to is ambiguous and is never counted as a confirmed link: it is
 //! listed with its candidates, and a note it may mean shows it as an uncertain backlink.
 //!
@@ -11,7 +10,7 @@
 //! deeper than the limit are not read, and `archive` folders and log archives are named but not read for backlinks.
 //! Nothing is written and no process is started.
 
-use super::copy::{Link, links_of};
+use super::copy::Link;
 use super::{
     Content, EntryKind, Folder, HEADING_CHARS_MAX, ProjectRoot, SEARCH_BYTES_MAX, SEARCH_DEPTH_MAX,
     SEARCH_FILE_BYTES_MAX, SEARCH_FILES_MAX, WikiError, atx_heading, bounded, fail, fenced, join,
@@ -24,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod graph;
+mod links;
 pub(crate) use graph::{graph, graph_note};
+use links::markdown_links;
 
 /// The most characters of the note's text an answer carries.
 pub const NOTE_CHARS_MAX: usize = 60_000;
@@ -300,10 +301,6 @@ fn nowhere(state: LinkState) -> Resolution {
 /// Resolves one link of `file` (relative to the wiki) against the index, like a copy plan resolves it, but naming
 /// what it found.
 fn resolve(index: &Index, file: &str, link: &Link) -> Resolution {
-    resolve_link(index, file, link, true)
-}
-
-fn resolve_link(index: &Index, file: &str, link: &Link, allow_global_match: bool) -> Resolution {
     let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
     if link.wiki {
         let target = link.target.trim_matches('/');
@@ -314,9 +311,6 @@ fn resolve_link(index: &Index, file: &str, link: &Link, allow_global_match: bool
             .or_else(|| index.get(&key))
         {
             return found(entry);
-        }
-        if !allow_global_match {
-            return nowhere(LinkState::Missing);
         }
         let last = key.rsplit('/').next().unwrap_or(&key).to_string();
         let mut candidates: Vec<String> = [last.clone(), format!("{last}.md")]
@@ -437,6 +431,7 @@ struct Walk {
     notes: Vec<Notes>,
     truncated: bool,
     skipped: usize,
+    skipped_notes: usize,
 }
 
 impl Walk {
@@ -473,12 +468,14 @@ impl Walk {
                 break;
             }
             let path = join(prefix, &entry.name);
+            let key = portable_component_key(&entry.name);
+            let is_note = !archived && key.ends_with(".md") && !key.starts_with("log_archive_");
             if entry.kind == EntryKind::Other || !portable_name(&entry.name) {
                 self.skipped += 1;
+                self.skipped_notes += usize::from(entry.kind != EntryKind::Folder && is_note);
                 continue;
             }
             self.index.add(&path, entry.kind, reach.reaches(entry));
-            let key = portable_component_key(&entry.name);
             match entry.kind {
                 EntryKind::Folder if depth == SEARCH_DEPTH_MAX => {
                     self.truncated = true;
@@ -497,9 +494,7 @@ impl Walk {
                         self.skipped += 1;
                     }
                 },
-                EntryKind::File
-                    if !archived && key.ends_with(".md") && !key.starts_with("log_archive_") =>
-                {
+                EntryKind::File if is_note => {
                     notes.files.push((entry.name.clone(), path));
                 }
                 _ => {}
@@ -590,7 +585,9 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
     let mut links: Vec<WikiNoteLink> = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut links_total = 0;
-    for link in links_of(&text) {
+    let mut outgoing: Vec<_> = markdown_links(&text).collect();
+    outgoing.sort_by_key(|link| (link.line, !link.wiki));
+    for link in outgoing {
         let resolution = resolve(index, &opened.path, &link);
         let key = match &resolution.path {
             Some(path) => format!("p:{}", path_key(path)),
@@ -677,8 +674,8 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
                 continue;
             };
             let mut hit: Option<WikiBacklink> = None;
-            for link in links_of(&other).iter().filter(|link| could_be_me(link)) {
-                let resolution = resolve(index, path, link);
+            for link in markdown_links(&other).filter(could_be_me) {
+                let resolution = resolve(index, path, &link);
                 let state = match resolution.state {
                     LinkState::Note
                         if resolution.path.as_deref().map(path_key) == Some(me.clone()) =>

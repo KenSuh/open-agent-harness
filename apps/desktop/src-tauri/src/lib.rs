@@ -16,11 +16,16 @@ use tauri::Manager;
 pub const MAIN_WINDOW: &str = "main";
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // The single-instance plugin must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             focus_main_window(app)
-        }))
+        }));
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(lifecycle::app_menu)
+        .on_menu_event(lifecycle::on_menu_event);
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(install_links::plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -132,7 +137,7 @@ pub fn run() {
         if let tauri::RunEvent::ExitRequested {
             api, code: None, ..
         } = event
-            && lifecycle::request_close(handle)
+            && lifecycle::request_quit(handle)
         {
             api.prevent_exit();
         }
@@ -185,7 +190,7 @@ fn macos_cli_env_keeps_existing_search_order_and_adds_standard_install_paths() {
 }
 
 /// A second launch hands over to the first instance, which brings its window to the front.
-fn focus_main_window(app: &tauri::AppHandle) {
+fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.unminimize();
         let _ = window.show();

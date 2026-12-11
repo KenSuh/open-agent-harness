@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import PurePosixPath
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 NODE_LIMIT = 6_000
 EDGE_LIMIT = 12_000
@@ -33,9 +33,9 @@ class DatabaseGraph(TypedDict):
     nodes: list[Row]
     edges: list[Row]
     truncated: bool
-    total_nodes: int
-    total_edges: int
-    unparsed_files: int
+    total_nodes: NotRequired[int]
+    total_edges: NotRequired[int]
+    unparsed_files: NotRequired[int]
 
 
 def _text(value: object) -> bool:
@@ -76,8 +76,7 @@ def database_graph(db: StoredDatabase | None, *, stale: bool) -> DatabaseGraph:
         rows.append(row)
         return True
 
-    truncated = False
-    for entity in sorted(ids):
+    for entity in sorted(ids, key=lambda entity: (not entity.startswith("db_table:"), entity)):
         if len(nodes) == NODE_LIMIT:
             break
         if not _text(entity) or ":" not in entity:
@@ -89,12 +88,14 @@ def database_graph(db: StoredDatabase | None, *, stale: bool) -> DatabaseGraph:
             continue
         node: Row = {"id": entity, "label": name, "kind": kind, "group": kind}
         events = record["events"] if record else []
-        source = next((event for event in events if event[2] == "create"), events[0]) if events else None
-        if source is not None:
+        if events:
+            last_event = events[-1]
+            removed = last_event[2] == "drop" or last_event[2].startswith("rename-to:")
+            if removed:
+                node["group"] = "removed"
+            source = last_event if removed else next((event for event in events if event[2] == "create"), events[0])
             if _path(source[0]):
                 node["path"] = source[0]
-            else:
-                truncated = True
         if not append(nodes, node):
             break
 
@@ -105,11 +106,10 @@ def database_graph(db: StoredDatabase | None, *, stale: bool) -> DatabaseGraph:
         if source not in visible or target not in visible or not _text(relation):
             continue
         evidence = _evidence(path, line)
-        truncated |= "path" not in evidence or "line" not in evidence
         if not append(edges, {"source": source, "target": target, "relation": relation, **evidence}):
             break
 
     state = "stale" if stale else "ready" if nodes else "empty"
     return {"state": state, "nodes": nodes, "edges": edges,
-            "truncated": truncated or len(nodes) < len(ids) or len(edges) < len(links),
+            "truncated": len(nodes) < len(ids) or len(edges) < len(links),
             "total_nodes": len(ids), "total_edges": len(links), "unparsed_files": unparsed}

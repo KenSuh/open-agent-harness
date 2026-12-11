@@ -1,13 +1,11 @@
 use super::{
-    Content, Link, LinkState, ProjectRoot, SEARCH_BYTES_MAX, SEARCH_FILE_BYTES_MAX,
-    SEARCH_FILES_MAX, Walk, WikiError, join, locate, open_note, openable, plain, project_folder,
-    read_text, rel_dir, rel_note, resolve_link, title_of,
+    Content, LinkState, ProjectRoot, SEARCH_BYTES_MAX, SEARCH_FILE_BYTES_MAX, Walk, WikiError,
+    join, locate, markdown_links, open_note, openable, plain, project_folder, read_text, rel_dir,
+    rel_note, resolve, title_of,
 };
 use crate::project_tools::graph::{
     EDGE_LIMIT, GraphData, GraphEdge, GraphNode, GraphNote, GraphState, NODE_LIMIT,
 };
-use crate::project_tools::wiki::copy::local_markdown_path;
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,31 +21,32 @@ pub(crate) fn graph(root: &ProjectRoot, dir: &str, selection: u64) -> Result<Gra
     let mut walk = Walk::default();
     walk.folder(&located.deepest, "", 0, false, true);
     let mut data = GraphData::unavailable(GraphState::Empty);
-    data.truncated = walk.truncated || walk.skipped > 0;
+    data.truncated = walk.truncated;
     let mut sources = BTreeMap::new();
     let mut remaining = SEARCH_BYTES_MAX;
-    let mut total_nodes = 0;
+    let mut files_attempted = 0;
+    let mut limited_notes = 0;
+    let mut unparsed_files = walk.skipped_notes;
     for notes in &walk.notes {
         for (name, path) in &notes.files {
             if openable(&walk.index, path).is_none() {
-                data.truncated = true;
+                unparsed_files += 1;
                 continue;
             }
-            total_nodes += 1;
-            if total_nodes > SEARCH_FILES_MAX || remaining == 0 {
+            let can_read_full_note = remaining >= SEARCH_FILE_BYTES_MAX;
+            if files_attempted == NODE_LIMIT || !can_read_full_note {
                 data.truncated = true;
+                limited_notes += 1;
                 continue;
             }
-            let Ok(Content::Bytes(bytes)) = notes
-                .folder
-                .read(name, remaining.min(SEARCH_FILE_BYTES_MAX))
-            else {
-                data.truncated = true;
+            files_attempted += 1;
+            let Ok(Content::Bytes(bytes)) = notes.folder.read(name, SEARCH_FILE_BYTES_MAX) else {
+                unparsed_files += 1;
                 continue;
             };
             remaining -= bytes.len() as u64;
             let Ok(text) = String::from_utf8(bytes) else {
-                data.truncated = true;
+                unparsed_files += 1;
                 continue;
             };
             sources.insert(path.as_str(), text);
@@ -66,7 +65,7 @@ pub(crate) fn graph(root: &ProjectRoot, dir: &str, selection: u64) -> Result<Gra
             group: path.split_once('/').map_or("", |(group, _)| group).into(),
             path: Some(project_path),
         };
-        if data.nodes.len() == NODE_LIMIT || !reserve(&node, &mut budget) {
+        if !reserve(&node, &mut budget) {
             data.truncated = true;
             break;
         }
@@ -83,7 +82,7 @@ pub(crate) fn graph(root: &ProjectRoot, dir: &str, selection: u64) -> Result<Gra
                 break 'notes;
             }
             links_scanned += 1;
-            let resolved = resolve_link(&walk.index, source, &link, !walk.truncated);
+            let resolved = resolve(&walk.index, source, &link);
             let target = match (resolved.state, resolved.path) {
                 (LinkState::Note, Some(target)) if sources.contains_key(target.as_str()) => target,
                 (LinkState::Note, Some(target)) if openable(&walk.index, &target).is_some() => {
@@ -120,9 +119,10 @@ pub(crate) fn graph(root: &ProjectRoot, dir: &str, selection: u64) -> Result<Gra
         data.state = GraphState::Ready;
     }
     data.truncated |= total_edges > data.edges.len();
-    data.total_nodes = Some(total_nodes);
+    data.total_nodes = Some(sources.len() + limited_notes);
     data.total_edges = Some(total_edges);
     data.unresolved_links = Some(unresolved);
+    data.unparsed_files = Some(unparsed_files);
     Ok(data)
 }
 
@@ -173,41 +173,4 @@ fn reserve(row: &impl Serialize, budget: &mut usize) -> bool {
     };
     *budget = left;
     true
-}
-
-fn markdown_links(text: &str) -> impl Iterator<Item = Link> {
-    let markdown = text.trim_start_matches('\u{feff}');
-    let mut newlines = markdown
-        .match_indices('\n')
-        .map(|(offset, _)| offset)
-        .peekable();
-    let mut line = 1;
-    Parser::new_ext(
-        markdown,
-        Options::ENABLE_WIKILINKS | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
-    )
-    .into_offset_iter()
-    .filter_map(move |(event, range)| {
-        let Event::Start(Tag::Link {
-            link_type,
-            dest_url,
-            ..
-        }) = event
-        else {
-            return None;
-        };
-        let wiki = matches!(link_type, LinkType::WikiLink { .. });
-        let target = if wiki {
-            dest_url.split('#').next()?.trim().to_string()
-        } else {
-            local_markdown_path(&dest_url)?
-        };
-        if target.is_empty() {
-            return None;
-        }
-        while newlines.next_if(|offset| *offset < range.start).is_some() {
-            line += 1;
-        }
-        Some(Link { line, target, wiki })
-    })
 }
