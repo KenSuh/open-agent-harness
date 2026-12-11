@@ -74,7 +74,7 @@ describe("today's GitHub ranking", () => {
   it("sits after the skill and plugin search panels in reading and tab order, inside the same column", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const ranking = document.querySelector(".discovery-ranking")!;
     for (const panel of document.querySelectorAll(".discovery-panel")) {
       expect(panel.compareDocumentPosition(ranking) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -85,7 +85,7 @@ describe("today's GitHub ranking", () => {
   it("reads once on opening without forcing, and shows source, last successful refresh, rank and details", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one"), repo(2, "beta/two", { language: null, stars_today: null })]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     expect(reads(t)).toBe(1);
     expect(t.trendingRequests).toEqual([{ force_refresh: false }]);
     const ranking = document.querySelector(".ranking")!;
@@ -105,7 +105,7 @@ describe("today's GitHub ranking", () => {
     const t = createFakeTransport();
     let answer = live([repo(1, "alpha/one"), repo(2, "beta/two"), repo(3, "gamma/three")]);
     t.override.githubTrending = async () => answer;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const beta = document.querySelector('[data-repo="beta/two"]');
     answer = live([repo(1, "gamma/three"), repo(2, "beta/two"), repo(3, "delta/four")], NOW + DAY);
     await tick(MINUTE * 5);
@@ -129,7 +129,7 @@ describe("today's GitHub ranking", () => {
     const t = createFakeTransport();
     let answer = live([repo(1, "alpha/one")]);
     t.override.githubTrending = async () => answer;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await tick(HOUR);
     answer = live([repo(1, "beta/two")], NOW + HOUR, NOW + HOUR + DAY);
     await click(button("Refresh now"));
@@ -147,7 +147,7 @@ describe("today's GitHub ranking", () => {
   it("keeps the last successful list on a failure, marks it stale, defers the next automatic read a day, and recovers on retry", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const updated = document.querySelector(".ranking-updated")?.textContent;
 
     t.override.githubTrending = async () => {
@@ -181,7 +181,7 @@ describe("today's GitHub ranking", () => {
     for (const next of [null, NOW - 1, NOW]) {
       const t = createFakeTransport();
       t.override.githubTrending = async () => live([repo(1, "alpha/one")], NOW, next);
-      await mount(<App transport={t} />);
+      await mount(<App transport={t} initialPage="explore" />);
       await tick(RANKING_FALLBACK_MS - 1);
       expect(reads(t), String(next)).toBe(1);
       await tick(1);
@@ -193,7 +193,7 @@ describe("today's GitHub ranking", () => {
   it("uses core's stale rows when it has nothing newer on screen, and shows an error with retry when it has no rows at all", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => unavailable("GitHub could not be reached.");
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     expect(names()).toEqual([]);
     expect(document.querySelector('.ranking [role="alert"]')?.textContent).toContain("GitHub could not be reached.");
 
@@ -219,7 +219,7 @@ describe("today's GitHub ranking", () => {
     const t = createFakeTransport();
     const pending = deferred<GithubTrendingDto>();
     t.override.githubTrending = () => pending.promise;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     expect(document.querySelector(".ranking-updated")?.textContent).toBe("Loading today's ranking…");
     expect(document.querySelector(".ranking")?.getAttribute("aria-busy")).toBe("true");
     expect(button("Refreshing…").disabled).toBe(true);
@@ -233,7 +233,7 @@ describe("today's GitHub ranking", () => {
   it("holds no timer while hidden, reads once on showing after the due time, and stops when the screen is left", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     expect(reads(t)).toBe(1);
     const visibleTimers = vi.getTimerCount();
     await setVisibility("hidden");
@@ -262,7 +262,7 @@ describe("today's GitHub ranking", () => {
   it("reads once on window focus when the wall clock passed a pending deadline during sleep, not before it, and stops listening on unmount", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const focus = async () => {
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
@@ -304,14 +304,14 @@ describe("today's GitHub ranking", () => {
   it("shows the date with the last successful refresh time", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")], Date.UTC(2026, 10, 30, 12, 0, 0));
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     expect(document.querySelector(".ranking-updated")?.textContent).toMatch(/2026/);
   });
 
   it("reads again, once, when the screen is opened again", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "alpha/one")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Skill Management"));
     await click(button("Find Skills & Plugins"));
     expect(reads(t)).toBe(2);
@@ -321,7 +321,7 @@ describe("today's GitHub ranking", () => {
   it("links each row to its exact GitHub repository and opens it through the app", async () => {
     const t = createFakeTransport();
     t.override.githubTrending = async () => live([repo(1, "Owner-1/repo.name_x"), repo(2, "javascript:alert(1)/x"), repo(3, "a/b/c")]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const link = document.querySelector<HTMLAnchorElement>('[data-repo="Owner-1/repo.name_x"] a.ranking-link')!;
     expect(link.getAttribute("href")).toBe("https://github.com/Owner-1/repo.name_x");
     expect(link.textContent).toBe("Owner-1/repo.name_x");

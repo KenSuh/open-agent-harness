@@ -35,9 +35,10 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-plugin="$
 describe("plugin management", () => {
   it("is its own rail entry after skill management and lists the seven agents in core's order", async () => {
     const t = withAgents();
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     const rail = [...document.querySelectorAll("nav.rail button")].map((node) => node.textContent);
-    expect(rail.slice(0, 3)).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management"]);
+    const skills = rail.indexOf("Find Skills & Plugins");
+    expect(rail.slice(skills, skills + 3)).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management"]);
     await click(button("Plugin Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Plugin Management");
     expect(document.querySelector('nav.rail [aria-current="page"]')?.getAttribute("data-page")).toBe("plugins");
@@ -50,7 +51,7 @@ describe("plugin management", () => {
     const t = createFakeTransport();
     const roster = deferred<typeof t.agents>();
     t.override.agentsList = () => roster.promise;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     expect(pressed()).toBe("claude");
     await emit(() => roster.resolve([sampleAgents.codexSignedOut, sampleAgents.cursorMissing]));
@@ -61,7 +62,7 @@ describe("plugin management", () => {
   it("shows Ponytail from the Codex inventory with installation, enablement, version, source and scope as text", async () => {
     const t = withAgents();
     t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([ponytail]) : ready([]));
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     const card = row("ponytail@ponytail")!;
     expect(card.textContent).toContain("ponytail");
@@ -91,7 +92,7 @@ describe("plugin management", () => {
       if (answer instanceof Error || answer === undefined) throw { code: "OAH_PLUGIN_READ", message: "Read failed.", hint: null };
       return answer;
     };
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     const state = () => document.querySelector("[data-list-state]");
     expect(state()?.getAttribute("data-list-state")).toBe("empty");
@@ -125,7 +126,7 @@ describe("plugin management", () => {
       current = { ...current, enabled: false, actions: ["enable", "update", "remove"], revision: "rev-2" };
       return { status: "applied", message: null };
     };
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     const reads = () => t.calls.filter((call) => call === "plugins_installed:codex").length;
     const before = reads();
@@ -151,7 +152,7 @@ describe("plugin management", () => {
     const t = withAgents();
     t.override.pluginsInstalled = async () => ready([ponytail]);
     t.override.pluginApply = async () => ({ status: "unsupported", message: "Codex has no command to remove this plugin." });
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     const reads = () => t.calls.filter((call) => call === "plugins_installed:codex").length;
     const before = reads();
@@ -182,7 +183,7 @@ describe("between discovery and management", () => {
     const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
     t.override.pluginsDiscover = async (req) => (req.agent === "codex" ? ready([found]) : ready([]));
     t.override.pluginApply = async () => ({ status: "applied", message: null });
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     await click(button("Find plugins"));
 
@@ -219,7 +220,7 @@ describe("between discovery and management", () => {
     const codex = deferred<PluginListDto>();
     const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
     t.override.pluginsDiscover = (req) => (req.agent === "codex" ? codex.promise : Promise.resolve(ready([])));
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugins"));
     const submit = () => document.querySelector<HTMLButtonElement>('.plugin-discovery button[type="submit"]')!;
     const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
@@ -251,7 +252,7 @@ describe("between discovery and management", () => {
       answers.push(answer);
       return answer.promise;
     };
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugins"));
     const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
     const older: PluginDto = { ...ponytail, id: "old@market", name: "old", enabled: null, actions: ["install"] };
@@ -282,7 +283,7 @@ describe("between discovery and management", () => {
     const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
     t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([ponytail]) : ready([]));
     t.override.pluginsDiscover = async () => ready([found]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
 
     await click(button("Plugin Management"));
     await click(row("ponytail@ponytail")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
@@ -306,7 +307,7 @@ describe("between discovery and management", () => {
     const scoped: PluginDto = { ...ponytail, id: "@acme/tools@acme-market", name: "tools", revision: "opaque/rev:7 " };
     t.override.pluginsInstalled = async (req) => (req.agent === "codex" ? ready([unrevised, scoped]) : ready([]));
     t.override.pluginApply = async () => ({ status: "applied", message: null });
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     expect(row("bare@market")!.querySelectorAll("[data-action]")).toHaveLength(0);
     expect(row("bare@market")!.textContent).toContain("Codex gave no revision for this plugin, so OAH offers no changes to it.");
@@ -319,7 +320,7 @@ describe("between discovery and management", () => {
     const t = withAgents();
     const configured: PluginDto = { ...ponytail, id: "passive@opencode", name: "passive", installation: "configured" };
     t.override.pluginsInstalled = async (req) => (req.agent === "opencode" ? ready([configured, ponytail]) : ready([]));
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     await click(document.querySelector<HTMLButtonElement>('.plugins [data-agent="opencode"]')!);
     const facts = (id: string) =>
@@ -334,7 +335,7 @@ describe("between discovery and management", () => {
     t.override.agentsList = () => roster.promise;
     const found: PluginDto = { ...ponytail, id: "lint@market", name: "lint", enabled: null, actions: ["install"], revision: "cat-1" };
     t.override.pluginsDiscover = async () => ready([found]);
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugins"));
     const search = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
 
@@ -358,7 +359,7 @@ describe("between discovery and management", () => {
   it("explains a provider that cannot search plugins", async () => {
     const t = withAgents();
     t.override.pluginsDiscover = async () => ({ status: "unsupported", message: "This agent has no plugin catalog.", plugins: [] });
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugins"));
     await click(document.querySelector<HTMLButtonElement>('.plugin-discovery [data-agent="cursor"]')!);
     await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
@@ -368,7 +369,7 @@ describe("between discovery and management", () => {
 
   it("opens skill discovery from skill management", async () => {
     const t = withAgents();
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Skill Management"));
     await click(button("Find skills"));
     expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
@@ -397,7 +398,7 @@ describe("plugin screens follow the open project", () => {
       if (req.agent !== "codex") return Promise.resolve(ready([]));
       return reads === 1 ? Promise.resolve(ready([ponytail])) : second.promise;
     };
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Plugin Management"));
     await click(row("ponytail@ponytail")!.querySelector<HTMLButtonElement>('[data-action="update"]')!);
     expect(confirming()).not.toBeNull();
@@ -422,7 +423,7 @@ describe("plugin screens follow the open project", () => {
       searches += 1;
       return searches === 1 ? Promise.resolve(ready([found])) : searches === 2 ? late.promise : Promise.resolve(ready([]));
     };
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Find Skills & Plugins"));
     await click(button("Plugins"));
     const submit = () => emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());
@@ -456,7 +457,7 @@ describe("plugin screens follow the open project", () => {
     const answer = deferred<{ status: "applied"; message: null }>();
     t.override.pluginsDiscover = async () => ready([found]);
     t.override.pluginApply = () => answer.promise;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await click(button("Find Skills & Plugins"));
     await click(button("Plugins"));
     await emit(() => document.querySelector<HTMLFormElement>(".plugin-discovery form")!.requestSubmit());

@@ -3,7 +3,9 @@
 /** The six actions that carry no value, the two that carry a preview token, and the one that carries the key. */
 export type JevPlainKind = "status" | "prepare" | "disable" | "key-state" | "delete-key" | "prepare-test";
 export type JevTokenKind = "enable" | "test";
-export type JevAction = JevPlainKind | JevTokenKind | "store-key";
+export type JevAction = JevPlainKind | JevTokenKind | "store-key" | JevAutoKind;
+/** The device-wide automatic Jev preference: read, turn on, turn off. None of them approves a project or sends anything. */
+export type JevAutoKind = "auto-status" | "auto-enable" | "auto-disable";
 
 /** `project_jev_action`'s `input`. Only `store-key` can carry a key, and only that invocation ever does. */
 export type JevInput =
@@ -26,6 +28,7 @@ export type JevProjectInput =
   | { kind: "prepare"; scopes?: readonly JevScopeName[] }
   | { kind: "enable"; token: string };
 export type JevDeviceInput = { kind: "key-state" | "delete-key" | "prepare-test" }
+  | { kind: JevAutoKind }
   | { kind: "test"; token: string }
   | { kind: "store-key"; key: string };
 
@@ -72,6 +75,10 @@ export interface JevFields {
   readonly source?: "environment" | "device";
   readonly requests?: number;
   readonly timeout_seconds?: number;
+  /** The device-wide automatic preference; on the auto actions and on a project's status answer. */
+  readonly auto_enabled?: boolean;
+  /** On a project's status answer: the features in effect for this project now. */
+  readonly active_scopes?: readonly string[];
 }
 
 /** One answer: the project and the action it answers, whether it succeeded, a status word and the safe fields. */
@@ -91,10 +98,11 @@ export type JevDeviceReply = JevResult<JevDeviceInput["kind"]>;
 
 const ACTIONS: readonly JevAction[] = [
   "status", "prepare", "disable", "key-state", "delete-key", "prepare-test", "enable", "test", "store-key",
+  "auto-status", "auto-enable", "auto-disable",
 ];
 const FIELD_NAMES = [
   "action", "ok", "status", "message", "destination", "consent", "scopes", "token", "key_state",
-  "source", "requests", "timeout_seconds",
+  "source", "requests", "timeout_seconds", "auto_enabled", "active_scopes",
 ];
 const CONSENTS = ["none", "enabled", "disabled", "consent-stale", "device-state"];
 const DEVICE_KEYS = ["present", "missing", "locked", "denied", "unsupported", "error"];
@@ -161,6 +169,14 @@ function parseResult(raw: unknown): JevResult<JevAction> | null {
   if (raw.source !== undefined) {
     if (raw.source !== "environment" && raw.source !== "device") return null;
     out.source = raw.source;
+  }
+  if (raw.auto_enabled !== undefined) {
+    if (typeof raw.auto_enabled !== "boolean") return null;
+    out.auto_enabled = raw.auto_enabled;
+  }
+  if (raw.active_scopes !== undefined) {
+    if (!isTexts(raw.active_scopes)) return null;
+    out.active_scopes = raw.active_scopes;
   }
   for (const name of ["requests", "timeout_seconds"] as const) {
     const n = raw[name];

@@ -110,7 +110,7 @@ describe("initial load", () => {
     }
     expect(reachedNavigationBoundary).toBe(true);
     expect(t.calls.length).toBe(callsBefore);
-    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
+    expect(document.querySelector("h1")?.textContent).toBe("Home");
   });
 
   it("waits quietly for agents-changed when the same request is already running (native focus probe)", async () => {
@@ -408,7 +408,7 @@ describe("read-only Agents view and navigation", () => {
       document.removeEventListener("click", onDocumentClick);
     }
     expect(t.calls.length).toBe(callsBefore);
-    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
+    expect(document.querySelector("h1")?.textContent).toBe("Home");
   });
 
   it("refuses to render an interactive link when a synthetic missing agent has a non-HTTPS install URL", async () => {
@@ -813,7 +813,7 @@ describe("existing pages keep working beside the roster", () => {
   it("keeps the section buttons and their pages", async () => {
     await loaded();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"]);
+    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Tools", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
     await click(button("Skill Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
     expect(byText("p", /No skills installed in your user folders/)).not.toBeNull();

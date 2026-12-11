@@ -78,7 +78,7 @@ describe("Project preparation (standalone test transport)", () => {
     await emit(() => maps.done(0, true));
     expect(titlebar()).toBe("✓Prepared");
     // Opening a project leaves the person where they were.
-    expect(pageTitle()).toBe("Find Skills & Plugins");
+    expect(pageTitle()).toBe("Home");
     await click(document.querySelector<HTMLElement>(".prep-status")!);
     expect(pageTitle()).toBe("Project Tools");
     expect(status("wiki")).toBe("Complete");
@@ -167,8 +167,8 @@ describe("Project preparation (standalone test transport)", () => {
     expect(detail("impact-map")).toBe("Waits until the wiki step is resolved.");
     expect(titlebar()).toBe("!Needs attention");
     await click(button("Open the Wiki Panel"));
-    const more = document.querySelector<HTMLDetailsElement>(".project-tools-more")!;
-    expect(more.open).toBe(true);
+    // The wiki panel lives on the Wiki page, which opens with it.
+    expect(document.querySelector("h1")?.textContent).toBe("Wiki");
     expect(document.activeElement?.classList.contains("wiki-panel")).toBe(true);
     await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="wiki"]')!);
     await click(button("Preview Setup"));
@@ -531,7 +531,7 @@ describe("Project preparation (standalone test transport)", () => {
     expect(document.getElementById("project-prep-title")?.textContent).toBe("프로젝트 준비");
     expect(status("wiki")).toBe("완료");
     expect(detail("impact-map")).toBe("영향 지도가 이미 최신이라 다시 만들지 않았습니다.");
-    expect(document.querySelector(".project-tools-more summary")?.textContent).toBe("더 보기: 위키 패널, 설정, 로컬 인덱스, Graphify, Jev");
+    expect(document.querySelector("h1")?.textContent).toBe("프로젝트 도구");
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 

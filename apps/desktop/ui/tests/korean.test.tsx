@@ -128,8 +128,41 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
   });
 
+  it("home, project activity, automatic progress and automatic Jev", async () => {
+    await korean({ opened: false });
+    expect(title()).toBe("시작");
+    expect(leftInEnglish(content()), "home without a project").toEqual([]);
+    await unmount();
+    await korean({ opened: true });
+    expect(leftInEnglish(content()), "home").toEqual([]);
+    await page("working");
+    expect(title()).toBe("작업 중");
+    expect(leftInEnglish(content()), "working").toEqual([]);
+    await press('[data-second-order]');
+    expect(leftInEnglish(content()), "second order").toEqual([]);
+    await page("verification");
+    expect(leftInEnglish(content()), "verification by gate").toEqual([]);
+    await press('[data-group-by="session"]');
+    expect(leftInEnglish(content()), "verification by session").toEqual([]);
+    await page("auto");
+    expect(leftInEnglish(content()), "auto progress").toEqual([]);
+    await page("settings");
+    expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);
+    await unmount();
+    for (const activity of ["empty", "unavailable"] as const) {
+      await korean({ opened: true, activity });
+      await page("working");
+      expect(leftInEnglish(content()), activity).toEqual([]);
+      await page("verification");
+      expect(leftInEnglish(content()), activity).toEqual([]);
+      await unmount();
+    }
+  });
+
   it("discovery: skill and plugin routes, a plugin search and its confirmation, and today's GitHub ranking", async () => {
     await korean({ opened: true });
+    expect(title()).toBe("시작");
+    await page("explore");
     expect(title()).toBe("스킬/플러그인 찾기");
     expect(one(".ranking h2").textContent).toBe("오늘의 GitHub 인기 저장소");
     expect(one('[data-repo="example-org/agent-kit"] .ranking-rank').textContent).toBe("1위");
@@ -151,6 +184,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
 
     for (const ranking of ["stale", "unavailable", "loading"] as const) {
       await korean({ opened: true, ranking });
+      await page("explore");
       expect(leftInEnglish(document.querySelector(".ranking")), ranking).toEqual([]);
       await unmount();
     }

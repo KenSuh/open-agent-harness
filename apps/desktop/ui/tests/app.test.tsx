@@ -17,14 +17,16 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"]);
-    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
-    expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
+    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Tools", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
+    // The window opens on Home, which leads with opening a project.
+    expect(document.querySelector("h1")?.textContent).toBe("Home");
+    expect(document.querySelector("[data-home-open]")?.textContent).toBe("Open Project…");
     await click(button("Skill Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
     expect(document.querySelector("nav.rail .active")?.textContent).toBe("Skill Management");
     await click(button("Team Workflow"));
     expect(document.querySelector("h1")?.textContent).toBe("Team Workflow");
+    expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
     expect(document.body.textContent).not.toMatch(/Safety Checks|simulat/i);
     expect(document.body.textContent).toMatch(/Version 0\.0\.0 · macos · CLI copy: copied/);
     expect(t.calls).toEqual(expect.arrayContaining(["app_info", "settings_get", "project_current", "tasks_list"]));
@@ -102,7 +104,8 @@ describe("startup notices from app_info", () => {
 describe("project open", () => {
   it("shows the opened project, keeps state when the picker is cancelled", async () => {
     const t = createFakeTransport();
-    await mount(<App transport={t} />);
+    // Home shows the project in its own heading; the project card belongs to the other pages.
+    await mount(<App transport={t} initialPage="explore" />);
     expect(document.querySelector(".project-name")?.textContent).toBe("No project open");
     t.override.projectOpenDialog = async () => null;
     await click(projectButton());

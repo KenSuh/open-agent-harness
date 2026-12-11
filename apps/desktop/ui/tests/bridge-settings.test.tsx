@@ -71,8 +71,9 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
     expect(document.getElementById("language-title")).not.toBeNull();
     expect(document.getElementById("jev-key-title")).not.toBeNull();
-    // Placed right after the Jev card.
-    expect(document.querySelector(".jev-key-settings")?.nextElementSibling).toBe(card());
+    // Placed right after the Jev cards: the key, then the automatic use.
+    expect(document.querySelector(".jev-key-settings")?.nextElementSibling).toBe(document.querySelector(".jev-auto-settings"));
+    expect(document.querySelector(".jev-auto-settings")?.nextElementSibling).toBe(card());
     expect(state().getAttribute("data-bridge-state")).toBe("off");
     expect(state().textContent).toContain("Off for this device");
     expect(toggle().checked).toBe(false);
