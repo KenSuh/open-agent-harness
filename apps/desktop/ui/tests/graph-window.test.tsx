@@ -1,0 +1,192 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { indexGraph, type GraphNote, type GraphSnapshot, type GraphTransport } from "../src/graph-data";
+import { layoutGraph } from "../src/graph-layout";
+import { graphRoute } from "../src/graph-route";
+import { GraphWindow } from "../src/graph-window";
+import { click, emit, mount, unmount } from "./support/dom";
+import { dbGraph, largeGraph, wikiGraph } from "./support/graph-samples";
+
+afterEach(unmount);
+function connection(snapshot: GraphSnapshot) {
+  let changed = () => {};
+  const stop = vi.fn();
+  const transport: GraphTransport = {
+    read: vi.fn(async () => snapshot),
+    note: vi.fn(async () => ({ title: "Release guide", path: "Releases/Release guide.md", content: "<img src=x> [[Checklist]]" })),
+    onChange: vi.fn(async (listener) => { changed = listener; return stop; }),
+  };
+  return { transport, stop, change: () => changed() };
+}
+function pending<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+function named<T extends Element = HTMLElement>(host: ParentNode, selector: string, label: string): T {
+  const matches = [...host.querySelectorAll<T>(selector)];
+  const match = matches.find((n) => (n.getAttribute("aria-label") ?? n.textContent?.trim()) === label);
+  if (!match) throw new Error("Missing control " + label);
+  return match;
+}
+async function search(host: HTMLElement, text: string) {
+  const input = host.querySelector("input[type=search]")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  await emit(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+  return input;
+}
+async function enter(el: Element, key = "Enter") {
+  await emit(() => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+}
+function panel(host: HTMLElement) { return host.querySelector("aside")!; }
+
+describe("native graph entry and evidence", () => {
+  it("chooses the renderer by the native label even when the URL requests another graph", () => {
+    expect(graphRoute("main", "?graph=wiki")).toBeNull();
+    expect(graphRoute("elsewhere", "?graph=database")).toBeNull();
+    expect(graphRoute("database-graph", "?graph=wiki&locale=ko&theme=dark&path=untrusted")).toEqual({ kind: "database", locale: "ko", theme: "dark" });
+    expect(graphRoute("wiki-graph", "?theme=other")).toEqual({ kind: "wiki", locale: "en", theme: "system" });
+  });
+  it("opens a note by keyboard, distinguishes both directions and reads source content as text", async () => {
+    const { transport } = connection(wikiGraph());
+    const host = await mount(<GraphWindow kind="wiki" locale="en" transport={transport} />);
+    await click(named(host, "button", "Zoom in"));
+    const input = await search(host, "release guide");
+    await enter(input);
+    expect(panel(host).querySelector("h2")?.textContent).toBe("Release guide");
+    expect(panel(host).textContent).toContain("Incoming links");
+    expect(panel(host).textContent).toContain("Outgoing links");
+    await click(named(panel(host), "button", "Open note"));
+    expect(transport.note).toHaveBeenCalledWith("3/0");
+    expect(host.querySelector("pre")?.textContent).toBe("<img src=x> [[Checklist]]");
+    expect(host.querySelector("article img")).toBeNull();
+    await click(named(panel(host), "button", "View evidence · Verification · Releases/Release guide.md:17"));
+    expect(panel(host).querySelector("code")?.textContent).toBe("Releases/Release guide.md:17");
+    await click(named(host, "button", "Back to overview"));
+    expect(named(host, "button", "Fit map").textContent).toBe("125%");
+  });
+  it("disambiguates equal titles by path and keeps nodes outside the drawing reachable", async () => {
+    const data = wikiGraph();
+    data.nodes.push({ id: "duplicate", label: "Release guide", path: "Other/Release guide.md", kind: "note", group: "Other" });
+    const { transport } = connection(data);
+    const host = await mount(<GraphWindow kind="wiki" locale="en" transport={transport} />);
+    await search(host, "release guide");
+    expect(panel(host).textContent).toContain("2 results");
+    await click(named(panel(host), "button", "Release guideOther/Release guide.md"));
+    expect(panel(host).querySelector(".graph-path")?.textContent).toBe("Other/Release guide.md");
+    expect(panel(host).textContent).toContain("No connections");
+  });
+  it("opens the exact directed SQL evidence for a selected wire, including parallel records", async () => {
+    const data = dbGraph();
+    data.edges.push({ ...data.edges[0]!, path: "db/second.sql", line: 57 });
+    const { transport } = connection(data);
+    const host = await mount(<GraphWindow kind="database" locale="ko" transport={transport} />);
+    const wires = [...host.querySelectorAll(".graph-wire")].filter((el) => el.getAttribute("aria-label")?.includes("widget_ids → widgets"));
+    expect(wires).toHaveLength(2);
+    await enter(wires[1]!);
+    expect(panel(host).querySelector(".graph-endpoint")?.textContent).toContain("출발widget_ids");
+    expect(panel(host).querySelectorAll(".graph-endpoint")[1]?.textContent).toContain("도착widgets");
+    expect(panel(host).querySelector("code")?.textContent).toBe("db/second.sql:57");
+    expect(host.querySelectorAll(".graph-wire.active")).toHaveLength(1);
+    expect(transport.note).not.toHaveBeenCalled();
+  });
+  it("finds an off-map object and reveals the source records behind a group connection", async () => {
+    const { transport } = connection(largeGraph("database", 122));
+    const host = await mount(<GraphWindow kind="database" locale="en" transport={transport} />);
+    expect(host.querySelectorAll(".graph-db-card")).toHaveLength(6);
+    const first = host.querySelector(".graph-wire")!;
+    await enter(first);
+    expect(panel(host).querySelector("h2")?.textContent).toBe("Connections between groups");
+    await click(panel(host).querySelector("li button")!);
+    expect(panel(host).querySelector("code")?.textContent).toMatch(/^db\/schema\.sql:\d+$/);
+    const input = await search(host, "table_0107");
+    await enter(input);
+    expect(panel(host).querySelector("h2")?.textContent).toBe("table_0107");
+    expect(panel(host).textContent).toContain("Referenced by");
+    expect(panel(host).textContent).toContain("References");
+  });
+  it("reports partial coverage and only displays explicit unverified relations on request", async () => {
+    const data = dbGraph();
+    data.edges.push({ source: "archive_log", target: "widgets", relation: "uncertain" });
+    Object.assign(data, { state: "stale", total_nodes: 90, total_edges: 208, truncated: true, unparsed_files: 2 });
+    const { transport } = connection(data);
+    const host = await mount(<GraphWindow kind="database" locale="en" transport={transport} />);
+    expect(host.textContent).toContain("Previous snapshot");
+    expect(host.textContent).toContain("Limited snapshot");
+    expect(host.textContent).toContain("6 objects / 90");
+    expect(host.textContent).toContain("Unparsed SQL files · 2");
+    expect(host.querySelector(".graph-wire.uncertain")).toBeNull();
+    await click(host.querySelector("input[type=checkbox]")!);
+    expect(host.querySelector(".graph-wire.uncertain")).toBeTruthy();
+  });
+  it.each([["missing", "Build the Impact Map first."], ["empty", "No readable DB definitions in this project."]] as const)(
+    "explains the %s state", async (state, message) => {
+      const { transport } = connection({ ...dbGraph(), state, nodes: [], edges: [] });
+      const host = await mount(<GraphWindow kind="database" locale="en" transport={transport} />);
+      expect(host.querySelector('[role="status"]')?.textContent).toContain(message);
+    });
+  it("drops late graph and note responses and can rebind through the header or explicit follow", async () => {
+    const data = wikiGraph();
+    const { transport, change, stop } = connection(data);
+    const first = pending<GraphSnapshot>();
+    vi.mocked(transport.read).mockReturnValueOnce(first.promise);
+    const changed: GraphSnapshot = { ...data, state: "project-changed", nodes: [], edges: [] };
+    vi.mocked(transport.read).mockResolvedValueOnce(changed);
+    const host = await mount(<GraphWindow kind="wiki" locale="en" transport={transport} />);
+    await emit(change);
+    await emit(() => first.resolve(data));
+    expect(host.textContent).toContain("Project changed");
+    expect(host.textContent).not.toContain("atlas-workspace");
+    await click(named(host, "button", "Open current project"));
+    expect(transport.read).toHaveBeenLastCalledWith(true);
+    const note = pending<GraphNote>();
+    vi.mocked(transport.note).mockReturnValueOnce(note.promise);
+    await enter(await search(host, "Release guide"));
+    await click(named(panel(host), "button", "Open note"));
+    vi.mocked(transport.read).mockResolvedValueOnce(changed);
+    await emit(change);
+    await emit(() => note.resolve({ title: "Previous project", path: "old.md", content: "old content" }));
+    expect(host.querySelector("aside")).toBeNull();
+    expect(host.textContent).not.toContain("old content");
+    vi.mocked(transport.read).mockResolvedValueOnce({ ...data, project_name: "rebound" });
+    await emit(change);
+    expect(transport.read).toHaveBeenLastCalledWith(false);
+    expect(host.textContent).toContain("rebound");
+    expect(panel(host).querySelector("h2")?.textContent).toBe("Directory");
+    await unmount();
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("bounded graph layout", () => {
+  it("keeps an explicitly selected SQL record visible in a crowded one-hop focus", () => {
+    const data = dbGraph();
+    const node = data.nodes[0]!, other = data.nodes[1]!;
+    data.edges = Array.from({ length: 100 }, (_, n) => ({
+      source: n < 50 ? other.id : node.id, target: n < 50 ? node.id : other.id,
+      relation: "uses", path: "many.sql", line: n + 1,
+    }));
+    const selected = data.edges.at(-1)!;
+    const view = layoutGraph(indexGraph(data, false), "database", { type: "focus", id: node.id }, selected);
+    expect(view.wires.length).toBeLessThanOrEqual(36);
+    expect(view.wires.some((w) => w.edges.includes(selected) && w.from.central)).toBe(true);
+  });
+  it.each(["wiki", "database"] as const)("keeps all 6,000 %s nodes indexed and only draws received relationships", (kind) => {
+    const data = largeGraph(kind);
+    const index = indexGraph(data, false);
+    expect(index.byId.size).toBe(6000);
+    expect(index.edges).toHaveLength(12000);
+    const overview = layoutGraph(index, kind, { type: "overview" });
+    expect(overview.marks.length).toBeLessThanOrEqual(42);
+    expect(overview.wires.length).toBeLessThanOrEqual(36);
+    const originals = new Set(data.edges);
+    for (const wire of overview.wires) for (const edge of wire.edges) {
+      expect(originals.has(edge)).toBe(true);
+      expect(wire.from.group?.id ?? wire.from.node?.id).toBe(wire.bundled ? index.groupOf.get(edge.source) : edge.source);
+      expect(wire.to.group?.id ?? wire.to.node?.id).toBe(wire.bundled ? index.groupOf.get(edge.target) : edge.target);
+    }
+    const last = index.nodes.at(-1)!;
+    const focus = layoutGraph(index, kind, { type: "focus", id: last.id });
+    expect(focus.marks.find((m) => m.central)?.node).toBe(last);
+    expect(focus.wires.every((w) => w.edges.every((e) => e.source === last.id || e.target === last.id))).toBe(true);
+  });
+});
