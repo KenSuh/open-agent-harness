@@ -19,14 +19,16 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project and follow the first setup. See what the project is ready for, who is working on each change and which checks have evidence.
 
-**Download OAH Desktop v1.7.11**
+**Download OAH Desktop v1.7.12**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/OAH_1.7.11_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/OAH_1.7.11_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
-[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/SHA256SUMS) · [Source CLI](#source-cli)
+<a name="skills-plugins-and-github-trending-in-v171"></a>
+
+[Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.12) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-en.jpg">
@@ -35,101 +37,32 @@
 
 [Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.7.11 screenshots of an example workspace.
 
-## Desktop workflow in v1.7.11
+## What's new in v1.7.12
 
-- **First setup** leads from a project folder to agent sign-in, a preview of the rule changes and the preparation result. **Next Step** shows the project's current status and the next action.
-- **Wiki** shows which imported notes were saved or reused and which documents were left out. **Working** shows which paths each agent session has reserved and the files up to two links away. **Verification** gathers each gate's recorded result and evidence.
-- **Jev** can apply a project's approved features automatically on this device. **Antigravity** shows the CLI sign-in result when available. **OpenCode** shows saved provider connections and when a check is needed.
-- OAH has a new app icon and illustrated launch and farewell screens. The quit prompt summarizes active sessions and recorded checks when their status is available. [Full v1.7.11 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11)
+- Open the **Wiki graph** and **Database map** in separate windows from the project header. Search notes and SQL relationships and inspect the evidence behind a connection.
+- **Wiki** and **Impact Map** have shorter descriptions and illustrated help. **Settings** groups controls under General, Jev, and Gemini connection.
+- Desktop restores the last project more reliably and uses short fades when opening and closing. On macOS, `Cmd+Q` opens OAH's quit confirmation. Leases and evidence gates show the last known results while refreshing.
+
+<a name="release-history"></a>
+<a name="desktop-workflow-in-v1711"></a>
+
+[Earlier release highlights](docs/release-history.md) · [Upcoming updates](#upcoming-updates) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
 <details>
-<summary>See launch, quit and farewell</summary>
+<summary>Link to the archived v0.4.0 release notes</summary>
 
-[![OAH launch screen with the new artwork and progress as it reads agents and restores the example project.](docs/assets/desktop-v1.7.11/launch-en.jpg)](docs/assets/desktop-v1.7.11/launch-en.jpg)
-[![OAH quit confirmation showing the example project's work in progress before closing the window.](docs/assets/desktop-v1.7.11/quit-en.jpg)](docs/assets/desktop-v1.7.11/quit-en.jpg)
-[![OAH farewell screen with the new app icon and the number of active task markers.](docs/assets/desktop-v1.7.11/farewell-en.jpg)](docs/assets/desktop-v1.7.11/farewell-en.jpg)
+## New in v0.4.0
+
+See the [v0.4.0 release history](docs/release-history.md#new-in-v040) for the original features and the historical `OAH_SKILLS_BUDGET_EXCEEDED` error. See the [current admission rules](docs/skills-and-capabilities.md#ordinary-work-and-managed-admission) for today's behavior.
 
 </details>
-
-## Bridge on Gemini in v1.7.10
-
-In OAH Desktop, open **Settings → Bridge on Gemini** and turn the switch on. OAH installs stable Chrome when missing on macOS or Windows, opens Gemini for sign-in on a new install, and opens `chrome://inspect/#remote-debugging` when needed. Enable remote debugging and choose **Allow** in Chrome's own window. OAH checks Gemini sign-in without sending a question.
-
-OAH Desktop and eligible local sessions share the approved connection while it stays open. If Chrome restarts or the connection drops, use **Check sign-in again** in Bridge settings and approve the new connection in Chrome.
-
-Use Node.js 22 or newer and a compatible [Bridge on Gemini checkout](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013). OAH checks for a copy in `~/Projects/bridge-on-gemini` and `~/bridge-on-gemini`. If the copy is elsewhere, enter its folder when prompted.
-
-The bridge commands use the native CLI installed by OAH Desktop at `~/.oah/bin/oah` on macOS or `%USERPROFILE%\.oah\bin\oah.exe` on Windows. Use the equivalent path under `OAH_HOME` if you set it. In an interactive terminal, run that executable with `bridge on`, `bridge setup --check`, `bridge setup --status`, or `bridge off`.
-
-Restart or reload agy, Claude Code and Codex after changing their registrations. OAH registers `oah-gemini-planner`. If a separate `bridge` skill already exists, OAH adds `/oah-bridge` (or `$oah-bridge` in Codex).
-
-The default is off. When on, agents in verified local macOS and Windows terminals can ask Gemini Web for design, exploration or diagnosis help automatically. `/bridge` and Codex's `$bridge` also work in authorized sessions. Gemini receives only the question text. The bridge refuses known sensitive paths and credentials, including in links. Gemini's output is advisory.
-
-OAH Desktop and eligible agent sessions share one approved Chrome connection. When Chrome disconnects, choose **Check sign-in again** in OAH Desktop or run `bridge setup --check` from a verified local terminal. Approved background workers use the existing connection and report when it needs attention.
-
-To allow local workers or unattended CLI use, finish Chrome setup and run `bridge workers allow` with the native CLI from your project in a regular local terminal. For example, launch Claude with `"$HOME/.oah/bin/oah" bridge run claude -- -p "Summarize the public design choices"` on macOS. The command also accepts `codex` and `agy`.
-
-For local Orca CLI workers, set the agent's custom command in **Orca → Settings → Agents** to the quoted absolute path of the native CLI followed by `bridge run claude --`. Substitute the agent name as needed. The bridge recognizes supported local interactive and print/exec invocations, such as Claude Code `--print`, Codex `exec`, and Antigravity `-p` with a phrase as the prompt. It starts other modes with bridge access disabled. Approved launches register the selected Claude Code or Codex profile under your home. A project permission covers registered Git worktrees or a standalone folder. Use `bridge workers status` to see permission and the registered CLI path, and `bridge workers revoke` to withdraw permission. The Desktop switch applies to every profile managed by the bridge.
-
-Worker access applies to the agent started directly by the native CLI. Use a native provider installation on `PATH` if an npm launcher starts the provider as a separate process. An agent's subprocesses need their own approved launch. If the selected Claude Code or Antigravity profile has remote control enabled at startup, turn it off there and restart the worker to use the local bridge.
-
-## Bundled toolkit and wiki search in v1.7.8
-
-- New semantic wiki indexes default to `bge-m3:latest` in Ollama. Existing Qwen3 indexes keep their model so they can still be searched and rebuilt.
-- Updated the bundled Orca CLI, orchestration, TypeSafe and skill-creator skills and the Matt Pocock, Ponytail and Humanize Korean plugins. The Context7 template uses 4.9.7. See the [toolkit catalog](docs/toolkit.md#bundled-skills-vendored-under-skills).
-
-## One-click project tools in v1.7.7
-
-- **Wiki** next to the project name opens the wiki index. If there is no index yet, OAH opens the existing search or setup view.
-- **Impact Map** opens the selected project's explorer. Search for a file, table or routine and load additional relationships as needed.
-- The title bar wraps at narrower window widths so the project name and both shortcuts stay visible.
-
-## Desktop updates in v1.7.4
-
-- **Plugin Management** refreshes the selected Claude Code marketplace before updating a plugin and checks the installed revision.
-- **Skill Management** lets you review and apply updates to OAH-managed user skills directly from the installed list.
-
-## Background wiki integration and Grilling in v1.7.3
-
-- In **Project Tools → Import existing documents**, select a folder or all results and start integration with a signed-in Claude Code installation. Progress shows the analyzed and saved counts. OAH organizes the documents into linked wiki notes and can use Jev when configured and approved. [Document integration](docs/concepts.md#the-project-wiki)
-- **Team Workflow** uses Grilling one question at a time when starting or resuming a project design interview.
-
-## Project preparation and task skills in v1.7.2
-
-- Open a project in Desktop to prepare the wiki first and then build the Impact Map. Project Tools shows the current step and any action it needs. It reuses a wiki and map that are already ready.
-- Managed Claude and Codex tasks check fresh skill and plugin state. UI changes can select installed frontend and visual QA skills. The Python source CLI shows local plugin status with `oah capabilities show --engine claude` or `--engine codex`. [Skill selection and use records](docs/skills-and-capabilities.md)
-
-## Skills, plugins and GitHub Trending in v1.7.1
-
-- **Find Skills & Plugins** brings skill and plugin discovery together. Paste a repository link to see its skill folders and verified plugin choices. OAH shows an agent when it confirms an installed plugin or an available install from that exact repository. You can review each skill folder independently.
-- **Today's GitHub Trending** appears below search. OAH caches each result and makes at most one automatic request every 24 hours, including across restarts. **Refresh now** fetches immediately. Select a repository to open it in your browser. The page shows the last successful refresh and marks the list as stale if a refresh fails.
-- **Skill Management** lists standalone skill folders. **Plugin Management** uses the same seven agent choices and shows the status and actions each agent supports. Select **Codex** in **Plugin Management** to find Ponytail when it is installed as a Codex plugin.
-- Plugin actions require confirmation. Available actions depend on the agent, the plugin and its scope. Follow the provider guidance shown in OAH for operations the agent handles in its own interface.
-
-## Agent checks and updates in v1.7.0
-
-- In **Agents**, select Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Antigravity, or Cursor. Open the capability table and choose **Check** on a row or **Check all 8 on this computer**. OAH reports the result beside each capability and gives a reason when the check cannot run.
-- Choose **Install** for a missing agent when OAH supports an installation method. For an installed agent, check for updates and choose **Update** when a newer version is available. OAH checks the installed version after the operation.
-- Open the model controls to fetch the available models. Choose a model and confirm the save when OAH can write the agent's model setting.
-
-## Jev fixes in v1.6.2
-
-- Save the API key once in Desktop Settings. The same key can serve Impact Map ordering, skill ordering, difficulty advice, and model choice after you approve each use for the project.
-- The connection check and CLI explain when the key is missing, the key store is unavailable, or a feature needs approval. [Jev setup and approval](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
-
-## Fixes in v1.6.1
-
-- **Windows console pop-ups.** Background agent checks and project commands run without opening extra console windows.
-- **Older Git on Windows.** If OAH detects Git below 2.31, it shows the installed and required versions. OAH closes when you dismiss the warning.
-
-[Full v1.6.1 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.1)
 
 ## Install
 
 ### Desktop app
 
 The DMG supports Apple silicon Macs running macOS 13 or later. The NSIS installer supports Windows 11 x64.
-Get the installer and `SHA256SUMS` from the [v1.7.11 downloads](#open-agent-harness-oah). Check the downloaded
+Get the installer and `SHA256SUMS` from the [v1.7.12 downloads](#open-agent-harness-oah). Check the downloaded
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
@@ -289,18 +222,18 @@ For search by technology and toolkit management, use the [Python source CLI](#in
 Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
 The installers check prerequisites and ask before installing missing tools.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
+- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
+- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
 
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/open-agent-harness-v1.7.11.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/open-agent-harness-v1.7.11.zip),
+You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/open-agent-harness-v1.7.12.tar.gz)
+or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/open-agent-harness-v1.7.12.zip),
 then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.7.11
+oah 1.7.12
 ```
 
 ### Alternative: initialize a separate project with the source CLI
@@ -418,35 +351,6 @@ project's main branch. The [CLI walkthrough](docs/how-it-works.md) shows the und
 Start or resume a [guided design conversation](docs/skills-and-capabilities.md#guided-design) in your chosen agent
 with the Python source CLI.
 
-## Release history
-
-<details>
-<summary>v0.4.0 release details</summary>
-
-## New in v0.4.0
-
-The [v0.4.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v0.4.0) introduced the features
-below before the v1.0.0 desktop app. [Upgrade notes for v0.4.0](docs/upgrade.md#7-from-030-to-040)
-
-- **Designs you keep.** `oah design` introduced numbered design revisions and acceptance records in the project
-  wiki. `oah packet new --design` bound each task to an accepted revision and taught the task loop to check that
-  binding. [Designs](docs/concepts.md#designs)
-- **Sources you can check.** `oah sources` added verified snapshots of public design sources with version and
-  license evidence, and checks when upstream moves. [Design sources](docs/design-sources.md)
-- **Nine design stages and reviewed skills.** `oah design coverage` showed open checks and what needed a
-  re-check. The release added `oah skills find --design`, pinned skill reviews and selections linked to a design
-  or a task.
-- **Native subagents and tool routes.** `oah call ... --launcher native` introduced checked briefs the lead could
-  hand to a native subagent. The `oah capabilities` commands added inspection, tool routing and relay records.
-  Managed delivery and `oah skills find --task` required a qualified host profile. The release shipped without
-  one, so those operations stopped with `OAH_SKILLS_BUDGET_EXCEEDED(target-capacity-unknown)` before sending
-  anything. [Ordinary-work admission](docs/skills-and-capabilities.md#ordinary-work-and-managed-admission)
-- **Safer reviews, Jev calls and landing.** v0.4.0 added Codex version pinning, a cooldown after repeated Jev
-  errors and an exact-HEAD CI check for deferred gates. It also moved temporary review and evaluation files
-  under a private scratch directory. [Scratch folders](docs/concepts.md#scratch-folders)
-
-</details>
-
 ## Roadmap
 
 Plans can change as the tools change. See the [project plan](docs/PLAN.md) and [release history](https://github.com/KenSuh/open-agent-harness/releases).
@@ -455,7 +359,27 @@ Plans can change as the tools change. See the [project plan](docs/PLAN.md) and [
 
 [Guided design](docs/skills-and-capabilities.md#guided-design)
 
-### Planned work
+### Upcoming updates
+
+<a name="planned-work"></a>
+
+#### Gradual Rust migration
+
+The existing Cargo workspace includes the shared Rust library `oah-core` and the native `oah-cli`. Native commands include `doctor`, `sections`, `rules`, and selected `skills` operations. The full source CLI still runs on Python. Tauri Desktop bundles the native CLI alongside a Python project-tools runner frozen with a pinned build toolchain.
+
+We plan to move commands to Rust in small groups while preserving their behavior. Commands still in Python will have a fallback during the transition.
+
+<details>
+<summary>Migration steps and open decisions</summary>
+
+1. **Record current behavior.** Review and pin the migration and review tools to full commit SHAs. Inventory Python dependencies and tests, and map the CLI entry point and Python fallback onto `oah-cli`. Use isolated synthetic fixtures, a controlled clock where supported, and secret scans. Record stdout, stderr, exit codes, and filesystem side effects. Keep `.oah/config.toml`, packet and lease records, error codes, and commit trailers compatible. [rust-anything](https://github.com/erkamyaman/rust-anything/tree/f30047fe935e2aabc672bab1b582740322364b7c) · [BeautifulRust](https://github.com/morganlinton/BeautifulRust)
+2. **Port one command family at a time.** Verify configuration handling in `oah-core` and the native `doctor`, `sections`, and `rules` commands. Fill the gaps in `skills` and unify how the bundled `oah` is installed on `PATH`. Wire each group into the CLI, replay recorded behavior, and require 100% agreement on those cases. Check formatting, Clippy, stubs, and unsafe Rust usage. Test terminal interaction, worktree operations, and adapters directly, and require independent Rust review.
+3. **Migrate the core workflow in order.** Move leases and scope, intent and packets, Impact Map, Evidence Gates, Review and `oah land --check`, then Wiki. Check for drift from Python behavior along the way. Publish local state atomically and have Tauri watch the files so CLI activity appears live in Desktop and `NEEDS_DECISION` can trigger an OS notification. Keep external AI and search tools behind adapters.
+4. **Prove the cutover before removing Python.** Once command behavior and side effects match and no commands use the fallback, verify clean installs on Apple silicon macOS and Windows 11 x64. Install the bundled `oah` on `PATH` and run native `doctor`, `gates check`, and `land --check` on systems without Python or `uv`. Check installer and updater safety, macOS signing and notarization, Windows executable locks, and detection of older Python CLI entries on `PATH`.
+
+The design review will decide how Cargo exposes the CLI entry point, whether to use system Git or read-only `gix`, which Rust coding and error rules OAH will follow, whether local state uses JSON/JSONL or SQLite WAL, and the first migration packet's scope and lease boundaries.
+
+</details>
 
 Open proposals cover project-specific stack suggestions, refreshing registered sources when work resumes,
 and tracking which task instructions, reviews and wiki records are affected when an accepted design changes.

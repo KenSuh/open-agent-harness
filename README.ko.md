@@ -19,14 +19,16 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성하세요.** Git 프로젝트를 열고 첫 설정을 따라가면 프로젝트 준비 상태, 에이전트별 작업 범위, 증거가 남은 검사를 한곳에서 확인할 수 있습니다.
 
-**OAH 데스크톱 v1.7.11 다운로드**
+**OAH 데스크톱 v1.7.12 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/OAH_1.7.11_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/OAH_1.7.11_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/SHA256SUMS) · [소스 CLI](#소스-cli)
+<a name="v171-스킬플러그인과-github-인기-저장소"></a>
+
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.12) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-ko.jpg">
@@ -35,101 +37,32 @@
 
 예제 프로젝트를 연 OAH 데스크톱 v1.7.11 화면을 보며 따라 할 수 있습니다. [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)
 
-## v1.7.11 데스크톱 작업 흐름
+## v1.7.12의 새 기능
 
-- **첫 설정**에서 폴더를 열고 에이전트의 로그인 상태와 적용할 규칙을 확인하세요. 준비 결과를 확인한 뒤 **다음 할 일**에서 필요한 작업을 바로 열 수 있습니다.
-- **위키**는 통합한 문서, 새로 저장하거나 재사용한 노트와 선택에서 빠진 문서를 보여 줍니다. **작업 중**은 에이전트별 리스와 1차·2차 영향을 보여 주고, **검증**은 각 검사의 결과와 증거를 모아 보여 줍니다.
-- **Jev 자동 사용**을 켜면 이 기기에서 프로젝트에 승인된 기능을 이어서 쓸 수 있습니다. **Antigravity**는 CLI에서 확인한 로그인 상태를 보여 주며, **OpenCode**는 저장된 연결과 확인이 필요한 경우를 표시합니다.
-- 새 OAH 앱 아이콘과 시작·작별 화면을 적용했습니다. 종료 확인에서는 읽을 수 있는 진행 중 세션과 검증 상태를 요약합니다. [v1.7.11 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11)
+- 프로젝트 상단에서 **위키 그래프**와 **DB 연결 지도**를 각각 새 창으로 엽니다. 노트와 SQL 관계를 검색하고 각 연결의 근거를 확인할 수 있습니다.
+- **위키**와 **영향 지도**의 설명을 줄이고 그림 안내를 추가했습니다. **설정**은 일반, Jev, Gemini 연결 탭으로 나뉩니다.
+- 마지막 프로젝트 복원 기능을 개선하고, 앱을 열고 닫을 때 화면이 부드럽게 전환됩니다. macOS에서 `Cmd+Q`를 누르면 OAH의 종료 확인 창이 열립니다. 작업 리스와 증거 게이트는 갱신하는 동안 마지막으로 확인한 결과를 표시합니다.
+
+<a name="릴리스-기록"></a>
+<a name="v1711-데스크톱-작업-흐름"></a>
+
+[이전 릴리스 주요 변경 사항](docs/ko/release-history.md) · [업데이트 예정](#업데이트-예정) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
 <details>
-<summary>시작·종료 확인·작별 화면 보기</summary>
+<summary>v0.4.0 릴리스 기록 링크</summary>
 
-[![새 이미지와 함께 에이전트 확인 및 최근 프로젝트 열기 진행 상태를 보여 주는 OAH 시작 화면.](docs/assets/desktop-v1.7.11/launch-ko.jpg)](docs/assets/desktop-v1.7.11/launch-ko.jpg)
-[![창을 닫기 전에 예제 프로젝트의 작업 상태를 보여 주는 OAH 종료 확인.](docs/assets/desktop-v1.7.11/quit-ko.jpg)](docs/assets/desktop-v1.7.11/quit-ko.jpg)
-[![새 OAH 앱 아이콘과 진행 중인 작업 표시 개수를 보여 주는 작별 화면.](docs/assets/desktop-v1.7.11/farewell-ko.jpg)](docs/assets/desktop-v1.7.11/farewell-ko.jpg)
+## v0.4.0의 새 기능
+
+당시 추가된 기능과 `OAH_SKILLS_BUDGET_EXCEEDED` 오류는 [v0.4.0 릴리스 기록](docs/ko/release-history.md#v040의-새-기능)에서 확인할 수 있습니다. 현재 규칙은 [일반 작업과 관리 입장](docs/ko/skills-and-capabilities.md#일반-작업과-관리-입장)을 참고하세요.
 
 </details>
-
-## v1.7.10 Bridge on Gemini
-
-OAH 데스크톱의 **설정 → Bridge on Gemini**에서 스위치를 켜세요. macOS나 Windows에 Chrome이 없으면 OAH가 정식판을 설치하고 Gemini 로그인 페이지를 엽니다. 디버깅 설정이 필요하면 `chrome://inspect/#remote-debugging`을 엽니다. Chrome에서 원격 디버깅을 켜고 연결 창에서 **허용**을 누르세요. OAH는 질문을 보내지 않고 Gemini 로그인 여부를 확인합니다.
-
-OAH 데스크톱과 사용 권한이 있는 로컬 세션은 승인된 연결이 유지되는 동안 그 연결을 공유합니다. Chrome을 다시 시작했거나 연결이 끊겼다면 Bridge 설정에서 **로그인 다시 확인**을 누른 뒤 Chrome에서 새 연결을 승인하세요.
-
-Node.js 22 이상과 호환되는 [Bridge on Gemini 설치본](https://github.com/xodn-sell/bridge-on-gemini/tree/8ecf68f2979ca20fdef6c22729e81d5fd9f87013)이 필요합니다. OAH는 `~/Projects/bridge-on-gemini`와 `~/bridge-on-gemini`에서 설치본을 찾습니다. 다른 위치에 있다면 설치 폴더를 입력하세요.
-
-브릿지 명령은 OAH 데스크톱이 설치한 네이티브 CLI를 사용합니다. 기본 경로는 macOS의 `~/.oah/bin/oah`와 Windows의 `%USERPROFILE%\.oah\bin\oah.exe`입니다. `OAH_HOME`을 따로 지정했다면 그곳의 실행 파일을 사용하세요. 대화형 터미널에서 실행 파일 뒤에 `bridge on`, `bridge setup --check`, `bridge setup --status`, `bridge off`를 붙여 각각 켜기, 로그인 확인, 상태 확인, 끄기를 실행할 수 있습니다.
-
-등록을 바꿨다면 agy, Claude Code, Codex 세션을 다시 열거나 새로고침하세요. OAH는 `oah-gemini-planner`를 등록합니다. 별도로 설치한 `bridge` 스킬이 있으면 OAH 스킬은 `/oah-bridge`(Codex는 `$oah-bridge`)로 등록됩니다.
-
-기본값은 OFF입니다. ON이면 확인된 macOS·Windows 로컬 터미널의 에이전트가 설계·탐색·원인 분석에 필요할 때 Gemini 웹에 자동으로 물어볼 수 있습니다. 허용된 세션에서는 `/bridge`와 Codex의 `$bridge`로 직접 요청할 수도 있습니다. Gemini에는 질문 텍스트만 보내며, 링크 안의 패턴을 포함해 알려진 민감 경로와 자격 증명은 거절합니다. Gemini 답변은 참고 자료로 사용합니다.
-
-OAH 데스크톱과 사용 권한이 있는 에이전트 세션은 승인된 Chrome 연결을 공유합니다. 연결이 끊기면 OAH 데스크톱에서 **로그인 다시 확인**을 누르거나 확인된 로컬 터미널에서 `bridge setup --check`를 실행하세요. 승인된 백그라운드 워커는 기존 연결을 사용하고 재연결이 필요하면 알려줍니다.
-
-로컬 워커나 무인 CLI에서 사용하려면 Chrome 설정을 마친 뒤 일반 로컬 터미널의 프로젝트 폴더에서 네이티브 CLI로 `bridge workers allow`를 실행하세요. macOS에서는 예를 들어 `"$HOME/.oah/bin/oah" bridge run claude -- -p "공개된 설계 선택지를 정리해줘"`로 시작합니다. `codex`와 `agy`도 같은 방식으로 실행할 수 있습니다.
-
-로컬 Orca CLI 워커에서는 **Orca → 설정 → Agents**의 사용자 지정 명령에 따옴표로 감싼 네이티브 CLI 절대 경로와 `bridge run claude --`를 지정하고, 필요에 따라 에이전트 이름을 바꿉니다. 브릿지는 지원되는 로컬 대화형 세션과 Claude Code `--print`, Codex `exec`, Antigravity `-p`처럼 문장으로 요청하는 로컬 실행에 적용됩니다. 다른 모드는 브릿지 접근을 끈 상태로 실행합니다. 승인된 실행에서는 홈 디렉터리 안의 Claude Code 또는 Codex 프로필을 등록합니다. 승인은 프로젝트에 등록된 Git 워크트리 또는 독립 폴더에 적용됩니다. `bridge workers status`로 승인 상태와 등록된 CLI 경로를 확인하고 `bridge workers revoke`로 철회할 수 있습니다. 데스크톱 스위치는 브릿지가 관리하는 모든 프로필에 적용됩니다.
-
-워커 권한은 네이티브 CLI가 직접 시작한 에이전트에 적용됩니다. npm 런처가 에이전트를 별도 프로세스로 띄우는 설치 방식이라면 `PATH`에 네이티브 에이전트 실행 파일이 있는 설치판을 사용하세요. 에이전트가 실행하는 하위 프로세스에는 별도의 승인된 실행이 필요합니다. 선택한 Claude Code 또는 Antigravity 프로필의 시작 시 원격 제어가 켜져 있으면 해당 설정을 끄고 워커를 다시 시작하세요.
-
-## v1.7.8 기본 툴킷과 위키 검색
-
-- 새 위키의 의미 검색 색인은 Ollama의 `bge-m3:latest`를 기본으로 사용합니다. 기존 Qwen3 색인은 같은 모델로 계속 검색하고 다시 만들 수 있습니다.
-- 기본 제공 Orca CLI·오케스트레이션·TypeSafe·skill-creator 스킬과 Matt Pocock·Ponytail·Humanize Korean 플러그인의 버전을 갱신했습니다. Context7 템플릿은 4.9.7을 사용합니다. [툴킷 카탈로그](docs/ko/toolkit.md)에서 각 버전을 확인할 수 있습니다.
-
-## v1.7.7 프로젝트 위키와 영향 지도 바로가기
-
-- 프로젝트 이름 옆의 **위키**를 누르면 목차 노트가 열립니다. 목차가 없으면 위키 검색 또는 준비 화면이 열립니다.
-- **영향 지도**를 누르면 선택한 프로젝트의 탐색기가 열립니다. 파일, 테이블, 루틴을 찾아 연결 관계를 더 불러올 수 있습니다.
-- 창이 좁으면 제목 줄이 여러 줄로 나뉘어 프로젝트 이름과 두 바로가기를 볼 수 있습니다.
-
-## v1.7.4 데스크톱 업데이트
-
-- **플러그인 관리**에서 Claude Code 플러그인을 업데이트하면 선택한 마켓플레이스를 새로 고치고 실제 설치 버전을 확인합니다.
-- **스킬 관리**에서 OAH가 설치한 사용자 스킬의 새 버전을 검토하고 바로 적용할 수 있습니다.
-
-## v1.7.3 기존 문서의 위키 통합과 Grilling
-
-- **프로젝트 도구 → 기존 문서 통합**에서 폴더 범위를 정하거나 찾은 문서를 전체 선택할 수 있습니다. 로그인된 Claude Code로 통합을 시작하면 분석과 저장 진척도가 표시됩니다. OAH는 문서를 링크가 달린 위키 노트로 정리하고, 설정과 승인이 있는 경우 Jev를 사용합니다. [기존 문서 통합](docs/ko/concepts.md#프로젝트-위키)
-- **팀워크플로우**에서 문답형 설계를 시작하거나 이어갈 때 Grilling을 적용해 한 번에 한 질문씩 진행합니다.
-
-## v1.7.2 프로젝트 준비 및 작업 스킬
-
-- 데스크톱에서 프로젝트를 열면 위키를 먼저 준비하고 영향 지도를 만듭니다. **프로젝트 도구**에서 진행 상태와 필요한 조치를 확인할 수 있습니다. 이미 준비된 위키와 영향 지도는 그대로 이어서 사용합니다.
-- OAH가 시작하는 Claude와 Codex 작업은 최신 스킬·플러그인 상태를 읽습니다. UI 작업은 설치된 프런트엔드와 시각 QA 스킬을 고를 수 있습니다. Python 소스 CLI의 `oah capabilities show --engine claude` 또는 `--engine codex`로 플러그인 상태를 봅니다. [스킬 선택과 사용 기록](docs/ko/skills-and-capabilities.md)
-
-## v1.7.1 스킬·플러그인과 GitHub 인기 저장소
-
-- **스킬/플러그인 찾기**에 저장소 링크를 붙여 넣으면 스킬 폴더와 확인된 플러그인 선택지가 표시됩니다. 해당 저장소의 플러그인이 설치돼 있거나 설치할 수 있는 에이전트만 선택지에 나타납니다. 스킬 폴더는 하나씩 골라 검토할 수 있습니다.
-- 검색 아래에 **오늘의 GitHub 인기 저장소**가 표시됩니다. 앱을 다시 열어도 자동 요청은 24시간에 최대 한 번입니다. **지금 새로 고침**은 즉시 조회하고, 저장소를 누르면 브라우저에서 엽니다. 마지막 갱신 시각을 표시하고 새로고침에 실패하면 마지막 목록을 유지합니다.
-- **스킬 관리**와 **플러그인 관리**에서 같은 일곱 에이전트를 고를 수 있습니다. Codex 플러그인으로 설치한 Ponytail은 **플러그인 관리 → Codex**에서 확인할 수 있습니다.
-- 플러그인 변경은 확인을 거친 뒤 적용합니다. 제공하는 작업은 에이전트, 플러그인과 설치 범위에 따라 다릅니다. 에이전트에서 직접 처리해야 하는 작업은 OAH가 해당 경로를 안내합니다.
-
-## v1.7.0 에이전트 확인 및 업데이트
-
-- **에이전트**에서 Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Antigravity, Cursor 중 하나를 고릅니다. 기능 표에서 항목별 **확인** 또는 **이 컴퓨터에서 8개 모두 확인**을 누르면 해당 기능의 결과와 확인할 수 없는 이유가 표시됩니다.
-- 설치 방법을 지원하는 에이전트는 **설치**를 눌러 설치할 수 있습니다. 설치된 에이전트는 새 버전이 있을 때 **업데이트**를 선택할 수 있고, 완료 후 실제 설치 버전을 확인합니다.
-- 모델 목록을 불러온 뒤 원하는 모델을 고릅니다. OAH에서 모델 설정을 지원하는 에이전트는 저장 결과를 화면에서 확인할 수 있습니다.
-
-## v1.6.2 Jev 수정 사항
-
-- 데스크톱 설정에서 API 키를 한 번 저장한다. 프로젝트마다 승인한 영향 지도 순서, 스킬 순서, 난이도 조언, 모델 선택에 같은 키를 쓸 수 있다.
-- 연결 확인과 CLI에서 키 없음, 키 저장소 사용 불가, 기능 승인 필요를 구분해 안내한다. [Jev 설정 및 승인](docs/ko/keys.md#키만으로는-재정렬기가-켜지지-않는다)
-
-## v1.6.1 수정 사항
-
-- **Windows 콘솔 창.** 백그라운드에서 에이전트를 확인하거나 프로젝트 명령을 실행할 때 별도의 콘솔 창이 열리지 않습니다.
-- **Windows의 구버전 Git.** Git 2.31 미만이 감지되면 현재 버전과 필요한 버전을 안내합니다. 경고창을 닫으면 OAH가 종료됩니다.
-
-[v1.6.1 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.6.1)
 
 ## 설치
 
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.7.11 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.7.12 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
@@ -281,18 +214,18 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/open-agent-harness-v1.7.11.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/open-agent-harness-v1.7.11.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/open-agent-harness-v1.7.12.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/open-agent-harness-v1.7.12.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.7.11
+oah 1.7.12
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기
@@ -408,33 +341,6 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 선택한 에이전트에서 Python 소스 CLI를 사용해 [안내형 설계 대화](docs/ko/skills-and-capabilities.md#안내형-설계)를
 시작하거나 이어갈 수 있다.
 
-## 릴리스 기록
-
-<details>
-<summary>v0.4.0 릴리스 상세 보기</summary>
-
-## v0.4.0의 새 기능
-
-데스크톱 앱이 나온 v1.0.0에 앞서 [v0.4.0 릴리스](https://github.com/KenSuh/open-agent-harness/releases/tag/v0.4.0)에는
-아래 기능이 추가됐다. [v0.4.0 업그레이드 안내](docs/ko/upgrade.md#7-030에서-040으로)
-
-- **설계 기록.** `oah design`은 번호를 매긴 설계 리비전과 승인 기록을 프로젝트 위키에 남겼다.
-  `oah packet new --design`은 작업을 승인된 리비전에 연결하고 작업 중에 그 연결을 검사하도록 했다. [설계](docs/ko/concepts.md#설계)
-- **확인할 수 있는 출처.** `oah sources`로 설계에 쓰인 공개 출처의 버전과 라이선스를 검증해 스냅샷을 남기고,
-  원본이 바뀌었는지 확인할 수 있게 됐다. [설계 출처](docs/ko/design-sources.md)
-- **아홉 설계 단계와 검토한 스킬.** `oah design coverage`는 남은 검사와 다시 확인할 검사를 보여 줬다.
-  `oah skills find --design`, 스킬을 특정 커밋에 고정하는 검토, 설계나 작업에 맞춰 스킬을 고르는 기능이 추가됐다.
-- **네이티브 하위 에이전트와 도구 경로.** `oah call ... --launcher native`는 검사를 마친 작업 지시를 리드가
-  네이티브 하위 에이전트에게 넘길 수 있게 했다. `oah capabilities`에는 도구 확인, 경로 설정과 중계 기록이 추가됐다.
-  관리형 스킬 전달과 `oah skills find --task`에는 검증된 호스트 프로필이 필요했다. v0.4.0에 그런 프로필이
-  포함되지 않아 아무것도 보내기 전에 `OAH_SKILLS_BUDGET_EXCEEDED(target-capacity-unknown)`로 멈췄다.
-  [일반 작업과 관리 입장](docs/ko/skills-and-capabilities.md#일반-작업과-관리-입장)
-- **리뷰, Jev 호출과 반영 검사.** v0.4.0은 Codex 버전 고정, Jev 오류가 반복된 뒤 쉬는 시간, CI에 맡긴 게이트에
-  대한 정확한 HEAD 검사를 추가했다. 리뷰와 평가의 임시 파일은 사용자 전용 폴더로 옮겼다.
-  [임시 작업 폴더](docs/ko/concepts.md#임시-작업-폴더)
-
-</details>
-
 ## 로드맵
 
 도구가 바뀌면 계획도 바뀔 수 있다. [프로젝트 계획](docs/ko/PLAN.md)과 [릴리스 이력](https://github.com/KenSuh/open-agent-harness/releases)을 참고한다.
@@ -443,7 +349,27 @@ v1.7.0에는 워커에게 스킬을 전달하는 데 필요한 검증된 호스�
 
 [안내형 설계](docs/ko/skills-and-capabilities.md#안내형-설계)
 
-### 예정 작업
+### 업데이트 예정
+
+<a name="예정-작업"></a>
+
+#### Rust로 단계적 전환
+
+Cargo 워크스페이스에는 공용 Rust 라이브러리 `oah-core`와 네이티브 CLI인 `oah-cli`가 있습니다. 네이티브 CLI는 `doctor`, `sections`, `rules`, `skills`의 일부 명령 등을 지원합니다. 전체 소스 CLI는 아직 Python으로 동작합니다. Tauri로 만든 데스크톱 앱에는 네이티브 CLI와 함께, 빌드 도구 버전을 고정해 실행 파일로 만든 Python 프로젝트 도구 실행기가 들어 있습니다.
+
+명령을 작은 묶음으로 나눠 기존 동작을 유지하면서 Rust로 옮길 계획입니다. 전환 기간에는 아직 옮기지 않은 명령을 Python으로 실행할 수 있게 합니다.
+
+<details>
+<summary>전환 단계와 설계에서 결정할 사항</summary>
+
+1. **현재 동작을 기록합니다.** 이식·검토 도구를 검토하고 전체 커밋 SHA로 고정합니다. Python 의존성과 테스트를 정리하고 `oah-cli`에 명령 진입점과 Python 대체 실행 경로를 설계합니다. 격리된 가상 테스트 데이터와 비밀 정보 스캔을 사용하고, 가능한 곳에서는 테스트 시간을 고정합니다. 표준 출력, 표준 오류, 종료 코드와 파일 변경을 기록합니다. `.oah/config.toml`, 패킷과 리스 기록, 오류 코드, 커밋 트레일러의 호환성을 유지합니다. [rust-anything](https://github.com/erkamyaman/rust-anything/tree/f30047fe935e2aabc672bab1b582740322364b7c) · [BeautifulRust](https://github.com/morganlinton/BeautifulRust)
+2. **한 번에 한 종류의 명령을 옮깁니다.** `oah-core`의 설정 처리와 네이티브 명령 `doctor`, `sections`, `rules`를 검증합니다. `skills`의 빠진 기능을 채우고 번들에 포함된 `oah`를 `PATH`에 설치하는 방식을 통일합니다. 각 명령 묶음을 연결하고 기록한 사례를 재실행해 결과가 100% 일치해야 다음 단계로 넘어갑니다. 포맷 검사와 Clippy를 실행하고, 임시 구현과 `unsafe` 오용을 확인합니다. 터미널 상호작용, 워크트리 작업, 어댑터를 직접 테스트하고 독립적인 Rust 리뷰를 받습니다.
+3. **핵심 작업 흐름을 순서대로 옮깁니다.** 리스와 작업 범위, 의도와 패킷, 영향 지도, 증거 게이트, 리뷰와 `oah land --check`, 위키 순서로 진행합니다. 전환 중에는 Python 동작과 차이가 생기는지 확인합니다. 로컬 상태를 원자적으로 갱신하고 Tauri가 파일 변경을 감시해 CLI 작업을 데스크톱에 실시간으로 보여 주며, `NEEDS_DECISION`은 OS 알림으로 알려 줄 수 있게 합니다. 외부 AI와 검색 도구는 어댑터를 통해 연결합니다.
+4. **Python을 제거하기 전에 전환을 검증합니다.** 명령의 동작과 파일 변경 결과가 일치하고 Python으로 실행하는 명령이 없어지면 Apple Silicon Mac과 Windows 11 x64에서 새로 설치해 검증합니다. 번들에 포함된 `oah`를 `PATH`에 설치하고 Python과 `uv`가 없는 환경에서 네이티브 `doctor`, `gates check`, `land --check`를 실행합니다. 설치와 업데이트의 안전성, macOS 서명과 공증, Windows 실행 파일 잠금 처리, `PATH`에 남은 이전 Python CLI 감지를 확인합니다.
+
+설계 검토에서 Cargo와 CLI 진입점을 연결하는 방식, 시스템 Git과 읽기 전용 `gix` 중 선택, OAH의 Rust 코딩·오류 처리 규칙, 로컬 상태 형식(JSON/JSONL 또는 SQLite WAL), 첫 전환 패킷의 작업 범위와 리스 경계를 결정할 예정입니다.
+
+</details>
 
 프로젝트에 맞는 기술 조합을 제안하고, 작업을 재개할 때 등록한 출처를 다시 확인하는 기능을 검토하고 있다.
 승인한 설계가 바뀌었을 때 영향을 받는 작업 지시, 리뷰와 위키 기록을 찾는 기능도 검토 중이다.
