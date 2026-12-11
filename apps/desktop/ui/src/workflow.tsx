@@ -925,7 +925,13 @@ type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { ki
  * button is pressed, and saved only after a preview of the exact changes is confirmed; a step this app cannot do yet
  * is described in the card's text and has no button.
  */
-export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, shortcut, onShortcutTaken }: {
+/** Which part of the project area a page shows. `all` is the single Project Tools page of earlier versions. */
+export type ToolsSection = "all" | "wiki" | "impact" | "tools";
+
+/** The page each card belongs to when the project area is split into pages. */
+const cardSection = (id: ProjectToolId): Exclude<ToolsSection, "all"> => (id === "wiki" ? "wiki" : id === "impact-map" ? "impact" : "tools");
+
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, shortcut, onShortcutTaken, section = "all", onShowSection }: {
   transport: Transport;
   projectId: string;
   /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
@@ -943,8 +949,17 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   /** A title-bar shortcut for this project, not yet taken. It only opens and focuses; nothing is written or built. */
   shortcut?: ProjectShortcut | null;
   onShortcutTaken?: () => void;
+  /**
+   * The part shown now. One mounted instance serves the Wiki, Impact Map and Project Tools pages, so open work (a
+   * wiki panel, a document integration, an explorer) stays as it is while another of these pages is shown.
+   */
+  section?: ToolsSection;
+  /** Asks the shell to show the page that holds open work, such as the wiki panel opened from a preparation step. */
+  onShowSection?: (section: Exclude<ToolsSection, "all">) => void;
 }) {
   const { locale, t, loose } = useI18n();
+  const split = section !== "all";
+  const shows = (part: Exclude<ToolsSection, "all">) => !split || section === part;
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
   const [announcement, setAnnouncement] = useState<Announcement>(null);
   const [saved, setSaved] = useState<{ projectId: string; tool: ProjectToolId; text: string } | null>(null);
@@ -1092,10 +1107,21 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     setIndexRequest(0);
     setMoreOpen(true);
     setWikiFor(projectId);
+    if (split) onShowSection?.("wiki");
   };
 
   /** Brings the open editor or wiki panel into view and moves keyboard focus into it. */
   const showOpenWork = () => {
+    const holder = editor ? cardSection(editor.tool) : wikiOpen ? "wiki" : null;
+    if (split && holder && holder !== section) {
+      // The open work is on another page of the project area: that page is shown, then focus moves into the work.
+      onShowSection?.(holder);
+      window.setTimeout(focusOpenWork, 0);
+      return;
+    }
+    focusOpenWork();
+  };
+  const focusOpenWork = () => {
     const panel = root.current?.querySelector<HTMLElement>(".tool-card[data-editing] .tool-settings");
     if (!panel) return;
     panel.scrollIntoView?.({ block: "start" });
@@ -1125,7 +1151,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   }, [shortcut]);
 
   useEffect(() => {
-    if (!landing || !moreOpen) return;
+    if (!landing || !(moreOpen || split)) return;
     if (landing === "open-work") {
       showOpenWork();
       setLanding(null);
@@ -1144,7 +1170,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
     target.scrollIntoView?.({ block: "start" });
     target.focus({ preventScroll: true });
-  }, [landing, moreOpen, tools]);
+  }, [landing, moreOpen, split, tools]);
 
   const toolName = (id: ProjectToolId) => loose(tools.value?.tools.find((tool) => tool.id === id)?.name ?? id);
   const announced = !announcement
@@ -1170,6 +1196,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
 
   return (
     <>
+    <div className="tools-part" data-part="preparation" hidden={!shows("tools")}>
     <ProjectPreparation
       setup={setup}
       runs={mapRuns}
@@ -1179,15 +1206,13 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       onPrepare={onPrepare}
       onOpenWiki={openWikiFromPrep}
     />
-    <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} onKeep={onKeepRun} />
-    <section className="project-tools" ref={root} aria-labelledby="project-tools-title">
-      <details
-        className="project-tools-more"
-        open={moreOpen}
-        onToggle={(event) => setMoreOpen(event.currentTarget.open)}
-      >
-      <summary>{t("More tools: wiki panel, settings, local index, Graphify and Jev")}</summary>
-      <div className="project-tools-head">
+    </div>
+    {split ? null : (
+      <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} onKeep={onKeepRun} />
+    )}
+    <section className="project-tools" ref={root} aria-labelledby="project-tools-title" data-tools-section={section}>
+      <MoreTools split={split} open={moreOpen} onToggle={setMoreOpen} summary={t("More tools: wiki panel, settings, local index, Graphify and Jev")}>
+      <div className="project-tools-head" hidden={!shows("tools")}>
         <h2 id="project-tools-title">{t("This project's tools")}</h2>
         {/* aria-disabled keeps keyboard focus on the button while a check runs. */}
         <button
@@ -1200,7 +1225,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
           {t("Check Again")}
         </button>
       </div>
-      <p className="muted">
+      <p className="muted" hidden={!shows("tools")}>
         {t("What this project has for its wiki, Impact Map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings changes, upgrades and copies are written only after you review the exact changes.")}
       </p>
       <p className="visually-hidden" role="status">
@@ -1240,6 +1265,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
       {tools.value ? (
         <div className="tool-cards" aria-busy={tools.checking}>
           {tools.value.tools.map((tool) => (
+            <CardSlot key={tool.id} split={split} hidden={!shows(cardSection(tool.id))}>
             <ToolCard
               key={tool.id}
               tool={tool}
@@ -1276,19 +1302,47 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
                 </>
               ) : null}
             </ToolCard>
+            </CardSlot>
           ))}
         </div>
       ) : tools.checking ? (
         <p className="muted">{t("Checking the project tools…")}</p>
       ) : null}
       {tools.value?.tools.some((tool) => tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state)) ? (
+        <div className="tools-part" data-part="explorer" hidden={!shows("impact")}>
         <ImpactExplorer key={projectId} transport={transport} projectId={projectId} projectName={projectName} runs={mapRuns}
           needsBuild={tools.value.tools.some((tool) => tool.id === "impact-map" && tool.state === "ready")} />
+        </div>
       ) : null}
-      </details>
+      {split ? (
+        // The existing-document integration belongs to the Wiki: it stays mounted, so a run goes on while another page shows.
+        <div className="tools-part wiki-import-slot" data-part="wiki-import" hidden={!shows("wiki")}>
+          <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} onKeep={onKeepRun} />
+        </div>
+      ) : null}
+      </MoreTools>
     </section>
     </>
   );
+}
+
+/** The single page of earlier versions folds the cards into More tools; split pages show their part directly. */
+function MoreTools({ split, open, onToggle, summary, children }: {
+  split: boolean; open: boolean; onToggle: (open: boolean) => void; summary: string; children: ReactNode;
+}) {
+  if (split) return <div className="project-tools-part">{children}</div>;
+  return (
+    <details className="project-tools-more" open={open} onToggle={(event) => onToggle(event.currentTarget.open)}>
+      <summary>{summary}</summary>
+      {children}
+    </details>
+  );
+}
+
+/** On a split page each card sits in a slot that hides it while another page of the project area shows. */
+function CardSlot({ split, hidden, children }: { split: boolean; hidden: boolean; children: ReactNode }) {
+  if (!split) return <>{children}</>;
+  return <div className="tool-card-slot" hidden={hidden}>{children}</div>;
 }
 
 /** The agents Explore can install a reviewed skill for (core `ProjectSkillEngine`); a new engine fails the type check. */

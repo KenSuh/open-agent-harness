@@ -44,7 +44,10 @@ describe("settings: theme and quick start (persisted only through settings_set)"
 
   it("dismisses the quick-start strip through settings_set and hides it when already dismissed", async () => {
     const t = createFakeTransport();
+    // Start leads with its own open action, so the strip shows on the other pages.
     await mount(<App transport={t} />);
+    expect(document.querySelector(".quick-start")).toBeNull();
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="explore"]')!);
     expect(document.querySelector(".quick-start")).not.toBeNull();
     await click(button("Dismiss"));
     expect(t.settingsEdits).toEqual([[{ key: "ui.quick_start_dismissed", value: true }]]);

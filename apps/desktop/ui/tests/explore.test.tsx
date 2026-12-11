@@ -45,7 +45,7 @@ const quarantined: ReviewResultDto = {
 
 async function openExplore() {
   const t = createFakeTransport();
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   return t;
 }
 

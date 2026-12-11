@@ -67,7 +67,7 @@ async function review(t: FakeTransport, result: ReviewResultDto) {
 async function exploreApp(opts: { project?: ProjectDto | null; agents?: ReturnType<typeof agent>[] } = {}) {
   const t = createFakeTransport({ project: opts.project === undefined ? sampleProject : opts.project });
   t.agents = opts.agents ?? [agent("claude"), agent("codex")];
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   return t;
 }
 
@@ -90,7 +90,7 @@ it("registers a pasted GitHub SKILL.md link only after showing the reviewed sour
     return source;
   };
 
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   await click(button("Skill Management"));
   await click(button("Manage…"));
   await click(button("Register Git source"));
@@ -249,7 +249,7 @@ async function installedApp() {
   t.agents = [agent("claude"), agent("codex")];
   let inventory = rows;
   t.override.skillsInstalled = async () => inventory;
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   await click(button("Skill Management"));
   return { t, setInventory: (next: InstalledSkillDto[]) => (inventory = next) };
 }
@@ -422,7 +422,7 @@ async function userApp(project: ProjectDto | null, first: InstalledSkillDto[]) {
   t.agents = [agent("claude"), agent("codex")];
   let inventory = first;
   t.override.skillsInstalled = async () => inventory;
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   await click(button("Skill Management"));
   return { t, setInventory: (next: InstalledSkillDto[]) => (inventory = next) };
 }
@@ -1048,7 +1048,7 @@ describe("C2/C5/C6 guards from review R3 (G32 G35 G37)", () => {
     t.agents = [agent("claude")];
     let inventory = initial;
     t.override.skillsInstalled = async () => inventory;
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     if (page === "Installed") await click(button("Skill Management"));
     return { t, setRows: (next: InstalledSkillDto[]) => (inventory = next) };
   }
@@ -1480,7 +1480,7 @@ describe("Explore user install and destinations", () => {
       { scope: "user", engine: "codex", path: "~/.agents/skills/tidy", state: "vacant" },
       ...projectRows,
     ];
-    await mount(<App transport={t} />);
+    await mount(<App transport={t} initialPage="explore" />);
     await review(t, { ...pass, gate: { ...pass.gate, compatible: ["claude"] } });
     expect(panel()?.querySelector("[data-install-agents]")?.textContent).toBe(
       "OAH installs skills for Claude Code and Codex, whose skills folders it can check. It does not install skills for Gemini CLI.",

@@ -59,7 +59,7 @@ async function open(answer: Answer = async () => ready([catalogRow]), project: t
     discovers.push(req);
     return state.answer(req);
   };
-  await mount(<App transport={t} />);
+  await mount(<App transport={t} initialPage="explore" />);
   return { t, discovers, state };
 }
 

@@ -129,7 +129,7 @@ interface Controls {
  * One Manage Jev session for the open project. Nothing runs until open(). Each call is numbered: an answer is used
  * only if it names this project and the same action and no newer step, close or project change came first.
  */
-function useJev(transport: Transport, projectId: string): Controls {
+function useJev(transport: Transport, projectId: string, preselectAll = false): Controls {
   const t = useT();
   const [state, setState] = useState<View | null>(null);
   const step = useRef(0);
@@ -165,7 +165,8 @@ function useJev(transport: Transport, projectId: string): Controls {
       setState((now) =>
         now ? {
           ...now, status, keys: keys?.action === "key-state" && keys.ok ? keys : null, busy: null,
-          selected: JEV_SCOPES.filter((name) => recordedScopes(status.scopes).get(name) === "granted"),
+          // Settings' one-time review offers every feature together; the person still sees and approves the exact preview.
+          selected: preselectAll ? [...JEV_SCOPES] : JEV_SCOPES.filter((name) => recordedScopes(status.scopes).get(name) === "granted"),
           outcome: status.ok ? null : { state: "refusal", text: wordText(status, t), word: status.status },
         } : now,
       );
@@ -232,11 +233,22 @@ function Preview({ title, children, onApprove, approveLabel, onCancel, busy, reg
 }
 
 /** The Jev card's device controls. Rendering this reads nothing: the Manage button is the only way in. */
-export function JevControls({ transport, projectId, onOpenSettings }: {
+export function JevControls({ transport, projectId, onOpenSettings, reviewAll = false, onClose }: {
   transport: Transport; projectId: string; onOpenSettings: () => void;
+  /**
+   * Opened from a person's explicit Review All Features: the controls open at once with every feature ticked, for the
+   * same precise preview and approval. Nothing is approved until the preview is approved.
+   */
+  reviewAll?: boolean;
+  /** Called when the person closes controls that were opened with `reviewAll`. */
+  onClose?: () => void;
 }) {
   const t = useT();
-  const jev = useJev(transport, projectId);
+  const jev = useJev(transport, projectId, reviewAll);
+  useEffect(() => {
+    if (reviewAll) jev.open();
+    // Only an explicit review opening this component reads anything.
+  }, [reviewAll, projectId]);
   const { view } = jev;
   const panel = useRef<HTMLDivElement>(null);
   const consentRegion = useRef<HTMLElement>(null);
@@ -471,7 +483,7 @@ export function JevControls({ transport, projectId, onOpenSettings }: {
 
       <div className="tool-actions">
         <button type="button" onClick={onOpenSettings}>{t("Manage Jev API key in Settings")}</button>
-        <button type="button" onClick={jev.close}>{t("Close Jev Controls")}</button>
+        <button type="button" onClick={() => { jev.close(); onClose?.(); }}>{t("Close Jev Controls")}</button>
       </div>
     </div>
   );

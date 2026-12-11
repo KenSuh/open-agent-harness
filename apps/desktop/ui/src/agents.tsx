@@ -1,5 +1,7 @@
 // 한국어: 레일 에이전트 목록(설치됨·접힌 미설치 묶음)과 에이전트 화면. 설치와 로그인을 따로 보이고, OAH 지원(코어 기록)과 이 컴퓨터에서 요청해 확인한 결과를 나눠 보인다. 설치·업데이트는 사람이 누를 때만 요청한다.
 import { useId, type ReactNode } from "react";
+import { AgentMark } from "./brand";
+import { Icon } from "./icons";
 import type {
   AgentId,
   AgentStatus,
@@ -410,6 +412,7 @@ function RosterInstalledRow({
         data-agent={agent.id}
         onClick={() => onOpen(agent.id)}
       >
+        <AgentMark agent={agent.id} />
         <span className="roster-name" translate="no">{agent.name}</span>
         <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} className="roster-status" />
       </button>
@@ -468,6 +471,7 @@ function RosterBody({ agents, checking, selected, store, onOpen, onReload }: Ros
                   data-agent={agent.id}
                   onClick={() => onOpen(agent.id)}
                 >
+                  <AgentMark agent={agent.id} />
                   <span className="roster-name" translate="no">{agent.name}</span>
                   {agent.status !== "missing" ? <span className="roster-status">{t(STATUS[agent.status].label)}</span> : null}
                 </button>
@@ -482,7 +486,8 @@ function RosterBody({ agents, checking, selected, store, onOpen, onReload }: Ros
 }
 
 export function AgentRoster(props: RosterProps) {
-  const t = useT();
+  const { t, locale } = useI18n();
+  const rows = props.agents.status === "ready" ? props.agents.value : [];
   const active = props.selected === null;
   return (
     <section className="roster" aria-label={t("Agents")}>
@@ -493,7 +498,10 @@ export function AgentRoster(props: RosterProps) {
         data-page="agents"
         onClick={() => props.onOpen(null)}
       >
-        {t("Agents")}{props.checking ? <span className="muted"> · {t("checking")}</span> : null}
+        <Icon name="bot" />
+        {locale === "ko" ? t("All agents") : t("Agents")}
+        {rows.length > 0 ? <span className="rail-count num">{t("{installed} / {total} installed", { installed: rows.filter((agent) => agent.installed).length, total: rows.length })}</span> : null}
+        {props.checking ? <span className="muted"> · {t("checking")}</span> : null}
       </button>
       <RosterBody {...props} />
     </section>
@@ -705,7 +713,7 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
   return (
     <article className="agent-card" aria-labelledby={`agent-${agent.id}`} data-agent={agent.id}>
       <header className="agent-card-head">
-        <h2 id={`agent-${agent.id}`} translate="no">{agent.name}</h2>
+        <h2 id={`agent-${agent.id}`} translate="no"><AgentMark agent={agent.id} size={28} />{agent.name}</h2>
         <span className="agent-chips">
           <span className="chip agent-install" data-installed={agent.installed ? "yes" : "no"}>
             {agent.installed ? t("Installed") : t("Not installed")}

@@ -41,6 +41,7 @@ import type {
   WikiImportRunDto,
   WorkflowDto,
 } from "../contract";
+import { badReply, parseProjectActivity, parseRecentProjects } from "../projectActivity";
 import { isBridgeSetupAction, parseBridgeSetup, type BridgeSettingsDto } from "../bridgeContract";
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
@@ -62,6 +63,22 @@ export function createTauriTransport(): Transport {
     installAppUpdate: (version) => call<void>("install_app_update", { version }),
     projectOpenDialog: () => call<ProjectDto | null>("project_open_dialog"),
     projectCurrent: () => call<ProjectDto | null>("project_current"),
+    // Every list is the latest answer; a reply of any other shape is refused rather than shown.
+    async projectRecent() {
+      const list = parseRecentProjects(await call<unknown>("project_recent"));
+      if (!list) throw badReply();
+      return list;
+    },
+    // Only the stored ID goes out, whatever else the caller's object holds.
+    projectOpenRecent: (req) => call<ProjectDto>("project_open_recent", { id: req.id }),
+    async projectActivity(req) {
+      const input = req.input.kind === "snapshot"
+        ? { kind: "snapshot" as const }
+        : { kind: "impact" as const, session_id: req.input.session_id, secondary: req.input.secondary };
+      const reply = parseProjectActivity(await call<unknown>("project_activity", { project_id: req.project_id, input }));
+      if (!reply || reply.kind !== input.kind) throw badReply();
+      return reply;
+    },
     startRefresh(onEvent) {
       const channel = new Channel<TaskEvent<RefreshDto>>();
       channel.onmessage = onEvent;

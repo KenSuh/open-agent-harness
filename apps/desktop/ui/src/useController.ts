@@ -305,6 +305,24 @@ export function useController(transport: Transport) {
     }
   }, [transport, applyProject, toastError]);
 
+  /**
+   * Opens a project core remembers, by its stored ID only. Resolves the project, or `null` when core refused it or
+   * the request failed; the refusal is shown as it came.
+   */
+  const openRecent = useCallback(async (id: string): Promise<ProjectDto | null> => {
+    setProjectBusy(true);
+    try {
+      const opened = await transport.projectOpenRecent({ id });
+      applyProject(opened, ++projectReads.current);
+      return opened;
+    } catch (error) {
+      toastError(toErrorDto(error));
+      return null;
+    } finally {
+      setProjectBusy(false);
+    }
+  }, [transport, applyProject, toastError]);
+
   const startRefresh = useCallback(async () => {
     if (refreshRunning.current) return; // one running refresh at a time
     if (!projectRef.current) {
@@ -408,6 +426,7 @@ export function useController(transport: Transport) {
     reloadSettings: loadSettings,
     notifyConfigUpgrade,
     openProject,
+    openRecent,
     startRefresh,
     cancelRefresh,
     setTheme,
