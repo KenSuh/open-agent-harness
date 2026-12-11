@@ -129,6 +129,7 @@ describe("Working", () => {
   it("shares one pending snapshot across tabs and keeps the prior evidence visible during a refresh", async () => {
     const t = createFakeTransport({ project: sampleProject });
     const first = deferred<ActivitySnapshotDto>();
+    const revisit = deferred<ActivitySnapshotDto>();
     const refresh = deferred<ActivitySnapshotDto>();
     let answer = first.promise;
     t.override.projectActivity = (req) => req.input.kind === "snapshot" ? answer : Promise.resolve(impact(req));
@@ -138,14 +139,20 @@ describe("Working", () => {
     await emit(() => first.resolve(snapshot(sampleProject.id)));
     expect(document.querySelector(".verification")?.textContent).toContain("Gate G1");
 
+    answer = revisit.promise;
     await rail("working");
     await rail("verification");
-    expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(1);
+    expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(2);
+    expect(document.querySelector(".verification")?.textContent).toContain("Gate G1");
+    expect(document.querySelector(".verification")?.textContent).toContain("Showing the last read while checking for changes");
+
     answer = refresh.promise;
     await click(button("Check Again"));
     expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(2);
     expect(document.querySelector(".verification")?.textContent).toContain("Gate G1");
-    expect(document.querySelector(".verification")?.textContent).toContain("Showing the last read while checking for changes");
+    await emit(() => revisit.resolve(snapshot(sampleProject.id, { gates: [gate("G6")] })));
+    expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(3);
+    expect(document.querySelector(".verification")?.textContent).not.toContain("Gate G6");
     await emit(() => refresh.resolve(snapshot(sampleProject.id, { gates: [gate("G5")] })));
     expect(document.querySelector(".verification")?.textContent).toContain("Gate G5");
     expect(document.querySelector(".verification")?.textContent).not.toContain("Gate G1");

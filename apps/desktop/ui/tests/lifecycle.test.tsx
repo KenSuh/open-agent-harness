@@ -113,6 +113,22 @@ it("does not pretend missing state is known once boot ends or stalls", async () 
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
+it("keeps pending background reads distinct from unavailable results as the startup screen leaves", async () => {
+  await mount(view({
+    boot: false,
+    project: { name: "repo-a", restored: true },
+    startupReading: { agents: true, preparation: false, activity: true },
+  }));
+  expect(lines()).toEqual([
+    ["run", "Check agentsReading…"],
+    ["done", "Reopen projectrepo-a"],
+    ["none", "Read preparationNot available"],
+    ["run", "Read work and checksReading…"],
+  ]);
+  await advance(20);
+  expect(document.querySelector(".lc-boot")).toBeNull();
+});
+
 it("can be skipped from the keyboard without waiting for boot", async () => {
   await mount(view({}));
   await advance(300);

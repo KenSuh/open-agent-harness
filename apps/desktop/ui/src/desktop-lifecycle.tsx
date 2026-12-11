@@ -81,6 +81,11 @@ export function DesktopLifecycle({ controller, setup, projectName, transport, na
       } : null}
       preparation={prep ? preparationLabel(prep, t) : null}
       activity={snapshot?.activity ?? null}
+      startupReading={{
+        agents: agents.status === "loading",
+        preparation: projectId !== null && prep === undefined,
+        activity: projectId !== null && snapshot === null,
+      }}
       onCloseRequest={native.onCloseRequest}
       readQuitDetails={readQuitDetails}
       isWriting={native.isWriting}

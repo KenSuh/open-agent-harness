@@ -29,6 +29,7 @@ export type LifecycleProps = {
   agents: { installed: number; total: number } | null;
   preparation: string | null;
   activity: LifecycleActivity | null;
+  startupReading?: { agents: boolean; preparation: boolean; activity: boolean };
   onCloseRequest?: (listener: () => void) => Promise<() => void>;
   readQuitDetails?: () => Promise<LifecycleQuitDetails>;
   isWriting?: () => Promise<boolean>;
@@ -286,19 +287,18 @@ type LineState = "" | "run" | "done" | "none";
 type Line = { label: string; value: string | null; state: LineState; num?: boolean; raw?: boolean };
 
 function startupLines(props: LifecycleProps, s: Strings, stalled: boolean): Line[] {
-  const missing = props.boot ? (stalled ? s.notYet : s.reading) : s.unavailable;
-  const settled = !props.boot || stalled;
-  const line = (label: string, value: string | null, extra: Partial<Line> = {}): Line => {
+  const line = (label: string, value: string | null, pending: boolean, extra: Partial<Line> = {}): Line => {
     if (value !== null) return { label, value, state: "done", ...extra };
-    return { label, value: missing, state: settled ? "none" : "run" };
+    const missing = pending ? (stalled ? s.notYet : s.reading) : s.unavailable;
+    return { label, value: missing, state: pending && !stalled ? "run" : "none" };
   };
-  const { agents, project, activity, preparation } = props;
+  const { agents, project, activity, preparation, startupReading } = props;
   const projectValue = project ? (project.restored ? project.name : s.notReopened(project.name)) : props.boot ? null : s.noProject;
   return [
-    line(s.lines[0], agents ? agents.installed + " / " + agents.total : null, { num: true }),
-    line(s.lines[1], projectValue, { raw: project !== null }),
-    line(s.lines[2], preparation, { raw: true }),
-    line(s.lines[3], activity ? s.activity(activity) : null, { num: true }),
+    line(s.lines[0], agents ? agents.installed + " / " + agents.total : null, startupReading?.agents ?? props.boot, { num: true }),
+    line(s.lines[1], projectValue, props.boot, { raw: project !== null }),
+    line(s.lines[2], preparation, startupReading?.preparation ?? props.boot, { raw: true }),
+    line(s.lines[3], activity ? s.activity(activity) : null, startupReading?.activity ?? props.boot, { num: true }),
   ];
 }
 
