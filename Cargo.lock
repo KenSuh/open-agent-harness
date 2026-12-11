@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "clap",
  "oah-core",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "oah-core",
  "serde_json",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "caseless",
  "cc",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "oah-core",
  "serde",
