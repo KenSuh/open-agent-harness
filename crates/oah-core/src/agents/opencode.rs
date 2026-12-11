@@ -2,8 +2,9 @@ use super::detection::{Detection, Status};
 use super::probe::{Probe, Resolution, Resolved};
 use super::steps::semver;
 use crate::config::AgentId;
-use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 use std::time::Duration;
 
 const SERVICE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -37,7 +38,31 @@ pub(super) fn supports(detection: &Detection) -> bool {
 
 #[derive(Deserialize)]
 struct Integration {
-    connections: Vec<IgnoredAny>,
+    connections: Vec<Connection>,
+}
+
+/// Each upstream connection entry must be a JSON object (e.g. `credential` or `env`). Using a map-only visitor
+/// rejects JSON arrays such as `[]` (which a derived empty struct accepts via `visit_seq`) while discarding all
+/// keys and values so no provider, account or credential text is retained.
+struct Connection;
+
+impl<'de> Deserialize<'de> for Connection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly;
+        impl<'de> Visitor<'de> for ObjectOnly {
+            type Value = Connection;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Connection)
+            }
+        }
+        deserializer.deserialize_map(ObjectOnly)
+    }
 }
 
 #[derive(Deserialize)]

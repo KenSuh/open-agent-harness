@@ -129,10 +129,7 @@ fn agents_without_a_verified_status_command_are_sign_in_unknown() {
 fn antigravity_is_found_on_path_or_at_its_documented_folder_without_running_it() {
     let probe = FakeProbe::new(Os::Macos).program("agy", "/opt/bin/agy");
     let detection = detect(AgentId::Antigravity, &probe, None);
-    assert_eq!(
-        (detection.status, detection.version),
-        (Status::SignInUnknown, None)
-    );
+    assert_eq!((detection.status, detection.version), (Status::Ok, None));
     let home = FakeProbe::new(Os::Macos).home();
     let at_default = home.join(".local").join("bin").join("agy");
     let probe = FakeProbe::new(Os::Macos).located(
@@ -153,7 +150,7 @@ fn antigravity_is_found_on_path_or_at_its_documented_folder_without_running_it()
         );
     assert_eq!(
         detect(AgentId::Antigravity, &windows, None).status,
-        Status::SignInUnknown
+        Status::Ok
     );
     assert!(probe.ran().is_empty() && windows.ran().is_empty());
     assert_eq!(

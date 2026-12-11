@@ -63,7 +63,7 @@ fn triple(bytes: &[u8]) -> Option<[u64; 3]> {
 }
 
 /// Removes `ESC [ [0-9;?]* <letter>` sequences, as v0.4.0's `ANSI` pattern does; anything else is kept.
-fn strip_ansi(text: &str) -> String {
+pub(super) fn strip_ansi(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('\x1b') {

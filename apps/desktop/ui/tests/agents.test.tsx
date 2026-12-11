@@ -178,9 +178,13 @@ describe("read-only Agents view and navigation", () => {
     ];
     await click(rosterButton("OpenCode"));
     const card = byText("h2", "OpenCode")?.closest("article");
+    expect(statusWords(card)).toBe("Provider connections: check needed");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("Provider connections: check needed");
+    expect(card?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("Provider connections have not been checked yet. OpenCode has no live sign-in check.");
     expect(card?.textContent).toContain("This check may start OpenCode’s background service.");
     expect(capability(card, "model_read").found).toBe("On request");
-    expect(capability(card, "sign_in").found).toBe("Saved connections: on request");
+    expect(capability(card, "sign_in").found).toBe("Provider connections: check on request");
     // Opening the card checks by itself only the rows that read this computer. OpenCode's sign-in, default model and
     // plug-in command go through its service, which a read may start, so they stay on request.
     expect(t.probeRequests).toEqual([
@@ -194,19 +198,29 @@ describe("read-only Agents view and navigation", () => {
     expect(card?.querySelector('[data-capability="model_write"] .capability-result')?.textContent)
       .toBe("The check finished without a result for this row.");
 
-    await click(button("Check OpenCode details"));
-    expect(button("Check OpenCode details").disabled).toBe(true);
+    await click(button("Check provider connections"));
+    expect(button("Check provider connections").disabled).toBe(true);
     expect(t.probeRequests.at(-1)).toEqual({ agents: ["opencode"], opencode_details: true });
-    t.agents = [{ ...openCode, opencode: { checked: true, saved_connections: 4, default_model: "provider/model" } }];
+    t.agents = [{
+      ...openCode,
+      opencode: { checked: true, saved_connections: 4, default_model: "provider/model" },
+      capability_results: { sign_in: { state: "unavailable", reason: "saved-connections", revision: 2 } },
+    }];
     await emit(() => t.emitProbe({ event: "done", data: t.agents }));
 
-    // Saved connections are saved settings: the status stays "Sign-in unknown" and nothing reads as a sign-in.
-    expect(statusWords(card)).toBe("Sign-in unknown");
+    // Provider connections (credentials or env) are shown with their count and never read as a live sign-in.
+    expect(statusWords(card)).toBe("4 provider connections");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("4 provider connections");
+    expect(card?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("4 provider connections reported. Provider credentials, environment connections, or a default model are not a live sign-in.");
     expect(card?.querySelector('[data-fact="saved-connections"]')?.textContent)
-      .toBe("4 saved provider connections. They are saved settings, not a live sign-in.");
+      .toBe("4 provider connections. Provider credentials or environment connections are not a live sign-in.");
+    expect(card?.querySelector('[data-capability="sign_in"] .capability-result')?.textContent)
+      .toBe("Cannot be checked here. 4 provider connections were found. Provider credentials or environment connections are not a live sign-in.");
     expect(card?.textContent).toMatch(/Default model\s*provider\/model/);
     expect(capability(card, "model_read").found).toBe("provider/model");
     expect(capability(card, "model_write")).toEqual({ state: "unknown", support: "Not verified", found: undefined });
+    expect(button("Check provider connections again").disabled).toBe(false);
     expect(t.calls).not.toContain("skills_installed");
 
     await click(button("View installed skills"));
@@ -630,25 +644,168 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
       .toContain("It does not act on it and does not claim that it works.");
   });
 
-  it("keeps OpenCode's saved connections apart from a sign-in before and after the on-request check", async () => {
+  it("keeps OpenCode's provider connections apart from a sign-in across unchecked, counted, zero, failed and unsupported states", async () => {
     const t = await allAgents(syntheticAgentList);
-    expect(statusWords(cardOf("opencode"))).toBe("Sign-in unknown");
+    expect(statusWords(cardOf("opencode"))).toBe("Provider connections: check needed");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("Provider connections: check needed");
     expect(cardOf("opencode")?.querySelector('[data-fact="saved-connections"]')?.textContent)
-      .toBe("Not read yet. Check OpenCode details reads them.");
-    await click(button("Check OpenCode details"));
+      .toBe("Not checked yet. Choose Check provider connections to read them.");
+    await click(button("Check provider connections"));
     t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode" ? syntheticOpenCodeChecked : agent));
     await emit(() => t.emitProbe({ event: "done", data: t.agents }));
     const card = cardOf("opencode");
-    expect(statusWords(card)).toBe("Sign-in unknown");
-    expect(statusWords(rosterButton("OpenCode"))).toBe("Sign-in unknown");
+    expect(statusWords(card)).toBe("4 provider connections");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("4 provider connections");
     expect(capability(card, "sign_in")).toEqual({
       state: "unknown",
       support: "Not verified",
-      found: "4 saved connections, not a live sign-in",
+      found: "4 provider connections, not a live sign-in",
     });
     expect(capability(card, "model_read").found).toBe("No default model reported");
     expect(card?.textContent).not.toMatch(/Connections found|Signed in/);
     expect(syntheticAgents.opencode.sign_in).toBe("unknown");
+
+    // Zero connections and a failed/malformed read each stay distinct even when a default model is reported.
+    await click(button("Check provider connections again"));
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode"
+      ? { ...agent, opencode: { checked: true, saved_connections: 0, default_model: "local/model" } }
+      : agent));
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    expect(statusWords(cardOf("opencode"))).toBe("No provider connections");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("No provider connections");
+    expect(cardOf("opencode")?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("No provider connections found. OpenCode has no live sign-in check, and can also use local models.");
+    expect(capability(cardOf("opencode"), "sign_in").found).toBe("No provider connections");
+
+    await click(button("Check provider connections again"));
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode"
+      ? {
+        ...agent,
+        opencode: { checked: true, saved_connections: null, default_model: "local/model" },
+        capability_results: { sign_in: { state: "failed", reason: "sign-in-failed", revision: 4 } },
+      }
+      : agent));
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    expect(statusWords(cardOf("opencode"))).toBe("Provider connection check failed");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("Provider connection check failed");
+    expect(cardOf("opencode")?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("Provider connections could not be read. Check OpenCode or run /connect in OpenCode.");
+    expect(cardOf("opencode")?.querySelector('[data-capability="sign_in"] .capability-result')?.textContent)
+      .toBe("Check did not pass. Provider connections could not be read.");
+
+    // Older/unsupported OpenCode without `opencode` details keeps honest Sign-in unknown wording.
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode"
+      ? { ...agent, opencode: undefined }
+      : agent));
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    expect(statusWords(cardOf("opencode"))).toBe("Sign-in unknown");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("Sign-in unknown");
+  });
+
+  it("keeps OpenCode roster, header, summary and detail in sync when scoped sign-in updates prior full details", async () => {
+    const base: AgentStatusDto = {
+      ...syntheticAgents.opencode,
+      opencode: { checked: true, saved_connections: 1, default_model: "synthetic/combined" },
+      capability_results: { sign_in: { state: "unavailable", reason: "saved-connections", revision: 1 } },
+    };
+    const t = await loaded([base]);
+    await click(rosterButton("OpenCode"));
+    const card = () => cardOf("opencode");
+    expect(statusWords(rosterButton("OpenCode"))).toBe("1 provider connection");
+    expect(statusWords(card())).toBe("1 provider connection");
+    expect(card()?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("1 provider connection reported. Provider credentials, environment connections, or a default model are not a live sign-in.");
+    expect(card()?.textContent).toMatch(/Default model\s*synthetic\/combined/);
+
+    // Scoped sign_in check updates 1 -> 4, 4 -> 0, and 0 -> failed while preserving default_model.
+    const steps: Array<{
+      saved_connections: number | null;
+      result: { state: "unavailable" | "failed"; reason: "saved-connections" | "no-saved-connections" | "sign-in-failed"; revision: number };
+      badge: string;
+      fact: string;
+    }> = [
+      {
+        saved_connections: 4,
+        result: { state: "unavailable", reason: "saved-connections", revision: 2 },
+        badge: "4 provider connections",
+        fact: "4 provider connections reported. Provider credentials, environment connections, or a default model are not a live sign-in.",
+      },
+      {
+        saved_connections: 0,
+        result: { state: "unavailable", reason: "no-saved-connections", revision: 3 },
+        badge: "No provider connections",
+        fact: "No provider connections found. OpenCode has no live sign-in check, and can also use local models.",
+      },
+      {
+        saved_connections: null,
+        result: { state: "failed", reason: "sign-in-failed", revision: 4 },
+        badge: "Provider connection check failed",
+        fact: "Provider connections could not be read. Check OpenCode or run /connect in OpenCode.",
+      },
+    ];
+    for (const step of steps) {
+      const next: AgentStatusDto = {
+        ...base,
+        opencode: { checked: true, saved_connections: step.saved_connections, default_model: "synthetic/combined" },
+        capability_results: { sign_in: step.result },
+      };
+      t.agents = [next];
+      await click(card()!.querySelector<HTMLButtonElement>('[data-capability="sign_in"] .capability-check-button')!);
+      await emit(() => t.emitProbe({ event: "done", data: [next] }));
+      expect(statusWords(rosterButton("OpenCode"))).toBe(step.badge);
+      expect(statusWords(card())).toBe(step.badge);
+      expect(card()?.querySelector('[data-fact="sign-in"]')?.textContent).toBe(step.fact);
+      expect(card()?.textContent).toMatch(/Default model\s*synthetic\/combined/);
+    }
+
+    // A scoped sign_in check before full details shows the count without claiming default_model was checked.
+    const scopedOnly: AgentStatusDto = {
+      ...syntheticAgents.opencode,
+      opencode: { checked: false, saved_connections: 4, default_model: null },
+      capability_results: { sign_in: { state: "unavailable", reason: "saved-connections", revision: 5 } },
+    };
+    t.agents = [scopedOnly];
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    expect(statusWords(rosterButton("OpenCode"))).toBe("4 provider connections");
+    expect(statusWords(card())).toBe("4 provider connections");
+    expect(card()?.textContent).not.toContain("Default model");
+    expect(capability(card(), "model_read").found).toBe("On request");
+  });
+
+  it("shows Antigravity signed-in, signed-out, unknown and failed statuses truthfully", async () => {
+    const signedIn: AgentStatusDto = {
+      ...syntheticAgents.antigravity,
+      status: "ok",
+      sign_in: "signed-in",
+      capabilities: { ...syntheticAgents.antigravity.capabilities, sign_in: "verified" },
+    };
+    const t = await loaded([signedIn]);
+    expect(statusWords(rosterButton("Antigravity"))).toBe("Signed in");
+    await click(rosterButton("Antigravity"));
+    expect(statusWords(cardOf("antigravity"))).toBe("Signed in");
+    expect(cardOf("antigravity")?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("Signed in. A live check on this computer confirmed it.");
+
+    t.agents = [{ ...signedIn, status: "not-signed-in", sign_in: "signed-out" }];
+    await emit(() => t.emitAgentsChanged({ agents: ["antigravity"] }));
+    expect(statusWords(rosterButton("Antigravity"))).toBe("Not signed in");
+    expect(statusWords(cardOf("antigravity"))).toBe("Not signed in");
+
+    t.agents = [{ ...signedIn, status: "sign-in-unknown", sign_in: "unknown" }];
+    await emit(() => t.emitAgentsChanged({ agents: ["antigravity"] }));
+    expect(statusWords(rosterButton("Antigravity"))).toBe("Sign-in unknown");
+    expect(cardOf("antigravity")?.querySelector('[data-fact="sign-in"]')?.textContent)
+      .toBe("Not confirmed. The live check gave no result this time.");
+
+    t.agents = [{
+      ...signedIn,
+      status: "error",
+      sign_in: "unknown",
+      problem: { code: "OAH_AGENT_PROBE_FAILED", message: "'agy login --status' exited with code 2", hint: null },
+    }];
+    await emit(() => t.emitAgentsChanged({ agents: ["antigravity"] }));
+    expect(statusWords(rosterButton("Antigravity"))).toBe("Check failed");
+    expect(cardOf("antigravity")?.querySelector(".agent-problem")?.textContent).toContain("OAH_AGENT_PROBE_FAILED");
   });
 });
 

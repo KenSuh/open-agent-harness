@@ -563,7 +563,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
   });
 
   it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {
-    await korean({ opened: true });
+    const t = await korean({ opened: true });
     await press('.roster-item[data-agent="claude"]');
     expect(leftInEnglish(content()), "claude").toEqual([]);
     await press("[data-all-agents]");
@@ -574,10 +574,45 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
     await press('.roster-item[data-agent="opencode"]');
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 필요");
+    expect(one('.agent-check button').textContent).toBe("제공자 연결 확인");
+    // A single-row sign-in check updates the roster and card badges without needing a full details read.
+    await press('[data-capability="sign_in"] .capability-check-button');
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 있음");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 있음");
+    expect(leftInEnglish(content()), "opencode sign_in row").toEqual([]);
     await press(".agent-check button");
     await flush();
-    expect(one('[data-capability="sign_in"] .capability-evidence').textContent).toBe("저장된 연결 4개(실제 로그인 확인 아님)");
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 4개");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 4개");
+    expect(one('[data-capability="sign_in"] .capability-result').textContent)
+      .toBe("여기서는 확인할 수 없음. 제공자 연결 4개를 찾았습니다. 제공자 자격 증명이나 환경 변수 연결은 실시간 로그인이 아닙니다.");
+    expect(one('.agent-check button').textContent).toBe("제공자 연결 다시 확인");
     expect(leftInEnglish(content()), "opencode checked").toEqual([]);
+
+    // Zero connections and failed/malformed reads each stay distinct in Korean too.
+    t.agents = t.agents.map((agent) => agent.id === "opencode"
+      ? { ...agent, opencode: { checked: true, saved_connections: 0, default_model: null } }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 없음");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 없음");
+    expect(leftInEnglish(content()), "opencode zero").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "opencode"
+      ? {
+        ...agent,
+        opencode: { checked: true, saved_connections: null, default_model: null },
+        capability_results: { sign_in: { state: "failed", reason: "sign-in-failed", revision: 3 } },
+      }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 실패");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 실패");
+    expect(leftInEnglish(content()), "opencode failed").toEqual([]);
   });
 
   it("Agents: capability checks, an update, the model list and an install", async () => {

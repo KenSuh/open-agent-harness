@@ -343,6 +343,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
             agents={agents.agents}
             checking={agents.checking}
             selected={agentsSelected}
+            store={agentWork}
             onOpen={(agent) => setView({ page: "agents", agent })}
             onReload={agents.reload}
           />

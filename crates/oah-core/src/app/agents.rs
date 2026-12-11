@@ -6,8 +6,8 @@
 
 use super::{Ctx, agent_checks, lock};
 use crate::agents::{
-    AgentError, CapabilityName, Check, Detection, Failure, Os, Probe, SignInCheck, Status,
-    SystemProbe, copilot, detect, installed,
+    AgentError, CapabilityName, Check, Detection, Failure, OpenCodeDetails, OpenCodeQuery, Os,
+    Probe, SignInCheck, Status, SystemProbe, copilot, detect, installed,
 };
 use crate::config::AgentId;
 use crate::dto::{AgentIdDto, AgentStatusDto, AgentsProbeReq, CapabilityCheckDto, Empty};
@@ -45,6 +45,10 @@ struct Held {
     os: Os,
     found_at: SystemTime,
     sign_in_stamp: Option<u64>,
+    /// Stamp of the newest accepted OpenCode connection count read (full details or scoped `sign_in` check).
+    opencode_connections_stamp: Option<u64>,
+    /// Stamp of the newest accepted OpenCode full details/default-model read (`opencode_details = true`).
+    opencode_model_stamp: Option<u64>,
     /// Latest start time among accepted sign-in checks for this agent.
     last_sign_in_at: Option<Instant>,
     capability_results: BTreeMap<CapabilityName, (u64, CapabilityCheckDto)>,
@@ -68,6 +72,8 @@ impl AgentCache {
                 current.check.sign_in = SignInCheck::NotChecked;
                 current.check.opencode = None;
                 current.sign_in_stamp = None;
+                current.opencode_connections_stamp = None;
+                current.opencode_model_stamp = None;
                 current.last_sign_in_at = None;
                 current.capability_results.clear();
             }
@@ -78,11 +84,35 @@ impl AgentCache {
             (newer_detection || compatible) && next.detection_stamp >= current.installation_since;
         if same_installation && next.sign_in_stamp > current.sign_in_stamp {
             current.check.sign_in = next.check.sign_in;
-            current.check.opencode = next.check.opencode;
             current.sign_in_stamp = next.sign_in_stamp;
             current.last_sign_in_at = current.last_sign_in_at.max(next.last_sign_in_at);
         }
         if same_installation {
+            if next.opencode_connections_stamp > current.opencode_connections_stamp {
+                let details = current
+                    .check
+                    .opencode
+                    .get_or_insert_with(OpenCodeDetails::default);
+                details.saved_connections = next
+                    .check
+                    .opencode
+                    .as_ref()
+                    .and_then(|details| details.saved_connections);
+                current.opencode_connections_stamp = next.opencode_connections_stamp;
+            }
+            if next.opencode_model_stamp > current.opencode_model_stamp {
+                let details = current
+                    .check
+                    .opencode
+                    .get_or_insert_with(OpenCodeDetails::default);
+                details.checked = true;
+                details.default_model = next
+                    .check
+                    .opencode
+                    .as_ref()
+                    .and_then(|details| details.default_model.clone());
+                current.opencode_model_stamp = next.opencode_model_stamp;
+            }
             for (name, result) in next.capability_results {
                 match current.capability_results.entry(name) {
                     Entry::Vacant(entry) => {
@@ -256,11 +286,26 @@ pub(super) fn probe_with_commands(
                 (
                     id,
                     scope.spawn(move || {
-                        let (check, signed_at) = probe_one(id, probe, command, req, run, names);
+                        let (mut check, signed_at) = probe_one(id, probe, command, req, run, names);
+                        let full_opencode = check.opencode.is_some();
+                        let scoped_connections = if id == AgentId::Opencode
+                            && check.opencode.is_none()
+                            && names.contains(&CapabilityName::SignIn)
+                        {
+                            check.read_opencode(probe, command, OpenCodeQuery::Connections)
+                        } else {
+                            None
+                        };
                         let mut checked: BTreeMap<_, _> = names
                             .iter()
                             .map(|&name| {
-                                let result = agent_checks::check_one(&check, probe, name, command);
+                                let result = agent_checks::check_one(
+                                    &check,
+                                    probe,
+                                    name,
+                                    command,
+                                    scoped_connections.as_ref(),
+                                );
                                 (name, (run.stamp, result))
                             })
                             .collect();
@@ -273,11 +318,30 @@ pub(super) fn probe_with_commands(
                                         probe,
                                         CapabilityName::SignIn,
                                         command,
+                                        scoped_connections.as_ref(),
                                     ),
                                 )
                             });
                         }
-                        (check, signed_at, checked)
+                        let (opencode_connections_stamp, opencode_model_stamp) = if full_opencode {
+                            (Some(run.stamp), Some(run.stamp))
+                        } else if let Some(details) = scoped_connections {
+                            check.opencode = Some(OpenCodeDetails {
+                                checked: false,
+                                saved_connections: details.saved_connections,
+                                default_model: None,
+                            });
+                            (Some(run.stamp), None)
+                        } else {
+                            (None, None)
+                        };
+                        (
+                            check,
+                            signed_at,
+                            opencode_connections_stamp,
+                            opencode_model_stamp,
+                            checked,
+                        )
                     }),
                 )
             })
@@ -286,7 +350,7 @@ pub(super) fn probe_with_commands(
         for (index, (id, thread)) in running.into_iter().enumerate() {
             let result = thread
                 .join()
-                .unwrap_or_else(|_| (stopped(id), None, BTreeMap::new()));
+                .unwrap_or_else(|_| (stopped(id), None, None, None, BTreeMap::new()));
             let done = u32::try_from(index + 1).unwrap_or(u32::MAX);
             ctx.progress.progress(Progress {
                 phase: PHASE,
@@ -301,7 +365,11 @@ pub(super) fn probe_with_commands(
     let (os, found_at) = (probe.os(), SystemTime::now());
     let mut cache = run.finish();
     ctx.cancel.check()?;
-    for (id, (check, signed_at, capability_results)) in results {
+    for (
+        id,
+        (check, signed_at, opencode_connections_stamp, opencode_model_stamp, capability_results),
+    ) in results
+    {
         cache.publish(
             id,
             Held {
@@ -311,6 +379,8 @@ pub(super) fn probe_with_commands(
                 os,
                 found_at,
                 sign_in_stamp: signed_at.map(|_| stamp),
+                opencode_connections_stamp,
+                opencode_model_stamp,
                 last_sign_in_at: signed_at,
                 capability_results,
             },

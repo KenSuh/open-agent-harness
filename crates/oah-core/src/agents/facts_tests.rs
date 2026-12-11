@@ -52,32 +52,43 @@ fn the_shipped_file_has_one_entry_per_agent_and_capability() {
 }
 
 #[test]
-fn only_claude_and_codex_detection_and_sign_in_are_measured_on_macos_and_windows() {
+fn only_measured_detection_and_sign_in_entries_have_versions_and_windows_is_claude_and_codex_only() {
     let facts = facts();
     for agent in AgentId::ALL {
         for name in CapabilityName::ALL {
             let fact = facts.get(agent, name).unwrap();
-            let version = match (agent, name) {
+            let measured: Option<(&str, &[Os])> = match (agent, name) {
                 (AgentId::Claude, CapabilityName::Detect | CapabilityName::SignIn) => {
-                    Some("2.1.329")
+                    Some(("2.1.329", &[Os::Macos, Os::Windows]))
                 }
                 (AgentId::Codex, CapabilityName::Detect | CapabilityName::SignIn) => {
-                    Some("0.170.0")
+                    Some(("0.170.0", &[Os::Macos, Os::Windows]))
                 }
+                (AgentId::Antigravity, CapabilityName::SignIn) => Some(("1.5.29", &[Os::Macos])),
                 _ => None,
             };
             let capability = name.as_str();
-            assert_eq!(fact.verified_on.as_deref(), version, "{agent}.{capability}");
-            if let Some(version) = version {
+            assert_eq!(
+                fact.verified_on.as_deref(),
+                measured.map(|(version, _)| version),
+                "{agent}.{capability}"
+            );
+            if let Some((version, systems)) = measured {
                 assert_eq!(fact.basis, Basis::Measured, "{agent}.{capability}");
-                assert_eq!(fact.os.len(), 2, "{agent}.{capability}");
-                for os in [Os::Macos, Os::Windows] {
+                assert_eq!(fact.os, systems, "{agent}.{capability}");
+                for &os in systems {
                     let state = facts.evaluate(agent, name, os, Some(version)).state();
                     assert_eq!(
                         state,
                         CapabilityState::Verified,
                         "{agent}.{capability} {os:?}"
                     );
+                }
+                if !systems.contains(&Os::Windows) {
+                    let state = facts
+                        .evaluate(agent, name, Os::Windows, Some(version))
+                        .state();
+                    assert_eq!(state, CapabilityState::Unknown, "{agent}.{capability}");
                 }
             } else {
                 assert_eq!(fact.basis, Basis::Docs, "{agent}.{capability}");

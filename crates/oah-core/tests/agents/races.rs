@@ -385,3 +385,78 @@ fn an_older_check_cannot_fill_an_installation_that_returned_after_an_observed_re
     assert_eq!(rows[0].sign_in, SignInDto::SignedIn);
     assert_eq!(list(&session)[0].sign_in, SignInDto::SignedIn);
 }
+
+#[test]
+fn older_in_flight_opencode_details_cannot_overwrite_newer_scoped_connections_or_new_installation() {
+    use oah_core::agents::CapabilityName as Cap;
+    use oah_core::dto::{AgentsProbeReq, CapabilityCheckReason as Reason};
+
+    let version = "/bin/opencode --version";
+    let auth = "/bin/opencode auth list --format json --log-level error";
+    let model = "/bin/opencode api GET /api/model/default --log-level error";
+    let opencode = |ver: &str, connections: &str, model_id: &str| {
+        FakeProbe::new(Os::Macos)
+            .program("opencode", "/bin/opencode")
+            .run(version, Some(0), ver, "")
+            .run(auth, Some(0), connections, "")
+            .run(
+                model,
+                Some(0),
+                &format!(r#"{{"data":{{"providerID":"synthetic","modelID":"{model_id}"}}}}"#),
+                "",
+            )
+    };
+
+    // 1) Older in-flight full details (count 1, model old) finishes after newer scoped sign_in (count 0):
+    // newer scoped count 0 stays authoritative while the model result lands without being lost.
+    let session = session();
+    let older = opencode("opencode v2.5.1", r#"[{"connections":[{}]}]"#, "from-full");
+    let newer = opencode("opencode v2.5.1", "[]", "unused");
+    let (held, started, release) = hold_status(&older, &["auth", "list", "--format", "json", "--log-level", "error"]);
+    let full_req = AgentsProbeReq {
+        opencode_details: Some(true),
+        ..req(&[AgentId::Opencode], false, false)
+    };
+    let scoped_req = AgentsProbeReq {
+        capability_checks: Some(vec![Cap::SignIn]),
+        ..req(&[AgentId::Opencode], false, false)
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| probe(&session, full_req.clone(), &held));
+        started.recv_timeout(WAIT).unwrap();
+        let second = probe(&session, scoped_req.clone(), &newer);
+        assert_eq!(second[0].opencode.as_ref().unwrap().saved_connections, Some(0));
+        assert!(!second[0].opencode.as_ref().unwrap().checked);
+        release.send(()).unwrap();
+        first.join().unwrap();
+    });
+    let current = &list(&session)[0];
+    let details = current.opencode.as_ref().unwrap();
+    assert!(details.checked);
+    assert_eq!(details.saved_connections, Some(0));
+    assert_eq!(details.default_model.as_deref(), Some("synthetic/from-full"));
+    assert_eq!(
+        current.capability_results[&Cap::SignIn].reason,
+        Reason::NoSavedConnections
+    );
+
+    // 2) An older in-flight scoped sign_in cannot overwrite a newer OpenCode installation.
+    let older_scoped = opencode("opencode v2.5.1", r#"[{"connections":[{},{}]}]"#, "old");
+    let upgraded = opencode("opencode v2.6.0", "[]", "new");
+    let (held, started, release) =
+        hold_status(&older_scoped, &["auth", "list", "--format", "json", "--log-level", "error"]);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| probe(&session, scoped_req.clone(), &held));
+        started.recv_timeout(WAIT).unwrap();
+        probe(&session, req(&[AgentId::Opencode], false, false), &upgraded);
+        release.send(()).unwrap();
+        running.join().unwrap();
+    });
+    let after = &list(&session)[0];
+    assert_eq!(after.version.as_deref(), Some("opencode v2.6.0"));
+    let details = after.opencode.as_ref().unwrap();
+    assert!(!details.checked);
+    assert_eq!(details.saved_connections, None);
+    assert_eq!(details.default_model, None);
+    assert!(after.capability_results.is_empty());
+}

@@ -277,7 +277,82 @@ fn opencode_single_row_checks_run_only_the_selected_service_query() {
         let result = rows[0].capability_results[&capability];
         assert_eq!(result.reason, reason);
         assert_eq!(result.state, expected_state);
-        assert_eq!(session::list(&state)[0].opencode.as_ref(), Some(details));
+        let expected_opencode = if capability == Cap::SignIn {
+            oah_core::agents::OpenCodeDetails {
+                checked: true,
+                saved_connections: Some(0),
+                default_model: Some(String::from("synthetic/combined")),
+            }
+        } else {
+            details.clone()
+        };
+        assert_eq!(
+            session::list(&state)[0].opencode.as_ref(),
+            Some(&expected_opencode)
+        );
+    }
+}
+
+#[test]
+fn opencode_scoped_sign_in_updates_cached_connection_count_while_preserving_default_model() {
+    let id = AgentId::Opencode;
+    let version = "/bin/opencode --version";
+    let auth = "/bin/opencode auth list --format json --log-level error";
+    let model = "/bin/opencode api GET /api/model/default --log-level error";
+    let machine = |auth_exit, connections, default_model| {
+        FakeProbe::new(Os::Macos)
+            .program("opencode", "/bin/opencode")
+            .run(version, Some(0), "opencode v2.5.1", "")
+            .run(auth, auth_exit, connections, "")
+            .run(model, Some(0), default_model, "")
+    };
+
+    let state = session::session();
+    let mut full = session::req(&[id], false, false);
+    full.opencode_details = Some(true);
+    let initial = machine(
+        Some(0),
+        r#"[{"connections":[{"type":"credential"}]}]"#,
+        r#"{"data":{"providerID":"synthetic","modelID":"combined"}}"#,
+    );
+    let rows = session::probe(&state, full, &initial);
+    let details = rows[0].opencode.as_ref().unwrap();
+    assert_eq!(
+        (details.checked, details.saved_connections, details.default_model.as_deref()),
+        (true, Some(1), Some("synthetic/combined"))
+    );
+
+    let mut scoped = session::req(&[id], false, false);
+    scoped.capability_checks = Some(vec![Cap::SignIn]);
+
+    // Positive-to-positive (1 -> 4), zero (4 -> 0), and failed read (0 -> None) all update cached count while
+    // running only the auth query and preserving the prior full details default_model.
+    for (auth_exit, payload, expected_count, expected_state, expected_reason) in [
+        (
+            Some(0),
+            r#"[{"connections":[{}]},{"connections":[{},{},{}]}]"#,
+            Some(4),
+            State::Unavailable,
+            Reason::SavedConnections,
+        ),
+        (Some(0), "[]", Some(0), State::Unavailable, Reason::NoSavedConnections),
+        (Some(1), "", None, State::Failed, Reason::SignInFailed),
+    ] {
+        let probe = machine(
+            auth_exit,
+            payload,
+            r#"{"data":{"providerID":"synthetic","modelID":"ignored-row"}}"#,
+        );
+        let rows = session::probe(&state, scoped.clone(), &probe);
+        assert_eq!(probe.ran(), [version, auth]);
+        let result = rows[0].capability_results[&Cap::SignIn];
+        assert_eq!((result.state, result.reason), (expected_state, expected_reason));
+        for snapshot in [&rows[0], &session::list(&state)[0]] {
+            let cached = snapshot.opencode.as_ref().unwrap();
+            assert!(cached.checked);
+            assert_eq!(cached.saved_connections, expected_count);
+            assert_eq!(cached.default_model.as_deref(), Some("synthetic/combined"));
+        }
     }
 }
 

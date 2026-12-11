@@ -174,3 +174,134 @@ fn an_adapter_checks_sign_in_only_for_a_usable_detection() {
     );
     assert_eq!(probe.ran(), ["/bin/claude --version"]);
 }
+
+const AGY_LOGIN_HELP: &str = "\
+Usage: agy login [flags]
+
+Sign in to your account
+
+Flags:
+  -h            Show help
+  --help        Show help
+  --no-browser  Print the sign-in URL and paste the authorization code instead of opening a browser
+  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)
+";
+
+#[test]
+fn antigravity_confirms_login_status_support_and_reads_exit_code_without_account_text() {
+    for (exit, expected_status, expected_sign_in) in [
+        (Some(0), Status::Ok, SignInCheck::Checked(SignIn::SignedIn)),
+        (
+            Some(1),
+            Status::NotSignedIn,
+            SignInCheck::Checked(SignIn::SignedOut {
+                login: profile(AgentId::Antigravity).login,
+            }),
+        ),
+    ] {
+        let probe = FakeProbe::new(Os::Macos)
+            .program("agy", "/opt/bin/agy")
+            .run("/opt/bin/agy login --help", Some(0), AGY_LOGIN_HELP, "")
+            .run(
+                "/opt/bin/agy login --status",
+                exit,
+                &format!("Signed in as {STATUS_SENTINEL}\n"),
+                STATUS_SENTINEL,
+            );
+        let check = probed(AgentId::Antigravity, &probe, None);
+        assert_eq!(check.status(), expected_status, "{exit:?}");
+        assert_eq!(check.sign_in, expected_sign_in, "{exit:?}");
+        assert!(installed(&check.detection).is_some());
+        assert_eq!(
+            probe.ran(),
+            ["/opt/bin/agy login --help", "/opt/bin/agy login --status"]
+        );
+        let shown = format!("{check:?} {:?}", check.problem().map(Coded::message));
+        assert!(!shown.contains(STATUS_SENTINEL), "{shown}");
+    }
+}
+
+#[test]
+fn antigravity_returns_unknown_without_invoking_login_status_when_help_does_not_support_it() {
+    let cases = [
+        (
+            Some(0),
+            "Usage: agy login\n  -h  Show help\n  --no-browser  Open URL\n",
+        ),
+        (
+            Some(0),
+            "Usage: agy login\n  --status-json  Not boolean --status\n  --status=strict  Takes value\n",
+        ),
+        (
+            Some(0),
+            "Usage: agy login\n  --no-browser  Unlike --status, opens browser\n",
+        ),
+        (Some(2), "unknown command: login\n"),
+    ];
+    for (help_exit, help_stdout) in cases {
+        let probe = FakeProbe::new(Os::Macos)
+            .program("agy", "/opt/bin/agy")
+            .run("/opt/bin/agy login --help", help_exit, help_stdout, "");
+        let check = probed(AgentId::Antigravity, &probe, None);
+        assert_eq!(check.status(), Status::SignInUnknown, "{help_stdout}");
+        assert_eq!(
+            check.sign_in,
+            SignInCheck::Checked(SignIn::Unknown),
+            "{help_stdout}"
+        );
+        assert!(installed(&check.detection).is_some());
+        assert_eq!(
+            probe.ran(),
+            ["/opt/bin/agy login --help"],
+            "must never invoke login --status when unsupported"
+        );
+    }
+}
+
+#[test]
+fn antigravity_reports_error_on_failing_help_or_unexpected_status_exit_without_leaking_text() {
+    for exit in [Some(2), None] {
+        let probe = FakeProbe::new(Os::Macos)
+            .program("agy", "/opt/bin/agy")
+            .run("/opt/bin/agy login --help", Some(0), AGY_LOGIN_HELP, "")
+            .run(
+                "/opt/bin/agy login --status",
+                exit,
+                STATUS_SENTINEL,
+                STATUS_SENTINEL,
+            );
+        let check = probed(AgentId::Antigravity, &probe, None);
+        assert_eq!(check.status(), Status::Error, "{exit:?}");
+        assert!(installed(&check.detection).is_some());
+        let problem = check.problem().unwrap();
+        assert_eq!(problem.code(), "OAH_AGENT_PROBE_FAILED");
+        assert!(problem.message().contains("agy login --status"));
+        let shown = format!("{check:?} {}", problem.message());
+        assert!(!shown.contains(STATUS_SENTINEL), "{shown}");
+    }
+
+    for (failed_cmd, run_error) in [
+        ("/opt/bin/agy login --help", RunError::TimedOut),
+        (
+            "/opt/bin/agy login --help",
+            RunError::Launch(String::from("permission denied")),
+        ),
+        ("/opt/bin/agy login --status", RunError::TimedOut),
+    ] {
+        let mut probe = FakeProbe::new(Os::Macos).program("agy", "/opt/bin/agy");
+        if failed_cmd.ends_with("--status") {
+            probe = probe
+                .run("/opt/bin/agy login --help", Some(0), AGY_LOGIN_HELP, "")
+                .run_fails(failed_cmd, run_error);
+        } else {
+            probe = probe.run_fails(failed_cmd, run_error);
+        }
+        let check = probed(AgentId::Antigravity, &probe, None);
+        assert_eq!(check.status(), Status::Error, "{failed_cmd}");
+        assert!(installed(&check.detection).is_some());
+        assert_eq!(
+            check.problem().map(Coded::code),
+            Some("OAH_AGENT_PROBE_FAILED")
+        );
+    }
+}

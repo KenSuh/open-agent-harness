@@ -342,12 +342,12 @@ verified_on = ""
 unverified = []
 
 [antigravity.sign_in]
-status = "unknown"
-basis = "docs"
-source = "[S11] credentials are kept in the OS keyring"
-os = []
-verified_on = ""
-unverified = ["U-8a"]
+status = "verified"
+basis = "measured"
+source = "agy login --help and agy login --status on macOS (exit 0 when signed in, 1 otherwise)"
+os = ["macos"]
+verified_on = "1.5.29"
+unverified = []
 
 [antigravity.skills_link]
 status = "unknown"
@@ -467,7 +467,6 @@ U-1 = "Gemini CLI install locations beyond PATH and a non-interactive sign-in st
 U-4 = "Copilot CLI sign-in status command and exit code: copilot help, run signed in and signed out"
 U-7a = "OpenCode sign-in status command; Windows install, config and skills paths: opencode --help, opencode debug paths"
 U-7c = "OpenCode plugin hook events that add context at prompt time: the plugin API reference"
-U-8a = "Antigravity app bundle paths and sign-in status command: read the bundle id and path, agy --help"
 U-8b = "Antigravity settings key of the default model and thinking level: settings reference, diff after /model"
 U-8c = "Antigravity PreInvocation payload and injectSteps: a test hook in a temporary config folder"
 U-9 = "Cursor bundle and executable paths, IDE sign-in probe, per-skill disable setting: install on both systems"

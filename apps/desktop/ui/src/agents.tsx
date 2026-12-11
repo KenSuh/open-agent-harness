@@ -97,13 +97,16 @@ const PROOF: Partial<Record<CapabilityCheckReason, MessageId>> = {
   "update-command-found": "Recognised command",
 };
 
-/** OpenCode's saved provider connections in a few words. They are saved settings, never a live sign-in. */
-function savedConnections(opencode: NonNullable<AgentStatusDto["opencode"]>, t: Translate): string {
-  if (!opencode.checked) return t("Saved connections: on request");
-  if (opencode.saved_connections === null) return t("Saved connections could not be read");
-  return opencode.saved_connections === 1
-    ? t("1 saved connection, not a live sign-in")
-    : t("{count} saved connections, not a live sign-in", { count: opencode.saved_connections });
+/** OpenCode's provider connections in a few words. Provider credentials and environment connections are not a live sign-in. */
+function providerConnections(opencode: NonNullable<AgentStatusDto["opencode"]>, t: Translate): string {
+  if (opencode.saved_connections !== null) {
+    if (opencode.saved_connections === 0) return t("No provider connections");
+    return opencode.saved_connections === 1
+      ? t("1 provider connection, not a live sign-in")
+      : t("{count} provider connections, not a live sign-in", { count: opencode.saved_connections });
+  }
+  if (!opencode.checked) return t("Provider connections: check on request");
+  return t("Provider connections could not be read");
 }
 
 /**
@@ -121,7 +124,7 @@ function evidence(agent: AgentStatusDto, key: keyof Capabilities, t: Translate):
       if (!agent.installed) return null;
       if (agent.sign_in === "signed-in") return t("Signed in");
       if (agent.sign_in === "signed-out") return t("Not signed in");
-      return agent.opencode ? savedConnections(agent.opencode, t) : t("No live result");
+      return agent.opencode ? providerConnections(agent.opencode, t) : t("No live result");
     case "model_read":
       if (!agent.installed || !agent.opencode) return null;
       if (!agent.opencode.checked) return t("On request");
@@ -150,8 +153,8 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
   "sign-in-failed": "The sign-in check did not finish.",
   "sign-in-unconfirmed": "The agent gave no clear answer about its sign-in.",
   "auth-method-configured": "A sign-in method is set in the agent's settings. That alone is not a live sign-in.",
-  "saved-connections": "Saved provider connections were found. They are saved settings, not a sign-in.",
-  "no-saved-connections": "No saved provider connections were found.",
+  "saved-connections": "Provider connections were found. Provider credentials or environment connections are not a live sign-in.",
+  "no-saved-connections": "No provider connections were found.",
   "links-healthy": "The checked links contain a skill file.",
   "broken-links": "Some linked skills are missing their skill file.",
   "no-links": "No skill links were found to check.",
@@ -170,8 +173,23 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
 
 const TASK_BUSY = "OAH_TASK_BUSY";
 
+function checkReasonText(reason: CapabilityCheckReason, t: Translate, agent?: AgentStatusDto): string {
+  if (reason === "saved-connections" && agent?.opencode && agent.opencode.saved_connections !== null && agent.opencode.saved_connections > 0) {
+    return agent.opencode.saved_connections === 1
+      ? t("1 provider connection was found. Provider credentials or environment connections are not a live sign-in.")
+      : t("{count} provider connections were found. Provider credentials or environment connections are not a live sign-in.", {
+        count: agent.opencode.saved_connections,
+      });
+  }
+  if (reason === "sign-in-failed" && agent?.opencode) {
+    return t("Provider connections could not be read.");
+  }
+  const message = CHECK_REASON[reason];
+  return message ? t(message) : "";
+}
+
 /** One row's check in words, or `null` when no check has looked at it. A passed check also says what kind of evidence it is. */
-function rowCheckText(check: RowCheck, t: Translate): {
+function rowCheckText(check: RowCheck, t: Translate, agent?: AgentStatusDto): {
   tone: string; text: ReactNode; state?: string; reason?: string; proof?: string;
 } {
   switch (check.status) {
@@ -179,9 +197,9 @@ function rowCheckText(check: RowCheck, t: Translate): {
       return { tone: "neutral", text: t("Checking…") };
     case "answered": {
       const { label, tone } = CHECK_STATE[check.result.state];
-      const reason = CHECK_REASON[check.result.reason];
+      const reason = checkReasonText(check.result.reason, t, agent);
       const proof = check.result.state === "verified" ? PROOF[check.result.reason] : undefined;
-      const words = [`${t(label)}.`, reason ? t(reason) : ""];
+      const words = [`${t(label)}.`, reason];
       if (proof) words.push(`${t(proof)}.`);
       return {
         tone,
@@ -216,7 +234,7 @@ function announcement(agent: AgentStatusDto, work: AgentWork, t: Translate): str
   if (run.keys.length === 1) {
     const check = checks[0];
     if (!check) return "";
-    const said = rowCheckText(check, t).text;
+    const said = rowCheckText(check, t, agent).text;
     return `${label(run.keys[0]!)}: ${typeof said === "string" ? said : t("The check did not finish.")}`;
   }
   const count = (state: string) => checks.filter((check) => check?.status === "answered" && check.result.state === state).length;
@@ -237,15 +255,62 @@ function localTime(value: string, locale: Locale): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(at);
 }
 
-function StatusWords({ status, className }: { status: AgentStatus; className: string }) {
-  const t = useT();
+function statusBadge(
+  status: AgentStatus,
+  opencode: AgentStatusDto["opencode"] | undefined,
+  signInReason: CapabilityCheckReason | undefined,
+  t: Translate,
+): { symbol: string; label: string; tone: string } {
+  if (status === "sign-in-unknown" && opencode) {
+    if (signInReason === "no-saved-connections") {
+      return { symbol: "–", label: t("No provider connections"), tone: "neutral" };
+    }
+    if (signInReason === "sign-in-failed") {
+      return { symbol: "!", label: t("Provider connection check failed"), tone: "bad" };
+    }
+    if (opencode.saved_connections !== null) {
+      if (opencode.saved_connections === 0) {
+        return { symbol: "–", label: t("No provider connections"), tone: "neutral" };
+      }
+      return {
+        symbol: "•",
+        label: opencode.saved_connections === 1
+          ? t("1 provider connection")
+          : t("{count} provider connections", { count: opencode.saved_connections }),
+        tone: "neutral",
+      };
+    }
+    if (opencode.checked) {
+      return { symbol: "!", label: t("Provider connection check failed"), tone: "bad" };
+    }
+    if (signInReason === "saved-connections") {
+      return { symbol: "•", label: t("Provider connections found"), tone: "neutral" };
+    }
+    return { symbol: "?", label: t("Provider connections: check needed"), tone: "neutral" };
+  }
   const { symbol, label, tone } = STATUS[status];
+  return { symbol, label: t(label), tone };
+}
+
+function StatusWords({
+  status,
+  opencode,
+  signInReason,
+  className,
+}: {
+  status: AgentStatus;
+  opencode?: AgentStatusDto["opencode"];
+  signInReason?: CapabilityCheckReason;
+  className: string;
+}) {
+  const t = useT();
+  const { symbol, label, tone } = statusBadge(status, opencode, signInReason, t);
   return (
     <span className={`${className} mark-${tone}`} data-status={status}>
       <span className="sign-in-mark" aria-hidden="true">
         {symbol}
       </span>
-      <span className="status-words">{t(label)}</span>
+      <span className="status-words">{label}</span>
     </span>
   );
 }
@@ -317,11 +382,42 @@ export interface RosterProps {
   checking: boolean;
   /** The agent whose detail is shown; `null` for the whole list. Only meaningful while the Agents page is open. */
   selected: string | null | undefined;
+  store: AgentWorkStore;
   onOpen: (agent: string | null) => void;
   onReload: () => void;
 }
 
-function RosterBody({ agents, checking, selected, onOpen, onReload }: RosterProps) {
+function RosterInstalledRow({
+  agent,
+  selected,
+  store,
+  onOpen,
+}: {
+  agent: AgentStatusDto;
+  selected: string | null | undefined;
+  store: AgentWorkStore;
+  onOpen: (agent: string | null) => void;
+}) {
+  const work = useAgentWork(store, agent.id);
+  const signInCheck = rowAnswer(agent, work, "sign_in");
+  const signInReason = signInCheck?.status === "answered" ? signInCheck.result.reason : undefined;
+  return (
+    <li>
+      <button
+        type="button"
+        className={selected === agent.id ? "rail-item roster-item active" : "rail-item roster-item"}
+        aria-current={selected === agent.id ? "page" : undefined}
+        data-agent={agent.id}
+        onClick={() => onOpen(agent.id)}
+      >
+        <span className="roster-name" translate="no">{agent.name}</span>
+        <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} className="roster-status" />
+      </button>
+    </li>
+  );
+}
+
+function RosterBody({ agents, checking, selected, store, onOpen, onReload }: RosterProps) {
   const t = useT();
   const installedTitle = useId();
   if (agents.status === "loading") return <p className="roster-note">{t("Loading agents…")}</p>;
@@ -351,18 +447,7 @@ function RosterBody({ agents, checking, selected, onOpen, onReload }: RosterProp
           </p>
           <ul className="roster-list" aria-labelledby={installedTitle}>
             {installed.map((agent) => (
-              <li key={agent.id}>
-                <button
-                  type="button"
-                  className={selected === agent.id ? "rail-item roster-item active" : "rail-item roster-item"}
-                  aria-current={selected === agent.id ? "page" : undefined}
-                  data-agent={agent.id}
-                  onClick={() => onOpen(agent.id)}
-                >
-                  <span className="roster-name" translate="no">{agent.name}</span>
-                  <StatusWords status={agent.status} className="roster-status" />
-                </button>
-              </li>
+              <RosterInstalledRow key={agent.id} agent={agent} selected={selected} store={store} onOpen={onOpen} />
             ))}
           </ul>
         </>
@@ -424,20 +509,68 @@ function signInText(agent: AgentStatusDto, t: Translate): string {
     case "signed-out":
       return t("Not signed in. A live check on this computer found no sign-in.");
     case "unknown":
+      if (agent.opencode) {
+        const connections = agent.opencode.saved_connections;
+        if (connections !== null) {
+          if (connections === 0) {
+            return t("No provider connections found. OpenCode has no live sign-in check, and can also use local models.");
+          }
+          return connections === 1
+            ? t("1 provider connection reported. Provider credentials, environment connections, or a default model are not a live sign-in.")
+            : t("{count} provider connections reported. Provider credentials, environment connections, or a default model are not a live sign-in.", {
+              count: connections,
+            });
+        }
+        if (!agent.opencode.checked) {
+          return t("Provider connections have not been checked yet. OpenCode has no live sign-in check.");
+        }
+        return t("Provider connections could not be read. Check OpenCode or run /connect in OpenCode.");
+      }
       return agent.capabilities.sign_in === "verified"
         ? t("Not confirmed. The live check gave no result this time.")
         : t("No sign-in confirmation for {name} yet.", { name: agent.name });
   }
 }
 
-function savedConnectionsText(opencode: NonNullable<AgentStatusDto["opencode"]>, t: Translate): string {
-  if (!opencode.checked) return t("Not read yet. Check OpenCode details reads them.");
-  const saved = opencode.saved_connections;
-  if (saved === null) return t("Saved provider connections could not be read. Use /connect in OpenCode to check.");
-  if (saved === 0) return t("No saved provider connections. OpenCode can also use local models or credentials from the environment.");
-  return saved === 1
-    ? t("1 saved provider connection. It is a saved setting, not a live sign-in.")
-    : t("{count} saved provider connections. They are saved settings, not a live sign-in.", { count: saved });
+function providerConnectionsText(
+  opencode: NonNullable<AgentStatusDto["opencode"]>,
+  signInReason: CapabilityCheckReason | undefined,
+  t: Translate,
+): string {
+  if (signInReason === "no-saved-connections") {
+    return t("No provider connections found. Use /connect in OpenCode to add a provider, or use a local model.");
+  }
+  if (signInReason === "sign-in-failed") {
+    return t("Provider connections could not be read. Use /connect in OpenCode to check.");
+  }
+  const connections = opencode.saved_connections;
+  if (connections !== null) {
+    if (connections === 0) return t("No provider connections found. Use /connect in OpenCode to add a provider, or use a local model.");
+    return connections === 1
+      ? t("1 provider connection. Provider credentials or environment connections are not a live sign-in.")
+      : t("{count} provider connections. Provider credentials or environment connections are not a live sign-in.", {
+        count: connections,
+      });
+  }
+  if (opencode.checked) return t("Provider connections could not be read. Use /connect in OpenCode to check.");
+  if (signInReason === "saved-connections") {
+    return t("Provider connections were found. Provider credentials or environment connections are not a live sign-in.");
+  }
+  return t("Not checked yet. Choose Check provider connections to read them.");
+}
+
+function openCodeCheckMatches(opencode: NonNullable<AgentStatusDto["opencode"]>, reason: CapabilityCheckReason): boolean {
+  if (opencode.saved_connections === null) return opencode.checked && reason === "sign-in-failed";
+  if (opencode.saved_connections === 0) return reason === "no-saved-connections";
+  return reason === "saved-connections";
+}
+
+function signInSummary(agent: AgentStatusDto, signInCheck: RowCheck | null, t: Translate): ReactNode {
+  if (!signInCheck) return signInText(agent, t);
+  if (signInCheck.status === "answered" && agent.opencode && openCodeCheckMatches(agent.opencode, signInCheck.result.reason)) {
+    return signInText(agent, t);
+  }
+  return rowCheckText(signInCheck, t, agent).text;
 }
 
 /** One row's check control and its answer, beside the row. The answer never changes the OAH support column. */
@@ -450,7 +583,7 @@ function RowCheckCell({ agent, check, capability, label, busy, onCheck }: {
   onCheck: () => void;
 }) {
   const t = useT();
-  const said = check ? rowCheckText(check, t) : null;
+  const said = check ? rowCheckText(check, t, agent) : null;
   return (
     <div className="capability-check">
       {said ? (
@@ -561,8 +694,10 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
   const { locale, t } = useI18n();
   const installTitle = useId();
   const signInTitle = useId();
+  const openCodeHelpId = useId();
   const work = useAgentWork(store, agent.id);
   const signInCheck = rowAnswer(agent, work, "sign_in");
+  const signInReason = signInCheck?.status === "answered" ? signInCheck.result.reason : undefined;
   // A selected card puts one action forward; a card among all agents puts none forward.
   const next: NextAction | null = single ? nextAction(agent, work) : null;
   const verified = CAPABILITIES.filter(({ key }) => stateHere(agent, work, key) === "verified").length;
@@ -575,7 +710,9 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
           <span className="chip agent-install" data-installed={agent.installed ? "yes" : "no"}>
             {agent.installed ? t("Installed") : t("Not installed")}
           </span>
-          {agent.status !== "missing" ? <StatusWords status={agent.status} className={`agent-status status-${agent.status}`} /> : null}
+          {agent.status !== "missing" ? (
+            <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} className={`agent-status status-${agent.status}`} />
+          ) : null}
         </span>
       </header>
       {single && next ? <AgentMaintenance agent={agent} store={store} transport={transport} next={next} onChecked={onChecked} /> : null}
@@ -609,13 +746,13 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
           <h3 id={signInTitle}>{t("Sign-in")}</h3>
           <dl className="agent-facts">
             <dt>{t("Status")}</dt>
-            <dd data-fact="sign-in">{signInCheck ? rowCheckText(signInCheck, t).text : signInText(agent, t)}</dd>
+            <dd data-fact="sign-in">{signInSummary(agent, signInCheck, t)}</dd>
             <dt>{t("How to sign in")}</dt>
             <dd>{agent.login_hint.is_command ? <code translate="no">{agent.login_hint.text}</code> : <CoreText text={agent.login_hint.text} />}</dd>
             {agent.opencode ? (
               <>
-                <dt>{t("Saved connections")}</dt>
-                <dd data-fact="saved-connections">{savedConnectionsText(agent.opencode, t)}</dd>
+                <dt>{t("Provider connections")}</dt>
+                <dd data-fact="saved-connections">{providerConnectionsText(agent.opencode, signInReason, t)}</dd>
               </>
             ) : null}
             {agent.opencode?.checked ? (
@@ -631,10 +768,10 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
           </dl>
           {agent.opencode ? (
             <div className="agent-check">
-              <button type="button" onClick={onCheckOpenCode} disabled={checking} aria-describedby="opencode-check-help">
-                {t("Check OpenCode details")}
+              <button type="button" onClick={onCheckOpenCode} disabled={checking} aria-describedby={openCodeHelpId}>
+                {agent.opencode.checked ? t("Check provider connections again") : t("Check provider connections")}
               </button>
-              <p id="opencode-check-help" className="muted">{t("This check may start OpenCode’s background service.")}</p>
+              <p id={openCodeHelpId} className="muted">{t("This check may start OpenCode’s background service.")}</p>
             </div>
           ) : single && agent.installed ? (
             <button type="button" disabled={work.checkRun !== null}

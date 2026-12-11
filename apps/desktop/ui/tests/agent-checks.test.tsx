@@ -137,12 +137,29 @@ describe("on-demand capability checks", () => {
     expect(fact("gemini", "sign-in")).toBe(rowResult("gemini", "sign_in")?.textContent);
 
     await openCard("opencode");
+    expect(statusWords(cardOf("opencode"))).toBe("Provider connections: check needed");
+    expect(statusWords(document.querySelector('.roster-item[data-agent="opencode"]'))).toBe("Provider connections: check needed");
     await click(rowButton("opencode", "sign_in"));
     await answerChecks(t, "opencode");
     expect(rowResult("opencode", "sign_in")?.textContent)
-      .toBe("Cannot be checked here. Saved provider connections were found. They are saved settings, not a sign-in.");
-    expect(statusWords(cardOf("opencode"))).toBe("Sign-in unknown");
+      .toBe("Cannot be checked here. Provider connections were found. Provider credentials or environment connections are not a live sign-in.");
+    expect(statusWords(cardOf("opencode"))).toBe("Provider connections found");
+    expect(statusWords(document.querySelector('.roster-item[data-agent="opencode"]'))).toBe("Provider connections found");
     expect(row("opencode", "sign_in")?.getAttribute("data-state")).toBe("unknown");
+
+    // Distinct single-row fallbacks for zero connections and failed reads, leaving counts to details checks.
+    for (const [result, badge] of [
+      [{ state: "unavailable", reason: "no-saved-connections" }, "No provider connections"],
+      [{ state: "failed", reason: "sign-in-failed" }, "Provider connection check failed"],
+    ] as const) {
+      await click(rowButton("opencode", "sign_in"));
+      await emit(() => t.emitProbe({
+        event: "done",
+        data: [{ ...syntheticAgents.opencode, checked_at: "2026-11-30T09:11:00Z", capability_results: { sign_in: result } }],
+      }));
+      expect(statusWords(cardOf("opencode"))).toBe(badge);
+      expect(statusWords(document.querySelector('.roster-item[data-agent="opencode"]'))).toBe(badge);
+    }
   });
 
   it("says what happened when a check gives no result, is refused as busy or fails, and invents nothing", async () => {
