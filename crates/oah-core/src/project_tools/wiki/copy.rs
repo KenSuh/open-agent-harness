@@ -751,6 +751,10 @@ fn markdown_target(text: &str) -> Option<String> {
         Some(angled) => angled.split('>').next()?,
         None => text.split(|c: char| c == ')' || c.is_whitespace()).next()?,
     };
+    local_markdown_path(raw)
+}
+
+pub(super) fn local_markdown_path(raw: &str) -> Option<String> {
     let path = raw.split(['#', '?']).next()?;
     let scheme = path.split_once(':').is_some_and(|(scheme, _)| {
         scheme.len() > 1

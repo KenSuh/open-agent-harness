@@ -131,6 +131,13 @@ where
             } else {
                 None
             };
+            if let Some(kind) = crate::commands::graph::Kind::from_label(webview.label()) {
+                return is_app_url(url, dev_url, cfg!(windows))
+                    && url.path() == "/index.html"
+                    && url
+                        .query_pairs()
+                        .any(|(name, value)| name == "graph" && value == kind.route());
+            }
             handle_navigation_for_os(
                 webview.label() == crate::MAIN_WINDOW,
                 url,

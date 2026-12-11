@@ -31,6 +31,7 @@
 mod extensions;
 pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 
+use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};
 use crate::app::Ctx;
 use crate::error::Coded;
 use crate::paths::Env;
@@ -61,6 +62,7 @@ const SCHEMA: u64 = 1;
 const EXIT_REFUSED: i32 = 69;
 /// The most the tool prints for one answer (its own `OUTPUT_LIMIT`), and the newline after it.
 const ANSWER_LIMIT: usize = (1 << 18) + 1;
+const DATABASE_ANSWER_LIMIT: usize = ANSWER_LIMIT + (4 << 20);
 /// The most `--version` may print.
 const VERSION_LIMIT: usize = 4096;
 /// The most the tool may write to standard error, which is never shown.
@@ -127,6 +129,7 @@ pub enum ImpactAction {
     Refresh,
     /// Read one bounded neighbourhood from the stored map. Changes nothing.
     Query,
+    DatabaseGraph,
 }
 
 impl ImpactAction {
@@ -136,6 +139,7 @@ impl ImpactAction {
             ImpactAction::Status => "status",
             ImpactAction::Refresh => "refresh",
             ImpactAction::Query => "query",
+            ImpactAction::DatabaseGraph => "database-graph",
         }
     }
 
@@ -145,6 +149,7 @@ impl ImpactAction {
             ImpactAction::Status => "impact-status",
             ImpactAction::Refresh => "impact-refresh",
             ImpactAction::Query => "impact-query",
+            ImpactAction::DatabaseGraph => "database-graph",
         }
     }
 }
@@ -472,6 +477,57 @@ impl ProjectTools {
         Ok(ImpactQueryReply { reply, query })
     }
 
+    pub(crate) fn database_graph(
+        &self,
+        ctx: &Ctx<'_>,
+        root: &Path,
+    ) -> Result<GraphData, RunnerError> {
+        let (reply, output) = self.impact_with(
+            ctx.env,
+            ctx.cancel,
+            ctx.progress,
+            &ImpactRequest {
+                action: ImpactAction::DatabaseGraph,
+                root,
+                git: None,
+            },
+            &[],
+        )?;
+        match reply.state {
+            MapState::Missing | MapState::NoCommit | MapState::NotARepository
+                if reply.refusal.is_none() =>
+            {
+                Ok(GraphData::unavailable(WindowGraphState::Missing))
+            }
+            MapState::Fresh | MapState::Stale if reply.refusal.is_none() => {
+                #[derive(Deserialize)]
+                struct DatabaseAnswer {
+                    database_graph: GraphData,
+                }
+                let data = serde_json::from_slice::<DatabaseAnswer>(&output.stdout)
+                    .map_err(|_| ReplyProblem::Malformed)?
+                    .database_graph;
+                let state_agrees = match data.state {
+                    WindowGraphState::Ready => {
+                        reply.state == MapState::Fresh && !data.nodes.is_empty()
+                    }
+                    WindowGraphState::Empty => {
+                        reply.state == MapState::Fresh
+                            && data.nodes.is_empty()
+                            && data.edges.is_empty()
+                    }
+                    WindowGraphState::Stale => reply.state == MapState::Stale,
+                    _ => false,
+                };
+                if !state_agrees || data.nodes.len() > NODE_LIMIT || data.edges.len() > EDGE_LIMIT {
+                    return Err(ReplyProblem::Value.into());
+                }
+                Ok(data)
+            }
+            _ => Err(RunnerError::Unavailable),
+        }
+    }
+
     fn impact_with(
         &self,
         env: &Env,
@@ -515,12 +571,15 @@ impl ProjectTools {
             args.extend([OsStr::new("--git"), git.as_os_str()]);
         }
         args.extend_from_slice(extra);
-        let (deadline, changes) = match action {
-            ImpactAction::Status | ImpactAction::Query => (self.deadlines.status, false),
-            ImpactAction::Refresh => (self.deadlines.refresh, true),
+        let (deadline, changes, answer_limit) = match action {
+            ImpactAction::Status | ImpactAction::Query => {
+                (self.deadlines.status, false, ANSWER_LIMIT)
+            }
+            ImpactAction::Refresh => (self.deadlines.refresh, true, ANSWER_LIMIT),
+            ImpactAction::DatabaseGraph => (self.deadlines.status, false, DATABASE_ANSWER_LIMIT),
         };
         let output = self
-            .start(folder, &vars, &args, deadline, ANSWER_LIMIT, cancel)
+            .start(folder, &vars, &args, deadline, answer_limit, cancel)
             .map_err(|error| RunnerError::from_run(error, changes))?;
         let reply = read_answer(action, root, &output)?;
         step(STEPS);

@@ -13,7 +13,6 @@ mod updates;
 
 use tauri::Manager;
 
-/// The label of the one window; `capabilities/default.json` grants it `core:default` only.
 pub const MAIN_WINDOW: &str = "main";
 
 pub fn run() {
@@ -27,6 +26,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(lifecycle::Lifecycle::default())
         .manage(updates::PendingUpdate::default())
+        .manage(commands::graph::GraphWindows::default())
         .setup(|app| {
             let env = oah_core::paths::Env::from_process()?;
             #[cfg(target_os = "macos")]
@@ -50,16 +50,20 @@ pub fn run() {
                     tauri::WindowEvent::Focused(true) => {
                         commands::probe_on_focus(window.app_handle())
                     }
-                    tauri::WindowEvent::CloseRequested { api, .. }
-                        if lifecycle::request_close(window.app_handle()) =>
-                    {
-                        api.prevent_close()
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let app = window.app_handle();
+                        if lifecycle::request_close(app) {
+                            api.prevent_close();
+                        } else if commands::graph::has_window(app) {
+                            api.prevent_close();
+                            app.exit(0);
+                        }
                     }
                     _ => {}
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(commands::graph::guard(tauri::generate_handler![
             commands::app_info,
             lifecycle::app_lifecycle_ready,
             lifecycle::app_lifecycle_ack_close,
@@ -71,6 +75,9 @@ pub fn run() {
             commands::project_recent,
             commands::project_open_recent,
             commands::project_current,
+            commands::graph::graph_open,
+            commands::graph::graph_read,
+            commands::graph::graph_note,
             commands::start_refresh,
             commands::task_cancel,
             commands::tasks_list,
@@ -118,7 +125,7 @@ pub fn run() {
             commands::register_skill_source,
             commands::remove_installed_skill,
             commands::apply_project_skill,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("the OAH desktop app could not start");
     app.run(|handle, event| {

@@ -12,6 +12,7 @@
 
 pub mod bridge;
 pub(crate) mod discovery;
+pub(crate) mod graph;
 pub mod wiki;
 
 use std::path::Path;
@@ -272,6 +273,7 @@ pub fn probe_on_focus(app: &AppHandle) {
 }
 
 fn emit_scan_changed(app: &AppHandle) {
+    graph::selection_changed(app);
     let _ = app.emit(SCAN_CHANGED, ScanChanged::all());
 }
 

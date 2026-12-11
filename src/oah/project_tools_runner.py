@@ -41,10 +41,11 @@ from typing import Any, Callable, Iterator, Sequence
 
 import oah
 from oah import project_tools_impact as impact
+from oah.project_tools_database_graph import DATA_LIMIT as DATABASE_GRAPH_DATA_LIMIT
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_INTERNAL = 0, 1, 69, 70
 GROUPS = {
-    "impact": ("status", "refresh", "query"),
+    "impact": ("status", "refresh", "query", "database-graph"),
     "jev": ("status", "prepare", "enable", "disable", "key-state", "store-key", "delete-key", "prepare-test", "test",
             "wiki-status", "wiki-judge", "auto-status", "auto-enable", "auto-disable"),
     "wiki-index": ("status", "probe", "build", "search"),
@@ -106,7 +107,8 @@ def _bundle_problem() -> str | None:
 
 def _emit(document: dict[str, Any]) -> None:
     text = json.dumps(document, ensure_ascii=True, separators=(",", ":"))
-    if len(text) > OUTPUT_LIMIT:
+    limit = OUTPUT_LIMIT + (DATABASE_GRAPH_DATA_LIMIT if document.get("action") == "database-graph" else 0)
+    if len(text) > limit:
         text = json.dumps(impact.failure(document.get("action"), "", "OAH_PROJECT_TOOLS_INTERNAL",
                                          "the answer was larger than the output limit").to_json(),
                           ensure_ascii=True, separators=(",", ":"))
@@ -198,6 +200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if action == "query":
                 outcome = impact.query(root, target=options["--target"], offset=int(options.get("--offset", "0")),
                                        group=options.get("--group"), selected=True, git=options.get("--git"))
+            elif action == "database-graph":
+                outcome = impact.read_database_graph(root, git=options.get("--git"))
             else:
                 operation = impact.status if action == "status" else impact.refresh
                 outcome = operation(root, selected=True, git=options.get("--git"))

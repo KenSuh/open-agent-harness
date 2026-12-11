@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "read-only-graphs",
+  "description": "The graph windows receive project selection events.",
+  "windows": ["wiki-graph", "database-graph"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -23,6 +23,7 @@ use super::wiki::{
     WikiError, WikiNoteRequest, WikiSearchRequest, WikiSetupPlan, WikiSetupRequest,
 };
 use crate::app::Ctx;
+use crate::app::graph::{GraphData, GraphNote, GraphProject, GraphState};
 use crate::config::{
     Backup, BackupPlan, ConfigError, ToolsApproval, ToolsBinding, ToolsChange, ToolsPlan, Value,
     apply_tools_save, codes as config_codes, plan_tools_save,
@@ -906,6 +907,33 @@ pub fn project_wiki_note(
 ) -> Result<WikiNoteDto, Error> {
     let (_, scope) = open_scope(ctx, &req.project_id)?;
     note_at(&scope, &req.input)
+}
+
+fn graph_scope(ctx: &Ctx<'_>, project: &GraphProject) -> Result<WikiScope, Error> {
+    let held = project.pin(ctx)?;
+    let pin = held.pin.map_err(|error| pin_error(&error))?;
+    Ok(WikiScope::new(held.project_id, held.root, pin))
+}
+
+pub fn project_wiki_graph(ctx: &Ctx<'_>, project: &GraphProject) -> Result<GraphData, Error> {
+    let scope = graph_scope(ctx, project)?;
+    match read_dir_at(&scope, &None) {
+        Ok(dir) => Ok(wiki::graph(&scope.pin, &dir, project.selection())?),
+        Err(Error::Wiki(WikiError::Missing { .. })) => {
+            Ok(GraphData::unavailable(GraphState::Missing))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn project_wiki_graph_note(
+    ctx: &Ctx<'_>,
+    project: &GraphProject,
+    path: &str,
+) -> Result<GraphNote, Error> {
+    let scope = graph_scope(ctx, project)?;
+    let dir = read_dir_at(&scope, &None)?;
+    Ok(wiki::graph_note(&scope.pin, &dir, path)?)
 }
 
 /// `project_wiki_search`: [`search_at`] for the open project.

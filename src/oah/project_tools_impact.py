@@ -54,6 +54,7 @@ from oah.impact import mapstore
 from oah.impact import query as query_module
 from oah.impact.errors import ImpactError
 from oah.impact.defaults import configured
+from oah.project_tools_database_graph import DatabaseGraph, database_graph
 
 RUNNER_NAME = "oah-project-tools"
 SCHEMA = 1
@@ -66,6 +67,7 @@ PROBE_TIMEOUT = 30.0
 POINTER_LIMIT = 4096      # bytes of a .git pointer file
 CONFIG_LIMIT = 1 << 20    # bytes of .oah/config.toml
 GRAPH_LIMIT = 64 << 20    # bytes of the graph file
+DATABASE_MAP_LIMIT = 64 << 20
 FILTER_LIMIT = 64         # filter drivers one run will neutralise
 LIST_LIMIT = 100
 WARNING_LIMIT = 20
@@ -149,11 +151,14 @@ class Outcome:
     warnings: tuple[str, ...] = ()
     tool: str | None = "impact"
     query: dict | None = None
+    database_graph: DatabaseGraph | None = None
 
     def to_json(self) -> dict:
         document = self._json()
         if self.action == "query":
             document["query"] = self.query
+        if self.action == "database-graph":
+            document["database_graph"] = self.database_graph
         return document
 
     def _json(self) -> dict:
@@ -189,7 +194,7 @@ class _Facts:
 
     def prerequisite(self, state: str, code: str, message: str) -> Outcome:
         """Something the user has to do first: a state for status and query, a refusal for refresh."""
-        if self.action in ("status", "query"):
+        if self.action in ("status", "query", "database-graph"):
             return self.outcome(ok=True, state=state, reason=message)
         return self.failed(code, message, state)
 
@@ -208,6 +213,10 @@ def status(root: str | os.PathLike, *, selected: bool = False, git: str | None =
 def refresh(root: str | os.PathLike, *, selected: bool = False, git: str | None = None) -> Outcome:
     """Build the first map or bring the stored one up to date. A fresh map is left untouched."""
     return _operate("refresh", root, selected, git)
+
+
+def read_database_graph(root: str | os.PathLike, *, git: str | None = None) -> Outcome:
+    return _operate("database-graph", root, True, git)
 
 
 @dataclass(frozen=True)
@@ -321,6 +330,9 @@ def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None
         return facts.prerequisite("no_commit", "OAH_IMPACT_NO_COMMIT", NO_COMMIT)
     if facts.action == "query" and facts.request is not None:
         return _query_step(facts, info, env, settings, strict=strict)
+    if facts.action == "database-graph":
+        path = mapstore.map_path(paths.state_dir(info, where), info.root)
+        return _database_step(facts, path, configured(info.root, settings), info.root)
     if facts.action == "status":
         found, reason = mapstore.status(info.root, env=env, settings=settings)
         state, performed, changed = ("missing" if found is None else found.action), "none", 0
@@ -333,6 +345,26 @@ def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None
                              strict=strict)
     return facts.outcome(ok=True, state=state, reason=reason, performed=performed, changed=changed,
                          map=_map_summary(found) if found is not None else None, graph=graph)
+
+
+def _database_step(facts: _Facts, path: pathlib.Path, settings: Mapping[str, object],
+                   root: pathlib.Path) -> Outcome:
+    try:
+        if path.stat().st_size > DATABASE_MAP_LIMIT:
+            data = database_graph(None, stale=True)
+            data["truncated"] = True
+            return facts.outcome(ok=True, state="stale", reason="stored map exceeds the graph read limit",
+                                 database_graph=data)
+    except FileNotFoundError:
+        return facts.outcome(ok=True, state="missing")
+    manifest, _inputs = mapstore.take_manifest(root, settings, mapstore._state(path))
+    stored, reason, _incremental = mapstore._judge(path, manifest)
+    if reason == "missing":
+        return facts.outcome(ok=True, state="missing")
+    db = stored["data"].get("db") if stored is not None and reason not in UNUSABLE_REASONS else None
+    data = database_graph(db, stale=bool(reason))
+    return facts.outcome(ok=True, state="stale" if reason else "fresh", reason=reason,
+                         database_graph=data)
 
 
 def _map_summary(info: mapstore.MapInfo, stored: dict | None = None) -> dict[str, object]:

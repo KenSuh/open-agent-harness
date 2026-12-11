@@ -13,6 +13,7 @@ mod agent_packages;
 mod agents;
 mod cli_copy;
 mod doctor;
+pub mod graph;
 mod impact_map;
 mod installed;
 mod installed_management;

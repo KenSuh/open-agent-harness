@@ -23,12 +23,18 @@ from oah import __version__
 from oah import project_tools_impact as impact
 from oah import project_tools_runner as runner
 from oah.impact import mapstore
+from oah.project_tools_database_graph import DATA_LIMIT, EDGE_LIMIT, NODE_LIMIT, StoredDatabase, database_graph
 from tests.helpers import git_commit, git_env, make_git_repo, make_tmp_dir
 
 SRC = str(pathlib.Path(__file__).resolve().parent.parent / "src")
 BINARY = os.path.abspath(os.environ["OAH_PROJECT_TOOLS_BIN"]) if os.environ.get("OAH_PROJECT_TOOLS_BIN") else None
 NO_BINARY = "OAH_PROJECT_TOOLS_BIN is not set to a built oah-project-tools binary"
 BASE = {"src/app.py": "from lib import util\n", "src/lib/util.py": "VALUE = 1\n", "docs/guide.md": "See src/app.py.\n"}
+DATABASE = {"db/001_init.sql": "CREATE TABLE widget (id int);\n"
+                             "CREATE TABLE item (ref int REFERENCES widget(id));\n"
+                             "CREATE VIEW widget_ids AS SELECT id FROM widget;\n"
+                             "CREATE TABLE spare (id int);\n",
+            "db/002_other.sql": "SELECT 1;\n"}
 DOCUMENT = ["schema", "tool", "action", "ok", "state", "reason", "performed", "changed", "root", "branch", "head",
             "store", "map", "graph", "runner", "git", "error", "warnings"]
 NETWORK = ("socket", "_socket", "ssl", "_ssl", "http.client", "urllib.request", "ftplib", "smtplib", "asyncio")
@@ -140,6 +146,62 @@ class ContractTest(unittest.TestCase):
             self.assertEqual((done.returncode, answer["ok"], answer["tool"], answer["error"]["code"]),
                              (1, False, None, "OAH_PROJECT_TOOLS_USAGE"), args)
             self.assertIn("usage: oah-project-tools", answer["error"]["message"])
+
+    def test_database_graph_reads_stored_evidence_and_keeps_stale_results_labelled(self):
+        repo = make_git_repo(self)
+        git_commit(repo, BASE)
+
+        def graph() -> dict[str, Any]:
+            return document(run_source("impact", "database-graph", "--root", str(repo)))
+
+        initial = graph()
+        self.assertEqual((initial["state"], initial["performed"], initial["database_graph"]), ("missing", "none", None))
+        self.assertFalse((repo / ".git" / "oah").exists())
+        self.assertTrue(impact.refresh(repo, selected=True).ok)
+        self.assertEqual(graph()["database_graph"]["state"], "empty")
+        git_commit(repo, DATABASE)
+        self.assertTrue(impact.refresh(repo, selected=True).ok)
+        checked = graph()
+        answer = checked["database_graph"]
+        self.assertEqual((answer["state"], answer["unparsed_files"], answer["total_nodes"]), ("ready", 2, 4))
+        self.assertIn(("spare", "table"), {(row["label"], row["kind"]) for row in answer["nodes"]})
+        self.assertEqual(answer["edges"], [
+            {"source": "db_table:item", "target": "db_table:widget", "relation": "foreign-key",
+             "path": "db/001_init.sql", "line": 2},
+            {"source": "db_table:widget_ids", "target": "db_table:widget", "relation": "view-source",
+             "path": "db/001_init.sql", "line": 3},
+        ])
+        cache = pathlib.Path(checked["store"]["path"])
+        original = cache.read_bytes()
+        (repo / "db/001_init.sql").write_text("CREATE TABLE different (id int);\n", encoding="utf-8")
+        stale = graph()["database_graph"]
+        self.assertEqual((stale["state"], stale["edges"]), ("stale", answer["edges"]))
+        self.assertEqual(cache.read_bytes(), original)
+        tampered = json.loads(original)
+        tampered["data"]["db"]["links"].clear()
+        cache.write_text(json.dumps(tampered), encoding="utf-8")
+        refused = graph()["database_graph"]
+        self.assertEqual((refused["state"], refused["nodes"], refused["edges"]), ("stale", [], []))
+
+    def test_database_graph_retains_totals_when_row_and_byte_budgets_cut_the_payload(self):
+        fixture: StoredDatabase = {
+            "entities": {f"db_table:t{i:05d}": {"kind": "table", "name": f"t{i:05d}", "events": []}
+                         for i in range(NODE_LIMIT + 1)},
+            "links": [("db_table:t00000", "db_table:t00001", "foreign-key", "db/init.sql", line)
+                      for line in range(1, EDGE_LIMIT + 2)],
+            "unparsed": [],
+        }
+        result = database_graph(fixture, stale=False)
+        self.assertTrue(result["truncated"])
+        self.assertEqual((len(result["nodes"]), len(result["edges"])), (NODE_LIMIT, EDGE_LIMIT))
+        self.assertEqual((result["total_nodes"], result["total_edges"]), (NODE_LIMIT + 1, EDGE_LIMIT + 1))
+        long_path = "db/" + ("한" * 60 + "/") * 3 + "init.sql"
+        fixture["links"] = [(source, target, relation, long_path, line)
+                            for source, target, relation, _, line in fixture["links"]]
+        result = database_graph(fixture, stale=False)
+        self.assertLess(len(result["edges"]), EDGE_LIMIT)
+        self.assertLessEqual(len(json.dumps(result, separators=(",", ":"))), DATA_LIMIT + 256)
+        self.assertEqual(result["edges"][0]["path"], long_path)
 
     def test_refusals_exit_69_and_prerequisites_are_states(self):
         plain = make_tmp_dir(self)
@@ -334,7 +396,7 @@ class BinaryTest(unittest.TestCase):
     def test_the_map_identity_equals_the_python_source(self):
         repo = make_tmp_dir(self) / "프로젝트"
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
-        head = git_commit(repo, BASE)
+        head = git_commit(repo, BASE | DATABASE)
         (repo / "untracked.md").write_text("src/lib/util.py\n", encoding="utf-8")
         done = self.run_binary("impact", "refresh", "--root", str(repo))
         built = document(done)
@@ -353,6 +415,9 @@ class BinaryTest(unittest.TestCase):
         self.assertEqual(impact.refresh(repo).performed, "refreshed")
         self.assertEqual(document(self.run_binary("impact", "status", "--root", str(repo)))["state"], "fresh",
                          "the sidecar accepts the source CLI's map")
+        graph = document(self.run_binary("impact", "database-graph", "--root", str(repo)))["database_graph"]
+        self.assertEqual((graph["state"], graph["unparsed_files"], graph["edges"][0]["relation"]),
+                         ("ready", 2, "foreign-key"))
 
     @unittest.skipIf(os.name == "nt", "TERM is the POSIX stop; on Windows the caller ends its Job Object")
     def test_term_stops_the_binary_its_git_and_leaves_no_unpacked_folder(self):

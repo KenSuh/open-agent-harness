@@ -1,3 +1,4 @@
+use super::graph::{GraphData, GraphProject, GraphState as WindowGraphState};
 use super::{Ctx, lock};
 use crate::Error;
 use crate::dto::{
@@ -186,4 +187,20 @@ pub fn project_impact_query(
         map_commit: answer.reply.map.map(|map| map.commit),
         query: answer.query,
     })
+}
+
+pub fn project_database_graph(
+    ctx: &Ctx<'_>,
+    project: &GraphProject,
+    runner: PathBuf,
+) -> Result<GraphData, Error> {
+    let held = project.pin(ctx)?;
+    if !project.is_git {
+        return Ok(GraphData::unavailable(WindowGraphState::Missing));
+    }
+    let root = held.pin?;
+    root.verify_selection()?;
+    let graph = ProjectTools::new(runner).database_graph(ctx, &held.root)?;
+    root.verify_selection()?;
+    Ok(graph)
 }

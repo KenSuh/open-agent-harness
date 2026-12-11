@@ -33,6 +33,7 @@ pub use note::{
     BacklinkState, LinkState, NOTE_BACKLINKS_MAX, NOTE_CHARS_MAX, NOTE_LINKS_MAX, WikiBacklink,
     WikiNote, WikiNoteCandidate, WikiNoteLink, WikiNoteRequest, note,
 };
+pub(crate) use note::{graph, graph_note};
 
 use crate::error::Coded;
 use crate::fsx::Fingerprint;

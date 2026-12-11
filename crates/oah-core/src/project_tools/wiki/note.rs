@@ -23,6 +23,9 @@ use crate::review::identity::{portable_component_key, portable_paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod graph;
+pub(crate) use graph::{graph, graph_note};
+
 /// The most characters of the note's text an answer carries.
 pub const NOTE_CHARS_MAX: usize = 60_000;
 /// The most distinct links and linking notes one answer lists; the totals count all of them.
@@ -297,6 +300,10 @@ fn nowhere(state: LinkState) -> Resolution {
 /// Resolves one link of `file` (relative to the wiki) against the index, like a copy plan resolves it, but naming
 /// what it found.
 fn resolve(index: &Index, file: &str, link: &Link) -> Resolution {
+    resolve_link(index, file, link, true)
+}
+
+fn resolve_link(index: &Index, file: &str, link: &Link, allow_global_match: bool) -> Resolution {
     let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
     if link.wiki {
         let target = link.target.trim_matches('/');
@@ -307,6 +314,9 @@ fn resolve(index: &Index, file: &str, link: &Link) -> Resolution {
             .or_else(|| index.get(&key))
         {
             return found(entry);
+        }
+        if !allow_global_match {
+            return nowhere(LinkState::Missing);
         }
         let last = key.rsplit('/').next().unwrap_or(&key).to_string();
         let mut candidates: Vec<String> = [last.clone(), format!("{last}.md")]
@@ -442,6 +452,7 @@ impl Walk {
         let listing = match folder.list(LISTING_MAX) {
             Ok(listing) => listing,
             Err(_) => {
+                self.truncated = true;
                 self.skipped += 1;
                 return;
             }
@@ -481,7 +492,10 @@ impl Walk {
                         archived || matches!(key.as_str(), "archive" | "archives"),
                         reach.reaches(entry),
                     ),
-                    Err(_) => self.skipped += 1,
+                    Err(_) => {
+                        self.truncated = true;
+                        self.skipped += 1;
+                    }
                 },
                 EntryKind::File
                     if !archived && key.ends_with(".md") && !key.starts_with("log_archive_") =>
@@ -540,6 +554,23 @@ fn open_note(wiki: &Folder, dir: &str, parts: &[String]) -> Result<Opened, WikiE
     Err(WikiError::NoteMissing { note: note_path })
 }
 
+fn read_text(dir: &str, opened: &Opened) -> Result<String, WikiError> {
+    let bytes = match opened.folder.read(&opened.name, SEARCH_FILE_BYTES_MAX) {
+        Ok(Content::Bytes(bytes)) => bytes,
+        Ok(Content::TooLarge) => {
+            return Err(WikiError::NoteUnreadable {
+                note: opened.path.clone(),
+                reason: "it is larger than 1 MiB",
+            });
+        }
+        Err(err) => return Err(fail(&join(dir, &opened.path), err)),
+    };
+    String::from_utf8(bytes).map_err(|_| WikiError::NoteUnreadable {
+        note: opened.path.clone(),
+        reason: "it is not UTF-8 text",
+    })
+}
+
 /// Reads one note of the wiki folder `request.dir` and its bounded neighbourhood. Reads only.
 pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, WikiError> {
     let parts = rel_note(&request.note)?;
@@ -549,20 +580,7 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
     }
     let dir = located.dir();
     let opened = open_note(&located.deepest, &dir, &parts)?;
-    let bytes = match opened.folder.read(&opened.name, SEARCH_FILE_BYTES_MAX) {
-        Ok(Content::Bytes(bytes)) => bytes,
-        Ok(Content::TooLarge) => {
-            return Err(WikiError::NoteUnreadable {
-                note: opened.path,
-                reason: "it is larger than 1 MiB",
-            });
-        }
-        Err(err) => return Err(fail(&join(&dir, &opened.path), err)),
-    };
-    let text = String::from_utf8(bytes.clone()).map_err(|_| WikiError::NoteUnreadable {
-        note: opened.path.clone(),
-        reason: "it is not UTF-8 text",
-    })?;
+    let text = read_text(&dir, &opened)?;
     let mut walk = Walk::default();
     walk.folder(&located.deepest, "", 0, false, true);
     let me = path_key(&opened.path);
@@ -714,8 +732,8 @@ pub fn note(root: &ProjectRoot, request: &WikiNoteRequest) -> Result<WikiNote, W
         dir,
         path: opened.path,
         title: title_of(&text),
-        revision: format!("sha256:{}", Fingerprint::of(&bytes).to_hex()),
-        bytes: bytes.len() as u64,
+        revision: format!("sha256:{}", Fingerprint::of(text.as_bytes()).to_hex()),
+        bytes: text.len() as u64,
         text: shown,
         text_truncated,
         links,
