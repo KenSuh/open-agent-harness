@@ -1,10 +1,12 @@
 // 한국어: 켜지는 화면·종료 확인 동작 테스트 — 실제 상태만 보이는지, 키보드와 쓰기 보호가 지켜지는지 본다.
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import type { ProjectDto } from "../src/contract";
 import { I18nProvider, type Locale } from "../src/i18n";
 import { Lifecycle, type LifecycleProps, type LifecycleQuitDetails } from "../src/lifecycle";
 import { button, byText, click, emit, flush, mount, unmount } from "./support/dom";
-import { deferred } from "./support/fakeTransport";
+import { createFakeTransport, deferred } from "./support/fakeTransport";
 
 function reduceMotion(reduce: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -125,6 +127,25 @@ it("keeps pending background reads distinct from unavailable results as the star
     ["none", "Read preparationNot available"],
     ["run", "Read work and checksReading…"],
   ]);
+  await advance(20);
+  expect(document.querySelector(".lc-boot")).toBeNull();
+});
+
+it("shows preparation and work as pending while the app checks for the last project", async () => {
+  const transport = createFakeTransport();
+  const restored = deferred<ProjectDto | null>();
+  transport.override.projectCurrent = () => restored.promise;
+  await mount(<App transport={transport} lifecycle={{
+    onCloseRequest: closeEvents().onCloseRequest,
+    isWriting: async () => false,
+    closeApp: async () => undefined,
+  }} />);
+  expect(lines().slice(1)).toEqual([
+    ["run", "Reopen projectReading…"],
+    ["run", "Read preparationReading…"],
+    ["run", "Read work and checksReading…"],
+  ]);
+  await emit(() => restored.resolve(null));
   await advance(20);
   expect(document.querySelector(".lc-boot")).toBeNull();
 });

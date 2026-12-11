@@ -55,7 +55,8 @@ export function DesktopLifecycle({ controller, setup, projectName, transport, na
     return () => { live = false; };
   }, [activityReader, projectId, generation]);
   const snapshot = read?.generation === generation ? read : null;
-  const boot = info.status === "loading" || settings.status === "loading" || projectRevision === 0;
+  const projectReading = projectRevision === 0;
+  const boot = info.status === "loading" || settings.status === "loading" || projectReading;
 
   const readQuitDetails = async (): Promise<LifecycleQuitDetails> => {
     const { generation, project } = current.current;
@@ -83,8 +84,8 @@ export function DesktopLifecycle({ controller, setup, projectName, transport, na
       activity={snapshot?.activity ?? null}
       startupReading={{
         agents: agents.status === "loading",
-        preparation: projectId !== null && prep === undefined,
-        activity: projectId !== null && snapshot === null,
+        preparation: projectReading || (projectId !== null && prep === undefined),
+        activity: projectReading || (projectId !== null && snapshot === null),
       }}
       onCloseRequest={native.onCloseRequest}
       readQuitDetails={readQuitDetails}
