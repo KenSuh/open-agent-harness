@@ -54,13 +54,17 @@ def _fsync_folder(folder: pathlib.Path) -> None:
         os.close(fd)
 
 
-def write_text_atomic(path: pathlib.Path, text: str, *, retry_seconds: float = RETRY_SECONDS) -> None:
+def write_text_atomic(path: pathlib.Path, text: str, *, retry_seconds: float = RETRY_SECONDS,
+                      mode: int = 0o666) -> None:
     path = pathlib.Path(path)
     folder = path.parent
     temp = folder / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    created = False
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
+        with open(temp, "x", encoding="utf-8", newline="\n",
+                  opener=lambda name, flags: os.open(name, flags, mode)) as handle:
+            created = True
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -68,7 +72,8 @@ def write_text_atomic(path: pathlib.Path, text: str, *, retry_seconds: float = R
         _fsync_folder(folder)
     except BaseException as exc:
         try:
-            temp.unlink()
+            if created:
+                temp.unlink(missing_ok=True)
         except OSError:
             pass
         if isinstance(exc, OSError):
@@ -76,9 +81,10 @@ def write_text_atomic(path: pathlib.Path, text: str, *, retry_seconds: float = R
         raise
 
 
-def write_json_atomic(path: pathlib.Path, data: object, *, retry_seconds: float = RETRY_SECONDS) -> None:
+def write_json_atomic(path: pathlib.Path, data: object, *, retry_seconds: float = RETRY_SECONDS,
+                      mode: int = 0o666) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    write_text_atomic(path, text, retry_seconds=retry_seconds)
+    write_text_atomic(path, text, retry_seconds=retry_seconds, mode=mode)
 
 
 def read_json(path: pathlib.Path, default: object) -> object:

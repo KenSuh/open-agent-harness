@@ -286,7 +286,8 @@ def _query(args: argparse.Namespace, root: pathlib.Path, settings: dict) -> int:
         # rows that never move.
         from oah import project_tools_jev
 
-        if settings["rerank"] or (not args.offline and not args.strong_only and project_tools_jev.auto_enabled(root)):
+        auto = not args.offline and not args.strong_only and "impact" in project_tools_jev.auto_candidate_scopes(root)
+        if settings["rerank"] or auto:
             shown, rerank = project_tools_jev.order_impact(shown, root=root, files=files, offline=args.offline)
     plan = query.rerun_plan([row for row in rows if row.target in changed]) if since else []
     layers = impact_scope.layers(targets=targets, gate_status=gate_status,

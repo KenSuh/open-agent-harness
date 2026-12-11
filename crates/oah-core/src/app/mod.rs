@@ -260,6 +260,18 @@ impl Session {
         }
     }
 
+    fn stamp_restore(&self) -> Option<Stamp> {
+        let mut slot = lock(&self.project);
+        if slot.issued != 0 {
+            return None;
+        }
+        slot.issued = 1;
+        Some(Stamp {
+            selection: 1,
+            read: 1,
+        })
+    }
+
     /// The root of the selected project with a stamp for re-reading it; `None` when no project is open.
     pub(crate) fn stamp_refresh(&self) -> Option<(Stamp, PathBuf)> {
         let mut slot = lock(&self.project);
@@ -340,15 +352,15 @@ pub fn app_info(ctx: &Ctx<'_>, _req: Empty) -> Result<AppInfoDto, Error> {
 /// never sends a path: the shell calls this with the picker's answer (`project_open_dialog`). When a later open
 /// published first, this older one changes nothing and returns the project the session holds.
 pub fn project_open(ctx: &Ctx<'_>, folder: &Path) -> Result<ProjectDto, Error> {
-    open_selected(ctx, folder, None)
+    open_selected(ctx, folder, None, ctx.session.stamp_open())
 }
 
 fn open_selected(
     ctx: &Ctx<'_>,
     folder: &Path,
     expected: Option<&str>,
+    stamp: Stamp,
 ) -> Result<ProjectDto, Error> {
-    let stamp = ctx.session.stamp_open();
     let folder = if folder.is_absolute() {
         Cow::Borrowed(folder)
     } else {

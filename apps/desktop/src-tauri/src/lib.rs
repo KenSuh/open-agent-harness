@@ -32,8 +32,17 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let env = macos_cli_env(env);
             let bundled = bundled::cli_source(&env);
-            app.manage(commands::Shell::start(env, &bundled));
+            let shell = commands::Shell::start(env, &bundled);
+            shell.restore_recent(app.handle().clone());
+            app.manage(shell);
             Ok(())
+        })
+        .on_page_load(|webview, page| {
+            if webview.label() == MAIN_WINDOW
+                && page.event() == tauri::webview::PageLoadEvent::Started
+            {
+                webview.state::<lifecycle::Lifecycle>().page_started();
+            }
         })
         .on_window_event(|window, event| {
             if window.label() == MAIN_WINDOW {
@@ -53,6 +62,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             lifecycle::app_lifecycle_ready,
+            lifecycle::app_lifecycle_ack_close,
             lifecycle::app_lifecycle_writing,
             lifecycle::app_close,
             updates::check_app_update,

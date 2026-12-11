@@ -1,4 +1,4 @@
-use super::{Ctx, open_selected, project_open};
+use super::{Ctx, Stamp, open_selected, project_open};
 use crate::Error;
 use crate::dto::{ProjectDto, RecentProject, RecentProjectReq, display_path};
 use crate::fsx::{FileLock, FsxError, FsxErrorKind, RegularOpenError, open_regular, write_atomic};
@@ -13,7 +13,6 @@ const LIMIT: usize = 12;
 const MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Entry {
     id: String,
     folder: PathBuf,
@@ -23,11 +22,11 @@ fn store(ctx: &Ctx<'_>) -> Result<PathBuf, Error> {
     Ok(user_state_dir(ctx.env)?.join("desktop-recent-projects.json"))
 }
 
-fn entries(path: &Path) -> Result<Vec<Entry>, FsxError> {
+fn read_history(path: &Path) -> Result<Option<Vec<Entry>>, FsxError> {
     let file = match open_regular(path) {
         Ok((file, _)) => file,
         Err(RegularOpenError::Inspect(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         Err(RegularOpenError::Inspect(error) | RegularOpenError::Open(error)) => {
             return Err(FsxError::io(
@@ -38,7 +37,6 @@ fn entries(path: &Path) -> Result<Vec<Entry>, FsxError> {
             ));
         }
     };
-    let unreadable = || FsxError::new(FsxErrorKind::Io, path, "invalid recent projects file");
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -46,17 +44,24 @@ fn entries(path: &Path) -> Result<Vec<Entry>, FsxError> {
             FsxError::io(FsxErrorKind::Io, path, "cannot read recent projects", error)
         })?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(unreadable());
+        return Ok(None);
     }
-    let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    let Ok(entries) = serde_json::from_slice::<Vec<Entry>>(&bytes) else {
+        return Ok(None);
+    };
     if entries.len() > LIMIT
         || entries
             .iter()
             .any(|entry| !entry.folder.is_absolute() || folder_id(&entry.folder) != entry.id)
     {
-        return Err(unreadable());
+        return Ok(None);
     }
-    Ok(entries)
+    Ok(Some(entries))
+}
+
+fn entries(path: &Path) -> Result<Vec<Entry>, FsxError> {
+    read_history(path)?
+        .ok_or_else(|| FsxError::new(FsxErrorKind::Io, path, "invalid recent projects file"))
 }
 
 pub fn project_recent(ctx: &Ctx<'_>) -> Result<Vec<RecentProject>, Error> {
@@ -89,7 +94,7 @@ fn remember(ctx: &Ctx<'_>, project: &ProjectDto) -> Result<(), Error> {
         })?;
     }
     let _lock = FileLock::acquire(&path, Default::default())?;
-    let mut history = entries(&path)?;
+    let mut history = read_history(&path)?.unwrap_or_default();
     if !ctx.session.holds_selection(held.selection, &project.id) {
         return Ok(());
     }
@@ -121,21 +126,25 @@ pub fn project_open_recent(ctx: &Ctx<'_>, req: RecentProjectReq) -> Result<Proje
         .into_iter()
         .find(|entry| entry.id == req.id)
         .ok_or(WorkflowError::ProjectChanged)?;
-    let project = open_entry(ctx, &picked)?;
+    let stamp = ctx.session.stamp_open();
+    let project = open_entry(ctx, &picked, stamp)?;
     let _ = remember(ctx, &project);
     Ok(project)
 }
 
-fn open_entry(ctx: &Ctx<'_>, picked: &Entry) -> Result<ProjectDto, Error> {
+fn open_entry(ctx: &Ctx<'_>, picked: &Entry, stamp: Stamp) -> Result<ProjectDto, Error> {
     if canonical_folder(&picked.folder)? != picked.folder {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    open_selected(ctx, &picked.folder, Some(&picked.id))
+    open_selected(ctx, &picked.folder, Some(&picked.id), stamp)
 }
 
 pub fn project_restore_recent(ctx: &Ctx<'_>) -> Result<Option<ProjectDto>, Error> {
+    let Some(stamp) = ctx.session.stamp_restore() else {
+        return Ok(None);
+    };
     if let Some(picked) = entries(&store(ctx)?)?.first() {
-        return open_entry(ctx, picked).map(Some);
+        return open_entry(ctx, picked, stamp).map(Some);
     }
     Ok(None)
 }
@@ -205,6 +214,11 @@ mod tests {
             .id,
             first.id
         );
-        assert_eq!(ids(&ctx), [first.id, second.id]);
+        assert_eq!(ids(&ctx), [first.id.clone(), second.id]);
+        assert!(project_restore_recent(&ctx).unwrap().is_none());
+        fs::write(store(&ctx).unwrap(), b"{bad json").unwrap();
+        assert!(project_recent(&ctx).is_err());
+        assert_eq!(project_open_picked(&ctx, &a).unwrap().id, first.id);
+        assert_eq!(ids(&ctx), [first.id]);
     }
 }

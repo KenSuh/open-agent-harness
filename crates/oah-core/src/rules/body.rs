@@ -10,25 +10,8 @@ use crate::config::{AgentId, Effective};
 /// The section id whose skills make it end with a work packet (§3.4, §6.2).
 const PACKET_SECTION: &str = "plan";
 
-const TASK_LOOP_EN: &str = "+### OAH task workflow
-
-When the user asks you to work through OAH in a Git project, use the full OAH source CLI. Check `oah start --help` before editing. If it is unavailable, tell the user that the source CLI is required and link to the OAH installation guide.
-
-1. Reuse the task's active lease or take one with `oah start --task <task> --agent <you> --scope <path> --gates .oah/tasks/<task>/GATES.md`. Include the task directory and any wiki paths you will write. Stop on a lease conflict.
-2. Create a missing ledger with `oah gates new <task>` and replace its examples with checks for this task. Refresh the local map with `oah impact refresh`. Read the project's wiki index when it exists.
-3. Verify the checks with `oah gates check <task>`. If it requests approval, show the checks and wait for the user's approval before adding `--approve`. Report failures and record verified evidence.
-4. Record decisions and their sources in the wiki and run `oah wiki maintain --task <task>` when wiki notes changed. Refresh the map if inputs changed and run `oah finish --task <task> --agent <you> --summary <result>`. Report any work or verification still open.
-";
-
-const TASK_LOOP_KO: &str = "+### OAH 작업 절차
-
-사용자가 Git 프로젝트에서 OAH로 작업을 요청하면 OAH 소스 CLI를 쓴다. 편집 전에 `oah start --help`로 확인한다. 사용할 수 없으면 소스 CLI가 필요하다고 알리고 OAH 설치 안내를 연결한다.
-
-1. 이 작업의 기존 리스를 쓰거나 `oah start --task <task> --agent <you> --scope <path> --gates .oah/tasks/<task>/GATES.md`로 잡는다. 작업 폴더와 수정할 위키 경로도 범위에 넣는다. 리스가 겹치면 멈춘다.
-2. 원장이 없으면 `oah gates new <task>`로 만들고 예시를 이번 작업의 검증 항목으로 바꾼다. `oah impact refresh`로 로컬 영향 지도를 맞춘다. 프로젝트 위키에 색인이 있으면 읽는다.
-3. `oah gates check <task>`로 검증한다. 실행 승인이 필요하면 검사 명령을 보여 주고 사용자 승인 후에 `--approve`를 붙인다. 실패를 알리고 확인한 근거를 기록한다.
-4. 결정과 출처를 위키에 남기고, 위키를 수정했다면 `oah wiki maintain --task <task>`를 실행한다. 입력이 바뀌면 지도를 새로 고친 뒤 `oah finish --task <task> --agent <you> --summary <result>`를 실행한다. 남은 작업이나 검증을 알린다.
-";
+const TASK_LOOP_EN: &str = include_str!("../../../../src/oah/templates/rules/workflow.en.md");
+const TASK_LOOP_KO: &str = include_str!("../../../../src/oah/templates/rules/workflow.ko.md");
 
 /// An always-on project skill, as the project lock describes it (empty until `skills::lock` exists, D-14).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +71,7 @@ struct Texts {
     packet: fn(&str) -> String,
     skills: &'static str,
     always: &'static str,
+    task_workflow: &'static str,
 }
 
 const EN: Texts = Texts {
@@ -99,6 +83,7 @@ const EN: Texts = Texts {
     packet: |p| format!("- {p} ends with a written work packet. Use the skills listed for {p}."),
     skills: "### Skills",
     always: "Always",
+    task_workflow: TASK_LOOP_EN,
 };
 
 const KO: Texts = Texts {
@@ -110,6 +95,7 @@ const KO: Texts = Texts {
     packet: |p| format!("- {p} 단계는 작성된 작업 패킷으로 끝난다. {p} 단계에 등록된 스킬을 쓴다."),
     skills: "### 스킬",
     always: "항상",
+    task_workflow: TASK_LOOP_KO,
 };
 
 /// Collapses every run of whitespace, line ends included, to one space.
@@ -190,20 +176,14 @@ pub fn render_body(effective: &Effective, skills: &SkillsForBlock, lang: Lang) -
         lines.extend([String::new(), texts.skills.to_string()]);
         lines.extend(skill_lines);
     }
-    lines.push(String::new());
+    lines.extend([String::new(), texts.task_workflow.replace("\r\n", "\n")]);
     lines.join("\n")
 }
 
 /// The body in both languages, for [`super::plan`], which picks the block's language.
 pub fn render_bodies(effective: &Effective, skills: &SkillsForBlock) -> BlockBodies {
     BlockBodies {
-        en: format!(
-            "{}\n{TASK_LOOP_EN}",
-            render_body(effective, skills, Lang::En)
-        ),
-        ko: format!(
-            "{}\n{TASK_LOOP_KO}",
-            render_body(effective, skills, Lang::Ko)
-        ),
+        en: render_body(effective, skills, Lang::En),
+        ko: render_body(effective, skills, Lang::Ko),
     }
 }

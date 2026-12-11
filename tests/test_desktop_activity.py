@@ -84,6 +84,13 @@ class WorkflowActivityTest(unittest.TestCase):
             finish({"G1": "failed"})
         failed = self.runner("activity", "snapshot")["result"]["report"]["gates"]
         self.assertEqual([(row["state"], row["session_id"]) for row in failed], [("failed", session)])
+        with record_run(self.root, gate, state, "desk", approved=False) as preview:
+            preview({})
+        with self.assertRaises(InterruptedError):
+            with record_run(self.root, gate, state, "desk", approved=True):
+                raise InterruptedError("a check did not finish")
+        after = self.runner("activity", "snapshot")["result"]["report"]["gates"]
+        self.assertEqual([(row["state"], row["session_id"]) for row in after], [("failed", session)])
         gate.write_text(CHECK.replace("EXPECT: correct", "EXPECT: actual"), encoding="utf-8")
         pending = self.runner("activity", "snapshot")["result"]["report"]["gates"]
         self.assertEqual([row["state"] for row in pending], ["pending"])
@@ -100,3 +107,65 @@ class WorkflowActivityTest(unittest.TestCase):
         result = self.runner("activity", "snapshot")["result"]["report"]["gates"]
         self.assertEqual([row["state"] for row in result if row["ledger"] == "GATES.md"], ["unavailable"])
         self.assertNotIn("outside text", json.dumps(result))
+
+    def test_gate_record_from_an_aliased_root_is_visible_from_the_real_root(self) -> None:
+        alias = make_tmp_dir(self) / "project alias"
+        try:
+            alias.symlink_to(self.root, target_is_directory=True)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows account cannot create directory symlinks")
+            raise
+        from oah.gates.activity import record_run
+
+        session = self.start()
+        state = self.root / ".git/oah"
+        with record_run(alias, alias / LEDGER, state, "desk", approved=True) as finish:
+            finish({"G1": "failed"})
+        rows = self.runner("activity", "snapshot")["result"]["report"]["gates"]
+        self.assertEqual([(row["state"], row["session_id"]) for row in rows], [("failed", session)])
+
+    def test_removed_worktree_keeps_its_active_lease(self) -> None:
+        path = make_tmp_dir(self) / "linked worktree"
+        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "--detach", str(path)],
+                       check=True, capture_output=True)
+        started = subprocess.run(
+            [sys.executable, "-m", "oah", "start", "--task", "desk", "--agent", "codex",
+             "--scope", "src/base.py", "--gates", LEDGER, "--json"],
+            cwd=path, env=self.env, capture_output=True, text=True, check=True, timeout=45,
+        )
+        session = json.loads(started.stdout)["id"]
+        subprocess.run(["git", "-C", str(self.root), "worktree", "remove", str(path)],
+                       check=True, capture_output=True)
+        report = self.runner("activity", "snapshot")["result"]["report"]
+        self.assertEqual([(row["id"], row["state"], row["worktree_available"]) for row in report["sessions"]],
+                         [(session, "active", False)])
+        impact = self.runner("activity", "impact", request={"session_id": session, "secondary": True})
+        self.assertEqual(impact["result"]["report"]["reason"], "worktree-unavailable")
+
+    def test_linked_lease_transaction_is_not_opened(self) -> None:
+        state = self.root / ".git/oah"
+        state.mkdir(exist_ok=True)
+        target = make_tmp_dir(self) / "transaction.json"
+        target.write_text("{}", encoding="utf-8")
+        try:
+            (state / "transaction.json").symlink_to(target)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows account cannot create file symlinks")
+            raise
+        report = self.runner("activity", "snapshot")["result"]["report"]
+        self.assertEqual((report["state"], report["reason"]), ("unavailable", "activity-unreadable"))
+
+    def test_an_assigned_ledger_does_not_claim_who_ran_existing_evidence(self) -> None:
+        self.start()
+        (self.root / LEDGER).write_text(
+            "- [x] G1: Earlier manual verification\n  EVIDENCE: Checked by earlier maintainer\n"
+            "- [x] G2: Missing result\n"
+            "- [ ] G3: Already skipped\n\nABANDON: G3 no longer relevant\n",
+            encoding="utf-8",
+        )
+        rows = {row["id"]: row for row in self.runner("activity", "snapshot")["result"]["report"]["gates"]}
+        self.assertEqual((rows["G1"]["state"], rows["G1"]["session_id"]), ("passed", None))
+        self.assertEqual(rows["G2"]["state"], "missing-evidence")
+        self.assertEqual((rows["G3"]["state"], rows["G3"]["evidence"]), ("abandoned", "no longer relevant"))

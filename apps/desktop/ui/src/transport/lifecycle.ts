@@ -10,7 +10,10 @@ export interface LifecycleTransport {
 
 export const nativeLifecycle: LifecycleTransport = {
   async onCloseRequest(listener) {
-    const unlisten = await listen("app-close-requested", listener);
+    const unlisten = await listen("app-close-requested", () => {
+      void invoke("app_lifecycle_ack_close", { req: {} }).catch(() => {});
+      listener();
+    });
     try {
       await invoke("app_lifecycle_ready", { req: {} });
     } catch (error) {
