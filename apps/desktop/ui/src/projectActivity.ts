@@ -12,8 +12,12 @@ export interface OpenRecentReq {
 }
 
 export type SessionState = "active" | "expired";
-/** `running`: an approved CLI check of this gate is in progress now. */
-export type GateState = "passed" | "failed" | "pending" | "landing" | "running" | "unavailable";
+/**
+ * `running`: an approved CLI check of this gate is in progress now. `stale`: its evidence is older than the work.
+ * `missing-evidence`: checked with no evidence. `abandoned`: explicitly skipped with a recorded reason, never a pass.
+ * `invalid`: the ledger entry cannot be parsed, which is not the same as an unreadable ledger (`unavailable`).
+ */
+export type GateState = "passed" | "failed" | "pending" | "landing" | "running" | "unavailable" | "stale" | "missing-evidence" | "abandoned" | "invalid";
 export type ImpactEdgeBinding = "pin" | "exec" | "link" | "mention";
 
 /** One work lease: who holds which scope, until when, and the overlaps an agent already decided. */
@@ -28,6 +32,8 @@ export interface SessionRow {
   readonly state: SessionState;
   readonly scope: readonly string[];
   readonly overlaps: readonly string[];
+  /** `false` when the lease's worktree is gone or no longer registered; the lease keeps its own state. */
+  readonly worktree_available: boolean;
 }
 
 /** One evidence gate of a ledger; `session_id` is set only when the ledger records which session ran it. */
@@ -88,7 +94,7 @@ const oneOf = <T extends string>(value: unknown, options: readonly T[]): value i
   isText(value) && (options as readonly string[]).includes(value);
 
 const SESSION_STATES = ["active", "expired"] as const;
-const GATE_STATES = ["passed", "failed", "pending", "landing", "running", "unavailable"] as const;
+const GATE_STATES = ["passed", "failed", "pending", "landing", "running", "unavailable", "stale", "missing-evidence", "abandoned", "invalid"] as const;
 const BINDINGS = ["pin", "exec", "link", "mention"] as const;
 
 export function parseRecentProjects(raw: unknown): RecentProjectDto[] | null {
@@ -103,12 +109,12 @@ export function parseRecentProjects(raw: unknown): RecentProjectDto[] | null {
 
 function sessionOf(value: unknown): SessionRow | null {
   if (!isRecord(value)) return null;
-  const { id, task, agent, worktree, branch, created_at, expires_at, state, scope, overlaps } = value;
+  const { id, task, agent, worktree, branch, created_at, expires_at, state, scope, overlaps, worktree_available } = value;
   if (![id, task, agent, worktree, created_at, expires_at].every(isText) || !isNullableText(branch)) return null;
-  if (!oneOf(state, SESSION_STATES) || !isTexts(scope) || !isTexts(overlaps)) return null;
+  if (!oneOf(state, SESSION_STATES) || !isTexts(scope) || !isTexts(overlaps) || typeof worktree_available !== "boolean") return null;
   return {
     id: id as string, task: task as string, agent: agent as string, worktree: worktree as string, branch,
-    created_at: created_at as string, expires_at: expires_at as string, state, scope, overlaps,
+    created_at: created_at as string, expires_at: expires_at as string, state, scope, overlaps, worktree_available,
   };
 }
 

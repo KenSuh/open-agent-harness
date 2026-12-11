@@ -16,7 +16,7 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
   return {
     id, task: "task-" + id, agent: "codex", worktree: "/example/worktrees/" + id, branch: "feature/" + id,
     created_at: "2026-12-11T09:00:00Z", expires_at: "2026-12-11T13:00:00Z", state: "active",
-    scope: ["src/" + id + ".ts"], overlaps: [], ...over,
+    scope: ["src/" + id + ".ts"], overlaps: [], worktree_available: true, ...over,
   };
 }
 
@@ -125,14 +125,14 @@ describe("Home", () => {
 });
 
 describe("Working", () => {
-  it("reads leases once, loads impact only for the session shown and second order only on request", async () => {
+  it("reads leases once and loads both hops of impact, only for the session shown", async () => {
     const t = withActivity(createFakeTransport({ project: sampleProject }));
     await mount(<App transport={t} initialPage="working" />);
     expect(title()).toBe("Working");
     expect(tabs().map((tab) => tab.getAttribute("data-session"))).toEqual(["s1", "s2"]);
     expect(tabs().map((tab) => tab.getAttribute("data-state"))).toEqual(["active", "expired"]);
     expect(selected()).toBe("s1");
-    expect(kinds(t)).toEqual(["snapshot", "impact:s1"]);
+    expect(kinds(t)).toEqual(["snapshot", "impact:s1+2"]);
     expect(t.activityRequests.every((req) => req.project_id === sampleProject.id)).toBe(true);
     const panel = document.querySelector<HTMLElement>('[role="tabpanel"]')!;
     expect(panel.querySelector("[data-impact-state]")?.getAttribute("data-impact-state")).toBe("ready");
@@ -140,15 +140,15 @@ describe("Working", () => {
     expect(panel.textContent).toContain("0123456789ab");
     // Relative file names stay text: nothing in the panel navigates to them.
     expect(panel.querySelectorAll("a[href]")).toHaveLength(0);
-    expect(panel.textContent).not.toContain("src/far.ts");
-    await click(panel.querySelector<HTMLButtonElement>("[data-second-order]")!);
-    expect(kinds(t)).toEqual(["snapshot", "impact:s1", "impact:s1+2"]);
-    expect(document.querySelector('[role="tabpanel"]')?.textContent).toContain("src/far.ts");
+    // The diagram draws both hops at once, in their own lanes.
+    expect(panel.querySelector('[data-lane="first"] [data-node="src/near.ts"]')).not.toBeNull();
+    expect(panel.querySelector('[data-lane="second"] [data-node="src/far.ts"]')).not.toBeNull();
+    expect(kinds(t)).toEqual(["snapshot", "impact:s1+2"]);
     // The keyboard moves between sessions; the next one loads its own first-order impact.
     tabs()[0]!.focus();
     await emit(() => tabs()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
     expect(selected()).toBe("s2");
-    expect(kinds(t).at(-1)).toBe("impact:s2");
+    expect(kinds(t).at(-1)).toBe("impact:s2+2");
   });
 
   it("follows an overlap decision to the other session's tab", async () => {
@@ -211,15 +211,15 @@ describe("Verification", () => {
     const t = withActivity(createFakeTransport({ project: sampleProject }));
     await mount(<App transport={t} initialPage="verification" />);
     expect(title()).toBe("Verification");
-    expect(document.querySelector('[data-group-by="gate"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-group-by="gate"]')?.getAttribute("aria-selected")).toBe("true");
     const row = (id: string) => document.querySelector<HTMLElement>(`[data-gate="${id}"]`)!;
-    expect(row("G1").textContent).toContain("Passed (recorded)");
-    expect(row("G3").textContent).toContain("Check running");
-    expect(row("G4").textContent).toContain("Runs at landing");
+    expect(row("G1").querySelector("[data-stamp]")?.textContent).toBe("Passed");
+    expect(row("G3").querySelector("[data-stamp]")?.textContent).toBe("Running");
+    expect(row("G4").querySelector("[data-stamp]")?.textContent).toBe("At landing");
     // The session appears only where the ledger recorded one.
     expect(row("G1").querySelector("[data-gate-session]")?.textContent).toContain("s1");
     expect(row("G2").querySelector("[data-gate-session]")).toBeNull();
-    expect(document.querySelector(".gate-summary")?.textContent).toContain("Check running 1");
+    expect(document.querySelector(".gate-summary")?.textContent).toContain("Running 1");
     await click(document.querySelector<HTMLButtonElement>('[data-group-by="session"]')!);
     const groups = Array.from(document.querySelectorAll("[data-session-group]")).map((node) => node.getAttribute("data-session-group"));
     expect(groups).toEqual(expect.arrayContaining(["s1", "s2"]));
@@ -231,7 +231,7 @@ describe("Verification", () => {
     await mount(<App transport={t} initialPage="working" />);
     await click(Array.from(document.querySelectorAll<HTMLButtonElement>(".activity-links button")).find((node) => node.textContent?.startsWith("Evidence for this session"))!);
     expect(title()).toBe("Verification");
-    expect(document.querySelector('[data-group-by="session"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-group-by="session"]')?.getAttribute("aria-selected")).toBe("true");
   });
 });
 

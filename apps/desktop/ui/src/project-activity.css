@@ -1,0 +1,158 @@
+/* 한국어: 작업 중·검증 화면 스타일 — Fable 시안(40-gates.css·41-leasemap.css)의 줄 배치·도장·세 줄 카드 지도를 앱의 실제 디자인 토큰으로 옮긴다. */
+
+/* ── Shared: the "View" / "Session" label beside proper tabs ── */
+.activity .gt-view { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 16px; }
+.activity .gt-view-label { font-size: 13.5px; color: var(--ink-3); }
+.activity .gt-tabs [role="tab"],
+.activity .lm-tabs [role="tab"] { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; padding: 4px 15px; border-radius: var(--r-s); font-size: 14.5px; font-weight: 560; color: var(--ink-2); background: none; box-shadow: none; }
+.activity .gt-tabs [role="tab"][aria-selected="true"],
+.activity .lm-tabs [role="tab"][aria-selected="true"] { background: var(--raise); color: var(--ink); font-weight: 620; box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(18, 48, 44, .1); }
+.activity .gt-tabs [role="tab"]:hover:not([aria-selected="true"]),
+.activity .lm-tabs [role="tab"]:hover:not([aria-selected="true"]) { background: color-mix(in srgb, var(--raise) 55%, transparent); box-shadow: none; }
+.activity .gt-tab-count { padding: 0 7px; border-radius: 99px; background: var(--fail-bg); color: var(--fail); font-size: 12px; font-weight: 680; line-height: 1.6; }
+
+/* ── Verification: section head, count and legend, the progress track ── */
+.verification .gt-sect { margin-top: 26px; }
+.verification .gt-sect h3 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.01em; line-height: 1.3; }
+.verification .gt-sect p { margin: 4px 0 0; color: var(--ink-2); font-size: 14.5px; }
+.verification .gate-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 22px; }
+.verification .gate-sum .big { font-size: 40px; font-weight: 640; line-height: 1.1; letter-spacing: -.02em; color: var(--ink); }
+.verification .gate-summary { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; list-style: none; }
+.verification .gate-summary .seal { padding: 4px 12px 4px 10px; font-size: 13.5px; }
+.verification .gate-summary .seal .i { width: 14px; height: 14px; }
+.verification .gt-note { flex: 1 1 260px; color: var(--ink-2); font-size: 13.5px; }
+.verification .gate-bar { display: flex; height: 8px; margin-top: 16px; border-radius: 99px; overflow: hidden; background: var(--well); }
+.verification .gate-bar > span { height: 100%; }
+.verification .gate-bar [data-state="passed"] { background: var(--ok); }
+.verification .gate-bar [data-state="failed"] { background: var(--fail); }
+.verification .gate-bar [data-state="invalid"] { background: repeating-linear-gradient(135deg, var(--fail) 0 4px, color-mix(in srgb, var(--fail) 55%, transparent) 4px 8px); }
+.verification .gate-bar [data-state="stale"],
+.verification .gate-bar [data-state="missing-evidence"] { background: var(--warn); }
+.verification .gate-bar [data-state="running"] { background: var(--run); }
+.verification .gate-bar [data-state="pending"] { background: var(--rule-strong); }
+.verification .gate-bar [data-state="landing"] { background: var(--later); }
+.verification .gate-bar [data-state="abandoned"] { background: repeating-linear-gradient(135deg, var(--idle) 0 3px, transparent 3px 6px); }
+.verification .gate-bar [data-state="unavailable"] { background: var(--rule); }
+
+/* ── Verification: groups and rows (id and title · session · seal and action) ── */
+.verification .gt-panel { margin-top: 4px; }
+.verification .gt-group { margin-top: 26px; }
+.verification .gt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--rule-strong); }
+.verification .gt-head h3 { margin: 0; font-size: 16.5px; font-weight: 700; color: var(--ink); }
+.verification .gt-head h3.who { display: inline-flex; align-items: center; gap: 8px; }
+.verification .gt-head code { font-size: 13px; }
+.verification .gt-head .chip { font-size: 12px; }
+.verification .gt-meta,
+.verification .gt-sub { font-size: 13.5px; color: var(--ink-3); }
+.verification .gt-list { margin: 0; padding: 0; list-style: none; }
+.verification .gt-row { display: grid; grid-template-columns: minmax(0, 1fr) 236px 236px; align-items: center; gap: 6px 22px; padding: 14px 4px; border-bottom: 1px solid var(--rule); }
+.verification .gt-row[data-live] { background: linear-gradient(90deg, var(--run-bg), transparent 62%); box-shadow: inset 3px 0 0 var(--run); padding-left: 16px; }
+.verification .gt-main { display: flex; gap: 12px; min-width: 0; }
+.verification .gt-main .gid { flex: none; min-width: 26px; margin-top: 2px; font: 500 13px/1.5 var(--mono); color: var(--ink-3); }
+.verification .gt-main strong { display: block; font-size: 15.5px; font-weight: 680; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.verification .gt-main p { display: -webkit-box; margin: 3px 0 0; overflow: hidden; color: var(--ink-2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.verification .gt-who { min-width: 0; }
+.activity .gt-ses { display: flex; align-items: flex-start; gap: 9px; min-width: 0; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+.activity .gt-ses > .agent-mark,
+.activity .gt-ses > .i { flex: none; width: 20px; height: 20px; margin-top: 0; padding: 0; border: 0; border-radius: 5px; background: none; object-fit: cover; }
+.activity .gt-ses b { font-weight: 680; color: var(--ink); }
+.activity .gt-ses small { display: block; margin-top: 1px; font-size: 13px; color: var(--ink-3); overflow-wrap: anywhere; }
+.activity .gt-dash { flex: none; width: 20px; height: 20px; border: 1.5px dashed var(--rule-strong); border-radius: 50%; }
+.activity .gt-none b { font-weight: 600; color: var(--ink-2); }
+.verification .gt-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; }
+.verification .gt-side .seal { padding: 4px 12px 4px 10px; font-size: 13.5px; }
+.activity button.gt-act.more { min-height: 34px; padding: 4px 6px; color: var(--ink); font-size: 14.5px; font-weight: 620; }
+.activity button.gt-act.more:hover { background: var(--mint); box-shadow: none; }
+.activity button.gt-act .gt-chev { transition: transform .15s var(--ease); }
+.activity button.gt-act[aria-expanded="true"] .gt-chev { transform: rotate(90deg); }
+.activity button.gt-run { min-height: 38px; padding: 6px 16px; font-size: 14.5px; font-weight: 620; }
+.verification .gt-detail { grid-column: 1 / -1; margin: 6px 0 2px 38px; padding: 12px 16px; border-radius: var(--r-m); background: var(--well); font-size: 13.5px; }
+.verification .gt-detail > p { margin: 6px 0; max-width: 72ch; }
+.verification .gt-detail h5 { margin: 12px 0 4px; font-size: 12.5px; font-weight: 650; color: var(--ink-3); }
+.verification .gt-detail pre { margin: 0; max-height: 16em; overflow: auto; padding: 8px 10px; border-radius: var(--r-s); background: var(--raise); box-shadow: inset 0 0 0 1px var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; }
+.verification .gt-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; }
+.verification .gt-facts dt { color: var(--ink-3); }
+.verification .gt-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.verification .gt-facts-ses { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.verification .gt-facts .agent-mark { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; object-fit: cover; }
+.verification .gt-box { margin-top: 18px; padding: 13px 16px; border-radius: var(--r-m); background: var(--fail-bg); box-shadow: inset 0 0 0 1px var(--fail-rule); }
+.verification .gt-box strong { color: var(--fail); font-weight: 680; }
+.verification .gt-box p { margin: 4px 0 0; color: var(--ink-2); }
+.activity .gt-empty { margin: 0; padding: 14px 4px; border-bottom: 1px solid var(--rule); color: var(--ink-2); font-size: 14px; }
+
+/* ── Working: tabs, the map head and the three-lane card diagram ── */
+.working .lm-tabs .agent-mark { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; object-fit: cover; }
+.working .lm-tabs .tab-label { white-space: nowrap; }
+.working .lm-tabs .tab-state { color: var(--ink-3); font-weight: 500; }
+.working .lm-panel { margin-top: 18px; padding: 0; border: 0; background: none; }
+.working .lm-gone { margin: 0 0 6px; color: var(--warn); font-size: 13px; }
+.working .lm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-top: 18px; }
+.working .lm-head h4 { margin: 0; font-size: 19px; font-weight: 700; color: var(--ink); }
+.working .lm-map { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
+.working .lm-stale-note { margin: 10px 0 0; border: 0; background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-rule); color: var(--ink); }
+.working .lm-scroll { margin-top: 12px; overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--r-l); background: var(--well) var(--checker); }
+.working .lm { --lm-slot: 104px; position: relative; display: grid; grid-template-columns: repeat(3, 26%); justify-content: space-between; min-width: 760px; padding: 20px 2% 28px; }
+.working .lm-lines { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.working .lm-lines path,
+.working .lm-lk line { fill: none; stroke: var(--ink-3); stroke-width: 1.5; }
+.working .lm-lines .e-pin,
+.working .lm-lk .e-pin { stroke: var(--ink); stroke-width: 2; }
+.working .lm-lines .e-maybe,
+.working .lm-lk .e-maybe { stroke-dasharray: 5 5; }
+.working .lm-lines .e-touch,
+.working .lm-lk .e-touch { stroke: var(--orange); stroke-width: 2.4; }
+.working .lm-lines .e-2nd { stroke: var(--rule-strong); stroke-width: 1.3; }
+.working .lm-lane { position: relative; z-index: 1; display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.working .lm-col { margin: 0 0 14px; text-align: center; font: 500 12.5px/1.3 var(--mono); letter-spacing: .04em; color: var(--ink-2); white-space: nowrap; }
+.working .lm-stack { display: grid; grid-auto-rows: minmax(var(--lm-slot), auto); row-gap: 14px; align-content: center; align-items: center; margin: 0; padding: 0; list-style: none; }
+.working .lm-node { position: relative; display: grid; gap: 2px; align-content: center; min-height: 58px; padding: 10px 13px; border: 1px solid var(--rule-strong); border-radius: var(--r-m); background: var(--paper); color: var(--ink); text-align: left; }
+.working .lm-first .lm-path:first-of-type,
+.working .lm-tag + .lm-path { padding-right: 58px; }
+.working .lm-path { font: 500 13px/1.35 var(--mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.working .lm-name { font-size: 15.5px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.working .lm-tag { position: absolute; top: 8px; right: 9px; padding: 0 8px; border: 1px solid var(--rule-strong); border-radius: 99px; background: var(--paper); font: 500 12px/1.6 var(--mono); color: var(--ink-2); }
+.working .lm-tag[data-binding="pin"],
+.working .lm-tag[data-binding="exec"] { color: var(--ink); }
+.working .lm-tag[data-binding="mention"] { border-style: dashed; }
+.working .lm-ses { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; margin-top: 6px; font-size: 13.5px; font-weight: 620; }
+.working .lm-who { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working .lm-ses > .lm-near { flex: 0 0 100%; padding-left: 22px; }
+.working .lm-ses .agent-mark { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; object-fit: cover; }
+.working .lm-near { font-size: 13px; font-weight: 500; color: var(--ink-3); }
+.working .lm-run { border-color: var(--run); background: var(--run-bg); }
+.working .lm-warn { border-color: var(--warn); background: var(--warn-bg); }
+.working .lm-stale { border-style: dashed; background: repeating-linear-gradient(135deg, var(--well) 0 6px, var(--paper) 6px 12px); }
+.working .lm-own { border-width: 2px; box-shadow: 0 0 0 5px color-mix(in srgb, var(--ink) 12%, transparent); }
+.working .lm-second { border-color: var(--rule); }
+.working .lm-empty { min-height: 44px; border-style: dashed; background: transparent; color: var(--ink-3); font-size: 13px; }
+.working .lm-fold-item { display: grid; }
+.working button.lm-node.lm-fold { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 44px; padding: 8px 16px; border: 1.5px dashed var(--rule-strong); border-radius: var(--r-m); background: transparent; box-shadow: none; color: var(--ink-2); font-size: 14.5px; font-weight: 620; cursor: pointer; }
+.working button.lm-node.lm-fold:hover { border-color: var(--ink-2); background: color-mix(in srgb, var(--paper) 60%, transparent); box-shadow: none; }
+.working .lm-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; margin-top: 10px; }
+.working .lm-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--ink-2); }
+.working .lm-li { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.working .lm-lk { width: 34px; height: 8px; flex: none; }
+.working .lm-list { margin-top: 12px; }
+.working .lm-list:not([data-open]) { display: none; }
+
+/* Medium windows: the gate row wraps its seal under, as in the design; the diagram scrolls sideways. */
+@media (max-width: 1100px) {
+  .verification .gt-row { grid-template-columns: minmax(0, 1fr) minmax(0, 220px); }
+  .verification .gt-side { grid-column: 1 / -1; justify-content: flex-start; padding-left: 38px; }
+}
+/* Narrow windows: one column per row, and the relation list instead of the picture. */
+@media (max-width: 820px) {
+  .verification .gt-row { grid-template-columns: minmax(0, 1fr); }
+  .verification .gt-who { padding-left: 38px; }
+  .verification .gt-detail { margin-left: 0; }
+  .verification .gate-sum .big { font-size: 32px; }
+  .working .lm-scroll,
+  .working .lm-legend,
+  .working .lm-list-toggle { display: none; }
+  .working .lm-list,
+  .working .lm-list:not([data-open]) { display: grid; }
+  .activity .lm-tabs .tab-label { white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity button.gt-act .gt-chev { transition: none; }
+}
