@@ -80,6 +80,16 @@ async function type(selector: string, value: string) {
 }
 
 describe("Korean screens leave no English sentence in the flows they cover", () => {
+  it("explains the legacy settings upgrade in Korean before asking to apply the first-use rules", async () => {
+    const t = await korean({ opened: false });
+    await press("[data-home-open]");
+    await press("[data-setup-skip]");
+    const warning = one("[data-setup-upgrade]");
+    expect(warning.textContent).toContain("OAH 0.4 명령은 이 프로젝트의 설정을 읽을 수 없습니다");
+    expect(warning.textContent).toContain(".oah/config.toml.v0.4.bak");
+    expect(t.calls).not.toContain("rules_sync");
+  });
+
   it("is checked by a sweep that tells an English sentence from a name and from a value shown as it is", async () => {
     const host = await mount(
       <div>

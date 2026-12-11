@@ -1860,6 +1860,7 @@ export const ko = {
   "Agents read this file. Only the block OAH manages changes.": "에이전트가 읽는 파일입니다. OAH가 관리하는 블록만 맞춥니다.",
   "Why the rules are not in sync": "규칙이 맞지 않는 이유",
   "Applying also upgrades the settings file": "적용하면 설정 파일도 업그레이드됩니다",
+  "Saving converts .oah/config.toml to the OAH 1.0 format, and oah 0.4 commands will stop reading this project's settings. A later `oah rules sync` or `oah init` from the 0.4 CLI replaces the 1.0 workflow block in AGENTS.md with the 0.4 rules text, because both use the block marker v1; OAH 1.0 reports that drift and restores the block at its next sync. The original file is kept as .oah/config.toml.v0.4.bak.": "저장하면 .oah/config.toml이 OAH 1.0 형식으로 바뀌어 OAH 0.4 명령은 이 프로젝트의 설정을 읽을 수 없습니다. 두 버전은 같은 v1 블록 표시를 사용합니다. 0.4의 oah rules sync 또는 oah init을 실행하면 AGENTS.md의 1.0 작업 규칙이 0.4 규칙으로 바뀝니다. OAH 1.0은 변경을 알리고 다음 동기화 때 1.0 규칙을 복원합니다. 원본은 .oah/config.toml.v0.4.bak에 보관됩니다.",
   "Stage assignment": "단계 배정",
   "The agent that takes each stage now. Change it on Team Workflow.": "지금 단계마다 맡은 에이전트입니다. 팀워크플로우에서 바꿉니다.",
   "Stage": "단계",
