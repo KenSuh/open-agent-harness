@@ -1,7 +1,7 @@
 // 한국어: 레일 에이전트 목록(설치됨·접힌 미설치 묶음)과 에이전트 화면. 설치와 로그인을 따로 보이고, OAH 지원(코어 기록)과 이 컴퓨터에서 요청해 확인한 결과를 나눠 보인다. 설치·업데이트는 사람이 누를 때만 요청한다.
 import { useId, type ReactNode } from "react";
 import { AgentMark } from "./brand";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 import type {
   AgentId,
   AgentStatus,
@@ -296,6 +296,47 @@ function statusBadge(
   return { symbol, label: t(label), tone };
 }
 
+/** The short words the sidebar shows; the full label stays the row's accessible name and tooltip. */
+function shortStatus(
+  status: AgentStatus,
+  opencode: AgentStatusDto["opencode"] | undefined,
+  signInReason: CapabilityCheckReason | undefined,
+  t: Translate,
+): string {
+  if (status === "sign-in-unknown" && opencode) {
+    if (signInReason === "no-saved-connections") return t("No connections");
+    if (signInReason === "sign-in-failed") return t("Check failed");
+    if (opencode.saved_connections !== null) {
+      return opencode.saved_connections === 0 ? t("No connections") : t("{count} connections", { count: opencode.saved_connections });
+    }
+    if (opencode.checked) return t("Check failed");
+    if (signInReason === "saved-connections") return t("Connections found");
+    return t("Check needed");
+  }
+  if (status === "sign-in-unknown") return t("Unknown");
+  if (status === "unsupported-shim") return t("Unsupported");
+  return t(STATUS[status].label);
+}
+
+const TONE_ICON: Readonly<Record<string, IconName>> = { good: "check", bad: "x", neutral: "ring" };
+
+/** A sidebar row's state: a small icon and short words, with the full label read out and shown on hover. */
+function RosterStatus({ status, opencode, signInReason }: {
+  status: AgentStatus;
+  opencode?: AgentStatusDto["opencode"];
+  signInReason?: CapabilityCheckReason;
+}) {
+  const t = useT();
+  const { label, tone } = statusBadge(status, opencode, signInReason, t);
+  return (
+    <span className={`roster-status mark-${tone}`} data-status={status} title={label}>
+      <span className="sign-in-mark" aria-hidden="true"><Icon name={TONE_ICON[tone] ?? "ring"} size={13} /></span>
+      <span className="status-short" aria-hidden="true">{shortStatus(status, opencode, signInReason, t)}</span>
+      <span className="status-words visually-hidden">{label}</span>
+    </span>
+  );
+}
+
 function StatusWords({
   status,
   opencode,
@@ -414,9 +455,9 @@ function RosterInstalledRow({
         data-agent={agent.id}
         onClick={() => onOpen(agent.id)}
       >
-        <AgentMark agent={agent.id} />
+        <AgentMark agent={agent.id} size={20} />
         <span className="roster-name" translate="no">{agent.name}</span>
-        <StatusWords status={agent.status} opencode={agent.opencode} signInReason={signInReason} className="roster-status" />
+        <RosterStatus status={agent.status} opencode={agent.opencode} signInReason={signInReason} />
       </button>
     </li>
   );
@@ -424,7 +465,6 @@ function RosterInstalledRow({
 
 function RosterBody({ agents, checking, selected, store, onOpen, onReload }: RosterProps) {
   const t = useT();
-  const installedTitle = useId();
   if (agents.status === "loading") return <p className="roster-note">{t("Loading agents…")}</p>;
   if (agents.status === "error") {
     return (
@@ -447,10 +487,7 @@ function RosterBody({ agents, checking, selected, store, onOpen, onReload }: Ros
     <>
       {installed.length > 0 ? (
         <>
-          <p className="roster-heading" id={installedTitle}>
-            {t("Installed ({count})", { count: installed.length })}
-          </p>
-          <ul className="roster-list" aria-labelledby={installedTitle}>
+          <ul className="roster-list" aria-label={t("Installed ({count})", { count: installed.length })}>
             {installed.map((agent) => (
               <RosterInstalledRow key={agent.id} agent={agent} selected={selected} store={store} onOpen={onOpen} />
             ))}
@@ -493,6 +530,7 @@ export function AgentRoster(props: RosterProps) {
   const active = props.selected === null;
   return (
     <section className="roster" aria-label={t("Agents")}>
+      <p className="rail-group-title" aria-hidden="true">{t("Agents")}</p>
       <button
         type="button"
         className={active ? "rail-item active" : "rail-item"}

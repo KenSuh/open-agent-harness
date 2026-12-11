@@ -1890,6 +1890,18 @@ export const ko = {
   "Bring existing documents into the wiki": "기존 문서를 위키로 통합",
   "Will create": "만들 예정",
   "Will update": "맞출 예정",
+  "No connections": "연결 없음",
+  "{count} connections": "연결 {count}개",
+  "Connections found": "연결 있음",
+  "Check needed": "확인 필요",
+  "Unsupported": "지원 안 됨",
+  "Design": "설계",
+  "Pick a project": "프로젝트 선택",
+  "One thing is left": "남은 일이 하나 있어요",
+  "This project is not prepared yet": "이 프로젝트는 아직 준비되지 않았어요",
+  "The wiki and the Impact Map are not prepared on this computer yet. Prepare them below; nothing is written before you start.": "이 컴퓨터에서 위키와 영향 지도를 아직 준비하지 않았습니다. 아래에서 준비하세요. 시작하기 전에는 아무것도 쓰지 않습니다.",
+  "Preparation stopped before it finished. What is left is below.": "준비가 끝나기 전에 멈췄습니다. 남은 일은 아래에 있습니다.",
+  "The wiki or the Impact Map needs attention. What is left is below.": "위키나 영향 지도를 확인해야 합니다. 남은 일은 아래에 있습니다.",
 } as const satisfies Record<string, string>;
 
 /**
