@@ -217,7 +217,7 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
   select the desired model in the project settings and rebuild the index. In **Local Wiki Index**,
   select **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
 - **Import existing documents.** Open **Wiki → Import existing documents**. Select the documents to include,
-  choose an available agent and start integration. The result shows how many notes were saved or reused and
+  then start integration with a signed-in Claude Code installation. The result shows how many notes were saved or reused and
   how many documents were found but left out. Expand **Show note paths** to see what was written. OAH keeps the
   original documents intact.
 
