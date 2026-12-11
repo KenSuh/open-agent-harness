@@ -582,4 +582,3 @@ function ResultStep({ transport, project, track, view, workflow, blocked, checki
     </div>
   );
 }
-
