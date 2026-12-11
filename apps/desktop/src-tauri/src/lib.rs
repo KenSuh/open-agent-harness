@@ -53,6 +53,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             lifecycle::app_lifecycle_ready,
+            lifecycle::app_lifecycle_writing,
             lifecycle::app_close,
             updates::check_app_update,
             updates::install_app_update,

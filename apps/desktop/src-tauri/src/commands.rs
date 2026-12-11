@@ -87,11 +87,12 @@ impl Shell {
     }
 
     pub(crate) fn project_write_in_progress(&self) -> bool {
-        self.session
-            .tasks()
-            .list()
-            .iter()
-            .any(|task| matches!(task.kind, "project-wiki-import" | "project-wiki-apply"))
+        self.session.tasks().list().iter().any(|task| {
+            matches!(
+                task.kind,
+                "project-wiki-import" | app::WIKI_APPLY | "impact-map" | "wiki-index"
+            )
+        })
     }
 
     /// Runs one core operation with a context that cannot be cancelled and reports no progress.
