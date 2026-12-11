@@ -56,7 +56,9 @@ pub use optional_tools::{
     device_jev_action, project_activity, project_jev_action, project_wiki_index, wiki_index_key,
 };
 pub use plugins::{plugin_apply, plugins_discover, plugins_installed};
-pub use recent_projects::{project_open_picked, project_open_recent, project_recent};
+pub use recent_projects::{
+    project_open_picked, project_open_recent, project_recent, project_restore_recent,
+};
 pub use refresh::{REFRESH, refresh, refresh_key};
 pub use review::{REVIEW, ReviewFailed, review, review_key};
 pub use settings::{settings_get, settings_set};

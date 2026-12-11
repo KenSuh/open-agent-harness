@@ -121,12 +121,23 @@ pub fn project_open_recent(ctx: &Ctx<'_>, req: RecentProjectReq) -> Result<Proje
         .into_iter()
         .find(|entry| entry.id == req.id)
         .ok_or(WorkflowError::ProjectChanged)?;
+    let project = open_entry(ctx, &picked)?;
+    let _ = remember(ctx, &project);
+    Ok(project)
+}
+
+fn open_entry(ctx: &Ctx<'_>, picked: &Entry) -> Result<ProjectDto, Error> {
     if canonical_folder(&picked.folder)? != picked.folder {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    let project = open_selected(ctx, &picked.folder, Some(&picked.id))?;
-    let _ = remember(ctx, &project);
-    Ok(project)
+    open_selected(ctx, &picked.folder, Some(&picked.id))
+}
+
+pub fn project_restore_recent(ctx: &Ctx<'_>) -> Result<Option<ProjectDto>, Error> {
+    if let Some(picked) = entries(&store(ctx)?)?.first() {
+        return open_entry(ctx, picked).map(Some);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -181,6 +192,8 @@ mod tests {
             .is_err()
         );
         assert!(reloaded.project().is_none());
+        assert_eq!(project_restore_recent(&ctx).unwrap().unwrap().id, second.id);
+        assert_eq!(ids(&ctx), [second.id.clone(), first.id.clone()]);
         assert_eq!(
             project_open_recent(
                 &ctx,

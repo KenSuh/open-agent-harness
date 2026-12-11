@@ -80,8 +80,18 @@ impl Shell {
     pub fn start(env: Env, bundled: &Path) -> Shell {
         let session = Arc::new(Session::new(env));
         let cancel = CancelToken::new();
-        app::cli_copy(&session.ctx(&cancel, &NoProgress), bundled);
+        let ctx = session.ctx(&cancel, &NoProgress);
+        app::cli_copy(&ctx, bundled);
+        let _ = app::project_restore_recent(&ctx);
         Shell { session }
+    }
+
+    pub(crate) fn project_write_in_progress(&self) -> bool {
+        self.session
+            .tasks()
+            .list()
+            .iter()
+            .any(|task| matches!(task.kind, "project-wiki-import" | "project-wiki-apply"))
     }
 
     /// Runs one core operation with a context that cannot be cancelled and reports no progress.

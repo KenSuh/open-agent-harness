@@ -8,6 +8,7 @@
 mod bundled;
 mod commands;
 mod install_links;
+mod lifecycle;
 mod updates;
 
 use tauri::Manager;
@@ -16,7 +17,7 @@ use tauri::Manager;
 pub const MAIN_WINDOW: &str = "main";
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // The single-instance plugin must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             focus_main_window(app)
@@ -24,6 +25,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(install_links::plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(lifecycle::Lifecycle::default())
         .manage(updates::PendingUpdate::default())
         .setup(|app| {
             let env = oah_core::paths::Env::from_process()?;
@@ -34,14 +36,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(true) = event
-                && window.label() == MAIN_WINDOW
-            {
-                commands::probe_on_focus(window.app_handle());
+            if window.label() == MAIN_WINDOW {
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        commands::probe_on_focus(window.app_handle())
+                    }
+                    tauri::WindowEvent::CloseRequested { api, .. }
+                        if lifecycle::request_close(window.app_handle()) =>
+                    {
+                        api.prevent_close()
+                    }
+                    _ => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            lifecycle::app_lifecycle_ready,
+            lifecycle::app_close,
             updates::check_app_update,
             updates::install_app_update,
             commands::project_open_dialog,
@@ -96,8 +108,17 @@ pub fn run() {
             commands::remove_installed_skill,
             commands::apply_project_skill,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("the OAH desktop app could not start");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+            && lifecycle::request_close(handle)
+        {
+            api.prevent_exit();
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]
