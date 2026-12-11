@@ -276,7 +276,10 @@ const SCENARIOS: Record<string, Scenario> = {
   working: { opened: true, steps: [rail("working"), shown('[role="tabpanel"] [data-impact-state]')], focus: ".working" },
   "working-second": {
     opened: true,
-    steps: [rail("working"), shown('[role="tabpanel"] [data-impact-state]'), press("[data-second-order]"), shown('section[data-edge-order="second"]')],
+    steps: [
+      rail("working"), shown('[data-lane="second"] .lm-node:not(.lm-empty)'),
+      press("[data-relations-list]"), shown('section[data-edge-order="second"]'),
+    ],
     focus: ".working",
   },
   "working-stale": {
