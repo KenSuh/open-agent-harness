@@ -1,0 +1,113 @@
+// 한국어: 첫 설정 흐름 테스트 — 폴더 선택 뒤 에이전트·규칙·준비 결과를 실제 응답으로 보이고, 건너뛴 로그인·규칙은 완료로 보이지 않으며, 제목 표시줄 준비 상태가 준비 결과로 가는지 본다.
+import { afterEach, expect, it } from "vitest";
+import { App } from "../src/App";
+import type { ImpactMapRunDto, ImpactMapRunReq, ProjectWikiDto, TaskEvent, WorkflowDto, WorkflowProjectReq } from "../src/contract";
+import { button, click, emit, mount, unmount } from "./support/dom";
+import { createFakeTransport, sampleAgents, sampleProject, sampleProjectTools, sampleWiki, sampleWorkflow, type FakeTransport } from "./support/fakeTransport";
+
+afterEach(unmount);
+
+const q = (selector: string) => document.querySelector<HTMLElement>(selector);
+const step = () => q("[data-setup-step]")?.getAttribute("data-setup-step") ?? null;
+const title = () => document.getElementById("page-title")?.textContent;
+const trackOf = (key: string) => q(`.track [data-track="${key}"]`)!;
+const synced: WorkflowDto = {
+  ...sampleWorkflow.legacy,
+  config_format: "current",
+  upgrade_warning: null,
+  rules: { synced: true, drift: [], writes: [], error: null },
+};
+
+async function started(t: FakeTransport) {
+  t.agents = [sampleAgents.codexSignedOut];
+  await mount(<App transport={t} />);
+  await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+  await click(q("[data-home-open]")!);
+}
+
+it("leads a folder picked on Start through agents and rules to the preparation result, and a skip stays visible as left to do", async () => {
+  const t = createFakeTransport();
+  await started(t);
+  expect(title()).toBe("First setup");
+  expect(step()).toBe("agents");
+  // The agents are the ones the stages name, in stage order, each with the stages it has and its checked state.
+  expect(Array.from(document.querySelectorAll("[data-setup-agent]")).map((row) => row.getAttribute("data-setup-agent"))).toEqual(["claude", "codex"]);
+  expect(q('[data-setup-agent="claude"] .seal')?.textContent).toBe("Signed in");
+  expect(q('[data-setup-agent="codex"] .chip')?.textContent).toBe("Code Review · Fix Issues");
+  expect(q('[data-setup-agent="codex"] .seal')?.textContent).toBe("Not signed in");
+  expect(q('[data-setup-agent="codex"] code')?.textContent).toBe("codex login");
+  expect(trackOf("project").className).toBe("done");
+  expect(trackOf("agents").getAttribute("aria-current")).toBe("step");
+  // Check Again asks only that agent's sign-in again.
+  await click(q('[data-setup-agent="codex"] [data-setup-recheck]')!);
+  expect(t.probeRequests.at(-1)).toEqual({ agents: ["codex"], sign_in: true, focus: false });
+  await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+
+  await click(q("[data-setup-skip]")!);
+  expect(step()).toBe("rules");
+  // What a sync would write and the stage assignment come from the project's answer, with the settings upgrade said first.
+  expect(Array.from(document.querySelectorAll("[data-setup-write]")).map((row) => row.getAttribute("data-setup-write"))).toEqual(["AGENTS.md", "CLAUDE.md"]);
+  expect(q("[data-setup-upgrade]")).not.toBeNull();
+  expect(Array.from(document.querySelectorAll("[data-setup-stage]")).map((row) => row.getAttribute("data-setup-stage"))).toEqual(["plan", "build", "review", "fix"]);
+  expect(q("[data-setup-apply]")?.textContent).toBe("Upgrade settings and apply");
+
+  await click(q("[data-setup-later]")!);
+  expect(step()).toBe("result");
+  expect(t.calls).not.toContain("rules_sync");
+  // Nothing skipped is shown as done: the sign-in leads, the rules row says not applied, and both strip steps say so.
+  expect(q("[data-setup-lead]")?.getAttribute("data-setup-lead")).toBe("sign-in");
+  expect(q('[data-step="rules"] .seal')?.textContent).toBe("Not applied");
+  expect(trackOf("agents").className).toBe("blocked");
+  expect(trackOf("rules").className).toBe("blocked");
+
+  await click(q("[data-setup-done]")!);
+  expect(title()).toBe("Next Step");
+});
+
+it("applies the rules only on the button, with the upgrade approval it showed, and reads the result again", async () => {
+  const t = createFakeTransport();
+  await started(t);
+  await click(q("[data-setup-next]")!);
+  t.override.rulesSync = async () => ({ synced: false, written: [], error: { code: "OAH_RULES_DRIFT", message: "AGENTS.md differs.", hint: null } });
+  await click(q("[data-setup-apply]")!);
+  expect(t.workflowRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { approve_upgrade: sampleWorkflow.legacy.config_sha256 } });
+  expect(step()).toBe("rules");
+  expect(q(".first-setup [role=alert]")?.textContent).toContain("OAH_RULES_DRIFT");
+
+  t.override.rulesSync = async () => {
+    t.override.sectionsShow = async () => synced;
+    return { synced: true, written: [], error: null };
+  };
+  await click(q("[data-setup-apply]")!);
+  expect(step()).toBe("result");
+  expect(q('[data-step="rules"] .seal')?.textContent).toBe("Synced");
+  expect(trackOf("rules").className).toBe("done");
+});
+
+it("opens the preparation result from the title bar, where the wiki and the map rows lead to their pages", async () => {
+  const t = createFakeTransport();
+  t.override.projectWikiOverview = async ({ project_id }: WorkflowProjectReq) => ({ ...(sampleWiki.overviewReady as ProjectWikiDto), project_id });
+  t.override.projectToolsStatus = async ({ project_id }: WorkflowProjectReq) => ({
+    project_id,
+    tools: sampleProjectTools.tools.map((card) => (card.id === "impact-map" ? { ...card, state: "ready" } : card)),
+  });
+  const runs: ((event: TaskEvent<ImpactMapRunDto>) => void)[] = [];
+  const reqs: WorkflowProjectReq<ImpactMapRunReq>[] = [];
+  t.override.startImpactMap = async (req, onEvent) => {
+    reqs.push(req);
+    runs.push(onEvent);
+    return "impact-1";
+  };
+  await started(t);
+  await emit(() => runs[0]!({ event: "done", data: { project_id: reqs[0]!.project_id, action: reqs[0]!.input.action, changed: false, graph: "absent", refusal: null } }));
+  await click(button("Home"));
+  await click(q(".prep-status")!);
+  expect(step()).toBe("result");
+  expect(q('.prep-ledger [data-step="wiki"] .seal')?.textContent).toBe("Complete");
+  expect(q('.prep-ledger [data-step="impact-map"] .seal')?.textContent).toBe("Complete");
+  await click(q(".prep-ledger [data-prep-map-open]")!);
+  expect(title()).toBe("Impact Map");
+  await click(q(".prep-status")!);
+  await click(q("#project-prep-wiki-action")!);
+  expect(title()).toBe("Wiki");
+});

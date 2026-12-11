@@ -12,6 +12,7 @@ import { Icon, type IconName } from "./icons";
 import { CrumbContext, Crumb } from "./page-head";
 import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
 import { PreparationStatus } from "./project-setup";
+import { FirstSetup, type SetupStep } from "./first-setup";
 import { createProjectSetup } from "./projectSetup";
 import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
@@ -29,11 +30,11 @@ import { useController, type Load, type RefreshTask, type Toast } from "./useCon
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
 export type Page =
   | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "auto"
-  | "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings";
+  | "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings" | "setup";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
 type View =
-  | { page: Page; skillsAgent?: AgentId; pluginAgent?: AgentId; discoverKind?: DiscoverKind; session?: string }
+  | { page: Page; skillsAgent?: AgentId; pluginAgent?: AgentId; discoverKind?: DiscoverKind; session?: string; step?: SetupStep }
   | { page: "agents"; agent: string | null };
 
 interface PageItem {
@@ -74,9 +75,15 @@ const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: rea
 const FOOT: readonly PageItem[] = [{ id: "settings", label: "Settings", icon: "gear" }];
 
 /** Pages that draw their own head (art, crumb and a sentence title); the shell keeps its title for assistive technology. */
-const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto"]);
+const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto", "setup"]);
 
-const PAGES: readonly PageItem[] = [...NAV.flatMap((group) => group.items), ...FOOT];
+/** Pages the design draws at its wide measure; the rest keep the 860 px reading width. */
+const WIDE: ReadonlySet<string> = new Set(["working", "impact", "explore", "installed", "plugins", "agents"]);
+
+/** First setup after a folder pick: reached from opening a project and the title bar's preparation status, not the rail. */
+const SETUP_PAGE: PageItem = { id: "setup", label: "First setup", icon: "folder" };
+
+const PAGES: readonly PageItem[] = [...NAV.flatMap((group) => group.items), ...FOOT, SETUP_PAGE];
 
 /** The pages one mounted Project Tools instance serves, and the part each shows. */
 const TOOLS_SECTION: Partial<Record<Page, Exclude<ToolsSection, "all">>> = { wiki: "wiki", impact: "impact", "project-tools": "tools" };
@@ -84,6 +91,7 @@ const TOOLS_SECTION: Partial<Record<Page, Exclude<ToolsSection, "all">>> = { wik
 /** What a page that needs a project says when none is open. */
 const NEEDS_PROJECT: Partial<Record<Page, MessageId>> = {
   next: "Open a project to see its next step. Nothing is read until you do.",
+  setup: "Open a project to see its next step. Nothing is read until you do.",
   wiki: "Open a project to see its wiki and bring existing documents into it. Nothing is read until you do.",
   impact: "Open a project to see its Impact Map. Nothing is read until you do.",
   working: "Open a project to see who is working on what. Nothing is read until you do.",
@@ -268,6 +276,8 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
   useEffect(() => agentWork.onAnswered(acceptAgent), [agentWork, acceptAgent]);
   const onAgents = view.page === "agents";
   const ownHead = page !== "agents" && OWN_HEAD.has(page);
+  // First setup belongs to the project's Next Step in the rail, as in the design.
+  const railPage = page === "setup" ? "next" : page;
   const toolsSection = page === "agents" ? undefined : TOOLS_SECTION[page];
   const needsProject = page === "agents" ? undefined : NEEDS_PROJECT[page];
   const toolsProject = project && (toolsSection || keptTools === project.id) ? project : null;
@@ -280,7 +290,8 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
-  const quickStartVisible = page !== "settings" && page !== "home" && page !== "next" && c.settings.status === "ready"
+  // The strip is for pages outside a project's own; the project pages lead with their own next action.
+  const quickStartVisible = page !== "settings" && !(page !== "agents" && (OWN_HEAD.has(page) || NEEDS_PROJECT[page])) && c.settings.status === "ready"
     && !c.settings.value.ui.quick_start_dismissed;
   const shownProjectId = project?.id ?? null;
   // Another project, or the same one again after another, is a new selection: an older run starts nothing more.
@@ -293,14 +304,19 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
   const [picked, setPicked] = useState<ProjectDto | null>(null);
   const picking = useRef(false);
   const handledSelection = useRef<string | null>(null);
-  /** `then` is the page to show once a folder was picked; the title bar's button keeps the current page. */
-  const openProject = (then?: Page) => {
+  /**
+   * A folder picked from Start, or with no project open, leads into first setup for that project. Switching from
+   * the title bar while a project is open keeps the page, unless the picked project has no OAH settings yet: that is
+   * a first setup too.
+   */
+  const openProject = (from: "start" | "titlebar" = "start") => {
     picking.current = true;
+    const hadProject = project !== null;
     void c.openProject().then((opened) => {
       picking.current = false;
       if (opened) {
         setPicked(opened);
-        if (then) setView({ page: then });
+        if (from === "start" || !hadProject || opened.config.state === "missing") setView({ page: "setup", step: "agents" });
       }
     });
   };
@@ -363,7 +379,7 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
         ) : null}
         </div>
         {project ? (
-          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "project-tools" })} />
+          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "setup", step: "result" })} />
         ) : null}
         <div className="titlebar-actions">
           <button
@@ -371,7 +387,7 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
             id="project-open"
             className={project ? undefined : "tool-save"}
             title={t("Opens the folder picker. The project you pick becomes the current project.")}
-            onClick={() => openProject()}
+            onClick={() => openProject("titlebar")}
             disabled={c.projectBusy}
           >
             {c.projectBusy ? t("Opening…") : project ? t("Switch Project…") : t("Open Project…")}
@@ -413,8 +429,8 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
                     key={item.id}
                     type="button"
                     data-page={item.id}
-                    className={item.id === page ? "rail-item active" : "rail-item"}
-                    aria-current={item.id === page ? "page" : undefined}
+                    className={item.id === railPage ? "rail-item active" : "rail-item"}
+                    aria-current={item.id === railPage ? "page" : undefined}
                     onClick={() => setView({ page: item.id })}
                   >
                     <Icon name={item.icon} />
@@ -451,7 +467,7 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
         </div>
 
         <CrumbContext.Provider value={project && page !== "settings" ? [projectName(project), t(current.label)] : [t(current.label)]}>
-        <main className="content">
+        <main className="content" data-page={page} data-wide={WIDE.has(page) ? "" : undefined}>
           {c.settings.status === "error" ? <ErrorBox error={c.settings.error} onRetry={c.reloadSettings} /> : null}
           {quickStartVisible ? (
             <section className="quick-start" aria-label={t("Quick start")}>
@@ -555,7 +571,13 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
               ) : page === "home" ? (
                 <Home transport={transport} project={project} busy={c.projectBusy} agents={agents.agents} setup={setup}
-                  onOpenProject={() => (project ? openProject() : openProject("next"))} onOpenRecent={openRecent} onOpen={goHome} />
+                  onOpenProject={openProject} onOpenRecent={openRecent} onOpen={goHome} />
+              ) : page === "setup" && project ? (
+                <FirstSetup key={project.id} transport={transport} project={project} step={view.page === "setup" ? (view.step ?? "agents") : "agents"}
+                  agents={agents.agents} checking={agents.checking} setup={setup} runs={mapRuns}
+                  onRecheck={(ids) => void agents.rescan({ agents: ids, sign_in: true, focus: false })}
+                  onStep={(step) => setView({ page: "setup", step })}
+                  onOpen={(target) => (target === "agents" ? setView({ page: "agents", agent: null }) : setView({ page: target }))} />
               ) : page === "next" && project ? (
                 <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup} onOpen={goHome} />
               ) : toolsSection ? null : page === "working" && project ? (

@@ -28,8 +28,20 @@ const FEATURE_ART: Readonly<Record<Feature, string>> = { folder, wiki, impact, l
  */
 export function AgentMark({ agent, size = 18 }: { agent: string; size?: number }) {
   if (!isAgentId(agent)) return null;
-  return <img className="agent-mark" src={AGENT_MARKS[agent]} alt="" width={size} height={size} draggable={false} />;
+  const fill = MARK_FILL[agent];
+  return (
+    <span className="agent-mark" data-agent={agent} style={{ width: size, height: size }}>
+      <img src={AGENT_MARKS[agent]} alt="" width={size} height={size} draggable={false}
+        style={fill ? { transform: `scale(${fill})` } : undefined} />
+    </span>
+  );
 }
+
+/**
+ * These three files keep the provider's tile 9 px inside a 96 px canvas; scaled by 96 / 78 the tile fills the
+ * mark's box, and the box's rounded clip trims the rest, so no empty ring shows around them.
+ */
+const MARK_FILL: Partial<Record<AgentId, number>> = { gemini: 96 / 78, opencode: 96 / 78, antigravity: 96 / 78 };
 
 /** One feature's artwork, decorative beside a written heading. */
 export function FeatureArt({ feature, size = 40 }: { feature: Feature; size?: number }) {

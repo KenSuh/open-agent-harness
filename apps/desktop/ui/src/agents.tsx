@@ -175,7 +175,7 @@ const CHECK_REASON: Record<CapabilityCheckReason, MessageId> = {
 
 const TASK_BUSY = "OAH_TASK_BUSY";
 
-function checkReasonText(reason: CapabilityCheckReason, t: Translate, agent?: AgentStatusDto): string {
+function checkReasonText(reason: CapabilityCheckReason, t: Translate, agent?: AgentStatusDto, failedSignIn = false): string {
   if (reason === "saved-connections" && agent?.opencode && agent.opencode.saved_connections !== null && agent.opencode.saved_connections > 0) {
     return agent.opencode.saved_connections === 1
       ? t("1 provider connection was found. Provider credentials or environment connections are not a live sign-in.")
@@ -183,7 +183,9 @@ function checkReasonText(reason: CapabilityCheckReason, t: Translate, agent?: Ag
         count: agent.opencode.saved_connections,
       });
   }
-  if (reason === "sign-in-failed" && agent?.opencode) {
+  // OpenCode's sign-in row reads its provider connections: a failed check of it means they could not be read, whatever
+  // the reason code, as its badge says.
+  if ((reason === "sign-in-failed" || failedSignIn) && agent?.opencode) {
     return t("Provider connections could not be read.");
   }
   const message = CHECK_REASON[reason];
@@ -191,7 +193,7 @@ function checkReasonText(reason: CapabilityCheckReason, t: Translate, agent?: Ag
 }
 
 /** One row's check in words, or `null` when no check has looked at it. A passed check also says what kind of evidence it is. */
-function rowCheckText(check: RowCheck, t: Translate, agent?: AgentStatusDto): {
+function rowCheckText(check: RowCheck, t: Translate, agent?: AgentStatusDto, row?: keyof Capabilities): {
   tone: string; text: ReactNode; state?: string; reason?: string; proof?: string;
 } {
   switch (check.status) {
@@ -199,7 +201,7 @@ function rowCheckText(check: RowCheck, t: Translate, agent?: AgentStatusDto): {
       return { tone: "neutral", text: t("Checking…") };
     case "answered": {
       const { label, tone } = CHECK_STATE[check.result.state];
-      const reason = checkReasonText(check.result.reason, t, agent);
+      const reason = checkReasonText(check.result.reason, t, agent, row === "sign_in" && check.result.state === "failed");
       const proof = check.result.state === "verified" ? PROOF[check.result.reason] : undefined;
       const words = [`${t(label)}.`, reason];
       if (proof) words.push(`${t(proof)}.`);
@@ -236,7 +238,7 @@ function announcement(agent: AgentStatusDto, work: AgentWork, t: Translate): str
   if (run.keys.length === 1) {
     const check = checks[0];
     if (!check) return "";
-    const said = rowCheckText(check, t, agent).text;
+    const said = rowCheckText(check, t, agent, run.keys[0]).text;
     return `${label(run.keys[0]!)}: ${typeof said === "string" ? said : t("The check did not finish.")}`;
   }
   const count = (state: string) => checks.filter((check) => check?.status === "answered" && check.result.state === state).length;
@@ -402,7 +404,7 @@ function RosterInstalledRow({
 }) {
   const work = useAgentWork(store, agent.id);
   const signInCheck = rowAnswer(agent, work, "sign_in");
-  const signInReason = signInCheck?.status === "answered" ? signInCheck.result.reason : undefined;
+  const signInReason = signInReasonOf(agent, signInCheck);
   return (
     <li>
       <button
@@ -540,6 +542,12 @@ function signInText(agent: AgentStatusDto, t: Translate): string {
   }
 }
 
+/** The sign-in check's reason; for OpenCode, any failed check of it reads as a provider-connection read that failed. */
+function signInReasonOf(agent: AgentStatusDto, check: RowCheck | null): CapabilityCheckReason | undefined {
+  if (check?.status !== "answered") return undefined;
+  return agent.opencode && check.result.state === "failed" ? "sign-in-failed" : check.result.reason;
+}
+
 function providerConnectionsText(
   opencode: NonNullable<AgentStatusDto["opencode"]>,
   signInReason: CapabilityCheckReason | undefined,
@@ -578,7 +586,7 @@ function signInSummary(agent: AgentStatusDto, signInCheck: RowCheck | null, t: T
   if (signInCheck.status === "answered" && agent.opencode && openCodeCheckMatches(agent.opencode, signInCheck.result.reason)) {
     return signInText(agent, t);
   }
-  return rowCheckText(signInCheck, t, agent).text;
+  return rowCheckText(signInCheck, t, agent, "sign_in").text;
 }
 
 /** One row's check control and its answer, beside the row. The answer never changes the OAH support column. */
@@ -591,7 +599,7 @@ function RowCheckCell({ agent, check, capability, label, busy, onCheck }: {
   onCheck: () => void;
 }) {
   const t = useT();
-  const said = check ? rowCheckText(check, t, agent) : null;
+  const said = check ? rowCheckText(check, t, agent, capability) : null;
   return (
     <div className="capability-check">
       {said ? (
@@ -705,7 +713,7 @@ function AgentDetail({ agent, single, checking, store, transport, onCheckOpenCod
   const openCodeHelpId = useId();
   const work = useAgentWork(store, agent.id);
   const signInCheck = rowAnswer(agent, work, "sign_in");
-  const signInReason = signInCheck?.status === "answered" ? signInCheck.result.reason : undefined;
+  const signInReason = signInReasonOf(agent, signInCheck);
   // A selected card puts one action forward; a card among all agents puts none forward.
   const next: NextAction | null = single ? nextAction(agent, work) : null;
   const verified = CAPABILITIES.filter(({ key }) => stateHere(agent, work, key) === "verified").length;

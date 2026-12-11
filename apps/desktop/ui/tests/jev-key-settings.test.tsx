@@ -61,11 +61,8 @@ describe("Jev API key in app Settings", () => {
     await click(button("Project Tools"));
     await click(button("Manage Jev on this device"));
     expect(document.getElementById("project-tool-jev-controls")?.textContent).toContain("A key is stored on this device.");
-    // The first status read is Settings' automatic-Jev card for the project just opened; the second is Manage.
-    expect(t.jevRequests).toEqual([
-      { project_id: sampleProject.id, input: { kind: "status" } },
-      { project_id: sampleProject.id, input: { kind: "status" } },
-    ]);
+    // The first project leads into its first setup, so the only status read is Manage's.
+    expect(t.jevRequests).toEqual([{ project_id: sampleProject.id, input: { kind: "status" } }]);
   });
 
   it("keeps the status missing when a success acknowledgment has no stored key", async () => {

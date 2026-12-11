@@ -678,6 +678,8 @@ describe("verified-state continuity", () => {
     // Another project is opened: agent evidence is not about a project, so nothing changes.
     t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second" });
     await click(document.getElementById("project-open")!);
+    // The first project leads into its first setup; the card reads the same evidence when opened again.
+    await openCard("claude");
     expect(automaticOf(t, "claude")).toHaveLength(1);
     expect(rowResult("claude", "skills_link")?.textContent).toBe(verified);
     // A later result the list does carry for the row speaks for it.

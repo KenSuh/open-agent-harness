@@ -693,6 +693,20 @@ describe("installation, sign-in and what OAH can do are told apart", () => {
     expect(cardOf("opencode")?.querySelector('[data-capability="sign_in"] .capability-result')?.textContent)
       .toBe("Check did not pass. Provider connections could not be read.");
 
+    // A failed sign-in check with another reason code still reads as a failed provider-connection read, badge and evidence alike.
+    await click(button("Check provider connections again"));
+    t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode"
+      ? {
+        ...agent,
+        opencode: { checked: true, saved_connections: 2, default_model: "local/model" },
+        capability_results: { sign_in: { state: "failed", reason: "read-failed", revision: 5 } },
+      }
+      : agent));
+    await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+    expect(statusWords(cardOf("opencode"))).toBe("Provider connection check failed");
+    expect(cardOf("opencode")?.querySelector('[data-capability="sign_in"] .capability-result')?.textContent)
+      .toBe("Check did not pass. Provider connections could not be read.");
+
     // Older/unsupported OpenCode without `opencode` details keeps honest Sign-in unknown wording.
     t.agents = syntheticAgentList.map((agent) => (agent.id === "opencode"
       ? { ...agent, opencode: undefined }

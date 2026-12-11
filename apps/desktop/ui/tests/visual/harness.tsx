@@ -168,7 +168,8 @@ const SCENARIOS: Record<string, Scenario> = {
     focus: ".project-tools",
   },
   switched: { opened: true, steps: [...toTools, press("#project-open"), shown(".project-tools .tool-card")] },
-  "tools-unprepared": { opened: true, steps: [...toTools, shown('.project-prep[data-prep="none"]')], focus: ".project-prep" },
+  // The saved project is restored read-only: the fixture's wiki and map are read as on disk and need attention; nothing is written.
+  "tools-unprepared": { opened: true, steps: [...toTools, shown('.project-prep[data-prep="attention"]')], focus: ".project-prep" },
   prepared: {
     opened: true,
     steps: [press("#project-open"), shown('.prep-status[data-prep="ready"]'), ...toTools, shown('.project-prep[data-prep="ready"]')],
@@ -264,6 +265,10 @@ const SCENARIOS: Record<string, Scenario> = {
   next: { opened: true, steps: [rail("next"), shown(".home-steps")] },
   "next-prepared": { opened: true, steps: [press("#project-open"), shown('.prep-status[data-prep="ready"]'), rail("next"), shown(".home-steps")] },
   "home-recent": { opened: false, steps: [shown("[data-recent]")] },
+  setup: { opened: false, steps: [press("[data-home-open]"), shown('[data-setup-step="agents"] [data-setup-agent]')] },
+  "setup-rules": { opened: false, steps: [press("[data-home-open]"), shown("[data-setup-next]"), press("[data-setup-next]"), shown("[data-setup-stage]")] },
+  "setup-result": { opened: false, steps: [press("[data-home-open]"), shown("[data-setup-next]"), press("[data-setup-next]"), shown("[data-setup-later]"), press("[data-setup-later]"), shown('.prep-ledger [data-step="wiki"]')] },
+  "setup-from-status": { opened: true, steps: [shown(".prep-status"), press(".prep-status"), shown('.prep-ledger [data-step="impact-map"]')] },
   "home-continued": { opened: false, steps: [press("[data-home-continue]"), shown("[data-home-next]")] },
   "unopened-wiki": { opened: false, steps: [rail("wiki"), shown(".empty-state")] },
   wiki: { opened: true, steps: toWiki, focus: ".project-tools" },
