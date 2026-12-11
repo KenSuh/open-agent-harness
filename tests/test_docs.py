@@ -217,6 +217,9 @@ class AccuracyTest(unittest.TestCase):
                         continue  # GitHub's own pages for the CI badge
                     with self.subTest(page=str(page.relative_to(REPO)), line=number, target=target):
                         self.assertTrue((page.parent / path).exists(), f"{target} does not exist")
+                        if page.name in READMES and path.startswith("docs/assets/desktop-v"):
+                            locale = "en" if page.name == "README.md" else "ko"
+                            self.assertTrue(path.endswith(f"-{locale}.jpg"), f"{target} has the wrong locale")
 
     def test_source_install_guides_select_the_stable_release(self) -> None:
         installer = read(REPO / "install/install.sh")

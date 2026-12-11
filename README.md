@@ -229,13 +229,13 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
 - **Jev.** Save your API key under **Settings → Jev API key** and choose **Check connection**. The key is stored
   in macOS Keychain or Windows Credential Manager. In **Settings → Use Jev automatically**, turn on the device
   preference and review the features approved for the open project. Approved features are available when you open
-  that project. Project opt-outs still apply. Project access, data scopes and a verified key are required.
+  that project when the key has been verified. Each project's feature approvals and opt-out setting apply.
   [Key and approval settings](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
 
 ### See sessions, impact and verification
 
 In **Working**, choose a session to see the lease, the paths it covers, any overlap with another session and
-the first- and second-order impact. Open **Session details** or **This session's evidence** for the record.
+the first- and second-order impact. Open **Session details** or **Evidence for this session** for the record.
 
 [![Working in OAH Desktop with changed files at left, direct impact in the middle and one more link at right. An orange connection marks another session.](docs/assets/desktop-v1.7.11/working-en.jpg)](docs/assets/desktop-v1.7.11/working-en.jpg)
 
