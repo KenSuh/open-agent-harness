@@ -157,7 +157,7 @@ mod tests {
     use crate::tasks::{CancelToken, NoProgress};
 
     #[test]
-    fn remembers_native_picks_across_launches_and_reopens_only_by_stored_id() {
+    fn recent_history_requires_a_verified_native_pick() {
         let tmp = tempfile::tempdir().unwrap();
         let root = canonical_folder(tmp.path()).unwrap();
         let a = root.join("project a");
@@ -190,6 +190,15 @@ mod tests {
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>()
         };
+        if !cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(original.project().unwrap().id, second.id);
+            assert!(ids(&ctx).is_empty());
+            assert!(!store(&ctx).unwrap().exists());
+            assert!(project_restore_recent(&ctx).unwrap().is_none());
+            assert!(project_open_recent(&ctx, RecentProjectReq { id: second.id }).is_err());
+            assert!(reloaded.project().is_none());
+            return;
+        }
         assert_eq!(ids(&ctx), [second.id.clone(), first.id.clone()]);
         assert!(
             project_open_recent(
