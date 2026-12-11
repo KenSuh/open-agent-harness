@@ -38,6 +38,10 @@ async function enter(el: Element, key = "Enter") {
   await emit(() => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
 }
 function panel(host: HTMLElement) { return host.querySelector("aside")!; }
+async function resultLabels(host: HTMLElement, query: string) {
+  await search(host, query);
+  return [...panel(host).querySelectorAll("li b")].map((label) => label.textContent);
+}
 
 describe("native graph entry and evidence", () => {
   it("chooses the renderer by the native label even when the URL requests another graph", () => {
@@ -75,6 +79,56 @@ describe("native graph entry and evidence", () => {
     expect(panel(host).querySelector(".graph-path")?.textContent).toBe("Other/Release guide.md");
     expect(panel(host).textContent).toContain("No connections");
   });
+  it("searches visible Wiki names, paths and folders without matching private ID or kind fields", async () => {
+    const data = wikiGraph();
+    data.nodes = [
+      { id: "wiki:903:docs/Stories/alpha.md", label: "Alpha", path: "docs/Stories/alpha.md", group: "Stories", kind: "note" },
+      { id: "wiki:903:docs/Field/wiki-903.md", label: "Notebook", path: "docs/Field/wiki-903.md", group: "Field", kind: "note" },
+    ];
+    data.edges = [];
+    const host = await mount(<GraphWindow kind="wiki" locale="en" transport={connection(data).transport} />);
+    expect(await resultLabels(host, "NoTe")).toEqual(["Notebook"]);
+    expect(await resultLabels(host, "wiki")).toEqual(["Notebook"]);
+    expect(await resultLabels(host, "903")).toEqual(["Notebook"]);
+    expect(await resultLabels(host, "wiki:903:")).toEqual([]);
+    expect(await resultLabels(host, "stories")).toEqual(["Alpha"]);
+  });
+  it.each([["en", "Wiki root"], ["ko", "위키 최상위"]] as const)(
+    "keeps the Wiki root separate from a folder named after the Wiki directory in %s", async (locale, root) => {
+      const data = wikiGraph();
+      data.nodes = [
+        { id: "wiki:4:wiki/Index.md", label: "Index", path: "wiki/Index.md", group: "", kind: "note" },
+        { id: "wiki:4:wiki/wiki/Inner.md", label: "Inner", path: "wiki/wiki/Inner.md", group: "wiki", kind: "note" },
+      ];
+      data.edges = [];
+      const host = await mount(<GraphWindow kind="wiki" locale={locale} transport={connection(data).transport} />);
+      expect([...panel(host).querySelectorAll("li b")].map((label) => label.textContent)).toEqual([root, "wiki"]);
+      expect(await resultLabels(host, root)).toEqual(["Index"]);
+      expect(await resultLabels(host, "wiki/wiki/")).toEqual(["Inner"]);
+    });
+  it.each([["en", "Table", "Reference-only object"], ["ko", "테이블", "참조로만 확인된 개체"]] as const)(
+    "searches DB names, paths, groups and localized kinds including referenced objects in %s", async (locale, table, reference) => {
+      const data = dbGraph();
+      data.nodes = [
+        { id: "db_table:903", label: "Ledger", kind: "db_table", group: "db_table", path: "db/ledger-24.sql" },
+        { id: "db_table:904", label: "Balance", kind: "reference", group: "reference" },
+        { id: "db_view:905", label: "Rollup", kind: "view", group: "Finance", path: "db/summary.sql" },
+      ];
+      data.edges = [];
+      const host = await mount(<GraphWindow kind="database" locale={locale} transport={connection(data).transport} />);
+      expect(await resultLabels(host, "db_table")).toEqual([]);
+      expect(await resultLabels(host, "903")).toEqual([]);
+      expect(await resultLabels(host, table)).toEqual(["Ledger"]);
+      expect(await resultLabels(host, "ledger-24.sql")).toEqual(["Ledger"]);
+      expect(await resultLabels(host, "finance")).toEqual(["Rollup"]);
+      await enter(host.querySelector("input[type=search]")!);
+      expect(panel(host).querySelector(".graph-path")?.textContent).toContain("Finance");
+      expect(await resultLabels(host, reference)).toEqual(["Balance"]);
+      expect(panel(host).querySelector("li small")?.textContent).toBe(reference);
+      await enter(host.querySelector("input[type=search]")!);
+      expect(panel(host).querySelector("header small")?.textContent).toContain(reference);
+      expect(panel(host).querySelector(".graph-path")?.textContent).not.toBe("reference");
+    });
   it("opens the exact directed SQL evidence for a selected wire, including parallel records", async () => {
     const data = dbGraph();
     data.edges.push({ ...data.edges[0]!, path: "db/second.sql", line: 57 });
@@ -103,6 +157,22 @@ describe("native graph entry and evidence", () => {
     expect(panel(host).querySelector("h2")?.textContent).toBe("table_0107");
     expect(panel(host).textContent).toContain("Referenced by");
     expect(panel(host).textContent).toContain("References");
+  });
+  it("starts each selected bundle on its first page and opens the smaller bundle's SQL evidence", async () => {
+    const host = await mount(<GraphWindow kind="database" locale="en" transport={connection(largeGraph("database", 122)).transport} />);
+    const large = host.querySelectorAll('.graph-wire[aria-label$=" · 13 links"]');
+    const small = host.querySelector('.graph-wire[aria-label$=" · 2 links"]')!;
+    for (const wire of [large[0]!, large[1]!]) {
+      await enter(wire);
+      expect(panel(host).querySelector("nav span")?.textContent).toBe("1–10 / 13");
+      await click(named(panel(host), "button", "Next page"));
+      expect(panel(host).querySelector("nav span")?.textContent).toBe("11–13 / 13");
+    }
+    await enter(small);
+    expect(panel(host).querySelectorAll("li button")).toHaveLength(2);
+    expect(panel(host).querySelector("nav")).toBeNull();
+    await click(panel(host).querySelector("li button")!);
+    expect(panel(host).querySelector("code")?.textContent).toBe("db/schema.sql:45");
   });
   it("reports partial coverage and only displays explicit unverified relations on request", async () => {
     const data = dbGraph();

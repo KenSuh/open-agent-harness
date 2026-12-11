@@ -32,7 +32,7 @@ const ko = {
   "Markdown link": "마크다운 링크", "Foreign key": "외래 키", "View source": "뷰 참조", "Trigger target": "트리거 대상",
   "Routine call": "루틴 호출", "Reference": "참조", "Grant": "권한 부여", "Revoke": "권한 회수",
   "Note": "노트", "Table": "테이블", "View": "뷰", "Routine": "루틴", "Procedure": "프로시저", "Function": "함수",
-  "Trigger": "트리거", "Role": "역할", "Schema": "스키마", "Object": "개체",
+  "Trigger": "트리거", "Role": "역할", "Schema": "스키마", "Object": "개체", "Reference-only object": "참조로만 확인된 개체",
 } as const;
 type Phrase = keyof typeof ko;
 export function translator(locale: GraphLocale) {
@@ -49,7 +49,7 @@ export function count(n: number, unit: keyof typeof plurals, locale: GraphLocale
 const kinds: Readonly<Record<string, Phrase>> = {
   note: "Note", table: "Table", db_table: "Table", view: "View", routine: "Routine", db_routine: "Routine",
   procedure: "Procedure", function: "Function", trigger: "Trigger", grant: "Role", role: "Role", db_grant: "Role",
-  schema: "Schema", db_schema: "Schema", object: "Object",
+  schema: "Schema", db_schema: "Schema", object: "Object", reference: "Reference-only object",
 };
 const relations: Readonly<Record<string, Phrase>> = {
   "wiki-link": "Markdown link", wikilink: "Markdown link", "markdown-link": "Markdown link", link: "Markdown link",

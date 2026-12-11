@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Icon } from "./icons";
 import { GraphCanvas, initialCamera } from "./graph-canvas";
 import { count, groupName, kindName, relationName, translator, type GraphText } from "./graph-copy";
-import { DB_OVERVIEW_LIMIT, isUncertain, type GraphEdge, type GraphIndex, type GraphNode, type GraphNote, type GraphTransport } from "./graph-data";
+import { DB_OVERVIEW_LIMIT, isUncertain, type GraphEdge, type GraphIndex, type GraphNode, type GraphNote, type GraphTransport, type GroupLink } from "./graph-data";
 import { layoutGraph, type GraphView, type Wire } from "./graph-layout";
 import type { GraphKind, GraphLocale } from "./graph-route";
 
@@ -18,6 +18,9 @@ function Pages<T>({ items, children, t }: { items: T[]; children(item: T, i: num
 }
 function locationOf(edge: GraphEdge, t: GraphText) {
   return edge.path ? edge.path + (edge.line && edge.line > 0 ? ":" + edge.line : "") : t("Location not supplied");
+}
+function databaseGroup(node: GraphNode) {
+  return node.group === node.kind ? "" : node.group;
 }
 
 function NoteReader({ node, transport, t }: { node: GraphNode; transport: GraphTransport; t: GraphText }) {
@@ -42,19 +45,28 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
   kind: GraphKind; locale: GraphLocale; index: GraphIndex; transport: GraphTransport;
   query: string; setQuery(query: string): void; searchRef: React.RefObject<HTMLInputElement | null>;
 }) {
-  const t = translator(locale), db = kind === "database";
+  const t = useMemo(() => translator(locale), [locale]);
+  const db = kind === "database";
   const [view, setView] = useState<GraphView>({ type: "overview" });
   const [edge, setEdge] = useState<GraphEdge | null>(null);
-  const [bundle, setBundle] = useState<GraphEdge[] | null>(null);
+  const [bundle, setBundle] = useState<GroupLink | null>(null);
   const [showGroups, setShowGroups] = useState(!db || index.nodes.length > DB_OVERVIEW_LIMIT);
   const camera = useRef(initialCamera());
   const heading = useRef<HTMLHeadingElement>(null);
   const focusNext = useRef(false);
   const needle = query.trim().toLocaleLowerCase(locale);
-  const matches = useMemo(() => needle ? index.nodes.filter((n) =>
-    [n.label, n.id, n.path, n.kind, n.group].some((s) => s?.toLocaleLowerCase(locale).includes(needle))) : [], [index, needle, locale]);
+  const matches = useMemo(() => {
+    if (!needle) return [];
+    const includes = (text?: string | null) => text?.toLocaleLowerCase(locale).includes(needle);
+    return index.nodes.filter((n) => {
+      if (includes(n.label) || includes(n.path)) return true;
+      if (db) return includes(kindName(n.kind, t)) || includes(databaseGroup(n));
+      return includes(groupName(index.groups[index.groupOf.get(n.id)!]!, t));
+    });
+  }, [index, needle, locale, db, t]);
   const scene = useMemo(() => layoutGraph(index, kind, view, edge), [index, kind, view, edge]);
   const node = view.type === "focus" ? index.byId.get(view.id)! : null;
+  const nodeLocation = db && node ? [databaseGroup(node), node.path].filter(Boolean).join(" · ") : node?.path || node?.group;
   const group = view.type === "group" ? index.groups[view.id]! : null;
   const incoming = node ? index.incoming.get(node.id) ?? [] : [];
   const outgoing = node ? index.outgoing.get(node.id) ?? [] : [];
@@ -75,14 +87,14 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
     }
     return [index.nodes.length, index.edges.length];
   }, [index, scene.grouped, view]);
-  function navigate(next: GraphView, evidence: GraphEdge | null = null, link: GraphEdge[] | null = null) {
+  function navigate(next: GraphView, evidence: GraphEdge | null = null, link: GroupLink | null = null) {
     focusNext.current = true;
     setQuery(""); setView(next); setEdge(evidence); setBundle(link);
   }
   function focus(id: string) { navigate({ type: "focus", id }); }
   function overview() { navigate({ type: "overview" }); }
   function showWire(wire: Wire) {
-    if (wire.bundled) navigate(view, null, wire.edges);
+    if (wire.bundled) navigate(view, null, { source: wire.from.group!.id, target: wire.to.group!.id, edges: wire.edges });
     else {
       const first = wire.edges[0]!;
       navigate(node ? view : { type: "focus", id: first.source }, first);
@@ -146,11 +158,11 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
         {node && !needle && !edge && <small>{t("One-hop focus")} · {kindName(node.kind, t)}</small>}
         {group && !needle && <small>{groupLabel} · {count(group.members.length, nodeWord, locale)}</small>}
         <h2 ref={heading} tabIndex={-1}>{panelTitle}</h2>
-        {node && !needle && !edge && (node.path || node.group) && <p className="graph-path">{node.path || node.group}</p>}
+        {node && !needle && !edge && nodeLocation && <p className="graph-path">{nodeLocation}</p>}
       </header>
       {needle ? <>
         <p className="graph-panel-count" role="status">{count(matches.length, "result", locale)}</p>
-        {matches.length ? <Pages key={query} items={matches} t={t}>{nodeRow}</Pages> : <p className="graph-panel-message">{t("No matches")}</p>}
+        {matches.length ? <Pages key={"search/" + query} items={matches} t={t}>{nodeRow}</Pages> : <p className="graph-panel-message">{t("No matches")}</p>}
       </> : edge ? <div className="graph-evidence">
         <div className="graph-evidence-relation"><Icon name="link" size={16} />{relationName(edge.relation, t)}{isUncertain(edge.relation) && <> · {t("Unverified")}</>}</div>
         {(["source", "target"] as const).map((side) => <div className="graph-endpoint" key={side}><small>{t(side === "source" ? "Source" : "Target")}</small>{nodeRow(index.byId.get(edge[side])!)}</div>)}
@@ -158,8 +170,8 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
         {!db && <NoteReader key={edge.source} node={index.byId.get(edge.source)!} transport={transport} t={t} />}
         <button className="graph-text-button" onClick={() => navigate(view)}><Icon name="back" size={15} />{t(db ? "Back to object" : "Back to note")}</button>
       </div> : bundle ? <>
-        <p className="graph-panel-count">{count(bundle.length, "link", locale)}</p>
-        <Pages items={bundle} t={t}>{(item) =>
+        <p className="graph-panel-count">{count(bundle.edges.length, "link", locale)}</p>
+        <Pages key={"bundle/" + bundle.source + "/" + bundle.target} items={bundle.edges} t={t}>{(item) =>
           <button className="graph-directory-row" onClick={() => navigate({ type: "focus", id: item.source }, item)}>
             <span><b>{index.byId.get(item.source)!.label} → {index.byId.get(item.target)!.label}</b><small>{locationOf(item, t)}</small></span><Icon name="right" size={15} />
           </button>}</Pages>
@@ -172,7 +184,7 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
         <Pages key={viewKey} items={group.members} t={t}>{nodeRow}</Pages>
         {groupConnections.length > 0 && <section className="graph-relations"><h3>{t("Connections between groups")}</h3>
           <Pages key={viewKey + "/links"} items={groupConnections} t={t}>{(link) =>
-            <button className="graph-directory-row" onClick={() => navigate(view, null, link.edges)}>
+            <button className="graph-directory-row" onClick={() => navigate(view, null, link)}>
               <span><b>{groupName(index.groups[link.source]!, t)} → {groupName(index.groups[link.target]!, t)}</b><small>{count(link.edges.length, "link", locale)}</small></span><Icon name="right" size={15} />
             </button>}</Pages>
         </section>}

@@ -106,7 +106,7 @@ export function indexGraph(graph: GraphSnapshot, includeUncertain: boolean): Gra
   }
   if (graph.kind === "wiki") {
     const folders = new Map<string, GraphNode[]>();
-    for (const node of nodes) append(folders, node.group || node.path?.split("/").slice(0, -1).join("/") || "", node);
+    for (const node of nodes) append(folders, node.group, node);
     for (const [name, members] of [...folders].sort(([a], [b]) => order.compare(a, b))) group(name, members);
   } else {
     // Walk each connected component before cutting its traversal into bounded neighbourhoods.
