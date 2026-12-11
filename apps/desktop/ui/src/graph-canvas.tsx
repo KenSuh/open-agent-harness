@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Icon, type IconName } from "./icons";
-import { count, groupName, kindName, relationName, translator } from "./graph-copy";
+import { count, databaseNodeKind, groupName, isHistoricalDatabaseNode, kindName, relationName, translator } from "./graph-copy";
 import { isUncertain, type GraphEdge, type GraphGroup } from "./graph-data";
 import type { GraphView, Mark, Scene, Wire } from "./graph-layout";
 import type { GraphKind, GraphLocale } from "./graph-route";
@@ -203,13 +203,14 @@ export function GraphCanvas({ kind, locale, view, scene, camera, label, selected
           </g>)}
           {scene.marks.map((mark) => {
             const name = nodeName(mark);
-            return <g key={mark.key} role="button" tabIndex={0} aria-label={name} className={"graph-mark" + (mark.central ? " central" : "")}
+            const accessibleName = db && mark.node && isHistoricalDatabaseNode(mark.node) ? name + " · " + t("Historical object") : name;
+            return <g key={mark.key} role="button" tabIndex={0} aria-label={accessibleName} className={"graph-mark" + (mark.central ? " central" : "")}
               onClick={() => choose(mark)} onKeyDown={(e) => activate(e, () => choose(mark))}>
-              <title>{name}</title>
+              <title>{accessibleName}</title>
               {db ? <foreignObject x={mark.x - CARD_W / 2} y={mark.y - CARD_H / 2} width={CARD_W} height={CARD_H}>
                 <div className={"graph-db-card" + (mark.group ? " grouped" : "")}>
                   <small><Icon name={markIcon(mark)} size={15} />
-                    {mark.group ? count(mark.group.members.length, "object", locale) : kindName(mark.node!.kind, t)}
+                    {mark.group ? count(mark.group.members.length, "object", locale) : databaseNodeKind(mark.node!, t)}
                     {mark.central && <Icon name="check" size={14} />}</small>
                   <b>{name}</b>{mark.group && <span>{types(mark.group)}</span>}
                 </div>

@@ -188,11 +188,63 @@ describe("native graph entry and evidence", () => {
     await click(host.querySelector("input[type=checkbox]")!);
     expect(host.querySelector(".graph-wire.uncertain")).toBeTruthy();
   });
-  it.each([["missing", "Build the Impact Map first."], ["empty", "No readable DB definitions in this project."]] as const)(
-    "explains the %s state", async (state, message) => {
-      const { transport } = connection({ ...dbGraph(), state, nodes: [], edges: [] });
+  it.each([["en", "Table", "Historical object"], ["ko", "테이블", "이전 개체"]] as const)(
+    "identifies historical DB objects and keeps their SQL relationships in %s", async (locale, type, history) => {
+      const data = dbGraph();
+      const former = data.nodes.find((node) => node.id === "widget_events")!;
+      former.group = "removed";
+      former.path = "db/migrations/004_rename.sql";
+      const host = await mount(<GraphWindow kind="database" locale={locale} transport={connection(data).transport} />);
+      expect(named(panel(host), "li button", former.label + type + " · " + history)).toBeTruthy();
+      expect(await resultLabels(host, history)).toEqual([former.label]);
+      expect(await resultLabels(host, "removed")).toEqual([]);
+      await search(host, "");
+      const mark = named(host, ".graph-mark", former.label + " · " + history);
+      expect(mark.textContent).toContain(type + " · " + history);
+      await enter(mark);
+      expect(panel(host).querySelector("header small")?.textContent).toContain(type + " · " + history);
+      expect(panel(host).querySelector(".graph-path")?.textContent).toBe(former.path);
+      expect(panel(host).querySelectorAll(".graph-related-row")).toHaveLength(2);
+      await click(panel(host).querySelectorAll<HTMLButtonElement>(".graph-evidence-btn")[1]!);
+      expect(panel(host).querySelector("code")?.textContent).toBe("db/migrations/002_events.sql:7");
+      expect(panel(host).querySelector(".graph-endpoint")?.textContent).toContain(history);
+    });
+  it.each([["en", "Unread notes", "Historical object"], ["ko", "읽지 못한 노트", "이전 개체"]] as const)(
+    "reports Wiki unread notes and preserves a folder named removed in %s", async (locale, unread, history) => {
+      const data = wikiGraph(locale);
+      const note = data.nodes[0]!;
+      note.group = "removed";
+      note.path = "removed/Index.md";
+      data.unparsed_files = 2;
+      const host = await mount(<GraphWindow kind="wiki" locale={locale} transport={connection(data).transport} />);
+      expect(host.querySelector(".graph-notices")?.textContent).toContain(unread + " · 2");
+      expect(await resultLabels(host, "removed")).toEqual([note.label]);
+      await enter(host.querySelector("input[type=search]")!);
+      expect(panel(host).querySelector(".graph-path")?.textContent).toBe(note.path);
+      expect(host.textContent).not.toContain(history);
+    });
+  it.each([
+    ["en", "Open Impact Map in the main window and refresh it."],
+    ["ko", "메인 창에서 영향 지도를 열고 새로 고치세요."],
+  ] as const)("gives a recovery action for missing DB data in %s without implying zero coverage", async (locale, message) => {
+    const { transport } = connection({ ...dbGraph(), state: "missing", nodes: [], edges: [] });
+    const host = await mount(<GraphWindow kind="database" locale={locale} transport={transport} />);
+    expect(host.querySelector(".graph-state h2")?.textContent).toBe(message);
+    expect(host.querySelector(".graph-summary")).toBeNull();
+  });
+  it.each([
+    { state: "stale", truncated: true, total_nodes: null, total_edges: null, countsShown: false, message: "The stored Impact Map exceeds the read limit." },
+    { state: "stale", truncated: true, total_nodes: 5, countsShown: true, message: "No objects returned in this snapshot." },
+    { state: "stale", truncated: false, countsShown: true, message: "No objects returned in this snapshot." },
+    { state: "empty", truncated: false, countsShown: true, message: "No readable DB definitions in this project." },
+  ] as const)("reports zero rows for $state (truncated=$truncated, counts shown=$countsShown)",
+    async ({ countsShown, message, ...data }) => {
+      const { transport } = connection({ ...dbGraph(), ...data, nodes: [], edges: [] });
       const host = await mount(<GraphWindow kind="database" locale="en" transport={transport} />);
-      expect(host.querySelector('[role="status"]')?.textContent).toContain(message);
+      expect(host.querySelector(".graph-state h2")?.textContent).toBe(message);
+      expect(host.querySelector(".graph-summary")?.textContent?.includes("0 objects")).toBe(countsShown);
+      expect(host.querySelector(".graph-summary")?.textContent?.includes("0 links")).toBe(countsShown);
+      if (data.state === "stale") expect(host.querySelector(".graph-notices")?.textContent).toContain("Previous snapshot");
     });
   it("drops late graph and note responses and can rebind through the header or explicit follow", async () => {
     const data = wikiGraph();

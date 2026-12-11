@@ -96,11 +96,14 @@ export function GraphWindow({ kind, locale, transport }: Props) {
   }, []);
   const usable = Boolean(graph && graph.state !== "missing" && graph.state !== "empty" && graph.nodes.length);
   const limited = graph && (graph.truncated || (graph.total_nodes ?? 0) > graph.nodes.length || (graph.total_edges ?? 0) > graph.edges.length);
+  const noCoverage = graph && graph.nodes.length === 0 && graph.edges.length === 0 && graph.total_nodes == null && graph.total_edges == null;
+  const aboveReadLimit = noCoverage && graph.state === "stale" && graph.truncated;
+  const showCounts = graph && !(aboveReadLimit || (noCoverage && graph.state === "missing"));
   const notices: string[] = [];
   if (graph?.state === "stale") notices.push(t("Previous snapshot"));
   if (limited) notices.push(t("Limited snapshot"));
   if (graph?.unresolved_links) notices.push(t("Unresolved links") + " · " + graph.unresolved_links);
-  if (graph?.unparsed_files) notices.push(t("Unparsed SQL files") + " · " + graph.unparsed_files);
+  if (graph?.unparsed_files) notices.push(t(wiki ? "Unread notes" : "Unparsed SQL files") + " · " + graph.unparsed_files);
   const searchLabel = t(wiki ? "Find a note" : "Find a database object");
   return <main className="graph-window">
     <header className="graph-head">
@@ -113,9 +116,9 @@ export function GraphWindow({ kind, locale, transport }: Props) {
         {query ? <button aria-label={t("Clear search")} onClick={() => { setQuery(""); search.current?.focus(); }}><Icon name="x" size={15} /></button> : <kbd aria-hidden="true">/</kbd>}
       </div>
     </header>
-    {graph && <div className="graph-summary"><span>{limited && <>{t("Received")} · </>}
+    {graph && (showCounts || notices.length > 0) && <div className="graph-summary">{showCounts && <span>{limited && <>{t("Received")} · </>}
       {count(graph.nodes.length, wiki ? "note" : "object", locale)}{limited && graph.total_nodes != null && " / " + graph.total_nodes.toLocaleString(locale)}
-      <i aria-hidden="true">·</i>{count(graph.edges.length, "link", locale)}{limited && graph.total_edges != null && " / " + graph.total_edges.toLocaleString(locale)}</span>
+      <i aria-hidden="true">·</i>{count(graph.edges.length, "link", locale)}{limited && graph.total_edges != null && " / " + graph.total_edges.toLocaleString(locale)}</span>}
       {notices.length > 0 && <span className="graph-notices" role="status"><Icon name="info" size={15} />{notices.join(" · ")}</span>}
     </div>}
     {load.state === "loaded" && usable ? <IndexedExplorer key={load.generation} graph={load.graph} kind={kind} locale={locale} transport={transport} query={query} setQuery={setQuery} searchRef={search} /> :
@@ -123,7 +126,8 @@ export function GraphWindow({ kind, locale, transport }: Props) {
         <Icon name={load.state === "changed" ? "folder" : load.state === "error" ? "alert" : wiki ? "book" : "flow"} size={36} />
         <h2>{load.state === "loading" ? t("Loading map…") : load.state === "error" ? t("The map could not be read.") :
           load.state === "changed" ? t("Project changed") : !name ? t("Select a project in the main window.") :
-          graph?.state === "missing" ? t(wiki ? "No Wiki is available for this project." : "Build the Impact Map first.") :
+          graph?.state === "missing" ? t(wiki ? "No Wiki is available for this project." : "Open Impact Map in the main window and refresh it.") :
+          !wiki && aboveReadLimit ? t("The stored Impact Map exceeds the read limit.") :
           graph?.state === "stale" || limited ? t(wiki ? "No notes returned in this snapshot." : "No objects returned in this snapshot.") :
           t(wiki ? "No Wiki notes found." : "No readable DB definitions in this project.")}</h2>
         {load.state !== "loading" && <button onClick={() => setRequest({ follow: load.state === "changed" })}>

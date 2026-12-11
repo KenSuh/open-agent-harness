@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icons";
 import { GraphCanvas, initialCamera } from "./graph-canvas";
-import { count, groupName, kindName, relationName, translator, type GraphText } from "./graph-copy";
+import { count, databaseNodeKind, groupName, isHistoricalDatabaseNode, kindName, relationName, translator, type GraphText } from "./graph-copy";
 import { DB_OVERVIEW_LIMIT, isUncertain, type GraphEdge, type GraphIndex, type GraphNode, type GraphNote, type GraphTransport, type GroupLink } from "./graph-data";
 import { layoutGraph, type GraphView, type Wire } from "./graph-layout";
 import type { GraphKind, GraphLocale } from "./graph-route";
@@ -20,7 +20,7 @@ function locationOf(edge: GraphEdge, t: GraphText) {
   return edge.path ? edge.path + (edge.line && edge.line > 0 ? ":" + edge.line : "") : t("Location not supplied");
 }
 function databaseGroup(node: GraphNode) {
-  return node.group === node.kind ? "" : node.group;
+  return node.group === node.kind || isHistoricalDatabaseNode(node) ? "" : node.group;
 }
 
 function NoteReader({ node, transport, t }: { node: GraphNode; transport: GraphTransport; t: GraphText }) {
@@ -60,7 +60,7 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
     const includes = (text?: string | null) => text?.toLocaleLowerCase(locale).includes(needle);
     return index.nodes.filter((n) => {
       if (includes(n.label) || includes(n.path)) return true;
-      if (db) return includes(kindName(n.kind, t)) || includes(databaseGroup(n));
+      if (db) return includes(databaseNodeKind(n, t)) || includes(databaseGroup(n));
       return includes(groupName(index.groups[index.groupOf.get(n.id)!]!, t));
     });
   }, [index, needle, locale, db, t]);
@@ -105,7 +105,7 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
   }, [view, edge, bundle, query]);
   function nodeRow(n: GraphNode) {
     return <button className="graph-directory-row" onClick={() => focus(n.id)}>
-      <Icon name={db ? "flow" : "doc"} size={17} /><span><b>{n.label}</b><small>{db ? kindName(n.kind, t) : n.path || n.group}</small></span><Icon name="right" size={15} />
+      <Icon name={db ? "flow" : "doc"} size={17} /><span><b>{n.label}</b><small>{db ? databaseNodeKind(n, t) : n.path || n.group}</small></span><Icon name="right" size={15} />
     </button>;
   }
   function edgeRows(edges: GraphEdge[], direction: "in" | "out") {
@@ -155,7 +155,7 @@ export function GraphExplorer({ kind, locale, index, transport, query, setQuery,
       onNode={focus} onGroup={(id) => navigate({ type: "group", id })} onOverview={overview} onWire={showWire} />
     <aside className="graph-inspector" aria-label={panelTitle}>
       <header className="graph-panel-head">
-        {node && !needle && !edge && <small>{t("One-hop focus")} · {kindName(node.kind, t)}</small>}
+        {node && !needle && !edge && <small>{t("One-hop focus")} · {db ? databaseNodeKind(node, t) : kindName(node.kind, t)}</small>}
         {group && !needle && <small>{groupLabel} · {count(group.members.length, nodeWord, locale)}</small>}
         <h2 ref={heading} tabIndex={-1}>{panelTitle}</h2>
         {node && !needle && !edge && nodeLocation && <p className="graph-path">{nodeLocation}</p>}
