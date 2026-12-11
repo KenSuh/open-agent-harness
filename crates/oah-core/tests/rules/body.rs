@@ -34,14 +34,22 @@ const DEFAULT_EN: &str = "## Team workflow (managed by OAH)\n\n| Section | Agent
 
 #[test]
 fn the_default_config_renders_the_design_body_without_packet_bullet_or_skills() {
-    assert_eq!(body(None, Lang::En), DEFAULT_EN);
+    let text = body(None, Lang::En);
+    let (team, task) = text
+        .split_once("\n### OAH task workflow\n")
+        .expect("task workflow heading");
+    assert_eq!(team, DEFAULT_EN);
+    assert!(task.contains("`oah gates check <task>`"));
+    assert!(task.contains("`--approve`"));
 }
 
 #[test]
 fn the_korean_body_renders_the_same_rows_and_bullets_in_korean() {
     let ko = body(Some("[stages]\nreview = \"gemini\"\n"), Lang::Ko);
     assert_eq!(
-        ko,
+        ko.split_once("\n### OAH 작업 절차\n")
+            .expect("task workflow heading")
+            .0,
         "## 팀 작업 흐름 (OAH 관리)\n\n| 단계 | 에이전트 |\n|---|---|\n\
 | Plan & Clarify | Claude Code |\n| Write Code | Claude Code |\n| Code Review | Gemini CLI |\n| Fix Issues | Codex |\n\n\
 - 자기 에이전트가 맡은 단계만 한다. 다른 단계를 요청받으면 그 단계를 맡은 에이전트를 알려 준다.\n\
@@ -82,7 +90,9 @@ fn plan_skills_add_the_packet_bullet_and_a_skills_line_per_section_in_order() {
         .expect("bullet")
         .1;
     assert_eq!(
-        tail,
+        tail.split_once("\n### OAH task workflow\n")
+            .expect("task workflow heading")
+            .0,
         "- Plan & Clarify ends with a written work packet. Use the skills listed for Plan & Clarify.\n\n\
 ### Skills\n- Plan & Clarify: `packet-writer`, `gates`\n- Fix Issues: `debugging`\n"
     );
@@ -101,7 +111,7 @@ fn always_on_skills_render_one_line_each_with_a_one_line_description() {
         &SkillsForBlock::from_config(&effective, always),
         Lang::En,
     );
-    assert!(text.ends_with("\n\n### Skills\n- Always: `tdd`: Write the test first. Then the code. (`.claude/skills/tdd/SKILL.md`)\n"), "{text}");
+    assert!(text.contains("\n\n### Skills\n- Always: `tdd`: Write the test first. Then the code. (`.claude/skills/tdd/SKILL.md`)\n\n### OAH task workflow\n"), "{text}");
 }
 
 #[test]
@@ -130,7 +140,7 @@ fn only_the_plan_id_gets_the_packet_bullet_and_unassigned_sections_say_so() {
         "{text}"
     );
     assert!(!text.contains("work packet"));
-    assert!(text.ends_with("### Skills\n- research: `notes`\n"));
+    assert!(text.contains("### Skills\n- research: `notes`\n\n### OAH task workflow\n"));
 }
 
 #[test]
@@ -182,8 +192,8 @@ fn the_korean_packet_bullet_and_skills_heading_are_korean() {
         &SkillsForBlock::from_config(&effective, always),
         Lang::Ko,
     );
-    assert!(text.ends_with(
+    assert!(text.contains(
         "- Plan & Clarify 단계는 작성된 작업 패킷으로 끝난다. Plan & Clarify 단계에 등록된 스킬을 쓴다.\n\n\
-### 스킬\n- 항상: `tdd`: Test first. (`s/tdd/SKILL.md`)\n- Plan & Clarify: `packet-writer`\n"
+### 스킬\n- 항상: `tdd`: Test first. (`s/tdd/SKILL.md`)\n- Plan & Clarify: `packet-writer`\n\n### OAH 작업 절차\n"
     ), "{text}");
 }

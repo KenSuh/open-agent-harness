@@ -342,6 +342,30 @@ class DeviceCase(unittest.TestCase):
 
 
 class AutoPreferenceTest(DeviceCase):
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_auto_preference_stays_readable_with_a_group_writable_umask(self) -> None:
+        previous = os.umask(0o002)
+        try:
+            self.assertTrue(jev.auto_preference("auto-enable", env=self.env)["auto_enabled"])
+        finally:
+            os.umask(previous)
+        self.assertEqual((self.home / "state/jev/auto.json").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(jev.auto_preference("auto-status", env=self.env)["auto_enabled"])
+
+    def test_explicit_project_settings_stop_auto_at_the_right_scope(self) -> None:
+        store = RecordingStore({SHARED: fake_key()})
+        jev.auto_preference("auto-enable", env=self.env)
+        self.approve("impact", "skills")
+        config = self.repo / ".oah/config.toml"
+        config.write_text("[rerank]\nenabled = false\n", encoding="utf-8")
+        refused = admit(rerank.DEFAULTS, root=self.repo, scopes=("skills",), env=self.env, keychain=store)
+        self.assertEqual(refused.status, "unused(not-enabled)")
+        config.write_text("[impact]\nrerank = false\n", encoding="utf-8")
+        refused = admit(rerank.DEFAULTS, root=self.repo, scopes=("impact",), env=self.env, keychain=store)
+        self.assertEqual(refused.status, "unused(not-enabled)")
+        allowed = admit(rerank.DEFAULTS, root=self.repo, scopes=("skills",), env=self.env, keychain=store)
+        self.assertEqual(allowed.status, "used")
+
     def test_four_scopes_use_only_the_approved_project_and_a_device_key(self):
         scope_names = tuple(jev.POLICIES)
         store = RecordingStore({SHARED: fake_key()})

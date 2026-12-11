@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from oah.config import ConfigError, load_config
+from oah.wiki.notes import packaged
 
 HEADINGS = {"en": "## Team workflow (managed by OAH)", "ko": "## 팀 작업 흐름 (OAH 관리)"}
 _AGENTS = {
@@ -110,4 +111,5 @@ def render_body(root: pathlib.Path, lang: str) -> str:
             skills.append(f"- {section.label}: {names}")
     if skills:
         lines.extend(("", "### 스킬" if ko else "### Skills", *skills))
+    lines.extend(("", packaged("rules", f"workflow.{lang}.md").rstrip("\n")))
     return "\n".join(lines)

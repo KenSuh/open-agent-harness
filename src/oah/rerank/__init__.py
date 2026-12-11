@@ -368,9 +368,7 @@ def admit(config: Mapping, *, brief_disabled: bool = False, env: Mapping[str, st
         ):
             from oah import project_tools_jev
 
-            automatic = all(scope in project_tools_jev.POLICIES for scope in scopes) and (
-                project_tools_jev.auto_enabled(root, env=env)
-            )
+            automatic = set(scopes).issubset(project_tools_jev.auto_candidate_scopes(root, env=env))
         if automatic:
             name = TYPESAFE
         elif not configured:

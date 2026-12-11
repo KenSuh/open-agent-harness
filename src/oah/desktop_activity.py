@@ -18,7 +18,7 @@ from oah.gates.ledger import gate_state, parse_text
 from oah.impact import mapstore, query as impact_query
 from oah.impact.errors import ImpactError
 from oah.journal import PendingTransaction
-from oah.lease import DOCUMENT_LIMIT, TASK_RE, Lease, LeaseError, Store, read_lease_document, utc_now
+from oah.lease import DOCUMENT_LIMIT, TASK_RE, Lease, LeaseError, read_lease_document, utc_now
 from oah.lease_changes import _identity, _reparse, _worktree_target, paths_output
 from oah.lease_cli import _changed_files
 from oah.lockfile import _try_lock, _unlock
@@ -26,6 +26,7 @@ from oah.scope import outside, overlaps
 
 SESSION_LIMIT = 24
 LEDGER_LIMIT = 64
+TASK_SCAN_LIMIT = 1024
 GATE_LIMIT = 120
 CHANGED_LIMIT = 24
 FIRST_LIMIT = 18
@@ -66,56 +67,79 @@ def _read_regular(root: pathlib.Path, relative: str, limit: int) -> bytes | None
 
 def _leases(info: paths.RepoInfo) -> list[tuple[Lease, bool]]:
     state = paths.state_dir(info, impact._store_env())
-    journal = Store(state).journal
-    journal.check_pending()
+    journal = state.name + "/transaction.json"
+    if _read_regular(state.parent, journal, DOCUMENT_LIMIT) is not None:
+        raise PendingTransaction("a lease transaction is still pending")
     raw = _read_regular(state.parent, state.name + "/leases.json", DOCUMENT_LIMIT)
     leases = read_lease_document(raw, state / "leases.json").leases()
-    journal.check_pending()
+    if _read_regular(state.parent, journal, DOCUMENT_LIMIT) is not None:
+        raise PendingTransaction("a lease transaction is still pending")
     now = utc_now()
     return [(lease, lease.expired(now)) for lease in leases]
 
 
 def _registered(info: paths.RepoInfo) -> set[pathlib.Path]:
     rows = paths_output(info.root, "worktree", "list", "--porcelain", "-z").split("\0")
-    return {pathlib.Path(row[9:]) for row in rows if row.startswith("worktree ")}
+    return {_canonical(row[9:]) for row in rows if row.startswith("worktree ") and os.path.isabs(row[9:])}
 
 
-def _same_repository(root: pathlib.Path, common: pathlib.Path, registered: set[pathlib.Path]) -> bool:
-    if root not in registered:
-        return False
+def _canonical(path: str | pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(os.path.realpath(path))
+
+
+def _bound_worktree(root: pathlib.Path, common: pathlib.Path,
+                    registered: set[pathlib.Path]) -> tuple[pathlib.Path, impact._Layout] | None:
+    if not root.is_absolute() or root not in registered:
+        return None
     try:
         folder = impact._bind_root(str(root))
         layout = impact._git_layout(folder)
-        return layout is not None and impact._same(layout.common, common)
+        if layout is not None and impact._same(layout.common, common):
+            return folder, layout
     except (OSError, impact.ProjectToolsError):
-        return False
+        pass
+    return None
 
 
-def _sessions(leases: Sequence[tuple[Lease, bool]]) -> list[dict[str, object]]:
+def _sessions(leases: Sequence[tuple[Lease, bool]], available: set[str]) -> list[dict[str, object]]:
     return [{
         "id": lease.id, "task": _plain(lease.task), "agent": _plain(lease.agent, 64),
         "worktree": _plain(lease.worktree, PATH_LIMIT),
         "branch": _plain(lease.branch) if lease.branch is not None else None,
         "created_at": lease.created_at, "expires_at": lease.expires_at,
         "state": "expired" if expired else "active",
+        "worktree_available": lease.id in available,
         "scope": [_plain(item, PATH_LIMIT) for item in lease.scope[:CHANGED_LIMIT]],
         "overlaps": [other.id for other, stale in leases
                      if other.id != lease.id and not stale and not expired and overlaps(lease.scope, other.scope)],
     } for lease, expired in leases]
 
 
-def _default_paths(root: pathlib.Path) -> Iterable[str]:
-    yield "GATES.md"
+def _default_paths(root: pathlib.Path) -> tuple[list[str], bool]:
+    ledgers = ["GATES.md"] if os.path.lexists(root / "GATES.md") else []
     task_folder = root / ".oah" / "tasks"
     if not mapstore._safe_worktree_path(root, ".oah/tasks") or not task_folder.is_dir():
-        return
-    for child in sorted(itertools.islice(task_folder.iterdir(), LEDGER_LIMIT + 1)):
-        if TASK_RE.fullmatch(child.name):
-            yield default_ledger(root, child.name).relative_to(root).as_posix()
+        return ledgers, False
+    children = list(itertools.islice(task_folder.iterdir(), TASK_SCAN_LIMIT + 1))
+    for child in sorted(children[:TASK_SCAN_LIMIT]):
+        if not TASK_RE.fullmatch(child.name):
+            continue
+        relative = default_ledger(root, child.name).relative_to(root).as_posix()
+        if _ledger_present(root, relative):
+            ledgers.append(relative)
+    return ledgers, len(children) > TASK_SCAN_LIMIT
+
+
+def _ledger_present(root: pathlib.Path, relative: str) -> bool:
+    path = pathlib.PurePosixPath(relative)
+    if len(path.parts) > 1 and not mapstore._safe_worktree_path(root, path.parent.as_posix()):
+        return True
+    return os.path.lexists(root.joinpath(*path.parts))
 
 
 def _live_lock(root: pathlib.Path, relative: str) -> bool:
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    access = os.O_RDWR if os.name == "nt" else os.O_RDONLY
+    flags = access | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with ExitStack() as stack:
         target = _worktree_target(root, relative, stack)
         if target is None:
@@ -128,7 +152,7 @@ def _live_lock(root: pathlib.Path, relative: str) -> bool:
         stack.callback(os.close, fd)
         if _identity(before) != _identity(os.fstat(fd)):
             return False
-        if _try_lock(fd):
+        if _try_lock(fd, shared=True):
             _unlock(fd)
             return False
         return True
@@ -137,58 +161,76 @@ def _live_lock(root: pathlib.Path, relative: str) -> bool:
 def _gate_observation(state: pathlib.Path, root: pathlib.Path, relative: str, raw: bytes,
                       sessions: set[str]) -> tuple[str | None, bool, dict[str, object]]:
     path = gate_activity.record_path(state, root, relative)
+    digest = gate_activity.digest(raw)
     try:
-        data = _read_regular(state, path.relative_to(state).as_posix(), 16 * 1024)
-        value = json.loads(data) if data is not None else None
-        if not isinstance(value, dict) or value.get("ledger") != gate_activity.digest(raw):
-            return None, False, {}
-        owner = value.get("session")
-        session = owner if isinstance(owner, str) and owner in sessions else None
-        running = value.get("running") is True
-        if running:
-            live = _live_lock(state, path.with_suffix(".lock").relative_to(state).as_posix())
-            return session if live else None, live, {}
-        actions = value.get("actions")
-        if isinstance(actions, dict):
-            return session, False, actions
+        marker = _observation_file(state, path.with_suffix(".running.json"), digest)
+        if marker is not None and _live_lock(state, path.with_suffix(".lock").relative_to(state).as_posix()):
+            return _observed_session(marker, sessions), True, {}
+    except (OSError, ValueError, RecursionError):
+        pass
+    try:
+        value = _observation_file(state, path, digest)
+        if value is not None:
+            actions = value.get("actions")
+            if isinstance(actions, dict):
+                return _observed_session(value, sessions), False, actions
     except (OSError, ValueError, RecursionError):
         pass
     return None, False, {}
+
+
+def _observation_file(state: pathlib.Path, path: pathlib.Path, digest: str) -> dict[str, object] | None:
+    data = _read_regular(state, path.relative_to(state).as_posix(), 16 * 1024)
+    value = json.loads(data) if data is not None else None
+    return value if isinstance(value, dict) and value.get("ledger") == digest else None
+
+
+def _observed_session(value: Mapping[str, object], sessions: set[str]) -> str | None:
+    owner = value.get("session")
+    return owner if isinstance(owner, str) and owner in sessions else None
 
 
 def _gate_rows(root: pathlib.Path, relative: str, session: str | None, state_dir: pathlib.Path,
                sessions: set[str]) -> Iterable[dict[str, object]]:
     try:
         raw = _read_regular(root, relative, gate_activity.LEDGER_LIMIT)
-        if raw is None:
-            return
-        parsed = parse_text(raw.decode("utf-8"))
     except (OSError, ValueError):
         yield _unavailable_gate(relative, session)
         return
-    if parsed.errors:
-        yield _unavailable_gate(relative, session)
+    if raw is None:
+        return
+    try:
+        parsed = parse_text(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        parsed = None
+    if parsed is None or parsed.errors:
+        yield {"id": "ledger", "title": "Gate ledger is invalid", "ledger": _plain(relative, PATH_LIMIT),
+               "session_id": session, "state": "invalid", "evidence": None}
         return
     observed, running, actions = _gate_observation(state_dir, root, relative, raw, sessions)
-    session = observed or session
     for gate in parsed.gates:
+        recorded = gate_state(gate, parsed.abandoned)
+        action = actions.get(gate.id)
+        actor = session
         if gate.id in parsed.deferred:
             state = "landing"
             evidence = parsed.abandoned[gate.id]
         elif gate.id in parsed.abandoned:
-            state, evidence = "unavailable", parsed.abandoned[gate.id]
+            state, evidence = "abandoned", parsed.abandoned[gate.id]
         elif running and gate.runnable:
-            state, evidence = "running", None
-        elif actions.get(gate.id) == "failed":
-            state, evidence = "failed", None
-        elif actions.get(gate.id) in ("stale", "invalidated"):
-            state, evidence = "pending", None
-        elif gate_state(gate, parsed.abandoned) == "met":
-            state, evidence = "passed", gate.evidence
+            state, evidence, actor = "running", None, observed
+        elif action == "failed":
+            state, evidence, actor = "failed", None, observed
+        elif action in ("stale", "invalidated") or recorded == "stale-unmet":
+            state, evidence = "stale", None
+        elif recorded == "unmet-no-evidence":
+            state, evidence = "missing-evidence", None
+        elif recorded == "met":
+            state, evidence, actor = "passed", gate.evidence, observed if action == "run" else None
         else:
             state, evidence = "pending", None
         yield {"id": _plain(gate.id, 96), "title": _plain(gate.title), "ledger": _plain(relative, PATH_LIMIT),
-               "session_id": session, "state": state, "evidence": _plain(evidence, 250) if evidence else None}
+               "session_id": actor, "state": state, "evidence": _plain(evidence, 250) if evidence else None}
 
 
 def _unavailable_gate(relative: str, session: str | None) -> dict[str, object]:
@@ -198,34 +240,41 @@ def _unavailable_gate(relative: str, session: str | None) -> dict[str, object]:
 
 def _snapshot(info: paths.RepoInfo, entries: Sequence[tuple[Lease, bool]],
               registered: set[pathlib.Path]) -> dict[str, object]:
-    held = sorted((pair for pair in entries if pathlib.Path(pair[0].worktree) in registered),
-                  key=lambda pair: (pair[1], pair[0].created_at))
+    held = sorted(entries, key=lambda pair: (pair[1], pair[0].created_at))
     leases = held[:SESSION_LIMIT]
-    ledgers: dict[tuple[pathlib.Path, str], str | None] = {(info.root, name): None for name in _default_paths(info.root)}
-    ambiguous: set[tuple[pathlib.Path, str]] = set()
-    for lease, _ in leases:
-        root = pathlib.Path(lease.worktree)
-        if not TASK_RE.fullmatch(lease.task) or not _same_repository(root, info.common_dir, registered):
+    defaults, more_tasks = _default_paths(info.root)
+    ledgers: dict[tuple[pathlib.Path, str], str | None] = {(info.root, name): None for name in defaults}
+    owners: dict[tuple[pathlib.Path, str], tuple[bool, set[str]]] = {}
+    available: set[str] = set()
+    for lease, expired in leases:
+        bound = _bound_worktree(_canonical(lease.worktree), info.common_dir, registered)
+        if bound is None:
+            continue
+        root, _layout = bound
+        available.add(lease.id)
+        if not TASK_RE.fullmatch(lease.task):
             continue
         declared = lease.gates or [default_ledger(root, lease.task).relative_to(root).as_posix()]
         for name in declared[:LEDGER_LIMIT]:
-            if impact._unsafe_relative(name):
+            if impact._unsafe_relative(name) or not _ledger_present(root, name):
                 continue
             key = root, name
-            previous = ledgers.get(key)
-            if previous not in (None, lease.id):
-                ambiguous.add(key)
-            ledgers[key] = None if key in ambiguous else lease.id
+            preferred, session_ids = owners.setdefault(key, (expired, set()))
+            if preferred == expired:
+                session_ids.add(lease.id)
+            ledgers[key] = next(iter(session_ids)) if len(session_ids) == 1 else None
     state = paths.state_dir(info, impact._store_env())
     ids = {lease.id for lease, _ in leases}
     rows = (row for (root, relative), session in itertools.islice(ledgers.items(), LEDGER_LIMIT)
             for row in _gate_rows(root, relative, session, state, ids))
     gates = list(itertools.islice(rows, GATE_LIMIT + 1))
-    sessions = _sessions(leases)
+    sessions = _sessions(leases, available)
     return _bound_rows({"kind": "snapshot", "state": "ready", "reason": None, "sessions": sessions,
                         "gates": gates[:GATE_LIMIT],
-                        "truncated": len(held) > SESSION_LIMIT or len(gates) > GATE_LIMIT or len(ledgers) > LEDGER_LIMIT
-                        or any(len(lease.scope) > CHANGED_LIMIT for lease, _ in leases)},
+                        "truncated": more_tasks or len(held) > SESSION_LIMIT or len(gates) > GATE_LIMIT
+                        or len(ledgers) > LEDGER_LIMIT
+                        or any(len(lease.scope) > CHANGED_LIMIT or len(lease.gates) > LEDGER_LIMIT
+                               for lease, _ in leases)},
                        "gates", "sessions")
 
 
@@ -327,13 +376,10 @@ def run(action: str, root: pathlib.Path, request: Mapping[str, object]) -> dict[
         lease, expired = found
         if expired:
             return dict(unavailable, reason="session-expired")
-        folder = pathlib.Path(lease.worktree)
-        if (not _same_repository(folder, layout.common, registered)
-                or (lease.head_at_start is not None and not COMMIT.fullmatch(lease.head_at_start))):
+        bound = _bound_worktree(_canonical(lease.worktree), layout.common, registered)
+        if (bound is None or (lease.head_at_start is not None and not COMMIT.fullmatch(lease.head_at_start))):
             return dict(unavailable, reason="worktree-unavailable")
-        other = impact._git_layout(folder)
-        if other is None:
-            return dict(unavailable, reason="worktree-unavailable")
+        folder, other = bound
         with impact.selected_repository(folder, other, impact._Facts(None, str(folder))) as info:
             if not impact._same(info.common_dir, layout.common):
                 return dict(unavailable, reason="worktree-unavailable")

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, async_runtime::Mutex};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::commands::Shell;
+
 #[derive(Default)]
 pub struct PendingUpdate(Mutex<Option<Update>>);
 
@@ -45,6 +47,7 @@ pub async fn install_app_update(
     req: InstallUpdateReq,
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
+    shell: State<'_, Shell>,
 ) -> Result<(), ErrorDto> {
     let mut pending = pending.0.lock().await;
     let Some(update) = pending
@@ -57,15 +60,19 @@ pub async fn install_app_update(
             hint: Some("Check for app updates again.".to_owned()),
         });
     };
+    let install_failed = |_| ErrorDto {
+        code: "OAH_APP_UPDATE_INSTALL_FAILED".to_owned(),
+        message: "OAH could not install the update.".to_owned(),
+        hint: Some("Retry or use the installer from GitHub Releases.".to_owned()),
+    };
+    shell.require_project_idle()?;
     update.timeout = Some(Duration::from_secs(180));
-    update
-        .download_and_install(|_, _| {}, || {})
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
-        .map_err(|_| ErrorDto {
-            code: "OAH_APP_UPDATE_INSTALL_FAILED".to_owned(),
-            message: "OAH could not install the update.".to_owned(),
-            hint: Some("Retry or use the installer from GitHub Releases.".to_owned()),
-        })?;
+        .map_err(install_failed)?;
+    shell.require_project_idle()?;
+    update.install(&bytes).map_err(install_failed)?;
     *pending = None;
     if !cfg!(windows) {
         app.request_restart();

@@ -71,6 +71,7 @@ pub struct ActivitySession {
     pub created_at: String,
     pub expires_at: String,
     pub state: ActivitySessionState,
+    pub worktree_available: bool,
     pub scope: Vec<String>,
     pub overlaps: Vec<String>,
 }
@@ -101,6 +102,10 @@ pub enum ActivityGateState {
     Failed,
     Pending,
     Landing,
+    Stale,
+    MissingEvidence,
+    Abandoned,
+    Invalid,
     Unavailable,
 }
 

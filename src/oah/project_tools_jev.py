@@ -256,7 +256,7 @@ def auto_preference(action: str, *, env: Mapping[str, str] | None = None) -> dic
         enabled = action == "auto-enable"
         try:
             place.folder.mkdir(mode=0o700, exist_ok=True, parents=True)
-            write_json_atomic(place.folder / "auto.json", {"schema": SCHEMA, "enabled": enabled})
+            write_json_atomic(place.folder / "auto.json", {"schema": SCHEMA, "enabled": enabled}, mode=0o600)
         except OSError:
             return _refused(rerank.DEVICE_STATE)
     else:
@@ -264,21 +264,35 @@ def auto_preference(action: str, *, env: Mapping[str, str] | None = None) -> dic
     return {"ok": True, "status": "ok", "auto_enabled": enabled}
 
 
-def auto_enabled(root: pathlib.Path | str, *, env: Mapping[str, str] | None = None) -> bool:
-    return _read_auto(device(None, env)) is True and _read_auto(device(project(root), env)) is True
+def auto_candidate_scopes(root: pathlib.Path | str, *, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    if _read_auto(device(None, env)) is not True:
+        return frozenset()
+    found = project(root)
+    if _read_auto(device(found, env)) is not True:
+        return frozenset()
+    try:
+        configuration = load_config(found.root)
+        enabled = configuration.section("rerank", {}).get("enabled", True)
+        impact = configuration.section("impact", {}).get("rerank", True)
+    except ConfigError:
+        return frozenset()
+    if enabled is not True:
+        return frozenset()
+    return frozenset(scope for scope in POLICIES if scope != "impact" or impact is True)
 
 
 def project_auto_status(root: pathlib.Path, result: Mapping[str, object]) -> dict[str, object]:
-    enabled = auto_enabled(root)
+    enabled = _read_auto(device(None)) is True
+    allowed = auto_candidate_scopes(root) if enabled else frozenset()
     active: list[str] = []
     destination, scopes = result.get("destination"), result.get("scopes")
-    if enabled and isinstance(destination, Mapping) and destination.get("kind") == typesafe.OFFICIAL:
+    if allowed and isinstance(destination, Mapping) and destination.get("kind") == typesafe.OFFICIAL:
         settings = load_config(root).section("rerank", rerank.DEFAULTS)
         if (settings["provider"] in ("", rerank.TYPESAFE) and isinstance(scopes, Mapping)
                 and any(state == rerank.GRANTED for state in scopes.values())):
             key = key_state(env={})
             if key[DEVICE] == secrets.PRESENT:
-                active = [scope for scope in POLICIES if scopes.get(scope) == rerank.GRANTED]
+                active = [scope for scope in POLICIES if scope in allowed and scopes.get(scope) == rerank.GRANTED]
     return {"auto_enabled": enabled, "active_scopes": active}
 
 
@@ -338,10 +352,7 @@ def _write_record(place: Device, found: Project, fields: Mapping[str, object]) -
     try:
         for folder in (place.folder, place.folder / "projects"):
             os.makedirs(folder, mode=0o700, exist_ok=True)
-        path = _record_path(place, found)
-        write_json_atomic(path, record)
-        if os.name != "nt":
-            os.chmod(path, 0o600)
+        write_json_atomic(_record_path(place, found), record, mode=0o600)
     except OSError:
         return False
     return True
@@ -836,7 +847,7 @@ def _order_impact(original: list, *, root, files, offline, config, env, keychain
     section = load_config(pathlib.Path(root)).section("rerank", rerank.DEFAULTS) if config is None else config
     provider = section.get("provider")
     configured = section.get("enabled") is True and isinstance(provider, str) and bool(provider.strip())
-    if not configured and not auto_enabled(root, env=env):
+    if not configured and "impact" not in auto_candidate_scopes(root, env=env):
         return original, rerank.unused("not-configured")
     if offline:
         return original, rerank.unused("offline")

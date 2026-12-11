@@ -82,8 +82,18 @@ impl Shell {
         let cancel = CancelToken::new();
         let ctx = session.ctx(&cancel, &NoProgress);
         app::cli_copy(&ctx, bundled);
-        let _ = app::project_restore_recent(&ctx);
         Shell { session }
+    }
+
+    pub(crate) fn restore_recent(&self, app: AppHandle) {
+        let shell = Self {
+            session: Arc::clone(&self.session),
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            if matches!(shell.call(app::project_restore_recent), Ok(Some(_))) {
+                emit_scan_changed(&app);
+            }
+        });
     }
 
     pub(crate) fn project_write_in_progress(&self) -> bool {
@@ -93,6 +103,17 @@ impl Shell {
                 "project-wiki-import" | app::WIKI_APPLY | "impact-map" | "wiki-index"
             )
         })
+    }
+
+    pub(crate) fn require_project_idle(&self) -> Result<(), ErrorDto> {
+        if self.project_write_in_progress() {
+            return Err(ErrorDto {
+                code: "OAH_APP_CLOSE_BUSY".into(),
+                message: "A project operation is still applying changes.".into(),
+                hint: Some("Wait for the project operation to finish, then try again.".into()),
+            });
+        }
+        Ok(())
     }
 
     /// Runs one core operation with a context that cannot be cancelled and reports no progress.
