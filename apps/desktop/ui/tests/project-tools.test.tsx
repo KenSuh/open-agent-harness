@@ -288,6 +288,33 @@ describe("what the Impact Map card says about the map", () => {
     expect(announced()).toContain("Impact Map: " + core.status);
   });
 
+  it("keeps a build's result but lets a newer Graphify check without map facts decide the page's chip", async () => {
+    const { t, answer } = withMap("mapFound");
+    await openPage(t);
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="impact"]')!);
+    const chip = () => document.querySelector('[data-summary="impact-map"] [data-chip]')?.textContent;
+    expect(chip()).toBe("Not checked");
+    await click(button("Refresh Impact Map"));
+    expect(chip()).toBe("Working…");
+    await answer({ changed: true, map: { updated_at: "2026-12-11T09:00:00Z", files: 12 } });
+    expect(chip()).toBe("Current");
+    const built = mapStatus().textContent;
+    expect(built).toMatch(/^The Impact Map was built for this checkout/);
+    // The checkout changed after the build; the Graphify check's status answer carries no map facts, as core does for a
+    // map that is no longer current.
+    await click(button("Check Graphify"));
+    await answer({ map: null });
+    expect(chip()).toBe("Not checked");
+    expect(document.querySelector('[data-summary="impact-map"] [data-chip]')?.getAttribute("data-tone")).toBe("idle");
+    // The build's own result is history and stays on the card; only the facts of the newer answer, which has none, are gone.
+    expect(mapStatus().textContent).toMatch(/^The Impact Map was built for this checkout at .+\.$/);
+    expect(mapStatus().textContent).not.toContain("Last built");
+    // A newer answer with the verified map's facts makes it current again.
+    await click(button("Check Graphify"));
+    await answer({ map: { updated_at: "2026-12-11T09:00:00Z", files: 12 } });
+    expect(chip()).toBe("Current");
+  });
+
   it("says a new map was built when the run changed it", async () => {
     const { t, answer } = withMap("mapFound");
     await openPage(t);

@@ -56,6 +56,11 @@ export interface MapRun {
    */
   readonly map: ImpactMapFactsDto | null;
   readonly result: MapResult | null;
+  /**
+   * Whether a finished answer about the map (done or refused) has arrived. `map` is then that newest answer's facts,
+   * and only those say the map is current; `result` stays as the last Build or Refresh's history.
+   */
+  readonly observed: boolean;
   /** Counts the runs that ended in a way that may have changed what the cards say. */
   readonly settles: number;
 }
@@ -72,6 +77,7 @@ const IDLE: MapRun = {
   graphSummary: null,
   map: null,
   result: null,
+  observed: false,
   settles: 0,
 };
 
@@ -84,6 +90,7 @@ function factsOf(data: ImpactMapRunDto): Partial<MapRun> {
     graph: data.graph,
     graphSummary: data.graph === "available" && data.graph_summary ? data.graph_summary : null,
     map: data.map ?? null,
+    observed: true,
   };
 }
 

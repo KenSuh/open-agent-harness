@@ -1442,10 +1442,14 @@ function mapChip(state: string, run: MapRun, prep: Preparation | undefined): Chi
   if (state === "ready") return { label: "Missing", tone: "warn" };
   if (state === "unknown") return { label: "Unknown", tone: "idle" };
   if (state !== "map-found") return { label: "Unavailable", tone: "idle" };
-  if (run.result || run.map) return { label: "Current", tone: "ok" };
+  // The newest finished answer decides, never an earlier Build kept as history: it is current only when it carried
+  // the verified map's facts. Core leaves them out for a map that is not current, and an older core never sends them.
+  if (run.observed && run.map) return { label: "Current", tone: "ok" };
   const note = prep?.map.note;
-  if (note === "current" || note === "stored-current" || note === "built") return { label: "Current", tone: "ok" };
+  // A status read that found the stored map not current says so, newer or older than the last answer.
   if (note === "stale" || note === "unconfirmed") return { label: "Out of date", tone: "warn" };
+  // After an answer without facts nothing is claimed; before any answer, the preparation's own read stands.
+  if (!run.observed && (note === "current" || note === "stored-current" || note === "built")) return { label: "Current", tone: "ok" };
   return { label: "Not checked", tone: "idle" };
 }
 
