@@ -4,11 +4,12 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 import { createTauriTransport } from "./transport/tauri";
+import { nativeLifecycle } from "./transport/lifecycle";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("root element missing");
 createRoot(root).render(
   <StrictMode>
-    <App transport={createTauriTransport()} />
+    <App transport={createTauriTransport()} lifecycle={nativeLifecycle} />
   </StrictMode>,
 );

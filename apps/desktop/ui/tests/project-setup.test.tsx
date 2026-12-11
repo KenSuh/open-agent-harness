@@ -56,7 +56,7 @@ async function openApp(t: FakeTransport) {
 }
 
 describe("Project preparation (standalone test transport)", () => {
-  it("starts on an explicit folder pick: the wiki setup first, then one offline map refresh, and keeps the current page", async () => {
+  it("starts on an explicit folder pick: the wiki setup first, then one offline map refresh, and leads into first setup", async () => {
     const t = createFakeTransport();
     t.override.projectWikiOverview = overview(sampleWiki.overviewNone);
     t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
@@ -77,17 +77,21 @@ describe("Project preparation (standalone test transport)", () => {
     expect(maps.runs.map((run) => run.req)).toEqual([{ project_id: sampleProject.id, input: { action: "refresh" } }]);
     await emit(() => maps.done(0, true));
     expect(titlebar()).toBe("✓Prepared");
-    // Opening a project leaves the person where they were.
-    expect(pageTitle()).toBe("Find Skills & Plugins");
+    // Opening a project with none open leads into its first setup; the title bar status opens the preparation result.
+    expect(pageTitle()).toBe("First setup");
     await click(document.querySelector<HTMLElement>(".prep-status")!);
+    expect(document.querySelector('[data-setup-step="result"]')).not.toBeNull();
+    expect(document.querySelector('.prep-ledger [data-step="wiki"] .seal')?.textContent).toBe("Complete");
+    expect(document.querySelector('.prep-ledger [data-step="impact-map"] .seal')?.textContent).toBe("Complete");
+    await click(button("Project Tools"));
     expect(pageTitle()).toBe("Project Tools");
     expect(status("wiki")).toBe("Complete");
     expect(detail("wiki")).toBe("Added 4 missing standard files. Existing notes were not changed.");
     expect(status("impact-map")).toBe("Complete");
     expect(detail("impact-map")).toBe("The Impact Map was built for this checkout.");
-    // Nothing optional ran: no index, Graphify or Jev action, and no second map run.
+    // Nothing optional ran: no index, Graphify or Jev action (the result only reads Jev's status), and no second map run.
     expect(t.wikiIndexRequests).toEqual([]);
-    expect(t.jevRequests).toEqual([]);
+    expect(t.jevRequests.filter((request) => request.input.kind !== "status")).toEqual([]);
     expect(maps.runs).toHaveLength(1);
   });
 
@@ -167,8 +171,8 @@ describe("Project preparation (standalone test transport)", () => {
     expect(detail("impact-map")).toBe("Waits until the wiki step is resolved.");
     expect(titlebar()).toBe("!Needs attention");
     await click(button("Open the Wiki Panel"));
-    const more = document.querySelector<HTMLDetailsElement>(".project-tools-more")!;
-    expect(more.open).toBe(true);
+    // The wiki panel lives on the Wiki page, which opens with it.
+    expect(document.querySelector("h1")?.textContent).toBe("Wiki");
     expect(document.activeElement?.classList.contains("wiki-panel")).toBe(true);
     await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="wiki"]')!);
     await click(button("Preview Setup"));
@@ -528,10 +532,13 @@ describe("Project preparation (standalone test transport)", () => {
     expect(titlebar()).toBe("✓준비 완료");
     expect(document.querySelector(".prep-status")?.getAttribute("aria-label")).toBe("준비: 준비 완료");
     await click(document.querySelector<HTMLElement>(".prep-status")!);
+    expect(document.querySelector('.prep-ledger [data-step="wiki"] .seal')?.textContent).toBe("완료");
+    expect(document.querySelector('.prep-ledger [data-step="impact-map"] .what p')?.textContent).toBe("영향 지도가 이미 최신이라 다시 만들지 않았습니다.");
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="project-tools"]')!);
     expect(document.getElementById("project-prep-title")?.textContent).toBe("프로젝트 준비");
     expect(status("wiki")).toBe("완료");
     expect(detail("impact-map")).toBe("영향 지도가 이미 최신이라 다시 만들지 않았습니다.");
-    expect(document.querySelector(".project-tools-more summary")?.textContent).toBe("더 보기: 위키 패널, 설정, 로컬 인덱스, Graphify, Jev");
+    expect(document.querySelector("h1")?.textContent).toBe("프로젝트 도구");
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 

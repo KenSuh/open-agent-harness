@@ -65,6 +65,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../contract";
+import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto } from "../projectActivity";
 import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupDto, BridgeSetupReq } from "../bridgeContract";
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
 import type {
@@ -92,6 +93,12 @@ export interface Transport {
   installAppUpdate(version: string): Promise<void>;
   projectOpenDialog(): Promise<ProjectDto | null>;
   projectCurrent(): Promise<ProjectDto | null>;
+  /** Reads only: the projects core remembers, newest first, as stable IDs and their registered folders. */
+  projectRecent(): Promise<RecentProjectDto[]>;
+  /** Opens one remembered project by its ID; core opens only entries it stored itself. No path is ever sent. */
+  projectOpenRecent(req: OpenRecentReq): Promise<ProjectDto>;
+  /** Reads only: the project's bounded activity (leases and gates), or one session's bounded impact. */
+  projectActivity(req: ProjectActivityReq): Promise<ProjectActivityDto>;
   startRefresh(onEvent: (event: TaskEvent<RefreshDto>) => void): Promise<TaskId>;
   taskCancel(id: TaskId): Promise<void>;
   tasksList(): Promise<TaskSnapshotDto[]>;

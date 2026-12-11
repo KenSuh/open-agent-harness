@@ -2,12 +2,39 @@ use super::{Ctx, lock};
 use crate::Error;
 use crate::config::{ToolsBinding, UserSettings, plan_tools_save};
 use crate::dto::{
-    JevDeviceReply, JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq,
+    ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
+    WikiIndexReply, WorkflowProjectReq,
 };
 use crate::project_tools::runner::ProjectTools;
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
+
+pub fn project_activity(
+    ctx: &Ctx<'_>,
+    request: WorkflowProjectReq<ActivityInput>,
+    runner: PathBuf,
+) -> Result<ActivityReply, Error> {
+    ctx.cancel.check()?;
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != request.project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let pin = held.pin?;
+    pin.verify_selection()?;
+    let report = ProjectTools::new(runner).activity(ctx, &held.root, &request.input)?;
+    pin.verify_selection()?;
+    if !ctx
+        .session
+        .holds_selection(held.selection, &request.project_id)
+    {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    Ok(ActivityReply {
+        project_id: request.project_id,
+        report,
+    })
+}
 
 fn root(ctx: &Ctx<'_>, project_id: &str) -> Result<PathBuf, Error> {
     let (folder, pin) = {

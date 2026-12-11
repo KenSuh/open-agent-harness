@@ -1,12 +1,32 @@
 use super::Shell;
 use crate::bundled;
 use oah_core::dto::{
-    JevDeviceReply, JevInput, JevReply, WikiIndexInput, WikiIndexReply, WorkflowProjectReq,
+    ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
+    WikiIndexReply, WorkflowProjectReq,
 };
 use oah_core::tasks::{Begin, Listener, TaskEvent, TaskId};
 use oah_core::{ErrorDto, app};
 use std::sync::Arc;
 use tauri::{State, ipc::Channel};
+
+#[tauri::command]
+pub async fn project_activity(
+    req: WorkflowProjectReq<ActivityInput>,
+    shell: State<'_, Shell>,
+) -> Result<ActivityReply, ErrorDto> {
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        shell.call(|ctx| app::project_activity(ctx, req, bundled::project_tools_source()))
+    })
+    .await
+    .map_err(|_| ErrorDto {
+        code: "OAH_PROJECT_TOOLS_INTERRUPTED".to_owned(),
+        message: "Reading project activity was interrupted.".to_owned(),
+        hint: Some("Refresh the project activity to try again.".to_owned()),
+    })?
+}
 
 #[tauri::command]
 pub async fn project_jev_action(

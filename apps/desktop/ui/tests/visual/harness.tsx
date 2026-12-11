@@ -58,6 +58,10 @@ const fill = (selector: string, value: string): Step => async () => {
 // Stable hooks, not visible words: the same steps drive the English and the Korean screen.
 const rail = (page: string) => press(`.rail-item[data-page="${page}"]`);
 const toTools: Step[] = [rail("project-tools"), shown(".project-tools .tool-card")];
+// The wiki card, its panel and the document integration live on the Wiki page; the map card and the explorer on the Impact Map page.
+const toWiki: Step[] = [rail("wiki"), shown('.project-tools [data-tool="wiki"]')];
+const toImpact: Step[] = [rail("impact"), shown('.project-tools [data-tool="impact-map"]')];
+const toExplore: Step = rail("explore");
 const agent = (id: string): Step[] => [press(`.roster-item[data-agent="${id}"]`), shown(".agent-card")];
 const mapAction = press(".impact-map-actions .tool-save");
 
@@ -74,9 +78,10 @@ interface Scenario {
   wiki?: "ready" | "choose";
   wikiImport?: "finish" | "hold";
   impactQuery?: "fresh" | "tool-changed";
+  activity?: "busy" | "empty" | "unavailable";
 }
 
-const importOpen: Step[] = [...toTools, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
+const importOpen: Step[] = [...toWiki, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
 const importChoice: Step[] = [...importOpen, press("[data-import-integrate]"), press('.wiki-import-agents input[value="claude"]')];
 
 const pasteRepository = fill('.explore input[type="text"]', "https://github.com/example-org/agent-kit");
@@ -89,13 +94,13 @@ const SCENARIOS: Record<string, Scenario> = {
   tools: { opened: true, steps: toTools, focus: ".project-tools" },
   "wiki-search": {
     opened: true,
-    steps: [...toTools, press("#project-wiki-open"), fill("#project-wiki-query", "출시"), shown(".wiki-search-status")],
+    steps: [...toWiki, press("#project-wiki-open"), fill("#project-wiki-query", "출시"), shown(".wiki-search-status")],
     focus: ".wiki-panel",
   },
   "wiki-note": {
     opened: true,
     steps: [
-      ...toTools, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
+      ...toWiki, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
       press(/2026-출시-계획\.md/, ".wiki-explorer .explorer-item"), press(".wiki-explorer .explorer-card .tool-save"),
       shown('.wiki-explorer .explorer-focal[data-note="결정/2026-출시-계획.md"]'), press(/회의록/, ".wiki-explorer .explorer-item"),
     ],
@@ -104,7 +109,7 @@ const SCENARIOS: Record<string, Scenario> = {
   "wiki-note-hub": {
     opened: true,
     steps: [
-      ...toTools, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
+      ...toWiki, press("#project-wiki-open"), press(".wiki-search .tool-settings-actions button"), shown(".wiki-explorer .explorer-focal"),
       press(/허브\.md/, ".wiki-explorer .explorer-item"), press(".wiki-explorer .explorer-card .tool-save"),
       shown('.wiki-explorer .explorer-focal[data-note="허브.md"]'),
     ],
@@ -113,7 +118,7 @@ const SCENARIOS: Record<string, Scenario> = {
   "impact-file": {
     opened: true,
     steps: [
-      ...toTools, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer .explorer-focal"),
+      ...toImpact, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer .explorer-focal"),
       press('.impact-explorer .explorer-group[data-tone="linked"] .explorer-item'),
     ],
     focus: ".impact-explorer",
@@ -121,7 +126,7 @@ const SCENARIOS: Record<string, Scenario> = {
   "impact-table": {
     opened: true,
     steps: [
-      ...toTools, fill('.impact-explorer input[type="text"]', "db_table:orders"), shown(".impact-explorer .explorer-focal"),
+      ...toImpact, fill('.impact-explorer input[type="text"]', "db_table:orders"), shown(".impact-explorer .explorer-focal"),
       press('.impact-explorer .explorer-group[data-tone="uncertain"] .explorer-item'),
     ],
     focus: ".impact-explorer",
@@ -129,12 +134,12 @@ const SCENARIOS: Record<string, Scenario> = {
   "impact-stale": {
     opened: true,
     impactQuery: "tool-changed",
-    steps: [...toTools, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer [data-reason]")],
+    steps: [...toImpact, fill('.impact-explorer input[type="text"]', "src/checkout/payment.ts"), shown(".impact-explorer [data-reason]")],
     focus: ".impact-explorer",
   },
   "wiki-index": {
     opened: true,
-    steps: [...toTools, press(".wiki-index-toggle"), shown(".wiki-index-state")],
+    steps: [...toWiki, press(".wiki-index-toggle"), shown(".wiki-index-state")],
     focus: ".wiki-index",
   },
   "wiki-import-select": { opened: true, steps: importOpen, focus: ".wiki-import" },
@@ -146,24 +151,25 @@ const SCENARIOS: Record<string, Scenario> = {
     focus: ".wiki-import",
   },
   "wiki-import-done": { opened: true, steps: [...importChoice, press("[data-import-start]"), shown(".wiki-import-result")], focus: ".wiki-import" },
-  "map-build": { opened: true, map: "noMap", steps: [...toTools, mapAction], focus: ".project-tools" },
+  "map-build": { opened: true, map: "noMap", steps: [...toImpact, mapAction], focus: ".project-tools" },
   "map-refreshed": {
     opened: true,
-    steps: [...toTools, mapAction, shown(".tool-status[data-checked]")],
+    steps: [...toImpact, mapAction, shown(".tool-status[data-checked]")],
     focus: ".project-tools",
   },
   "map-graphify": {
     opened: true,
-    steps: [...toTools, press(".impact-map-actions .tool-optional button"), shown(".tool-optional-result")],
+    steps: [...toImpact, press(".impact-map-actions .tool-optional button"), shown(".tool-optional-result")],
     focus: ".project-tools",
   },
   "tool-editor": {
     opened: true,
-    steps: [...toTools, press("#project-tool-edit-impact-map"), shown(".tool-settings .tool-fields")],
+    steps: [...toImpact, press("#project-tool-edit-impact-map"), shown(".tool-settings .tool-fields")],
     focus: ".project-tools",
   },
   switched: { opened: true, steps: [...toTools, press("#project-open"), shown(".project-tools .tool-card")] },
-  "tools-unprepared": { opened: true, steps: [...toTools, shown('.project-prep[data-prep="none"]')], focus: ".project-prep" },
+  // The saved project is restored read-only: the fixture's wiki and map are read as on disk and need attention; nothing is written.
+  "tools-unprepared": { opened: true, steps: [...toTools, shown('.project-prep[data-prep="attention"]')], focus: ".project-prep" },
   prepared: {
     opened: true,
     steps: [press("#project-open"), shown('.prep-status[data-prep="ready"]'), ...toTools, shown('.project-prep[data-prep="ready"]')],
@@ -179,7 +185,7 @@ const SCENARIOS: Record<string, Scenario> = {
     opened: true,
     map: "noMap",
     holdMap: true,
-    steps: [...toTools, mapAction, press("#project-open"), shown("[data-other-project-tasks]")],
+    steps: [...toImpact, mapAction, press("#project-open"), shown("[data-other-project-tasks]")],
   },
   agents: { opened: true, steps: [...agent("claude"), press("[data-all-agents]")] },
   "agent-claude": { opened: true, steps: agent("claude") },
@@ -205,28 +211,28 @@ const SCENARIOS: Record<string, Scenario> = {
     focus: ".agent-maintenance",
   },
   settings: { opened: true, steps: [rail("settings")] },
-  explore: { opened: true, steps: [shown(".ranking-row")] },
+  explore: { opened: true, steps: [toExplore, shown(".ranking-row")] },
   installed: { opened: true, steps: [rail("installed")] },
-  "explore-unopened": { opened: false, steps: [shown(".ranking-row")] },
-  "ranking-stale": { opened: true, ranking: "stale", steps: [shown("[data-stale]")], focus: ".discovery-ranking" },
-  "ranking-error": { opened: true, ranking: "unavailable", steps: [shown('.ranking [role="alert"]')], focus: ".discovery-ranking" },
-  "ranking-loading": { opened: true, ranking: "loading", steps: [], focus: ".discovery-ranking" },
-  "discover-plugins": { opened: true, steps: [press('[data-kind="plugin"]'), shown(".plugin-discovery")] },
+  "explore-unopened": { opened: false, steps: [toExplore, shown(".ranking-row")] },
+  "ranking-stale": { opened: true, ranking: "stale", steps: [toExplore, shown("[data-stale]")], focus: ".discovery-ranking" },
+  "ranking-error": { opened: true, ranking: "unavailable", steps: [toExplore, shown('.ranking [role="alert"]')], focus: ".discovery-ranking" },
+  "ranking-loading": { opened: true, ranking: "loading", steps: [toExplore], focus: ".discovery-ranking" },
+  "discover-plugins": { opened: true, steps: [toExplore, press('[data-kind="plugin"]'), shown(".plugin-discovery")] },
   "discover-results": {
     opened: true,
-    steps: [press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown(".plugin-discovery [data-plugin]")],
+    steps: [toExplore, press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown(".plugin-discovery [data-plugin]")],
   },
   "discover-confirm": {
     opened: true,
     steps: [
-      press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"),
+      toExplore, press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="codex"]'), fill('.plugin-discovery input[type="search"]', "doc"),
       press('.plugin-discovery [data-action="install"]'), shown(".plugin-confirm"),
     ],
     focus: ".plugin-discovery",
   },
   "discover-unsupported": {
     opened: true,
-    steps: [press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="gemini"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown('.plugin-discovery [data-list-state]')],
+    steps: [toExplore, press('[data-kind="plugin"]'), press('.plugin-discovery [data-agent="gemini"]'), fill('.plugin-discovery input[type="search"]', "doc"), shown('.plugin-discovery [data-list-state]')],
   },
   plugins: { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="codex"]'), shown('[data-plugin="ponytail@ponytail"]')] },
   "plugins-confirm": {
@@ -243,18 +249,55 @@ const SCENARIOS: Record<string, Scenario> = {
   "plugin-repository-checking": {
     opened: true,
     pluginChecks: "hold",
-    steps: [pasteRepository, shown("[data-plugin-checking]")],
+    steps: [toExplore, pasteRepository, shown("[data-plugin-checking]")],
     focus: ".explore",
   },
-  "plugin-repository": { opened: true, steps: [pasteRepository, shown('[data-plugin-agent="gemini"]')], focus: ".explore" },
-  "plugin-repository-failed": { opened: true, pluginChecks: "fail", steps: [pasteRepository, shown("[data-plugin-check-failed]")], focus: ".explore" },
+  "plugin-repository": { opened: true, steps: [toExplore, pasteRepository, shown('[data-plugin-agent="gemini"]')], focus: ".explore" },
+  "plugin-repository-failed": { opened: true, pluginChecks: "fail", steps: [toExplore, pasteRepository, shown("[data-plugin-check-failed]")], focus: ".explore" },
   "plugin-repository-open": {
     opened: true,
-    steps: [pasteRepository, press('[data-plugin-agent="codex"]'), shown("[data-scope]")],
+    steps: [toExplore, pasteRepository, press('[data-plugin-agent="codex"]'), shown("[data-scope]")],
   },
   "plugins-unsupported": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="gemini"]'), shown('[data-list-state="unsupported"]')] },
   "plugins-empty": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="opencode"]'), shown('[data-list-state="empty"]')] },
   "plugins-error": { opened: true, steps: [rail("plugins"), press('.plugins [data-agent="antigravity"]'), shown('[data-list-state="error"]')] },
+  home: { opened: true, steps: [shown(".hero")] },
+  next: { opened: true, steps: [rail("next"), shown(".home-steps")] },
+  "next-prepared": { opened: true, steps: [press("#project-open"), shown('.prep-status[data-prep="ready"]'), rail("next"), shown(".home-steps")] },
+  "home-recent": { opened: false, steps: [shown("[data-recent]")] },
+  setup: { opened: false, steps: [press("[data-home-open]"), shown('[data-setup-step="agents"] [data-setup-agent]')] },
+  "setup-rules": { opened: false, steps: [press("[data-home-open]"), shown("[data-setup-next]"), press("[data-setup-next]"), shown("[data-setup-stage]")] },
+  "setup-result": { opened: false, steps: [press("[data-home-open]"), shown("[data-setup-next]"), press("[data-setup-next]"), shown("[data-setup-later]"), press("[data-setup-later]"), shown('.prep-ledger [data-step="wiki"]')] },
+  "setup-from-status": { opened: true, steps: [shown(".prep-status"), press(".prep-status"), shown('.prep-ledger [data-step="impact-map"]')] },
+  "home-continued": { opened: false, steps: [press("[data-home-continue]"), shown("[data-home-next]")] },
+  "unopened-wiki": { opened: false, steps: [rail("wiki"), shown(".empty-state")] },
+  wiki: { opened: true, steps: toWiki, focus: ".project-tools" },
+  impact: { opened: true, steps: toImpact, focus: ".project-tools" },
+  working: { opened: true, steps: [rail("working"), shown('[role="tabpanel"] [data-impact-state]')], focus: ".working" },
+  "working-second": {
+    opened: true,
+    steps: [
+      rail("working"), shown('[data-lane="second"] .lm-node:not(.lm-empty)'),
+      press("[data-relations-list]"), shown('section[data-edge-order="second"]'),
+    ],
+    focus: ".working",
+  },
+  "working-stale": {
+    opened: true,
+    steps: [rail("working"), press('[role="tab"][data-session="lease-2c91"]'), shown('[data-impact-state="stale"]')],
+    focus: ".working",
+  },
+  "working-expired": {
+    opened: true,
+    steps: [rail("working"), press('[role="tab"][data-session="lease-0b44"]'), shown('[data-impact-state="unavailable"]')],
+    focus: ".working",
+  },
+  "working-empty": { opened: true, activity: "empty", steps: [rail("working"), shown('[data-activity-state="empty"]')], focus: ".working" },
+  "working-unavailable": { opened: true, activity: "unavailable", steps: [rail("working"), shown('[data-activity-state="unavailable"]')], focus: ".working" },
+  verification: { opened: true, steps: [rail("verification"), shown("[data-gate]")], focus: ".verification" },
+  "verification-session": { opened: true, steps: [rail("verification"), press('[data-group-by="session"]'), shown("[data-session-group]")], focus: ".verification" },
+  auto: { opened: true, steps: [rail("auto"), shown(".auto-step")], focus: ".auto-progress" },
+  "settings-jev-auto": { opened: true, steps: [rail("settings"), shown(".jev-auto-scopes, .jev-auto-project")], focus: ".jev-auto-settings" },
   "jev-features": {
     opened: true,
     steps: [...toTools, press("#project-tool-jev-manage"), shown(".jev-scopes")],
@@ -291,6 +334,7 @@ async function run(): Promise<void> {
           wiki: scenario.wiki,
           wikiImport: scenario.wikiImport,
           impactQuery: scenario.impactQuery,
+          activity: scenario.activity,
           theme,
           language,
         })}

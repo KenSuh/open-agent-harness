@@ -52,7 +52,7 @@ pub use plugins::{
     PluginAction, PluginApplyDto, PluginApplyReq, PluginApplyStatus, PluginDto, PluginInstallation,
     PluginListDto, PluginListStatus, PluginsDiscoverReq, PluginsInstalledReq,
 };
-pub use project::{ConfigStateDto, ProjectDto, ProjectKindDto};
+pub use project::{ConfigStateDto, ProjectDto, ProjectKindDto, RecentProject, RecentProjectReq};
 pub use project_tools_settings::{
     ProjectToolsApplyDto, ProjectToolsApplyReq, ProjectToolsPlanDto, ProjectToolsPlanReq,
     ToolSettingValue, ToolsBackupDto, ToolsBackupStateDto, ToolsKeptDto, ToolsKeyChangeDto,
@@ -230,3 +230,5 @@ mod optional_tools;
 pub use optional_tools::{
     JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
 };
+mod desktop_activity;
+pub use desktop_activity::{ActivityInput, ActivityReply, ActivityReport};

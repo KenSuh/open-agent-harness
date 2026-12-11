@@ -34,6 +34,7 @@ pub(super) fn check_one(
     probe: &dyn Probe,
     name: CapabilityName,
     command: Option<&[String]>,
+    opencode_connections: Option<&OpenCodeDetails>,
 ) -> ResultDto {
     use CapabilityName as Cap;
     let detection = &check.detection;
@@ -54,14 +55,23 @@ pub(super) fn check_one(
     }
     let scoped_details = if id == AgentId::Opencode && check.opencode.is_none() {
         match name {
-            Cap::SignIn => check.read_opencode(probe, command, OpenCodeQuery::Connections),
+            Cap::SignIn if opencode_connections.is_none() => {
+                check.read_opencode(probe, command, OpenCodeQuery::Connections)
+            }
             Cap::ModelRead => check.read_opencode(probe, command, OpenCodeQuery::Model),
             _ => None,
         }
     } else {
         None
     };
-    let opencode = check.opencode.as_ref().or(scoped_details.as_ref());
+    let opencode = match name {
+        Cap::SignIn => check
+            .opencode
+            .as_ref()
+            .or(opencode_connections)
+            .or(scoped_details.as_ref()),
+        _ => check.opencode.as_ref().or(scoped_details.as_ref()),
+    };
     match name {
         Cap::Detect if id == AgentId::Antigravity => {
             let Resolution::Found(program) = crate::agents::antigravity::resolve(probe) else {

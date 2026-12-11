@@ -292,3 +292,39 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     ]);
   });
 });
+
+describe("tauri transport: remembered projects and project activity", () => {
+  it("lists remembered projects with an empty req and reopens one by its ID alone", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValue([{ id: "r1", root: "/example/app" }]);
+    expect(await t.projectRecent()).toEqual([{ id: "r1", root: "/example/app" }]);
+    expect(invoke.mock.calls).toEqual([["project_recent", { req: {} }]]);
+    invoke.mockReset();
+    invoke.mockResolvedValue({ id: "p1" });
+    // Whatever else the caller passes, only the ID goes out: never a folder path.
+    await t.projectOpenRecent({ id: "r1", root: "/elsewhere" } as unknown as { id: string });
+    expect(invoke.mock.calls).toEqual([["project_open_recent", { req: { id: "r1" } }]]);
+    invoke.mockReset();
+    invoke.mockResolvedValue([{ id: "r1" }]);
+    await expect(t.projectRecent()).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
+  });
+
+  it("sends project_activity with only the fields of its kind, and rejects a reply of another kind or shape", async () => {
+    const t = createTauriTransport();
+    const snap = { kind: "snapshot", project_id: "p1", state: "ready", reason: null, sessions: [], gates: [{ id: "G1", title: "t", ledger: "l", session_id: null, state: "running", evidence: null }], truncated: false };
+    invoke.mockResolvedValue(snap);
+    expect(await t.projectActivity({ project_id: "p1", input: { kind: "snapshot" } })).toEqual(snap);
+    expect(invoke.mock.calls).toEqual([["project_activity", { req: { project_id: "p1", input: { kind: "snapshot" } } }]]);
+    invoke.mockReset();
+    const imp = { kind: "impact", project_id: "p1", session_id: "s1", state: "ready", reason: null, checkout: "abc", changed: ["a.ts"], first: [{ from: "a.ts", to: "b.ts", binding: "exec" }], second: [], truncated: false };
+    invoke.mockResolvedValue(imp);
+    const input = { kind: "impact" as const, session_id: "s1", secondary: true, extra: "x" };
+    expect(await t.projectActivity({ project_id: "p1", input })).toEqual(imp);
+    expect(invoke.mock.calls).toEqual([["project_activity", { req: { project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: true } } }]]);
+    invoke.mockReset();
+    invoke.mockResolvedValue(snap);
+    await expect(t.projectActivity({ project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: false } })).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
+    invoke.mockResolvedValue({ ...imp, first: [{ from: "a.ts", to: "b.ts", binding: "guess" }] });
+    await expect(t.projectActivity({ project_id: "p1", input: { kind: "impact", session_id: "s1", secondary: false } })).rejects.toMatchObject({ code: "UI_REPLY_INVALID" });
+  });
+});

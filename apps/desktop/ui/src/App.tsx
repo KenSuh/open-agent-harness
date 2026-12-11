@@ -2,10 +2,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
+import type { LifecycleTransport } from "./transport/lifecycle";
+import { DesktopLifecycle } from "./desktop-lifecycle";
 import { AgentRoster, AgentsView } from "./agents";
-import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut } from "./workflow";
+import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut, type ToolsSection } from "./workflow";
+import { Home, NextStep, type HomeTarget } from "./home";
+import { AutoProgressView, VerificationView, WorkingView, type AutoTarget } from "./project-activity";
+import { JevAutoSettings } from "./jev-auto-settings";
+import { Wordmark } from "./brand";
+import { Icon, type IconName } from "./icons";
+import { CrumbContext, Crumb } from "./page-head";
 import { OtherProjectRuns, createMapRuns } from "./project-impact-map";
 import { PreparationStatus } from "./project-setup";
+import { FirstSetup, type SetupStep } from "./first-setup";
 import { createProjectSetup } from "./projectSetup";
 import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
@@ -14,28 +23,85 @@ import { AppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
 import { BridgeSettings } from "./bridge-settings";
 import { LanguageSettings } from "./language-settings";
-import { CoreText, I18nProvider, rich, useT, type MessageId } from "./i18n";
+import { CoreText, I18nProvider, rich, useI18n, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
 import { createAgentWorkStore, useObservedInstallations } from "./agentWork";
 import { createPluginAvailabilityStore } from "./pluginAvailability";
 import { useController, type Load, type RefreshTask, type Toast } from "./useController";
 
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
-type Page = "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings";
+export type Page =
+  | "home" | "next" | "wiki" | "impact" | "working" | "verification" | "auto"
+  | "explore" | "installed" | "plugins" | "team-workflow" | "project-tools" | "settings" | "setup";
 
 /** Where the main area is: one of the section pages, or the Agents view (all agents, or one agent's detail). */
 type View =
-  | { page: Page; skillsAgent?: AgentId; pluginAgent?: AgentId; discoverKind?: DiscoverKind }
+  | { page: Page; skillsAgent?: AgentId; pluginAgent?: AgentId; discoverKind?: DiscoverKind; session?: string; step?: SetupStep }
   | { page: "agents"; agent: string | null };
 
-const PAGES: ReadonlyArray<{ id: Page; label: MessageId }> = [
-  { id: "explore", label: "Find Skills & Plugins" },
-  { id: "installed", label: "Skill Management" },
-  { id: "plugins", label: "Plugin Management" },
-  { id: "team-workflow", label: "Team Workflow" },
-  { id: "project-tools", label: "Project Tools" },
-  { id: "settings", label: "Settings" },
+interface PageItem {
+  readonly id: Page;
+  readonly label: MessageId;
+  readonly icon: IconName;
+  /** A shorter rail name the Korean design uses; English keeps the page's own name. */
+  readonly shortKo?: MessageId;
+}
+
+/** The navigation, in groups as in the Fable design: start, this project's work, skills and plugins; Settings sits at the foot. */
+const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: readonly PageItem[] }> = [
+  { group: null, items: [{ id: "home", label: "Home", icon: "home" }] },
+  {
+    group: "This project",
+    items: [
+      { id: "next", label: "Next Step", icon: "folder" },
+      { id: "auto", label: "Auto Progress", icon: "spark" },
+      { id: "wiki", label: "Wiki", icon: "book" },
+      { id: "impact", label: "Impact Map", icon: "map" },
+      { id: "working", label: "Working", icon: "lock" },
+      { id: "verification", label: "Verification", icon: "clipboard" },
+      { id: "team-workflow", label: "Team Workflow", icon: "flow" },
+      { id: "project-tools", label: "Project Tools", icon: "gear", shortKo: "Project Settings" },
+    ],
+  },
+  {
+    group: "Skills & plugins",
+    items: [
+      { id: "explore", label: "Find Skills & Plugins", icon: "search", shortKo: "Find" },
+      { id: "installed", label: "Skill Management", icon: "skill" },
+      { id: "plugins", label: "Plugin Management", icon: "plug" },
+    ],
+  },
 ];
+
+/** The rail's foot, below the agents. */
+const FOOT: readonly PageItem[] = [{ id: "settings", label: "Settings", icon: "gear" }];
+
+/** Pages that draw their own head (art, crumb and a sentence title); the shell keeps its title for assistive technology. */
+const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto", "setup"]);
+
+/** Pages the design draws at its wide measure; the rest keep the 860 px reading width. */
+const WIDE: ReadonlySet<string> = new Set(["working", "impact", "explore", "installed", "plugins", "agents"]);
+
+/** First setup after a folder pick: reached from opening a project and the title bar's preparation status, not the rail. */
+const SETUP_PAGE: PageItem = { id: "setup", label: "First setup", icon: "folder" };
+
+const PAGES: readonly PageItem[] = [...NAV.flatMap((group) => group.items), ...FOOT, SETUP_PAGE];
+
+/** The pages one mounted Project Tools instance serves, and the part each shows. */
+const TOOLS_SECTION: Partial<Record<Page, Exclude<ToolsSection, "all">>> = { wiki: "wiki", impact: "impact", "project-tools": "tools" };
+
+/** What a page that needs a project says when none is open. */
+const NEEDS_PROJECT: Partial<Record<Page, MessageId>> = {
+  next: "Open a project to see its next step. Nothing is read until you do.",
+  setup: "Open a project to see its next step. Nothing is read until you do.",
+  wiki: "Open a project to see its wiki and bring existing documents into it. Nothing is read until you do.",
+  impact: "Open a project to see its Impact Map. Nothing is read until you do.",
+  working: "Open a project to see who is working on what. Nothing is read until you do.",
+  verification: "Open a project to see its evidence gates. Nothing is read until you do.",
+  auto: "Open a project to see whether OAH follows its work. Nothing is read until you do.",
+  "project-tools": "Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.",
+  "team-workflow": "Open a project to choose which agent does each section. Nothing to show.",
+};
 
 const THEMES: ReadonlyArray<{ value: Theme; label: MessageId }> = [
   { value: "auto", label: "Auto" },
@@ -149,7 +215,10 @@ function NoProject({ text, busy, onOpen }: { text: string; busy: boolean; onOpen
 
 type Controller = ReturnType<typeof useController>;
 
-export function App({ transport }: { transport: Transport }) {
+/** `initialPage` is the page the window opens on; without one it opens on Home. */
+export function App({ transport, initialPage, lifecycle }: {
+  transport: Transport; initialPage?: Page; lifecycle?: LifecycleTransport;
+}) {
   const c = useController(transport);
   const { locale } = c;
   useEffect(() => {
@@ -157,15 +226,18 @@ export function App({ transport }: { transport: Transport }) {
   }, [locale]);
   return (
     <I18nProvider locale={locale}>
-      <Shell transport={transport} c={c} />
+      <Shell transport={transport} c={c} initialPage={initialPage ?? "home"} lifecycle={lifecycle} />
     </I18nProvider>
   );
 }
 
-function Shell({ transport, c }: { transport: Transport; c: Controller }) {
-  const t = useT();
+function Shell({ transport, c, initialPage, lifecycle }: {
+  transport: Transport; c: Controller; initialPage: Page; lifecycle?: LifecycleTransport;
+}) {
+  const { t, locale } = useI18n();
   const review = useReview(transport);
-  const [view, setView] = useState<View>({ page: "explore" });
+  const [view, setView] = useState<View>({ page: initialPage });
+  const [obscured, setObscured] = useState(lifecycle !== undefined);
   // One per window: a run started under one project stays that project's while another project is open.
   const [mapRuns] = useState(createMapRuns);
   // One per window: the preparation a folder pick starts, bound to the project selected now.
@@ -181,7 +253,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [shortcut, setShortcut] = useState<ProjectShortcut | null>(null);
   const shortcutSeq = useRef(0);
   const openShortcut = (projectId: string, target: ProjectShortcut["target"]) => {
-    setView({ page: "project-tools" });
+    setView({ page: target === "wiki" ? "wiki" : "impact" });
     setShortcut({ projectId, target, seq: ++shortcutSeq.current });
   };
   const page = view.page;
@@ -195,14 +267,14 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const { startRefresh } = c;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "r") {
+      if (!obscured && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "r") {
         event.preventDefault(); // also stops the webview's own reload
         void startRefresh();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [startRefresh]);
+  }, [startRefresh, obscured]);
 
   const current = PAGES.find((item) => item.id === page) ?? PAGES[0]!;
   const { agents, project } = c;
@@ -210,7 +282,12 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const { accept: acceptAgent } = agents;
   useEffect(() => agentWork.onAnswered(acceptAgent), [agentWork, acceptAgent]);
   const onAgents = view.page === "agents";
-  const toolsProject = project && (page === "project-tools" || keptTools === project.id) ? project : null;
+  const ownHead = page !== "agents" && OWN_HEAD.has(page);
+  // First setup belongs to the project's Next Step in the rail, as in the design.
+  const railPage = page === "setup" ? "next" : page;
+  const toolsSection = page === "agents" ? undefined : TOOLS_SECTION[page];
+  const needsProject = page === "agents" ? undefined : NEEDS_PROJECT[page];
+  const toolsProject = project && (toolsSection || keptTools === project.id) ? project : null;
   const shownListing = review.discovery.phase === "done" ? review.discovery.found : null;
   const shownProject = project?.id ?? null;
   // A layout effect, so waiting checks of an earlier listing or project are gone before the page asks for the new ones.
@@ -220,7 +297,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const refreshing = c.refresh?.state === "running";
   const agentRows = agents.agents.status === "ready" ? agents.agents.value : [];
   const agentStatusKey = agentRows.map((a) => `${a.id}:${a.installed}:${a.sign_in}`).join(",");
-  const quickStartVisible = page !== "settings" && c.settings.status === "ready"
+  // The strip is for pages outside a project's own; the project pages lead with their own next action.
+  const quickStartVisible = page !== "settings" && !(page !== "agents" && (OWN_HEAD.has(page) || NEEDS_PROJECT[page])) && c.settings.status === "ready"
     && !c.settings.value.ui.quick_start_dismissed;
   const shownProjectId = project?.id ?? null;
   // Another project, or the same one again after another, is a new selection: an older run starts nothing more.
@@ -233,12 +311,36 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   const [picked, setPicked] = useState<ProjectDto | null>(null);
   const picking = useRef(false);
   const handledSelection = useRef<string | null>(null);
-  const openProject = () => {
+  /**
+   * A folder picked from Start, or with no project open, leads into first setup for that project. Switching from
+   * the title bar while a project is open keeps the page, unless the picked project has no OAH settings yet: that is
+   * a first setup too.
+   */
+  const openProject = (from: "start" | "titlebar" = "start") => {
     picking.current = true;
+    const hadProject = project !== null;
     void c.openProject().then((opened) => {
       picking.current = false;
-      if (opened) setPicked(opened);
+      if (opened) {
+        setPicked(opened);
+        if (from === "start" || !hadProject || opened.config.state === "missing") setView({ page: "setup", step: "agents" });
+      }
     });
+  };
+  // A remembered project opens by its stored ID and counts as an explicit pick, like the folder picker.
+  const openRecent = (id: string) => {
+    picking.current = true;
+    void c.openRecent(id).then((opened) => {
+      picking.current = false;
+      if (opened) {
+        setPicked(opened);
+        setView({ page: "next" });
+      }
+    });
+  };
+  const goHome = (target: HomeTarget | AutoTarget) => {
+    if (target === "agents") setView({ page: "agents", agent: null });
+    else setView({ page: target });
   };
   useEffect(() => {
     if (picked && picked.id === shownProjectId) {
@@ -257,9 +359,10 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
   }, [picked, shownProjectId, project, setup]);
 
   return (
-    <div className="app">
+    <>
+    <div className="app" inert={obscured}>
       <header className="titlebar">
-        <span className="brand" translate="no">Open Agent Harness</span>
+        <span className="brand" translate="no"><span className="logo-tile"><Wordmark height={11} /></span>Open Agent Harness</span>
         <div className="titlebar-project">
         <div className="project-context" aria-live="polite">
           {project ? (
@@ -272,6 +375,10 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
             <span className="project-name">{t("No project open")}</span>
           )}
         </div>
+        {/* The preparation seal reads with the project it describes, as drawn; the shortcuts follow it. */}
+        {project ? (
+          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "setup", step: "result" })} />
+        ) : null}
         {project ? (
           <div className="project-shortcuts">
             <button type="button" id={WIKI_SHORTCUT_ID} onClick={() => openShortcut(project.id, "wiki")}>
@@ -283,16 +390,13 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
           </div>
         ) : null}
         </div>
-        {project ? (
-          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "project-tools" })} />
-        ) : null}
         <div className="titlebar-actions">
           <button
             type="button"
             id="project-open"
             className={project ? undefined : "tool-save"}
             title={t("Opens the folder picker. The project you pick becomes the current project.")}
-            onClick={openProject}
+            onClick={() => openProject("titlebar")}
             disabled={c.projectBusy}
           >
             {c.projectBusy ? t("Opening…") : project ? t("Switch Project…") : t("Open Project…")}
@@ -326,7 +430,35 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
       <div className="body">
         <div className="rail-column">
           <nav className="rail" aria-label={t("Sections")}>
-            {PAGES.map((item) => (
+            {NAV.map((group, index) => (
+              <div className="rail-group" key={group.group ?? "g" + String(index)} role="group" aria-label={group.group ? t(group.group) : undefined}>
+                {group.group ? <p className="rail-group-title" aria-hidden="true">{t(group.group)}</p> : null}
+                {group.items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-page={item.id}
+                    className={item.id === railPage ? "rail-item active" : "rail-item"}
+                    aria-current={item.id === railPage ? "page" : undefined}
+                    onClick={() => setView({ page: item.id })}
+                  >
+                    <Icon name={item.icon} />
+                    {locale === "ko" && item.shortKo ? t(item.shortKo) : t(item.label)}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <AgentRoster
+            agents={agents.agents}
+            checking={agents.checking}
+            selected={agentsSelected}
+            store={agentWork}
+            onOpen={(agent) => setView({ page: "agents", agent })}
+            onReload={agents.reload}
+          />
+          <nav className="rail rail-foot" aria-label={t("Settings")}>
+            {FOOT.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -335,21 +467,16 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                 aria-current={item.id === page ? "page" : undefined}
                 onClick={() => setView({ page: item.id })}
               >
+                <Icon name={item.icon} />
                 {t(item.label)}
               </button>
             ))}
           </nav>
-          <AgentRoster
-            agents={agents.agents}
-            checking={agents.checking}
-            selected={agentsSelected}
-            onOpen={(agent) => setView({ page: "agents", agent })}
-            onReload={agents.reload}
-          />
           <AppUpdates transport={transport} />
         </div>
 
-        <main className="content">
+        <CrumbContext.Provider value={project && page !== "settings" ? [projectName(project), t(current.label)] : [t(current.label)]}>
+        <main className="content" data-page={page} data-wide={WIDE.has(page) ? "" : undefined}>
           {c.settings.status === "error" ? <ErrorBox error={c.settings.error} onRetry={c.reloadSettings} /> : null}
           {quickStartVisible ? (
             <section className="quick-start" aria-label={t("Quick start")}>
@@ -360,7 +487,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
             </section>
           ) : null}
           {c.refresh ? <RefreshStatus task={c.refresh} onCancel={(id) => void c.cancelRefresh(id)} /> : null}
-          {project && page !== "settings" ? (
+          {project && page !== "settings" && !ownHead ? (
             <section className="project-card" aria-label={t("Current project")}>
               <p className="project-card-label">{t("Current project")}</p>
               <h2 translate="no">{projectName(project)}</h2>
@@ -377,6 +504,8 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
               {project.config.state === "invalid" ? <ErrorBox error={project.config.error} /> : null}
             </section>
           ) : null}
+          {/* Home has no project card, but a settings file that cannot be read is still said at once. */}
+          {project && page === "home" && project.config.state === "invalid" ? <ErrorBox error={project.config.error} /> : null}
           <OtherProjectRuns runs={mapRuns} projectId={project?.id ?? null} />
           {c.notices.length > 0 ? (
             <ul className="notices" aria-label={t("Notices")}>
@@ -411,10 +540,19 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
           ) : null}
           {!onAgents || toolsProject ? (
             <section className="page" aria-labelledby={onAgents ? undefined : "page-title"} hidden={onAgents}>
-              {onAgents ? null : <h1 id="page-title">{t(current.label)}</h1>}
+              {onAgents ? null : ownHead ? (
+                <h1 id="page-title" className="visually-hidden">{t(current.label)}</h1>
+              ) : (
+                <>
+                  <Crumb />
+                  <h1 id="page-title">{t(current.label)}</h1>
+                </>
+              )}
               {toolsProject ? (
-                <div className="page-kept" hidden={page !== "project-tools"}>
+                <div className="page-kept" hidden={!toolsSection}>
                   <ProjectTools key={toolsProject.id} revision={c.projectRevision}
+                    section={toolsSection ?? "tools"}
+                    onShowSection={(part) => setView({ page: part === "tools" ? "project-tools" : part })}
                     transport={transport} projectId={toolsProject.id} projectName={projectName(toolsProject)}
                     mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(toolsProject)}
                     onOpenSettings={() => setView({ page: "settings" })}
@@ -435,8 +573,31 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                     onChange={(choice) => void c.setLanguage(choice)}
                   />
                   <JevKeySettings transport={transport} />
+                  <JevAutoSettings transport={transport} project={project} onOpenSettings={() => setView({ page: "settings" })} />
                   <BridgeSettings transport={transport} />
                 </>
+              ) : !project && needsProject ? (
+                <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
+              ) : page === "home" ? (
+                <Home transport={transport} project={project} busy={c.projectBusy} agents={agents.agents} setup={setup}
+                  onOpenProject={openProject} onOpenRecent={openRecent} onOpen={goHome} />
+              ) : page === "setup" && project ? (
+                <FirstSetup key={project.id} transport={transport} project={project} step={view.page === "setup" ? (view.step ?? "agents") : "agents"}
+                  agents={agents.agents} checking={agents.checking} setup={setup} runs={mapRuns}
+                  onRecheck={(ids) => void agents.rescan({ agents: ids, sign_in: true, focus: false })}
+                  onStep={(step) => setView({ page: "setup", step })}
+                  onOpen={(target) => (target === "agents" ? setView({ page: "agents", agent: null }) : setView({ page: target }))} />
+              ) : page === "next" && project ? (
+                <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup} onOpen={goHome} />
+              ) : toolsSection ? null : page === "working" && project ? (
+                <WorkingView key={project.id} transport={transport} projectId={project.id}
+                  onOpenImpact={() => setView({ page: "impact" })}
+                  onOpenGates={(session) => setView({ page: "verification", session })} />
+              ) : page === "verification" && project ? (
+                <VerificationView key={project.id} transport={transport} projectId={project.id}
+                  focusSession={view.page === "verification" ? (view.session ?? null) : null} />
+              ) : page === "auto" && project ? (
+                <AutoProgressView key={project.id} transport={transport} projectId={project.id} setup={setup} onOpen={goHome} />
               ) : page === "team-workflow" ? (
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
@@ -447,7 +608,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   <NoProject
                     text={t("Open a project to choose which agent does each section. Nothing to show.")}
                     busy={c.projectBusy}
-                    onOpen={openProject}
+                    onOpen={() => openProject()}
                   />
                 )
               ) : page === "project-tools" ? (
@@ -455,7 +616,7 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
                   <NoProject
                     text={t("Open a project to see its wiki, Impact Map and Jev settings. Nothing is read until you do.")}
                     busy={c.projectBusy}
-                    onOpen={openProject}
+                    onOpen={() => openProject()}
                   />
                 )
               ) : page === "explore" ? (
@@ -496,9 +657,15 @@ function Shell({ transport, c }: { transport: Transport; c: Controller }) {
           ) : null}
           <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
         </main>
+        </CrumbContext.Provider>
       </div>
 
       <ToastStack toasts={c.toasts} onDismiss={c.dismissToast} />
     </div>
+    {lifecycle ? (
+      <DesktopLifecycle controller={c} setup={setup} transport={transport} native={lifecycle}
+        projectName={project ? projectName(project) : null} onObscureChange={setObscured} />
+    ) : null}
+    </>
   );
 }

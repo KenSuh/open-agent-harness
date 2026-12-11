@@ -10,6 +10,9 @@ use crate::config::{AgentId, Effective};
 /// The section id whose skills make it end with a work packet (§3.4, §6.2).
 const PACKET_SECTION: &str = "plan";
 
+const TASK_LOOP_EN: &str = include_str!("../../../../src/oah/templates/rules/workflow.en.md");
+const TASK_LOOP_KO: &str = include_str!("../../../../src/oah/templates/rules/workflow.ko.md");
+
 /// An always-on project skill, as the project lock describes it (empty until `skills::lock` exists, D-14).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlwaysSkill {
@@ -68,6 +71,7 @@ struct Texts {
     packet: fn(&str) -> String,
     skills: &'static str,
     always: &'static str,
+    task_workflow: &'static str,
 }
 
 const EN: Texts = Texts {
@@ -79,6 +83,7 @@ const EN: Texts = Texts {
     packet: |p| format!("- {p} ends with a written work packet. Use the skills listed for {p}."),
     skills: "### Skills",
     always: "Always",
+    task_workflow: TASK_LOOP_EN,
 };
 
 const KO: Texts = Texts {
@@ -90,6 +95,7 @@ const KO: Texts = Texts {
     packet: |p| format!("- {p} 단계는 작성된 작업 패킷으로 끝난다. {p} 단계에 등록된 스킬을 쓴다."),
     skills: "### 스킬",
     always: "항상",
+    task_workflow: TASK_LOOP_KO,
 };
 
 /// Collapses every run of whitespace, line ends included, to one space.
@@ -170,7 +176,7 @@ pub fn render_body(effective: &Effective, skills: &SkillsForBlock, lang: Lang) -
         lines.extend([String::new(), texts.skills.to_string()]);
         lines.extend(skill_lines);
     }
-    lines.push(String::new());
+    lines.extend([String::new(), texts.task_workflow.replace("\r\n", "\n")]);
     lines.join("\n")
 }
 

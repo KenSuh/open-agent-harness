@@ -103,7 +103,7 @@ fn antigravity_at_its_documented_folder_is_found_without_being_run() {
     let rows = probe(
         &machine,
         &machine.session(),
-        req(&[AgentId::Antigravity], true, false),
+        req(&[AgentId::Antigravity], false, false),
     );
     assert_eq!(
         (
@@ -118,6 +118,38 @@ fn antigravity_at_its_documented_folder_is_found_without_being_run() {
         Some(Path::new("~").join(".local/bin/agy").to_str().unwrap())
     );
     assert!(!marker.exists());
+}
+
+#[test]
+fn antigravity_at_its_documented_folder_checks_login_status_without_leaking_account_text() {
+    let machine = Machine::new();
+    let folder = machine.home.join(".local").join("bin");
+    fs::create_dir_all(&folder).unwrap();
+    let script = format!(
+        "case \"$*\" in\n\
+         'login --help') printf 'Usage: agy login [flags]\\nFlags:\\n  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)\\n' ;;\n\
+         'login --status') printf 'Signed in as {STATUS_SENTINEL}\\n'; printf '{STATUS_SENTINEL}\\n' >&2; exit 0 ;;\n\
+         *) exit 64 ;;\n\
+         esac\n"
+    );
+    machine.script(&folder, "agy", &script);
+    let before = tree(&machine.root);
+    let rows = probe(
+        &machine,
+        &machine.session(),
+        req(&[AgentId::Antigravity], true, false),
+    );
+    assert_eq!(tree(&machine.root), before);
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in, rows[0].installed),
+        (Status::Ok, SignInDto::SignedIn, true)
+    );
+    assert_eq!(
+        rows[0].source.as_deref(),
+        Some(Path::new("~").join(".local/bin/agy").to_str().unwrap())
+    );
+    let shown = format!("{} {rows:?}", serde_json::to_string(&rows).unwrap());
+    assert!(!shown.contains(STATUS_SENTINEL), "{shown}");
 }
 
 #[test]

@@ -8,6 +8,7 @@
 mod bundled;
 mod commands;
 mod install_links;
+mod lifecycle;
 mod updates;
 
 use tauri::Manager;
@@ -16,7 +17,7 @@ use tauri::Manager;
 pub const MAIN_WINDOW: &str = "main";
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // The single-instance plugin must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             focus_main_window(app)
@@ -24,27 +25,51 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(install_links::plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(lifecycle::Lifecycle::default())
         .manage(updates::PendingUpdate::default())
         .setup(|app| {
             let env = oah_core::paths::Env::from_process()?;
             #[cfg(target_os = "macos")]
             let env = macos_cli_env(env);
             let bundled = bundled::cli_source(&env);
-            app.manage(commands::Shell::start(env, &bundled));
+            let shell = commands::Shell::start(env, &bundled);
+            shell.restore_recent(app.handle().clone());
+            app.manage(shell);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(true) = event
-                && window.label() == MAIN_WINDOW
+        .on_page_load(|webview, page| {
+            if webview.label() == MAIN_WINDOW
+                && page.event() == tauri::webview::PageLoadEvent::Started
             {
-                commands::probe_on_focus(window.app_handle());
+                webview.state::<lifecycle::Lifecycle>().page_started();
+            }
+        })
+        .on_window_event(|window, event| {
+            if window.label() == MAIN_WINDOW {
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        commands::probe_on_focus(window.app_handle())
+                    }
+                    tauri::WindowEvent::CloseRequested { api, .. }
+                        if lifecycle::request_close(window.app_handle()) =>
+                    {
+                        api.prevent_close()
+                    }
+                    _ => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            lifecycle::app_lifecycle_ready,
+            lifecycle::app_lifecycle_ack_close,
+            lifecycle::app_lifecycle_writing,
+            lifecycle::app_close,
             updates::check_app_update,
             updates::install_app_update,
             commands::project_open_dialog,
+            commands::project_recent,
+            commands::project_open_recent,
             commands::project_current,
             commands::start_refresh,
             commands::task_cancel,
@@ -75,6 +100,7 @@ pub fn run() {
             commands::wiki::start_project_wiki_import,
             commands::impact_map::start_impact_map,
             commands::impact_map::project_impact_query,
+            commands::optional_tools::project_activity,
             commands::optional_tools::project_jev_action,
             commands::optional_tools::device_jev_action,
             commands::optional_tools::start_wiki_index,
@@ -93,8 +119,17 @@ pub fn run() {
             commands::remove_installed_skill,
             commands::apply_project_skill,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("the OAH desktop app could not start");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+            && lifecycle::request_close(handle)
+        {
+            api.prevent_exit();
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]

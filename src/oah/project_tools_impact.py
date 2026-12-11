@@ -283,6 +283,16 @@ def _selected_run(facts: _Facts, git: str | None) -> Outcome:
     layout = _git_layout(root)
     if layout is None:
         return facts.prerequisite("not_a_repository", paths.NotARepo.code, NOT_A_REPOSITORY)
+    with selected_repository(root, layout, facts, git) as info:
+        env = _store_env()
+        state = paths.state_dir(info, env)
+        _verify_store(state, mapstore.map_path(state, info.root), default=not env)
+        return _map_step(facts, info, env, _bounded_settings(root), strict=True)
+
+
+@contextlib.contextmanager
+def selected_repository(root: pathlib.Path, layout: _Layout, facts: _Facts,
+                        git: str | None = None) -> Iterator[paths.RepoInfo]:
     if mapstore._bare(root):  # the store would take such a folder for a bare mirror and run git differently
         raise ProjectToolsError("OAH_PROJECT_TOOLS_GIT_LAYOUT", f"{root} holds a HEAD file and an objects folder "
                                 "at its top, like a bare repository; open the project folder that holds .git")
@@ -298,10 +308,7 @@ def _selected_run(facts: _Facts, git: str | None) -> Outcome:
             raise ProjectToolsError("OAH_PROJECT_TOOLS_ROOT_MISMATCH", f"git reports worktree {info.root} and "
                                     f"common dir {info.common_dir}, not the selected {root} and {layout.common}; "
                                     "open the folder that holds this project's .git")
-        env = _store_env()
-        state = paths.state_dir(info, env)
-        _verify_store(state, mapstore.map_path(state, info.root), default=not env)
-        return _map_step(facts, info, env, _bounded_settings(root), strict=True)
+        yield info
 
 
 def _map_step(facts: _Facts, info: paths.RepoInfo, env: Mapping[str, str] | None,

@@ -24,11 +24,11 @@ use oah_core::dto::{
     ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
     BannerDto, DiscoverSkillsReq, Empty, InstalledSkillDto, InstalledSkillManagementDto,
     InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto,
-    ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RefreshDto,
-    RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto, ReviewOutcomeDto, ReviewReq,
-    RulesStateDto, RulesSyncDto, RulesSyncReq, SettingsDto, SettingsSetReq, SkillCandidatesDto,
-    SkillDestinationDto, SkillDestinationsReq, StagesSetDto, StagesSetReq, TaskCancelReq,
-    TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
+    ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RecentProject,
+    RecentProjectReq, RefreshDto, RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto,
+    ReviewOutcomeDto, ReviewReq, RulesStateDto, RulesSyncDto, RulesSyncReq, SettingsDto,
+    SettingsSetReq, SkillCandidatesDto, SkillDestinationDto, SkillDestinationsReq, StagesSetDto,
+    StagesSetReq, TaskCancelReq, TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
 };
 use oah_core::error::codes;
 use oah_core::paths::Env;
@@ -80,8 +80,40 @@ impl Shell {
     pub fn start(env: Env, bundled: &Path) -> Shell {
         let session = Arc::new(Session::new(env));
         let cancel = CancelToken::new();
-        app::cli_copy(&session.ctx(&cancel, &NoProgress), bundled);
+        let ctx = session.ctx(&cancel, &NoProgress);
+        app::cli_copy(&ctx, bundled);
         Shell { session }
+    }
+
+    pub(crate) fn restore_recent(&self, app: AppHandle) {
+        let shell = Self {
+            session: Arc::clone(&self.session),
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            if matches!(shell.call(app::project_restore_recent), Ok(Some(_))) {
+                emit_scan_changed(&app);
+            }
+        });
+    }
+
+    pub(crate) fn project_write_in_progress(&self) -> bool {
+        self.session.tasks().list().iter().any(|task| {
+            matches!(
+                task.kind,
+                "project-wiki-import" | app::WIKI_APPLY | "impact-map" | "wiki-index"
+            )
+        })
+    }
+
+    pub(crate) fn require_project_idle(&self) -> Result<(), ErrorDto> {
+        if self.project_write_in_progress() {
+            return Err(ErrorDto {
+                code: "OAH_APP_CLOSE_BUSY".into(),
+                message: "A project operation is still applying changes.".into(),
+                hint: Some("Wait for the project operation to finish, then try again.".into()),
+            });
+        }
+        Ok(())
     }
 
     /// Runs one core operation with a context that cannot be cancelled and reports no progress.
@@ -262,9 +294,26 @@ pub async fn project_open_dialog(
         return Ok(None);
     };
     let folder = picked.into_path().map_err(|_| not_a_local_folder())?;
-    let project = shell.call(|ctx| app::project_open(ctx, &folder))?;
+    let project = shell.call(|ctx| app::project_open_picked(ctx, &folder))?;
     emit_scan_changed(&app);
     Ok(Some(project))
+}
+
+#[tauri::command]
+pub fn project_recent(req: Empty, shell: State<'_, Shell>) -> Result<Vec<RecentProject>, ErrorDto> {
+    let Empty {} = req;
+    shell.call(app::project_recent)
+}
+
+#[tauri::command]
+pub async fn project_open_recent(
+    req: RecentProjectReq,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<ProjectDto, ErrorDto> {
+    let project = shell.call(|ctx| app::project_open_recent(ctx, req))?;
+    emit_scan_changed(&app);
+    Ok(project)
 }
 
 /// The picker answered with something that is not a local path (possible only on mobile platforms).

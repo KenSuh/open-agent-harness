@@ -54,6 +54,7 @@ import type {
 import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupPhase, BridgeSetupReq } from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { ScanChanged, Transport } from "../../src/transport/types";
+import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto } from "../../src/projectActivity";
 import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
 import settings from "../../../../../crates/oah-core/tests/dto_samples/app/settings.json";
@@ -255,6 +256,11 @@ export function sampleJevReply(project_id: string, kind: JevAction, input?: JevA
       return { ...base, action: "prepare-test", status: "ready", destination, token: "v1:probe:fake-token", requests: 1, timeout_seconds: 10 };
     case "test":
       return { ...base, action: "test", status: "ok", source: "device" };
+    case "auto-status":
+    case "auto-disable":
+      return { ...base, action: kind, status: "ok", auto_enabled: false };
+    case "auto-enable":
+      return { ...base, action: kind, status: "ok", auto_enabled: true };
   }
 }
 
@@ -280,6 +286,14 @@ export function deferred<T>(): Deferred<T> {
 
 export interface FakeTransport extends Transport {
   calls: string[];
+  /** What `project_recent` answers without an override, newest first. */
+  recent: RecentProjectDto[];
+  /** The project each remembered ID opens as; an ID without one is refused like core refuses an unknown entry. */
+  recentProjects: Record<string, ProjectDto>;
+  /** Every `project_open_recent` request, in order. */
+  openRecentRequests: OpenRecentReq[];
+  /** Every `project_activity` request, in order. Without an override each one answers that no activity source is set up. */
+  activityRequests: ProjectActivityReq[];
   settingsEdits: SettingsEdit[][];
   /** Replace a handler to control timing or failure of one command. */
   override: Partial<Transport>;
@@ -482,6 +496,32 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     calls: [],
     settingsEdits: [],
     override: {},
+    recent: [],
+    recentProjects: {},
+    openRecentRequests: [],
+    activityRequests: [],
+    async projectRecent() {
+      fake.calls.push("project_recent");
+      return fake.override.projectRecent ? fake.override.projectRecent() : fake.recent.map((item) => ({ ...item }));
+    },
+    async projectOpenRecent(req) {
+      fake.calls.push("project_open_recent");
+      fake.openRecentRequests.push(req);
+      const answer = fake.override.projectOpenRecent ? fake.override.projectOpenRecent(req) : fake.recentProjects[req.id];
+      const opened = await answer;
+      if (!opened) throw { code: "OAH_PROJECT_NOT_REMEMBERED", message: "This project is not in the remembered list.", hint: null };
+      openProject = opened;
+      return opened;
+    },
+    async projectActivity(req) {
+      fake.calls.push("project_activity:" + req.input.kind);
+      fake.activityRequests.push(req);
+      if (fake.override.projectActivity) return fake.override.projectActivity(req);
+      const empty = { project_id: req.project_id, state: "unavailable" as const, reason: "no-source", truncated: false };
+      return req.input.kind === "snapshot"
+        ? { ...empty, kind: "snapshot", sessions: [], gates: [] }
+        : { ...empty, kind: "impact", session_id: req.input.session_id, checkout: null, changed: [], first: [], second: [] };
+    },
     async appInfo() {
       fake.calls.push("app_info");
       return fake.override.appInfo ? fake.override.appInfo() : sampleAppInfo;

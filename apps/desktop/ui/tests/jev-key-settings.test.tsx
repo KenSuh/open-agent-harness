@@ -53,12 +53,15 @@ describe("Jev API key in app Settings", () => {
     expect(field()).toBeNull();
     expect(feedback()).toMatch(/Saved and confirmed/);
     expect(document.body.innerHTML).not.toContain(fixture);
-    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }, { kind: "store-key", key: fixture }, { kind: "key-state" }]);
+    const keyRequests = () => t.deviceJevRequests.filter((request) => !request.kind.startsWith("auto-"));
+    expect(keyRequests()).toEqual([{ kind: "key-state" }, { kind: "store-key", key: fixture }, { kind: "key-state" }]);
+    expect(t.deviceJevRequests.filter((request) => request.kind.startsWith("auto-"))).toEqual([{ kind: "auto-status" }]);
     t.override.projectOpenDialog = async () => sampleProject;
     await click(projectButton());
     await click(button("Project Tools"));
     await click(button("Manage Jev on this device"));
     expect(document.getElementById("project-tool-jev-controls")?.textContent).toContain("A key is stored on this device.");
+    // The first project leads into its first setup, so the only status read is Manage's.
     expect(t.jevRequests).toEqual([{ project_id: sampleProject.id, input: { kind: "status" } }]);
   });
 
@@ -76,7 +79,7 @@ describe("Jev API key in app Settings", () => {
     const t = await settings();
     const input = await enterKey("a".repeat(1025));
     await click(button("Save API key"));
-    expect(t.deviceJevRequests.map((request) => request.kind)).toEqual(["key-state"]);
+    expect(t.deviceJevRequests.map((request) => request.kind).filter((kind) => !kind.startsWith("auto-"))).toEqual(["key-state"]);
     expect(input.value).toBe("");
     expect(feedback()).toContain("1,024");
   });

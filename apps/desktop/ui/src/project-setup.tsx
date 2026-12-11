@@ -1,5 +1,8 @@
 // 한국어: 프로젝트 준비 화면 — 위키, 그다음 영향 지도의 두 단계를 차례대로 글 상태와 필요한 행동 하나로 보이고, 다른 화면에서는 제목 표시줄의 짧은 상태 단추로 이 화면에 온다.
-import { useRef, useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore, type ReactNode } from "react";
+import { FeatureArt } from "./brand";
+import { Icon } from "./icons";
+import { Seal, type SealTone } from "./page-head";
 import { CoreText, useI18n, useT, type MessageId, type Translate } from "./i18n";
 import { cancelMapRun, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
 import { overallOf, type MapNote, type Overall, type Preparation, type ProjectSetup, type StepStatus, type WikiNote } from "./projectSetup";
@@ -12,6 +15,9 @@ const STATUS: Record<StepStatus, MessageId> = {
   attention: "Needs attention",
   unavailable: "Not available",
 };
+
+/** The design's seal colour for each step status. */
+const TONE: Record<StepStatus, SealTone> = { waiting: "idle", running: "run", done: "ok", attention: "warn", unavailable: "idle" };
 
 /** A sign beside each status, so the status is never told by colour alone. */
 const SIGN: Record<StepStatus, string> = { waiting: "○", running: "…", done: "✓", attention: "!", unavailable: "–" };
@@ -27,6 +33,10 @@ const OVERALL: Record<Overall, MessageId> = {
 };
 
 const OVERALL_SIGN: Record<Overall, string> = { none: "○", checking: "…", running: "…", attention: "!", ready: "✓", "ready-no-map": "✓", stopped: "○" };
+
+export function preparationLabel(prep: Preparation | undefined, t: Translate): string {
+  return t(OVERALL[overallOf(prep)]);
+}
 
 const WIKI_NOTE: Record<Exclude<WikiNote, "created">, MessageId> = {
   queued: "Waiting for this project's earlier step to finish…",
@@ -137,7 +147,14 @@ export function ProjectPreparation({
   wikiOpen,
   onPrepare,
   onOpenWiki,
+  look = "steps",
+  onOpenMap,
+  children,
 }: {
+  /** `ledger` is the design's row list for the setup result; rows a caller adds go after the wiki and the map. */
+  look?: "steps" | "ledger";
+  onOpenMap?: () => void;
+  children?: ReactNode;
   setup: ProjectSetup;
   runs: MapRuns;
   transport: Transport;
@@ -193,6 +210,74 @@ export function ProjectPreparation({
 
   const canPrepare = overall === "none" || overall === "stopped";
   const announced = `${t("Wiki")}: ${t(STATUS[wikiStatus])}. ${t("Impact Map")}: ${t(STATUS[mapStatus])}.`;
+
+  if (look === "ledger") {
+    return (
+      <section className="project-prep prep-ledger" ref={root} tabIndex={-1} aria-label={t("Project preparation")} data-prep={overall}>
+        <ul className="ledger">
+          <li data-step="wiki" data-status={wikiStatus}>
+            <FeatureArt feature="wiki" size={30} />
+            <div className="what">
+              <strong>{t("Wiki")}</strong>
+              <p>{wikiDetail}</p>
+              {wikiError ? (
+                <p className="prep-step-error">
+                  <span translate="no">{wikiError.code}</span>: <CoreText text={wikiError.message} />
+                </p>
+              ) : null}
+            </div>
+            <div className="side">
+              <Seal tone={TONE[wikiStatus]}>{t(STATUS[wikiStatus])}</Seal>
+              {wikiAction ? (
+                <button type="button" id={PREP_WIKI_ACTION_ID} className={wikiAction.quiet ? "more" : "btn"} onClick={wikiAction.run}>
+                  {t(wikiAction.label)}
+                  {wikiAction.quiet ? <Icon name="right" size={14} /> : null}
+                </button>
+              ) : null}
+            </div>
+          </li>
+          <li data-step="impact-map" data-status={mapStatus}>
+            <FeatureArt feature="impact" size={30} />
+            <div className="what">
+              <strong>{t("Impact Map")}</strong>
+              <p>{mapDetail}</p>
+              {mapBuilt ? <span className="path" data-map-built>{mapBuilt}</span> : null}
+              {mapError ? (
+                <p className="prep-step-error">
+                  <span translate="no">{mapError.code}</span>: <CoreText text={mapError.message} />
+                </p>
+              ) : null}
+            </div>
+            <div className="side">
+              <Seal tone={TONE[mapStatus]}>{t(STATUS[mapStatus])}</Seal>
+              {mapAction ? (
+                <button type="button" className="btn" data-prep-map-action aria-disabled={mapAction.disabled ? true : undefined}
+                  onClick={mapAction.disabled ? undefined : mapAction.run}>
+                  {t(mapAction.label)}
+                </button>
+              ) : onOpenMap && mapStatus === "done" ? (
+                <button type="button" className="more" data-prep-map-open onClick={onOpenMap}>
+                  {t("Open Impact Map")}
+                  <Icon name="right" size={14} />
+                </button>
+              ) : null}
+            </div>
+          </li>
+          {children}
+        </ul>
+        {canPrepare ? (
+          <div className="actions">
+            <button type="button" className="btn btn-primary" data-prep-start onClick={act(onPrepare)}>
+              {t("Prepare This Project")}
+            </button>
+          </div>
+        ) : null}
+        <p className="visually-hidden" role="status">
+          {prep ? announced : ""}
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="project-prep" ref={root} tabIndex={-1} aria-labelledby="project-prep-title" data-prep={overall}>

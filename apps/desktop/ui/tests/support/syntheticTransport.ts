@@ -2,6 +2,7 @@
 import type { AgentStatusDto, Theme } from "../../src/contract";
 import type { LanguageChoice } from "../../src/i18n";
 import { sampleImpactQuery } from "./explorerSamples";
+import { syntheticActivity, syntheticRecent, type SyntheticActivity } from "./syntheticActivity";
 import { createFakeTransport, sampleSettings, type FakeTransport } from "./fakeTransport";
 import {
   syntheticAgentList,
@@ -45,6 +46,8 @@ export interface SyntheticCase {
   wikiImport?: "finish" | "hold";
   /** How the stored map answers an explorer query: from the current map, or as a map another OAH version made. */
   impactQuery?: "fresh" | "tool-changed";
+  /** What the project activity read finds: leases and gates, nothing yet, or no ledger it can read. */
+  activity?: SyntheticActivity;
 }
 
 /** 102 made-up documents of the synthetic project, in two folders. */
@@ -61,8 +64,12 @@ export function createSyntheticTransport({
   wiki = "ready",
   wikiImport = "finish",
   impactQuery = "fresh",
+  activity = "busy",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
+  t.recent = syntheticRecent;
+  t.recentProjects = { "recent-web": syntheticProjects.web, "recent-hotfix": syntheticProjects.hotfix };
+  t.override.projectActivity = async (req) => syntheticActivity(activity, req);
   // The picker answers with the other work tree of the same made-up project.
   t.override.projectOpenDialog = async () => (opened ? syntheticProjects.hotfix : syntheticProjects.web);
   if (holdMap) t.override.startImpactMap = async () => "impact-held";

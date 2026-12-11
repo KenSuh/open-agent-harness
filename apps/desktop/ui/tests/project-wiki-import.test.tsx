@@ -48,7 +48,8 @@ async function type(element: HTMLInputElement | HTMLTextAreaElement, value: stri
 
 async function openPage(t: FakeTransport) {
   await mount(<App transport={t} />);
-  await click(byText("button", "Project Tools") as HTMLElement);
+  // The existing-document integration lives on the Wiki page.
+  await click(document.querySelector<HTMLElement>('.rail-item[data-page="wiki"]')!);
   return t;
 }
 
@@ -366,7 +367,7 @@ describe("Existing-document import (standalone test transport)", () => {
     await emit(() => t.emitWikiImportRun({ event: "progress", data: { phase: "wiki-write", done: 0, total: null } }));
     await emit(() => t.emitWikiImportRun(doneEvent()));
     expect(document.activeElement).toBe(agentsButton);
-    await go(byText("button", "Project Tools") as HTMLElement);
+    await go(document.querySelector<HTMLElement>('.rail-item[data-page="wiki"]')!);
     expect(section().closest("[hidden]")).toBeNull();
     expect(document.querySelectorAll(".wiki-import")).toHaveLength(1);
     expect(heading()).toBe("Documents integrated: 102");

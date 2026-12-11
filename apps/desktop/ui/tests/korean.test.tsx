@@ -80,6 +80,16 @@ async function type(selector: string, value: string) {
 }
 
 describe("Korean screens leave no English sentence in the flows they cover", () => {
+  it("explains the legacy settings upgrade in Korean before asking to apply the first-use rules", async () => {
+    const t = await korean({ opened: false });
+    await press("[data-home-open]");
+    await press("[data-setup-skip]");
+    const warning = one("[data-setup-upgrade]");
+    expect(warning.textContent).toContain("OAH 0.4 명령은 이 프로젝트의 설정을 읽을 수 없습니다");
+    expect(warning.textContent).toContain(".oah/config.toml.v0.4.bak");
+    expect(t.calls).not.toContain("rules_sync");
+  });
+
   it("is checked by a sweep that tells an English sentence from a name and from a value shown as it is", async () => {
     const host = await mount(
       <div>
@@ -128,8 +138,41 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(document.querySelector(".project-card"))).toEqual([]);
   });
 
+  it("home, project activity, automatic progress and automatic Jev", async () => {
+    await korean({ opened: false });
+    expect(title()).toBe("시작");
+    expect(leftInEnglish(content()), "home without a project").toEqual([]);
+    await unmount();
+    await korean({ opened: true });
+    expect(leftInEnglish(content()), "home").toEqual([]);
+    await page("working");
+    expect(title()).toBe("작업 중");
+    expect(leftInEnglish(content()), "working").toEqual([]);
+    await press("[data-relations-list]");
+    expect(leftInEnglish(content()), "relations list").toEqual([]);
+    await page("verification");
+    expect(leftInEnglish(content()), "verification by gate").toEqual([]);
+    await press('[data-group-by="session"]');
+    expect(leftInEnglish(content()), "verification by session").toEqual([]);
+    await page("auto");
+    expect(leftInEnglish(content()), "auto progress").toEqual([]);
+    await page("settings");
+    expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);
+    await unmount();
+    for (const activity of ["empty", "unavailable"] as const) {
+      await korean({ opened: true, activity });
+      await page("working");
+      expect(leftInEnglish(content()), activity).toEqual([]);
+      await page("verification");
+      expect(leftInEnglish(content()), activity).toEqual([]);
+      await unmount();
+    }
+  });
+
   it("discovery: skill and plugin routes, a plugin search and its confirmation, and today's GitHub ranking", async () => {
     await korean({ opened: true });
+    expect(title()).toBe("시작");
+    await page("explore");
     expect(title()).toBe("스킬/플러그인 찾기");
     expect(one(".ranking h2").textContent).toBe("오늘의 GitHub 인기 저장소");
     expect(one('[data-repo="example-org/agent-kit"] .ranking-rank').textContent).toBe("1위");
@@ -151,6 +194,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
 
     for (const ranking of ["stale", "unavailable", "loading"] as const) {
       await korean({ opened: true, ranking });
+      await page("explore");
       expect(leftInEnglish(document.querySelector(".ranking")), ranking).toEqual([]);
       await unmount();
     }
@@ -563,7 +607,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
   });
 
   it("Agents: every card, each agent's own page and OpenCode's details on request", async () => {
-    await korean({ opened: true });
+    const t = await korean({ opened: true });
     await press('.roster-item[data-agent="claude"]');
     expect(leftInEnglish(content()), "claude").toEqual([]);
     await press("[data-all-agents]");
@@ -574,10 +618,45 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
       expect(leftInEnglish(content()), agent).toEqual([]);
     }
     await press('.roster-item[data-agent="opencode"]');
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 필요");
+    expect(one('.agent-check button').textContent).toBe("제공자 연결 확인");
+    // A single-row sign-in check updates the roster and card badges without needing a full details read.
+    await press('[data-capability="sign_in"] .capability-check-button');
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 있음");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 있음");
+    expect(leftInEnglish(content()), "opencode sign_in row").toEqual([]);
     await press(".agent-check button");
     await flush();
-    expect(one('[data-capability="sign_in"] .capability-evidence').textContent).toBe("저장된 연결 4개(실제 로그인 확인 아님)");
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 4개");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 4개");
+    expect(one('[data-capability="sign_in"] .capability-result').textContent)
+      .toBe("여기서는 확인할 수 없음. 제공자 연결 4개를 찾았습니다. 제공자 자격 증명이나 환경 변수 연결은 실시간 로그인이 아닙니다.");
+    expect(one('.agent-check button').textContent).toBe("제공자 연결 다시 확인");
     expect(leftInEnglish(content()), "opencode checked").toEqual([]);
+
+    // Zero connections and failed/malformed reads each stay distinct in Korean too.
+    t.agents = t.agents.map((agent) => agent.id === "opencode"
+      ? { ...agent, opencode: { checked: true, saved_connections: 0, default_model: null } }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 없음");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 없음");
+    expect(leftInEnglish(content()), "opencode zero").toEqual([]);
+
+    t.agents = t.agents.map((agent) => agent.id === "opencode"
+      ? {
+        ...agent,
+        opencode: { checked: true, saved_connections: null, default_model: null },
+        capability_results: { sign_in: { state: "failed", reason: "sign-in-failed", revision: 3 } },
+      }
+      : agent);
+    await emit(() => t.emitAgentsChanged({ agents: ["opencode"] }));
+    await flush();
+    expect(one('.roster-item[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 실패");
+    expect(one('article.agent-card[data-agent="opencode"] .status-words').textContent).toBe("제공자 연결 확인 실패");
+    expect(leftInEnglish(content()), "opencode failed").toEqual([]);
   });
 
   it("Agents: capability checks, an update, the model list and an install", async () => {

@@ -207,8 +207,9 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     const t = await manage();
     await click(button("Manage Jev API key in Settings"));
     expect(document.getElementById("jev-key-title")?.textContent).toBe("Jev API key");
-    expect(kinds(t)).toEqual(["status"]);
-    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }, { kind: "key-state" }]);
+    // Settings reads the open project's status once more for automatic Jev: a read, never an approval.
+    expect(kinds(t)).toEqual(["status", "status"]);
+    expect(t.deviceJevRequests.map((request) => request.kind).sort()).toEqual(["auto-status", "key-state", "key-state", "key-state"]);
   });
 
   it("blocks a custom destination from the device key and from approval", async () => {

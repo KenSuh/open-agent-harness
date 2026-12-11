@@ -360,9 +360,19 @@ def admit(config: Mapping, *, brief_disabled: bool = False, env: Mapping[str, st
     try:
         if brief_disabled:
             return Admission(None, None, unused("disabled-by-brief"))
-        if config.get("enabled") is not True:
-            return Admission(None, None, unused("not-enabled"))
         name = config.get("provider")
+        configured = config.get("enabled") is True
+        automatic = False
+        if root is not None and name in (None, "", TYPESAFE) and scopes and not (
+            configured and name == TYPESAFE
+        ):
+            from oah import project_tools_jev
+
+            automatic = set(scopes).issubset(project_tools_jev.auto_candidate_scopes(root, env=env))
+        if automatic:
+            name = TYPESAFE
+        elif not configured:
+            return Admission(None, None, unused("not-enabled"))
         if not isinstance(name, str) or not name.strip():
             return Admission(None, None, unused("not-configured"))
         provider = (PROVIDERS if providers is None else providers).get(name.strip())
@@ -373,7 +383,7 @@ def admit(config: Mapping, *, brief_disabled: bool = False, env: Mapping[str, st
             return Admission(None, None, status)
         if name.strip() == TYPESAFE:
             return _admit_typesafe(provider, key_name, config, env=env, keychain=keychain, scopes=scopes, root=root,
-                                   approval=approval)
+                                   approval=approval, automatic=automatic)
         if scopes is not None and any(scope in CONSENT_ALWAYS for scope in scopes):
             return Admission(None, None, unused("unknown-provider"))  # no device approval covers another provider
         try:
@@ -392,7 +402,7 @@ def admit(config: Mapping, *, brief_disabled: bool = False, env: Mapping[str, st
 
 def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: Mapping[str, str] | None,
                     keychain: secrets.Keychain | None, scopes: Sequence[str] | None, root: pathlib.Path | None,
-                    approval: Approval | None) -> Admission:
+                    approval: Approval | None, automatic: bool) -> Admission:
     """The TypeSafe gate: destination, key name, scope and device approval are settled before any key lookup."""
     value = key = judge = None
     try:
@@ -405,6 +415,8 @@ def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: 
         if not required or any(scope not in SCOPES for scope in required):
             raise ValueError(f"a Jev use names its scopes from: {', '.join(SCOPES)}")
         kind, url, model = destination(config, key_name)
+        if automatic and kind != OFFICIAL:
+            return Admission(None, None, unused("no key"), DESTINATION)
         if kind == REFUSED or (kind == CUSTOM and key_name.upper() == DEFAULT_KEY_NAME):
             # Settled from the text: an address the transport would not open, or the shared key name with another
             # address. No key goes there, from the environment or from this device, and none is looked up. The
@@ -415,18 +427,18 @@ def _admit_typesafe(provider: Provider, key_name: str, config: Mapping, *, env: 
         stored = keychain is None or isinstance(keychain, (secrets.MacKeychain, secrets.WindowsCredentials))
         if approval is not None:
             judge = approval
-        elif stored and root is not None:  # the approval is the named project's; the current folder names none
+        elif (stored or automatic) and root is not None:
             from oah import project_tools_jev  # it imports this package, so not at module level
 
             judge = project_tools_jev.device_approval(root, env=env)
         verdict = None if judge is None else judge.verdict(required, url=url, key_name=key_name, model=model)
         if verdict in (REVOKED, DEVICE_STATE):
             return Admission(None, None, unused("no key"), verdict)  # switched off here: no key source sends
-        needed = kind == CUSTOM or any(scope in CONSENT_ALWAYS for scope in named)
+        needed = automatic or kind == CUSTOM or any(scope in CONSENT_ALWAYS for scope in named)
         if needed and verdict != GRANTED:
             return Admission(None, None, unused("no key"), verdict or NO_CONSENT)
         value = (os.environ if env is None else env).get(key_name)
-        if value:
+        if value and not automatic:
             return Admission(provider, secrets.Secret(value), USED, None, verdict == GRANTED)
         if kind != OFFICIAL:
             return Admission(None, None, unused("no key"))

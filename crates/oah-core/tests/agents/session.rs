@@ -179,6 +179,143 @@ fn opencode_keeps_install_detection_when_status_calls_fail_and_skips_older_versi
 }
 
 #[test]
+fn opencode_v2_5_counts_credential_and_env_connections_and_rejects_malformed_items() {
+    use oah_core::agents::CapabilityName as Cap;
+    use oah_core::dto::{CapabilityCheckReason as Reason, CapabilityCheckState as State};
+
+    let id = AgentId::Opencode;
+    let session = session();
+    let payload = serde_json::json!([
+        {
+            "id": "provider-a",
+            "name": "Provider A",
+            "connections": [
+                {"id": "c1", "label": STATUS_SENTINEL, "method": "oauth", "type": "credential"}
+            ]
+        },
+        {
+            "id": "provider-b",
+            "name": "Provider B",
+            "connections": [
+                {"id": "c2", "label": STATUS_SENTINEL, "method": "api", "type": "credential"},
+                {"id": "c3", "label": STATUS_SENTINEL, "method": "env", "type": "env"},
+                {"id": "c4", "label": STATUS_SENTINEL, "method": "api", "type": "credential"}
+            ]
+        }
+    ])
+    .to_string();
+    let machine = opencode("opencode v2.5.1")
+        .run(OPENCODE_AUTH, Some(0), &payload, STATUS_SENTINEL)
+        .run(OPENCODE_MODEL, Some(0), r#"{"data":null}"#, "");
+    let rows = probe(&session, opencode_request(), &machine);
+    let open = row(&rows, id);
+    assert_eq!(open.status, Status::SignInUnknown);
+    assert_eq!(open.sign_in, SignInDto::Unknown);
+    let details = open.opencode.as_ref().unwrap();
+    assert!(details.checked);
+    assert_eq!(details.saved_connections, Some(4));
+    assert_eq!(details.default_model, None);
+    assert_eq!(
+        (
+            open.capability_results[&Cap::SignIn].state,
+            open.capability_results[&Cap::SignIn].reason
+        ),
+        (State::Unavailable, Reason::SavedConnections)
+    );
+    let json = serde_json::to_string(open).unwrap();
+    assert!(!json.contains(STATUS_SENTINEL));
+
+    // Malformed elements inside connections array (including empty arrays) fail the read instead of counting garbage.
+    for bad in [r#"[{"connections":[[]]}]"#, r#"[{"connections":[123]}]"#] {
+        let malformed = opencode("opencode v2.5.1")
+            .run(OPENCODE_AUTH, Some(0), bad, "")
+            .run(
+                OPENCODE_MODEL,
+                Some(0),
+                r#"{"data":{"providerID":"a","modelID":"b"}}"#,
+                "",
+            );
+        let rows = probe(&session, opencode_request(), &malformed);
+        let open = row(&rows, id);
+        assert_eq!(open.status, Status::SignInUnknown, "{bad}");
+        assert_eq!(open.sign_in, SignInDto::Unknown, "{bad}");
+        let details = open.opencode.as_ref().unwrap();
+        assert!(details.checked, "{bad}");
+        assert_eq!(details.saved_connections, None, "{bad}");
+        assert_eq!(details.default_model.as_deref(), Some("a/b"), "{bad}");
+        assert_eq!(
+            (
+                open.capability_results[&Cap::SignIn].state,
+                open.capability_results[&Cap::SignIn].reason
+            ),
+            (State::Failed, Reason::SignInFailed),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn antigravity_preserves_focus_throttle_manual_rescan_and_retry_semantics() {
+    let help = "Usage: agy login [flags]\nFlags:\n  --status  Check current authentication status and exit (0 if signed in, 1 otherwise)\n";
+    let agy = |status_exit: Option<i32>| {
+        FakeProbe::new(Os::Macos)
+            .program("agy", "/bin/agy")
+            .run("/bin/agy login --help", Some(0), help, "")
+            .run("/bin/agy login --status", status_exit, STATUS_SENTINEL, "")
+    };
+    let id = AgentId::Antigravity;
+    let session = session();
+
+    // Detection-only probe runs nothing and reports sign-in unknown.
+    let passive = agy(Some(0));
+    let rows = probe(&session, req(&[id], false, false), &passive);
+    assert!(passive.ran().is_empty());
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in, rows[0].installed),
+        (Status::SignInUnknown, SignInDto::Unknown, true)
+    );
+    assert_eq!(
+        rows[0].capabilities.sign_in,
+        oah_core::agents::CapabilityState::Verified
+    );
+
+    // Initial focus probe checks sign-in once and caches the signed-in status.
+    let first = agy(Some(0));
+    let rows = probe(&session, req(&[id], true, true), &first);
+    assert_eq!(
+        first.ran(),
+        ["/bin/agy login --help", "/bin/agy login --status"]
+    );
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in),
+        (Status::Ok, SignInDto::SignedIn)
+    );
+
+    // A second focus probe inside 60 seconds skips sign-in and keeps the cached status.
+    let throttled = agy(Some(1));
+    let rows = probe(&session, req(&[id], true, true), &throttled);
+    assert!(throttled.ran().is_empty());
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in),
+        (Status::Ok, SignInDto::SignedIn)
+    );
+
+    // A manual rescan re-runs sign-in and surfaces an error on exit 2, then a retry recovers.
+    let failing = agy(Some(2));
+    let rows = probe(&session, req(&[id], true, false), &failing);
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in, rows[0].installed),
+        (Status::Error, SignInDto::Unknown, true)
+    );
+    let recovered = agy(Some(1));
+    let rows = probe(&session, req(&[id], true, false), &recovered);
+    assert_eq!(
+        (rows[0].status, rows[0].sign_in, rows[0].installed),
+        (Status::NotSignedIn, SignInDto::SignedOut, true)
+    );
+}
+
+#[test]
 fn the_list_is_empty_before_the_first_probe_and_then_holds_each_probed_agent() {
     let session = session();
     assert!(list(&session).is_empty());

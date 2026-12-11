@@ -194,7 +194,7 @@ class Device(NamedTuple):
     trusted: bool  # False for a relative OAH_HOME and for a location inside the project
 
 
-def device(found: Project, env: Mapping[str, str] | None = None) -> Device:
+def device(found: Project | None, env: Mapping[str, str] | None = None) -> Device:
     """Where approvals live for the user who runs this: never a place the project's own files could fill."""
     environment = os.environ if env is None else env
     base = environment.get(HOME_ENV)
@@ -206,7 +206,7 @@ def device(found: Project, env: Mapping[str, str] | None = None) -> Device:
     if not os.path.isabs(base):
         return Device(None, False)
     folder = _canonical(os.path.join(base, "state", "jev"))
-    for owned in found.owned:
+    for owned in found.owned if found is not None else ():
         try:
             inside = os.path.commonpath((folder, owned)) == owned
         except ValueError:  # another drive
@@ -214,6 +214,86 @@ def device(found: Project, env: Mapping[str, str] | None = None) -> Device:
         if inside:
             return Device(None, False)
     return Device(pathlib.Path(folder), True)
+
+
+def _read_auto(place: Device) -> bool | None:
+    if not place.trusted or place.folder is None:
+        return None
+    path = place.folder / "auto.json"
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
+            return None
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode):
+                return None
+            if os.name != "nt" and (opened.st_uid != os.getuid() or opened.st_mode & 0o022):
+                return None
+            value = json.loads(stream.read(1025), object_pairs_hook=typesafe.unique_json_object)
+        if (opened.st_size <= 1024 and isinstance(value, dict) and value.keys() == {"schema", "enabled"}
+                and type(value["schema"]) is int and value["schema"] == SCHEMA
+                and isinstance(value["enabled"], bool)):
+            return value["enabled"]
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def auto_preference(action: str, *, env: Mapping[str, str] | None = None) -> dict[str, object]:
+    place = device(None, env)
+    if not place.trusted or place.folder is None:
+        return _refused(rerank.DEVICE_STATE)
+    if action == "auto-status":
+        enabled = _read_auto(place)
+        if enabled is None:
+            return _refused(rerank.DEVICE_STATE)
+    elif action in ("auto-enable", "auto-disable"):
+        enabled = action == "auto-enable"
+        try:
+            place.folder.mkdir(mode=0o700, exist_ok=True, parents=True)
+            write_json_atomic(place.folder / "auto.json", {"schema": SCHEMA, "enabled": enabled}, mode=0o600)
+        except OSError:
+            return _refused(rerank.DEVICE_STATE)
+    else:
+        raise ValueError("invalid Jev preference")
+    return {"ok": True, "status": "ok", "auto_enabled": enabled}
+
+
+def auto_candidate_scopes(root: pathlib.Path | str, *, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    if _read_auto(device(None, env)) is not True:
+        return frozenset()
+    found = project(root)
+    if _read_auto(device(found, env)) is not True:
+        return frozenset()
+    try:
+        configuration = load_config(found.root)
+        enabled = configuration.section("rerank", {}).get("enabled", True)
+        impact = configuration.section("impact", {}).get("rerank", True)
+    except ConfigError:
+        return frozenset()
+    if enabled is not True:
+        return frozenset()
+    return frozenset(scope for scope in POLICIES if scope != "impact" or impact is True)
+
+
+def project_auto_status(root: pathlib.Path, result: Mapping[str, object]) -> dict[str, object]:
+    enabled = _read_auto(device(None)) is True
+    allowed = auto_candidate_scopes(root) if enabled else frozenset()
+    active: list[str] = []
+    destination, scopes = result.get("destination"), result.get("scopes")
+    if allowed and isinstance(destination, Mapping) and destination.get("kind") == typesafe.OFFICIAL:
+        settings = load_config(root).section("rerank", rerank.DEFAULTS)
+        if (settings["provider"] in ("", rerank.TYPESAFE) and isinstance(scopes, Mapping)
+                and any(state == rerank.GRANTED for state in scopes.values())):
+            key = key_state(env={})
+            if key[DEVICE] == secrets.PRESENT:
+                active = [scope for scope in POLICIES if scope in allowed and scopes.get(scope) == rerank.GRANTED]
+    return {"auto_enabled": enabled, "active_scopes": active}
 
 
 def _record_path(place: Device, found: Project) -> pathlib.Path:
@@ -272,10 +352,7 @@ def _write_record(place: Device, found: Project, fields: Mapping[str, object]) -
     try:
         for folder in (place.folder, place.folder / "projects"):
             os.makedirs(folder, mode=0o700, exist_ok=True)
-        path = _record_path(place, found)
-        write_json_atomic(path, record)
-        if os.name != "nt":
-            os.chmod(path, 0o600)
+        write_json_atomic(_record_path(place, found), record, mode=0o600)
     except OSError:
         return False
     return True
@@ -769,7 +846,8 @@ def order_impact(rows: Sequence, *, root: pathlib.Path | str, files: Mapping[str
 def _order_impact(original: list, *, root, files, offline, config, env, keychain, approval, providers) -> tuple[list, str]:
     section = load_config(pathlib.Path(root)).section("rerank", rerank.DEFAULTS) if config is None else config
     provider = section.get("provider")
-    if section.get("enabled") is not True or not isinstance(provider, str) or not provider.strip():
+    configured = section.get("enabled") is True and isinstance(provider, str) and bool(provider.strip())
+    if not configured and "impact" not in auto_candidate_scopes(root, env=env):
         return original, rerank.unused("not-configured")
     if offline:
         return original, rerank.unused("offline")

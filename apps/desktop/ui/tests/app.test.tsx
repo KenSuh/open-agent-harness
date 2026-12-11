@@ -17,14 +17,16 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Find Skills & Plugins", "Skill Management", "Plugin Management", "Team Workflow", "Project Tools", "Settings"]);
-    expect(document.querySelector("h1")?.textContent).toBe("Find Skills & Plugins");
-    expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
+    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Tools", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
+    // The window opens on Home, which leads with opening a project.
+    expect(document.querySelector("h1")?.textContent).toBe("Home");
+    expect(document.querySelector("[data-home-open]")?.textContent).toBe("Open Project…");
     await click(button("Skill Management"));
     expect(document.querySelector("h1")?.textContent).toBe("Skill Management");
     expect(document.querySelector("nav.rail .active")?.textContent).toBe("Skill Management");
     await click(button("Team Workflow"));
     expect(document.querySelector("h1")?.textContent).toBe("Team Workflow");
+    expect(document.querySelector(".empty")?.textContent).toMatch(/Nothing to show/);
     expect(document.body.textContent).not.toMatch(/Safety Checks|simulat/i);
     expect(document.body.textContent).toMatch(/Version 0\.0\.0 · macos · CLI copy: copied/);
     expect(t.calls).toEqual(expect.arrayContaining(["app_info", "settings_get", "project_current", "tasks_list"]));
@@ -102,7 +104,8 @@ describe("startup notices from app_info", () => {
 describe("project open", () => {
   it("shows the opened project, keeps state when the picker is cancelled", async () => {
     const t = createFakeTransport();
-    await mount(<App transport={t} />);
+    // Home shows the project in its own heading; the project card belongs to the other pages.
+    await mount(<App transport={t} initialPage="explore" />);
     expect(document.querySelector(".project-name")?.textContent).toBe("No project open");
     t.override.projectOpenDialog = async () => null;
     await click(projectButton());
@@ -110,6 +113,9 @@ describe("project open", () => {
     t.override.projectOpenDialog = async () => sampleProject;
     await click(projectButton());
     expect(document.querySelector(".project-name")?.textContent).toBe("app");
+    // The first project leads into its first setup; the project card belongs to the other pages.
+    expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="explore"]')!);
     const card = document.querySelector(".project-card");
     expect(card?.querySelector("h2")?.textContent).toBe("app");
     expect(card?.querySelector(".chip")?.textContent).toBe("Git work tree");
@@ -134,8 +140,10 @@ describe("project open", () => {
     expect(context?.querySelector(".project-name")?.getAttribute("title")).toBe(sampleProject.root);
     expect(document.querySelector(".empty-state")).toBeNull();
     expect(projectButton().textContent).toBe("Switch Project…");
+    expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
+    await click(button("Project Tools"));
 
-    // Switching goes through the same native picker; the context follows the project that was picked.
+    // Switching goes through the same native picker and keeps the page; the context follows the project that was picked.
     t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second-tree", kind: "folder" });
     await click(projectButton());
     expect(t.calls.filter((call) => call === "project_open_dialog")).toHaveLength(2);
