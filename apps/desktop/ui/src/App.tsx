@@ -1,5 +1,5 @@
 // 한국어: 레이아웃 A(타이틀 바 + 레일 + 본문 + 토스트) 최상위 화면. 이번 슬라이스에 없는 기능의 컨트롤은 만들지 않는다.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import type { LifecycleTransport } from "./transport/lifecycle";
@@ -8,6 +8,7 @@ import { AgentRoster, AgentsView } from "./agents";
 import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut, type ToolsSection } from "./workflow";
 import { Home, NextStep, type HomeTarget } from "./home";
 import { AutoProgressView, VerificationView, WorkingView, type AutoTarget } from "./project-activity";
+import { createActivityReader } from "./activity-reader";
 import { JevAutoSettings } from "./jev-auto-settings";
 import { Wordmark } from "./brand";
 import { Icon, type IconName } from "./icons";
@@ -301,6 +302,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   const quickStartVisible = page !== "settings" && !(page !== "agents" && (OWN_HEAD.has(page) || NEEDS_PROJECT[page])) && c.settings.status === "ready"
     && !c.settings.value.ui.quick_start_dismissed;
   const shownProjectId = project?.id ?? null;
+  const { generation } = c.confirmations.selection;
+  const activity = useMemo(() => createActivityReader(transport, shownProjectId), [transport, shownProjectId, generation]);
   // Another project, or the same one again after another, is a new selection: an older run starts nothing more.
   useLayoutEffect(() => {
     setup.select(shownProjectId);
@@ -588,16 +591,16 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                   onStep={(step) => setView({ page: "setup", step })}
                   onOpen={(target) => (target === "agents" ? setView({ page: "agents", agent: null }) : setView({ page: target }))} />
               ) : page === "next" && project ? (
-                <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup} onOpen={goHome} />
+                <NextStep key={project.id} transport={transport} project={project} agents={agents.agents} setup={setup} activityReader={activity} onOpen={goHome} />
               ) : toolsSection ? null : page === "working" && project ? (
-                <WorkingView key={project.id} transport={transport} projectId={project.id}
+                <WorkingView key={project.id} transport={transport} projectId={project.id} activityReader={activity}
                   onOpenImpact={() => setView({ page: "impact" })}
                   onOpenGates={(session) => setView({ page: "verification", session })} />
               ) : page === "verification" && project ? (
-                <VerificationView key={project.id} transport={transport} projectId={project.id}
+                <VerificationView key={project.id} projectId={project.id} activityReader={activity}
                   focusSession={view.page === "verification" ? (view.session ?? null) : null} />
               ) : page === "auto" && project ? (
-                <AutoProgressView key={project.id} transport={transport} projectId={project.id} setup={setup} onOpen={goHome} />
+                <AutoProgressView key={project.id} transport={transport} projectId={project.id} setup={setup} activityReader={activity} onOpen={goHome} />
               ) : page === "team-workflow" ? (
                 project ? (
                   <TeamWorkflow key={`${project.id}:${c.projectRevision}:${agentStatusKey}`}
@@ -663,7 +666,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
       <ToastStack toasts={c.toasts} onDismiss={c.dismissToast} />
     </div>
     {lifecycle ? (
-      <DesktopLifecycle controller={c} setup={setup} transport={transport} native={lifecycle}
+      <DesktopLifecycle controller={c} setup={setup} transport={transport} native={lifecycle} activityReader={activity}
         projectName={project ? projectName(project) : null} onObscureChange={setObscured} />
     ) : null}
     </>

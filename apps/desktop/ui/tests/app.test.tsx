@@ -102,6 +102,27 @@ describe("startup notices from app_info", () => {
 });
 
 describe("project open", () => {
+  it("shows the restored project when native restore finishes before the scan listener is installed", async () => {
+    const t = createFakeTransport();
+    const installListener = deferred<void>();
+    let restored: ProjectDto | null = null;
+    t.override.projectCurrent = async () => restored;
+    const listen = t.onScanChanged;
+    t.onScanChanged = async (handler) => {
+      await installListener.promise;
+      return listen(handler);
+    };
+    await mount(<App transport={t} initialPage="explore" />);
+    expect(document.querySelector(".project-name")?.textContent).toBe("No project open");
+    await emit(() => {
+      restored = sampleProject;
+      t.emitScan({ scope: "all", keys: [] });
+      installListener.resolve();
+    });
+    expect(document.querySelector(".project-name")?.textContent).toBe("app");
+    expect(t.calls).not.toContain("project_open_dialog");
+  });
+
   it("shows the opened project, keeps state when the picker is cancelled", async () => {
     const t = createFakeTransport();
     // Home shows the project in its own heading; the project card belongs to the other pages.

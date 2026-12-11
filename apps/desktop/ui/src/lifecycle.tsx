@@ -1,5 +1,5 @@
 // 한국어: 켜지는 화면·꺼지는 화면·종료 확인 — Fable 시안의 사진 세 층 구성을 실제 상태와 함께 그린다.
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useI18n, type Locale } from "./i18n";
 import scene from "./assets/lifecycle/s1-scene.webp";
 import mid from "./assets/lifecycle/s1-mid.webp";
@@ -17,10 +17,9 @@ export type LifecycleActivity = {
   attention?: number;
 };
 
-export type LifecycleQuitState = {
-  writing: boolean | null;
+export type LifecycleQuitDetails = {
   activity: LifecycleActivity | null;
-  nextProject?: string | null;
+  nextProject: string | null;
 };
 
 export type LifecycleProps = {
@@ -31,7 +30,8 @@ export type LifecycleProps = {
   preparation: string | null;
   activity: LifecycleActivity | null;
   onCloseRequest?: (listener: () => void) => Promise<() => void>;
-  loadQuitState?: () => Promise<LifecycleQuitState>;
+  readQuitDetails?: () => Promise<LifecycleQuitDetails>;
+  isWriting?: () => Promise<boolean>;
   closeApp?: () => Promise<void>;
   onObscureChange?: (obscured: boolean) => void;
 };
@@ -39,32 +39,10 @@ export type LifecycleProps = {
 /** The supplied wordmark file as it is; only its label is taken off because the paragraph around it carries the name. */
 const WORDMARK = wordmarkSource.replace(' role="img" aria-label="oah"', ' aria-hidden="true" focusable="false"');
 
-// ── Timing, taken from the mock's photo look (preview/app.js launchPhoto / quitPhoto) ──
-/** When each startup line is reached, in ms. */
-const MARKS = [1300, 1850, 2400, 2950] as const;
-/** Seconds: the pose just before the camera passes through the round window; startup waits here until boot ends. */
-const HOLD = 3.4;
-const LAUNCH_END = 4.95;
-const FADE_MS = 470;
-const QUIT_END = 7.5;
-const FAREWELL_TEXT_AT = 1500;
-/** Startup never covers the app longer than this, even when native start-up never answers. */
-const STALL_MS = 12000;
-/** Reduced motion: the still frame stays at least this long, so it reads as a frame and not a flash. */
-const STILL_MIN_MS = 1200;
-const STILL_QUIT_MS = 1500;
+const STARTUP_LIMIT_MS = 900;
+const STARTUP_FADE_MS = 180;
+const FAREWELL_MS = 450;
 const QUIT_POLL_MS = 1500;
-const IMAGE_WAIT_MS = 2500;
-
-const clamp = (v: number, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const smooth = (a: number, b: number, v: number) => {
-  const p = clamp((v - a) / (b - a));
-  return p * p * (3 - 2 * p);
-};
-const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-/** The round window's diameter as a share of the frame height. */
-const CIRCLE = 0.5059;
 
 type Strings = {
   verSub: string;
@@ -263,135 +241,17 @@ function useLatest<T>(value: T): RefObject<T> {
   return ref;
 }
 
-/** Whether all three photo layers decoded; `null` while waiting. A missing layer falls back to the plain dark look. */
-function useLayersReady(): boolean | null {
-  const [ready, setReady] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    const load = (src: string) =>
-      new Promise<void>((resolve, reject) => {
-        const image = new Image();
-        image.onload = () => {
-          if (typeof image.decode === "function") image.decode().then(resolve, resolve);
-          else resolve();
-        };
-        image.onerror = () => reject(new Error("layer"));
-        image.src = src;
-      });
-    const wait = window.setTimeout(() => live && setReady((now) => (now === null ? true : now)), IMAGE_WAIT_MS);
-    Promise.all([load(scene), load(mid), load(near)]).then(
-      () => live && setReady(true),
-      () => live && setReady(false),
-    );
-    return () => {
-      live = false;
-      window.clearTimeout(wait);
-    };
-  }, []);
-  return ready;
-}
-
-// ── The photo stage: background (scene) · ring of letters · copy · desk (mid) · near props, then dim and lamp ──
-
-type StageRefs = {
-  root: RefObject<HTMLDivElement | null>;
-  frame: RefObject<HTMLDivElement | null>;
-  slot: RefObject<HTMLDivElement | null>;
-  mid: RefObject<HTMLImageElement | null>;
-  near: RefObject<HTMLImageElement | null>;
-  dim: RefObject<HTMLDivElement | null>;
-  lamp: RefObject<HTMLSpanElement | null>;
-};
-
-type Stage = {
-  refs: StageRefs;
-  /** zoom of the whole frame, e = how far through the window (0..1), dim and lamp opacity. */
-  pose: (zoom: number, e: number, dim: number, lamp: number) => void;
-  /** The zoom at which the window fills the screen. */
-  throughZoom: () => number;
-};
-
-function useStage(reduced: boolean): Stage {
-  const refs: StageRefs = {
-    root: useRef<HTMLDivElement>(null),
-    frame: useRef<HTMLDivElement>(null),
-    slot: useRef<HTMLDivElement>(null),
-    mid: useRef<HTMLImageElement>(null),
-    near: useRef<HTMLImageElement>(null),
-    dim: useRef<HTMLDivElement>(null),
-    lamp: useRef<HTMLSpanElement>(null),
-  };
-  // Transient values live in refs: they change every frame and never need a render.
-  const pointer = useRef({ px: 0, py: 0, tx: 0, ty: 0 });
-  const size = useRef({ w: 1, h: 1, d: 1 });
-
-  const layout = useCallback(() => {
-    const root = refs.root.current;
-    const frame = refs.frame.current;
-    if (!root || !frame) return;
-    const w = root.clientWidth || window.innerWidth;
-    const h = root.clientHeight || window.innerHeight;
-    const fw = Math.max(w, (h * 16) / 9) * 1.08;
-    const fh = (fw * 9) / 16;
-    size.current = { w, h, d: fh * CIRCLE };
-    frame.style.width = fw + "px";
-    frame.style.height = fh + "px";
-    frame.style.left = (w - fw) / 2 + "px";
-    frame.style.top = (h - fh) / 2 + "px";
-    frame.style.setProperty("--lc-d", size.current.d.toFixed(1) + "px");
-  }, []);
-
-  useLayoutEffect(() => {
-    layout();
-    window.addEventListener("resize", layout);
-    return () => window.removeEventListener("resize", layout);
-  }, [layout]);
-
-  useEffect(() => {
-    if (reduced) return;
-    const move = (event: PointerEvent) => {
-      pointer.current.tx = (event.clientX / window.innerWidth) * 2 - 1;
-      pointer.current.ty = (event.clientY / window.innerHeight) * 2 - 1;
-    };
-    window.addEventListener("pointermove", move, { passive: true });
-    return () => window.removeEventListener("pointermove", move);
-  }, [reduced]);
-
-  const pose = useCallback((zoom: number, e: number, dim: number, lamp: number) => {
-    const p = pointer.current;
-    p.px += (p.tx - p.px) * 0.06;
-    p.py += (p.ty - p.py) * 0.06;
-    const { frame, mid: midLayer, near: nearLayer, slot, dim: dimLayer, lamp: lampDot } = refs;
-    if (frame.current) frame.current.style.transform = "translate(" + (-p.px * 7).toFixed(1) + "px," + (-p.py * 5).toFixed(1) + "px) scale(" + zoom.toFixed(4) + ")";
-    if (midLayer.current) midLayer.current.style.transform = "translate(" + ((p.px * 12) / zoom).toFixed(1) + "px," + ((p.py * 6) / zoom).toFixed(1) + "px) scale(" + lerp(1, 1.4, e).toFixed(3) + ")";
-    if (nearLayer.current) {
-      nearLayer.current.style.transform = "translate(" + ((p.px * 34) / zoom).toFixed(1) + "px," + ((p.py * 20) / zoom).toFixed(1) + "px) scale(" + lerp(1, 2.6, e).toFixed(3) + ")";
-      nearLayer.current.style.opacity = (1 - smooth(0, 0.5, e)).toFixed(3);
-    }
-    if (slot.current) slot.current.style.opacity = (1 - smooth(0, 0.3, e)).toFixed(3);
-    if (dimLayer.current) dimLayer.current.style.opacity = dim.toFixed(3);
-    if (lampDot.current) lampDot.current.style.opacity = lamp.toFixed(3);
-  }, []);
-
-  const throughZoom = useCallback(() => (1.1 * Math.hypot(size.current.w, size.current.h)) / size.current.d, []);
-
-  const stable = useRef<Stage | null>(null);
-  if (!stable.current) stable.current = { refs, pose, throughZoom };
-  return stable.current;
-}
-
 const RING_TEXT = "OPEN AGENT HARNESS · ".repeat(7);
 const RING_TEXT_OUTER = "OPEN AGENT HARNESS · ".repeat(8);
 
-function PhotoStage({ stage, photo, children }: { stage: Stage; photo: boolean; children: ReactNode }) {
+function PhotoStage({ onError, children }: { onError: () => void; children: ReactNode }) {
   const id = useId();
   const inner = "lc-r1" + id;
   const outer = "lc-r2" + id;
-  const { refs } = stage;
   return (
-    <div className="lc-pstage" hidden={!photo}>
-      <div className="lc-pframe" ref={refs.frame}>
-        <img className="lc-pl" src={scene} alt="" draggable={false} />
+    <div className="lc-pstage">
+      <div className="lc-pframe">
+        <img className="lc-pl" src={scene} alt="" draggable={false} onError={onError} />
         <svg className="lc-pl lc-ring" viewBox="0 0 1600 900" aria-hidden="true">
           <defs>
             <path id={inner} d="M799.4 164.3a288 288 0 1 1-.01 0" />
@@ -408,13 +268,12 @@ function PhotoStage({ stage, photo, children }: { stage: Stage; photo: boolean; 
             </text>
           </g>
         </svg>
-        <div className="lc-pslot" ref={refs.slot}>
+        <div className="lc-pslot">
           {children}
         </div>
-        <img className="lc-pl" ref={refs.mid} src={mid} alt="" draggable={false} />
-        <img className="lc-pl" ref={refs.near} src={near} alt="" draggable={false} />
-        <div className="lc-pdim" ref={refs.dim} />
-        <span className="lc-plamp" ref={refs.lamp} />
+        <img className="lc-pl" src={mid} alt="" draggable={false} onError={onError} />
+        <img className="lc-pl" src={near} alt="" draggable={false} onError={onError} />
+        <span className="lc-plamp" />
       </div>
     </div>
   );
@@ -426,30 +285,27 @@ type LineState = "" | "run" | "done" | "none";
 
 type Line = { label: string; value: string | null; state: LineState; num?: boolean; raw?: boolean };
 
-function startupLines(props: LifecycleProps, s: Strings, reached: number, stalled: boolean): Line[] {
-  // A line that is reached shows its recorded result when it is known. Missing state is never shown as known:
-  // while booting it reads; once boot ended (or stalled) it says it was not read.
+function startupLines(props: LifecycleProps, s: Strings, stalled: boolean): Line[] {
   const missing = props.boot ? (stalled ? s.notYet : s.reading) : s.unavailable;
   const settled = !props.boot || stalled;
-  const line = (index: number, label: string, value: string | null, extra: Partial<Line> = {}, known = value !== null): Line => {
-    if (index >= reached) return { label, value: null, state: "" };
-    if (known) return { label, value, state: "done", ...extra };
+  const line = (label: string, value: string | null, extra: Partial<Line> = {}): Line => {
+    if (value !== null) return { label, value, state: "done", ...extra };
     return { label, value: missing, state: settled ? "none" : "run" };
   };
   const { agents, project, activity, preparation } = props;
   const projectValue = project ? (project.restored ? project.name : s.notReopened(project.name)) : props.boot ? null : s.noProject;
   return [
-    line(0, s.lines[0], agents ? agents.installed + " / " + agents.total : null, { num: true }),
-    line(1, s.lines[1], projectValue, { raw: project !== null }),
-    line(2, s.lines[2], preparation, { raw: true }),
-    line(3, s.lines[3], activity ? s.activity(activity) : null, { num: true }),
+    line(s.lines[0], agents ? agents.installed + " / " + agents.total : null, { num: true }),
+    line(s.lines[1], projectValue, { raw: project !== null }),
+    line(s.lines[2], preparation, { raw: true }),
+    line(s.lines[3], activity ? s.activity(activity) : null, { num: true }),
   ];
 }
 
-function StartupCopy({ lines, version, s, draw }: { lines: Line[]; version: string | null; s: Strings; draw: boolean }) {
+function StartupCopy({ lines, version, s }: { lines: Line[]; version: string | null; s: Strings }) {
   const done = lines.filter((line) => line.state === "done" || line.state === "none").length;
   return (
-    <div className="lc-mid" data-draw={draw ? "" : undefined} role="status" aria-label={s.starting}>
+    <div className="lc-mid" role="status" aria-label={s.starting}>
       <p className="lc-word" translate="no">
         <span className="lc-wm" dangerouslySetInnerHTML={{ __html: WORDMARK }} />
         <span className="lc-sr">Open Agent Harness</span>
@@ -459,7 +315,7 @@ function StartupCopy({ lines, version, s, draw }: { lines: Line[]; version: stri
         <span className="lc-ver-sub">{s.verSub}</span>
       </p>
       <div className="lc-bar" aria-hidden="true">
-        <span style={{ "--lc-p": clamp(done / lines.length) } as CSSProperties} />
+        <span style={{ "--lc-p": done / lines.length } as CSSProperties} />
       </div>
       <ul className="lc-lines">
         {lines.map((line) => (
@@ -480,103 +336,27 @@ function StartupCopy({ lines, version, s, draw }: { lines: Line[]; version: stri
 }
 
 function Startup({ props, s, reduced, onDone }: { props: LifecycleProps; s: Strings; reduced: boolean; onDone: () => void }) {
-  const stage = useStage(reduced);
-  const layers = useLayersReady();
-  const photo = layers !== false;
-  const [reached, setReached] = useState(reduced ? MARKS.length : 0);
+  const [photo, setPhoto] = useState(true);
   const [stalled, setStalled] = useState(false);
-  const [leaving, setLeaving] = useState(false);
   const [skipped, setSkipped] = useState(false);
-  const ready = !props.boot || stalled || skipped;
-  const readyRef = useLatest(ready);
+  const leaving = !props.boot || stalled || skipped;
   const doneRef = useLatest(onDone);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setStalled(true), STALL_MS);
+    const timer = window.setTimeout(() => setStalled(true), STARTUP_LIMIT_MS);
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Skip leaves at once, without waiting for the camera.
   useEffect(() => {
-    if (!skipped) return;
-    setLeaving(true);
-    const timer = window.setTimeout(() => doneRef.current(), reduced ? 0 : 260);
+    if (!leaving) return;
+    const timer = window.setTimeout(() => doneRef.current(), reduced ? 0 : STARTUP_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [skipped, reduced, doneRef]);
+  }, [leaving, reduced, doneRef]);
 
-  // Reduced motion: one still frame, every line reached, gone soon after boot ends.
-  useEffect(() => {
-    if (reduced && layers !== null) stage.pose(1, 0, 0, 1);
-  }, [reduced, layers, stage]);
-  useEffect(() => {
-    if (!reduced || skipped) return;
-    setReached(MARKS.length);
-    let shownLongEnough = false;
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      doneRef.current();
-    };
-    const min = window.setTimeout(() => {
-      shownLongEnough = true;
-      if (readyRef.current) finish();
-    }, STILL_MIN_MS);
-    const poll = window.setInterval(() => {
-      if (shownLongEnough && readyRef.current) finish();
-    }, 100);
-    return () => {
-      window.clearTimeout(min);
-      window.clearInterval(poll);
-    };
-  }, [reduced, skipped, readyRef, doneRef]);
-
-  // Full motion: the mock's camera, on a clock that pauses at the window until boot ends.
-  useEffect(() => {
-    if (reduced || skipped || layers === null) return;
-    const zoomThrough = stage.throughZoom();
-    let t = 0;
-    let last = performance.now();
-    let raf = 0;
-    let fade = 0;
-    let reachedNow = 0;
-    const at = (time: number) => {
-      const lights = smooth(0.25, 1.3, time);
-      const settle = 1 - Math.pow(1 - clamp(time / 3.3), 3);
-      const e = ease(clamp((time - HOLD) / 1.5));
-      stage.pose(lerp(1.07, 1, settle) * Math.pow(zoomThrough, e), e, 0.94 * (1 - lights), 1 - smooth(0.7, 1, e));
-    };
-    const frame = (now: number) => {
-      const dt = Math.min((now - last) / 1000, 0.1);
-      last = now;
-      t = readyRef.current ? t + dt : Math.min(t + dt, HOLD);
-      if (photo) at(t);
-      const count = MARKS.filter((mark) => mark / 1000 <= t).length;
-      if (count !== reachedNow) {
-        reachedNow = count;
-        setReached(count);
-      }
-      if (t < LAUNCH_END) {
-        raf = requestAnimationFrame(frame);
-      } else {
-        setLeaving(true);
-        fade = window.setTimeout(() => doneRef.current(), FADE_MS);
-      }
-    };
-    raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.clearTimeout(fade);
-    };
-  }, [reduced, skipped, layers, photo, stage, readyRef, doneRef]);
-
-  const lines = startupLines(props, s, reached, stalled);
+  const copy = <StartupCopy lines={startupLines(props, s, stalled)} version={props.version} s={s} />;
   return (
-    <div className="lc-boot" ref={stage.refs.root} data-look={photo ? "photo" : undefined} data-leaving={leaving ? "" : undefined} data-skipped={skipped ? "" : undefined}>
-      <PhotoStage stage={stage} photo={photo}>
-        {photo ? <StartupCopy lines={lines} version={props.version} s={s} draw={!reduced} /> : null}
-      </PhotoStage>
-      {photo ? null : <StartupCopy lines={lines} version={props.version} s={s} draw={!reduced} />}
+    <div className="lc-boot" data-look={photo ? "photo" : undefined} data-leaving={leaving ? "" : undefined}>
+      {photo ? <PhotoStage onError={() => setPhoto(false)}>{copy}</PhotoStage> : copy}
       <button type="button" className="lc-btn lc-skip" onClick={() => setSkipped(true)} disabled={leaving}>
         {s.skip}
       </button>
@@ -623,7 +403,7 @@ type Row = { icon: keyof typeof ICON_PATHS; title: string; body: string; seals: 
 
 type QuitView =
   | { status: "loading" }
-  | { status: "ready"; writing: boolean | null; activity: LifecycleActivity | null; nextProject: string | null };
+  | { status: "ready"; writing: boolean | null; details: LifecycleQuitDetails | null };
 
 function quitRows(view: QuitView, s: Strings): Row[] {
   if (view.status === "loading") {
@@ -633,7 +413,7 @@ function quitRows(view: QuitView, s: Strings): Row[] {
     ];
   }
   const rows: Row[] = [];
-  const a = view.activity;
+  const a = view.details?.activity;
   if (a) {
     rows.push(
       a.active > 0
@@ -652,6 +432,8 @@ function quitRows(view: QuitView, s: Strings): Row[] {
     } else {
       rows.push({ icon: "clipboard", title: s.checksOff, body: s.checksOffBody, seals: [{ kind: "ok", text: s.seal.safe }] });
     }
+  } else if (view.details === null) {
+    rows.push({ icon: "lock", title: s.activityLoading, body: s.activityUnknownBody, seals: [{ kind: "idle", text: s.seal.reading }] });
   } else {
     rows.push({ icon: "lock", title: s.activityUnknown, body: s.activityUnknownBody, seals: [{ kind: "idle", text: s.seal.unknown }] });
   }
@@ -762,56 +544,16 @@ function QuitSheet({ view, s, note, onCancel, onConfirm }: { view: QuitView; s: 
 // ── Leave: the farewell ──
 
 function Farewell({ s, version, text, reduced, onEnd }: { s: Strings; version: string | null; text: string; reduced: boolean; onEnd: () => void }) {
-  const stage = useStage(reduced);
-  const layers = useLayersReady();
-  const photo = layers !== false;
-  const [shown, setShown] = useState(false);
-  const [visible, setVisible] = useState(reduced);
+  const [photo, setPhoto] = useState(true);
   const endRef = useLatest(onEnd);
 
   useEffect(() => {
-    if (!reduced) return;
-    setShown(true);
-    setVisible(true);
-    const timer = window.setTimeout(() => endRef.current(), STILL_QUIT_MS);
+    const timer = window.setTimeout(() => endRef.current(), reduced ? 0 : FAREWELL_MS);
     return () => window.clearTimeout(timer);
   }, [reduced, endRef]);
-  useEffect(() => {
-    if (layers === null) return;
-    if (reduced) {
-      stage.pose(1, 0, 0, 1);
-      return;
-    }
-    const zoomThrough = stage.throughZoom();
-    const at = (t: number) => {
-      const e = 1 - ease(clamp((t - 0.25) / 1.9));
-      stage.pose(Math.pow(zoomThrough, e) * lerp(1, 1.05, smooth(2.2, 7, t)), e, 0.96 * smooth(4.6, 6, t), smooth(0.6, 1.6, t) * (1 - smooth(6.6, 7.4, t)));
-    };
-    if (photo) at(0);
-    const show = requestAnimationFrame(() => setVisible(true));
-    const reveal = window.setTimeout(() => setShown(true), FAREWELL_TEXT_AT);
-    const t0 = performance.now();
-    let raf = 0;
-    let ended = false;
-    const frame = (now: number) => {
-      const t = (now - t0) / 1000;
-      if (photo) at(t);
-      if (t < QUIT_END) raf = requestAnimationFrame(frame);
-      else if (!ended) {
-        ended = true;
-        endRef.current();
-      }
-    };
-    raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(show);
-      cancelAnimationFrame(raf);
-      window.clearTimeout(reveal);
-    };
-  }, [layers, photo, reduced, stage, endRef]);
 
   const copy = (
-    <div className="lc-mid lc-farewell" data-on={shown ? "" : undefined} role="status">
+    <div className="lc-mid lc-farewell" role="status">
       <img src={appIcon} alt="" width={64} height={64} />
       <h2 className="lc-bye">{s.bye}</h2>
       <p>{text}</p>
@@ -821,11 +563,8 @@ function Farewell({ s, version, text, reduced, onEnd }: { s: Strings; version: s
     </div>
   );
   return (
-    <div className="lc-boot lc-quit" ref={stage.refs.root} data-look={photo ? "photo" : undefined} data-visible={visible ? "" : undefined}>
-      <PhotoStage stage={stage} photo={photo}>
-        {photo ? copy : null}
-      </PhotoStage>
-      {photo ? null : copy}
+    <div className="lc-boot lc-quit" data-look={photo ? "photo" : undefined}>
+      {photo ? <PhotoStage onError={() => setPhoto(false)}>{copy}</PhotoStage> : copy}
     </div>
   );
 }
@@ -883,29 +622,25 @@ export function Lifecycle(props: LifecycleProps) {
     if (phase !== "ask") return;
     let live = true;
     let timer = 0;
-    let wasWriting = false;
-    const read = async () => {
-      const load = propsRef.current.loadQuitState;
-      let next: QuitView;
-      if (!load) {
-        const activity = propsRef.current.activity;
-        next = { status: "ready", writing: null, activity, nextProject: null };
-      } else {
-        try {
-          const state = await load();
-          next = { status: "ready", writing: state.writing, activity: state.activity, nextProject: state.nextProject ?? null };
-        } catch {
-          next = { status: "ready", writing: null, activity: null, nextProject: null };
-        }
-      }
-      if (!live) return;
-      setView(next);
-      const writing = next.status === "ready" && next.writing === true;
-      if (wasWriting && next.writing === false) setNote(STRINGS[localeRef.current].writeDone);
-      wasWriting = writing;
-      if (writing) timer = window.setTimeout(read, QUIT_POLL_MS);
+    const { isWriting, readQuitDetails, activity } = propsRef.current;
+    let details: LifecycleQuitDetails | null = readQuitDetails ? null : { activity, nextProject: null };
+    let writing: boolean | null | undefined;
+    const publish = () => {
+      if (live && writing !== undefined) setView({ status: "ready", writing, details });
     };
-    void read();
+    const checkWriting = async () => {
+      const next = await (isWriting?.().catch(() => null) ?? null);
+      if (!live) return;
+      if (writing === true && next === false) setNote(STRINGS[localeRef.current].writeDone);
+      writing = next;
+      publish();
+      if (writing) timer = window.setTimeout(checkWriting, QUIT_POLL_MS);
+    };
+    void checkWriting();
+    void readQuitDetails?.().then(
+      (result) => { details = result; publish(); },
+      () => { details = { activity: null, nextProject: null }; publish(); },
+    );
     return () => {
       live = false;
       window.clearTimeout(timer);
@@ -954,9 +689,10 @@ export function Lifecycle(props: LifecycleProps) {
   };
 
   const farewellText = (() => {
-    const a = view.status === "ready" ? view.activity : props.activity;
+    const details = view.status === "ready" ? view.details : null;
+    const a = details?.activity;
     const parts: string[] = [];
-    if (view.status === "ready" && view.nextProject) parts.push(s.byeNext(view.nextProject));
+    if (details?.nextProject) parts.push(s.byeNext(details.nextProject));
     if (a && a.active > 0) parts.push(s.byeActive(a.active));
     if (parts.length === 0) parts.push(s.byeGeneric);
     return parts.join(" ");

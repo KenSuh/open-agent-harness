@@ -2,8 +2,9 @@
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, type Locale } from "../src/i18n";
-import { Lifecycle, type LifecycleProps, type LifecycleQuitState } from "../src/lifecycle";
+import { Lifecycle, type LifecycleProps, type LifecycleQuitDetails } from "../src/lifecycle";
 import { button, byText, click, emit, flush, mount, unmount } from "./support/dom";
+import { deferred } from "./support/fakeTransport";
 
 function reduceMotion(reduce: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -69,7 +70,7 @@ afterEach(async () => {
 
 it("shows only the recorded startup results and leaves after boot ends", async () => {
   await mount(view({}));
-  await advance(2600);
+  await advance(300);
   expect(document.querySelector(".lc-boot")).not.toBeNull();
   expect(lines()).toEqual([
     ["run", "Check agentsReading…"],
@@ -87,20 +88,18 @@ it("shows only the recorded startup results and leaves after boot ends", async (
       activity: { active: 2, running: 1, failed: 0, pending: 1, landing: 1 },
     }),
   );
-  await advance(300);
   expect(lines()).toEqual([
     ["done", "Check agents5 / 7"],
     ["done", "Reopen projectrepo-a"],
     ["done", "Read preparationWiki · Impact Map"],
     ["done", "Read work and checks2 · 3 left"],
   ]);
-  await advance(1200);
+  await advance(20);
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
 it("does not pretend missing state is known once boot ends or stalls", async () => {
   await mount(view({ boot: false, agents: { installed: 3, total: 7 } }));
-  await advance(300);
   expect(lines()).toEqual([
     ["done", "Check agents3 / 7"],
     ["done", "Reopen projectNone"],
@@ -109,14 +108,14 @@ it("does not pretend missing state is known once boot ends or stalls", async () 
   ]);
   await unmount();
   await mount(view({}));
-  await advance(12100);
+  await advance(1100);
   // Still booting after the bound: the startup screen gives way and says the state was not read yet.
   expect(document.querySelector(".lc-boot")).toBeNull();
 });
 
 it("can be skipped from the keyboard without waiting for boot", async () => {
   await mount(view({}));
-  await advance(2600);
+  await advance(300);
   await click(button("Skip"));
   await advance(10);
   expect(document.querySelector(".lc-boot")).toBeNull();
@@ -124,9 +123,9 @@ it("can be skipped from the keyboard without waiting for boot", async () => {
 
 it("opens a keyboard modal on a native close request and restores focus on cancel", async () => {
   const events = closeEvents();
-  const loadQuitState = vi.fn(async (): Promise<LifecycleQuitState> => ({ writing: false, activity: { active: 2, running: 1, failed: 0, pending: 1, landing: 1 } }));
+  const readQuitDetails = async (): Promise<LifecycleQuitDetails> => ({ activity: { active: 2, running: 1, failed: 0, pending: 1, landing: 1 }, nextProject: null });
   const closeApp = vi.fn(async () => undefined);
-  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, loadQuitState, closeApp }));
+  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, readQuitDetails, isWriting: async () => false, closeApp }));
   await advance(3000);
   const opener = document.getElementById("opener") as HTMLButtonElement;
   opener.focus();
@@ -160,9 +159,10 @@ it("opens a keyboard modal on a native close request and restores focus on cance
 it("keeps the session open during an in-app write and offers a safe exit after it", async () => {
   const events = closeEvents();
   let writing = true;
-  const loadQuitState = vi.fn(async (): Promise<LifecycleQuitState> => ({ writing, activity: { active: 0, running: 0, failed: 0, pending: 0, landing: 0 } }));
+  const details = deferred<LifecycleQuitDetails>();
+  const readQuitDetails = vi.fn(() => details.promise);
   const closeApp = vi.fn(async () => undefined);
-  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, loadQuitState, closeApp }, "ko"));
+  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, readQuitDetails, isWriting: async () => writing, closeApp }, "ko"));
   await advance(3000);
   await emit(() => events.state.listener?.());
   await flush();
@@ -177,16 +177,21 @@ it("keeps the session open during an in-app write and offers a safe exit after i
   expect(byText("p", "쓰기가 끝났습니다. 이제 안전하게 종료할 수 있습니다.")).not.toBeNull();
   const quit = button("OAH 종료");
   expect(quit.disabled).toBe(false);
+  expect(readQuitDetails).toHaveBeenCalledTimes(1);
   await click(quit);
   expect(document.querySelector(".lc-farewell")).not.toBeNull();
   expect(byText("h2", "오늘 작업을 닫았습니다")).not.toBeNull();
-  await advance(1600);
+  await advance(500);
   expect(closeApp).toHaveBeenCalledTimes(1);
 });
 
 it("shows unavailable state when the quit state cannot be read, and works without native callbacks", async () => {
   const events = closeEvents();
-  await mount(view({ boot: false, onCloseRequest: events.onCloseRequest, loadQuitState: async () => Promise.reject(new Error("no")) }));
+  await mount(view({
+    boot: false, onCloseRequest: events.onCloseRequest,
+    readQuitDetails: async () => Promise.reject(new Error("no")),
+    isWriting: async () => Promise.reject(new Error("no")),
+  }));
   await advance(3000);
   await emit(() => events.state.listener?.());
   await flush();

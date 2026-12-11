@@ -4,7 +4,8 @@ import type { AgentStatusDto, ErrorDto, ProjectDto, RulesStateDto } from "./cont
 import { FeatureArt, type Feature } from "./brand";
 import { Icon, type IconName } from "./icons";
 import { LeadCard, PageHead, Seal, Track, type SealTone, type TrackStep } from "./page-head";
-import { summary, useActivitySnapshot } from "./project-activity";
+import { ActivityRefreshing, summary, useActivitySnapshot } from "./project-activity";
+import type { ActivityReader } from "./activity-reader";
 import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import type { RecentProjectDto } from "./projectActivity";
 import { overallOf, projectNameOf, type Preparation, type ProjectSetup } from "./projectSetup";
@@ -327,17 +328,18 @@ function Crumb0() {
  * Next Step: the open project's single next action, how first setup stands, each preparation step with its own
  * action, and the work in progress read from the project's leases and gates. It starts nothing by itself.
  */
-export function NextStep({ transport, project, agents, setup, onOpen }: {
+export function NextStep({ transport, project, agents, setup, activityReader, onOpen }: {
   transport: Transport;
   project: ProjectDto;
   agents: Load<AgentStatusDto[]>;
   setup: ProjectSetup;
+  activityReader: ActivityReader;
   onOpen: (target: HomeTarget) => void;
 }) {
   const t = useT();
   const steps = useSteps(transport, project, agents, setup, onOpen)!;
   const prep = usePreparation(setup, project.id);
-  const [activity] = useActivitySnapshot(transport, project.id);
+  const [activity] = useActivitySnapshot(activityReader);
   const next = steps.find((step) => step.action !== null && (step.tone === "attention" || step.tone === "waiting")) ?? null;
   const overall = overallOf(prep);
   const allDone = next === null && steps.every((step) => step.tone === "done" || step.tone === "unavailable");
@@ -382,6 +384,7 @@ export function NextStep({ transport, project, agents, setup, onOpen }: {
       </section>
       <section className="sect" aria-labelledby="home-progress-title">
         <h2 id="home-progress-title">{t("In progress in this project")}</h2>
+        <ActivityRefreshing read={activity} />
         <ul className="ledger home-progress">
           <li data-progress="working">
             <FeatureArt feature="lease" size={30} />

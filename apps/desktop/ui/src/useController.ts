@@ -250,7 +250,6 @@ export function useController(transport: Transport) {
   useEffect(() => {
     loadInfo();
     loadSettings();
-    readProject();
     // A reloaded webview shows tasks that are still running (C4 tasks_list) and joins the
     // running refresh so this webview receives its remaining events, including the terminal one.
     transport.tasksList().then(
@@ -262,7 +261,7 @@ export function useController(transport: Transport) {
       },
       (error) => toastError(toErrorDto(error)),
     );
-  }, [transport, loadInfo, loadSettings, readProject, toastError, followRefresh]);
+  }, [transport, loadInfo, loadSettings, toastError, followRefresh]);
 
   useEffect(() => {
     let disposed = false;
@@ -278,12 +277,15 @@ export function useController(transport: Transport) {
         pushToast({ level: notice.level === "warning" ? "warning" : "info", text: notice.message, hint: notice.hint });
       }),
     );
-    keep(
+    void keep(
       transport.onScanChanged(() => {
         // Invalidation signal only: answer by calling a read command.
         readProject();
       }),
-    );
+    ).then(() => {
+      // A native restore can finish before the webview subscribes. Read after installing the listener.
+      if (!disposed) readProject();
+    });
     return () => {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());

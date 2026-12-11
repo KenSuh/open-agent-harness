@@ -21,13 +21,14 @@ import {
 import { overallOf, type Overall, type ProjectSetup } from "./projectSetup";
 import { usePreparation } from "./project-setup";
 import { toErrorDto, type Transport } from "./transport/types";
+import type { ActivityReader } from "./activity-reader";
 
 /** After this long a read still in progress says so, and stays cancellable by leaving the page. */
 const SLOW_MS = 4000;
 
 type Read<T> =
   | { readonly phase: "loading"; readonly slow: boolean }
-  | { readonly phase: "ready"; readonly value: T }
+  | { readonly phase: "ready"; readonly value: T; readonly refreshing?: boolean }
   | { readonly phase: "error"; readonly error: ErrorDto };
 
 const changedProject = (): ErrorDto => ({
@@ -40,8 +41,12 @@ const changedProject = (): ErrorDto => ({
  * One fenced read: it starts when `key` changes, says when it is slow, and keeps only the newest answer that passes
  * `accept`. Leaving the page or changing the key drops any answer still on its way.
  */
-function useFencedRead<T>(key: string | null, read: () => Promise<T>, accept: (value: T) => boolean): [Read<T>, () => void] {
-  const [state, setState] = useState<{ key: string | null; read: Read<T> }>({ key, read: { phase: "loading", slow: false } });
+function useFencedRead<T>(key: string | ActivityReader | null, read: (force: boolean) => Promise<T>, accept: (value: T) => boolean, previous?: () => T | undefined): [Read<T>, () => void] {
+  const startingRead = (): Read<T> => {
+    const value = previous?.();
+    return value === undefined ? { phase: "loading", slow: false } : { phase: "ready", value, refreshing: true };
+  };
+  const [state, setState] = useState(() => ({ key, read: startingRead() }));
   const ticket = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const readRef = useRef(read);
@@ -52,11 +57,11 @@ function useFencedRead<T>(key: string | null, read: () => Promise<T>, accept: (v
   useEffect(() => {
     if (key === null) return;
     const mine = ++ticket.current;
-    setState({ key, read: { phase: "loading", slow: false } });
+    setState({ key, read: startingRead() });
     const timer = window.setTimeout(() => {
       if (mine === ticket.current) setState((now) => (now.read.phase === "loading" ? { key, read: { phase: "loading", slow: true } } : now));
     }, SLOW_MS);
-    readRef.current().then(
+    readRef.current(attempt > 0).then(
       (value) => {
         if (mine !== ticket.current) return;
         setState({ key, read: acceptRef.current(value) ? { phase: "ready", value } : { phase: "error", error: changedProject() } });
@@ -73,20 +78,18 @@ function useFencedRead<T>(key: string | null, read: () => Promise<T>, accept: (v
 
   const again = useCallback(() => setAttempt((now) => now + 1), []);
   // A key that changed this render has no answer yet: what was read for the earlier key is never shown under it.
-  return [state.key === key ? state.read : { phase: "loading", slow: false }, again];
+  return [state.key === key ? state.read : startingRead(), again];
 }
 
-/** The project's bounded activity, read when a page that shows it opens and again on Check Again. */
-export function useActivitySnapshot(transport: Transport, projectId: string, revision = 0): [Read<ActivitySnapshotDto>, () => void] {
-  return useFencedRead<ActivitySnapshotDto>(
-    projectId + ":" + String(revision),
-    async () => {
-      const reply = await transport.projectActivity({ project_id: projectId, input: { kind: "snapshot" } });
-      if (reply.kind !== "snapshot") throw badReply();
-      return reply;
-    },
-    (reply) => reply.project_id === projectId,
-  );
+export function useActivitySnapshot(reader: ActivityReader): [Read<ActivitySnapshotDto>, () => void] {
+  return useFencedRead(reader, reader.read, () => true, reader.previous);
+}
+
+export function ActivityRefreshing({ read }: { read: Read<ActivitySnapshotDto> }) {
+  const t = useT();
+  return read.phase === "ready" && read.refreshing
+    ? <p className="muted" role="status">{t("Showing the last read while checking for changes…")}</p>
+    : null;
 }
 
 function formatTime(value: string, locale: Locale): string {
@@ -721,16 +724,17 @@ function WorktreeNote() {
  * Working: who is doing what in this project. One tab per lease, with its owner, scope and expiry, the overlap
  * decisions agents recorded, and the bounded first and second impact of the session's files as the design's diagram.
  */
-export function WorkingView({ transport, projectId, onOpenImpact, onOpenGates }: {
+export function WorkingView({ transport, projectId, activityReader, onOpenImpact, onOpenGates }: {
   transport: Transport;
   projectId: string;
+  activityReader: ActivityReader;
   onOpenImpact: () => void;
   onOpenGates: (sessionId: string) => void;
 }) {
   const t = useT();
   const at = useActivityText();
   const prefix = useId();
-  const [read, again] = useActivitySnapshot(transport, projectId);
+  const [read, again] = useActivitySnapshot(activityReader);
   const [chosen, setChosen] = useState<{ projectId: string; id: string } | null>(null);
   const sessions = read.phase === "ready" ? read.value.sessions : [];
   const ids = sessions.map((session) => session.id);
@@ -820,6 +824,7 @@ export function WorkingView({ transport, projectId, onOpenImpact, onOpenGates }:
       </div>
       <ActivityHead feature="lease" title={t("Who is working on what")} onCheck={again} busy={read.phase === "loading"}
         lede={t("When an agent starts work it leaves a lease on the scope it changes. See who holds what, and what that scope connects to on the Impact Map.")} />
+      <ActivityRefreshing read={read} />
       {expiredLead ? (
         <LeadCard icon="clock" tone="warn" label={t("Next step")} data={{ "data-lead": "expired" }}
           title={rich(t("The lease of {task} has expired"), { task: <span translate="no">{expiredLead.task}</span> })}
@@ -1110,12 +1115,12 @@ const VIEW_LABEL: Record<GateView, ActivityMessage> = { gate: "By gate", session
  * gathered by ledger, by the session the ledger names, or only the failures. A gate's session is shown only when the
  * ledger records one, and every row's evidence and ledger open on demand.
  */
-export function VerificationView({ transport, projectId, focusSession }: { transport: Transport; projectId: string; focusSession?: string | null }) {
+export function VerificationView({ activityReader, projectId, focusSession }: { activityReader: ActivityReader; projectId: string; focusSession?: string | null }) {
   const { locale, t } = useI18n();
   const at = useActivityText();
   const ids = useId();
   const meta = useGroupMeta();
-  const [read, again] = useActivitySnapshot(transport, projectId);
+  const [read, again] = useActivitySnapshot(activityReader);
   const [mode, setMode] = useState<GateView>(focusSession ? "session" : "gate");
   const [open, setOpen] = useState<{ projectId: string; keys: readonly string[] }>({ projectId, keys: [] });
   useEffect(() => {
@@ -1300,6 +1305,7 @@ export function VerificationView({ transport, projectId, focusSession }: { trans
     <section className="activity verification" aria-labelledby={ids + "-title"}>
       <ActivityHead feature="gates" title={t("Has the work been verified?")} onCheck={again} busy={read.phase === "loading"}
         lede={t("The evidence gates of this project, gathered by ledger, with the agent session that runs each one when the ledger records it. A ticked box without evidence does not count as passed.")} />
+      <ActivityRefreshing read={read} />
       <span id={ids + "-title"} className="visually-hidden">{t("Verification")}</span>
       {body}
     </section>
@@ -1355,17 +1361,18 @@ export type AutoTarget = "project-tools" | "team-workflow" | "working" | "verifi
  * Auto Progress: whether OAH's managed workflow is set up to follow the work, read from the real preparation, rules
  * state, leases and gates. It starts nothing; each step routes to the page that shows or changes it.
  */
-export function AutoProgressView({ transport, projectId, setup, onOpen }: {
+export function AutoProgressView({ transport, projectId, setup, activityReader, onOpen }: {
   transport: Transport;
   projectId: string;
   setup: ProjectSetup;
+  activityReader: ActivityReader;
   onOpen: (target: AutoTarget) => void;
 }) {
   const t = useT();
   const at = useActivityText();
   const prep = usePreparation(setup, projectId);
   const overall = overallOf(prep);
-  const [activity, again] = useActivitySnapshot(transport, projectId);
+  const [activity, again] = useActivitySnapshot(activityReader);
   // The rules check reads the open project; an answer that arrives after another project opened is dropped.
   const [rules, rulesAgain] = useFencedRead<RulesStateDto>(projectId, () => transport.rulesCheck(), () => true);
   const rule = rulesText(rules, t);
@@ -1394,6 +1401,7 @@ export function AutoProgressView({ transport, projectId, setup, onOpen }: {
     <section className="activity auto-progress" aria-label={t("Auto Progress")}>
       <ActivityHead title={t("Does OAH follow the work?")} onCheck={() => { again(); rulesAgain(); }} busy={activity.phase === "loading"}
         lede={t("With the managed rules applied, agents take a lease, record gates and keep the wiki and map current as they work. OAH never runs project code by itself.")} />
+      <ActivityRefreshing read={activity} />
       {rules.phase === "ready" && !rules.value.synced ? (
         <LeadCard icon="spark" tone="warn" label={t("Next step")} data={{ "data-lead": "rules" }}
           title={t("This project follows only part of the work")}

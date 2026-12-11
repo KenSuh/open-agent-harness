@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App, type Page } from "../src/App";
 import type { ActivityImpactDto, ActivitySnapshotDto, GateRow, ProjectActivityReq, SessionRow } from "../src/projectActivity";
 import type { ProjectDto } from "../src/contract";
-import { click, emit, flush, mount, press, projectButton, unmount } from "./support/dom";
+import { button, click, emit, flush, mount, press, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
 
 afterEach(async () => {
@@ -126,6 +126,31 @@ describe("Home", () => {
 });
 
 describe("Working", () => {
+  it("shares one pending snapshot across tabs and keeps the prior evidence visible during a refresh", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    const first = deferred<ActivitySnapshotDto>();
+    const refresh = deferred<ActivitySnapshotDto>();
+    let answer = first.promise;
+    t.override.projectActivity = (req) => req.input.kind === "snapshot" ? answer : Promise.resolve(impact(req));
+    await mount(<App transport={t} initialPage="working" />);
+    await rail("verification");
+    expect(kinds(t)).toEqual(["snapshot"]);
+    await emit(() => first.resolve(snapshot(sampleProject.id)));
+    expect(document.querySelector(".verification")?.textContent).toContain("Gate G1");
+
+    await rail("working");
+    await rail("verification");
+    expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(1);
+    answer = refresh.promise;
+    await click(button("Check Again"));
+    expect(kinds(t).filter((kind) => kind === "snapshot")).toHaveLength(2);
+    expect(document.querySelector(".verification")?.textContent).toContain("Gate G1");
+    expect(document.querySelector(".verification")?.textContent).toContain("Showing the last read while checking for changes");
+    await emit(() => refresh.resolve(snapshot(sampleProject.id, { gates: [gate("G5")] })));
+    expect(document.querySelector(".verification")?.textContent).toContain("Gate G5");
+    expect(document.querySelector(".verification")?.textContent).not.toContain("Gate G1");
+  });
+
   it("reads leases once and loads both hops of impact, only for the session shown", async () => {
     const t = withActivity(createFakeTransport({ project: sampleProject }));
     await mount(<App transport={t} initialPage="working" />);

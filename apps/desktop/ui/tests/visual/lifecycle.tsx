@@ -3,7 +3,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../../src/styles.css";
 import { I18nProvider } from "../../src/i18n";
-import { Lifecycle, type LifecycleProps, type LifecycleQuitState } from "../../src/lifecycle";
+import { Lifecycle, type LifecycleProps } from "../../src/lifecycle";
 
 // Every value comes from the address so that one page drives each compared state; nothing here is product data.
 const params = new URLSearchParams(window.location.search);
@@ -27,7 +27,7 @@ const fixture = {
 };
 (window as unknown as { lifecycleFixture: typeof fixture }).lifecycleFixture = fixture;
 
-const callbacks: Pick<LifecycleProps, "onCloseRequest" | "loadQuitState" | "closeApp"> =
+const callbacks: Pick<LifecycleProps, "onCloseRequest" | "readQuitDetails" | "isWriting" | "closeApp"> =
   quit === "none"
     ? {}
     : {
@@ -37,9 +37,13 @@ const callbacks: Pick<LifecycleProps, "onCloseRequest" | "loadQuitState" | "clos
             if (listener === next) listener = null;
           };
         },
-        loadQuitState: async (): Promise<LifecycleQuitState> => {
+        readQuitDetails: async () => {
           if (quit === "unavailable") throw new Error("unavailable");
-          return { writing, activity };
+          return { activity, nextProject: projectName };
+        },
+        isWriting: async () => {
+          if (quit === "unavailable") throw new Error("unavailable");
+          return writing;
         },
         closeApp: async () => {
           fixture.closed = true;
@@ -54,10 +58,10 @@ function Fixture() {
     if (data === "none") return;
     // Results arrive one by one, as native start-up would report them.
     const timers = [
-      window.setTimeout(() => setState((now) => ({ ...now, agents: { installed: 5, total: 7 } })), 600),
-      window.setTimeout(() => setState((now) => ({ ...now, project: { name: projectName, restored: true } })), 1100),
-      data === "full" ? window.setTimeout(() => setState((now) => ({ ...now, preparation: locale === "ko" ? "위키 · 영향 지도" : "Wiki · Impact Map" })), 1700) : 0,
-      data === "full" ? window.setTimeout(() => setState((now) => ({ ...now, activity })), 2200) : 0,
+      window.setTimeout(() => setState((now) => ({ ...now, agents: { installed: 5, total: 7 } })), 100),
+      window.setTimeout(() => setState((now) => ({ ...now, project: { name: projectName, restored: true } })), 200),
+      data === "full" ? window.setTimeout(() => setState((now) => ({ ...now, preparation: locale === "ko" ? "위키 · 영향 지도" : "Wiki · Impact Map" })), 300) : 0,
+      data === "full" ? window.setTimeout(() => setState((now) => ({ ...now, activity })), 400) : 0,
     ];
     return () => timers.forEach((timer) => window.clearTimeout(timer));
   }, []);
@@ -66,7 +70,17 @@ function Fixture() {
     const timer = window.setTimeout(() => setBoot(false), Number(bootParam) || 0);
     return () => window.clearTimeout(timer);
   }, []);
-  return <Lifecycle version="1.7.11" boot={boot} {...state} {...callbacks} />;
+  return (
+    <>
+      {quit !== "none" ? (
+        <div aria-label="Lifecycle test controls">
+          <button type="button" onClick={fixture.requestClose}>Request close</button>
+          {quit === "writing" ? <button type="button" onClick={fixture.finishWrite}>Finish test write</button> : null}
+        </div>
+      ) : null}
+      <Lifecycle version="1.7.11" boot={boot} {...state} {...callbacks} />
+    </>
+  );
 }
 
 document.documentElement.lang = locale;

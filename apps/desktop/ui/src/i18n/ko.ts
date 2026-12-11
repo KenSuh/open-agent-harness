@@ -1763,6 +1763,7 @@ export const ko = {
   "Ledger": "원장",
   "The ledger records no evidence for this gate.": "원장에 이 게이트의 증거가 없습니다.",
   "Reading this project's evidence gates…": "이 프로젝트의 증거 게이트를 읽는 중…",
+  "Showing the last read while checking for changes…": "최근 결과를 보여 주고 있어요. 변경 사항을 확인 중입니다.",
   "OAH has no gate ledger it can read for this project, so nothing is shown. This is not the same as no gates.": "OAH가 이 프로젝트에서 읽을 수 있는 게이트 원장이 없어 아무것도 보여 주지 않습니다. 게이트가 없다는 뜻은 아닙니다.",
   "No evidence gate is recorded in this project yet.": "이 프로젝트에 기록된 증거 게이트가 아직 없습니다.",
   "Not attributed to a session": "세션이 기록되지 않은 게이트",

@@ -33,28 +33,17 @@
 .lc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ── 켜지는 화면, 꺼지는 화면 ── */
-.lc-boot { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; overflow: hidden; background: #303646; user-select: none; transition: opacity .45s var(--lc-ease); }
+.lc-boot { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; overflow: hidden; background: #303646; user-select: none; transition: opacity .18s var(--lc-ease); }
 .lc-boot[data-look="photo"] { background: #202633; }
 .lc-boot[data-leaving] { opacity: 0; pointer-events: none; }
-.lc-boot[data-leaving][data-skipped] { transition-duration: .25s; }
-.lc-quit { opacity: 0; transition: opacity .3s var(--lc-ease); }
-.lc-quit[data-visible] { opacity: 1; }
+.lc-quit { animation: lc-farewell-in .15s var(--lc-ease) both; }
+@keyframes lc-farewell-in { from { opacity: 0; } to { opacity: 1; } }
 
 .lc-mid { position: relative; z-index: 1; display: grid; justify-items: center; gap: 14px; width: min(400px, calc(100vw - 48px)); text-align: center; color: #f5f5f4; }
 .lc-word { width: max-content; margin: 0 0 clamp(10px, 2vw, 28px) !important; font: 500 clamp(7rem, 23vw, 21rem)/0 var(--lc-mono); letter-spacing: 0; color: #f5f5f4; white-space: nowrap; }
 .lc-wm, .lc-wm > svg { display: block; width: 1.72em; height: auto; overflow: visible; }
 .lc-wm > svg { color: inherit; }
-.lc-wm circle[fill="#dc5634"] { transform-box: fill-box; transform-origin: center; }
-.lc-wm .wm-s { stroke-dasharray: 1; stroke-dashoffset: 0; }
-.lc-mid[data-draw] .wm-s { animation: lc-wm-draw 1.05s var(--lc-ease) backwards; }
-.lc-mid[data-draw] .wm-o { animation-delay: .45s; }
-.lc-mid[data-draw] .wm-a { animation-delay: .62s; }
-.lc-mid[data-draw] .wm-as { animation-delay: .95s; animation-duration: .6s; }
-.lc-mid[data-draw] .wm-hs { animation-delay: 1.05s; animation-duration: .7s; }
-.lc-mid[data-draw] .wm-ha { animation-delay: 1.3s; animation-duration: .8s; }
-.lc-mid[data-draw] .lc-wm circle[fill="#dc5634"] { animation: lc-wm-dot .5s cubic-bezier(.3, 1.5, .5, 1) 1.75s backwards; }
-@keyframes lc-wm-draw { from { stroke-dashoffset: 1; } }
-@keyframes lc-wm-dot { from { transform: scale(0); opacity: 0; } }
+
 
 .lc-ver { font: 400 13px/1.4 var(--lc-mono); letter-spacing: .02em; color: #b2bdcf; }
 .lc-ver-sub { display: inline; }
@@ -76,22 +65,26 @@
 .lc-lines li[data-s="none"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px #58677f; }
 .lc-lines .lc-num { color: #dce2ec; font-variant-numeric: tabular-nums; }
 
-.lc-farewell { width: min(620px, calc(100vw - 48px)); gap: 16px; opacity: 0; transition: opacity .7s var(--lc-ease) .1s; }
-.lc-farewell[data-on] { opacity: 1; }
+.lc-farewell { width: min(620px, calc(100vw - 48px)); gap: 16px; }
 .lc-farewell img { width: 64px; height: 64px; border-radius: 15px; }
 .lc-bye { font-size: clamp(2.1rem, 4.4vw, 3.6rem); line-height: 1.12; font-weight: 500; letter-spacing: -.03em; text-wrap: balance; }
 .lc-farewell p:not(.lc-ver) { max-width: 36ch; font-size: 15px; color: #c1cad8; text-wrap: pretty; }
 
 /* ── 사진 층 무대: 배경 · 글자 고리 · 표지 · 작업대 · 가까운 소품, 그 위에 어둠과 램프 ── */
 .lc-pstage { position: absolute; inset: 0; overflow: hidden; }
-.lc-pstage[hidden] { display: none; }
-.lc-pframe { position: absolute; transform-origin: 49.96% 50.26%; will-change: transform; }
-.lc-pl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transform-origin: 49.96% 50.26%; will-change: transform; user-select: none; pointer-events: none; }
+.lc-pframe {
+  --lc-frame-height: max(60.75vw, 108dvh);
+  --lc-d: calc(var(--lc-frame-height) * .5059);
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: max(108vw, 192dvh);
+  height: var(--lc-frame-height);
+  translate: -50% -50%;
+}
+.lc-pl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; pointer-events: none; }
 .lc-ring { fill: #f5f5f4; font-family: var(--lc-mono); }
-.lc-ring g { transform-origin: 799.4px 452.3px; }
-.lc-ring .lc-r1 { opacity: .5; animation: lc-ring-spin 150s linear infinite; }
-.lc-ring .lc-r2 { opacity: .22; animation: lc-ring-spin 210s linear infinite reverse; }
-@keyframes lc-ring-spin { to { transform: rotate(360deg); } }
+.lc-ring .lc-r1 { opacity: .5; }
+.lc-ring .lc-r2 { opacity: .22; }
 .lc-pslot { position: absolute; left: 49.96%; top: 50.26%; width: 0; height: 0; display: grid; place-items: center; }
 .lc-boot[data-look="photo"] .lc-mid { position: absolute; left: 0; top: 0; translate: -50% -50%; width: max(calc(var(--lc-d) * .58), 292px); gap: calc(var(--lc-d) * .022); color: #303646; }
 .lc-boot[data-look="photo"] .lc-word { margin-bottom: calc(var(--lc-d) * .028) !important; font-size: calc(var(--lc-d) * .37); color: #303646; }
@@ -108,8 +101,7 @@
 .lc-boot[data-look="photo"] .lc-farewell img { width: calc(var(--lc-d) * .11); height: calc(var(--lc-d) * .11); border-radius: 22%; }
 .lc-boot[data-look="photo"] .lc-bye { font-size: calc(var(--lc-d) * .088); color: #303646; }
 .lc-boot[data-look="photo"] .lc-farewell p:not(.lc-ver) { font-size: 14.5px; color: #465166; }
-.lc-pdim { position: absolute; inset: -30%; background: #10141d; opacity: 0; pointer-events: none; }
-.lc-plamp { position: absolute; left: 79.72%; top: 77.1%; width: 7px; height: 7px; margin: -3.5px; border-radius: 50%; background: #ff8a5c; box-shadow: 0 0 10px 3px rgb(220 86 52 / .7), 0 0 34px 10px rgb(220 86 52 / .28); opacity: 0; pointer-events: none; }
+.lc-plamp { position: absolute; left: 79.72%; top: 77.1%; width: 7px; height: 7px; margin: -3.5px; border-radius: 50%; background: #ff8a5c; box-shadow: 0 0 10px 3px rgb(220 86 52 / .7), 0 0 34px 10px rgb(220 86 52 / .28); pointer-events: none; }
 
 /* ── 단추, 도장, 원장 ── */
 .lc-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 6px 13px; border: 0; border-radius: 6px; background: var(--lc-raise); color: var(--lc-ink); font: inherit; font-weight: 550; white-space: nowrap; cursor: pointer; box-shadow: inset 0 0 0 1px var(--lc-rule-strong); transition: background-color .12s var(--lc-ease), box-shadow .12s var(--lc-ease), transform .12s var(--lc-ease); }
