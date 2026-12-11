@@ -33,6 +33,10 @@ it("leads a folder picked on Start through agents and rules to the preparation r
   // The agents are the ones the stages name, in stage order, each with the stages it has and its checked state.
   expect(Array.from(document.querySelectorAll("[data-setup-agent]")).map((row) => row.getAttribute("data-setup-agent"))).toEqual(["claude", "codex"]);
   expect(q('[data-setup-agent="claude"] .seal')?.textContent).toBe("Signed in");
+  expect(q('[data-setup-agent="claude"] .chip')?.textContent).toBe("Design · Write Code");
+  // The preparation seal reads with the project it describes; the title-bar shortcuts stay.
+  expect(q(".titlebar-project .project-context + .prep-status")).not.toBeNull();
+  expect(q("#project-shortcut-map")).not.toBeNull();
   expect(q('[data-setup-agent="codex"] .chip')?.textContent).toBe("Code Review · Fix Issues");
   expect(q('[data-setup-agent="codex"] .seal')?.textContent).toBe("Not signed in");
   expect(q('[data-setup-agent="codex"] code')?.textContent).toBe("codex login");
@@ -82,6 +86,10 @@ it("applies the rules only on the button, with the upgrade approval it showed, a
   expect(step()).toBe("result");
   expect(q('[data-step="rules"] .seal')?.textContent).toBe("Synced");
   expect(trackOf("rules").className).toBe("done");
+  // The sample project's wiki and map were never prepared: the result says so instead of announcing it is done.
+  expect(q('.prep-ledger [data-step="wiki"]')?.getAttribute("data-status")).not.toBe("done");
+  // This project's wiki needs attention, so the result names what is left and never says it is done.
+  expect(q(".first-setup .headline")?.textContent).toBe("2 things are left");
 });
 
 it("opens the preparation result from the title bar, where the wiki and the map rows lead to their pages", async () => {
@@ -110,4 +118,26 @@ it("opens the preparation result from the title bar, where the wiki and the map 
   await click(q(".prep-status")!);
   await click(q("#project-prep-wiki-action")!);
   expect(title()).toBe("Wiki");
+});
+
+it("says a restored project that was never prepared is not prepared, also after the rules are applied", async () => {
+  const t = createFakeTransport({ project: sampleProject });
+  t.override.projectWikiOverview = async ({ project_id }: WorkflowProjectReq) => ({ ...(sampleWiki.overviewNone as ProjectWikiDto), project_id });
+  await mount(<App transport={t} />);
+  await emit(() => t.emitProbe({ event: "done", data: t.agents }));
+  await click(q(".prep-status")!);
+  expect(step()).toBe("result");
+  expect(q('.prep-ledger [data-step="wiki"]')?.getAttribute("data-status")).toBe("waiting");
+  expect(q(".first-setup .headline")?.textContent).toBe("This project is not prepared yet");
+  await click(q('[data-step="rules"] .side button')!);
+  expect(step()).toBe("rules");
+  t.override.rulesSync = async () => {
+    t.override.sectionsShow = async () => synced;
+    return { synced: true, written: [], error: null };
+  };
+  await click(q("[data-setup-apply]")!);
+  expect(step()).toBe("result");
+  expect(q('[data-step="rules"] .seal')?.textContent).toBe("Synced");
+  expect(q(".first-setup .headline")?.textContent).toBe("This project is not prepared yet");
+  expect(q(".first-setup .lede")?.textContent).toContain("not prepared on this computer yet");
 });

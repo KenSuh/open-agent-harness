@@ -56,6 +56,11 @@ export function stageLabel(label: string, t: Translate, loose: (text: string) =>
   return label === BUILTIN_PLAN_LABEL ? t("Feature design & packet") : loose(label);
 }
 
+/** The same stage in a word, for chips beside an agent; the full name stays in the stage table. */
+export function stageShortLabel(label: string, t: Translate, loose: (text: string) => string): string {
+  return label === BUILTIN_PLAN_LABEL ? t("Design") : loose(label);
+}
+
 /** What each banner kind means, for a language core's own sentence is not written in. */
 const BANNER_LEAD: Record<BannerDto["kind"], MessageId> = {
   "not-installed": "An agent that is not installed has a section.",

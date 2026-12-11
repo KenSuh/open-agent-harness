@@ -65,9 +65,13 @@ describe("initial load", () => {
       statusWords(li),
     ]);
     expect(installed).toEqual([["Claude Code", "Check failed"], ["Codex", "Not signed in"], ["Copilot CLI", "Sign-in unknown"]]);
-    expect(document.querySelector("section.roster .roster-heading")?.textContent).toBe("Installed (3)");
-    expect(document.querySelector("section.roster .roster-list")?.getAttribute("aria-labelledby"))
-      .toBe(document.querySelector("section.roster .roster-heading")?.id);
+    // The list keeps its name for screen readers without the visible divider the design does not draw.
+    expect(document.querySelector("section.roster .roster-heading")).toBeNull();
+    expect(document.querySelector("section.roster .roster-list")?.getAttribute("aria-label")).toBe("Installed (3)");
+    // The row shows short words; the full state is its tooltip and stays readable.
+    expect(Array.from(document.querySelectorAll("section.roster .roster-list .status-short")).map((node) => node.textContent))
+      .toEqual(["Check failed", "Not signed in", "Unknown"]);
+    expect(document.querySelector('section.roster .roster-list [data-agent="copilot"] .roster-status')?.getAttribute("title")).toBe("Sign-in unknown");
     expect(document.querySelectorAll("section.roster .sign-in-mark")).toHaveLength(3);
     expect(document.querySelectorAll('section.roster .sign-in-mark:not([aria-hidden="true"])')).toHaveLength(0);
     // The initial check reports through the roster, not a toast.

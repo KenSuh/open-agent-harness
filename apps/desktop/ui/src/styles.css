@@ -3706,3 +3706,20 @@ span.agent-mark > img { display: block; width: 100%; height: 100%; object-fit: c
 /* The preparation ledger is a section of the page, not a card. */
 .first-setup .project-prep.prep-ledger { padding: 0; margin: 0; border: 0 !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
 .first-setup .actions, .box .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Sidebar agent rows, as drawn: the name stays whole, the state is a small icon and short words on the right. */
+.rail-column .roster-list { margin-top: 2px; }
+.roster-item .roster-status .sign-in-mark { min-width: 0; border: 0; border-radius: 0; font-size: inherit; color: inherit; }
+.roster-item .roster-status .sign-in-mark .i, .roster-item .roster-status .sign-in-mark svg { width: 13px; height: 13px; }
+.rail-column .roster-item .roster-status.mark-good { color: var(--ok); }
+.rail-column .roster-item .roster-status.mark-bad { color: var(--fail); }
+.rail-column .roster-item .roster-status.mark-neutral { color: var(--idle); }
+.rail-column .rail-item.active .roster-status { color: inherit; }
+/* First setup's agent rows carry the 30 px provider mark. */
+.first-setup .ledger > li > span.agent-mark { margin-top: 2px; }
+.first-setup .box-warn { background: #f9ecd6; box-shadow: inset 0 0 0 1px #dcb47a; }
+:root[data-theme="dark"] .first-setup .box-warn { background: #40321f; box-shadow: inset 0 0 0 1px #7a5a2b; }
+/* The rail scrolls without a bar taking the names' width; the agents read as one more titled group, as drawn. */
+.rail-column { scrollbar-width: none; }
+.rail-column::-webkit-scrollbar { display: none; }
+.rail-column .roster { margin-top: 0; padding-top: 0; border-top: 0; }

@@ -367,6 +367,10 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
             <span className="project-name">{t("No project open")}</span>
           )}
         </div>
+        {/* The preparation seal reads with the project it describes, as drawn; the shortcuts follow it. */}
+        {project ? (
+          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "setup", step: "result" })} />
+        ) : null}
         {project ? (
           <div className="project-shortcuts">
             <button type="button" id={WIKI_SHORTCUT_ID} onClick={() => openShortcut(project.id, "wiki")}>
@@ -378,9 +382,6 @@ function Shell({ transport, c, initialPage }: { transport: Transport; c: Control
           </div>
         ) : null}
         </div>
-        {project ? (
-          <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "setup", step: "result" })} />
-        ) : null}
         <div className="titlebar-actions">
           <button
             type="button"

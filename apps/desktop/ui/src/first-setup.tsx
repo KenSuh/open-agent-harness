@@ -11,7 +11,7 @@ import type { MapRuns } from "./project-impact-map";
 import { overallOf, projectNameOf, type ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { AgentsLoad } from "./useAgents";
-import { stageLabel } from "./workflow";
+import { stageLabel, stageShortLabel } from "./workflow";
 
 export type SetupStep = "agents" | "rules" | "result";
 /** Where a setup step can send the person; each is an existing page. */
@@ -86,7 +86,7 @@ function neededAgents(sections: readonly SectionDto[], options: readonly AgentOp
   for (const section of sections) {
     if (section.agent === null) continue;
     const entry = out.get(section.agent) ?? { roles: [] };
-    entry.roles.push(stageLabel(section.label, t, loose));
+    entry.roles.push(stageShortLabel(section.label, t, loose));
     out.set(section.agent, entry);
   }
   return [...out.entries()].map(([id, entry]) => {
@@ -179,7 +179,7 @@ export function FirstSetup({ transport, project, step, agents, checking, setup, 
     ? rich(t("{name} sign-in left"), { name: <span translate="no">{blocked[0]!.name}</span> })
     : t("{count} agents left", { count: blocked.length });
   const steps: TrackStep[] = [
-    { key: "project", label: t("Project"), detail: <span translate="no">{name}</span>, state: "done" },
+    { key: "project", label: t("Pick a project"), detail: <span translate="no">{name}</span>, state: "done" },
     step === "agents"
       ? { key: "agents", label: t("Agents and sign-in"), detail: t("Check only what is needed"), state: "current" }
       : blocked.length > 0 && step === "result"
@@ -212,7 +212,7 @@ export function FirstSetup({ transport, project, step, agents, checking, setup, 
             <ul className="ledger agents">
               {needed.map((agent) => (
                 <li key={agent.id} data-setup-agent={agent.id} data-state={agent.state.tone}>
-                  <AgentMark agent={agent.id} size={20} />
+                  <AgentMark agent={agent.id} size={30} />
                   <div className="what">
                     <strong translate="no">{agent.name}</strong>{" "}
                     <span className="chip">{agent.roles.join(" · ")}</span>
@@ -303,7 +303,7 @@ function OtherAgents({ rows, needed, agents }: { rows: readonly AgentStatusDto[]
           const state = agentState(row, undefined, t);
           return (
             <li key={row.id} data-setup-other={row.id}>
-              <AgentMark agent={row.id} size={20} />
+              <AgentMark agent={row.id} size={30} />
               <div className="what">
                 <strong translate="no">{row.name}</strong>
                 <p>{state.text}</p>
@@ -494,14 +494,25 @@ function ResultStep({ transport, project, track, view, workflow, blocked, checki
   const prepLeft = overall === "attention" || overall === "none" || overall === "stopped" ? 1 : 0;
   const left = blocked.length + (rulesSynced === false ? 1 : 0) + prepLeft;
   const running = overall === "running" || overall === "checking";
+  // "Done" is said only when the preparation really finished; a project not prepared yet says so first.
+  const prepared = overall === "ready" || overall === "ready-no-map";
+  const leftTitle = left === 1 ? t("One thing is left") : t("{count} things are left", { count: left });
   const title = running
     ? t("Preparing this project…")
-    : left === 0 ? t("Preparation is done") : left === 1 ? t("Preparation is done. One thing is left") : t("{count} things are left", { count: left });
+    : overall === "none"
+      ? t("This project is not prepared yet")
+      : !prepared
+        ? leftTitle
+        : left === 0 ? t("Preparation is done") : left === 1 ? t("Preparation is done. One thing is left") : leftTitle;
   const lede = running
     ? t("OAH is preparing the wiki and the Impact Map on this computer.")
-    : overall === "ready" || overall === "ready-no-map"
-      ? t("OAH prepared the wiki and the Impact Map on this computer. What is left is below.")
-      : t("The wiki and the Impact Map are shown as they are on disk. What is left is below.");
+    : overall === "none"
+      ? t("The wiki and the Impact Map are not prepared on this computer yet. Prepare them below; nothing is written before you start.")
+      : overall === "stopped"
+        ? t("Preparation stopped before it finished. What is left is below.")
+        : overall === "attention"
+          ? t("The wiki or the Impact Map needs attention. What is left is below.")
+          : t("OAH prepared the wiki and the Impact Map on this computer. What is left is below.");
   const first = blocked[0];
   let lead: ReactNode = null;
   if (first) {
