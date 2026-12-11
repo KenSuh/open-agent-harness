@@ -3652,3 +3652,57 @@ details.fold > summary h2 { margin: 0; }
   .rail-column { width: auto; max-height: 40vh; flex: none; border-right: 0; }
   .body > main.content { flex: 1 1 auto; width: auto; min-width: 0; }
 }
+
+/* Provider marks fill their own box: no white backing, padding or rim, in both themes (owner, over the mock's tile). */
+span.agent-mark, .roster-item span.agent-mark, .roster-item > span.agent-mark {
+  display: inline-block; flex: none; box-sizing: border-box; padding: 0; border: 0; outline: 0; background: none;
+  border-radius: 22%; overflow: hidden; vertical-align: middle; line-height: 0;
+}
+span.agent-mark > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ledger > li > span.agent-mark { grid-row: span 2; align-self: start; margin-top: 2px; }
+
+/* Measures from the design: 860 px for reading pages, 1040 px for wide lists and maps. */
+.content > * { max-width: 860px; }
+.content[data-wide] > * { max-width: 1040px; }
+
+/* First setup, as the design's setup screens. */
+.first-setup { display: grid; gap: 0; }
+.first-setup > .sect, .first-setup > .next, .first-setup > .box { margin-top: 28px; }
+.first-setup > .setup-actions { margin-top: 24px; }
+.track li { font-size: 13px; color: var(--ink-3); line-height: 1.45; }
+.track li > strong { margin-bottom: 1px; }
+.sect-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.sect-head .push { margin-left: auto; }
+.sect > p { margin: 4px 0 0; max-width: 66ch; color: var(--ink-2); }
+.ledger .sub { grid-column: 2 / -1; }
+.ledger .what .chip { margin-left: 4px; vertical-align: 1px; }
+.ledger .what .path { display: block; margin-top: 2px; font-size: 12.5px; color: var(--ink-3); }
+.box { margin-top: 14px; padding: 13px 15px; border-radius: var(--r-m); background: var(--well); }
+.box > strong:first-child { display: block; }
+.box-warn { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-rule); }
+.box-fail { background: var(--fail-bg); box-shadow: inset 0 0 0 1px var(--fail-rule); }
+.box .actions { margin-top: 10px; }
+.box p { margin: 4px 0 0; }
+.code-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.code-line code { font-family: var(--mono); font-size: 13px; padding: 3px 8px; border-radius: 6px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.next .code-line code { background: rgb(255 255 255 / .08); color: inherit; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .18); }
+.table-wrap { margin-top: 12px; overflow-x: auto; border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--rule); }
+.table-wrap table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.table-wrap th, .table-wrap td { padding: 8px 12px; text-align: left; vertical-align: middle; border-top: 1px solid var(--rule); }
+.table-wrap thead th { border-top: 0; font: 400 12px/1.5 var(--mono); letter-spacing: .02em; color: var(--ink-3); white-space: nowrap; }
+.table-wrap tbody th { font-weight: 600; }
+.who { display: flex; align-items: center; gap: 8px; }
+.btn-quiet { background: none; box-shadow: none; color: var(--teal); padding-inline: 8px; }
+.btn-quiet:hover { background: var(--mint); box-shadow: none; }
+.setup-drift { margin-top: 10px; }
+.prep-ledger > .ledger { margin-top: 12px; }
+.prep-ledger .actions { margin-top: 12px; }
+.first-setup .track { margin-top: 22px; }
+.box > p:has(> .code-line) { margin-top: 8px; }
+/* On the setup ticket only the main step is light; copying and checking again stay on the dark surface, as drawn. */
+.first-setup .next .actions .btn:not(.btn-primary) { background: var(--raise); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.first-setup .next .actions .btn:not(.btn-primary):hover { background: var(--mint); }
+.first-setup .next .actions > .code-line { gap: 8px; }
+/* The preparation ledger is a section of the page, not a card. */
+.first-setup .project-prep.prep-ledger { padding: 0; margin: 0; border: 0 !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
+.first-setup .actions, .box .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

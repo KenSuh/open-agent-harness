@@ -262,7 +262,7 @@ export function Home({ transport, project, busy, agents, setup, onOpenProject, o
   const [recentOpen, setRecentOpen] = useState(false);
   const showRecent = () => {
     setRecentOpen(true);
-    requestAnimationFrame(() => document.getElementById("home-recent")?.scrollIntoView({ block: "start" }));
+    requestAnimationFrame(() => document.getElementById("home-recent")?.scrollIntoView?.({ block: "start" }));
   };
   return (
     <div className="home" data-home={project ? "project" : "no-project"}>

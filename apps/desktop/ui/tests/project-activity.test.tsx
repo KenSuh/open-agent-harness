@@ -89,7 +89,7 @@ describe("Home", () => {
     expect(Array.from(document.querySelectorAll("[data-recent]")).map((row) => row.getAttribute("data-recent"))).toEqual(["rec-other"]);
   });
 
-  it("opens a picked folder from Start into Next Step, and keeps the remembered list folded until asked", async () => {
+  it("opens a picked folder from Start into first setup, and keeps the remembered list folded until asked", async () => {
     const t = createFakeTransport();
     t.recent = [{ id: "rec-other", root: other.root }];
     t.override.projectOpenDialog = async () => sampleProject;
@@ -100,7 +100,8 @@ describe("Home", () => {
     expect(fold.open).toBe(true);
     await click(document.querySelector<HTMLButtonElement>("[data-home-open]")!);
     expect(t.calls.filter((call) => call === "project_open_dialog")).toHaveLength(1);
-    expect(title()).toBe("Next Step");
+    expect(title()).toBe("First setup");
+    expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
   });
 
   it("keeps the current project and says why when a remembered project cannot be reopened", async () => {

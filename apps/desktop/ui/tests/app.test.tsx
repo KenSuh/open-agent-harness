@@ -113,6 +113,9 @@ describe("project open", () => {
     t.override.projectOpenDialog = async () => sampleProject;
     await click(projectButton());
     expect(document.querySelector(".project-name")?.textContent).toBe("app");
+    // The first project leads into its first setup; the project card belongs to the other pages.
+    expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="explore"]')!);
     const card = document.querySelector(".project-card");
     expect(card?.querySelector("h2")?.textContent).toBe("app");
     expect(card?.querySelector(".chip")?.textContent).toBe("Git work tree");
@@ -137,8 +140,10 @@ describe("project open", () => {
     expect(context?.querySelector(".project-name")?.getAttribute("title")).toBe(sampleProject.root);
     expect(document.querySelector(".empty-state")).toBeNull();
     expect(projectButton().textContent).toBe("Switch Project…");
+    expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
+    await click(button("Project Tools"));
 
-    // Switching goes through the same native picker; the context follows the project that was picked.
+    // Switching goes through the same native picker and keeps the page; the context follows the project that was picked.
     t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second-tree", kind: "folder" });
     await click(projectButton());
     expect(t.calls.filter((call) => call === "project_open_dialog")).toHaveLength(2);

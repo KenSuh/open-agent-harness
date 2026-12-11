@@ -135,11 +135,14 @@ it("keeps all seven agents as filters in core's order, with or without skills or
 });
 
 it("shows an inventory failure and retries from the same control", async () => {
-  const transport = createFakeTransport();
+  // A project is open, so switching from the title bar keeps this page.
+  const transport = createFakeTransport({ project: { ...sampleProject, id: "previous-project", root: "/example/previous" } });
   const pending = deferred<InstalledSkillDto[]>();
   transport.override.skillsInstalled = () => pending.promise;
   await mount(<App transport={transport} />);
   await click(button("Skill Management"));
+  transport.override.projectOpenDialog = async () => sampleProject;
+  console.log("DBG0", document.querySelector(".project-name")?.textContent, JSON.stringify(sampleProject.config));
   expect(button("Refresh inventory").disabled).toBe(true);
 
   await emit(() => pending.reject({ code: "OAH_FILE_IO", message: "Skill folder unavailable.", hint: null }));
@@ -153,11 +156,13 @@ it("shows an inventory failure and retries from the same control", async () => {
 });
 
 it("ignores an older inventory response when the selected project changes", async () => {
-  const transport = createFakeTransport();
+  // A project is open, so switching from the title bar keeps this page.
+  const transport = createFakeTransport({ project: { ...sampleProject, id: "previous-project", root: "/example/previous" } });
   const pending = deferred<InstalledSkillDto[]>();
   transport.override.skillsInstalled = () => pending.promise;
   await mount(<App transport={transport} />);
   await click(button("Skill Management"));
+  transport.override.projectOpenDialog = async () => sampleProject;
 
   transport.override.skillsInstalled = async () => [
     { name: "chosen-project-skill", engine: "claude", scope: "project", location: `${sampleProject.root}/.claude/skills/chosen-project-skill` },

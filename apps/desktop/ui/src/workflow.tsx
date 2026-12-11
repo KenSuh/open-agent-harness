@@ -52,7 +52,7 @@ function optionLabel(option: AgentOptionDto, t: Translate): string {
 const BUILTIN_PLAN_LABEL = "Plan & Clarify";
 
 /** A stage's label: the built-in planning label says what the stage produces; any other label is shown as written. */
-function stageLabel(label: string, t: Translate, loose: (text: string) => string): string {
+export function stageLabel(label: string, t: Translate, loose: (text: string) => string): string {
   return label === BUILTIN_PLAN_LABEL ? t("Feature design & packet") : loose(label);
 }
 

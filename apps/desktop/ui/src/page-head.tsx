@@ -89,6 +89,8 @@ export interface TrackStep {
   readonly key: string;
   readonly label: ReactNode;
   readonly state: "done" | "current" | "blocked" | "todo";
+  /** A short line under the step's name, as the design's setup strip shows. */
+  readonly detail?: ReactNode;
 }
 
 /** The numbered progression of first setup: pick a folder, check agents and rules, then the preparation result. */
@@ -103,6 +105,7 @@ export function Track({ steps, label }: { steps: readonly TrackStep[]; label: st
           aria-current={step.state === "current" ? "step" : undefined}
         >
           <strong>{step.label}</strong>
+          {step.detail ?? null}
         </li>
       ))}
     </ol>
