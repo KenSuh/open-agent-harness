@@ -36,7 +36,7 @@ it("leads a folder picked on Start through agents and rules to the preparation r
   expect(q('[data-setup-agent="claude"] .chip')?.textContent).toBe("Design · Write Code");
   // The preparation seal reads with the project it describes; the title-bar shortcuts stay.
   expect(q(".titlebar-project .project-context + .prep-status")).not.toBeNull();
-  expect(q("#project-shortcut-map")).not.toBeNull();
+  expect(q("#graph-launch-database")).not.toBeNull();
   expect(q('[data-setup-agent="codex"] .chip')?.textContent).toBe("Code Review · Fix Issues");
   expect(q('[data-setup-agent="codex"] .seal')?.textContent).toBe("Not signed in");
   expect(q('[data-setup-agent="codex"] code')?.textContent).toBe("codex login");

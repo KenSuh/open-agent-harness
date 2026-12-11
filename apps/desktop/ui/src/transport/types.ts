@@ -86,6 +86,13 @@ export interface ScanChanged {
 
 export type Unlisten = () => void;
 
+/** Which graph window to open, in the main window's language and theme (`system` follows the system). */
+export interface GraphOpenReq {
+  readonly kind: "wiki" | "database";
+  readonly locale: "ko" | "en";
+  readonly theme: "light" | "dark" | "system";
+}
+
 /** One method per M1-S1, M1-S2, M1-S3 (start_review) and M2-S1 command of CONTRACTS C15, plus the three global events. */
 export interface Transport {
   appInfo(): Promise<AppInfoDto>;
@@ -180,6 +187,11 @@ export interface Transport {
   githubTrending(req: GithubTrendingReq): Promise<GithubTrendingDto>;
   /** Opens https://github.com/owner/name in the system browser; core refuses anything but a valid owner/name. */
   openGithubRepository(req: OpenGithubRepositoryReq): Promise<void>;
+  /**
+   * Opens the separate Wiki or database graph window, or focuses the one already open. Native derives the project
+   * from its own selection; nothing about the project is sent.
+   */
+  graphOpen(req: GraphOpenReq): Promise<void>;
   onNotice(handler: (notice: NoticeDto) => void): Promise<Unlisten>;
   onScanChanged(handler: (change: ScanChanged) => void): Promise<Unlisten>;
   onAgentsChanged(handler: (change: AgentsChangedDto) => void): Promise<Unlisten>;

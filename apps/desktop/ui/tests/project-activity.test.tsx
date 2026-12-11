@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App, type Page } from "../src/App";
 import type { ActivityImpactDto, ActivitySnapshotDto, GateRow, ProjectActivityReq, SessionRow } from "../src/projectActivity";
 import type { ProjectDto } from "../src/contract";
-import { button, click, emit, flush, mount, press, projectButton, unmount } from "./support/dom";
+import { button, click, emit, flush, mount, press, projectButton, settingsTab, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
 
 afterEach(async () => {
@@ -289,6 +289,7 @@ describe("automatic Jev on this device", () => {
   it("turns on with one device request and trusts only the reply", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} initialPage="settings" />);
+    await settingsTab("jev");
     const toggle = document.getElementById("jev-auto-toggle") as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     await click(toggle);
@@ -301,6 +302,7 @@ describe("automatic Jev on this device", () => {
   it("only reads status when projects open or switch", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} initialPage="settings" />);
+    await settingsTab("jev");
     t.override.projectOpenDialog = async () => other;
     await click(projectButton());
     await rail("home");

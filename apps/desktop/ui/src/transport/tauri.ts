@@ -170,6 +170,10 @@ export function createTauriTransport(): Transport {
     openGithubRepository: async (req) => {
       await call<unknown>("open_github_repository", req);
     },
+    // Only the three contract fields go out, whatever else the caller's object holds.
+    graphOpen: async (req) => {
+      await call<unknown>("graph_open", { kind: req.kind, locale: req.locale, theme: req.theme });
+    },
     onNotice: (handler) => listen<NoticeDto>("notice", (event) => handler(event.payload)),
     onScanChanged: (handler) =>
       listen<ScanChanged>("scan-changed", (event) => handler(event.payload)),

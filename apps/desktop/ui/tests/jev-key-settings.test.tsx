@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { JevDeviceReply } from "../src/jevContract";
-import { button, click, emit, mount, projectButton, unmount } from "./support/dom";
+import { button, click, emit, mount, projectButton, settingsTab, unmount } from "./support/dom";
 import { createFakeTransport, sampleJevReply, sampleProject } from "./support/fakeTransport";
 
 afterEach(unmount);
@@ -36,6 +36,7 @@ async function enterKey(text: string) {
 async function settings(transport = keyStore()) {
   await mount(<App transport={transport} />);
   await click(button("Settings"));
+  await settingsTab("jev");
   return transport;
 }
 

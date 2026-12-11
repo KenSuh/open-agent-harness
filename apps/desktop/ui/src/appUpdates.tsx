@@ -1,3 +1,4 @@
+// 한국어: 앱 업데이트 확인·설치 — 시작 때와 정해진 간격으로 한 곳에서만 확인하고, 왼쪽 아래와 설정의 일반 탭이 같은 상태를 보여 준다.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -9,8 +10,14 @@ type State =
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-export function AppUpdates({ transport }: { transport: Transport }) {
-  const t = useT();
+/** The window's one update check: the startup and periodic checks, a manual check and the install. */
+export interface AppUpdateState {
+  readonly state: State;
+  check(manual: boolean): Promise<void>;
+  install(version: string): Promise<void>;
+}
+
+export function useAppUpdates(transport: Transport): AppUpdateState {
   const [state, setState] = useState<State>({ phase: "idle" });
   const busy = useRef(false);
   const offered = useRef(false);
@@ -39,7 +46,7 @@ export function AppUpdates({ transport }: { transport: Transport }) {
     };
   }, [check]);
 
-  async function install(version: string) {
+  const install = useCallback(async (version: string) => {
     if (busy.current) return;
     busy.current = true;
     setState({ phase: "installing", version });
@@ -51,8 +58,20 @@ export function AppUpdates({ transport }: { transport: Transport }) {
       setState({ phase: "error", message: hint ? `${message} ${hint}` : message });
       busy.current = false;
     }
-  }
+  }, [transport]);
 
+  return { state, check, install };
+}
+
+/** The update controls of a window that has no shared check (tests and stand-alone views). */
+export function AppUpdates({ transport }: { transport: Transport }) {
+  return <AppUpdatesView updates={useAppUpdates(transport)} />;
+}
+
+/** What the window's update check says, and its button. Every copy shows and drives the same check. */
+export function AppUpdatesView({ updates }: { updates: AppUpdateState }) {
+  const t = useT();
+  const { state, check, install } = updates;
   const available = state.phase === "available" || state.phase === "installing";
   return (
     <section className="app-updates" aria-label={t("App updates")}>

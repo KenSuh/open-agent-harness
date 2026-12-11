@@ -35,6 +35,9 @@ const PATHS = {
   "download": "<path d=\"M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 19.5h14\"/>",
   "stop": "<path d=\"M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7z\"/>",
   "globe": "<path d=\"M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M4 12h16M12 4c2.6 2.8 2.6 13.2 0 16M12 4c-2.6 2.8-2.6 13.2 0 16\"/>",
+  // The title bar's window launchers: three linked notes, and a table with one link leaving it.
+  "note-graph": "<path d=\"M12 3.6a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6M5.3 15.4a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6M18.7 13.4a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6M10.9 8l-4.5 7.5M13.3 7.9l4.2 5.6M7.6 17.4l8.8-1.6\"/>",
+  "database": "<path d=\"M4 6.2a6 2.2 0 1 0 12 0a6 2.2 0 1 0-12 0M4 6.2v11.4a6 2.2 0 0 0 12 0V6.2M4 11.9a6 2.2 0 0 0 12 0M16 14.6h2.2M20.2 12.8a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6\"/>",
 } as const;
 
 export type IconName = keyof typeof PATHS;

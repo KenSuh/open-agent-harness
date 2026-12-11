@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ProjectWikiDto, WikiPlanDto, WikiSearchDto } from "../src/contract";
 import { showBytes } from "../src/project-wiki";
-import { button, byText, click, emit, mount, projectButton, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, openWikiPanel, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleWiki, type FakeTransport } from "./support/fakeTransport";
 import applyReqSetup from "../../../../crates/oah-core/tests/dto_samples/wiki/apply_req_setup.json";
 import applyReqCopy from "../../../../crates/oah-core/tests/dto_samples/wiki/apply_req_copy.json";
@@ -13,7 +13,7 @@ afterEach(async () => {
   await unmount();
 });
 
-const OPEN = "Wiki Setup & Search";
+const wikiOpen = () => document.getElementById("project-wiki-open");
 const id = sampleProject.id;
 const secondProject = { ...sampleProject, id: "second-project", root: "/example/second" };
 const forProject = <T extends { project_id: string }>(sample: T, projectId = id): T => ({ ...sample, project_id: projectId });
@@ -36,7 +36,7 @@ async function openPage(t: FakeTransport = createFakeTransport({ project: sample
 async function openWiki(overview?: ProjectWikiDto, t: FakeTransport = createFakeTransport({ project: sampleProject })) {
   if (overview) t.override.projectWikiOverview = async () => overview;
   await openPage(t);
-  await click(button(OPEN));
+  await openWikiPanel();
   return t;
 }
 
@@ -70,7 +70,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     const t = await openPage();
     // Only the import's read-only check that the folder the card found is a ready wiki.
     expect(wikiCalls(t)).toEqual(["project_wiki_overview"]);
-    await click(button(OPEN));
+    await openWikiPanel();
     expect(wikiCalls(t)).toEqual(["project_wiki_overview", "project_wiki_overview"]);
     expect(document.activeElement).toBe(panel());
     expect(panel()?.closest("[data-tool]")?.getAttribute("data-tool")).toBe("wiki");
@@ -86,15 +86,19 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
   it("only one of the wiki panel and a settings editor is open", async () => {
     const t = await openPage();
     await click(button("Edit Jev Settings"));
-    expect(hasButton(OPEN)).toBe(false);
+    // The Wiki page's open button leads back to the open editor instead of opening the panel beside it.
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="wiki"]')!);
+    await click(wikiOpen()!);
+    expect(panel()).toBeNull();
+    expect(hasButton("Cancel")).toBe(true);
     await click(button("Cancel"));
-    await click(button(OPEN));
+    await openWikiPanel();
     expect(hasButton("Edit Project Wiki Settings")).toBe(false);
     expect(hasButton("Edit Jev Settings")).toBe(false);
     expect(document.querySelector('[data-tool="jev"] .tool-settings-wait')?.textContent).toBe("Close the wiki panel to edit these.");
     await click(button("Close"));
     expect(panel()).toBeNull();
-    expect(document.activeElement).toBe(button(OPEN));
+    expect(document.activeElement).toBe(wikiOpen());
     expect(hasButton("Edit Jev Settings")).toBe(true);
     // The import's readiness check on opening the page, and the panel's own overview.
     expect(count(t, "project_wiki_overview")).toBe(2);
@@ -286,18 +290,18 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     const lateOverview = deferred<ProjectWikiDto>();
     t.override.projectWikiOverview = () => lateOverview.promise;
     await openPage(t);
-    await click(button(OPEN));
+    await openWikiPanel();
     expect(feedback()).toBe("Looking for wiki folders… Nothing is changed.");
     await click(projectButton());
     expect(panel()).toBeNull();
     await emit(() => lateOverview.resolve(forProject(sampleWiki.overviewChoose)));
     expect(panel()).toBeNull();
-    expect(hasButton(OPEN)).toBe(true);
+    expect(wikiOpen()).not.toBeNull();
 
     // An apply started under the second project reports after the first one is back: nothing is shown or re-checked.
     t.override.projectWikiOverview = async ({ project_id }) => forProject(sampleWiki.overviewChoose, project_id);
     t.override.projectWikiPlan = async ({ project_id }) => ({ ...copyPlan, project_id });
-    await click(button(OPEN));
+    await openWikiPanel();
     await click(radio("notes"));
     await click(button("Preview Copy to docs/wiki"));
     await click(button("Copy 2 Files"));
@@ -312,7 +316,7 @@ describe("Project Wiki panel (standalone test transport, nothing is written)", (
     // A plan that answers after Close opens nothing, and the panel starts over.
     const latePlan = deferred<WikiPlanDto>();
     t.override.projectWikiPlan = () => latePlan.promise;
-    await click(button(OPEN));
+    await openWikiPanel();
     await click(radio("notes"));
     await click(button("Preview Setup"));
     await click(button("Close"));
@@ -428,6 +432,6 @@ describe("the strip that names the open wiki panel", () => {
     await click(stripClose());
     expect(panel()).toBeNull();
     expect(strip()).toBeNull();
-    expect(document.activeElement).toBe(button(OPEN));
+    expect(document.activeElement).toBe(wikiOpen());
   });
 });

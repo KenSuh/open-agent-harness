@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import type { ImpactMapRunDto, ImpactQueryDto, TaskEvent, WikiNoteDto } from "../src/contract";
-import { button, byText, click, emit, mount, projectButton, unmount } from "./support/dom";
+import { button, byText, click, emit, mount, openWikiPanel, projectButton, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleProjectTools, sampleWiki, type FakeTransport } from "./support/fakeTransport";
 import { sampleImpactQuery, sampleWikiNote } from "./support/explorerSamples";
 
@@ -54,7 +54,7 @@ const target = () => impact().querySelector<HTMLInputElement>('input[type="text"
 
 async function openWikiNote(t?: FakeTransport) {
   const used = await openPage(t);
-  await click(button("Wiki Setup & Search"));
+  await openWikiPanel();
   await click(button("Open index.md"));
   return used;
 }
@@ -200,7 +200,7 @@ describe("Wiki note explorer", () => {
       backlinks_total: 0,
     });
     await openPage(t);
-    await click(button("Wiki Setup & Search"));
+    await openWikiPanel();
     await type(document.getElementById("project-wiki-query") as HTMLInputElement, "needle");
     await click(button("Search"));
     const hits = Array.from(document.querySelectorAll<HTMLElement>(".wiki-hits li"));
@@ -218,7 +218,7 @@ describe("Wiki note explorer", () => {
 
   it("explains a missing note and recovers through Try Again or the wiki index", async () => {
     const t = await openPage();
-    await click(button("Wiki Setup & Search"));
+    await openWikiPanel();
     await click(button("Search"));
     const query = document.getElementById("project-wiki-query") as HTMLInputElement;
     await type(query, "release");

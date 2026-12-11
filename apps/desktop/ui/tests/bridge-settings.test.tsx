@@ -1,7 +1,7 @@
 // 한국어: Bridge on Gemini 설정 카드 테스트 — 기본값 꺼짐, 스위치 즉시 적용, Chrome 설정 단계, 저장 실패 시 입력 보존을 가짜 전송 계층으로만 확인한다(Chrome·Gemini 로 아무것도 보내지 않음).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { button, click, emit, flush, mount, unmount } from "./support/dom";
+import { button, click, emit, flush, mount, settingsTab, unmount } from "./support/dom";
 import { createFakeTransport, deferred, type FakeTransport } from "./support/fakeTransport";
 import type { BridgeSettingsDto, BridgeSetupDto, BridgeSetupPhase } from "../src/bridgeContract";
 
@@ -46,6 +46,7 @@ const submit = () => emit(() => card().querySelector<HTMLFormElement>("form")!.r
 async function settings(transport: FakeTransport = createFakeTransport()) {
   await mount(<App transport={transport} />);
   await click(button("Settings"));
+  await settingsTab("gemini");
   return transport;
 }
 
@@ -69,11 +70,12 @@ describe("Bridge on Gemini in app Settings", () => {
   it("reads the device setting with bridge_get { req: {} }, starts off and keeps the existing Settings cards", async () => {
     const t = await settings();
     expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
+    // Its own tab: General stays as it was, and the Jev tab, never opened, read nothing.
     expect(document.getElementById("language-title")).not.toBeNull();
-    expect(document.getElementById("jev-key-title")).not.toBeNull();
-    // Placed right after the Jev cards: the key, then the automatic use.
-    expect(document.querySelector(".jev-key-settings")?.nextElementSibling).toBe(document.querySelector(".jev-auto-settings"));
-    expect(document.querySelector(".jev-auto-settings")?.nextElementSibling).toBe(card());
+    expect(document.getElementById("jev-key-title")).toBeNull();
+    expect(t.deviceJevRequests).toEqual([]);
+    expect(card().closest('[role="tabpanel"]')?.id).toBe("settings-panel-gemini");
+    expect(document.getElementById("settings-tab-gemini")?.getAttribute("aria-selected")).toBe("true");
     expect(state().getAttribute("data-bridge-state")).toBe("off");
     expect(state().textContent).toContain("Off for this device");
     expect(toggle().checked).toBe(false);

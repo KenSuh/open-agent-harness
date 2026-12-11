@@ -31,9 +31,12 @@ export function LanguageSettings({
           <option value="en" lang="en">English</option>
           <option value="ko" lang="ko">한국어</option>
         </select>
-        <span id="ui-language-help" className="muted">
-          {t("Changes the words in this app only. A project's rules files keep the language they were written in.")}
-        </span>
+        <details className="tool-more">
+          <summary>{t("Details")}</summary>
+          <span id="ui-language-help" className="muted">
+            {t("Changes the words in this app only. A project's rules files keep the language they were written in.")}
+          </span>
+        </details>
       </div>
       <p role="status" className="tool-settings-feedback">
         {unsaved ? (

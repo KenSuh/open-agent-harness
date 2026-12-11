@@ -48,6 +48,8 @@ export interface SyntheticCase {
   impactQuery?: "fresh" | "tool-changed";
   /** What the project activity read finds: leases and gates, nothing yet, or no ledger it can read. */
   activity?: SyntheticActivity;
+  /** How a graph window launch answers: it opens, or native refuses it. */
+  graphOpen?: "open" | "fail";
 }
 
 /** 102 made-up documents of the synthetic project, in two folders. */
@@ -65,6 +67,7 @@ export function createSyntheticTransport({
   wikiImport = "finish",
   impactQuery = "fresh",
   activity = "busy",
+  graphOpen = "open",
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   t.recent = syntheticRecent;
@@ -73,6 +76,11 @@ export function createSyntheticTransport({
   // The picker answers with the other work tree of the same made-up project.
   t.override.projectOpenDialog = async () => (opened ? syntheticProjects.hotfix : syntheticProjects.web);
   if (holdMap) t.override.startImpactMap = async () => "impact-held";
+  if (graphOpen === "fail") {
+    t.override.graphOpen = async () => {
+      throw { code: "OAH_GRAPH_WINDOW_FAILED", message: "The graph window could not be created.", hint: "Try again, or restart OAH." };
+    };
+  }
   let agents: AgentStatusDto[] = syntheticAgentList;
   t.agents = agents;
   const ui = { theme, quick_start_dismissed: opened, language };

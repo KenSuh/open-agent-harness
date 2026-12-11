@@ -151,16 +151,6 @@ strong.project-name {
   color: var(--text);
 }
 
-.project-shortcuts {
-  display: flex;
-  flex-shrink: 0;
-  gap: 6px;
-}
-
-.project-shortcuts button {
-  white-space: nowrap;
-}
-
 .chip {
   flex-shrink: 0;
   display: inline-block;
@@ -3723,3 +3713,129 @@ span.agent-mark > img { display: block; width: 100%; height: 100%; object-fit: c
 .rail-column { scrollbar-width: none; }
 .rail-column::-webkit-scrollbar { display: none; }
 .rail-column .roster { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* OAH 1.7.12: the graph window buttons, the Wiki and Impact Map page summaries and layout, help dialogs and settings tabs. */
+
+/* Two icon-only buttons of one size; each is named by its tooltip, which shows on hover and on keyboard focus. */
+.window-launchers { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.launcher { position: relative; display: inline-flex; }
+.titlebar .icon-launcher { display: grid; place-items: center; width: 36px; height: 36px; min-height: 36px; padding: 0; }
+.titlebar .icon-launcher .i { width: 18px; height: 18px; }
+.titlebar .icon-launcher[aria-busy="true"] { opacity: .7; }
+.launcher-tip {
+  position: absolute; top: calc(100% + 6px); left: 50%; z-index: 30; transform: translateX(-50%);
+  padding: 4px 9px; border-radius: var(--r-s); background: #f5f5f4; color: #202633;
+  font-size: 12.5px; font-weight: 550; line-height: 1.4; white-space: nowrap;
+  box-shadow: 0 4px 14px rgb(0 0 0 / .28); visibility: hidden; opacity: 0;
+  transition: opacity .12s var(--ease);
+}
+/* The gap under the button belongs to the tooltip, so the pointer can move onto it without losing it. */
+.launcher-tip::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 8px; }
+.launcher:hover .launcher-tip,
+.launcher:has(.icon-launcher:focus-visible) .launcher-tip { visibility: visible; opacity: 1; }
+.launcher[data-tip-dismissed] .launcher-tip { visibility: hidden; opacity: 0; }
+.launcher-error {
+  position: absolute; top: calc(100% + 10px); left: 0; z-index: 31; display: flex; align-items: flex-start; gap: 8px;
+  width: max-content; max-width: min(440px, 80vw); padding: 10px 10px 10px 14px; border-radius: var(--r-m);
+  background: var(--fail-bg); color: var(--fail); box-shadow: 0 6px 18px rgb(0 0 0 / .25); white-space: normal;
+}
+.launcher-error p { margin: 0; }
+.launcher-error .muted { color: inherit; opacity: .8; }
+.titlebar .launcher-error button { flex: none; min-height: 28px; padding: 0 8px; color: var(--fail); box-shadow: none; }
+
+/* A state in a word, with a shape of its own beside the colour. */
+.status-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px 2px 8px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 650; line-height: 1.6; white-space: nowrap;
+}
+.status-chip .i { width: 14px; height: 14px; stroke-width: 2.2; }
+.status-chip[data-tone="ok"] { background: var(--ok-bg); color: var(--ok); }
+.status-chip[data-tone="warn"] { background: var(--warn-bg); color: var(--warn); }
+.status-chip[data-tone="fail"] { background: var(--fail-bg); color: var(--fail); }
+.status-chip[data-tone="idle"] { background: var(--idle-bg); color: var(--idle); }
+.status-chip[data-tone="run"] { background: var(--run-bg); color: var(--run); }
+
+/* The first line of the Wiki and Impact Map pages: state, one sentence and the short actions. */
+.tool-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 16px;
+  border-radius: var(--r-l); background: var(--raise); box-shadow: inset 0 0 0 1px var(--rule);
+}
+.project-tools .tool-summary-text { flex: 1 1 280px; margin: 0; color: var(--ink-2); }
+.tool-summary-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* The `!` at the end of a sentence: small to see, 44 by 44 to press. */
+.help-mark {
+  position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; min-height: 22px;
+  margin: -11px 0 -11px 6px; padding: 0; border-radius: 50%; vertical-align: middle;
+  font-size: 12px; font-weight: 750; line-height: 1; color: var(--ink-2);
+}
+.help-mark::after { content: ""; position: absolute; inset: -11px; }
+
+.help-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgb(20 23 28 / .5); }
+.help-dialog {
+  width: min(600px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 20px 22px 18px;
+  border-radius: var(--r-l); background: var(--raise); color: var(--ink);
+  box-shadow: 0 18px 48px rgb(0 0 0 / .3), inset 0 0 0 1px var(--rule);
+}
+.help-dialog h2 { margin: 0 0 12px; width: fit-content; max-width: 100%; border-radius: 4px; }
+/* Focus lands on the title when the dialog opens: a thin line around the words, not the strong control ring. */
+.help-dialog h2:focus { outline: none; }
+.help-dialog h2:focus-visible { outline: 1px solid var(--rule); outline-offset: 4px; }
+.help-note { margin: 10px 0 0; font-size: 13.5px; }
+.tool-summary-text .nowrap { white-space: nowrap; }
+.tool-more > summary { cursor: pointer; width: fit-content; padding: 2px 0; font-weight: 600; font-size: 13px; color: var(--ink-2, inherit); }
+.tool-more[open] > summary { margin-bottom: 6px; }
+.help-figure { display: grid; gap: 6px; margin: 0; }
+.help-figure figcaption { font-size: 13px; }
+.help-picture { display: block; width: 100%; height: auto; }
+.help-picture text { font-family: inherit; font-size: 11.5px; }
+.help-steps { display: grid; gap: 6px; margin: 14px 0 0; padding-left: 22px; }
+.help-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+.ill-frame { fill: var(--paper); stroke: var(--rule-strong); }
+.ill-bar { fill: var(--bar); }
+.help-picture .ill-bar-text { fill: #f5f5f4; font-weight: 600; font-size: 11px; }
+.ill-field, .ill-secondary, .ill-card { fill: var(--raise); stroke: var(--rule-strong); }
+.ill-row { fill: var(--raise); stroke: var(--rule); }
+.ill-chosen { stroke: var(--orange); stroke-width: 2; }
+.ill-primary { fill: var(--teal); }
+.help-picture .ill-primary-text { fill: var(--on-teal); font-weight: 600; }
+.ill-text { fill: var(--ink); }
+.help-picture .ill-strong { fill: var(--ink); font-weight: 600; }
+.ill-muted { fill: var(--ink-3); }
+.ill-link { fill: var(--run); text-decoration: underline; }
+.ill-line { fill: var(--well); }
+.ill-mark circle { fill: var(--orange); }
+.help-picture .ill-mark text { fill: #ffffff; font-size: 11px; font-weight: 700; }
+
+/* The Wiki and Impact Map pages use the body width: one card a row, its work beside its files and optional tools. */
+.project-tools[data-tools-section="wiki"] .tool-cards,
+.project-tools[data-tools-section="impact"] .tool-cards { grid-template-columns: minmax(0, 1fr); }
+.tool-card-slot { min-width: 0; container-type: inline-size; }
+.tool-card[data-layout="page"] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 24px; padding: 16px 18px; }
+.tool-card-main, .tool-card-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tool-card-side { font-size: 13.5px; }
+.tool-card-side .tool-optional { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--rule); }
+.tool-card-side .tool-optional h4 { margin: 0; font-size: 13px; }
+.tool-card-side .tool-optional button { justify-self: start; }
+@container (min-width: 760px) {
+  .tool-card[data-layout="page"] { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .tool-card[data-layout="page"] .tool-card-side { padding-left: 22px; border-left: 1px solid var(--rule); }
+  /* Open work (the wiki panel, a settings editor) takes the whole row; the files and tools follow below it. */
+  .tool-card[data-layout="page"][data-editing] .tool-card-main { grid-column: 1 / -1; }
+  .tool-card[data-layout="page"][data-editing] .tool-card-side { grid-column: 1 / -1; padding-left: 0; border-left: 0; }
+}
+
+/* Settings as tabs. */
+.settings-tabs { display: grid; gap: 16px; }
+.settings-tablist { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--rule-strong); }
+.settings-tablist [role="tab"] {
+  min-height: 40px; margin-bottom: -1px; padding: 8px 16px; border-radius: var(--r-s) var(--r-s) 0 0;
+  background: none; box-shadow: none; border-bottom: 2px solid transparent; color: var(--ink-2); font-weight: 550;
+}
+.settings-tablist [role="tab"][aria-selected="true"] { border-bottom-color: var(--orange); color: var(--ink); font-weight: 650; }
+.settings-tablist [role="tab"]:hover:not([aria-selected="true"]) { background: var(--mint); box-shadow: none; }
+.settings-panel { display: grid; gap: 14px; }
+.settings-panel > section { max-width: none; padding: 16px 18px; }
+.settings-panel .tool-settings { border-top: 0; }
+.settings-panel .app-updates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-top: 0; color: var(--ink-2); font-size: 14px; }
+.settings-panel select { justify-self: start; min-width: 240px; }

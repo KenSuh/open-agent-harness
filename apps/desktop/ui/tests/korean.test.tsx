@@ -157,6 +157,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await page("auto");
     expect(leftInEnglish(content()), "auto progress").toEqual([]);
     await page("settings");
+    await press("#settings-tab-jev");
     expect(leftInEnglish(document.querySelector(".jev-auto-settings")), "automatic Jev").toEqual([]);
     await unmount();
     for (const activity of ["empty", "unavailable"] as const) {
@@ -465,6 +466,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(document.querySelectorAll('.tool-card [lang="en"]')).toHaveLength(0);
 
     // The wiki panel: its title, its search and its close action.
+    await page("wiki");
     await press("#project-wiki-open");
     expect(one(".wiki-panel h4").textContent).toBe("프로젝트 위키 준비 및 검색");
     await type("#project-wiki-query", "출시");
@@ -499,7 +501,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     expect(leftInEnglish(content()), "settings review").toEqual([]);
     await press("[data-open-work-close]");
 
-    await press(".impact-map-actions .tool-optional button");
+    await press('[data-tool="impact-map"] .tool-optional button');
     expect(one(".tool-optional-result").textContent).not.toBe("");
     expect(leftInEnglish(content()), "Graphify check").toEqual([]);
     await press(".impact-map-actions .tool-save");
@@ -733,7 +735,10 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await page("settings");
     expect(title()).toBe("설정");
     expect(one("#language-title").textContent).toBe("언어");
+    expect(Array.from(document.querySelectorAll('[role="tab"]')).map((node) => node.textContent)).toEqual(["일반", "Jev", "Gemini 연결"]);
+    await press("#settings-tab-jev");
     expect(one("#jev-key-title").textContent).toBe("Jev API 키");
+    await press("#settings-tab-gemini");
     expect(one(".bridge-settings h2").textContent).toBe("Bridge on Gemini 연동");
     expect(leftInEnglish(content())).toEqual([]);
   });

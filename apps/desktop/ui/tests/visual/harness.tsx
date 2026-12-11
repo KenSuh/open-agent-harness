@@ -79,6 +79,8 @@ interface Scenario {
   wikiImport?: "finish" | "hold";
   impactQuery?: "fresh" | "tool-changed";
   activity?: "busy" | "empty" | "unavailable";
+  /** How the graph window launch answers: it opens, or native refuses it. */
+  graphOpen?: "open" | "fail";
 }
 
 const importOpen: Step[] = [...toWiki, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
@@ -297,6 +299,12 @@ const SCENARIOS: Record<string, Scenario> = {
   verification: { opened: true, steps: [rail("verification"), shown("[data-gate]")], focus: ".verification" },
   "verification-session": { opened: true, steps: [rail("verification"), press('[data-group-by="session"]'), shown("[data-session-group]")], focus: ".verification" },
   auto: { opened: true, steps: [rail("auto"), shown(".auto-step")], focus: ".auto-progress" },
+  "wiki-help": { opened: true, steps: [...toWiki, press('[data-help="wiki-search"]'), shown("[data-help-dialog]")] },
+  "impact-help": { opened: true, steps: [...toImpact, press('[data-help="impact-evidence"]'), shown("[data-help-dialog]")] },
+  "settings-jev": { opened: true, steps: [rail("settings"), press('[data-settings-tab="jev"]'), shown(".jev-key-settings")] },
+  "settings-gemini": { opened: true, steps: [rail("settings"), press('[data-settings-tab="gemini"]'), shown(".bridge-settings")] },
+  "launcher-tip": { opened: true, steps: [rail("wiki"), shown(".project-tools"), async () => { one("#graph-launch-database")?.focus({ focusVisible: true } as FocusOptions); await sleep(80); }] },
+  "launch-failed": { opened: true, graphOpen: "fail", steps: [rail("impact"), press("#graph-launch-wiki"), shown("[data-launch-failed]")] },
   "settings-jev-auto": { opened: true, steps: [rail("settings"), shown(".jev-auto-scopes, .jev-auto-project")], focus: ".jev-auto-settings" },
   "jev-features": {
     opened: true,
@@ -335,6 +343,7 @@ async function run(): Promise<void> {
           wikiImport: scenario.wikiImport,
           impactQuery: scenario.impactQuery,
           activity: scenario.activity,
+          graphOpen: scenario.graphOpen,
           theme,
           language,
         })}

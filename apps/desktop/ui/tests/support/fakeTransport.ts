@@ -53,7 +53,7 @@ import type {
 } from "../../src/contract";
 import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupPhase, BridgeSetupReq } from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
-import type { ScanChanged, Transport } from "../../src/transport/types";
+import type { GraphOpenReq, ScanChanged, Transport } from "../../src/transport/types";
 import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto } from "../../src/projectActivity";
 import type { GithubTrendingDto, GithubTrendingReq, PluginApplyReq, PluginListDto } from "../../src/pluginContract";
 import appInfo from "../../../../../crates/oah-core/tests/dto_samples/app/app_info.json";
@@ -331,6 +331,8 @@ export interface FakeTransport extends Transport {
    * this value (`ready` by default). Nothing reaches Chrome or Gemini.
    */
   bridgeSetupPhase: BridgeSetupPhase;
+  /** Every `graph_open` request, in order, with the fields the production transport would send. */
+  graphOpenRequests: GraphOpenReq[];
   wikiIndexRequests: WorkflowProjectReq<WikiIndexInput>[];
   /** Sends one event to the n-th (default: latest) local wiki index task channel. */
   emitWikiIndex(event: TaskEvent<WikiIndexReply>, index?: number): void;
@@ -880,6 +882,12 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       fake.calls.push(`open_github_repository:${req.full_name}`);
       fake.openedRepositories.push(req.full_name);
       if (fake.override.openGithubRepository) await fake.override.openGithubRepository(req);
+    },
+    graphOpenRequests: [],
+    async graphOpen(req) {
+      fake.calls.push(`graph_open:${req.kind}`);
+      fake.graphOpenRequests.push({ kind: req.kind, locale: req.locale, theme: req.theme });
+      if (fake.override.graphOpen) await fake.override.graphOpen(req);
     },
     emitProbe: (event) => probeSink?.(event),
     emitAgentsChanged: (change) => agentsSink?.(change),

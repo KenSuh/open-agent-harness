@@ -43,6 +43,23 @@ export function button(text: string | RegExp): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
+/** Opens the Wiki page from the rail and presses its open button: Search notes, or Preview wiki setup before a wiki is chosen. */
+export async function openWikiPanel(): Promise<void> {
+  const rail = document.querySelector<HTMLElement>('.rail-item[data-page="wiki"]');
+  if (!rail) throw new Error("the Wiki rail item was not found");
+  await click(rail);
+  const open = document.getElementById("project-wiki-open");
+  if (!open) throw new Error("the Wiki page's open button was not found");
+  await click(open);
+}
+
+/** Shows one tab of the Settings page; its panel is mounted the first time. */
+export async function settingsTab(id: "general" | "jev" | "gemini"): Promise<void> {
+  const tab = document.getElementById(`settings-tab-${id}`);
+  if (!tab) throw new Error(`settings tab not found: ${id}`);
+  await click(tab);
+}
+
 /** The titlebar button that opens the folder picker: "Open Project…" with no project open, "Switch Project…" with one. */
 export function projectButton(): HTMLButtonElement {
   const found = document.getElementById("project-open");

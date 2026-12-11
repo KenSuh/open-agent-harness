@@ -25,11 +25,13 @@ import { JevControls } from "./jev-controls";
 import { ProjectWikiIndex } from "./project-wiki-index";
 import { ToolSettingsPanel, useToolSettings, type ToolSettings } from "./project-tools-settings";
 import { ProjectWikiPanel, type WikiPanelHandle } from "./project-wiki";
-import { ImpactMapActions, mapBuiltText, useMapRun, type MapRuns } from "./project-impact-map";
+import { GraphifyCheck, ImpactMapActions, mapBuiltText, startMapRun, useMapRun, type MapRun, type MapRuns } from "./project-impact-map";
+import { HelpButton } from "./help-dialog";
+import { Icon, type IconName } from "./icons";
 import { ImpactExplorer } from "./project-explorer";
 import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
 import { ProjectWikiImport, useWikiConfirmed } from "./project-wiki-import";
-import type { ProjectSetup } from "./projectSetup";
+import type { Preparation, ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
 
 type PageLoad = { status: "loading" } | { status: "ready"; value: WorkflowDto } | { status: "error"; error: ErrorDto };
@@ -740,8 +742,8 @@ function Assignments({ transport, projectId, onConfigUpgraded }: {
 type ToolsLoad = { value: ProjectToolsDto | null; checking: boolean; error: ErrorDto | null };
 
 const WIKI_OPEN_ID = "project-wiki-open";
-/** The title bar's Wiki button (App), where focus returns after a panel it opened closes. */
-export const WIKI_SHORTCUT_ID = "project-shortcut-wiki";
+/** The Wiki page's Open Index button, where focus returns after the panel it opened closes. */
+const WIKI_INDEX_ID = "project-wiki-index-open";
 
 const TOOL_PATH_BASE: Record<ToolPathBase, MessageId> = {
   project: "in the project",
@@ -788,6 +790,7 @@ function ToolCard({
   wiki,
   checked,
   primary,
+  page = false,
   children,
 }: {
   tool: ProjectToolDto;
@@ -799,6 +802,8 @@ function ToolCard({
   checked?: string | null;
   /** The card's own action, placed before its files and settings. */
   primary?: ReactNode;
+  /** On a page of its own the card lays its work beside its files and optional tools. */
+  page?: boolean;
   children?: ReactNode;
 }) {
   const { t, loose } = useI18n();
@@ -806,14 +811,10 @@ function ToolCard({
   const open = settings.editor?.tool === tool.id;
   const wikiHere = tool.id === "wiki" && wiki.open;
   const name = loose(tool.name);
-  return (
-    <article
-      className="tool-card"
-      aria-labelledby={titleId}
-      data-tool={tool.id}
-      data-state={tool.state}
-      data-editing={open || wikiHere ? "" : undefined}
-    >
+  // On its own page the summary above says what to do next and holds the wiki's open button.
+  const summarized = page && tool.id === "wiki";
+  const main = (
+    <>
       <h3 id={titleId}>{name}</h3>
       <p className="tool-status" data-checked={checked ? "" : undefined}>
         {checked ?? <CoreText text={tool.status} lead={TOOL_STATE_LEAD[`${tool.id}:${tool.state}`]} />}
@@ -828,12 +829,16 @@ function ToolCard({
         <p className="tool-next" data-after-run>
           {t("Nothing more is needed now. Refresh the map again after this checkout changes.")}
         </p>
-      ) : primary && tool.state === "ready" ? null : (
+      ) : (primary && tool.state === "ready") || summarized ? null : (
         <p className="tool-next">
           <strong>{t("Next step:")}</strong> <CoreText text={tool.next_step} />
         </p>
       )}
       {primary}
+    </>
+  );
+  const facts = (
+    <>
       {tool.paths.length > 0 ? (
         <ul className="tool-paths">
           {tool.paths.map((path) => (
@@ -844,14 +849,32 @@ function ToolCard({
         </ul>
       ) : null}
       {tool.notes.length > 0 ? (
-        <ul className="tool-notes">
-          {tool.notes.map((note) => (
-            <li key={note}>
-              <CoreText text={note} />
-            </li>
-          ))}
-        </ul>
+        page ? (
+          // On a page of its own the notes are background: one press away, so the work stays first.
+          <details className="tool-more" data-more="notes">
+            <summary>{t("Details")}</summary>
+            <ul className="tool-notes">
+              {tool.notes.map((note) => (
+                <li key={note}>
+                  <CoreText text={note} />
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : (
+          <ul className="tool-notes">
+            {tool.notes.map((note) => (
+              <li key={note}>
+                <CoreText text={note} />
+              </li>
+            ))}
+          </ul>
+        )
       ) : null}
+    </>
+  );
+  const work = (
+    <>
       {saved ? <p className="tool-saved">{saved}</p> : null}
       {open ? (
         <ToolSettingsPanel name={name} settings={settings} />
@@ -863,7 +886,7 @@ function ToolCard({
         <p className="muted tool-settings-wait">{t("Close the wiki panel to edit these.")}</p>
       ) : (
         <div className="tool-actions">
-          {tool.id === "wiki" ? (
+          {tool.id === "wiki" && !page ? (
             <button type="button" className="tool-save" id={WIKI_OPEN_ID} onClick={wiki.show}>
               {t("Wiki Setup & Search")}
             </button>
@@ -873,7 +896,37 @@ function ToolCard({
           </button>
         </div>
       )}
-      {children}
+    </>
+  );
+  return (
+    <article
+      className="tool-card"
+      aria-labelledby={titleId}
+      data-tool={tool.id}
+      data-state={tool.state}
+      data-layout={page ? "page" : undefined}
+      data-editing={open || wikiHere ? "" : undefined}
+    >
+      {page ? (
+        // A page of its own: the work on the wide side, the files, notes and optional tools beside it.
+        <>
+          <div className="tool-card-main">
+            {main}
+            {work}
+          </div>
+          <div className="tool-card-side">
+            {facts}
+            {children}
+          </div>
+        </>
+      ) : (
+        <>
+          {main}
+          {facts}
+          {work}
+          {children}
+        </>
+      )}
     </article>
   );
 }
@@ -913,13 +966,6 @@ function OpenWork({
   );
 }
 
-/** A title-bar button: which view of which project to land on. A new `seq` is a new activation. */
-export interface ProjectShortcut {
-  readonly projectId: string;
-  readonly target: "wiki" | "impact-map";
-  readonly seq: number;
-}
-
 /** What the hidden status line says: the result of Check Again, or the text of a save. */
 type Announcement = { kind: "checked"; tools: readonly ProjectToolDto[] } | { kind: "text"; text: string } | null;
 
@@ -936,7 +982,7 @@ export type ToolsSection = "all" | "wiki" | "impact" | "tools";
 /** The page each card belongs to when the project area is split into pages. */
 const cardSection = (id: ProjectToolId): Exclude<ToolsSection, "all"> => (id === "wiki" ? "wiki" : id === "impact-map" ? "impact" : "tools");
 
-export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, shortcut, onShortcutTaken, section = "all", onShowSection }: {
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, section = "all", onShowSection }: {
   transport: Transport;
   projectId: string;
   /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
@@ -951,9 +997,6 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   onOpenSettings: () => void;
   /** An existing-document integration started here (true) or its section went away (false). */
   onKeepRun?: (keep: boolean) => void;
-  /** A title-bar shortcut for this project, not yet taken. It only opens and focuses; nothing is written or built. */
-  shortcut?: ProjectShortcut | null;
-  onShortcutTaken?: () => void;
   /**
    * The part shown now. One mounted instance serves the Wiki, Impact Map and Project Tools pages, so open work (a
    * wiki panel, a document integration, an explorer) stays as it is while another of these pages is shown.
@@ -979,10 +1022,11 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   /** Which button opened the wiki panel, so focus goes back to it when the panel closes. */
   const wikiOpener = useRef(WIKI_OPEN_ID);
   const [moreOpen, setMoreOpen] = useState(false);
-  /** The wiki panel's "show the index" request from a shortcut; 0 when it was opened another way. */
+  /** The wiki panel's "show the index" request from Open Index; 0 when it was opened another way. */
   const [indexRequest, setIndexRequest] = useState(0);
-  /** Where a shortcut still has to move focus, once that part of the page is there. */
-  const [landing, setLanding] = useState<ProjectShortcut["target"] | "open-work" | null>(null);
+  const indexSeq = useRef(0);
+  /** Where a page action still has to move focus, once that part of the page is there. */
+  const [landing, setLanding] = useState<"wiki" | "impact-map" | "open-work" | null>(null);
   const mapRun = useMapRun(mapRuns, projectId);
   const prep = usePreparation(setup, projectId);
 
@@ -1133,27 +1177,39 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     panel.focus({ preventScroll: true });
   };
 
-  useEffect(() => {
-    if (!shortcut) return;
-    onShortcutTaken?.();
+  /**
+   * The Wiki and Impact Map pages' own short actions. They only open and focus; nothing is written or built, and open
+   * settings keep their unsaved edit: the person is taken to them instead.
+   */
+  const openIndex = () => {
     setMoreOpen(true);
-    if (shortcut.target === "impact-map") {
-      // A wiki panel that is only waiting to appear would take the focus later, so that request is dropped.
-      if (!tools.value) setWikiFor(null);
-      setLanding("impact-map");
-      return;
-    }
-    // Open settings keep their unsaved edit: the person is taken to them instead.
     if (settings.editor) {
       setLanding("open-work");
       return;
     }
-    wikiOpener.current = WIKI_SHORTCUT_ID;
-    setIndexRequest(shortcut.seq);
+    wikiOpener.current = WIKI_INDEX_ID;
+    setIndexRequest(++indexSeq.current);
     setWikiFor(projectId);
     setLanding("wiki");
-    // Only a new activation acts; the rest is read as it is at that moment.
-  }, [shortcut]);
+  };
+  const searchNotes = () => {
+    setMoreOpen(true);
+    if (settings.editor || wikiOpen) {
+      // An open panel is the search: the person is taken to it.
+      setLanding("open-work");
+      return;
+    }
+    wiki.show();
+  };
+  const showConnections = () => {
+    setMoreOpen(true);
+    // A wiki panel that is only waiting to appear would take the focus later, so that request is dropped.
+    if (!tools.value) setWikiFor(null);
+    setLanding("impact-map");
+  };
+  const buildMap = () => {
+    startMapRun(transport, mapRuns, projectId, projectName, "refresh");
+  };
 
   useEffect(() => {
     if (!landing || !(moreOpen || split)) return;
@@ -1165,7 +1221,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     if (!tools.value && !tools.error) return;
     setLanding(null);
     const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector);
-    // The wiki panel takes the focus itself; only a failed check leaves the shortcut to show why.
+    // The wiki panel takes the focus itself; only a failed check leaves the page action to show why.
     const target = !tools.value
       ? find(".error-box")
       : landing === "impact-map"
@@ -1267,6 +1323,17 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
           </p>
         </div>
       ) : null}
+      {split && tools.value && (section === "wiki" || section === "impact") ? (
+        <ToolSummary
+          tool={tools.value.tools.find((tool) => tool.id === (section === "wiki" ? "wiki" : "impact-map")) ?? null}
+          run={mapRun}
+          prep={prep}
+          onSearch={searchNotes}
+          onIndex={openIndex}
+          onConnections={showConnections}
+          onBuild={buildMap}
+        />
+      ) : null}
       {tools.value ? (
         <div className="tool-cards" aria-busy={tools.checking}>
           {tools.value.tools.map((tool) => (
@@ -1278,6 +1345,7 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
               saved={saved?.projectId === projectId && saved.tool === tool.id ? saved.text : null}
               wiki={wiki}
               checked={tool.id === "impact-map" && tool.state === "map-found" ? mapChecked : null}
+              page={split && tool.id !== "jev"}
               primary={tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state) ? (
                 <ImpactMapActions
                   transport={transport}
@@ -1285,15 +1353,18 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
                   projectName={projectName}
                   runs={mapRuns}
                   hasMap={tool.state === "map-found"}
+                  graphify={!split}
                   onSettled={() => void check(false)}
                 />
               ) : undefined}
             >
-              {tool.id === "jev" ? (
+              {tool.id === "impact-map" && split && ["ready", "map-found", "unknown"].includes(tool.state) ? (
+                <GraphifyCheck transport={transport} projectId={projectId} projectName={projectName} runs={mapRuns} />
+              ) : tool.id === "jev" ? (
                 <JevControls transport={transport} projectId={projectId} onOpenSettings={onOpenSettings} />
               ) : tool.id === "wiki" && !wiki.open ? (
                 <>
-                  {tool.state === "found" ? (
+                  {tool.state === "found" && !split ? (
                     <p className="muted tool-hint" data-hint="text-search">
                       {t("Text search needs only the wiki folder. It reads the notes as they are now, committed or not.")}
                     </p>
@@ -1341,6 +1412,112 @@ function MoreTools({ split, open, onToggle, summary, children }: {
       <summary>{summary}</summary>
       {children}
     </details>
+  );
+}
+
+type Tone = "ok" | "warn" | "fail" | "idle" | "run";
+
+/** A short state word with a shape of its own, so it never rests on colour alone. */
+interface Chip {
+  readonly label: MessageId;
+  readonly tone: Tone;
+}
+
+const TONE_ICON: Record<Tone, IconName> = { ok: "check", warn: "alert", fail: "x", idle: "minus", run: "clock" };
+
+const WIKI_CHIP: Partial<Record<string, Chip>> = {
+  found: { label: "Ready to use", tone: "ok" },
+  detected: { label: "Not chosen", tone: "warn" },
+  ambiguous: { label: "Not chosen", tone: "warn" },
+  none: { label: "Missing", tone: "warn" },
+  "configured-missing": { label: "Missing", tone: "warn" },
+};
+
+/**
+ * The map's state in a word. A stored map file is only "Not checked" until a run or the preparation's status check
+ * proves it current; a check that did not find it current makes it "Out of date".
+ */
+function mapChip(state: string, run: MapRun, prep: Preparation | undefined): Chip {
+  if (run.action) return { label: "Working…", tone: "run" };
+  if (state === "ready") return { label: "Missing", tone: "warn" };
+  if (state === "unknown") return { label: "Unknown", tone: "idle" };
+  if (state !== "map-found") return { label: "Unavailable", tone: "idle" };
+  if (run.result || run.map) return { label: "Current", tone: "ok" };
+  const note = prep?.map.note;
+  if (note === "current" || note === "stored-current" || note === "built") return { label: "Current", tone: "ok" };
+  if (note === "stale" || note === "unconfirmed") return { label: "Out of date", tone: "warn" };
+  return { label: "Not checked", tone: "idle" };
+}
+
+/**
+ * The first line of the Wiki and Impact Map pages: the state in a word, one sentence with its `!` help, and the
+ * page's short actions. The actions only open, focus or, for a project without a map, build it.
+ */
+function ToolSummary({ tool, run, prep, onSearch, onIndex, onConnections, onBuild }: {
+  tool: ProjectToolDto | null;
+  run: MapRun;
+  prep: Preparation | undefined;
+  onSearch: () => void;
+  onIndex: () => void;
+  onConnections: () => void;
+  onBuild: () => void;
+}) {
+  const t = useT();
+  if (!tool) return null;
+  const wiki = tool.id === "wiki";
+  const chip = wiki ? (WIKI_CHIP[tool.state] ?? { label: "Needs attention", tone: "fail" }) : mapChip(tool.state, run, prep);
+  const hasMap = tool.state === "map-found" || tool.state === "unknown";
+  const text: MessageId = wiki
+    ? tool.state === "found" ? "Find notes by their words, or open the index." : "Choose or create the wiki folder to search its notes."
+    : hasMap ? "Pick a file or table to see what it touches and why."
+    : tool.state === "ready" ? "Build the map once to see what each file touches."
+    : "This checkout cannot have an Impact Map yet. The card below says why.";
+  const sentence = t(text);
+  const cut = sentence.lastIndexOf(" ") + 1;
+  return (
+    <section className="tool-summary" aria-label={t("Status")} data-summary={tool.id} data-state={tool.state}>
+      <span className="status-chip" data-tone={chip.tone} data-chip={chip.label}>
+        <Icon name={TONE_ICON[chip.tone]} size={14} />
+        {t(chip.label)}
+      </span>
+      <p className="tool-summary-text">
+        {sentence.slice(0, cut)}
+        {/* The last word and the `!` wrap together, so the button never starts a line alone. */}
+        <span className="nowrap">
+          {sentence.slice(cut)}
+          <HelpButton topic={wiki ? "wiki-search" : "impact-evidence"} />
+        </span>
+      </p>
+      <div className="tool-summary-actions">
+        {wiki ? (
+          tool.state === "found" ? (
+            <>
+              <button type="button" className="tool-save" id={WIKI_OPEN_ID} onClick={onSearch}>
+                {t("Search notes")}
+              </button>
+              <button type="button" id={WIKI_INDEX_ID} onClick={onIndex}>
+                {t("Open index")}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="tool-save" id={WIKI_OPEN_ID} onClick={onSearch}>
+              {t("Preview wiki setup")}
+            </button>
+          )
+        ) : hasMap ? (
+          <button type="button" className="tool-save" id="project-map-connections" onClick={onConnections}>
+            {t("Show connections")}
+          </button>
+        ) : tool.state === "ready" ? (
+          <button type="button" className="tool-save" id="project-map-build" aria-disabled={run.action !== null}
+            onClick={() => {
+              if (run.action === null) onBuild();
+            }}>
+            {t("Build map")}
+          </button>
+        ) : null}
+      </div>
+    </section>
   );
 }
 

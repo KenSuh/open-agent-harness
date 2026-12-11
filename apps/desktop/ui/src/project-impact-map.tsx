@@ -308,6 +308,7 @@ export function ImpactMapActions({
   projectName,
   runs,
   hasMap,
+  graphify = true,
   onSettled,
 }: {
   transport: Transport;
@@ -315,10 +316,11 @@ export function ImpactMapActions({
   projectName: string;
   runs: MapRuns;
   hasMap: boolean;
+  /** Whether the optional Graphify check sits under the action; a page of its own shows it beside the card's work. */
+  graphify?: boolean;
   onSettled: () => void;
 }) {
-  const { locale, t } = useI18n();
-  const graphTitle = useId();
+  const t = useT();
   const run = useMapRun(runs, projectId);
   const busy = run.action !== null;
   const canCancel = busy && run.taskId !== null && !run.cancelling;
@@ -364,31 +366,50 @@ export function ImpactMapActions({
           )}
         </p>
       ) : null}
-      <section className="tool-optional" aria-labelledby={graphTitle}>
-        <h4 id={graphTitle}>{t("Graphify graph (optional)")}</h4>
-        <p className="muted">
-          {t("A Graphify graph is made with Graphify itself. The Impact Map is built and refreshed without one. This only checks whether an existing Graphify file matches this checkout.")}
-        </p>
-        <div className="tool-settings-actions">
-          <button type="button" aria-disabled={busy} onClick={() => void start("status")}>
-            {t("Check Graphify")}
-          </button>
-        </div>
-        {run.graph ? (
-          <p className="tool-optional-result" data-graph={run.graph}>
-            {t(GRAPH_STATUS[run.graph])}
-            {run.graph === "absent" ? " " + t("The Impact Map does not need one.") : ""}
-          </p>
-        ) : null}
-        {run.graph === "available" && run.graphSummary ? (
-          <p className="tool-optional-result" data-graph-summary>
-            {t("Verified graph: {nodes} nodes and {edges} edges.", {
-              nodes: new Intl.NumberFormat(locale).format(run.graphSummary.nodes),
-              edges: new Intl.NumberFormat(locale).format(run.graphSummary.edges),
-            })}
-          </p>
-        ) : null}
-      </section>
+      {graphify ? <GraphifyCheck transport={transport} projectId={projectId} projectName={projectName} runs={runs} /> : null}
     </div>
+  );
+}
+
+/**
+ * The optional Graphify check: whether an existing Graphify file matches this checkout. It shares the project's one
+ * run with Build and Refresh, so only one of them runs at a time.
+ */
+export function GraphifyCheck({ transport, projectId, projectName, runs }: {
+  transport: Transport;
+  projectId: string;
+  projectName: string;
+  runs: MapRuns;
+}) {
+  const { locale, t } = useI18n();
+  const graphTitle = useId();
+  const run = useMapRun(runs, projectId);
+  const busy = run.action !== null;
+  return (
+    <section className="tool-optional" aria-labelledby={graphTitle}>
+      <h4 id={graphTitle}>{t("Graphify graph (optional)")}</h4>
+      <p className="muted">
+        {t("A Graphify graph is made with Graphify itself. The Impact Map is built and refreshed without one. This only checks whether an existing Graphify file matches this checkout.")}
+      </p>
+      <div className="tool-settings-actions">
+        <button type="button" aria-disabled={busy} onClick={() => void startMapRun(transport, runs, projectId, projectName, "status")}>
+          {t("Check Graphify")}
+        </button>
+      </div>
+      {run.graph ? (
+        <p className="tool-optional-result" data-graph={run.graph}>
+          {t(GRAPH_STATUS[run.graph])}
+          {run.graph === "absent" ? " " + t("The Impact Map does not need one.") : ""}
+        </p>
+      ) : null}
+      {run.graph === "available" && run.graphSummary ? (
+        <p className="tool-optional-result" data-graph-summary>
+          {t("Verified graph: {nodes} nodes and {edges} edges.", {
+            nodes: new Intl.NumberFormat(locale).format(run.graphSummary.nodes),
+            edges: new Intl.NumberFormat(locale).format(run.graphSummary.edges),
+          })}
+        </p>
+      ) : null}
+    </section>
   );
 }

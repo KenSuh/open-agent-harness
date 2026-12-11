@@ -99,17 +99,21 @@ describe("Project tool cards (standalone test transport)", () => {
     expect(toolIds()).toEqual(["wiki", "impact-map", "jev"]);
     for (const card of sampleProjectTools.tools) {
       const node = tool(card.id);
-      const parts = Array.from(node.children).map((child) => child.className || child.tagName);
-      expect(parts.slice(0, 3)).toEqual(["H3", "tool-status", "tool-next"]);
+      // The Wiki and Impact Map cards are laid out for a page of their own: the work, then the files and notes beside it.
+      const page = card.id !== "jev";
+      if (page) expect(Array.from(node.children).map((child) => child.className)).toEqual(["tool-card-main", "tool-card-side"]);
+      const main = page ? node.querySelector<HTMLElement>(":scope > .tool-card-main")! : node;
+      const parts = Array.from(main.children).map((child) => child.className || child.tagName);
+      // On the Wiki page the summary above the card holds the next step and the open button.
+      expect(parts.slice(0, card.id === "wiki" ? 2 : 3)).toEqual(card.id === "wiki" ? ["H3", "tool-status"] : ["H3", "tool-status", "tool-next"]);
       expect(node.querySelector("h3")?.textContent).toBe(card.name);
       expect(node.querySelector(".tool-status")?.textContent).toBe(card.status);
-      expect(node.querySelector(".tool-next")?.textContent).toBe(`Next step: ${card.next_step}`);
+      expect(node.querySelector(".tool-next")?.textContent ?? null).toBe(card.id === "wiki" ? null : `Next step: ${card.next_step}`);
       expect(node.getAttribute("data-state")).toBe(card.state);
       expect(node.getAttribute("aria-labelledby")).toBe(node.querySelector("h3")?.id);
       const controls = Array.from(node.querySelectorAll("button, a, input, select, textarea"));
       expect(controls.map((control) => control.textContent)).toEqual(
         [
-          ...(card.id === "wiki" ? ["Wiki Setup & Search"] : []),
           `Edit ${card.name} Settings`,
           ...(card.id === "wiki" ? ["Local Wiki Index"] : []),
           ...(card.id === "jev" ? ["Manage Jev on this device"] : []),

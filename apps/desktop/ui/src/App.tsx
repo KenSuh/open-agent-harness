@@ -5,7 +5,7 @@ import type { Transport } from "./transport/types";
 import type { LifecycleTransport } from "./transport/lifecycle";
 import { DesktopLifecycle } from "./desktop-lifecycle";
 import { AgentRoster, AgentsView } from "./agents";
-import { ProjectTools, TeamWorkflow, WIKI_SHORTCUT_ID, type ProjectShortcut, type ToolsSection } from "./workflow";
+import { ProjectTools, TeamWorkflow, type ToolsSection } from "./workflow";
 import { Home, NextStep, type HomeTarget } from "./home";
 import { AutoProgressView, VerificationView, WorkingView, type AutoTarget } from "./project-activity";
 import { createActivityReader } from "./activity-reader";
@@ -20,10 +20,12 @@ import { createProjectSetup } from "./projectSetup";
 import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
 import { PluginManagement } from "./plugins";
-import { AppUpdates } from "./appUpdates";
+import { AppUpdatesView, useAppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
 import { BridgeSettings } from "./bridge-settings";
 import { LanguageSettings } from "./language-settings";
+import { SettingsTabs, type SettingsFocus, type SettingsTab } from "./settings-tabs";
+import { WindowLaunchers } from "./window-launchers";
 import { CoreText, I18nProvider, rich, useI18n, useT, type MessageId } from "./i18n";
 import { useReview } from "./useReview";
 import { createAgentWorkStore, useObservedInstallations } from "./agentWork";
@@ -81,7 +83,7 @@ const FOOT: readonly PageItem[] = [{ id: "settings", label: "Settings", icon: "g
 const OWN_HEAD: ReadonlySet<Page> = new Set(["home", "next", "working", "verification", "auto", "setup"]);
 
 /** Pages the design draws at its wide measure; the rest keep the 860 px reading width. */
-const WIDE: ReadonlySet<string> = new Set(["working", "impact", "explore", "installed", "plugins", "agents"]);
+const WIDE: ReadonlySet<string> = new Set(["working", "wiki", "impact", "explore", "installed", "plugins", "agents"]);
 
 /** First setup after a folder pick: reached from opening a project and the title bar's preparation status, not the rail. */
 const SETUP_PAGE: PageItem = { id: "setup", label: "First setup", icon: "folder" };
@@ -250,12 +252,17 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   // The project whose Project Tools started an integration run: that page stays mounted, hidden, while another page is
   // shown, so the run and its result live on. A project change remounts it, which stops the run and drops late events.
   const [keptTools, setKeptTools] = useState<string | null>(null);
-  // A title-bar shortcut on its way to Project Tools, which takes it once.
-  const [shortcut, setShortcut] = useState<ProjectShortcut | null>(null);
-  const shortcutSeq = useRef(0);
-  const openShortcut = (projectId: string, target: ProjectShortcut["target"]) => {
-    setView({ page: target === "wiki" ? "wiki" : "impact" });
-    setShortcut({ projectId, target, seq: ++shortcutSeq.current });
+  // The window's one app update check, shown at the rail's foot and on the General settings tab.
+  const updates = useAppUpdates(transport);
+  // The settings tab last shown in this run of the app, and a pending request to bring one part of it into view.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [settingsFocus, setSettingsFocus] = useState<SettingsFocus | null>(null);
+  const settingsFocusSeq = useRef(0);
+  /** Project and settings links to the Jev key: Settings opens on the Jev tab, at the key. */
+  const openJevKey = () => {
+    setSettingsTab("jev");
+    setSettingsFocus({ target: "jev-key-title", seq: ++settingsFocusSeq.current });
+    setView({ page: "settings" });
   };
   const page = view.page;
   const agentsSelected = view.page === "agents" ? view.agent : undefined;
@@ -378,20 +385,11 @@ function Shell({ transport, c, initialPage, lifecycle }: {
             <span className="project-name">{t("No project open")}</span>
           )}
         </div>
-        {/* The preparation seal reads with the project it describes, as drawn; the shortcuts follow it. */}
+        {/* The preparation seal reads with the project it describes, as drawn; the graph window buttons follow it. */}
         {project ? (
           <PreparationStatus setup={setup} projectId={project.id} onOpen={() => setView({ page: "setup", step: "result" })} />
         ) : null}
-        {project ? (
-          <div className="project-shortcuts">
-            <button type="button" id={WIKI_SHORTCUT_ID} onClick={() => openShortcut(project.id, "wiki")}>
-              {t("Wiki")}
-            </button>
-            <button type="button" id="project-shortcut-map" onClick={() => openShortcut(project.id, "impact-map")}>
-              {t("Impact Map")}
-            </button>
-          </div>
-        ) : null}
+        {project ? <WindowLaunchers transport={transport} theme={theme} /> : null}
         </div>
         <div className="titlebar-actions">
           <button
@@ -475,7 +473,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
               </button>
             ))}
           </nav>
-          <AppUpdates transport={transport} />
+          <AppUpdatesView updates={updates} />
         </div>
 
         <CrumbContext.Provider value={project && page !== "settings" ? [projectName(project), t(current.label)] : [t(current.label)]}>
@@ -558,9 +556,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                     onShowSection={(part) => setView({ page: part === "tools" ? "project-tools" : part })}
                     transport={transport} projectId={toolsProject.id} projectName={projectName(toolsProject)}
                     mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(toolsProject)}
-                    onOpenSettings={() => setView({ page: "settings" })}
-                    shortcut={shortcut?.projectId === toolsProject.id ? shortcut : null}
-                    onShortcutTaken={() => setShortcut(null)}
+                    onOpenSettings={openJevKey}
                     onKeepRun={(keep) => {
                       const id = toolsProject.id;
                       setKeptTools((now) => (keep ? id : now === id ? null : now));
@@ -568,17 +564,44 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 </div>
               ) : null}
               {onAgents ? null : page === "settings" ? (
-                <>
-                  <LanguageSettings
-                    choice={c.language}
-                    unsaved={c.languageUnsaved}
-                    disabled={c.settings.status !== "ready"}
-                    onChange={(choice) => void c.setLanguage(choice)}
-                  />
-                  <JevKeySettings transport={transport} />
-                  <JevAutoSettings transport={transport} project={project} onOpenSettings={() => setView({ page: "settings" })} />
-                  <BridgeSettings transport={transport} />
-                </>
+                <SettingsTabs tab={settingsTab} onTab={setSettingsTab} focus={settingsFocus} panels={{
+                  general: () => (
+                    <>
+                      <LanguageSettings
+                        choice={c.language}
+                        unsaved={c.languageUnsaved}
+                        disabled={c.settings.status !== "ready"}
+                        onChange={(choice) => void c.setLanguage(choice)}
+                      />
+                      <section className="tool-settings appearance-settings" aria-labelledby="appearance-title">
+                        <h2 id="appearance-title">{t("Appearance")}</h2>
+                        <div className="tool-field">
+                          <label htmlFor="ui-theme">{t("Theme")}</label>
+                          <select id="ui-theme" value={theme} disabled={c.settings.status !== "ready"}
+                            onChange={(event) => void c.setTheme(event.target.value as Theme)}>
+                            {THEMES.map((item) => (
+                              <option key={item.value} value={item.value}>
+                                {t(item.label)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </section>
+                      <section className="tool-settings version-settings" aria-labelledby="version-title">
+                        <h2 id="version-title">{t("Version and updates")}</h2>
+                        <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
+                        <AppUpdatesView updates={updates} />
+                      </section>
+                    </>
+                  ),
+                  jev: () => (
+                    <>
+                      <JevKeySettings transport={transport} />
+                      <JevAutoSettings transport={transport} project={project} onOpenSettings={openJevKey} />
+                    </>
+                  ),
+                  gemini: () => <BridgeSettings transport={transport} />,
+                }} />
               ) : !project && needsProject ? (
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
               ) : page === "home" ? (
