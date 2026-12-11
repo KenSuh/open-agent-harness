@@ -280,6 +280,8 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     assert_eq!(calls() - before_retry, 10);
     assert_eq!(result.documents, 102);
     assert_eq!(result.notes.len(), 102);
+    assert_eq!(result.saved, result.notes);
+    assert!(result.reused.is_empty());
     assert_eq!(result.jev, WikiImportJevResult::Used);
     assert!(result.changed);
     for phase in ["wiki-read", "wiki-agent", "wiki-jev", "wiki-write"] {
@@ -307,7 +309,19 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     let created = tree(&fixture.project);
     let again = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
     assert_eq!(again.notes, result.notes);
+    assert!(again.saved.is_empty());
+    assert_eq!(again.reused, result.notes);
     assert!(!again.changed);
+    assert_eq!(tree(&fixture.project), created);
+    // A mixed run: one note went missing, so it is published again while the rest are reused unwritten.
+    fs::remove_file(fixture.project.join(&result.notes[2])).unwrap();
+    let mixed = app::run_project_wiki_import(&ctx, request(), runner.clone()).unwrap();
+    assert_eq!(mixed.notes, result.notes);
+    assert_eq!(mixed.saved, [result.notes[2].clone()]);
+    let mut kept = result.notes.clone();
+    kept.remove(2);
+    assert_eq!(mixed.reused, kept);
+    assert!(mixed.changed);
     assert_eq!(tree(&fixture.project), created);
     let mut without_jev = request();
     without_jev.input.jev = WikiImportJevAvailability::Off;

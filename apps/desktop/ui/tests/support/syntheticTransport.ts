@@ -155,7 +155,7 @@ export function createSyntheticTransport({
       onEvent({ event: "progress", data: { phase: "wiki-write", done: 2, total: 2 } });
       onEvent({
         event: "done",
-        data: { project_id: req.project_id, documents: total, notes: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"], index_path: "docs/wiki/index.md", jev: "used", changed: true },
+        data: { project_id: req.project_id, documents: total, notes: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"], saved: ["docs/wiki/imported/docs.md"], reused: ["docs/wiki/imported/notes.md"], index_path: "docs/wiki/index.md", jev: "used", changed: true },
       });
     });
     return "wiki-import";

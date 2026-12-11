@@ -114,7 +114,12 @@ pub struct WikiImportRunDto {
     pub project_id: String,
     pub documents: u32,
     pub notes: Vec<String>,
+    /// The note paths this run wrote: published new, or replaced after the reviewed bytes matched.
+    pub saved: Vec<String>,
+    /// The note paths that already held exactly these bytes, so nothing was written to them.
+    pub reused: Vec<String>,
     pub index_path: String,
     pub jev: WikiImportJevResult,
+    /// Whether anything was written, a note or only the index.
     pub changed: bool,
 }

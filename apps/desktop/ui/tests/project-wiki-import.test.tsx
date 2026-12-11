@@ -95,6 +95,8 @@ function doneEvent(data: Partial<WikiImportRunDto> = {}): TaskEvent<WikiImportRu
       project_id: sampleProject.id,
       documents: 102,
       notes: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"],
+      saved: ["docs/wiki/imported/docs.md", "docs/wiki/imported/notes.md"],
+      reused: [],
       index_path: "docs/wiki/index.md",
       jev: "used",
       changed: true,
@@ -219,7 +221,7 @@ describe("Existing-document import (standalone test transport)", () => {
     await emit(() => t.emitWikiImportRun(doneEvent()));
     expect(heading()).toBe("Documents integrated: 102");
     expect(document.activeElement?.textContent).toBe("Documents integrated: 102");
-    expect(section().textContent).toContain("Wiki notes: 2");
+    expect(section().querySelector("[data-import-outcome]")?.textContent).toBe("Wiki notes: 2 — saved 2, reused 0");
     expect(Array.from(section().querySelectorAll("[data-import-notes] code")).map((node) => node.textContent)).toEqual([
       "docs/wiki/imported/docs.md",
       "docs/wiki/imported/notes.md",
@@ -231,6 +233,51 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(imports(t).some((input) => input.action === "plan" || input.action === "apply" || input.action === "agent-request")).toBe(false);
     await click(inImport("Integrate More Documents"));
     expect(imports(t).at(-1)).toEqual({ action: "scan", folder: null });
+  });
+
+  it("reports a real mixed result: notes saved and reused, and the found documents left unselected, with paths collapsed", async () => {
+    const t = withDocuments(["README.md", "docs/guide.md", "docs/old.md"]);
+    await openPage(t);
+    await click(inImport("Find Documents"));
+    // Leave one found document out of the run.
+    await click(boxes()[2]!);
+    expect(countLine()).toBe("Selected: 2 of 3");
+    await click(inImport("Integrate Selected (2)"));
+    await click(startButton());
+    expect(runs(t)[0]!.input.paths).toEqual(["README.md", "docs/guide.md"]);
+    const saved = "docs/wiki/source-documents-doc-aaaaaaaaaaaaaaaaaaaaaaaa.md";
+    const reused = "docs/wiki/source-documents-doc-bbbbbbbbbbbbbbbbbbbbbbbb.md";
+    // The envelope core sends for a run that wrote one note and found the other already identical.
+    const envelope: TaskEvent<WikiImportRunDto> = {
+      event: "done",
+      data: { project_id: sampleProject.id, documents: 2, notes: [saved, reused], saved: [saved], reused: [reused], index_path: "docs/wiki/index.md", jev: "off", changed: true },
+    };
+    await emit(() => t.emitWikiImportRun(envelope));
+    expect(heading()).toBe("Documents integrated: 2");
+    expect(section().querySelector("[data-import-outcome]")?.textContent).toBe("Wiki notes: 2 — saved 1, reused 1");
+    expect(section().querySelector("[data-import-excluded-count]")?.textContent).toBe("Found but not selected: 1");
+    expect(section().textContent).not.toContain("Nothing new was written");
+    const notes = section().querySelector<HTMLDetailsElement>("details[data-import-notes]")!;
+    const excluded = section().querySelector<HTMLDetailsElement>("details[data-import-excluded]")!;
+    // Paths are details on request.
+    expect(notes.open).toBe(false);
+    expect(excluded.open).toBe(false);
+    const list = (kind: string) => Array.from(section().querySelectorAll(`[data-import-list="${kind}"] code`)).map((node) => node.textContent);
+    expect(list("saved")).toEqual([saved]);
+    expect(list("reused")).toEqual([reused]);
+    expect(list("not-selected")).toEqual(["docs/old.md"]);
+    // A successful rerun that wrote nothing says so, with every note reused.
+    await click(inImport("Integrate More Documents"));
+    await click(inImport("Integrate Selected (3)"));
+    await click(startButton());
+    await emit(() =>
+      t.emitWikiImportRun({ event: "done", data: { ...envelope.data, documents: 3, saved: [], reused: [saved, reused], changed: false } }),
+    );
+    expect(heading()).toBe("Documents checked: 3");
+    expect(section().querySelector("[data-import-outcome]")?.textContent).toBe("Wiki notes: 2 — saved 0, reused 2");
+    expect(section().textContent).toContain("The wiki already had these notes. Nothing new was written.");
+    expect(section().querySelector("[data-import-excluded]")).toBeNull();
+    expect(list("saved")).toEqual([]);
   });
 
   it("keeps folder scoping and lets a partial list be selected as shown without calling it the whole project", async () => {
@@ -310,7 +357,7 @@ describe("Existing-document import (standalone test transport)", () => {
     await click(startButton());
     expect(runs(t)[0]!.input.jev).toBe("unavailable");
     expect(section().textContent).toContain("Jev: not taking part");
-    await emit(() => t.emitWikiImportRun(doneEvent({ documents: 1, notes: ["docs/wiki/imported/project.md"], jev: "unavailable" })));
+    await emit(() => t.emitWikiImportRun(doneEvent({ documents: 1, notes: ["docs/wiki/imported/project.md"], saved: ["docs/wiki/imported/project.md"], jev: "unavailable" })));
     expect(heading()).toBe("Documents integrated: 1");
     expect(section().querySelector("[data-import-jev-result]")?.textContent).toBe(
       "Jev could not be used or returned an error, so no Jev result is included. The integration itself completed.",

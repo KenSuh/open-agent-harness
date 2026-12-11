@@ -723,9 +723,15 @@ export type WikiImportPhase = "wiki-read" | "wiki-agent" | "wiki-jev" | "wiki-wr
 export interface WikiImportRunDto {
   project_id: string;
   documents: number;
+  /** Every managed note of the run; each one is in exactly one of `saved` and `reused`. */
   notes: string[];
+  /** Notes this run wrote: published new, or replaced after the reviewed bytes matched. */
+  saved: string[];
+  /** Notes that already held exactly these bytes, so nothing was written to them. */
+  reused: string[];
   index_path: string;
   jev: "used" | "off" | "unavailable";
+  /** Whether anything was written: a note, or only the index. */
   changed: boolean;
 }
 

@@ -1,5 +1,5 @@
 use super::agent;
-use super::writer::{check_targets, publish};
+use super::writer::{Published, check_targets, publish};
 use super::{
     Destination, SCAN_ENTRIES, SUMMARY_LIMIT, Source, TOPIC_LIMIT, display_line, identity,
     portable_component_key,
@@ -208,7 +208,12 @@ pub(crate) fn run(
     };
     checkpoint()?;
     report(ctx, "wiki-write", 0, total);
-    let (notes, changed) = publish(
+    let Published {
+        notes,
+        saved,
+        reused,
+        changed,
+    } = publish(
         ctx,
         destination,
         &rows,
@@ -227,6 +232,8 @@ pub(crate) fn run(
         project_id: project_id.to_owned(),
         documents: total,
         notes,
+        saved,
+        reused,
         index_path: destination.index_path(),
         jev,
         changed,

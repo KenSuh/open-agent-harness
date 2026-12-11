@@ -25,6 +25,16 @@ struct Planned {
     before: Option<Vec<u8>>,
 }
 
+/// What one locked publish did. `notes` lists every planned note path; each is in exactly one of `saved`
+/// (published new, or replaced after its reviewed bytes matched) or `reused` (already byte-identical, not written).
+/// `changed` is also true when only the index was written.
+pub(super) struct Published {
+    pub(super) notes: Vec<String>,
+    pub(super) saved: Vec<String>,
+    pub(super) reused: Vec<String>,
+    pub(super) changed: bool,
+}
+
 #[derive(Default)]
 struct TopicNotes {
     authored: BTreeSet<String>,
@@ -87,7 +97,7 @@ pub(super) fn publish(
     today: &str,
     before_write: impl FnOnce() -> Result<(), Error>,
     selected: impl Fn() -> Result<(), Error>,
-) -> Result<(Vec<String>, bool), Error> {
+) -> Result<Published, Error> {
     destination
         .wiki
         .with_writer_lock(".oah-wiki-import.lock", || {
@@ -153,23 +163,28 @@ pub(super) fn publish(
             before_write()?;
             let total = u32::try_from(planned.len()).unwrap_or(u32::MAX);
             let mut changed = false;
+            let mut saved = Vec::new();
+            let mut reused = Vec::new();
             for (position, edit) in planned.into_iter().enumerate() {
                 selected()?;
                 let path = join(&destination.dir, &edit.name);
                 let apply = match edit.before {
-                    Some(before) if before == edit.bytes => Ok(()),
-                    Some(before) => {
-                        changed = true;
-                        destination
-                            .wiki
-                            .replace_if_bytes(&edit.name, &before, &edit.bytes)
-                    }
-                    None => {
-                        changed = true;
-                        destination.wiki.publish_new(&edit.name, &edit.bytes)
-                    }
+                    Some(before) if before == edit.bytes => None,
+                    Some(before) => Some(destination.wiki.replace_if_bytes(
+                        &edit.name,
+                        &before,
+                        &edit.bytes,
+                    )),
+                    None => Some(destination.wiki.publish_new(&edit.name, &edit.bytes)),
                 };
-                apply.map_err(|error| changed_while_writing(&path, error))?;
+                match apply {
+                    Some(written) => {
+                        changed = true;
+                        written.map_err(|error| changed_while_writing(&path, error))?;
+                        saved.push(path);
+                    }
+                    None => reused.push(path),
+                }
                 let done = u32::try_from(position + 1).unwrap_or(total);
                 if done < total {
                     report(ctx, "wiki-write", done, total);
@@ -184,7 +199,12 @@ pub(super) fn publish(
                 changed = true;
             }
             report(ctx, "wiki-write", total, total);
-            Ok((result, changed))
+            Ok(Published {
+                notes: result,
+                saved,
+                reused,
+                changed,
+            })
         })
         .map_err(|error| fail(&destination.index_path(), error))?
 }

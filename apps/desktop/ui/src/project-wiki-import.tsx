@@ -456,6 +456,7 @@ export function ProjectWikiImport({
             <Result
               ids={ids}
               result={stage.result}
+              excluded={stage.scan.paths.filter((path) => !stage.paths.includes(path))}
               busy={isBusy}
               onAgain={() => {
                 if (!isBusy) void scan(stage.scan.folder ?? "");
@@ -695,23 +696,69 @@ function Choice({
   );
 }
 
-function Result({ ids, result, busy, onAgain }: { ids: string; result: WikiImportRunDto; busy: boolean; onAgain: () => void }) {
+/** A collapsed list of actual paths, shown on request. */
+function PathList({ title, paths, kind }: { title: MessageId; paths: readonly string[]; kind: "saved" | "reused" | "not-selected" }) {
+  const { t } = useI18n();
+  if (paths.length === 0) return null;
+  return (
+    <>
+      <h4>{t(title)}</h4>
+      <ul className="wiki-import-facts wiki-import-notes" data-import-list={kind}>
+        {paths.map((path) => (
+          <li key={path}>
+            <code translate="no">{path}</code>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/**
+ * The finished run: how many notes were saved and reused, from core's per-note outcome, and which found documents
+ * were not selected. The actual paths stay collapsed until asked for.
+ */
+function Result({
+  ids,
+  result,
+  excluded,
+  busy,
+  onAgain,
+}: {
+  ids: string;
+  result: WikiImportRunDto;
+  /** Documents the scan found that the person did not select for this run. */
+  excluded: readonly string[];
+  busy: boolean;
+  onAgain: () => void;
+}) {
   const { t } = useI18n();
   return (
     <div className="wiki-import-result" data-changed={result.changed ? "" : undefined}>
       <h3 id={`${ids}-result`} tabIndex={-1}>
         {result.changed ? t("Documents integrated: {count}", { count: result.documents }) : t("Documents checked: {count}", { count: result.documents })}
       </h3>
-      {result.changed ? null : <p>{t("The wiki already had these notes. Nothing new was written.")}</p>}
-      <p>{t("Wiki notes: {count}", { count: result.notes.length })}</p>
+      <p data-import-outcome>
+        {t("Wiki notes: {count} — saved {saved}, reused {reused}", { count: result.notes.length, saved: result.saved.length, reused: result.reused.length })}
+      </p>
+      {!result.changed ? (
+        <p>{t("The wiki already had these notes. Nothing new was written.")}</p>
+      ) : result.saved.length === 0 ? (
+        <p>{t("No wiki note was saved. Only the index was updated.")}</p>
+      ) : null}
+      {excluded.length > 0 ? <p data-import-excluded-count>{t("Found but not selected: {count}", { count: excluded.length })}</p> : null}
       {result.notes.length > 0 ? (
-        <ul className="wiki-import-facts wiki-import-notes" data-import-notes>
-          {result.notes.map((note) => (
-            <li key={note}>
-              <code translate="no">{note}</code>
-            </li>
-          ))}
-        </ul>
+        <details className="quiet-details" data-import-notes>
+          <summary>{t("Show note paths")}</summary>
+          <PathList title="Saved notes" paths={result.saved} kind="saved" />
+          <PathList title="Reused notes" paths={result.reused} kind="reused" />
+        </details>
+      ) : null}
+      {excluded.length > 0 ? (
+        <details className="quiet-details" data-import-excluded>
+          <summary>{t("Show documents not selected")}</summary>
+          <PathList title="Not selected" paths={excluded} kind="not-selected" />
+        </details>
       ) : null}
       <p>
         {t("Index:")} <code translate="no">{result.index_path}</code>
