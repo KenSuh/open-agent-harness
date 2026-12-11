@@ -138,8 +138,8 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await page("working");
     expect(title()).toBe("작업 중");
     expect(leftInEnglish(content()), "working").toEqual([]);
-    await press('[data-second-order]');
-    expect(leftInEnglish(content()), "second order").toEqual([]);
+    await press("[data-relations-list]");
+    expect(leftInEnglish(content()), "relations list").toEqual([]);
     await page("verification");
     expect(leftInEnglish(content()), "verification by gate").toEqual([]);
     await press('[data-group-by="session"]');

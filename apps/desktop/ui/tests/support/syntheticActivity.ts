@@ -22,17 +22,17 @@ function snapshot(projectId: string): ActivitySnapshotDto {
       {
         id: "lease-7f3a", task: "checkout-coupon", agent: "codex", worktree: "~/작업/동네서점-web.worktrees/쿠폰", branch: "feature/checkout-coupon",
         created_at: "2026-12-11T09:12:00Z", expires_at: "2026-12-11T15:12:00Z", state: "active",
-        scope: ["src/checkout/coupon.ts", "src/checkout/total.ts"], overlaps: ["lease-2c91"],
+        scope: ["src/checkout/coupon.ts", "src/checkout/total.ts"], overlaps: ["lease-2c91"], worktree_available: true,
       },
       {
         id: "lease-2c91", task: "receipt-print", agent: "claude", worktree: "~/작업/동네서점-web.worktrees/영수증", branch: null,
         created_at: "2026-12-11T08:40:00Z", expires_at: "2026-12-11T14:40:00Z", state: "active",
-        scope: ["src/checkout/total.ts", "src/receipt/print.ts"], overlaps: ["lease-7f3a"],
+        scope: ["src/checkout/total.ts", "src/receipt/print.ts"], overlaps: ["lease-7f3a"], worktree_available: true,
       },
       {
         id: "lease-0b44", task: "search-index", agent: "gemini", worktree: "~/작업/동네서점-web.worktrees/검색", branch: "feature/search-index",
         created_at: "2026-12-10T10:00:00Z", expires_at: "2026-12-10T16:00:00Z", state: "expired",
-        scope: ["src/search/index.ts"], overlaps: [],
+        scope: ["src/search/index.ts"], overlaps: [], worktree_available: false,
       },
     ],
     gates: [
