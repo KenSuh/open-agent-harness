@@ -52,7 +52,8 @@ fn the_shipped_file_has_one_entry_per_agent_and_capability() {
 }
 
 #[test]
-fn only_measured_detection_and_sign_in_entries_have_versions_and_windows_is_claude_and_codex_only() {
+fn only_measured_detection_and_sign_in_entries_have_versions_and_windows_is_claude_and_codex_only()
+{
     let facts = facts();
     for agent in AgentId::ALL {
         for name in CapabilityName::ALL {

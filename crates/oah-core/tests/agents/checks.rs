@@ -318,7 +318,11 @@ fn opencode_scoped_sign_in_updates_cached_connection_count_while_preserving_defa
     let rows = session::probe(&state, full, &initial);
     let details = rows[0].opencode.as_ref().unwrap();
     assert_eq!(
-        (details.checked, details.saved_connections, details.default_model.as_deref()),
+        (
+            details.checked,
+            details.saved_connections,
+            details.default_model.as_deref()
+        ),
         (true, Some(1), Some("synthetic/combined"))
     );
 
@@ -335,7 +339,13 @@ fn opencode_scoped_sign_in_updates_cached_connection_count_while_preserving_defa
             State::Unavailable,
             Reason::SavedConnections,
         ),
-        (Some(0), "[]", Some(0), State::Unavailable, Reason::NoSavedConnections),
+        (
+            Some(0),
+            "[]",
+            Some(0),
+            State::Unavailable,
+            Reason::NoSavedConnections,
+        ),
         (Some(1), "", None, State::Failed, Reason::SignInFailed),
     ] {
         let probe = machine(
@@ -346,7 +356,10 @@ fn opencode_scoped_sign_in_updates_cached_connection_count_while_preserving_defa
         let rows = session::probe(&state, scoped.clone(), &probe);
         assert_eq!(probe.ran(), [version, auth]);
         let result = rows[0].capability_results[&Cap::SignIn];
-        assert_eq!((result.state, result.reason), (expected_state, expected_reason));
+        assert_eq!(
+            (result.state, result.reason),
+            (expected_state, expected_reason)
+        );
         for snapshot in [&rows[0], &session::list(&state)[0]] {
             let cached = snapshot.opencode.as_ref().unwrap();
             assert!(cached.checked);

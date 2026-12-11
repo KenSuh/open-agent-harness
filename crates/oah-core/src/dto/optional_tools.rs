@@ -13,6 +13,9 @@ pub enum JevInput {
         token: String,
     },
     Disable,
+    AutoStatus,
+    AutoEnable,
+    AutoDisable,
     KeyState,
     StoreKey {
         key: String,
@@ -47,6 +50,9 @@ impl JevInput {
             Self::Prepare { .. } => "prepare",
             Self::Enable { .. } => "enable",
             Self::Disable => "disable",
+            Self::AutoStatus => "auto-status",
+            Self::AutoEnable => "auto-enable",
+            Self::AutoDisable => "auto-disable",
             Self::KeyState => "key-state",
             Self::StoreKey { .. } => "store-key",
             Self::DeleteKey => "delete-key",
@@ -58,7 +64,12 @@ impl JevInput {
     pub(crate) fn may_change(&self) -> bool {
         matches!(
             self,
-            Self::Enable { .. } | Self::Disable | Self::StoreKey { .. } | Self::DeleteKey
+            Self::Enable { .. }
+                | Self::Disable
+                | Self::StoreKey { .. }
+                | Self::DeleteKey
+                | Self::AutoEnable
+                | Self::AutoDisable
         )
     }
 
@@ -68,6 +79,9 @@ impl JevInput {
             Self::KeyState
                 | Self::StoreKey { .. }
                 | Self::DeleteKey
+                | Self::AutoStatus
+                | Self::AutoEnable
+                | Self::AutoDisable
                 | Self::PrepareTest
                 | Self::Test { .. }
         )
@@ -100,6 +114,10 @@ pub struct JevResult {
     pub consent: Option<JevConsent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<JevScope>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_scopes: Option<Vec<JevApprovalScope>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

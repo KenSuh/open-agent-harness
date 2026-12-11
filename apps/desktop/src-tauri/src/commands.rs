@@ -24,11 +24,11 @@ use oah_core::dto::{
     ApplyProjectSkillDto, ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq,
     BannerDto, DiscoverSkillsReq, Empty, InstalledSkillDto, InstalledSkillManagementDto,
     InstalledSkillTarget, LinkedSkillSourceDto, PresetApplyReq, ProjectDto, ProjectToolsApplyDto,
-    ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RefreshDto,
-    RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto, ReviewOutcomeDto, ReviewReq,
-    RulesStateDto, RulesSyncDto, RulesSyncReq, SettingsDto, SettingsSetReq, SkillCandidatesDto,
-    SkillDestinationDto, SkillDestinationsReq, StagesSetDto, StagesSetReq, TaskCancelReq,
-    TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
+    ProjectToolsApplyReq, ProjectToolsDto, ProjectToolsPlanDto, ProjectToolsPlanReq, RecentProject,
+    RecentProjectReq, RefreshDto, RegisterSkillSourceReq, RemoveInstalledSkillReq, RemovedSkillDto,
+    ReviewOutcomeDto, ReviewReq, RulesStateDto, RulesSyncDto, RulesSyncReq, SettingsDto,
+    SettingsSetReq, SkillCandidatesDto, SkillDestinationDto, SkillDestinationsReq, StagesSetDto,
+    StagesSetReq, TaskCancelReq, TaskSnapshotDto, WorkflowDto, WorkflowProjectReq,
 };
 use oah_core::error::codes;
 use oah_core::paths::Env;
@@ -262,9 +262,26 @@ pub async fn project_open_dialog(
         return Ok(None);
     };
     let folder = picked.into_path().map_err(|_| not_a_local_folder())?;
-    let project = shell.call(|ctx| app::project_open(ctx, &folder))?;
+    let project = shell.call(|ctx| app::project_open_picked(ctx, &folder))?;
     emit_scan_changed(&app);
     Ok(Some(project))
+}
+
+#[tauri::command]
+pub fn project_recent(req: Empty, shell: State<'_, Shell>) -> Result<Vec<RecentProject>, ErrorDto> {
+    let Empty {} = req;
+    shell.call(app::project_recent)
+}
+
+#[tauri::command]
+pub async fn project_open_recent(
+    req: RecentProjectReq,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<ProjectDto, ErrorDto> {
+    let project = shell.call(|ctx| app::project_open_recent(ctx, req))?;
+    emit_scan_changed(&app);
+    Ok(project)
 }
 
 /// The picker answered with something that is not a local path (possible only on mobile platforms).

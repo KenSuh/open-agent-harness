@@ -341,6 +341,31 @@ class DeviceCase(unittest.TestCase):
         return self.home / "state" / "jev" / "projects" / f"{jev.project(self.repo).id}.json"
 
 
+class AutoPreferenceTest(DeviceCase):
+    def test_four_scopes_use_only_the_approved_project_and_a_device_key(self):
+        scope_names = tuple(jev.POLICIES)
+        store = RecordingStore({SHARED: fake_key()})
+        other = make_tmp_dir(self)
+        self.assertEqual(jev.auto_preference("auto-status", env=self.env)["auto_enabled"], False)
+        self.assertEqual(jev.auto_preference("auto-enable", env=self.env)["auto_enabled"], True)
+        for scope in scope_names:
+            rejected = admit(rerank.DEFAULTS, root=self.repo, scopes=(scope,), env=self.env, keychain=store)
+            self.assertEqual(rejected.reason, rerank.NO_CONSENT)
+        self.approve(*scope_names)
+        for scope in scope_names:
+            accepted = admit(rerank.DEFAULTS, root=self.repo, scopes=(scope,), env=self.env, keychain=store)
+            self.assertTrue(accepted.consented)
+            self.assertEqual(accepted.reported_status, "used")
+            different = admit(rerank.DEFAULTS, root=other, scopes=(scope,), env=self.env, keychain=store)
+            self.assertEqual(different.reason, rerank.NO_CONSENT)
+        jev.disable(self.repo, env=self.env)
+        result = admit(rerank.DEFAULTS, root=self.repo, scopes=("skills",), env=self.env, keychain=store)
+        self.assertEqual(result.reason, rerank.REVOKED)
+        self.assertEqual(jev.auto_preference("auto-disable", env=self.env)["auto_enabled"], False)
+        self.assertEqual(admit(rerank.DEFAULTS, root=self.repo, scopes=("skills",), env=self.env,
+                               keychain=store).status, "unused(not-enabled)")
+
+
 class ConsentTest(DeviceCase):
     def test_preview_then_enable_then_disable(self) -> None:
         self.assertEqual(jev.status(self.repo, env=self.env)["consent"], "none")

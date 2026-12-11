@@ -5,7 +5,9 @@ use super::{
 };
 use crate::app::Ctx;
 use crate::config::{ProjectTools as ToolsSettings, WikiIndexDevice};
-use crate::dto::{JevInput, JevResult, WikiIndexInput, WikiIndexResult};
+use crate::dto::{
+    ActivityInput, ActivityReport, JevInput, JevResult, WikiIndexInput, WikiIndexResult,
+};
 use crate::paths::oah_home;
 use crate::proc::tree::TreeRun;
 use crate::tasks::{NoProgress, Progress};
@@ -44,6 +46,13 @@ struct Call<'a> {
     changes: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityResult {
+    ok: bool,
+    report: ActivityReport,
+}
+
 #[derive(Serialize)]
 pub(crate) struct WikiJevDocument<'a> {
     pub(crate) excerpt: &'a str,
@@ -68,6 +77,71 @@ pub(crate) enum WikiJevState {
 }
 
 impl ProjectTools {
+    pub fn activity(
+        &self,
+        ctx: &Ctx<'_>,
+        root: &Path,
+        request: &ActivityInput,
+    ) -> Result<ActivityReport, RunnerError> {
+        let input = match request {
+            ActivityInput::Snapshot => Vec::new(),
+            ActivityInput::Impact {
+                session_id,
+                secondary,
+            } => {
+                if session_id.is_empty()
+                    || session_id.len() > 96
+                    || !session_id.as_bytes()[0].is_ascii_alphanumeric()
+                    || !session_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                {
+                    return Err(RunnerError::Request);
+                }
+                serde_json::to_vec(&serde_json::json!({
+                    "session_id": session_id,
+                    "secondary": secondary,
+                }))
+                .map_err(|_| RunnerError::Request)?
+            }
+        };
+        let (reply, ok): (ActivityResult, _) = self.extension(
+            ctx,
+            Call {
+                group: "activity",
+                action: request.action(),
+                root,
+                input: &input,
+                max_time: Duration::from_secs(30),
+                changes: false,
+            },
+        )?;
+        let matches = match (request, &reply.report) {
+            (ActivityInput::Snapshot, ActivityReport::Snapshot { .. }) => true,
+            (
+                ActivityInput::Impact {
+                    session_id,
+                    secondary,
+                },
+                ActivityReport::Impact {
+                    session_id: reported,
+                    checkout,
+                    second,
+                    ..
+                },
+            ) => {
+                session_id == reported
+                    && (*secondary || second.is_empty())
+                    && checkout.as_deref().is_none_or(is_commit_id)
+            }
+            _ => false,
+        };
+        if !ok || !reply.ok || !matches {
+            return Err(ReplyProblem::Value.into());
+        }
+        Ok(reply.report)
+    }
+
     pub(crate) fn wiki_jev(
         &self,
         ctx: &Ctx<'_>,
@@ -162,6 +236,9 @@ impl ProjectTools {
             JevInput::Status
             | JevInput::Prepare { scopes: None }
             | JevInput::Disable
+            | JevInput::AutoStatus
+            | JevInput::AutoEnable
+            | JevInput::AutoDisable
             | JevInput::KeyState
             | JevInput::DeleteKey
             | JevInput::PrepareTest => &[],

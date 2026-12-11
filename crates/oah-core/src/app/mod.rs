@@ -18,6 +18,7 @@ mod installed;
 mod installed_management;
 mod optional_tools;
 mod plugins;
+mod recent_projects;
 mod refresh;
 mod review;
 mod settings;
@@ -52,9 +53,10 @@ pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,
 };
 pub use optional_tools::{
-    device_jev_action, project_jev_action, project_wiki_index, wiki_index_key,
+    device_jev_action, project_activity, project_jev_action, project_wiki_index, wiki_index_key,
 };
 pub use plugins::{plugin_apply, plugins_discover, plugins_installed};
+pub use recent_projects::{project_open_picked, project_open_recent, project_recent};
 pub use refresh::{REFRESH, refresh, refresh_key};
 pub use review::{REVIEW, ReviewFailed, review, review_key};
 pub use settings::{settings_get, settings_set};
@@ -336,6 +338,14 @@ pub fn app_info(ctx: &Ctx<'_>, _req: Empty) -> Result<AppInfoDto, Error> {
 /// never sends a path: the shell calls this with the picker's answer (`project_open_dialog`). When a later open
 /// published first, this older one changes nothing and returns the project the session holds.
 pub fn project_open(ctx: &Ctx<'_>, folder: &Path) -> Result<ProjectDto, Error> {
+    open_selected(ctx, folder, None)
+}
+
+fn open_selected(
+    ctx: &Ctx<'_>,
+    folder: &Path,
+    expected: Option<&str>,
+) -> Result<ProjectDto, Error> {
     let stamp = ctx.session.stamp_open();
     let folder = if folder.is_absolute() {
         Cow::Borrowed(folder)
@@ -349,6 +359,9 @@ pub fn project_open(ctx: &Ctx<'_>, folder: &Path) -> Result<ProjectDto, Error> {
         .map_err(Clone::clone)
         .and_then(|home| ProjectRoot::open(&folder, home).map_err(ProjectSkillError::from));
     let opened = project::open(ctx.env, &folder)?;
+    if expected.is_some_and(|id| id != opened.id) {
+        return Err(crate::workflow::WorkflowError::ProjectChanged.into());
+    }
     let root = &opened.project.root;
     let skill_root = home.and_then(|home| {
         skill_apply::refuse_home(root, &home)?;
@@ -359,6 +372,12 @@ pub fn project_open(ctx: &Ctx<'_>, folder: &Path) -> Result<ProjectDto, Error> {
             Ok(ProjectRoot::open(root, &home)?)
         }
     });
+    if expected.is_some() {
+        skill_root
+            .as_ref()
+            .map_err(Clone::clone)?
+            .verify_selection()?;
+    }
     let selected = ProjectSelection {
         stamp,
         opened,

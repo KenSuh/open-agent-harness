@@ -171,10 +171,16 @@ def _check(args: argparse.Namespace, info: RepoInfo, find: Callable[[], GateTool
     tools = find()
     if not tools.available:
         raise GatesError("OAH_UNLAZY_MISSING", f"{tools.reason}. oah gates status still gives a structural report")
-    store = BindingStore(state_dir(info, os.environ), _task(args.task))
-    report = check_mod.run_check(info.root, ledger, store, unlazy_dir=tools.unlazy_dir, node=tools.node,
-                                 approve=args.approve, timeout=args.timeout or settings["check_timeout"],
-                                 env_names=settings["input_env"])
+    from oah.gates.activity import record_run
+
+    state = state_dir(info, os.environ)
+    task = _task(args.task)
+    store = BindingStore(state, task)
+    with record_run(info.root, ledger, state, task, approved=args.approve) as record:
+        report = check_mod.run_check(info.root, ledger, store, unlazy_dir=tools.unlazy_dir, node=tools.node,
+                                     approve=args.approve, timeout=args.timeout or settings["check_timeout"],
+                                     env_names=settings["input_env"])
+        record(report.actions)
     if report.unlazy is not None:
         _echo(report.unlazy.stdout)
         _echo(report.unlazy.stderr, sys.stderr)

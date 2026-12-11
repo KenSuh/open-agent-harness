@@ -87,7 +87,16 @@ def _json_input(stream: BinaryIO, *, default: dict[str, Any] | None = None, uniq
     return value
 
 
+def run_activity(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, object]:
+    from oah import desktop_activity
+
+    request = _json_input(stream, default={}, unique_keys=True)
+    return {"ok": True, "report": desktop_activity.run(action, root, request)}
+
+
 def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]:
+    if action in ("auto-status", "auto-enable", "auto-disable"):
+        return jev.auto_preference(action)
     if action == "wiki-status":
         return jev.wiki_classification(root)
     if action == "wiki-judge":
@@ -108,7 +117,10 @@ def run_jev(action: str, root: pathlib.Path, stream: BinaryIO) -> dict[str, Any]
     if code == 2:
         raise ValueError("invalid Jev request")
     if action == "status":
-        return _status_reply(value)
+        answer = _status_reply(value)
+        if answer["ok"]:
+            answer.update(jev.project_auto_status(root, value))
+        return answer
     result = _simple_jev(value)
     if not value.get("ok"):
         if action == "test" and value.get("source") == "device":

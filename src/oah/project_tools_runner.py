@@ -46,14 +46,15 @@ EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_INTERNAL = 0, 1, 69, 70
 GROUPS = {
     "impact": ("status", "refresh", "query"),
     "jev": ("status", "prepare", "enable", "disable", "key-state", "store-key", "delete-key", "prepare-test", "test",
-            "wiki-status", "wiki-judge"),
+            "wiki-status", "wiki-judge", "auto-status", "auto-enable", "auto-disable"),
     "wiki-index": ("status", "probe", "build", "search"),
+    "activity": ("snapshot", "impact"),
 }
 OPTIONS = ("--root", "--git")
 QUERY_OPTIONS = ("--target", "--offset", "--group")  # impact query only
 OUTPUT_LIMIT = 1 << 18  # bytes of one answer
 STOP_SIGNALS = ("SIGTERM", "SIGHUP")  # how a caller ends a run on POSIX
-USAGE = ("usage: oah-project-tools --version | <impact|jev|wiki-index> <action> --root <absolute folder> "
+USAGE = ("usage: oah-project-tools --version | <impact|jev|wiki-index|activity> <action> --root <absolute folder> "
          "[--git <absolute git executable> (impact only)] "
          "[--target <path|db_*:NAME> --offset N --group G (impact query only)]")
 
@@ -125,7 +126,11 @@ def _extension(group: str, action: str, root: str) -> int:
     from oah import project_tools_extensions as extensions
 
     folder = pathlib.Path(root)
-    operate = extensions.run_jev if group == "jev" else extensions.run_wiki_index
+    operate = {
+        "jev": extensions.run_jev,
+        "wiki-index": extensions.run_wiki_index,
+        "activity": extensions.run_activity,
+    }[group]
     try:
         if not folder.is_absolute() or not folder.is_dir():
             raise ValueError("project must be an absolute directory")

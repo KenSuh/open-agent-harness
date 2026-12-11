@@ -1,7 +1,19 @@
 // 프로젝트 DTO: 연 폴더의 id·표시 경로·종류·설정 상태·알림을 나타내며, 잘못된 설정은 오류를 함께 싣는다.
 use super::NoticeDto;
 use crate::error::ErrorDto;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecentProject {
+    pub id: String,
+    pub root: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecentProjectReq {
+    pub id: String,
+}
 
 /// An open project. `id` is `paths::folder_id` of the canonical root; `root` is a display path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
