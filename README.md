@@ -17,7 +17,7 @@
 
 # open-agent-harness (`oah`)
 
-**Set up your AI coding team in OAH Desktop.** Open a Git project, choose which installed agents plan, implement, review and fix changes, then sync the project rules in **Team Workflow**.
+**Set up your AI coding team in OAH Desktop.** Open a Git project and follow the first setup. See what the project is ready for, who is working on each change and which checks have evidence.
 
 **Download OAH Desktop v1.7.11**
 
@@ -29,11 +29,27 @@
 [Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.11/SHA256SUMS) · [Source CLI](#source-cli)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-start-dark.svg">
-  <img src="docs/assets/desktop-start-light.svg" alt="Start in OAH Desktop. In Agents, check installation and sign-in. Open a Git worktree with Open Project…, assign roles in Team Workflow and sync the rules. In Project Tools, search the wiki or build an Impact Map for that worktree. Manage skills and plugins from their sidebar pages." width="540">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-en.jpg">
+  <img src="docs/assets/desktop-v1.7.11/start-en.jpg" alt="OAH Desktop Home with Open Project, three first-setup steps and a card to continue the example bookstore project." width="960">
 </picture>
 
-[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.6.0 screenshots.
+[Follow the first-project guide](#desktop-app-path-set-up-your-team) with OAH Desktop v1.7.11 screenshots of an example workspace.
+
+## Desktop workflow in v1.7.11
+
+- **First setup** leads from a project folder to agent sign-in, a preview of the rule changes and the preparation result. **Next Step** shows the project's current status and the next action.
+- **Wiki** shows which imported notes were saved or reused and which documents were left out. **Working** shows which paths each agent session has reserved and the files up to two links away. **Verification** gathers each gate's recorded result and evidence.
+- **Jev** can apply a project's approved features automatically on this device. **Antigravity** shows the CLI sign-in result when available. **OpenCode** shows saved provider connections and when a check is needed.
+- OAH has a new app icon and illustrated launch and farewell screens. The quit prompt summarizes active sessions and recorded checks when their status is available. [Full v1.7.11 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.11)
+
+<details>
+<summary>See launch, quit and farewell</summary>
+
+[![OAH launch screen with the new artwork and progress as it reads agents and restores the example project.](docs/assets/desktop-v1.7.11/launch-en.jpg)](docs/assets/desktop-v1.7.11/launch-en.jpg)
+[![OAH quit confirmation showing the example project's work in progress before closing the window.](docs/assets/desktop-v1.7.11/quit-en.jpg)](docs/assets/desktop-v1.7.11/quit-en.jpg)
+[![OAH farewell screen with the new app icon and the number of active task markers.](docs/assets/desktop-v1.7.11/farewell-en.jpg)](docs/assets/desktop-v1.7.11/farewell-en.jpg)
+
+</details>
 
 ## Bridge on Gemini in v1.7.10
 
@@ -140,40 +156,30 @@ Update Git for Windows and reopen OAH.
 
 Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
 
-1. **Check the agents.** Open **Agents** to see which tools are installed and what OAH knows about their sign-in.
-   Select an agent for setup instructions and a breakdown of all eight capabilities. Each row shows the support level
-   and any result from this computer. Choose **Rescan agents** after installing or signing in.
+1. **Open a project.** On **Home**, choose **Open Project…** and pick a local Git worktree. To reopen a recent
+   worktree, choose **Continue This Project** or expand **Remembered projects**.
+2. **Check agents and sign-in.** **First setup** shows the agents assigned to this project and what needs attention.
+   Use **Details** for sign-in guidance. If an agent is missing, install it and rescan, or change its assignment.
+   The **Agents** page shows all eight capabilities and which OAH could verify on this computer. From the
+   **OpenCode** card you can check saved provider connections and the default model when available. This check
+   may start OpenCode's background service.
 
-   [![OAH v1.5.0 Agents detail for Gemini CLI on macOS. The card shows an installed version and unknown sign-in. Detect install is verified and the sign-in row has no live result.](docs/assets/readme-v1/agents-1.5.0.png)](docs/assets/readme-v1/agents-1.5.0.png)
+   [![First setup in OAH Desktop showing the assigned agents, their login status and setup actions.](docs/assets/desktop-v1.7.11/first-setup-en.jpg)](docs/assets/desktop-v1.7.11/first-setup-en.jpg)
 
-   *Open an agent card for sign-in instructions and step assignment eligibility.*
+3. **Review the project rules.** Choose **Next: Project Rules**. Review the files OAH would write and the stage
+   assignments, then choose **Apply Rules** or **Later**. Review the worktree changes before committing them.
+   If `GEMINI.md` is missing after you install Gemini CLI, rescan agents and review the rules again.
+4. **See what is ready.** **Preparation result** lists the Wiki and Impact Map outcomes. Choose **See Next Step**
+   to return to that project and open the action it needs. Open the project in your implementation agent's own
+   tool to try a small change, then review the diff with your assigned reviewer.
 
-   Select **Check OpenCode details** on the **OpenCode** card to see saved provider connections
-   and the default model when available. A saved connection records local configuration. The check may start OpenCode’s background service.
-   Choose **View installed skills** to open its skills in **Skill Management**.
+**Change the assignments in Team Workflow.** Pick a conversation agent for **Project guided design**, then
+assign feature design and packets, implementation, review and fixes under **Feature workflow**. You can preview
+**Default role assignment** or **Research and build** before applying it. OAH saves feature assignments in
+`.oah/config.toml`. To require a separate reviewer, keep **Write Code** checked under **Use a different agent than**
+on the **Code Review** card. [Guided design walkthrough](docs/skills-and-capabilities.md#guided-design)
 
-2. **Open a repository and assign roles.** Use **Open Project…** to choose a Git worktree, then open **Team Workflow**.
-   The toolbar shows which project is open. Use **Switch Project…** to choose a different worktree.
-   Pick an available **Agent** on each card. **Ready** means the assignments passed the app's checks.
-   If sign-in shows as unknown, check it in that agent's own tool. If an agent is missing, install it and rescan
-   or choose another available agent. For project-wide decisions such as access rules, database and languages,
-   choose a conversation agent in **Project guided design**. Follow the [guided design walkthrough](docs/skills-and-capabilities.md#guided-design)
-   to save your answers with the Python source CLI and optionally use a reviewed external skill. In **Feature workflow**,
-   assign feature design and packets, implementation, review and fixes. Use **Default role assignment** or
-   **Research and build** to preview a set of assignments before choosing **Apply**.
-   OAH saves feature assignments to `.oah/config.toml`
-   when you change them. To require a separate reviewer, keep **Write Code** checked under
-   **Use a different agent than** on the **Code Review** card.
-
-   [![OAH v1.6.0 Team Workflow showing project guided design above feature design and packet, implementation, review and fixes.](docs/assets/readme-v1/team-workflow-1.6.0.png)](docs/assets/readme-v1/team-workflow-1.6.0.png)
-
-3. **Check the project rules.** If **Rules** shows drift, choose **Sync now** to update the managed block in
-   `AGENTS.md`. The tile then reads **Rules: in sync**. Review the changes in the worktree before committing them.
-
-   If `GEMINI.md` is missing after you install Gemini CLI, choose **Rescan agents** in **Agents** and return here to sync the rules.
-
-4. **Try a small change.** Open the project in the tool you assigned to **Write Code** and ask it to do a small
-   task, such as clarifying one line of your README. Review the diff in the tool you assigned to **Code Review**.
+[![Team Workflow in OAH Desktop showing project guided design and feature-stage assignments.](docs/assets/desktop-v1.7.11/team-workflow-en.jpg)](docs/assets/desktop-v1.7.11/team-workflow-en.jpg)
 
 In the **Research and build** preview, OAH suggests Gemini CLI when it is available for feature design.
 You can choose another installed agent for that role. To confirm Gemini CLI sign-in, run `gemini` in a terminal.
@@ -182,29 +188,26 @@ Cloud administrator to check the subscription and project access. For individual
 Google's current transition guide. You can choose Antigravity as a workflow agent when it is installed.
 [Code Assist licenses](https://docs.cloud.google.com/gemini/docs/codeassist/manage-licenses) · [Antigravity CLI transition](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 
-The screenshots show the macOS app with a sample Git project. The Windows 11 x64 app is built from the same source.
-When you need them, [install skills](#find-install-and-update-skills-in-desktop) or
-[configure project tools](#configure-project-tools).
+The screenshots show OAH Desktop with sample project data.
+[Install skills](#find-install-and-update-skills-in-desktop) · [Configure project tools](#configure-project-tools)
 
 The desktop app uses `~/.oah` on macOS or `%USERPROFILE%\.oah` on Windows. It writes `settings.toml`
 and places its helper in `bin/`. These bundled commands work with the desktop configuration.
 
-If the project card shows **Settings file in the OAH 0.4 format**, open **Team Workflow** and choose
-**Upgrade settings and sync**. This keeps the original settings in `.oah/config.toml.v0.4.bak` and syncs
+If **Project rules** reports OAH 0.4 settings, review the upgrade notice and choose
+**Upgrade settings and apply**. This keeps the original settings in `.oah/config.toml.v0.4.bak` and syncs
 the rules. From the bundled CLI, `oah sections show --json` shows the upgrade warning and `config_sha256`.
 Use that fingerprint with `oah rules sync --approve-upgrade SHA256`.
 
 ### Configure project tools
 
-Choose a folder with **Open Project…**. OAH then prepares it on this computer: first the wiki, then the Impact Map.
-It adds only the standard wiki files that are missing, never replaces a note, and reuses a wiki and a map that are
-already current. Folder choices, settings upgrades and copies still wait for your review. The **Preparation** status in
-the toolbar opens **Project Tools**, which lists both steps and the one action a step needs. The full cards are under
-**More tools**, and **Check Again** there only reads the project.
+When you open a folder, OAH prepares the Wiki and then the Impact Map on your computer. It adds missing standard
+Wiki files and reuses existing notes and a current map. Folder choices, settings upgrades and copies wait for your
+review. Select the status beside the project name to open the preparation result and see what is ready.
 
 Use **Wiki** or **Impact Map** beside the project name to open that view directly.
 
-[![OAH v1.5.0 Project Tools for field-notes. Project Wiki found docs/wiki, the local Impact Map was built, the optional Graphify file is absent, and Jev is off for the project.](docs/assets/readme-v1/project-tools-1.5.0.png)](docs/assets/readme-v1/project-tools-1.5.0.png)
+[![OAH Desktop preparation result showing the Wiki and Impact Map and actions for this project.](docs/assets/desktop-v1.7.11/preparation-en.jpg)](docs/assets/desktop-v1.7.11/preparation-en.jpg)
 
 - **Project Wiki.** Open **Wiki Setup & Search**, or **Search the Wiki** once the wiki step is complete, to choose a
   Markdown folder, review a setup or create a wiki. Use the
@@ -213,16 +216,34 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
   settings. Existing BGE-M3 and Qwen3 indexes keep using their model when the project model is blank. To switch models,
   select the desired model in the project settings and rebuild the index. In **Local Wiki Index**,
   select **Check Tools**, then **Build Index**. Set a custom gbrain path or Ollama port in **Local Tools Setup** if needed.
+- **Import existing documents.** Open **Wiki → Import existing documents**. Select the documents to include,
+  choose an available agent and start integration. The result shows how many notes were saved or reused and
+  how many documents were found but left out. Expand **Show note paths** to see what was written. OAH keeps the
+  original documents intact.
+
+  [![Wiki import result in OAH Desktop with one saved note, one reused note and the documents left out of the selection.](docs/assets/desktop-v1.7.11/wiki-import-en.jpg)](docs/assets/desktop-v1.7.11/wiki-import-en.jpg)
 - **Impact Map.** Preparation builds or refreshes it once the worktree has its first commit. A plain folder has no
   Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
   To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
-- **Jev.** Save your API key once under **Settings → Jev API key**. OAH confirms the save in macOS Keychain or
-  Windows Credential Manager. Use **Check connection** to verify the key with TypeSafe. Turn on
-  **Use Jev in this project**, then review and approve the features you want under **Manage Jev on this device**.
-  Choose from Impact Map ordering, skill ordering, difficulty advice and model choice. Impact Map ordering also
-  needs **Re-order Impact Map results with Jev**.
+- **Jev.** Save your API key under **Settings → Jev API key** and choose **Check connection**. The key is stored
+  in macOS Keychain or Windows Credential Manager. In **Settings → Use Jev automatically**, turn on the device
+  preference and review the features approved for the open project. Approved features are available when you open
+  that project. Project opt-outs still apply. Project access, data scopes and a verified key are required.
   [Key and approval settings](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
+
+### See sessions, impact and verification
+
+In **Working**, choose a session to see the lease, the paths it covers, any overlap with another session and
+the first- and second-order impact. Open **Session details** or **This session's evidence** for the record.
+
+[![Working in OAH Desktop with changed files at left, direct impact in the middle and one more link at right. An orange connection marks another session.](docs/assets/desktop-v1.7.11/working-en.jpg)](docs/assets/desktop-v1.7.11/working-en.jpg)
+
+In **Verification**, switch between **By gate**, **By session** and **Failures**. Open **Evidence** to see
+the recorded result and its ledger. A gate counts as passed when it has recorded passing evidence.
+Automatic lease and gate tracking requires the Python source CLI and approved gate tooling.
+
+[![Verification in OAH Desktop with a progress bar, gate groups by ledger, session badges and links to recorded evidence.](docs/assets/desktop-v1.7.11/verification-en.jpg)](docs/assets/desktop-v1.7.11/verification-en.jpg)
 
 ### Find, install and update skills in Desktop
 
@@ -240,14 +261,14 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
    folder, not the plugin or repository around it. Acknowledge any warnings, then select **Confirm install**.
    [Install a reviewed skill from Explore](docs/skills-and-capabilities.md#install-a-reviewed-skill-from-explore)
 
-   [![OAH v1.5.0 Explore on macOS after reviewing the public Ponytail skill folder. The review passed, its MIT license is eligible and the source commit is pinned.](docs/assets/readme-v1/explore-1.5.0.png)](docs/assets/readme-v1/explore-1.5.0.png)
+   [![Find Skills & Plugins showing the skill source field and discovery results in OAH Desktop.](docs/assets/desktop-v1.7.11/skills-discovery-en.jpg)](docs/assets/desktop-v1.7.11/skills-discovery-en.jpg)
 3. **Find installed copies and check for updates.** **Skill Management** shows copies in the open project and your user
    folders, with the agent, scope and path for each copy. Choose an agent to see its own skills and shared skills.
    **Refresh inventory** rereads those folders. For an eligible
    OAH-managed project copy, select **Check for update** to review the upstream revision. When a compatible new
    revision passes review, read the result, acknowledge any warnings and select **Apply update** to confirm.
 
-   [![OAH v1.5.0 Installed using a sample inventory, filtered to Codex. The ponytail project skill shows its path, Check for update and Manage.](docs/assets/readme-v1/installed-1.5.0.png)](docs/assets/readme-v1/installed-1.5.0.png)
+   [![Skill Management in OAH Desktop showing installed copies and their management controls.](docs/assets/desktop-v1.7.11/skills-installed-en.jpg)](docs/assets/desktop-v1.7.11/skills-installed-en.jpg)
 
    *Installed with a sample inventory.*
 

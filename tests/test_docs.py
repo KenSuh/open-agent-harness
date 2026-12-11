@@ -422,8 +422,8 @@ CONCEPT_DIAGRAMS = (
 DIAGRAMS = ("banner", "desktop-start", "features", "how-it-works", "how-it-works-v1", "architecture-build", "architecture-land", "loop-start", "loop-review",
             *CONCEPT_DIAGRAMS)
 DIAGRAM_PAGES = {
-    "README.md": ("banner", "desktop-start", "features", "how-it-works-v1"),
-    "README.ko.md": ("banner-ko", "desktop-start-ko", "features-ko", "how-it-works-v1-ko"),
+    "README.md": ("banner", "features", "how-it-works-v1"),
+    "README.ko.md": ("banner-ko", "features-ko", "how-it-works-v1-ko"),
     "docs/how-it-works.md": ("how-it-works", "architecture-build", "architecture-land", "loop-start", "loop-review"),
     "docs/ko/how-it-works.md": ("how-it-works-ko", "architecture-build-ko", "architecture-land-ko", "loop-start-ko", "loop-review-ko"),
     "docs/concepts.md": CONCEPT_DIAGRAMS,
@@ -1053,10 +1053,12 @@ class BannerTest(unittest.TestCase):
                 parser.feed(read(page))
                 self.assertIsNone(parser.current, "unclosed picture")
                 self.assertFalse(parser.nested)
-                self.assertEqual(len(parser.pictures), len(stems))
                 if name in READMES:
                     self.assertTrue(parser.badge_seen)
                     self.assertTrue(parser.banner_before_badges)
+                    self.assertEqual(len(parser.pictures), len(stems) + 1)
+                    self.assert_desktop_start_capture(page, parser.pictures.pop(1))
+                self.assertEqual(len(parser.pictures), len(stems))
                 for attrs in parser.outside_images:
                     self.assertIn("badge", attrs.get("src", ""), "a diagram bypasses theme selection")
                 for picture, stem in zip(parser.pictures, stems):
@@ -1069,6 +1071,22 @@ class BannerTest(unittest.TestCase):
                     for theme in ("light", "dark"):
                         root = ET.parse(ASSETS / f"{stem}-{theme}.svg").getroot()
                         self.assertEqual(root.findtext(f"{SVG}desc"), fallback["alt"])
+
+    def assert_desktop_start_capture(self, page, picture):
+        self.assertEqual([tag for tag, _ in picture], ["source", "img"])
+        source, fallback = (attrs for _, attrs in picture)
+        locale = "en" if page.name == "README.md" else "ko"
+        light = pathlib.Path(fallback["src"])
+        self.assertEqual(light.name, f"start-{locale}.jpg")
+        self.assertEqual(light.parent.parent, pathlib.Path("docs/assets"))
+        self.assertRegex(light.parent.name, r"^desktop-v\d+\.\d+\.\d+$")
+        self.assertEqual(source.get("media"), "(prefers-color-scheme: dark)")
+        self.assertTrue(fallback.get("alt"))
+        dark = light.with_name(f"start-dark-{locale}.jpg")
+        self.assertEqual(pathlib.Path(source["srcset"]), dark)
+        for image in (light, dark):
+            with (page.parent / image).open("rb") as capture:
+                self.assertEqual(capture.read(3), b"\xff\xd8\xff")
 
     def test_readmes_and_new_pages_have_no_mermaid_and_all_anchors_resolve(self):
         names = [*DIAGRAM_PAGES, "docs/commands.md", "docs/ko/commands.md"]
