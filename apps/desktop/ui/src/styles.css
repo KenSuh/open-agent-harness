@@ -1409,6 +1409,33 @@ strong.project-name {
   margin: 0;
 }
 
+.bridge-settings .bridge-command {
+  display: grid;
+  gap: 4px;
+}
+
+.bridge-settings .bridge-command code {
+  overflow-wrap: anywhere;
+}
+
+.bridge-settings .bridge-worker-access {
+  display: grid;
+  gap: 6px;
+}
+
+.bridge-settings .bridge-worker-access h3,
+.bridge-settings .bridge-worker-access p {
+  margin: 0;
+}
+
+.bridge-worker-access[data-worker-access="allowed"] .bridge-worker-state {
+  color: var(--accent);
+}
+
+.bridge-worker-differs {
+  color: var(--danger);
+}
+
 .bridge-setup[data-setup-phase="ready"] .bridge-setup-state {
   color: var(--accent);
 }

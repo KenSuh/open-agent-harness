@@ -42,7 +42,13 @@ import type {
   WorkflowDto,
 } from "../contract";
 import { badReply, parseProjectActivity, parseRecentProjects } from "../projectActivity";
-import { isBridgeSetupAction, parseBridgeSetup, type BridgeSettingsDto } from "../bridgeContract";
+import {
+  isBridgeSetupAction,
+  isBridgeWorkerAccessAction,
+  parseBridgeSetup,
+  parseBridgeWorkerAccess,
+  type BridgeSettingsDto,
+} from "../bridgeContract";
 import { badStarterReply, parseStarterInstall, parseStarterStatus } from "../starterSkills";
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
@@ -157,6 +163,19 @@ export function createTauriTransport(): Transport {
       }
       const reply = parseBridgeSetup(await call<unknown>("bridge_setup", { action: req.action }));
       if (!reply) throw { code: "UI_BRIDGE_SETUP_REPLY_INVALID", message: "OAH could not read the Chrome setup state.", hint: null };
+      return reply;
+    },
+    // Only the opaque project ID and a known action go out, and only the three contract fields come back.
+    async bridgeWorkerAccess(req) {
+      if (!isBridgeWorkerAccessAction(req.action) || typeof req.project_id !== "string" || req.project_id === "") {
+        throw { code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID", message: "OAH does not know this project access step.", hint: null };
+      }
+      const reply = parseBridgeWorkerAccess(
+        await call<unknown>("bridge_worker_access", { project_id: req.project_id, action: req.action }),
+      );
+      if (!reply) {
+        throw { code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID", message: "OAH could not read this project's Bridge access.", hint: null };
+      }
       return reply;
     },
     startWikiIndex(req, onEvent) {

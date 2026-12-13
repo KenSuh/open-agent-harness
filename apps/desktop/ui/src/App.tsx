@@ -600,7 +600,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                       <JevAutoSettings transport={transport} project={project} onOpenSettings={openJevKey} />
                     </>
                   ),
-                  gemini: () => <BridgeSettings transport={transport} />,
+                  gemini: () => <BridgeSettings transport={transport} project={project} />,
                 }} />
               ) : !project && needsProject ? (
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
