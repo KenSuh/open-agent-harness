@@ -39,6 +39,12 @@ pub struct SetupStatus {
     pub settings_command: Option<&'static str>,
 }
 
+impl SetupStatus {
+    pub fn needs_attention(&self) -> bool {
+        !matches!(self.phase, Phase::Off | Phase::Ready)
+    }
+}
+
 pub const MACOS_SETTINGS_COMMAND: &str =
     r#"open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders""#;
 
@@ -114,8 +120,10 @@ fn setup_phase(
     let receipt = match endpoint(&endpoint_path) {
         Ok(receipt) => receipt,
         Err(phase) => {
-            if matches!(phase, Phase::NeedsChromeDebugging)
-                && !matches!(action, SetupAction::Status)
+            if matches!(
+                phase,
+                Phase::NeedsChromeDebugging | Phase::ChromeDebuggingUnavailable
+            ) && !matches!(action, SetupAction::Status)
             {
                 require_generation(env, generation)?;
                 browser::open(env, &chrome, browser::DEBUG_PAGE)?;

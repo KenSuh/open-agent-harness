@@ -599,12 +599,14 @@ def doctor_main(*, json_output: bool) -> int:
     except Exception as exc:  # and for the scratch folder count
         leftovers = {"base": "?", "error": type(exc).__name__, "reason": "the scratch folder could not be listed"}
     bridge = diagnostics()
+    chrome = bridge.get("chrome") if bridge else None
+    needs_macos_steps = sys.platform == "darwin" and isinstance(chrome, dict) and chrome.get("phase") != "ready"
     if json_output:  # the JSON keeps its landed shape; the reviewer pin and the Jev breaker are text blocks
         report = render_json(statuses, sys.platform, mcp, models, model_error, choices, agents, agent_error,
                              update_notices=updates, update_notices_error=update_error, scratch=leftovers)
         if bridge:
             payload = json.loads(report)
-            payload["bridge"] = dict(bridge, setup_steps=MACOS_SETUP_STEPS) if sys.platform == "darwin" else bridge
+            payload["bridge"] = dict(bridge, setup_steps=MACOS_SETUP_STEPS) if needs_macos_steps else bridge
             report = json.dumps(payload, indent=2, ensure_ascii=True)
         print(report)
         return exit_code(statuses)
@@ -621,12 +623,11 @@ def doctor_main(*, json_output: bool) -> int:
         for key in ("warning", "setup_check"):
             if bridge.get(key):
                 print(f"  {bridge[key]}")
-        chrome = bridge.get("chrome")
         if isinstance(chrome, dict):
             print(f"  Chrome: {chrome.get('phase', 'unknown')}")
             if chrome.get("guidance"):
                 print(f"  {chrome['guidance']}")
-        if sys.platform == "darwin":
+        if needs_macos_steps:
             for step in MACOS_SETUP_STEPS:
                 print(f"  {step}")
         print()

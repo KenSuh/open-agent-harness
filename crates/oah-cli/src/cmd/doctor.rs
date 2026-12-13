@@ -65,11 +65,24 @@ fn print_bridge(env: &Env) {
     if !bridge::status(env).is_ok_and(|status| status.enabled) {
         return;
     }
-    match bridge::setup(env, bridge::SetupAction::Status) {
-        Ok(setup) => println!("Bridge on Gemini: {}", serde_json::json!(setup)),
-        Err(error) => println!("Bridge on Gemini: {}", error.dto(env).message),
-    }
-    if cfg!(target_os = "macos") {
+    let needs_attention = match bridge::setup(env, bridge::SetupAction::Status) {
+        Ok(setup) => {
+            let status = serde_json::json!(setup);
+            println!(
+                "Bridge on Gemini: {}",
+                status["phase"].as_str().unwrap_or_default()
+            );
+            if let Some(guidance) = setup.guidance {
+                println!("  {guidance}");
+            }
+            setup.needs_attention()
+        }
+        Err(error) => {
+            println!("Bridge on Gemini: {}", error.dto(env).message);
+            true
+        }
+    };
+    if cfg!(target_os = "macos") && needs_attention {
         println!("  1. Enable remote debugging in chrome://inspect/#remote-debugging.");
         println!(
             "  2. Allow Google Chrome for the host in System Settings > Privacy & Security > Files & Folders. If the host is not listed, use Full Disk Access. Restart the host if needed."
