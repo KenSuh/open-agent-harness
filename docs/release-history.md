@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Wiki and database maps in v1.7.12
+
+- Open the **Wiki graph** and **Database map** in separate windows from the project header. Search notes and SQL relationships and inspect the evidence behind a connection.
+- **Wiki** and **Impact Map** have shorter descriptions and illustrated help. **Settings** groups controls under General, Jev, and Gemini connection.
+- Desktop restores the last project more reliably and uses short fades when opening and closing. On macOS, `Cmd+Q` opens OAH's quit confirmation. Leases and evidence gates show the last known results while refreshing. [Full v1.7.12 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.12)
+
 ## Desktop workflow in v1.7.11
 
 - **First setup** leads from a project folder to agent sign-in, a preview of the rule changes and the preparation result. **Next Step** shows the project's current status and the next action.

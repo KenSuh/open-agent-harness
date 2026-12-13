@@ -5,18 +5,22 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktop = fileURLToPath(new URL("../", import.meta.url));
-const [directory, head, signedDmg, signedSetup, destination] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const fromCi = args[0] === "--from-ci";
+const [directory, head, ...inputs] = fromCi ? args.slice(1) : args;
+const [signedDmg, signedSetup] = inputs;
+const destination = inputs[fromCi ? 0 : 2];
 const signingKey = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH;
 const appleIdentity = process.env.APPLE_SIGNING_IDENTITY;
 const windowsThumbprint = process.env.OAH_WINDOWS_CERTIFICATE_THUMBPRINT?.toUpperCase();
 if (process.platform !== "darwin" || !directory || !/^[a-f0-9]{40}$/.test(head ?? "") ||
-    !signedDmg || !signedSetup || !destination || !signingKey) {
-  throw new Error("On macOS, set TAURI_SIGNING_PRIVATE_KEY_PATH and pass the CI installer directory, full source SHA, notarized DMG, Authenticode-signed EXE and new release directory.");
+    !destination || !signingKey || inputs.length !== (fromCi ? 1 : 3)) {
+  throw new Error("On macOS, set TAURI_SIGNING_PRIVATE_KEY_PATH and pass [--from-ci] CI_DIRECTORY SOURCE_SHA [NOTARIZED_DMG SIGNED_EXE] NEW_RELEASE_DIRECTORY.");
 }
-if (!appleIdentity?.startsWith("Developer ID Application: ")) {
+if (!fromCi && !appleIdentity?.startsWith("Developer ID Application: ")) {
   throw new Error("Set APPLE_SIGNING_IDENTITY to the full Developer ID Application certificate name.");
 }
-if (!/^[0-9A-F]{40}$/.test(windowsThumbprint ?? "")) {
+if (!fromCi && !/^[0-9A-F]{40}$/.test(windowsThumbprint ?? "")) {
   throw new Error("Set OAH_WINDOWS_CERTIFICATE_THUMBPRINT to the publisher's certificate thumbprint.");
 }
 
@@ -24,7 +28,8 @@ const ciAssets = resolve(directory);
 const release = resolve(destination);
 if (existsSync(release)) throw new Error("The release directory must not exist: " + release);
 const checkout = execFileSync("git", ["rev-parse", "HEAD"], { cwd: desktop, encoding: "utf8" }).trim();
-if (checkout !== head) throw new Error("The publisher checkout does not match the requested source commit.");
+const changes = execFileSync("git", ["status", "--porcelain"], { cwd: desktop, encoding: "utf8" }).trim();
+if (checkout !== head || changes) throw new Error("The publisher needs a clean checkout of the requested source commit.");
 const version = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version;
 const config = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
 if (!/^\d+\.\d+\.\d+$/.test(version) ||
@@ -37,8 +42,10 @@ const apps = {
   setup: "OAH_" + version + "_x64-setup.exe",
   update: "OAH_" + version + "_aarch64.app.tar.gz",
 };
-if (basename(signedDmg) !== apps.dmg) throw new Error("Expected a notarized " + apps.dmg + ".");
-if (basename(signedSetup) !== apps.setup) throw new Error("Expected an Authenticode-signed " + apps.setup + ".");
+const sourceDmg = fromCi ? join(ciAssets, apps.dmg) : signedDmg;
+const sourceSetup = fromCi ? join(ciAssets, apps.setup) : signedSetup;
+if (basename(sourceDmg) !== apps.dmg) throw new Error("Expected " + apps.dmg + ".");
+if (basename(sourceSetup) !== apps.setup) throw new Error("Expected " + apps.setup + ".");
 const source = readFileSync(join(ciAssets, "SOURCE.txt"), "utf8").split(/\r?\n/);
 if (!source.includes("commit: " + head)) {
   throw new Error("The installers were not built from the requested commit.");
@@ -46,15 +53,21 @@ if (!source.includes("commit: " + head)) {
 const ciSums = readFileSync(join(ciAssets, "SHA256SUMS"), "utf8").split(/\r?\n/);
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const checksum = (assets, file) => digest(join(assets, file)) + "  " + file;
-for (const file of [apps.dmg, apps.setup]) {
-  if (!ciSums.includes(checksum(ciAssets, file))) throw new Error("The rehearsal installer checksum differs from CI for " + file);
+function verifyCiFile(directory, file) {
+  if (!ciSums.includes(checksum(directory, file))) {
+    throw new Error("The installer checksum differs from CI for " + file);
+  }
 }
-const windowsReceipt = JSON.parse(readFileSync(join(dirname(resolve(signedSetup)), "windows-signing.json"), "utf8").replace(/^\uFEFF/, ""));
-const expectedWindowsFiles = [apps.setup, "oah-desktop.exe", "oah.exe", "oah-project-tools.exe"];
-if (windowsReceipt?.commit !== head || windowsReceipt.installer !== apps.setup ||
-    windowsReceipt.certificate_thumbprint !== windowsThumbprint ||
-    !Array.isArray(windowsReceipt.verified) || expectedWindowsFiles.some((file) => !windowsReceipt.verified.includes(file))) {
-  throw new Error("The Windows signature verification record does not match this release.");
+let windowsReceipt;
+if (!fromCi) {
+  for (const file of [apps.dmg, apps.setup]) verifyCiFile(ciAssets, file);
+  windowsReceipt = JSON.parse(readFileSync(join(dirname(resolve(signedSetup)), "windows-signing.json"), "utf8").replace(/^\uFEFF/, ""));
+  const expectedWindowsFiles = [apps.setup, "oah-desktop.exe", "oah.exe", "oah-project-tools.exe"];
+  if (windowsReceipt?.commit !== head || windowsReceipt.installer !== apps.setup ||
+      windowsReceipt.certificate_thumbprint !== windowsThumbprint ||
+      !Array.isArray(windowsReceipt.verified) || expectedWindowsFiles.some((file) => !windowsReceipt.verified.includes(file))) {
+    throw new Error("The Windows signature verification record does not match this release.");
+  }
 }
 const run = (command, args, options = {}) => execFileSync(command, args, { stdio: "inherit", ...options });
 function hasWindowsSignature(bytes) {
@@ -89,19 +102,25 @@ const assets = join(temp, "assets");
 let mounted = false;
 try {
   mkdirSync(assets);
-  copyFileSync(signedSetup, join(assets, apps.setup));
-  if (windowsReceipt.sha256 !== digest(join(assets, apps.setup))) {
-    throw new Error("The signed Windows installer checksum differs from its verification record.");
-  }
-  if (!hasWindowsSignature(readFileSync(join(assets, apps.setup)))) {
-    throw new Error("The Windows installer has no embedded Authenticode signature.");
-  }
-
+  const setup = join(assets, apps.setup);
   const dmg = join(assets, apps.dmg);
-  copyFileSync(signedDmg, dmg);
-  run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
-  run("/usr/bin/xcrun", ["stapler", "validate", dmg]);
-  verifyIdentity(dmg);
+  copyFileSync(sourceSetup, setup);
+  copyFileSync(sourceDmg, dmg);
+  if (fromCi) {
+    verifyCiFile(assets, apps.setup);
+    verifyCiFile(assets, apps.dmg);
+    run("/usr/bin/hdiutil", ["verify", dmg]);
+  } else {
+    if (windowsReceipt.sha256 !== digest(setup)) {
+      throw new Error("The signed Windows installer checksum differs from its verification record.");
+    }
+    if (!hasWindowsSignature(readFileSync(setup))) {
+      throw new Error("The Windows installer has no embedded Authenticode signature.");
+    }
+    run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
+    run("/usr/bin/xcrun", ["stapler", "validate", dmg]);
+    verifyIdentity(dmg);
+  }
   const mount = join(temp, "disk");
   mkdirSync(mount);
   run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg]);
@@ -109,8 +128,10 @@ try {
   try {
     const app = join(mount, "OAH.app");
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-    verifyIdentity(app);
-    run("/usr/bin/syspolicy_check", ["distribution", app]);
+    if (!fromCi) {
+      verifyIdentity(app);
+      run("/usr/bin/syspolicy_check", ["distribution", app]);
+    }
     const plist = join(app, "Contents", "Info.plist");
     const appMetadata = execFileSync("/usr/libexec/PlistBuddy", [
       "-c", "Print :CFBundleIdentifier", "-c", "Print :CFBundleShortVersionString", plist,
@@ -129,7 +150,12 @@ try {
   const extracted = join(temp, "updater");
   mkdirSync(extracted);
   run("/usr/bin/tar", ["-xzf", join(assets, apps.update), "-C", extracted]);
-  run("/usr/bin/syspolicy_check", ["distribution", join(extracted, "OAH.app")]);
+  const extractedApp = join(extracted, "OAH.app");
+  if (fromCi) {
+    run("/usr/bin/codesign", ["--verify", "--deep", "--strict", extractedApp]);
+  } else {
+    run("/usr/bin/syspolicy_check", ["distribution", extractedApp]);
+  }
 
   const cli = join(desktop, "node_modules", ".bin", "tauri");
   const releaseUrl = "https://github.com/KenSuh/open-agent-harness/releases/download/v" + version + "/";
@@ -144,7 +170,9 @@ try {
     .map((file) => checksum(assets, file)).join("\n") + "\n");
   writeFileSync(join(assets, "SOURCE.txt"), [
     ...source.filter((line) => line && !line.startsWith("signing: ")),
-    "signing: macOS Developer ID and Apple notarization; Windows timestamped Authenticode",
+    fromCi
+      ? "signing: macOS ad hoc without Apple notarization; Windows without Authenticode; OAH updater signatures"
+      : "signing: macOS Developer ID and Apple notarization; Windows timestamped Authenticode",
   ].join("\n") + "\n");
   renameSync(assets, release);
 } finally {

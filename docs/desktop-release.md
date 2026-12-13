@@ -99,7 +99,20 @@ Windows verification against the certificate issued for the project. <https://si
 ## Assemble the stable release
 
 Set `TAURI_SIGNING_PRIVATE_KEY_PATH` and, for an encrypted updater key, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-This is the existing stable updater key. Also set `OAH_WINDOWS_CERTIFICATE_THUMBPRINT` to the same Windows
+This is the existing stable updater key.
+
+For a release authorized to distribute the CI installers directly, use the combined artifact from
+the successful installer workflow for the exact clean source commit. The helper verifies both
+installer checksums, the mounted app, and the app extracted from the macOS update archive. It signs
+the update for each platform with the stable updater key. The Apple Gatekeeper and Windows
+SmartScreen notices belong in the public release notes and download instructions.
+
+```sh
+node apps/desktop/scripts/prepare-updates.mjs --from-ci \
+  /path/to/installer-artifacts "$(git rev-parse HEAD)" /path/to/new-release-directory
+```
+
+For a release with OS publisher signatures, set `OAH_WINDOWS_CERTIFICATE_THUMBPRINT` to the same Windows
 publisher thumbprint used during verification. Prepare the release files in a new directory.
 
 ```sh
