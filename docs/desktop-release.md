@@ -6,8 +6,8 @@ belongs to the stable release channel. Keep its private key in the publisher's s
 a protected backup. Keep it out of the source tree, CI, and release assets.
 
 Run the pinned installer workflow and download the combined artifact, including `SHA256SUMS` and
-`SOURCE.txt`. Its macOS DMG and Windows installer are used for rehearsal. Build the signed public files
-from clean checkouts of that same commit.
+`SOURCE.txt`. Verify that the workflow succeeded for the intended commit and that its run and attempt
+match `SOURCE.txt`. For OS publisher signing, build the public files from clean checkouts of that commit.
 
 ## macOS manual preview
 
@@ -23,7 +23,7 @@ Publish the DMG, its SHA256SUMS and the source commit as a GitHub prerelease for
 Include the first-launch steps in the release notes and on the download page. Keep the preview's
 artifacts out of the stable updater feed.
 
-## macOS stable
+## macOS with Apple notarization
 
 Build on an Apple Silicon Mac.
 
@@ -50,7 +50,7 @@ libraries. After Apple accepts the DMG and its ticket is attached, download that
 open the app from Finder with the default Gatekeeper settings. Confirm that the bundled project-tools
 runner can also start and build an Impact Map.
 
-## Windows
+## Windows Authenticode signing
 
 Use a trusted Authenticode code-signing certificate with its matching private key available to SignTool
 on the Windows x64 signing host. Keep the publisher identity consistent across versions. Install the

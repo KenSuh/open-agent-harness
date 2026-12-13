@@ -39,7 +39,7 @@
 
 ## What's new in v1.7.13
 
-- Install starter skills from **Start** for Claude Code or Codex. Install the Orca skills separately when you need them.
+- Install starter skills from **Home** for Claude Code or Codex. Install the Orca skills separately when you need them.
 - Choose a signed-in Claude Code or supported Codex install when integrating existing documents into the wiki.
 - Connect **Bridge on Gemini** from Settings to download the required adapter and private Node.js when needed. Approve the connection and sign in from Chrome.
 
