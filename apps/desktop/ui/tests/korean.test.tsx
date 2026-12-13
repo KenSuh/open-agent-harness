@@ -593,7 +593,31 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     );
     expect(leftInEnglish(one(".wiki-import")), "invalid answer").toEqual([]);
     await unmount();
-    // No runnable agent: the concrete Claude Code steps, in Korean, with the command left as it is.
+    // Core's four static agent errors, in Korean, with its own code in front.
+    const staticErrors: [string, string][] = [
+      ["The selected agent is signed out for background use; sign in again or choose another agent", "선택한 에이전트가 백그라운드 사용에서 로그아웃되어 있습니다. 다시 로그인하거나 다른 에이전트를 고르세요."],
+      ["The selected agent exited before completing the analysis; try again or choose another agent", "선택한 에이전트가 분석을 마치기 전에 종료되었습니다. 다시 시도하거나 다른 에이전트를 고르세요."],
+      ["The selected agent returned too much output; choose fewer documents or another agent", "선택한 에이전트가 너무 많은 출력을 반환했습니다. 문서를 더 적게 고르거나 다른 에이전트를 고르세요."],
+      ["The selected agent could not start or finish; check its installation or choose another agent", "선택한 에이전트를 시작하거나 마치지 못했습니다. 설치 상태를 확인하거나 다른 에이전트를 고르세요."],
+    ];
+    for (const [english, expected] of staticErrors) {
+      const agentFailure = await korean({ opened: true });
+      agentFailure.override.startProjectWikiImport = async (_req, onEvent) => {
+        queueMicrotask(() => onEvent({ event: "failed", data: { code: "OAH_WIKI_IMPORT_AGENT", message: english, hint: null } }));
+        return "wiki-import-agent";
+      };
+      await page("project-tools");
+      await flush();
+      await press("[data-wiki-import-toggle]");
+      await press("[data-import-integrate]");
+      await press('.wiki-import-agents input[value="claude"]');
+      await press("[data-import-start]");
+      await flush();
+      expect(one('.wiki-import [role="alert"]').textContent).toBe("통합을 끝내지 못했습니다. 고른 문서는 그대로입니다. OAH_WIKI_IMPORT_AGENT: " + expected);
+      expect(leftInEnglish(one(".wiki-import")), english).toEqual([]);
+      await unmount();
+    }
+    // No runnable agent: the concrete Claude Code and Codex steps, in Korean, with the commands left as they are.
     const none = await korean({ opened: true });
     const answer = none.override.projectWikiImport!;
     none.override.projectWikiImport = async (req) =>
@@ -603,7 +627,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
     await press("[data-wiki-import-toggle]");
     await press("[data-import-integrate]");
     expect(one("[data-import-no-agent] p").textContent).toBe(
-      "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 이 통합은 Claude Code로만 실행합니다. Claude Code를 설치하고 터미널에서 claude auth login 명령을 실행해 로그인한 뒤 다시 확인하세요. 설치와 로그인 상태는 에이전트 사이드바에서 볼 수 있습니다.",
+      "아직 이 통합을 실행할 수 있는 에이전트가 없습니다. 이 통합은 로그인된 Claude Code 또는 Codex로 실행합니다. 둘 중 하나를 설치하고 터미널에서 로그인하세요(Claude Code는 claude auth login, Codex는 codex login 실행). 그런 다음 다시 확인하세요. 설치와 로그인 상태는 에이전트 사이드바에서 볼 수 있습니다.",
     );
     expect(leftInEnglish(one(".wiki-import")), "no agent").toEqual([]);
   });

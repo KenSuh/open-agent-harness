@@ -327,11 +327,11 @@ describe("Existing-document import (standalone test transport)", () => {
   it("offers no start without a runnable agent and checks again on request", async () => {
     const t = withDocuments(["README.md"], []);
     await toChoice(t);
-    // Only Claude Code can run it, so the message names the concrete install and sign-in steps.
+    // Claude Code or Codex can run it, so the message names the concrete install and sign-in steps for both.
     expect(section().querySelector("[data-import-no-agent] p")?.textContent).toBe(
-      "No agent can run this integration yet. It runs with Claude Code only. Install Claude Code, sign in by running claude auth login in a terminal, then check again. The agent sidebar shows whether Claude Code is installed and signed in.",
+      "No agent can run this integration yet. It runs with a signed-in Claude Code or Codex. Install one of them and sign in (run claude auth login for Claude Code or codex login for Codex in a terminal), then check again. The agent sidebar shows whether each is installed and signed in.",
     );
-    expect(section().querySelector("[data-import-no-agent] code")?.textContent).toBe("claude auth login");
+    expect(Array.from(section().querySelectorAll("[data-import-no-agent] code")).map((node) => node.textContent)).toEqual(["claude auth login", "codex login"]);
     expect(radios()).toHaveLength(0);
     expect(startButton().getAttribute("aria-disabled")).toBe("true");
     await click(startButton());
@@ -600,5 +600,61 @@ describe("Impact Map facts (standalone test transport)", () => {
     );
     expect(builtLine()).toBeNull();
     expect(document.querySelector("[data-graph-summary]")).toBeNull();
+  });
+});
+
+
+describe("Import with a signed-in Claude Code or Codex", () => {
+  const both = [{ id: "claude" as const, name: "Claude Code" }, { id: "codex" as const, name: "Codex" }];
+
+  it("offers both agents, preselects neither, and sends the chosen engine with a per-run approval", async () => {
+    const t = withDocuments(["README.md"], both);
+    await openPage(t);
+    await click(inImport("Find Documents"));
+    await click(section().querySelector<HTMLButtonElement>("[data-import-integrate]")!);
+    expect(radios().map((radio) => radio.value)).toEqual(["claude", "codex"]);
+    expect(radios().some((radio) => radio.checked)).toBe(false);
+    expect(startButton().getAttribute("aria-disabled")).toBe("true");
+    await click(startButton());
+    expect(runs(t)).toEqual([]);
+    await click(radios()[1]!);
+    expect(section().querySelector("[data-import-confirm]")?.textContent).toContain("to Codex in bounded batches");
+    await click(startButton());
+    expect(runs(t)).toHaveLength(1);
+    expect(runs(t)[0]!.input).toMatchObject({ agent: "codex", approved: true });
+    await emit(() => t.emitWikiImportRun({ event: "failed", data: { code: "OAH_WIKI_IMPORT_AGENT", message: "x", hint: null } }));
+    await click(radios()[0]!);
+    expect(section().querySelector("[data-import-confirm]")?.textContent).toContain("to Claude Code in bounded batches");
+    await click(startButton());
+    expect(runs(t)).toHaveLength(2);
+    expect(runs(t)[1]!.input).toMatchObject({ agent: "claude", approved: true });
+  });
+
+  it("offers only Codex when Claude Code cannot run, and never picks it without a press", async () => {
+    const t = withDocuments(["README.md"], [{ id: "codex", name: "Codex" }]);
+    await toChoice(t);
+    expect(radios().map((radio) => radio.value)).toEqual(["codex"]);
+    expect(radios()[0]!.checked).toBe(true);
+    await click(startButton());
+    expect(runs(t)[0]!.input).toMatchObject({ agent: "codex" });
+  });
+
+  it("shows core's four static agent errors as core wrote them, with the engine kept for another try", async () => {
+    const errors = [
+      "The selected agent is signed out for background use; sign in again or choose another agent",
+      "The selected agent exited before completing the analysis; try again or choose another agent",
+      "The selected agent returned too much output; choose fewer documents or another agent",
+      "The selected agent could not start or finish; check its installation or choose another agent",
+    ];
+    for (const message of errors) {
+      const t = withDocuments(["README.md"], both);
+      await toChoice(t);
+      await click(startButton());
+      await emit(() => t.emitWikiImportRun({ event: "failed", data: { code: "OAH_WIKI_IMPORT_AGENT", message, hint: null } }));
+      expect(alertText()).toContain(message);
+      expect(alertText()).toContain("Your selection is kept.");
+      expect(radios().map((radio) => radio.value)).toEqual(["claude", "codex"]);
+      await unmount();
+    }
   });
 });

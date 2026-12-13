@@ -637,7 +637,7 @@ function Choice({
       {none ? (
         <div className="notice" data-import-no-agent>
           <p>
-            {rich(t("No agent can run this integration yet. It runs with Claude Code only. Install Claude Code, sign in by running {command} in a terminal, then check again. The agent sidebar shows whether Claude Code is installed and signed in."), { command: <code>claude auth login</code> })}
+            {rich(t("No agent can run this integration yet. It runs with a signed-in Claude Code or Codex. Install one of them and sign in (run {command} for Claude Code or {codexCommand} for Codex in a terminal), then check again. The agent sidebar shows whether each is installed and signed in."), { command: <code>claude auth login</code>, codexCommand: <code>codex login</code> })}
           </p>
           <div className="tool-settings-actions">
             <button type="button" aria-disabled={busy} onClick={onCheckAgain}>

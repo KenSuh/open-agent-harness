@@ -17,7 +17,7 @@ import { toErrorDto, type Transport } from "./transport/types";
 const NOTES: readonly MessageId[] = [
   "When it is on, interactive agent sessions can send eligible text to Gemini when it helps, without a separate request each time.",
   "Background workers in approved projects can use the bridge when started through OAH. Gemini receives question text and returns advice.",
-  "Requires Node.js 22 or later and a compatible Bridge on Gemini copy on this device.",
+  "If the official compatibility adapter or its private Node.js is missing, OAH downloads and verifies them, and only after you turn this on. Reading this page downloads nothing.",
   "Chrome must allow local remote debugging. OAH sets up no tunnel, relay or new browser profile.",
   "Agent sessions that are already open must be restarted or reloaded to pick up a change.",
 ];
@@ -210,6 +210,8 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
   const [feedback, setFeedback] = useState<Feedback>(QUIET);
   /** Turning on was refused or mistyped, so the folder field is shown for a correction (and stays during its retry). */
   const [askFolder, setAskFolder] = useState(false);
+  /** The advanced choice to point OAH at one's own copy was opened before turning on. */
+  const [advanced, setAdvanced] = useState(false);
   /** Turning off was refused after core had already saved OFF: the same OFF save stays available to finish the cleanup. */
   const [offUnfinished, setOffUnfinished] = useState(false);
   const ticket = useRef(0);
@@ -275,11 +277,11 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
   // The switch applies at once, so a difference only remains after a refusal (or while it is being saved).
   const dirty = saved !== null && draftOn !== saved.enabled;
   // The folder field appears only when turning on needs a correction: a refused or mistyped folder.
-  const correcting = askFolder && draftOn && saved !== null && !saved.enabled;
+  const correcting = (askFolder && draftOn && saved !== null && !saved.enabled) || (advanced && saved !== null && !saved.enabled);
   // Only while the device is off and the draft still asks for off; any other state needs no retry.
   const retryOff = offUnfinished && saved !== null && !saved.enabled && !draftOn;
   const savable = dirty || retryOff;
-  draftHeld.current = dirty || askFolder || offUnfinished;
+  draftHeld.current = dirty || askFolder || offUnfinished || advanced;
 
   const refuse = (message: MessageId) => {
     shouldFocus.current = true;
@@ -371,7 +373,10 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
   const toggle = (on: boolean) => {
     setDraftOn(on);
     setFeedback(QUIET);
-    if (!on) setAskFolder(false);
+    if (!on) {
+      setAskFolder(false);
+      setAdvanced(false);
+    }
     // Back to what the device already has (after a refused change): nothing to save.
     if (saved && on !== saved.enabled) void apply(on, true);
   };
@@ -424,8 +429,22 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
             aria-describedby={notesId} onChange={(event) => toggle(event.currentTarget.checked)} />
           <span>{t("Use Bridge on Gemini on this device")}</span>
         </label>
+        {saved !== null && !saved.enabled && !draftOn ? (
+          <div className="bridge-connect">
+            <button type="button" className="btn btn-primary" data-bridge-connect disabled={locked} onClick={() => toggle(true)}>
+              {t("Connect Bridge on Gemini")}
+            </button>
+            <p className="muted">{t("OAH then prepares Chrome. You sign in to Google and choose Allow in Chrome yourself; OAH never sees either.")}</p>
+            {!advanced ? (
+              <button type="button" className="more" data-bridge-advanced disabled={locked} onClick={() => setAdvanced(true)}>
+                {t("Use my own Bridge on Gemini copy instead")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {correcting ? (
           <div className="bridge-checkout">
+            {advanced ? <p className="muted">{t("Advanced. Use this only to point OAH at your own copy or to recover from a download error.")}</p> : null}
             <label htmlFor={pathId}>{t("Bridge on Gemini checkout folder")}</label>
             <input id={pathId} type="text" value={draftPath} disabled={locked} required
               autoComplete="off" spellCheck={false} autoCapitalize="none" translate="no"
@@ -433,7 +452,7 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
               aria-describedby={pathHelpId} onChange={(event) => setDraftPath(event.currentTarget.value)} />
             <p className="muted" id={pathHelpId}>
               {t("Your own copy of a compatible Bridge on Gemini, on this device. OAH points agents to it and copies nothing from it.")}{" "}
-              {t("Leave it blank to let OAH look for a known compatible copy.")}
+              {t("Leave it blank to let OAH download and verify the official adapter itself.")}
             </p>
           </div>
         ) : null}

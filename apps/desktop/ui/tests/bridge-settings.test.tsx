@@ -85,7 +85,7 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(setupBox()).toBeNull();
     expect(t.bridgeSetupRequests).toEqual([]);
     const text = card().textContent ?? "";
-    expect(text).toContain("Node.js 22 or later");
+    expect(text).toContain("downloads and verifies them, and only after you turn this on");
     expect(text).toContain("Chrome must allow local remote debugging");
     expect(text).toContain("restarted or reloaded");
     expect(text).toContain("without a separate request each time");
@@ -304,7 +304,7 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(document.activeElement).toBe(feedback());
     expect(toggle().checked).toBe(true);
     expect(pathField()!.labels?.[0]?.textContent).toBe("Bridge on Gemini checkout folder");
-    expect(card().textContent).toContain("Leave it blank to let OAH look for a known compatible copy.");
+    expect(card().textContent).toContain("Leave it blank to let OAH download and verify the official adapter itself.");
     expect(save().disabled).toBe(false);
     expect(t.bridgeSetupRequests).toEqual([]);
     await typePath("relative/bridge");
@@ -549,7 +549,7 @@ describe("Bridge on Gemini in app Settings", () => {
     expect(card().querySelector("h2")?.textContent).toBe("Bridge on Gemini 연동");
     expect(state().textContent).toContain("이 기기에서 꺼져 있음");
     expect(toggle().labels?.[0]?.textContent).toBe("이 기기에서 Bridge on Gemini 연동 사용");
-    expect(card().textContent).toContain("Node.js 22 이상");
+    expect(card().textContent).toContain("내려받아 검증합니다");
     expect(card().textContent).toContain("로컬 원격 디버깅");
     expect(card().textContent).toContain("다시 시작하거나 다시 불러와야");
     script(t, { prepare: ["gemini_sign_in_required"], check: ["ready"] });
@@ -596,5 +596,55 @@ describe("Bridge on Gemini in app Settings", () => {
     await flush();
     expect(state().getAttribute("data-bridge-state")).toBe("on");
     expect(pathField()).toBeNull();
+  });
+});
+
+
+describe("first use of Bridge on Gemini", () => {
+  const connect = () => card().querySelector<HTMLButtonElement>("[data-bridge-connect]");
+  const advanced = () => card().querySelector<HTMLButtonElement>("[data-bridge-advanced]");
+
+  it("connects with one click and no folder, reads nothing on its own, and Chrome sign-in stays manual", async () => {
+    const t = await settings();
+    // Reading the page only reads: nothing was enabled, set up or downloaded.
+    expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
+    expect(t.bridgeSetupRequests).toEqual([]);
+    expect(connect()?.textContent).toBe("Connect Bridge on Gemini");
+    expect(pathField()).toBeNull();
+    expect(card().textContent).toContain("You sign in to Google and choose Allow in Chrome yourself");
+    script(t, { prepare: ["chrome_approval_required"], check: ["gemini_sign_in_required"] });
+    await click(connect()!);
+    expect(sets(t)).toEqual([{ command: "bridge_set", req: { enabled: true, checkout: null } }]);
+    expect(state().getAttribute("data-bridge-state")).toBe("on");
+    expect(connect()).toBeNull();
+    expect(pathField()).toBeNull();
+    // prepare, then the one automatic connection check; sign-in is left to the person.
+    expect(actions(t)).toEqual(["prepare", "check"]);
+    expect(phase()).toBe("gemini_sign_in_required");
+    expect(setupButton()?.textContent).toBe("Continue after signing in");
+  });
+
+  it("keeps the own-copy path as an advanced choice that sends the typed folder", async () => {
+    const t = await settings();
+    script(t, { prepare: ["gemini_sign_in_required"], check: ["ready"] });
+    await click(advanced()!);
+    expect(advanced()).toBeNull();
+    expect(card().textContent).toContain("Advanced. Use this only to point OAH at your own copy");
+    expect(pathField()).not.toBeNull();
+    await typePath(checkout);
+    await click(connect()!);
+    expect(sets(t)).toEqual([{ command: "bridge_set", req: { enabled: true, checkout } }]);
+    expect(state().getAttribute("data-bridge-state")).toBe("on");
+  });
+
+  it("shows the connect button, the automatic-preparation note and the advanced choice in Korean", async () => {
+    {
+      await settings();
+      await choose("ko");
+      expect(connect()?.textContent).toBe("Bridge on Gemini 연결");
+      expect(advanced()?.textContent).toBe("내가 가진 Bridge on Gemini 사본을 대신 사용");
+      expect(card().textContent).toContain("내려받아 검증합니다");
+      expect(card().textContent).toContain("직접 하며");
+    }
   });
 });
