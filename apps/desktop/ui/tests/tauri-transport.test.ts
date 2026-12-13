@@ -305,29 +305,29 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     expect(await t.bridgeSetup({ action: "check" })).toEqual({ phase: "chrome_debugging_unavailable" });
   });
 
-  it("calls bridge_worker_access with exactly project_root and action under req and keeps only the three fields", async () => {
+  it("calls bridge_worker_access with exactly project_id and action under req and keeps only the three fields", async () => {
     const t = createTauriTransport();
     invoke.mockResolvedValueOnce({ root: "/work/app", allowed: false, launcher: null, secret: "not kept" });
-    expect(await t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).toEqual({ root: "/work/app", allowed: false, launcher: null });
+    expect(await t.bridgeWorkerAccess({ project_id: "proj-app", action: "status" })).toEqual({ root: "/work/app", allowed: false, launcher: null });
     invoke.mockResolvedValueOnce({ root: "/work/app", allowed: true, launcher: "oah" });
-    const extra = { project_root: "/work/app", action: "allow" as const, project_id: "not sent" };
+    const extra = { project_id: "proj-app", action: "allow" as const, project_root: "/not/sent" };
     expect(await t.bridgeWorkerAccess(extra)).toEqual({ root: "/work/app", allowed: true, launcher: "oah" });
     invoke.mockResolvedValueOnce({ root: "/work/app", allowed: false, launcher: null });
-    await t.bridgeWorkerAccess({ project_root: "/work/app", action: "revoke" });
+    await t.bridgeWorkerAccess({ project_id: "proj-app", action: "revoke" });
     expect(invoke.mock.calls).toEqual([
-      ["bridge_worker_access", { req: { project_root: "/work/app", action: "status" } }],
-      ["bridge_worker_access", { req: { project_root: "/work/app", action: "allow" } }],
-      ["bridge_worker_access", { req: { project_root: "/work/app", action: "revoke" } }],
+      ["bridge_worker_access", { req: { project_id: "proj-app", action: "status" } }],
+      ["bridge_worker_access", { req: { project_id: "proj-app", action: "allow" } }],
+      ["bridge_worker_access", { req: { project_id: "proj-app", action: "revoke" } }],
     ]);
     invoke.mockResolvedValueOnce({ root: "/work/app", allowed: "yes", launcher: null });
-    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_id: "proj-app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
     invoke.mockResolvedValueOnce({ root: " ", allowed: true, launcher: null });
-    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
-    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "grant" as never })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
-    await expect(t.bridgeWorkerAccess({ project_root: "", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_id: "proj-app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_id: "proj-app", action: "grant" as never })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_id: "", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
     expect(invoke).toHaveBeenCalledTimes(5);
     invoke.mockRejectedValueOnce({ code: "OAH_BRIDGE_PROJECT_STALE", message: "Not the open project.", hint: null });
-    await expect(t.bridgeWorkerAccess({ project_root: "/work/old", action: "allow" })).rejects.toEqual({ code: "OAH_BRIDGE_PROJECT_STALE", message: "Not the open project.", hint: null });
+    await expect(t.bridgeWorkerAccess({ project_id: "proj-old", action: "allow" })).rejects.toEqual({ code: "OAH_BRIDGE_PROJECT_STALE", message: "Not the open project.", hint: null });
   });
 
   it("calls github_trending with one req holding the force_refresh boolean", async () => {

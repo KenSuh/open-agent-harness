@@ -185,7 +185,7 @@ export interface Transport {
   bridgeSetup(req: BridgeSetupReq): Promise<BridgeSetupDto>;
   /**
    * Whether agents OAH launches in the open project may use Bridge on Gemini. `status` only reads; `allow` and
-   * `revoke` change it. Core refuses a `project_root` that is not the open project. Sends `{ req: { project_root, action } }`.
+   * `revoke` change it. Core refuses a `project_id` that is not the open project's. Sends `{ req: { project_id, action } }`.
    */
   bridgeWorkerAccess(req: BridgeWorkerAccessReq): Promise<BridgeWorkerAccessDto>;
   /** One explicit local wiki index action (status, probe, build or search); progress and the answer arrive on the channel. */

@@ -341,7 +341,7 @@ export interface FakeTransport extends Transport {
   bridgeSetupPhase: BridgeSetupPhase;
   /** Every `bridge_worker_access` call, in order, with the `req` the production transport would send. */
   bridgeWorkerAccessRequests: BridgeWorkerAccessReq[];
-  /** Project folders whose OAH-launched agents may use the bridge; none is allowed until an `allow` arrives. */
+  /** Project IDs whose OAH-launched agents may use the bridge; none is allowed until an `allow` arrives. */
   bridgeWorkerAllowed: Set<string>;
   /** Every `starter_skills_status` and `install_starter_skills` call, in order, with the `req` the production transport would send. */
   starterRequests: ({ command: "starter_skills_status"; req: Record<string, never> } | { command: "install_starter_skills"; req: { engine: StarterEngine } })[];
@@ -804,16 +804,16 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       return { phase: fake.bridge.enabled ? fake.bridgeSetupPhase : "off" };
     },
     async bridgeWorkerAccess(req) {
-      fake.bridgeWorkerAccessRequests.push({ project_root: req.project_root, action: req.action });
+      fake.bridgeWorkerAccessRequests.push({ project_id: req.project_id, action: req.action });
       if (fake.override.bridgeWorkerAccess) return fake.override.bridgeWorkerAccess(req);
-      // Like core: only the open project's folder is accepted.
-      if (openProject?.root !== req.project_root) {
+      // Like core: only the open project's ID is accepted, and the answer names the path core knows for it.
+      if (!openProject || openProject.id !== req.project_id) {
         throw { code: "OAH_BRIDGE_PROJECT_STALE", message: "That project is no longer the open project.", hint: null };
       }
-      if (req.action === "allow") fake.bridgeWorkerAllowed.add(req.project_root);
-      if (req.action === "revoke") fake.bridgeWorkerAllowed.delete(req.project_root);
-      const allowed = fake.bridgeWorkerAllowed.has(req.project_root);
-      const answer: BridgeWorkerAccessDto = { root: req.project_root, allowed, launcher: allowed ? "oah" : null };
+      if (req.action === "allow") fake.bridgeWorkerAllowed.add(req.project_id);
+      if (req.action === "revoke") fake.bridgeWorkerAllowed.delete(req.project_id);
+      const allowed = fake.bridgeWorkerAllowed.has(req.project_id);
+      const answer: BridgeWorkerAccessDto = { root: openProject.root, allowed, launcher: allowed ? "oah" : null };
       return answer;
     },
     async deviceJevAction(input) {

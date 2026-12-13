@@ -165,13 +165,13 @@ export function createTauriTransport(): Transport {
       if (!reply) throw { code: "UI_BRIDGE_SETUP_REPLY_INVALID", message: "OAH could not read the Chrome setup state.", hint: null };
       return reply;
     },
-    // Only the project folder and a known action go out, and only the three contract fields come back.
+    // Only the opaque project ID and a known action go out, and only the three contract fields come back.
     async bridgeWorkerAccess(req) {
-      if (!isBridgeWorkerAccessAction(req.action) || typeof req.project_root !== "string" || req.project_root === "") {
+      if (!isBridgeWorkerAccessAction(req.action) || typeof req.project_id !== "string" || req.project_id === "") {
         throw { code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID", message: "OAH does not know this project access step.", hint: null };
       }
       const reply = parseBridgeWorkerAccess(
-        await call<unknown>("bridge_worker_access", { project_root: req.project_root, action: req.action }),
+        await call<unknown>("bridge_worker_access", { project_id: req.project_id, action: req.action }),
       );
       if (!reply) {
         throw { code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID", message: "OAH could not read this project's Bridge access.", hint: null };

@@ -81,11 +81,12 @@ export function parseBridgeSetup(value: unknown): BridgeSetupDto | null {
 export type BridgeWorkerAccessAction = "status" | "allow" | "revoke";
 
 /**
- * `bridge_worker_access` takes exactly this under `req`. `project_root` is the open project's folder as the app knows
- * it; core checks it against the project that is open now and refuses a stale request.
+ * `bridge_worker_access` takes exactly this under `req`. `project_id` is the open project's opaque ID (`ProjectDto.id`);
+ * core compares it with the project that is open now, uses the path it knows for that project, and refuses a stale
+ * request. The answer's `root` is that path.
  */
 export interface BridgeWorkerAccessReq {
-  readonly project_root: string;
+  readonly project_id: string;
   readonly action: BridgeWorkerAccessAction;
 }
 

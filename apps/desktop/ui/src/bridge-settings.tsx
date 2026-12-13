@@ -542,7 +542,7 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
           ) : null}
         </div>
       ) : null}
-      <BridgeWorkerAccess transport={transport} projectRoot={project?.root ?? null} />
+      <BridgeWorkerAccess transport={transport} projectId={project?.id ?? null} />
       <div ref={feedbackRef} tabIndex={-1} role="status" className="tool-settings-feedback bridge-feedback" data-tone={feedback.tone}>
         {feedback.message ? <span>{t(feedback.message)}</span> : null}
         {feedback.error ? (
@@ -563,8 +563,8 @@ const ACCESS_UNREADABLE: ErrorDto = {
 };
 
 interface AccessView {
-  /** The project folder the request named; a view for another folder is never shown. */
-  readonly root: string;
+  /** The opaque project ID the request named; a view for another project is never shown. */
+  readonly projectId: string;
   readonly status: BridgeWorkerAccessDto | null;
   readonly busy: BridgeWorkerAccessAction | null;
   readonly error: ErrorDto | null;
@@ -577,54 +577,54 @@ interface AccessView {
  * the status; access changes only when the person presses Allow or Revoke. An answer for an earlier project, or one
  * that lands after a newer request, changes nothing.
  */
-function BridgeWorkerAccess({ transport, projectRoot }: { transport: Transport; projectRoot: string | null }) {
+function BridgeWorkerAccess({ transport, projectId }: { transport: Transport; projectId: string | null }) {
   const t = useT();
   const ids = useId();
   const [view, setView] = useState<AccessView | null>(null);
   const ticket = useRef(0);
 
-  const ask = useCallback(async (root: string, action: BridgeWorkerAccessAction) => {
+  const ask = useCallback(async (id: string, action: BridgeWorkerAccessAction) => {
     const step = ++ticket.current;
-    setView((view) => ({ root, status: view?.root === root ? view.status : null, busy: action, error: null, differs: false }));
+    setView((view) => ({ projectId: id, status: view?.projectId === id ? view.status : null, busy: action, error: null, differs: false }));
     try {
-      const reply = parseBridgeWorkerAccess(await transport.bridgeWorkerAccess({ project_root: root, action }));
+      const reply = parseBridgeWorkerAccess(await transport.bridgeWorkerAccess({ project_id: id, action }));
       if (step !== ticket.current) return;
       if (!reply) throw ACCESS_UNREADABLE;
-      setView({ root, status: reply, busy: null, error: null, differs: action !== "status" && reply.allowed !== (action === "allow") });
+      setView({ projectId: id, status: reply, busy: null, error: null, differs: action !== "status" && reply.allowed !== (action === "allow") });
     } catch (error) {
       if (step !== ticket.current) return;
-      setView((view) => ({ root, status: view?.root === root ? view.status : null, busy: null, error: toErrorDto(error), differs: false }));
+      setView((view) => ({ projectId: id, status: view?.projectId === id ? view.status : null, busy: null, error: toErrorDto(error), differs: false }));
     }
   }, [transport]);
 
   useEffect(() => {
-    if (projectRoot === null) {
+    if (projectId === null) {
       ticket.current += 1;
       setView(null);
       return;
     }
     // Looking only: the status read never allows or revokes anything.
-    void ask(projectRoot, "status");
+    void ask(projectId, "status");
     return () => {
       ticket.current += 1;
     };
-  }, [ask, projectRoot]);
+  }, [ask, projectId]);
 
   const titleId = `${ids}-worker-title`;
-  const current = view !== null && view.root === projectRoot ? view : null;
+  const current = view !== null && view.projectId === projectId ? view : null;
   const status = current?.status ?? null;
   const busy = current?.busy ?? null;
 
   return (
     <div className="bridge-worker-access" role="group" aria-labelledby={titleId} aria-busy={busy !== null}
-      data-worker-access={projectRoot === null ? "no-project" : status ? (status.allowed ? "allowed" : "not-allowed") : "unknown"}>
+      data-worker-access={projectId === null ? "no-project" : status ? (status.allowed ? "allowed" : "not-allowed") : "unknown"}>
       <h3 id={titleId}>{t("Agents OAH launches in this project")}</h3>
-      {projectRoot === null ? (
+      {projectId === null ? (
         <p className="muted">{t("Open a project to choose whether agents OAH launches in it may use Bridge on Gemini.")}</p>
       ) : (
         <>
           <p className="muted">
-            {t("Allowing it lets agents that OAH launches in this project use Bridge on Gemini. It is separate from the device setting above, and no project is allowed until you allow it here.")}
+            {t("This grant lets agents that OAH launches in this project use Bridge on Gemini. It is separate from the device setting above. No project has it until you allow it, here or with the OAH command line.")}
           </p>
           <p className="muted">
             {rich(t("After setting up Chrome, you can also run {command} from the project folder."), {
@@ -640,7 +640,7 @@ function BridgeWorkerAccess({ transport, projectRoot }: { transport: Transport; 
                   ? t("Revoking access for agents in this project…")
                   : status
                     ? t(status.allowed
-                      ? "Allowed: agents OAH launches in this project can use Bridge on Gemini."
+                      ? "Allowed: this project has the grant. Agents use Bridge on Gemini only while it is on for this device and the session was launched by OAH."
                       : "Not allowed: agents OAH launches in this project cannot use Bridge on Gemini.")
                     : current?.error ? t("This project’s access is unknown.") : null}
           </p>
@@ -663,15 +663,15 @@ function BridgeWorkerAccess({ transport, projectRoot }: { transport: Transport; 
             {status ? (
               status.allowed ? (
                 <button type="button" data-worker-access-action="revoke" disabled={busy !== null}
-                  onClick={() => void ask(projectRoot, "revoke")}>{t("Revoke for this project")}</button>
+                  onClick={() => void ask(projectId, "revoke")}>{t("Revoke for this project")}</button>
               ) : (
                 <button type="button" data-worker-access-action="allow" disabled={busy !== null}
-                  onClick={() => void ask(projectRoot, "allow")}>{t("Allow for this project")}</button>
+                  onClick={() => void ask(projectId, "allow")}>{t("Allow for this project")}</button>
               )
             ) : null}
             {current?.error ? (
               <button type="button" data-worker-access-action="status" disabled={busy !== null}
-                onClick={() => void ask(projectRoot, "status")}>{t("Check this project again")}</button>
+                onClick={() => void ask(projectId, "status")}>{t("Check this project again")}</button>
             ) : null}
           </div>
         </>
