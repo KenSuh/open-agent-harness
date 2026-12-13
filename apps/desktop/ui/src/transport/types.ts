@@ -66,6 +66,7 @@ import type {
   WorkflowProjectReq,
 } from "../contract";
 import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto } from "../projectActivity";
+import type { InstallStarterSkillsReq, StarterSkillGroupDto } from "../starterSkills";
 import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupDto, BridgeSetupReq } from "../bridgeContract";
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
 import type {
@@ -192,6 +193,10 @@ export interface Transport {
    * from its own selection; nothing about the project is sent.
    */
   graphOpen(req: GraphOpenReq): Promise<void>;
+  /** Reads only: which starter skills each engine's user skills folder holds. Sends `{ req: {} }`. */
+  starterSkillsStatus(): Promise<StarterSkillGroupDto[]>;
+  /** Copies the embedded starter skills that are missing for one engine and keeps every existing copy; answers that engine's group. */
+  installStarterSkills(req: InstallStarterSkillsReq): Promise<StarterSkillGroupDto>;
   onNotice(handler: (notice: NoticeDto) => void): Promise<Unlisten>;
   onScanChanged(handler: (change: ScanChanged) => void): Promise<Unlisten>;
   onAgentsChanged(handler: (change: AgentsChangedDto) => void): Promise<Unlisten>;

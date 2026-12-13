@@ -43,6 +43,7 @@ import type {
 } from "../contract";
 import { badReply, parseProjectActivity, parseRecentProjects } from "../projectActivity";
 import { isBridgeSetupAction, parseBridgeSetup, type BridgeSettingsDto } from "../bridgeContract";
+import { badStarterReply, parseStarterInstall, parseStarterStatus } from "../starterSkills";
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
@@ -173,6 +174,17 @@ export function createTauriTransport(): Transport {
     // Only the three contract fields go out, whatever else the caller's object holds.
     graphOpen: async (req) => {
       await call<unknown>("graph_open", { kind: req.kind, locale: req.locale, theme: req.theme });
+    },
+    async starterSkillsStatus() {
+      const groups = parseStarterStatus(await call<unknown>("starter_skills_status"));
+      if (!groups) throw badStarterReply();
+      return groups;
+    },
+    // Only the engine goes out, whatever else the caller's object holds.
+    async installStarterSkills(req) {
+      const group = parseStarterInstall(await call<unknown>("install_starter_skills", { engine: req.engine }), req.engine);
+      if (!group) throw badStarterReply();
+      return group;
     },
     onNotice: (handler) => listen<NoticeDto>("notice", (event) => handler(event.payload)),
     onScanChanged: (handler) =>
