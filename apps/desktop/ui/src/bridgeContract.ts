@@ -1,4 +1,4 @@
-// 한국어: Bridge on Gemini 기기 설정 IPC 계약 — bridge_get·bridge_set·bridge_setup 요청과 응답의 형태를 검사한다.
+// 한국어: Bridge on Gemini 기기 설정 IPC 계약 — bridge_get·bridge_set·bridge_setup·bridge_worker_access 요청과 응답의 형태를 검사한다.
 
 /** What `bridge_get` and `bridge_set` answer: the one device-wide setting. */
 export interface BridgeSettingsDto {
@@ -50,7 +50,9 @@ export const BRIDGE_SETUP_PHASES = [
   "off",
   "chrome_missing",
   "chrome_update_required",
+  "needs_macos_permission",
   "needs_chrome_debugging",
+  "chrome_debugging_unavailable",
   "chrome_approval_required",
   "gemini_sign_in_required",
   "gemini_sign_in_unverified",
@@ -73,4 +75,36 @@ export function parseBridgeSetup(value: unknown): BridgeSetupDto | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const { phase } = value as Record<string, unknown>;
   return (BRIDGE_SETUP_PHASES as readonly unknown[]).includes(phase) ? { phase: phase as BridgeSetupPhase } : null;
+}
+
+/** One project worker access step: `status` only reads; `allow` and `revoke` change it after an explicit press. */
+export type BridgeWorkerAccessAction = "status" | "allow" | "revoke";
+
+/**
+ * `bridge_worker_access` takes exactly this under `req`. `project_root` is the open project's folder as the app knows
+ * it; core checks it against the project that is open now and refuses a stale request.
+ */
+export interface BridgeWorkerAccessReq {
+  readonly project_root: string;
+  readonly action: BridgeWorkerAccessAction;
+}
+
+/** What `bridge_worker_access` answers: whether agents OAH launches in that project may use the bridge. */
+export interface BridgeWorkerAccessDto {
+  readonly root: string;
+  readonly allowed: boolean;
+  readonly launcher: string | null;
+}
+
+export function isBridgeWorkerAccessAction(value: unknown): value is BridgeWorkerAccessAction {
+  return value === "status" || value === "allow" || value === "revoke";
+}
+
+/** The answer with only its three fields kept; `null` when any of them has another shape or the root is blank. */
+export function parseBridgeWorkerAccess(value: unknown): BridgeWorkerAccessDto | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { root, allowed, launcher } = value as Record<string, unknown>;
+  if (typeof root !== "string" || root.trim() === "" || typeof allowed !== "boolean") return null;
+  if (launcher !== null && typeof launcher !== "string") return null;
+  return { root, allowed, launcher };
 }

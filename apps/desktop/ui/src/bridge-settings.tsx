@@ -1,16 +1,19 @@
-// 한국어: Bridge on Gemini 기기 설정 카드 — 기본값은 꺼짐이며, 스위치로 바로 켜고 끄고 켜면 Chrome 설정 단계를 이어 가며 실패하면 입력을 보존한다.
+// 한국어: Bridge on Gemini 기기 설정 카드 — 기본값은 꺼짐이며, 스위치로 바로 켜고 끄고 켜면 Chrome 설정 단계를 이어 가며 실패하면 입력을 보존한다. 열린 프로젝트의 워커 접근은 명시적으로 누를 때만 바꾼다.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import type { ErrorDto } from "./contract";
+import type { ErrorDto, ProjectDto } from "./contract";
 import {
   isAbsoluteLocalPath,
   parseBridgeSettings,
   parseBridgeSetup,
+  parseBridgeWorkerAccess,
   type BridgeSetReq,
   type BridgeSettingsDto,
   type BridgeSetupAction,
   type BridgeSetupPhase,
+  type BridgeWorkerAccessAction,
+  type BridgeWorkerAccessDto,
 } from "./bridgeContract";
-import { CoreText, useT, type MessageId } from "./i18n";
+import { CoreText, rich, useT, type MessageId } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
 /** What turning it on means, shown whether it is on or off, so nobody turns it on without reading it. */
@@ -55,13 +58,15 @@ interface SetupView {
   error: ErrorDto | null;
   /** The step "Try again" repeats after an error. */
   last: BridgeSetupAction;
+  /** The step whose answer gave the phase shown (the watch reads only the status). */
+  found: BridgeSetupAction | null;
   /** Reading the status every 2 seconds until the remote debugging setting is on. */
   watching: boolean;
   /** A whole minute passed without the setting turning on. */
   watchEnded: boolean;
 }
 
-const SETUP_IDLE: SetupView = { phase: null, busy: null, error: null, last: "status", watching: false, watchEnded: false };
+const SETUP_IDLE: SetupView = { phase: null, busy: null, error: null, last: "status", found: null, watching: false, watchEnded: false };
 
 /** How a step was started: by the user or the save (explicit), as the one automatic check, or only to look. */
 type SetupMode = "explicit" | "auto" | "observe";
@@ -114,7 +119,7 @@ function useBridgeSetup(transport: Transport) {
             return;
           }
           running = false;
-          setView((view) => ({ ...view, phase, watching: false }));
+          setView((view) => ({ ...view, phase, found: "status", watching: false }));
           if (phase === "chrome_approval_required") checkOnce();
         })();
       }, WATCH_EVERY_MS);
@@ -123,7 +128,8 @@ function useBridgeSetup(transport: Transport) {
       const step = ++ticket;
       stopTimer();
       running = true;
-      if (mode === "explicit") autoCheck = true;
+      // A status read only looks, even when pressed: it never leads to the connection request.
+      if (mode === "explicit") autoCheck = action !== "status";
       setView((view) => ({ ...view, busy: action, error: null, last: action, watching: false, watchEnded: false }));
       let phase: BridgeSetupPhase;
       try {
@@ -139,7 +145,7 @@ function useBridgeSetup(transport: Transport) {
       }
       const watching = action !== "status" && phase === "needs_chrome_debugging";
       running = watching;
-      setView((view) => ({ ...view, phase, busy: null, watching }));
+      setView((view) => ({ ...view, phase, found: action, busy: null, watching }));
       if (watching) watch(step, WATCH_READS);
       else if (action === "prepare" && phase === "chrome_approval_required") checkOnce();
     };
@@ -164,7 +170,11 @@ const PHASE_TEXT: Record<BridgeSetupPhase, MessageId> = {
   off: "Bridge on Gemini is off, so Chrome is not being set up.",
   chrome_missing: "Chrome is not installed, and OAH could not install it. Install Chrome, then set up again.",
   chrome_update_required: "This Chrome is too old. Update Chrome, then set up again.",
+  needs_macos_permission:
+    "macOS has not let the app that runs OAH use Google Chrome’s files. In System Settings → Privacy & Security → Files & Folders, find that app and turn on Google Chrome. Use Full Disk Access only if the app is not listed there.",
   needs_chrome_debugging: "In the Chrome page OAH opened, allow remote debugging for this browser. OAH notices when it is on.",
+  chrome_debugging_unavailable:
+    "OAH found Chrome’s remote debugging address but could not reach or read it. Check that Chrome is still open with remote debugging allowed, then try again.",
   chrome_approval_required: "Chrome needs your permission for the connection. Request access, then choose Allow in Chrome’s own window.",
   gemini_sign_in_required: "Sign in to Google in the Gemini page Chrome opened. OAH never sees your account.",
   gemini_sign_in_unverified: "OAH could not confirm the Gemini sign-in. Check that Gemini is signed in in Chrome, then check again.",
@@ -177,8 +187,18 @@ const BUSY_TEXT: Record<BridgeSetupAction, MessageId> = {
   check: "Checking the Chrome connection and Gemini sign-in. This can take up to a minute; answer Chrome’s and Google’s own windows.",
 };
 
+/** Opens the Files & Folders page of macOS Privacy & Security; shown for the person to run, never run by OAH. */
+const FILES_AND_FOLDERS_COMMAND = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"';
+
+/** A retry that repeats the step which found the phase, but only a status read when a status read found it. */
+const REPEAT: Record<BridgeSetupAction, { action: BridgeSetupAction; label: MessageId }> = {
+  status: { action: "status", label: "Check again" },
+  prepare: { action: "prepare", label: "Set up Chrome again" },
+  check: { action: "check", label: "Try the connection again" },
+};
+
 /** The retry for each phase: preparation for Chrome itself, the check for the connection and sign-in. */
-function phaseAction(phase: BridgeSetupPhase | null): { action: BridgeSetupAction; label: MessageId } | null {
+function phaseAction(phase: BridgeSetupPhase | null, found: BridgeSetupAction | null): { action: BridgeSetupAction; label: MessageId } | null {
   switch (phase) {
     case null:
     case "off":
@@ -186,8 +206,13 @@ function phaseAction(phase: BridgeSetupPhase | null): { action: BridgeSetupActio
     case "chrome_missing":
     case "chrome_update_required":
       return { action: "prepare", label: "Set up Chrome again" };
+    case "needs_macos_permission":
+      // The permission lives in macOS: after granting it, read the status again (or repeat a preparation that found it).
+      return REPEAT[found === "prepare" ? "prepare" : "status"];
     case "needs_chrome_debugging":
       return { action: "prepare", label: "Open the Chrome setting again" };
+    case "chrome_debugging_unavailable":
+      return REPEAT[found ?? "status"];
     case "chrome_approval_required":
       // Chrome's own permission prompt starts with the check, never with a status read.
       return { action: "check", label: "Request Chrome access" };
@@ -199,7 +224,7 @@ function phaseAction(phase: BridgeSetupPhase | null): { action: BridgeSetupActio
   }
 }
 
-export function BridgeSettings({ transport }: { transport: Transport }) {
+export function BridgeSettings({ transport, project = null }: { transport: Transport; project?: ProjectDto | null }) {
   const t = useT();
   const ids = useId();
   const [saved, setSaved] = useState<BridgeSettingsDto | null>(null);
@@ -381,7 +406,7 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
     if (saved && on !== saved.enabled) void apply(on, true);
   };
 
-  const setupStep = setup.error ? { action: setup.last, label: "Try this step again" as MessageId } : phaseAction(setup.phase);
+  const setupStep = setup.error ? { action: setup.last, label: "Try this step again" as MessageId } : phaseAction(setup.phase, setup.found);
 
   const titleId = `${ids}-title`;
   const switchId = `${ids}-switch`;
@@ -488,6 +513,21 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
             {!setup.busy && setup.watching ? <> {t("Checking every 2 seconds for up to a minute.")}</> : null}
             {!setup.busy && setup.watchEnded ? <> {t("OAH stopped checking after a minute. Open the setting again when you are ready.")}</> : null}
           </p>
+          {!setup.busy && setup.phase === "needs_macos_permission" ? (
+            <div className="bridge-command" data-setup-help="macos-permission">
+              <p className="muted">{t("To open that page, run this command in Terminal:")}</p>
+              <code translate="no">{FILES_AND_FOLDERS_COMMAND}</code>
+              <p className="muted">{t("OAH does not change this macOS setting. Turn it on yourself, then use the button below.")}</p>
+            </div>
+          ) : null}
+          {!setup.busy && (setup.phase === "chrome_debugging_unavailable" || setup.phase === "chrome_approval_required") ? (
+            <p className="muted" data-setup-help="devtools">
+              {t("Allowing another DevTools client in Chrome does not allow this OAH connection.")}
+              {setup.phase === "chrome_debugging_unavailable"
+                ? <> {t("This step needs no browser extension, Node.js or separate DevTools server.")}</>
+                : null}
+            </p>
+          ) : null}
           {setup.error ? (
             <div className="error-box" role="alert">
               <strong translate="no">{setup.error.code}</strong> <CoreText text={setup.error.message} />
@@ -502,6 +542,7 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
           ) : null}
         </div>
       ) : null}
+      <BridgeWorkerAccess transport={transport} projectRoot={project?.root ?? null} />
       <div ref={feedbackRef} tabIndex={-1} role="status" className="tool-settings-feedback bridge-feedback" data-tone={feedback.tone}>
         {feedback.message ? <span>{t(feedback.message)}</span> : null}
         {feedback.error ? (
@@ -512,5 +553,129 @@ export function BridgeSettings({ transport }: { transport: Transport }) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+const ACCESS_UNREADABLE: ErrorDto = {
+  code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID",
+  message: "OAH could not read this project's Bridge access.",
+  hint: null,
+};
+
+interface AccessView {
+  /** The project folder the request named; a view for another folder is never shown. */
+  readonly root: string;
+  readonly status: BridgeWorkerAccessDto | null;
+  readonly busy: BridgeWorkerAccessAction | null;
+  readonly error: ErrorDto | null;
+  /** An allow or revoke answered with the other state. */
+  readonly differs: boolean;
+}
+
+/**
+ * Whether agents OAH launches in the open project may use the bridge. Opening the card or another project only reads
+ * the status; access changes only when the person presses Allow or Revoke. An answer for an earlier project, or one
+ * that lands after a newer request, changes nothing.
+ */
+function BridgeWorkerAccess({ transport, projectRoot }: { transport: Transport; projectRoot: string | null }) {
+  const t = useT();
+  const ids = useId();
+  const [view, setView] = useState<AccessView | null>(null);
+  const ticket = useRef(0);
+
+  const ask = useCallback(async (root: string, action: BridgeWorkerAccessAction) => {
+    const step = ++ticket.current;
+    setView((view) => ({ root, status: view?.root === root ? view.status : null, busy: action, error: null, differs: false }));
+    try {
+      const reply = parseBridgeWorkerAccess(await transport.bridgeWorkerAccess({ project_root: root, action }));
+      if (step !== ticket.current) return;
+      if (!reply) throw ACCESS_UNREADABLE;
+      setView({ root, status: reply, busy: null, error: null, differs: action !== "status" && reply.allowed !== (action === "allow") });
+    } catch (error) {
+      if (step !== ticket.current) return;
+      setView((view) => ({ root, status: view?.root === root ? view.status : null, busy: null, error: toErrorDto(error), differs: false }));
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    if (projectRoot === null) {
+      ticket.current += 1;
+      setView(null);
+      return;
+    }
+    // Looking only: the status read never allows or revokes anything.
+    void ask(projectRoot, "status");
+    return () => {
+      ticket.current += 1;
+    };
+  }, [ask, projectRoot]);
+
+  const titleId = `${ids}-worker-title`;
+  const current = view !== null && view.root === projectRoot ? view : null;
+  const status = current?.status ?? null;
+  const busy = current?.busy ?? null;
+
+  return (
+    <div className="bridge-worker-access" role="group" aria-labelledby={titleId} aria-busy={busy !== null}
+      data-worker-access={projectRoot === null ? "no-project" : status ? (status.allowed ? "allowed" : "not-allowed") : "unknown"}>
+      <h3 id={titleId}>{t("Agents OAH launches in this project")}</h3>
+      {projectRoot === null ? (
+        <p className="muted">{t("Open a project to choose whether agents OAH launches in it may use Bridge on Gemini.")}</p>
+      ) : (
+        <>
+          <p className="muted">
+            {t("Allowing it lets agents that OAH launches in this project use Bridge on Gemini. It is separate from the device setting above, and no project is allowed until you allow it here.")}
+          </p>
+          <p className="muted">
+            {rich(t("After setting up Chrome, you can also run {command} from the project folder."), {
+              command: <code translate="no">oah bridge run agy</code>,
+            })}
+          </p>
+          <p role="status" className="bridge-worker-state">
+            {busy === "status" && !status
+              ? t("Reading this project’s access…")
+              : busy === "allow"
+                ? t("Allowing agents in this project…")
+                : busy === "revoke"
+                  ? t("Revoking access for agents in this project…")
+                  : status
+                    ? t(status.allowed
+                      ? "Allowed: agents OAH launches in this project can use Bridge on Gemini."
+                      : "Not allowed: agents OAH launches in this project cannot use Bridge on Gemini.")
+                    : current?.error ? t("This project’s access is unknown.") : null}
+          </p>
+          {status ? (
+            <p className="muted bridge-worker-root">
+              {t("Project folder:")} <code translate="no">{status.root}</code>
+              {status.launcher ? <> {t("Launcher:")} <code translate="no">{status.launcher}</code></> : null}
+            </p>
+          ) : null}
+          {current?.differs ? (
+            <p className="bridge-worker-differs" role="alert">{t("The saved access differs from the one you chose. The status above shows what is saved.")}</p>
+          ) : null}
+          {current?.error ? (
+            <div className="error-box" role="alert">
+              <strong translate="no">{current.error.code}</strong> <CoreText text={current.error.message} />
+              {current.error.hint ? <span className="muted"> <CoreText text={current.error.hint} /></span> : null}
+            </div>
+          ) : null}
+          <div className="tool-actions">
+            {status ? (
+              status.allowed ? (
+                <button type="button" data-worker-access-action="revoke" disabled={busy !== null}
+                  onClick={() => void ask(projectRoot, "revoke")}>{t("Revoke for this project")}</button>
+              ) : (
+                <button type="button" data-worker-access-action="allow" disabled={busy !== null}
+                  onClick={() => void ask(projectRoot, "allow")}>{t("Allow for this project")}</button>
+              )
+            ) : null}
+            {current?.error ? (
+              <button type="button" data-worker-access-action="status" disabled={busy !== null}
+                onClick={() => void ask(projectRoot, "status")}>{t("Check this project again")}</button>
+            ) : null}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

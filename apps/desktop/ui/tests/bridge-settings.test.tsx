@@ -1,9 +1,10 @@
 // 한국어: Bridge on Gemini 설정 카드 테스트 — 기본값 꺼짐, 스위치 즉시 적용, Chrome 설정 단계, 저장 실패 시 입력 보존을 가짜 전송 계층으로만 확인한다(Chrome·Gemini 로 아무것도 보내지 않음).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { button, click, emit, flush, mount, settingsTab, unmount } from "./support/dom";
-import { createFakeTransport, deferred, type FakeTransport } from "./support/fakeTransport";
-import type { BridgeSettingsDto, BridgeSetupDto, BridgeSetupPhase } from "../src/bridgeContract";
+import { button, click, emit, flush, mount, projectButton, settingsTab, unmount } from "./support/dom";
+import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
+import type { BridgeSettingsDto, BridgeSetupDto, BridgeSetupPhase, BridgeWorkerAccessDto } from "../src/bridgeContract";
+import type { ProjectDto } from "../src/contract";
 
 afterEach(async () => {
   await unmount();
@@ -646,5 +647,246 @@ describe("first use of Bridge on Gemini", () => {
       expect(card().textContent).toContain("내려받아 검증합니다");
       expect(card().textContent).toContain("직접 하며");
     }
+  });
+});
+
+
+describe("Chrome setup diagnostics for Bridge on Gemini", () => {
+  const command = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"';
+  const help = (name: string) => setupBox()?.querySelector(`[data-setup-help="${name}"]`) ?? null;
+
+  it("explains a missing macOS permission found by a status read and retries with a status read only", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "needs_macos_permission";
+    await settings(t);
+    expect(actions(t)).toEqual(["status"]);
+    expect(phase()).toBe("needs_macos_permission");
+    expect(setupText()).toContain("System Settings → Privacy & Security → Files & Folders");
+    expect(setupText()).toContain("turn on Google Chrome");
+    expect(setupText()).toContain("Use Full Disk Access only if the app is not listed there.");
+    expect(help("macos-permission")?.querySelector("code")?.textContent).toBe(command);
+    expect(help("macos-permission")?.querySelector("code")?.getAttribute("translate")).toBe("no");
+    expect(help("macos-permission")?.textContent).toContain("OAH does not change this macOS setting.");
+    // Nothing claims an approval: no "allowed", "approved" or "ready" wording.
+    expect(setupBox()?.textContent ?? "").not.toMatch(/approved|Ready\./);
+    expect(setupButton()?.textContent).toBe("Check again");
+    expect(setupButton()?.getAttribute("data-setup-action")).toBe("status");
+    // Still blocked: the retry reads the status again and asks Chrome for nothing.
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["status", "status"]);
+    expect(phase()).toBe("needs_macos_permission");
+    // After the person allows it in macOS, the status read finds Chrome's approval missing: it never requests it.
+    t.bridgeSetupPhase = "chrome_approval_required";
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["status", "status", "status"]);
+    expect(phase()).toBe("chrome_approval_required");
+    expect(help("macos-permission")).toBeNull();
+    expect(setupButton()?.textContent).toBe("Request Chrome access");
+    t.bridgeSetupPhase = "ready";
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["status", "status", "status", "check"]);
+    expect(phase()).toBe("ready");
+  });
+
+  it("retries a missing macOS permission found while preparing with prepare, keeping the one automatic check", async () => {
+    const t = await settings();
+    script(t, { prepare: ["needs_macos_permission", "chrome_approval_required"], check: ["ready"] });
+    await click(toggle());
+    expect(actions(t)).toEqual(["prepare"]);
+    expect(phase()).toBe("needs_macos_permission");
+    expect(setupButton()?.textContent).toBe("Set up Chrome again");
+    expect(setupButton()?.getAttribute("data-setup-action")).toBe("prepare");
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["prepare", "prepare", "check"]);
+    expect(phase()).toBe("ready");
+  });
+
+  it("stops the watch when a status read finds the macOS permission missing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const t = await settings();
+    script(t, { prepare: ["needs_chrome_debugging"], status: ["needs_macos_permission"] });
+    await click(toggle());
+    await wait();
+    expect(actions(t)).toEqual(["prepare", "status"]);
+    expect(phase()).toBe("needs_macos_permission");
+    expect(setupBox()?.getAttribute("data-setup-watching")).toBeNull();
+    await wait(10_000);
+    expect(actions(t)).toEqual(["prepare", "status"]);
+    expect(setupButton()?.getAttribute("data-setup-action")).toBe("status");
+  });
+
+  it("says an unreachable Chrome endpoint is unreachable and repeats the step that found it", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "chrome_approval_required";
+    await settings(t);
+    expect(help("devtools")?.textContent).toContain("Allowing another DevTools client in Chrome does not allow this OAH connection.");
+    script(t, { check: ["chrome_debugging_unavailable", "ready"], status: ["chrome_debugging_unavailable"] });
+    await click(button("Request Chrome access"));
+    expect(phase()).toBe("chrome_debugging_unavailable");
+    expect(setupText()).toContain("could not reach or read it");
+    expect(help("devtools")?.textContent).toContain("does not allow this OAH connection");
+    expect(help("devtools")?.textContent).toContain("needs no browser extension, Node.js or separate DevTools server");
+    expect(setupButton()?.textContent).toBe("Try the connection again");
+    expect(setupButton()?.getAttribute("data-setup-action")).toBe("check");
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["status", "check", "check"]);
+    expect(phase()).toBe("ready");
+    expect(help("devtools")).toBeNull();
+  });
+
+  it("only reads the status again when a status read found the endpoint unreachable", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "chrome_debugging_unavailable";
+    await settings(t);
+    expect(setupButton()?.textContent).toBe("Check again");
+    expect(setupButton()?.getAttribute("data-setup-action")).toBe("status");
+    t.bridgeSetupPhase = "chrome_approval_required";
+    await click(setupButton()!);
+    expect(actions(t)).toEqual(["status", "status"]);
+    expect(phase()).toBe("chrome_approval_required");
+  });
+
+  it("shows the macOS permission and the unreachable endpoint in Korean", async () => {
+    const t = createFakeTransport();
+    t.bridge = { enabled: true, checkout };
+    t.bridgeSetupPhase = "needs_macos_permission";
+    await settings(t);
+    await choose("ko");
+    expect(setupText()).toContain("시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더");
+    expect(setupText()).toContain("전체 디스크 접근 권한");
+    expect(help("macos-permission")?.querySelector("code")?.textContent).toBe(command);
+    expect(help("macos-permission")?.textContent).toContain("터미널에서 이 명령을 실행하세요.");
+    expect(setupButton()?.textContent).toBe("다시 확인");
+    t.bridgeSetupPhase = "chrome_debugging_unavailable";
+    await click(setupButton()!);
+    expect(setupText()).toContain("연결하거나 읽지 못했습니다");
+    expect(help("devtools")?.textContent).toContain("다른 개발자 도구 클라이언트를 허용해도");
+  });
+});
+
+describe("Bridge access for the open project's OAH-launched agents", () => {
+  const otherProject: ProjectDto = { ...sampleProject, id: "proj-other", root: "/work/other-project" };
+  const access = () => card().querySelector<HTMLElement>(".bridge-worker-access")!;
+  const accessState = () => access().getAttribute("data-worker-access");
+  const accessButton = (action: "allow" | "revoke" | "status") =>
+    access().querySelector<HTMLButtonElement>(`[data-worker-access-action="${action}"]`);
+
+  it("shows only guidance with no project open and sends no access request", async () => {
+    const t = await settings();
+    expect(accessState()).toBe("no-project");
+    expect(access().textContent).toContain("Open a project to choose whether agents OAH launches in it may use Bridge on Gemini.");
+    expect(access().querySelector("button")).toBeNull();
+    expect(t.bridgeWorkerAccessRequests).toEqual([]);
+  });
+
+  it("reads the open project's access, allows and revokes it only on a press, and leaves the device setting alone", async () => {
+    const t = await settings(createFakeTransport({ project: sampleProject }));
+    // Loading only reads: nothing is allowed by default.
+    expect(t.bridgeWorkerAccessRequests).toEqual([{ project_root: sampleProject.root, action: "status" }]);
+    expect(t.bridgeWorkerAllowed.size).toBe(0);
+    expect(accessState()).toBe("not-allowed");
+    expect(access().textContent).toContain("Not allowed: agents OAH launches in this project cannot use Bridge on Gemini.");
+    expect(access().textContent).toContain("separate from the device setting above");
+    expect(access().querySelector("code[translate=no]")?.textContent).toBe("oah bridge run agy");
+    expect(access().textContent).toContain("After setting up Chrome, you can also run oah bridge run agy from the project folder.");
+    expect(accessButton("revoke")).toBeNull();
+    await click(accessButton("allow")!);
+    expect(t.bridgeWorkerAccessRequests.at(-1)).toEqual({ project_root: sampleProject.root, action: "allow" });
+    expect(accessState()).toBe("allowed");
+    expect(access().textContent).toContain("Allowed: agents OAH launches in this project can use Bridge on Gemini.");
+    expect(access().textContent).toContain("Launcher: oah");
+    expect(access().textContent).toContain(sampleProject.root);
+    await click(accessButton("revoke")!);
+    expect(t.bridgeWorkerAccessRequests.at(-1)).toEqual({ project_root: sampleProject.root, action: "revoke" });
+    expect(accessState()).toBe("not-allowed");
+    // The project control never touches the device-wide switch or the Chrome setup.
+    expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
+    expect(t.bridgeSetupRequests).toEqual([]);
+    expect(toggle().checked).toBe(false);
+  });
+
+  it("disables the press while a change is pending and shows the saved state when core answers otherwise", async () => {
+    const t = await settings(createFakeTransport({ project: sampleProject }));
+    const pending = deferred<BridgeWorkerAccessDto>();
+    t.override.bridgeWorkerAccess = () => pending.promise;
+    await click(accessButton("allow")!);
+    expect(access().getAttribute("aria-busy")).toBe("true");
+    expect(accessButton("allow")?.disabled).toBe(true);
+    expect(access().textContent).toContain("Allowing agents in this project…");
+    await emit(() => pending.resolve({ root: sampleProject.root, allowed: false, launcher: null }));
+    await flush();
+    expect(accessState()).toBe("not-allowed");
+    expect(access().querySelector(".bridge-worker-differs")?.textContent).toContain("The saved access differs from the one you chose.");
+  });
+
+  it("shows a refused read with a retry and keeps the controls hidden until the status is known", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.bridgeWorkerAccess = async () => {
+      throw { code: "OAH_BRIDGE_PROJECT_STALE", message: "That project is no longer the open project.", hint: "Open it again." };
+    };
+    await settings(t);
+    expect(accessState()).toBe("unknown");
+    expect(access().querySelector('[role="alert"]')?.textContent).toContain("OAH_BRIDGE_PROJECT_STALE");
+    expect(access().textContent).toContain("Open it again.");
+    expect(accessButton("allow")).toBeNull();
+    delete t.override.bridgeWorkerAccess;
+    await click(accessButton("status")!);
+    expect(access().querySelector('[role="alert"]')).toBeNull();
+    expect(accessState()).toBe("not-allowed");
+    expect(t.bridgeWorkerAccessRequests.map((req) => req.action)).toEqual(["status", "status"]);
+  });
+
+  it("clears the status at a project change and ignores the earlier project's late answer", async () => {
+    const t = createFakeTransport({ project: sampleProject });
+    t.bridgeWorkerAllowed.add(sampleProject.root);
+    const late = deferred<BridgeWorkerAccessDto>();
+    t.override.bridgeWorkerAccess = () => late.promise;
+    await settings(t);
+    expect(accessState()).toBe("unknown");
+    delete t.override.bridgeWorkerAccess;
+    t.override.projectOpenDialog = async () => otherProject;
+    await click(projectButton());
+    expect(t.bridgeWorkerAccessRequests).toEqual([
+      { project_root: sampleProject.root, action: "status" },
+      { project_root: otherProject.root, action: "status" },
+    ]);
+    expect(accessState()).toBe("not-allowed");
+    expect(access().textContent).toContain(otherProject.root);
+    // The first project's answer arrives late: it changes nothing on screen.
+    await emit(() => late.resolve({ root: sampleProject.root, allowed: true, launcher: "oah" }));
+    await flush();
+    expect(accessState()).toBe("not-allowed");
+    expect(access().textContent).not.toContain(sampleProject.root + " ");
+    expect(access().textContent).toContain(otherProject.root);
+  });
+
+  it("drops a pending allow when the project changes before core answers", async () => {
+    const t = await settings(createFakeTransport({ project: sampleProject }));
+    const pending = deferred<BridgeWorkerAccessDto>();
+    t.override.bridgeWorkerAccess = (req) => (req.action === "allow" ? pending.promise : Promise.resolve({ root: req.project_root, allowed: false, launcher: null }));
+    await click(accessButton("allow")!);
+    t.override.projectOpenDialog = async () => otherProject;
+    await click(projectButton());
+    expect(t.bridgeWorkerAccessRequests.at(-1)).toEqual({ project_root: otherProject.root, action: "status" });
+    await emit(() => pending.resolve({ root: sampleProject.root, allowed: true, launcher: "oah" }));
+    await flush();
+    expect(accessState()).toBe("not-allowed");
+    expect(accessButton("allow")?.disabled).toBe(false);
+  });
+
+  it("shows the project access controls in Korean", async () => {
+    await settings(createFakeTransport({ project: sampleProject }));
+    await choose("ko");
+    expect(access().querySelector("h3")?.textContent).toBe("이 프로젝트에서 OAH가 실행하는 에이전트");
+    expect(access().textContent).toContain("허용 안 됨");
+    expect(access().textContent).toContain("위의 기기 설정과는 따로이며");
+    expect(access().textContent).toContain("oah bridge run agy");
+    expect(accessButton("allow")?.textContent).toBe("이 프로젝트에 허용");
+    await click(accessButton("allow")!);
+    expect(access().textContent).toContain("허용됨");
+    expect(accessButton("revoke")?.textContent).toBe("이 프로젝트에서 거두기");
   });
 });

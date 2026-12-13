@@ -67,7 +67,14 @@ import type {
 } from "../contract";
 import type { OpenRecentReq, ProjectActivityDto, ProjectActivityReq, RecentProjectDto } from "../projectActivity";
 import type { InstallStarterSkillsReq, StarterSkillGroupDto } from "../starterSkills";
-import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupDto, BridgeSetupReq } from "../bridgeContract";
+import type {
+  BridgeSetReq,
+  BridgeSettingsDto,
+  BridgeSetupDto,
+  BridgeSetupReq,
+  BridgeWorkerAccessDto,
+  BridgeWorkerAccessReq,
+} from "../bridgeContract";
 import type { JevActionReq, JevDeviceInput, JevDeviceReply, JevReply } from "../jevContract";
 import type {
   GithubTrendingDto,
@@ -176,6 +183,11 @@ export interface Transport {
    * connection. Nothing is sent to Gemini. Sends `{ req: { action } }`.
    */
   bridgeSetup(req: BridgeSetupReq): Promise<BridgeSetupDto>;
+  /**
+   * Whether agents OAH launches in the open project may use Bridge on Gemini. `status` only reads; `allow` and
+   * `revoke` change it. Core refuses a `project_root` that is not the open project. Sends `{ req: { project_root, action } }`.
+   */
+  bridgeWorkerAccess(req: BridgeWorkerAccessReq): Promise<BridgeWorkerAccessDto>;
   /** One explicit local wiki index action (status, probe, build or search); progress and the answer arrive on the channel. */
   startWikiIndex(req: WorkflowProjectReq<WikiIndexInput>, onEvent: (event: TaskEvent<WikiIndexReply>) => void): Promise<TaskId>;
   /** Reads only: the plugins one agent reports as installed, with its own enablement, version, source and scope. */

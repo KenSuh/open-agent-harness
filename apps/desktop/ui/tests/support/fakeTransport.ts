@@ -52,7 +52,14 @@ import type {
   WorkflowProjectReq,
 } from "../../src/contract";
 import type { StarterEngine } from "../../src/starterSkills";
-import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupPhase, BridgeSetupReq } from "../../src/bridgeContract";
+import type {
+  BridgeSetReq,
+  BridgeSettingsDto,
+  BridgeSetupPhase,
+  BridgeSetupReq,
+  BridgeWorkerAccessDto,
+  BridgeWorkerAccessReq,
+} from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { GraphOpenReq, ScanChanged, Transport } from "../../src/transport/types";
 import type { OpenRecentReq, ProjectActivityReq, RecentProjectDto } from "../../src/projectActivity";
@@ -332,6 +339,10 @@ export interface FakeTransport extends Transport {
    * this value (`ready` by default). Nothing reaches Chrome or Gemini.
    */
   bridgeSetupPhase: BridgeSetupPhase;
+  /** Every `bridge_worker_access` call, in order, with the `req` the production transport would send. */
+  bridgeWorkerAccessRequests: BridgeWorkerAccessReq[];
+  /** Project folders whose OAH-launched agents may use the bridge; none is allowed until an `allow` arrives. */
+  bridgeWorkerAllowed: Set<string>;
   /** Every `starter_skills_status` and `install_starter_skills` call, in order, with the `req` the production transport would send. */
   starterRequests: ({ command: "starter_skills_status"; req: Record<string, never> } | { command: "install_starter_skills"; req: { engine: StarterEngine } })[];
   /** What the fake core's user skills folders hold; a new device has none of the four. An install fills the missing ones and keeps `occupied` as it is. */
@@ -757,6 +768,8 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     bridge: { enabled: false, checkout: null },
     bridgeSetupRequests: [],
     bridgeSetupPhase: "ready",
+    bridgeWorkerAccessRequests: [],
+    bridgeWorkerAllowed: new Set(),
     starterRequests: [],
     starterGroups: (["claude", "codex"] as const).map((engine) => ({
       engine,
@@ -789,6 +802,19 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       fake.bridgeSetupRequests.push({ action: req.action });
       if (fake.override.bridgeSetup) return fake.override.bridgeSetup(req);
       return { phase: fake.bridge.enabled ? fake.bridgeSetupPhase : "off" };
+    },
+    async bridgeWorkerAccess(req) {
+      fake.bridgeWorkerAccessRequests.push({ project_root: req.project_root, action: req.action });
+      if (fake.override.bridgeWorkerAccess) return fake.override.bridgeWorkerAccess(req);
+      // Like core: only the open project's folder is accepted.
+      if (openProject?.root !== req.project_root) {
+        throw { code: "OAH_BRIDGE_PROJECT_STALE", message: "That project is no longer the open project.", hint: null };
+      }
+      if (req.action === "allow") fake.bridgeWorkerAllowed.add(req.project_root);
+      if (req.action === "revoke") fake.bridgeWorkerAllowed.delete(req.project_root);
+      const allowed = fake.bridgeWorkerAllowed.has(req.project_root);
+      const answer: BridgeWorkerAccessDto = { root: req.project_root, allowed, launcher: allowed ? "oah" : null };
+      return answer;
     },
     async deviceJevAction(input) {
       fake.deviceJevRequests.push(input);

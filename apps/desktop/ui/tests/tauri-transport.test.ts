@@ -297,6 +297,39 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(t.bridgeSetup({ action: "check" })).rejects.toEqual({ code: "OAH_BRIDGE_CHROME_UNREACHABLE", message: "Chrome did not answer.", hint: null });
   });
 
+  it("calls bridge_setup and keeps the macOS permission and unreachable-endpoint phases", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValueOnce({ phase: "needs_macos_permission", path: "/Users/someone/Library" });
+    expect(await t.bridgeSetup({ action: "status" })).toEqual({ phase: "needs_macos_permission" });
+    invoke.mockResolvedValueOnce({ phase: "chrome_debugging_unavailable", port: 9222 });
+    expect(await t.bridgeSetup({ action: "check" })).toEqual({ phase: "chrome_debugging_unavailable" });
+  });
+
+  it("calls bridge_worker_access with exactly project_root and action under req and keeps only the three fields", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValueOnce({ root: "/work/app", allowed: false, launcher: null, secret: "not kept" });
+    expect(await t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).toEqual({ root: "/work/app", allowed: false, launcher: null });
+    invoke.mockResolvedValueOnce({ root: "/work/app", allowed: true, launcher: "oah" });
+    const extra = { project_root: "/work/app", action: "allow" as const, project_id: "not sent" };
+    expect(await t.bridgeWorkerAccess(extra)).toEqual({ root: "/work/app", allowed: true, launcher: "oah" });
+    invoke.mockResolvedValueOnce({ root: "/work/app", allowed: false, launcher: null });
+    await t.bridgeWorkerAccess({ project_root: "/work/app", action: "revoke" });
+    expect(invoke.mock.calls).toEqual([
+      ["bridge_worker_access", { req: { project_root: "/work/app", action: "status" } }],
+      ["bridge_worker_access", { req: { project_root: "/work/app", action: "allow" } }],
+      ["bridge_worker_access", { req: { project_root: "/work/app", action: "revoke" } }],
+    ]);
+    invoke.mockResolvedValueOnce({ root: "/work/app", allowed: "yes", launcher: null });
+    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
+    invoke.mockResolvedValueOnce({ root: " ", allowed: true, launcher: null });
+    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_root: "/work/app", action: "grant" as never })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
+    await expect(t.bridgeWorkerAccess({ project_root: "", action: "status" })).rejects.toMatchObject({ code: "UI_BRIDGE_WORKER_ACCESS_REQUEST_INVALID" });
+    expect(invoke).toHaveBeenCalledTimes(5);
+    invoke.mockRejectedValueOnce({ code: "OAH_BRIDGE_PROJECT_STALE", message: "Not the open project.", hint: null });
+    await expect(t.bridgeWorkerAccess({ project_root: "/work/old", action: "allow" })).rejects.toEqual({ code: "OAH_BRIDGE_PROJECT_STALE", message: "Not the open project.", hint: null });
+  });
+
   it("calls github_trending with one req holding the force_refresh boolean", async () => {
     const answer = { status: "live", fetched_at_ms: 1, next_refresh_at_ms: 2, message: null, repositories: [] };
     invoke.mockResolvedValue(answer);
