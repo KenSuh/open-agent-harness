@@ -11,8 +11,9 @@ from clean checkouts of that same commit.
 
 ## macOS manual preview
 
-Build the Apple silicon DMG from the exact preview commit with the pinned installer workflow or the
-locked local build below. Leave the Apple signing and notary credentials unset for the manual preview.
+Build the Apple silicon DMG from the exact preview commit with the pinned installer workflow. For a
+local build, use the locked tools below, leave Apple signing and notary credentials unset, and pass
+`--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'` before Tauri's final `-- --locked` arguments.
 Check the DMG checksum and verify the mounted application's ad hoc code signature. On a test Mac,
 download the DMG and verify the checksum. Copy OAH into Applications and try to open it. If Gatekeeper
 blocks the first launch, choose **Open Anyway** in **System Settings → Privacy & Security** and confirm.

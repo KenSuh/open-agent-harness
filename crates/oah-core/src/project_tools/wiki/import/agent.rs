@@ -50,6 +50,30 @@ const CODEX_ARGS: &[&str] = &[
     "--disable",
     "image_generation",
     "--disable",
+    "view_image",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "browser_use_external",
+    "--disable",
+    "browser_use_full_cdp_access",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "in_app_browser",
+    "--disable",
+    "in_app_local_automation",
+    "--disable",
+    "hooks",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "skill_mcp_dependency_install",
+    "--disable",
+    "code_mode_host",
+    "--disable",
+    "remote_plugin",
+    "--disable",
     "multi_agent",
     "--disable",
     "multi_agent_v2",
@@ -91,14 +115,27 @@ pub(super) fn available(ctx: &Ctx<'_>, id: AgentId) -> Option<ImportAgent> {
     if help.exit != Some(0) {
         return None;
     }
-    args.iter()
-        .filter(|arg| arg.starts_with("--"))
-        .all(|flag| {
-            help.stdout
-                .split_whitespace()
-                .any(|word| word.trim_end_matches(',') == *flag)
-        })
-        .then_some(ImportAgent { id, program, args })
+    let has_required_flags = args.iter().filter(|arg| arg.starts_with("--")).all(|flag| {
+        help.stdout
+            .split_whitespace()
+            .any(|word| word.trim_end_matches(',') == *flag)
+    });
+    if !has_required_flags {
+        return None;
+    }
+    if id == AgentId::Codex {
+        let mut check: Vec<_> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--disable")
+            .flatten()
+            .copied()
+            .collect();
+        check.extend(["features", "list"]);
+        if probe.run(&program, &check, HELP_TIMEOUT).ok()?.exit != Some(0) {
+            return None;
+        }
+    }
+    Some(ImportAgent { id, program, args })
 }
 
 pub(super) fn review(

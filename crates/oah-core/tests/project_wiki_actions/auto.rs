@@ -364,7 +364,13 @@ case "$*" in
     "login status") printf '%s\n' 'Logged in using ChatGPT'; exit 0 ;;
     "exec --help") printf '%s\n' '--ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --sandbox --disable --json'; exit 0 ;;
 esac
-for flags in '--sandbox read-only' '--disable shell_tool' '--disable apps' '--disable plugins' '--disable multi_agent_v2' '--ignore-user-config' '--ignore-rules' 'web_search="disabled"' 'approval_policy="never"' 'mcp_servers={}'; do
+for feature in shell_tool unified_exec apps plugins image_generation view_image browser_use browser_use_external browser_use_full_cdp_access computer_use in_app_browser in_app_local_automation hooks tool_suggest skill_mcp_dependency_install code_mode_host remote_plugin multi_agent multi_agent_v2; do
+    case " $* " in *" --disable $feature "*) ;; *) exit 21;; esac
+done
+case "$*" in
+    *" features list") exit 0 ;;
+esac
+for flags in '--sandbox read-only' '--ignore-user-config' '--ignore-rules' 'web_search="disabled"' 'approval_policy="never"' 'mcp_servers={}'; do
     case "$*" in *"$flags"*) ;; *) exit 21;; esac
 done
 [ "${USER:-}" = "oah-wiki-user" ] && [ -z "${ANTHROPIC_API_KEY:-}" ] || exit 21
@@ -416,6 +422,21 @@ printf '{"type":"turn.completed"}\n'
         .parent()
         .unwrap()
         .join("sidecar/oah-project-tools");
+    let agent = fixture.project.parent().unwrap().join("agents/codex");
+    executable(
+        &agent,
+        &CODEX_FIXTURE.replace("features list\") exit 0", "features list\") exit 1"),
+    );
+    let unsupported = app::project_wiki_import_with_runner(
+        &ctx,
+        fixture.req(WikiImportReq::Options {}),
+        runner.clone(),
+    )
+    .unwrap();
+    assert!(
+        matches!(unsupported.reply, WikiImportReply::Options { agents, .. } if agents.is_empty())
+    );
+    executable(&agent, CODEX_FIXTURE);
     let options = app::project_wiki_import_with_runner(
         &ctx,
         fixture.req(WikiImportReq::Options {}),
