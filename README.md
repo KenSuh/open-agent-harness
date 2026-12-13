@@ -26,6 +26,8 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
+[OAH 1.7.13 preview for Mac](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.13-rc.1) is available for manual download with first-launch instructions.
+
 <a name="skills-plugins-and-github-trending-in-v171"></a>
 
 [Set up your first project](#desktop-app-path-set-up-your-team) · [Install the desktop app](#desktop-app) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.12) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/SHA256SUMS) · [Source CLI](#source-cli)

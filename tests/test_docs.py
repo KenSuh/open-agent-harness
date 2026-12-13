@@ -369,16 +369,20 @@ class ReadmeLanguageTest(unittest.TestCase):
     def test_download_badges_target_the_current_desktop_installers(self) -> None:
         installer = read(REPO / "install/install.sh")
         repository, = re.findall(r"(?m)^REPOSITORY='([^']+)'$", installer)
-        downloads = f"{repository}/releases/download/v{__version__}"
+        stable_version = "1.7.12" if __version__ == "1.7.13-rc.1" else __version__
+        downloads = f"{repository}/releases/download/v{stable_version}"
         expected = [
-            (f"{downloads}/OAH_{__version__}_aarch64.dmg", "macos"),
-            (f"{downloads}/OAH_{__version__}_x64-setup.exe", "windows"),
+            (f"{downloads}/OAH_{stable_version}_aarch64.dmg", "macos"),
+            (f"{downloads}/OAH_{stable_version}_x64-setup.exe", "windows"),
         ]
         for name in READMES:
             with self.subTest(page=name):
+                text = read(REPO / name)
+                if __version__ != stable_version:
+                    self.assertIn(f"{repository}/releases/tag/v{__version__}", text)
                 links = re.findall(
                     r'<a\s+href="([^"]+)">\s*<img\s+src="docs/assets/badge-download-(macos|windows)\.png"',
-                    read(REPO / name),
+                    text,
                 )
                 self.assertCountEqual(links, expected)
 

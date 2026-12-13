@@ -26,6 +26,8 @@
   <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/OAH_1.7.12_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
+[Mac용 OAH 1.7.13 미리보기](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.13-rc.1)에서 DMG를 직접 내려받고 첫 실행 안내를 확인할 수 있다.
+
 <a name="v171-스킬플러그인과-github-인기-저장소"></a>
 
 [첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.12) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.12/SHA256SUMS) · [소스 CLI](#소스-cli)
