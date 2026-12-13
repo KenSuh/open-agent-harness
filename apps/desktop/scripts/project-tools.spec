@@ -9,13 +9,18 @@
 #   bytes, so the frozen runner and the Python source name the same generator and accept each other's maps;
 # - src/oah/templates/**, the package data pyproject.toml declares.
 #
-# codesign_identity stays None: on macOS PyInstaller then signs the file ad hoc, and tauri.macos.conf.json ships
-# exactly that signature (stage-cli.mjs says why the bundler must not sign it again with the hardened runtime).
+# For a Developer ID build, PyInstaller must sign the embedded Python library and the one-file launcher
+# with the same identity. The Tauri bundle preserves that signature. Other builds keep PyInstaller's default.
+import os
 import pathlib
+import sys
 
 SCRIPTS = pathlib.Path(SPECPATH).resolve()
 SRC = SCRIPTS.parents[2] / "src"
 PACKAGE = SRC / "oah"
+signing_identity = os.environ.get("APPLE_SIGNING_IDENTITY", "")
+if sys.platform != "darwin" or not signing_identity.startswith("Developer ID Application: "):
+    signing_identity = None
 
 impact_sources = [(str(path), "oah/impact") for path in sorted((PACKAGE / "impact").glob("*.py"))]
 templates = [(str(path), path.parent.relative_to(SRC).as_posix())
@@ -54,6 +59,6 @@ executable = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
+    codesign_identity=signing_identity,
     entitlements_file=None,
 )

@@ -21,7 +21,8 @@
 // with the ad-hoc identity, and a one-file runner signed that way cannot load its own Python library (library
 // validation needs one Team ID, and ad-hoc code has none). So it is staged as oah-project-tools-macos and
 // tauri.macos.conf.json places it beside the app's executable through bundle.macOS.files, which the bundler copies
-// and seals into the app's signature without signing the file again; it keeps PyInstaller's own ad-hoc signature.
+// and seals into the app's signature without signing the file again. For Developer ID builds, PyInstaller signs
+// the launcher and its embedded Python libraries with APPLE_SIGNING_IDENTITY so library validation succeeds.
 // The app and the oah CLI keep their signing. On every platform the installed runner is
 // <folder of the app's executable>/oah-project-tools[.exe].
 
