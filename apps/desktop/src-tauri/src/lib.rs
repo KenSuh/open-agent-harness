@@ -91,6 +91,7 @@ pub fn run() {
             commands::bridge::bridge_get,
             commands::bridge::bridge_set,
             commands::bridge::bridge_setup,
+            commands::bridge::bridge_worker_access,
             commands::agents_list,
             commands::start_agents_probe,
             commands::agent_maintenance,

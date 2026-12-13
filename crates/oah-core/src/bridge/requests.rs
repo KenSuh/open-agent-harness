@@ -34,7 +34,7 @@ pub fn ask(env: &Env, prompt: Prompt, cancel: &CancelToken) -> Result<String, Br
     if cancel.is_cancelled() || (worker.is_none() && !session::interactive(env)) {
         return Err(BridgeError::Refused(
             "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-            "Use a verified local terminal, or allow workers for this project and start the agent through OAH.".into(),
+            super::SESSION_GUIDANCE.into(),
         ));
     }
     let question = validate_question(&prompt.question)?;

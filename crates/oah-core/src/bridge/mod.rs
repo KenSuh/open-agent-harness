@@ -12,8 +12,10 @@ pub use broker::register_desktop;
 pub use broker::serve_local;
 pub use requests::{Prompt, ask};
 pub use session::{interactive, interactive_setup};
-pub use setup::{SetupAction, SetupStatus, setup};
-pub use workers::{WorkerAccess, WorkerStatus, run_worker, worker_access};
+pub use setup::{MACOS_SETTINGS_COMMAND, SetupAction, SetupStatus, setup};
+pub use workers::{
+    WorkerAccess, WorkerStatus, run_worker, worker_access, worker_access_from_desktop,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +25,8 @@ pub enum SessionAccess {
     Unverified,
 }
 
+pub const SESSION_GUIDANCE: &str = "This MCP session is unverified. From the project in a supported local terminal, run `oah bridge workers allow`, then start a new Antigravity session with `oah bridge run agy` (or use `claude` or `codex` for that agent). A running IDE session does not inherit the permission.";
+
 pub fn session_access(env: &paths::Env) -> SessionAccess {
     if workers::authorized(env) {
         SessionAccess::Worker
@@ -31,6 +35,18 @@ pub fn session_access(env: &paths::Env) -> SessionAccess {
     } else {
         SessionAccess::Unverified
     }
+}
+
+pub fn path_cli_difference(env: &paths::Env) -> Option<(PathBuf, PathBuf)> {
+    use crate::proc::resolve::{self, Resolution, Rule};
+
+    let native = paths::cli_bin(env).ok()?;
+    let resolved_native = std::fs::canonicalize(&native).ok()?;
+    let Resolution::Found(found) = resolve::resolve(env, "oah", Rule::host()) else {
+        return None;
+    };
+    let resolved_path = std::fs::canonicalize(&found.source).ok()?;
+    (resolved_path != resolved_native).then_some((found.source, native))
 }
 
 use crate::fsx::{self, FileLock, LockOptions};

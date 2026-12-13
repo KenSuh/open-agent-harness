@@ -99,6 +99,59 @@ fn default_status_and_existing_mcp_follow_the_off_switch() {
 
 #[cfg(any(target_os = "macos", windows))]
 #[test]
+fn unverified_mcp_reports_the_project_commands_before_chrome_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path();
+    std::fs::write(
+        folder.join("gemini-bridge.json"),
+        json!({"enabled":true,"checkout":folder,"registered":null}).to_string(),
+    )
+    .unwrap();
+    let mut mcp = cli(folder)
+        .args(["bridge", "mcp", "--device"])
+        .arg(folder)
+        .env("OAH_UNATTENDED", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = mcp.stdin.take().unwrap();
+    for (id, tool) in [(1, "bridge_status"), (2, "ask_gemini_planner")] {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":tool,"arguments":{"question":"A safe example"}}})
+        )
+        .unwrap();
+    }
+    drop(stdin);
+    let output = mcp.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|reply| serde_json::from_str(reply).unwrap())
+        .collect();
+    let status: Value =
+        serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(status["access"], "unverified");
+    assert_eq!(status["interactive"], false);
+    assert!(status["chrome"]["phase"].is_string());
+    let guidance = status["guidance"].as_str().unwrap();
+    assert!(guidance.contains("oah bridge workers allow"));
+    assert!(guidance.contains("oah bridge run agy"));
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(guidance)
+    );
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
 fn approved_worker_access_requires_live_launcher_and_project_permission() {
     use std::io::{BufRead, BufReader};
 

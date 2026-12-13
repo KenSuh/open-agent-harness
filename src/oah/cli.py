@@ -110,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
     from oah.console import configure_stdio
 
     configure_stdio()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "bridge":
+        from oah.bridge_cli import forward
+
+        return forward(argv[1:])
     modules = command_modules()
     parser = _build(modules)
     args = parser.parse_args(argv)

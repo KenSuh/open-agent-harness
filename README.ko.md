@@ -41,7 +41,7 @@
 
 - **시작** 화면에서 Claude Code나 Codex에 기본 스킬을 설치할 수 있습니다. Orca 관련 스킬은 필요할 때 개별 설치합니다.
 - 기존 문서를 위키에 통합할 때 로그인한 Claude Code 또는 지원되는 Codex를 선택할 수 있습니다.
-- 설정에서 **Bridge on Gemini**에 연결하면 필요한 어댑터와 Node.js가 설치됩니다. Chrome에서 연결을 승인하고 Google에 로그인하세요.
+- 설정에서 **Bridge on Gemini**에 연결하면 필요한 어댑터와 Node.js가 설치됩니다. Chrome에서 연결을 승인하고 Google에 로그인하세요. [macOS 및 Antigravity 설정](docs/ko/install-macos.md#bridge-on-gemini와-chrome-antigravity-연결)
 
 <a name="릴리스-기록"></a>
 <a name="v1711-데스크톱-작업-흐름"></a>
