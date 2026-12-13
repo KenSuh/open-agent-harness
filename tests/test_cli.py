@@ -55,6 +55,24 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode("utf-8").strip(), f"oah {__version__}")
 
+    def test_bridge_points_to_desktop_when_the_native_cli_is_absent(self):
+        work = make_tmp_dir(self)
+        result = run_oah("bridge", "--help", env_extra={"OAH_HOME": str(work)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"OAH_BRIDGE_CLI_MISSING", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX executable fixture")
+    def test_source_cli_forwards_bridge_arguments_and_exit(self):
+        work = make_tmp_dir(self)
+        native = work / "Desktop Bridge" / "bin" / "oah"
+        native.parent.mkdir(parents=True)
+        native.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 17\n", encoding="utf-8")
+        native.chmod(0o700)
+        result = run_oah("bridge", "run", "agy", "--", "two words",
+                         env_extra={"OAH_HOME": str(native.parent.parent)})
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(result.stdout.decode().splitlines(), ["bridge", "run", "agy", "--", "two words"])
+
     def test_cli_under_cp949_io_encoding(self):
         work = make_tmp_dir(self)
         home = work / "홈 \U0001f600"

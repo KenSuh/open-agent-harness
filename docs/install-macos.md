@@ -71,6 +71,47 @@ The last line is `OAH_INSTALL_OK` when everything is ready, or `OAH_INSTALL_INCO
 required tool still needs your attention. The list above it says what to do. Then open a new
 Terminal window, go to your project folder and run `oah init`.
 
+### Bridge on Gemini with Chrome and Antigravity
+
+Open OAH Desktop once to install its bundled native CLI. If you also installed the source CLI with uv or pipx,
+`oah bridge …` forwards to the native CLI at `~/.oah/bin/oah` (or the corresponding path under `OAH_HOME`).
+`oah doctor` shows when PATH points to a different OAH executable. For an IDE MCP registration, keep the
+absolute native path configured by Desktop.
+
+1. In **OAH Desktop → Settings → Bridge on Gemini**, connect the bridge. To enable Chrome remote debugging,
+   open `chrome://inspect/#remote-debugging` in the Chrome instance you use for Gemini.
+2. If the status is `needs_macos_permission`, allow **Google Chrome** for the app that started the MCP
+   (for example, Antigravity or Terminal) in **System Settings → Privacy & Security → Files & Folders**.
+   If the host is missing from that list, use **Full Disk Access**. Restart the host if it still reports
+   a permission error. To open the settings page directly, run:
+
+   ```sh
+   open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+   ```
+
+3. If `bridge_status` says `access: "unverified"`, use a verified local agent session or allow workers
+   for the project in Desktop. To grant worker access from Terminal and launch Antigravity from that project:
+
+   ```sh
+   oah bridge workers allow
+   oah bridge run agy
+   ```
+
+   An Antigravity GUI session opened separately is unverified, even when the project allows workers.
+   Check that the new session reports `access: "worker"` or that a verified local session reports
+   `access: "interactive"`.
+4. At `chrome_approval_required`, choose **Request Chrome access** in OAH Desktop or run
+   `oah bridge setup --check` in a supported local terminal. Choose **Allow** for OAH when Chrome prompts,
+   sign in to Gemini if needed, and recheck `bridge_status`. The Chrome phase is `ready` after OAH
+   verifies Gemini sign-in for the current Chrome session. A status check does not show the approval prompt.
+
+Use [Chrome DevTools MCP’s Antigravity setup guide](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/client-configurations.md#antigravity)
+for browser automation. Its [auto-connect troubleshooting guide](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/troubleshooting.md)
+also helps check host permissions. Chrome approves each DevTools client separately. OAH discovers Chrome
+through the local `DevToolsActivePort` file, so loading a Chrome extension or allowing another client
+does not authorize OAH. The `oah-gemini-planner` MCP provides text advice. Use a browser tool for web UI
+interaction, including opening Gemini’s image generation UI.
+
 ### Options
 
 | Option | What it does |

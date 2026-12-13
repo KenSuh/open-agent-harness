@@ -22,7 +22,8 @@ pub(super) enum Scope {
     Folder(PathBuf),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WorkerAccess {
     Status,
     Allow,
@@ -61,6 +62,19 @@ impl Drop for LaunchFile {
 const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
 pub fn worker_access(env: &Env, action: WorkerAccess) -> Result<WorkerStatus, BridgeError> {
+    if !matches!(action, WorkerAccess::Status) && !super::session::interactive_owner(env) {
+        return Err(BridgeError::invalid(
+            "Change worker access from a supported local interactive terminal or OAH Desktop.",
+        ));
+    }
+    worker_access_from_desktop(env, env.cwd(), action)
+}
+
+pub fn worker_access_from_desktop(
+    env: &Env,
+    folder: &Path,
+    action: WorkerAccess,
+) -> Result<WorkerStatus, BridgeError> {
     if !SUPPORTED {
         return Err(BridgeError::invalid(
             "Gemini Bridge workers require local macOS or Windows.",
@@ -70,16 +84,11 @@ pub fn worker_access(env: &Env, action: WorkerAccess) -> Result<WorkerStatus, Br
     let _lock = match action {
         WorkerAccess::Status => None,
         WorkerAccess::Allow | WorkerAccess::Revoke => {
-            if !super::session::interactive_owner(env) {
-                return Err(BridgeError::invalid(
-                    "Change worker access from a supported local interactive terminal.",
-                ));
-            }
             std::fs::create_dir_all(device_folder(&file)).map_err(BridgeError::io)?;
             Some(FileLock::acquire(&file, LockOptions::default())?)
         }
     };
-    let (root, scope) = project_scope(env)?;
+    let (root, scope) = project_scope_at(env, folder)?;
     let mut state = read_device(&file)?;
     let allowed = state.worker_projects.contains(&scope);
     match action {
@@ -279,6 +288,10 @@ fn device_folder(device: &Path) -> &Path {
 }
 
 fn project_scope(env: &Env) -> Result<(PathBuf, Scope), BridgeError> {
+    project_scope_at(env, env.cwd())
+}
+
+fn project_scope_at(env: &Env, folder: &Path) -> Result<(PathBuf, Scope), BridgeError> {
     let mut git_env = env.clone();
     for (key, _) in env.vars() {
         if key
@@ -289,7 +302,7 @@ fn project_scope(env: &Env) -> Result<(PathBuf, Scope), BridgeError> {
             git_env.remove(key);
         }
     }
-    let project = paths::locate_project(&git_env, env.cwd())?;
+    let project = paths::locate_project(&git_env, folder)?;
     let root = paths::canonical_folder(&project.root)?;
     let scope = match project.kind {
         ProjectKind::Git { common_dir } => {
@@ -353,6 +366,42 @@ fn resolve_command(env: &Env, name: &str) -> Result<Resolved, BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn desktop_permission_is_scoped_to_its_open_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let env = Env::new(temp.path())
+            .unwrap()
+            .with("PATH", std::env::var_os("PATH").unwrap())
+            .with("OAH_HOME", temp.path().join("device"))
+            .with("OAH_UNATTENDED", "1");
+        assert!(worker_access(&env, WorkerAccess::Allow).is_err());
+        assert!(
+            !worker_access_from_desktop(&env, &first, WorkerAccess::Status)
+                .unwrap()
+                .allowed
+        );
+        assert!(
+            worker_access_from_desktop(&env, &first, WorkerAccess::Allow)
+                .unwrap()
+                .allowed
+        );
+        assert!(
+            !worker_access_from_desktop(&env, &second, WorkerAccess::Status)
+                .unwrap()
+                .allowed
+        );
+        assert!(
+            !worker_access_from_desktop(&env, &first, WorkerAccess::Revoke)
+                .unwrap()
+                .allowed
+        );
+    }
 
     #[test]
     fn a_registered_linked_worktree_shares_a_grant_with_its_project() {

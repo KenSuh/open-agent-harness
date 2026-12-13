@@ -41,7 +41,7 @@
 
 - Install starter skills from **Home** for Claude Code or Codex. Install the Orca skills separately when you need them.
 - Choose a signed-in Claude Code or supported Codex install when integrating existing documents into the wiki.
-- Connect **Bridge on Gemini** from Settings to download the required adapter and private Node.js when needed. Approve the connection and sign in from Chrome.
+- Connect **Bridge on Gemini** from Settings to download the required adapter and private Node.js when needed. Approve the connection and sign in from Chrome. [macOS and Antigravity setup](docs/install-macos.md#bridge-on-gemini-with-chrome-and-antigravity)
 
 <a name="release-history"></a>
 <a name="desktop-workflow-in-v1711"></a>

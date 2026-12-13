@@ -178,7 +178,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
                     &env,
                     bridge::BridgeError::Refused(
                         "OAH_BRIDGE_INTERACTIVE_REQUIRED",
-                        "Open Chrome setup in OAH Desktop or run it in a supported local macOS or Windows terminal.".into(),
+                        "Open Bridge on Gemini in OAH Desktop and choose Request Chrome access, or run `oah bridge setup --check` from a supported local macOS or Windows terminal. Use `oah bridge setup --status --json` here to read the current diagnosis.".into(),
                     ),
                     json_output,
                 );

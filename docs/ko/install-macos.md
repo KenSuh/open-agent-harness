@@ -68,6 +68,48 @@ bash install/install.sh
 `OAH_INSTALL_INCOMPLETE`가 나오고 그 위의 목록이 할 일을 알려 준다. 끝나면 새 터미널 창을 열고 프로젝트
 폴더로 가서 `oah init`을 실행한다.
 
+### Bridge on Gemini와 Chrome, Antigravity 연결
+
+OAH 데스크톱을 한 번 실행하면 네이티브 CLI가 설치됩니다. uv나 pipx로 소스 CLI도 설치했다면,
+`oah bridge …`는 `~/.oah/bin/oah` 또는 `OAH_HOME` 아래의 네이티브 CLI로 명령을 전달합니다.
+PATH에서 다른 `oah`가 선택되면 `oah doctor`가 두 경로를 보여줍니다. IDE의 MCP 설정에는
+데스크톱에서 등록한 네이티브 CLI의 절대 경로를 사용하세요.
+
+1. **OAH 데스크톱 → 설정 → Bridge on Gemini**에서 연결합니다. Gemini를 쓸 Chrome에서
+   `chrome://inspect/#remote-debugging`을 열어 원격 디버깅을 켭니다.
+2. `needs_macos_permission`이 나오면 **시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더**에서
+   MCP를 실행한 앱(Antigravity 또는 터미널 등)의 **Google Chrome** 접근을 허용합니다.
+   호스트 앱이 목록에 없으면 **전체 디스크 접근 권한**을 이용하세요. 오류가 계속되면 호스트 앱을
+   재시작합니다. 아래 명령으로 설정 페이지를 바로 열 수 있습니다.
+
+   ```sh
+   open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+   ```
+
+3. `bridge_status`가 `access: "unverified"`이면 확인된 로컬 에이전트 세션을 사용하거나
+   OAH 데스크톱에서 프로젝트 worker를 허용합니다. 터미널의 프로젝트 폴더에서도 허용한 뒤
+   OAH를 통해 Antigravity를 시작할 수 있습니다.
+
+   ```sh
+   oah bridge workers allow
+   oah bridge run agy
+   ```
+
+   별도로 열어 둔 Antigravity GUI에는 프로젝트 권한이 소급 적용되지 않습니다. 새 세션에서
+   `access: "worker"` 또는 확인된 로컬 세션에서 `access: "interactive"`가 표시되는지 확인하세요.
+4. `chrome_approval_required` 상태에서는 OAH 데스크톱의 **Chrome 접근 요청**을 누르거나
+   지원되는 로컬 터미널에서 `oah bridge setup --check`를 실행합니다. Chrome에 뜨는 OAH 전용
+   팝업에서 **허용**을 누르고, 필요하면 Gemini에 로그인한 후 `bridge_status`를 다시 확인합니다.
+   OAH가 현재 Chrome 세션에서 Gemini 로그인을 확인하면 `ready`가 표시됩니다. 상태 조회만으로
+   승인 팝업이 열리지는 않습니다.
+
+브라우저 조작이 필요하면 [Chrome DevTools MCP의 공식 Antigravity 설정](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/client-configurations.md#antigravity)을
+따르세요. [자동 연결 문제 해결 안내](https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/troubleshooting.md)로
+호스트 권한을 확인할 수 있습니다. Chrome 승인은 클라이언트별로 필요합니다. OAH는 로컬의
+`DevToolsActivePort`로 Chrome을 찾으므로 Chrome 확장을 로드하거나 다른 클라이언트를 승인해도
+OAH 연결에는 별도 승인이 필요합니다. `oah-gemini-planner`는 텍스트 자문용입니다. Gemini의
+이미지 생성 화면을 포함한 웹 UI 조작에는 브라우저 도구를 사용하세요.
+
 ### 옵션
 
 | 옵션 | 하는 일 |

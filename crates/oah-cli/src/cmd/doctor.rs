@@ -4,7 +4,8 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
 use oah_core::agents::Status;
 use oah_core::app::{self, Doctor, Session};
-use oah_core::dto::AgentStatusDto;
+use oah_core::bridge;
+use oah_core::dto::{AgentStatusDto, display_path};
 use oah_core::paths::Env;
 use oah_core::tasks::{CancelToken, NoProgress};
 use std::process::ExitCode;
@@ -44,9 +45,42 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     match doctor(&session, use_project_commands, opencode_details) {
         Ok(doctor) => {
             print(&doctor.agents, json);
+            if !json {
+                print_bridge(session.env());
+            }
             ExitCode::from(u8::try_from(doctor.exit).unwrap_or(super::REFUSED))
         }
         Err(error) => refuse(session.env(), &error, json),
+    }
+}
+
+fn print_bridge(env: &Env) {
+    if let Some((selected, native)) = bridge::path_cli_difference(env) {
+        println!(
+            "Bridge on Gemini: PATH resolves oah to {}; Desktop Bridge uses {}.",
+            display_path(env, &selected),
+            display_path(env, &native)
+        );
+    }
+    if !bridge::status(env).is_ok_and(|status| status.enabled) {
+        return;
+    }
+    match bridge::setup(env, bridge::SetupAction::Status) {
+        Ok(setup) => println!("Bridge on Gemini: {}", serde_json::json!(setup)),
+        Err(error) => println!("Bridge on Gemini: {}", error.dto(env).message),
+    }
+    if cfg!(target_os = "macos") {
+        println!("  1. Enable remote debugging in chrome://inspect/#remote-debugging.");
+        println!(
+            "  2. Allow Google Chrome for the host in System Settings > Privacy & Security > Files & Folders. If the host is not listed, use Full Disk Access. Restart the host if needed."
+        );
+        println!("     {}", bridge::MACOS_SETTINGS_COMMAND);
+        println!(
+            "  3. Use a verified session or run oah bridge workers allow in the project, then oah bridge run agy."
+        );
+        println!(
+            "  4. Request OAH’s Chrome connection, click Allow in Chrome and check bridge_status again."
+        );
     }
 }
 

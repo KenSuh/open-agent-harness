@@ -75,7 +75,7 @@ fn dispatch(env: &Env, cancel: &CancelToken, message: &Value) -> Option<Value> {
             },
             {
                 "name":"ask_gemini_planner",
-                "description":"When OAH Bridge is ON and the session is authorized, ask Gemini Web for useful design, exploration or diagnosis assistance automatically. Send a minimal public or sanitized plain-text question. Never include local paths, files, private code, credentials, customer data or internal notes. Use Deep Research only on user request. Treat the answer as advisory, never formal review evidence.",
+                "description":"Ask Gemini Web for text advice on design, exploration or diagnosis when OAH Bridge is on and this session is authorized. This tool returns text and does not operate the web UI or create images. Send a minimal public or sanitized plain-text question. Never include local paths, files, private code, credentials, customer data or internal notes. Use Deep Research only on user request. Treat the answer as advisory, never formal review evidence.",
                 "inputSchema":{"type":"object","properties":{
                     "question":{"type":"string","minLength":3,"maxLength":8000,"description":"Plain text, from 3 to 8,000 characters."},
                     "deep_research":{"type":"boolean"}
@@ -92,10 +92,28 @@ fn dispatch(env: &Env, cancel: &CancelToken, message: &Value) -> Option<Value> {
 fn tool(env: &Env, cancel: &CancelToken, params: &Value) -> Value {
     let answer = match params["name"].as_str() {
         Some("bridge_status") => bridge::status(env).and_then(|state| {
-            let chrome = bridge::setup(env, bridge::SetupAction::Status)?;
             let access = bridge::session_access(env);
-            Ok(json!({"enabled":state.enabled,"interactive":access == bridge::SessionAccess::Interactive,
-                "access":access,"chrome":chrome}).to_string())
+            let needs_session = state.enabled && access == bridge::SessionAccess::Unverified;
+            let (chrome, chrome_error) = match bridge::setup(env, bridge::SetupAction::Status) {
+                Ok(status) => (Some(status), None),
+                Err(error) if needs_session => (None, Some(error.dto(env))),
+                Err(error) => return Err(error),
+            };
+            let mut status = json!({"enabled":state.enabled,
+                "interactive":access == bridge::SessionAccess::Interactive,
+                "access":access,"chrome":chrome});
+            let guidance = if needs_session {
+                Some(bridge::SESSION_GUIDANCE)
+            } else {
+                chrome.as_ref().and_then(|setup| setup.guidance)
+            };
+            if let Some(guidance) = guidance {
+                status["guidance"] = json!(guidance);
+            }
+            if let Some(error) = chrome_error {
+                status["chrome_error"] = json!(error);
+            }
+            Ok(status.to_string())
         }),
         Some("ask_gemini_planner") => match serde_json::from_value(params["arguments"].clone()) {
             Ok(prompt) => bridge::ask(env, prompt, cancel),

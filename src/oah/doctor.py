@@ -571,6 +571,8 @@ def project_root(search_path: str | None, *, cwd: pathlib.Path | None = None) ->
 
 def doctor_main(*, json_output: bool) -> int:
     """`oah doctor` against the real machine."""
+    from oah.bridge_cli import MACOS_SETUP_STEPS, diagnostics
+
     root = project_root(None)
     statuses = check_tools(search_path=None, env=os.environ, home=pathlib.Path.home(),
                            repo_root=root, platform=sys.platform)
@@ -596,9 +598,15 @@ def doctor_main(*, json_output: bool) -> int:
         leftovers = scratch_leftovers(os.environ)
     except Exception as exc:  # and for the scratch folder count
         leftovers = {"base": "?", "error": type(exc).__name__, "reason": "the scratch folder could not be listed"}
+    bridge = diagnostics()
     if json_output:  # the JSON keeps its landed shape; the reviewer pin and the Jev breaker are text blocks
-        print(render_json(statuses, sys.platform, mcp, models, model_error, choices, agents, agent_error,
-                          update_notices=updates, update_notices_error=update_error, scratch=leftovers))
+        report = render_json(statuses, sys.platform, mcp, models, model_error, choices, agents, agent_error,
+                             update_notices=updates, update_notices_error=update_error, scratch=leftovers)
+        if bridge:
+            payload = json.loads(report)
+            payload["bridge"] = dict(bridge, setup_steps=MACOS_SETUP_STEPS) if sys.platform == "darwin" else bridge
+            report = json.dumps(payload, indent=2, ensure_ascii=True)
+        print(report)
         return exit_code(statuses)
     try:
         pin = reviewer_pin(root)
@@ -608,6 +616,20 @@ def doctor_main(*, json_output: bool) -> int:
         breaker = rerank_breaker(root, os.environ)
     except Exception as exc:  # and for the Jev breaker
         breaker = {"error": type(exc).__name__}
+    if bridge:
+        print("Bridge on Gemini")
+        for key in ("warning", "setup_check"):
+            if bridge.get(key):
+                print(f"  {bridge[key]}")
+        chrome = bridge.get("chrome")
+        if isinstance(chrome, dict):
+            print(f"  Chrome: {chrome.get('phase', 'unknown')}")
+            if chrome.get("guidance"):
+                print(f"  {chrome['guidance']}")
+        if sys.platform == "darwin":
+            for step in MACOS_SETUP_STEPS:
+                print(f"  {step}")
+        print()
     print(render_text(statuses, sys.platform, mcp, models, model_error, choices, agents, agent_error,
                       update_notices=updates, update_notices_error=update_error, reviewer_pin=pin,
                       rerank_breaker=breaker, scratch=leftovers))
