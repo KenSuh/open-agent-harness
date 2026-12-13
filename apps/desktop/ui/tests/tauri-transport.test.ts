@@ -258,6 +258,23 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(t.bridgeSet({ enabled: true, checkout: "/x" })).rejects.toEqual({ code: "OAH_BRIDGE_COLLISION", message: "taken", hint: "rename it" });
   });
 
+  it("calls starter_skills_status with an empty req and install_starter_skills with exactly the engine under req", async () => {
+    const t = createTauriTransport();
+    const group = (engine: string) => ({ engine, skills: [{ name: "tdd", status: "missing" }, { name: "code-review", status: "occupied" }, { name: "diagnosing-bugs", status: "present" }] });
+    invoke.mockResolvedValueOnce([group("claude"), group("codex")]);
+    expect(await t.starterSkillsStatus()).toHaveLength(2);
+    invoke.mockResolvedValueOnce(group("codex"));
+    expect((await t.installStarterSkills({ engine: "codex", extra: "not sent" } as never)).engine).toBe("codex");
+    expect(invoke.mock.calls).toEqual([
+      ["starter_skills_status", { req: {} }],
+      ["install_starter_skills", { req: { engine: "codex" } }],
+    ]);
+    invoke.mockResolvedValueOnce(group("claude"));
+    await expect(t.installStarterSkills({ engine: "codex" })).rejects.toMatchObject({ code: "UI_STARTER_SKILLS_REPLY_INVALID" });
+    invoke.mockResolvedValueOnce([{ engine: "claude", skills: [{ name: "tdd", status: "gone" }] }]);
+    await expect(t.starterSkillsStatus()).rejects.toMatchObject({ code: "UI_STARTER_SKILLS_REPLY_INVALID" });
+  });
+
   it("calls bridge_setup with exactly the action under req and keeps only a known phase", async () => {
     const t = createTauriTransport();
     invoke.mockResolvedValueOnce({ phase: "needs_chrome_debugging", port: 9222 });

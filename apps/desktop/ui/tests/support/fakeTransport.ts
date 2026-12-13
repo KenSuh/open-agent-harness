@@ -51,6 +51,7 @@ import type {
   WorkflowDto,
   WorkflowProjectReq,
 } from "../../src/contract";
+import type { StarterEngine } from "../../src/starterSkills";
 import type { BridgeSetReq, BridgeSettingsDto, BridgeSetupPhase, BridgeSetupReq } from "../../src/bridgeContract";
 import type { JevAction, JevActionReq, JevDeviceInput, JevDeviceReply, JevReply, JevScope, JevScopeName } from "../../src/jevContract";
 import type { GraphOpenReq, ScanChanged, Transport } from "../../src/transport/types";
@@ -331,6 +332,10 @@ export interface FakeTransport extends Transport {
    * this value (`ready` by default). Nothing reaches Chrome or Gemini.
    */
   bridgeSetupPhase: BridgeSetupPhase;
+  /** Every `starter_skills_status` and `install_starter_skills` call, in order, with the `req` the production transport would send. */
+  starterRequests: ({ command: "starter_skills_status"; req: Record<string, never> } | { command: "install_starter_skills"; req: { engine: StarterEngine } })[];
+  /** What the fake core's user skills folders hold; a new device has none of the four. An install fills the missing ones and keeps `occupied` as it is. */
+  starterGroups: { engine: StarterEngine; skills: { name: string; status: "missing" | "present" | "occupied" }[] }[];
   /** Every `graph_open` request, in order, with the fields the production transport would send. */
   graphOpenRequests: GraphOpenReq[];
   wikiIndexRequests: WorkflowProjectReq<WikiIndexInput>[];
@@ -752,6 +757,24 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     bridge: { enabled: false, checkout: null },
     bridgeSetupRequests: [],
     bridgeSetupPhase: "ready",
+    starterRequests: [],
+    starterGroups: (["claude", "codex"] as const).map((engine) => ({
+      engine,
+      skills: ["diagnosing-bugs", "tdd", "code-review", "writing-for-agents"].map((name) => ({ name, status: "missing" as const })),
+    })),
+    async starterSkillsStatus() {
+      fake.calls.push("starter_skills_status");
+      fake.starterRequests.push({ command: "starter_skills_status", req: {} });
+      return fake.override.starterSkillsStatus ? fake.override.starterSkillsStatus() : fake.starterGroups.map((group) => ({ ...group, skills: group.skills.map((skill) => ({ ...skill })) }));
+    },
+    async installStarterSkills(req) {
+      fake.calls.push("install_starter_skills");
+      fake.starterRequests.push({ command: "install_starter_skills", req: { engine: req.engine } });
+      if (fake.override.installStarterSkills) return fake.override.installStarterSkills(req);
+      const group = fake.starterGroups.find((item) => item.engine === req.engine)!;
+      group.skills = group.skills.map((skill) => (skill.status === "missing" ? { ...skill, status: "present" as const } : skill));
+      return { engine: group.engine, skills: group.skills.map((skill) => ({ ...skill })) };
+    },
     async bridgeGet() {
       fake.bridgeRequests.push({ command: "bridge_get", req: {} });
       return fake.override.bridgeGet ? fake.override.bridgeGet() : { ...fake.bridge };

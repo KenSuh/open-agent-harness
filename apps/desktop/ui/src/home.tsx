@@ -10,6 +10,7 @@ import { CoreText, rich, useT, type MessageId, type Translate } from "./i18n";
 import type { RecentProjectDto } from "./projectActivity";
 import { overallOf, projectNameOf, type Preparation, type ProjectSetup } from "./projectSetup";
 import { usePreparation } from "./project-setup";
+import { StarterSkills } from "./starter-skills";
 import { toErrorDto, type Transport } from "./transport/types";
 import type { Load } from "./useController";
 
@@ -313,6 +314,7 @@ export function Home({ transport, project, busy, agents, setup, onOpenProject, o
           ) : null}
         </section>
       ) : null}
+      {project ? null : <StarterSkills transport={transport} />}
       <RecentList read={recent} current={project} busy={busy} onOpen={onOpenRecent} open={recentOpen} onToggle={setRecentOpen} />
     </div>
   );
