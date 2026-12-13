@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 fn cli(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
     command
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
         .env("OAH_HOME", home)
         .env("HOME", home)
         .env("USERPROFILE", home);

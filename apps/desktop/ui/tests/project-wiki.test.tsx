@@ -29,7 +29,7 @@ const copyPlan: WikiPlanDto = { ...sampleWiki.planCopy, project_id: id, blocked:
 
 async function openPage(t: FakeTransport = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Project Tools"));
+  await click(button("Project Settings"));
   return t;
 }
 

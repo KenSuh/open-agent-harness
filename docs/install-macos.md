@@ -78,7 +78,7 @@ Open OAH Desktop once to install its bundled native CLI. If you also installed t
 `oah doctor` shows when PATH points to a different OAH executable. For an IDE MCP registration, keep the
 absolute native path configured by Desktop.
 
-1. In **OAH Desktop → Settings → Bridge on Gemini**, connect the bridge. To enable Chrome remote debugging,
+1. In **OAH Desktop → Settings → Gemini connection**, connect the bridge. To enable Chrome remote debugging,
    open `chrome://inspect/#remote-debugging` in the Chrome instance you use for Gemini.
 2. If the status is `needs_macos_permission`, allow **Google Chrome** for the app that started the MCP
    (for example, Antigravity or Terminal) in **System Settings → Privacy & Security → Files & Folders**.
@@ -89,8 +89,8 @@ absolute native path configured by Desktop.
    open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
    ```
 
-3. If `bridge_status` says `access: "unverified"`, use a verified local agent session or allow workers
-   for the project in Desktop. To grant worker access from Terminal and launch Antigravity from that project:
+3. If `bridge_status` says `access: "unverified"`, use a verified local agent session or grant access under
+   **Project Settings → Gemini worker access**. You can also grant access and launch Antigravity from Terminal.
 
    ```sh
    oah bridge workers allow

@@ -971,7 +971,11 @@ fn read_skills(
         update_interval_days: merged
             .get("update_interval_days")
             .and_then(Value::as_integer)
-            .unwrap_or(1),
+            .ok_or_else(|| {
+                ConfigError::invalid(format!(
+                    "{where_}: skills.update_interval_days must fit a signed 64-bit integer"
+                ))
+            })?,
         license_allow,
     })
 }
@@ -983,15 +987,10 @@ pub(crate) fn merge_top(
     defaults: &Table,
     notices: &mut Vec<Notice>,
 ) -> Result<Table, ConfigError> {
-    match top_table(where_, values, name)? {
-        None => Ok(defaults.clone()),
-        Some(given) => {
-            let mut merger = Merger::new(where_);
-            let (merged, _) = merger.merge(defaults, given, name)?;
-            notices.extend(merger.notices);
-            Ok(merged)
-        }
-    }
+    let mut merger = Merger::new(where_);
+    let merged = merger.section(values, name, defaults)?;
+    notices.extend(merger.notices);
+    Ok(merged)
 }
 
 #[cfg(test)]

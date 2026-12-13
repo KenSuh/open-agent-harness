@@ -1,0 +1,33 @@
+{
+  "hook-refusal": {
+    "args": [
+      "hook",
+      "unknown"
+    ]
+  },
+  "install": {
+    "args": [
+      "hooks",
+      "install",
+      "stop"
+    ],
+    "files": {
+      ".claude/settings.local.json": "{\"theme\":\"dark\"}\r\n"
+    }
+  },
+  "uninstall": {
+    "args": [
+      "hooks",
+      "uninstall",
+      "stop"
+    ],
+    "files": {
+      ".claude/settings.local.json": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"oah hook stop\"}]}]}}\r\n"
+    }
+  },
+  "version": {
+    "args": [
+      "--version"
+    ]
+  }
+}

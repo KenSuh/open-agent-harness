@@ -7,6 +7,9 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::commands::Shell;
 
+#[cfg(windows)]
+mod windows;
+
 #[derive(Default)]
 pub struct PendingUpdate(Mutex<Option<Update>>);
 
@@ -66,12 +69,16 @@ pub async fn install_app_update(
         hint: Some("Retry or use the installer from GitHub Releases.".to_owned()),
     };
     shell.require_project_idle()?;
+    #[cfg(windows)]
+    windows::require_cli_unlocked()?;
     update.timeout = Some(Duration::from_secs(180));
     let bytes = update
         .download(|_, _| {}, || {})
         .await
         .map_err(install_failed)?;
     shell.require_project_idle()?;
+    #[cfg(windows)]
+    windows::require_cli_unlocked()?;
     update.install(&bytes).map_err(install_failed)?;
     *pending = None;
     if !cfg!(windows) {

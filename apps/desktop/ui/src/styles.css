@@ -178,13 +178,6 @@ strong.project-name {
   gap: 8px;
 }
 
-.theme-control {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-}
-
 .body {
   display: flex;
   flex: 1;
@@ -214,18 +207,23 @@ strong.project-name {
 }
 
 .app-updates {
-  flex-shrink: 0;
-  display: grid;
-  gap: 6px;
-  margin-top: auto;
-  padding: 10px 4px 0;
-  border-top: 1px solid var(--border);
-  font-size: 0.875rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
   overflow-wrap: anywhere;
 }
 
-.app-updates [role="status"]:empty {
-  margin-bottom: -6px;
+.app-updates-text {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.app-updates-text p {
+  margin: 0;
 }
 
 .app-updates button {
@@ -1329,14 +1327,12 @@ strong.project-name {
 }
 
 .jev-key-settings,
-.bridge-settings,
-.language-settings {
+.bridge-settings {
   max-width: 640px;
 }
 
 .jev-key-settings h2,
-.bridge-settings h2,
-.language-settings h2 {
+.bridge-settings h2 {
   margin-block: 0 6px;
 }
 
@@ -1416,20 +1412,6 @@ strong.project-name {
 
 .bridge-settings .bridge-command code {
   overflow-wrap: anywhere;
-}
-
-.bridge-settings .bridge-worker-access {
-  display: grid;
-  gap: 6px;
-}
-
-.bridge-settings .bridge-worker-access h3,
-.bridge-settings .bridge-worker-access p {
-  margin: 0;
-}
-
-.bridge-worker-access[data-worker-access="allowed"] .bridge-worker-state {
-  color: var(--accent);
 }
 
 .bridge-worker-differs {
@@ -2910,8 +2892,7 @@ code {
 
 .home h3,
 .activity h3,
-.activity h4,
-.jev-auto-project h3 {
+.activity h4 {
   font-size: 14px;
   margin: 12px 0 6px;
 }
@@ -3331,20 +3312,6 @@ code {
   gap: 6px;
 }
 
-.jev-auto-scopes {
-  list-style: none;
-  margin: 8px 0;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-}
-
-.jev-auto-project {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
 /* Narrow windows: one column, controls under their text. */
 @media (max-width: 760px) {
   .home-hero {
@@ -3492,7 +3459,7 @@ input[type="text"], input[type="search"], input[type="password"], input[type="nu
 .brand { gap: 10px; font-weight: 500; color: #f5f5f4; white-space: nowrap; }
 .logo-tile { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 4px; border: 1px solid #91a0b7; background: #303646; color: #f5f5f4; flex: none; }
 .titlebar-project { padding-left: 14px; border-left: 1px solid #465166; }
-.project-context-label, .theme-control > span { font-family: var(--mono); font-size: 12px; letter-spacing: .02em; text-transform: uppercase; color: #91a0b7; }
+.project-context-label { font-family: var(--mono); font-size: 12px; letter-spacing: .02em; text-transform: uppercase; color: #91a0b7; }
 .project-name { color: #c1cad8; }
 strong.project-name { color: #f5f5f4; font-weight: 650; }
 .titlebar .chip { font-family: var(--mono); font-size: 11.5px; color: #dce2ec; border: 0; box-shadow: inset 0 0 0 1px #58677f; }
@@ -3518,7 +3485,11 @@ strong.project-name { color: #f5f5f4; font-weight: 650; }
 .roster-item .roster-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .roster-item .roster-status { grid-column: 3; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 550; white-space: nowrap; }
 .rail-foot { margin-top: auto; padding-top: 12px; }
-.app-updates { border-top: 1px solid #465166; color: #b2bdcf; font-size: 12px; }
+/* An offered update, announced first in the rail, where a short window still shows it: it opens the General tab at the one install button. Empty, it takes no room. */
+.app-update-notice { flex-shrink: 0; }
+.app-update-notice:empty { margin-bottom: -2px; }
+.app-update-notice .rail-item { margin-bottom: 6px; color: #f5f5f4; font-weight: 550; box-shadow: inset 0 0 0 1px #58677f; overflow-wrap: anywhere; }
+.app-update-notice .rail-item::after { content: ""; position: absolute; top: 5px; right: 5px; width: 5px; height: 5px; border-radius: 9px; background: var(--orange); }
 
 .content { padding: 28px clamp(18px, 3.4vw, 44px) 40px; gap: 14px; }
 .content > * { max-width: 1040px; }
@@ -3533,7 +3504,7 @@ h3 { font-size: 14.5px; line-height: 1.4; font-weight: 650; }
 .notice, .error-box, .quick-start, .task-bar { border: 0; border-radius: var(--r-m); background: var(--well); box-shadow: none; }
 .notice-warning { background: var(--warn-bg); color: var(--warn); }
 .error-box { background: var(--fail-bg); color: var(--fail); }
-.tool-card, .tool-settings, .project-prep, .wiki-panel, .wiki-import, .impact-explorer, .section-card, .agent-card, .jev-key-settings, .jev-auto-settings, .language-settings, .bridge-settings {
+.tool-card, .tool-settings, .project-prep, .wiki-panel, .wiki-import, .impact-explorer, .section-card, .agent-card, .jev-key-settings, .jev-auto-settings, .bridge-settings, .project-tools .bridge-worker-access {
   border: 0 !important; border-radius: var(--r-l) !important; background: var(--raise) !important; box-shadow: inset 0 0 0 1px var(--rule) !important;
 }
 
@@ -3866,3 +3837,44 @@ span.agent-mark > img { display: block; width: 100%; height: 100%; object-fit: c
 .settings-panel .tool-settings { border-top: 0; }
 .settings-panel .app-updates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-top: 0; color: var(--ink-2); font-size: 14px; }
 .settings-panel select { justify-self: start; min-width: 240px; }
+
+/* Settings rows (General, Jev, Gemini connection, Project Settings): a short label and state on the left, the one action
+   on the right. When the width runs out the action moves under the text; drawers (editors, reviews) take the full row. */
+.settings-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  min-width: 0; padding: 10px 0; border-top: 1px solid var(--rule);
+}
+h2 + .settings-row, h3 + .settings-row { border-top: 0; padding-top: 4px; }
+.settings-row-text { display: grid; gap: 4px; flex: 1 1 260px; min-width: 0; }
+.settings-row-text > * { margin: 0; }
+.settings-row-text > .more { justify-self: start; }
+.settings-row-label { font-weight: 650; overflow-wrap: anywhere; }
+.settings-row-label .status-chip { margin-left: 4px; vertical-align: middle; }
+.settings-row-detail { color: var(--ink-2); font-size: 13.5px; overflow-wrap: anywhere; }
+.settings-row-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.settings-row > .tool-settings-feedback { flex-basis: 100%; }
+.settings-row > .tool-settings-feedback:empty { min-height: 0; }
+.settings-panel .tool-settings > .tool-settings-feedback:empty { min-height: 0; margin: 0; }
+.settings-panel .settings-row select { min-width: min(240px, 100%); max-width: 100%; }
+.preferences-settings, .version-settings { gap: 4px; }
+
+/* Project Settings: Jev and the Gemini worker access each take the body width, one under the other; Check Again sits at the end of its row. */
+.project-tools[data-tools-section="tools"] .project-tools-head { justify-content: flex-end; }
+.project-tools[data-tools-section="tools"] .tool-cards { grid-template-columns: minmax(0, 1fr); }
+.tool-card[data-layout="settings"], .project-tools .bridge-worker-access {
+  display: flex; flex-direction: column; gap: 0; min-width: 0; padding: 14px 18px; overflow-wrap: anywhere;
+}
+.tool-card[data-layout="settings"] h3, .project-tools .bridge-worker-access h3 { margin: 0 0 2px; font-size: 15px; }
+.tool-card[data-layout="settings"] > .tool-saved { margin: 0 0 8px; }
+.tool-card[data-layout="settings"] > .tool-more, .project-tools .bridge-worker-access > .tool-more { margin-top: 8px; }
+.tool-card[data-layout="settings"] > .tool-more > * + *, .project-tools .bridge-worker-access > .tool-more > * + * { margin-top: 6px; }
+.project-tools .bridge-worker-access > .more { align-self: flex-start; margin-top: 6px; }
+.project-tools .bridge-worker-access > .error-box, .project-tools .bridge-worker-access > .bridge-worker-differs { margin: 6px 0 0; }
+/* The Jev controls open as a drawer below the approvals row. */
+.jev-approvals > .tool-jev { display: flex; }
+.jev-approvals > .tool-jev.tool-settings { display: grid; flex-basis: 100%; }
+.tools-part[data-part="gemini-access"] { min-width: 0; }
+
+/* Gemini connection: what turning it on lets agents do, right under the switch. */
+.bridge-settings .bridge-consent { margin: 2px 0 0; font-size: 13.5px; }
+.bridge-settings > .tool-more > * + * { margin-top: 6px; }

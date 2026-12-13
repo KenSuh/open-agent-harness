@@ -30,6 +30,7 @@ import { HelpButton } from "./help-dialog";
 import { Icon, type IconName } from "./icons";
 import { ImpactExplorer } from "./project-explorer";
 import { PREP_WIKI_ACTION_ID, ProjectPreparation, usePreparation } from "./project-setup";
+import { BridgeWorkerAccess, ProjectJevApprovals } from "./project-settings";
 import { ProjectWikiImport, useWikiConfirmed } from "./project-wiki-import";
 import type { Preparation, ProjectSetup } from "./projectSetup";
 import { toErrorDto, type Transport } from "./transport/types";
@@ -931,6 +932,115 @@ function ToolCard({
   );
 }
 
+const JEV_CHIP: Partial<Record<string, Chip>> = {
+  on: { label: "On", tone: "ok" },
+  off: { label: "Off", tone: "idle" },
+};
+
+/**
+ * Project Settings' Jev: this project's own setting, then this device's approvals for it, each in one row with its one
+ * action. On and Off are said by the chip alone; a setting that cannot run says why and how to fix it in its row.
+ * Core's full status (with the provider), files and notes are one press away under Details.
+ * The settings editor and the approval review open below their row and take the card's full width.
+ */
+function JevSettingsCard({ tool, settings, saved, wikiOpen, active, refresh, transport, projectId, onOpenSettings }: {
+  tool: ProjectToolDto;
+  settings: ToolSettings;
+  saved: string | null;
+  wikiOpen: boolean;
+  /** Whether the Project Settings page has been shown: the approvals are read only then. */
+  active: boolean;
+  /** Counts the page's Check Again presses: each reads the approvals again. */
+  refresh: number;
+  transport: Transport;
+  projectId: string;
+  onOpenSettings: () => void;
+}) {
+  const { t, loose } = useI18n();
+  const titleId = `project-tool-${tool.id}`;
+  const open = settings.editor?.tool === tool.id;
+  const name = loose(tool.name);
+  const chip = JEV_CHIP[tool.state] ?? { label: "Needs attention", tone: "warn" };
+  const lead = TOOL_STATE_LEAD[`${tool.id}:${tool.state}`];
+  const exception = chip.tone === "warn";
+  return (
+    <article
+      className="tool-card"
+      aria-labelledby={titleId}
+      data-tool={tool.id}
+      data-state={tool.state}
+      data-layout="settings"
+      data-editing={open ? "" : undefined}
+    >
+      <h3 id={titleId}>{name}</h3>
+      <div className="settings-row" data-row="config">
+        <div className="settings-row-text">
+          <span className="settings-row-label">
+            {t("This project's settings")}{" "}
+            <span className="status-chip" data-tone={chip.tone} data-chip={chip.label}>
+              <Icon name={TONE_ICON[chip.tone]} size={14} />
+              {t(chip.label)}
+            </span>
+          </span>
+          {exception ? (
+            <>
+              <p className="tool-status">{lead ? t(lead) : <CoreText text={tool.status} />}</p>
+              {tool.reason ? (
+                <p className="tool-reason">
+                  <CoreText text={tool.reason} />
+                </p>
+              ) : null}
+              <p className="tool-next">
+                <strong>{t("Next step:")}</strong> <CoreText text={tool.next_step} />
+              </p>
+            </>
+          ) : null}
+        </div>
+        {open ? null : (
+          <div className="settings-row-action">
+            {settings.editor ? (
+              <p className="muted tool-settings-wait">{t("Close the open settings to edit these.")}</p>
+            ) : wikiOpen ? (
+              <p className="muted tool-settings-wait">{t("Close the wiki panel to edit these.")}</p>
+            ) : (
+              <button type="button" className="tool-edit" id={`project-tool-edit-${tool.id}`} onClick={() => settings.open(tool.id)}>
+                {t("Edit {name} Settings", { name })}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {saved ? <p className="tool-saved">{saved}</p> : null}
+      {open ? <ToolSettingsPanel name={name} settings={settings} /> : null}
+      {active ? <ProjectJevApprovals transport={transport} projectId={projectId} configured={tool.state === "on"} refresh={refresh} onOpenSettings={onOpenSettings} /> : null}
+      <details className="tool-more" data-more="jev">
+        <summary>{t("Details")}</summary>
+        <p className="tool-status-full">
+          <CoreText text={tool.status} />
+        </p>
+        {tool.paths.length > 0 ? (
+          <ul className="tool-paths">
+            {tool.paths.map((path) => (
+              <li key={`${path.base}:${path.path}`}>
+                {loose(path.label)}: <code translate="no">{path.path}</code> <span className="muted">({t(TOOL_PATH_BASE[path.base])})</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {tool.notes.length > 0 ? (
+          <ul className="tool-notes">
+            {tool.notes.map((note) => (
+              <li key={note}>
+                <CoreText text={note} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </details>
+    </article>
+  );
+}
+
 /**
  * The one place that says an editor or the wiki panel is open, wherever the page is scrolled to. It goes back to the
  * open work or closes it. Closing asks the open work itself, so its own rules hold: a save or a write in progress
@@ -982,7 +1092,7 @@ export type ToolsSection = "all" | "wiki" | "impact" | "tools";
 /** The page each card belongs to when the project area is split into pages. */
 const cardSection = (id: ProjectToolId): Exclude<ToolsSection, "all"> => (id === "wiki" ? "wiki" : id === "impact-map" ? "impact" : "tools");
 
-export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onKeepRun, section = "all", onShowSection }: {
+export function ProjectTools({ transport, projectId, revision, projectName, mapRuns, setup, onPrepare, onOpenSettings, onOpenGeminiDevice, onKeepRun, section = "all", shown = true, onShowSection }: {
   transport: Transport;
   projectId: string;
   /** The project's read revision: a new one reads the tool status again and leaves open work, such as the wiki panel, open. */
@@ -990,11 +1100,13 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
   projectName: string;
   /** Every project's Impact Map run; this page shows and changes only this project's. */
   mapRuns: MapRuns;
-  /** The window's preparation flow; this page shows the current project's and offers its actions. */
+  /** The window's preparation flow. The single page shows the current project's steps; split pages leave them to the setup result. */
   setup: ProjectSetup;
   /** Prepares the current project, the way the folder picker does. */
   onPrepare: () => void;
   onOpenSettings: () => void;
+  /** Opens this device's Gemini connection in Settings, from the project's Gemini worker access. */
+  onOpenGeminiDevice?: () => void;
   /** An existing-document integration started here (true) or its section went away (false). */
   onKeepRun?: (keep: boolean) => void;
   /**
@@ -1002,12 +1114,22 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
    * wiki panel, a document integration, an explorer) stays as it is while another of these pages is shown.
    */
   section?: ToolsSection;
-  /** Asks the shell to show the page that holds open work, such as the wiki panel opened from a preparation step. */
+  /** Whether the page is on screen. A page kept, hidden, behind another page for a run it started is not. */
+  shown?: boolean;
+  /** Asks the shell to show the page that holds open work, such as an open settings editor or wiki panel. */
   onShowSection?: (section: Exclude<ToolsSection, "all">) => void;
 }) {
   const { locale, t, loose } = useI18n();
   const split = section !== "all";
   const shows = (part: Exclude<ToolsSection, "all">) => !split || section === part;
+  // Project Settings' own reads (Jev approvals, Gemini worker access) start once that page is on screen, never from
+  // Wiki, Impact Map or a page kept hidden behind another one, and stay mounted afterwards so a pending change keeps
+  // its guard.
+  const settingsShown = shown && section === "tools";
+  const [toolsSeen, setToolsSeen] = useState(settingsShown);
+  if (settingsShown && !toolsSeen) setToolsSeen(true);
+  /** Check Again presses so far: each also has Project Settings' own summaries read their state again. */
+  const [recheck, setRecheck] = useState(0);
   const [tools, setTools] = useState<ToolsLoad>({ value: null, checking: true, error: null });
   const [announcement, setAnnouncement] = useState<Announcement>(null);
   const [saved, setSaved] = useState<{ projectId: string; tool: ProjectToolId; text: string } | null>(null);
@@ -1156,7 +1278,6 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
     setIndexRequest(0);
     setMoreOpen(true);
     setWikiFor(projectId);
-    if (split) onShowSection?.("wiki");
   };
 
   /** Brings the open editor or wiki panel into view and moves keyboard focus into it. */
@@ -1257,38 +1378,49 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
 
   return (
     <>
-    <div className="tools-part" data-part="preparation" hidden={!shows("tools")}>
-    <ProjectPreparation
-      setup={setup}
-      runs={mapRuns}
-      transport={transport}
-      projectId={projectId}
-      wikiOpen={wikiOpen}
-      onPrepare={onPrepare}
-      onOpenWiki={openWikiFromPrep}
-    />
-    </div>
+    {/* Split pages leave the preparation to its result page and the Wiki and Impact Map pages to their own work. */}
+    {split ? null : (
+      <div className="tools-part" data-part="preparation">
+      <ProjectPreparation
+        setup={setup}
+        runs={mapRuns}
+        transport={transport}
+        projectId={projectId}
+        wikiOpen={wikiOpen}
+        onPrepare={onPrepare}
+        onOpenWiki={openWikiFromPrep}
+      />
+      </div>
+    )}
     {split ? null : (
       <ProjectWikiImport key={projectId} transport={transport} projectId={projectId} ready={wikiReady} onWritten={() => void check(false)} onKeep={onKeepRun} />
     )}
     <section className="project-tools" ref={root} aria-labelledby="project-tools-title" data-tools-section={section}>
       <MoreTools split={split} open={moreOpen} onToggle={setMoreOpen} summary={t("More tools: wiki panel, settings, local index, Graphify and Jev")}>
       <div className="project-tools-head" hidden={!shows("tools")}>
-        <h2 id="project-tools-title">{t("This project's tools")}</h2>
+        {/* Split, the shell's title names the page and the crumb the project: this heading names the part for assistive technology. */}
+        <h2 id="project-tools-title" className={split ? "visually-hidden" : undefined}>
+          {split ? rich(t("Settings for {name}"), { name: <span translate="no">{projectName}</span> }) : t("This project's tools")}
+        </h2>
         {/* aria-disabled keeps keyboard focus on the button while a check runs. */}
         <button
           type="button"
           aria-disabled={tools.checking}
           onClick={() => {
-            if (!tools.checking) void check(true);
+            if (tools.checking) return;
+            void check(true);
+            // A grant changed elsewhere, such as with the OAH command line, shows once checked again.
+            setRecheck((count) => count + 1);
           }}
         >
           {t("Check Again")}
         </button>
       </div>
-      <p className="muted" hidden={!shows("tools")}>
-        {t("What this project has for its wiki, Impact Map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings changes, upgrades and copies are written only after you review the exact changes.")}
-      </p>
+      {split ? null : (
+        <p className="muted">
+          {t("What this project has for its wiki, Impact Map and Jev. Checking only reads the project: it changes nothing and starts nothing. Settings changes, upgrades and copies are written only after you review the exact changes.")}
+        </p>
+      )}
       <p className="visually-hidden" role="status">
         {announced}
       </p>
@@ -1338,6 +1470,19 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
         <div className="tool-cards" aria-busy={tools.checking}>
           {tools.value.tools.map((tool) => (
             <CardSlot key={tool.id} split={split} hidden={!shows(cardSection(tool.id))}>
+            {split && tool.id === "jev" ? (
+              <JevSettingsCard
+                tool={tool}
+                settings={settings}
+                saved={saved?.projectId === projectId && saved.tool === tool.id ? saved.text : null}
+                wikiOpen={wiki.open}
+                active={toolsSeen}
+                refresh={recheck}
+                transport={transport}
+                projectId={projectId}
+                onOpenSettings={onOpenSettings}
+              />
+            ) : (
             <ToolCard
               key={tool.id}
               tool={tool}
@@ -1378,11 +1523,20 @@ export function ProjectTools({ transport, projectId, revision, projectName, mapR
                 </>
               ) : null}
             </ToolCard>
+            )}
             </CardSlot>
           ))}
         </div>
       ) : tools.checking ? (
         <p className="muted">{t("Checking the project tools…")}</p>
+      ) : null}
+      {split ? (
+        // The project's own permission for Gemini, apart from this device's connection; it needs no tool status.
+        <div className="tools-part" data-part="gemini-access" hidden={!shows("tools")}>
+          {toolsSeen ? (
+            <BridgeWorkerAccess transport={transport} projectId={projectId} refresh={recheck} onOpenDevice={() => onOpenGeminiDevice?.()} />
+          ) : null}
+        </div>
       ) : null}
       {tools.value?.tools.some((tool) => tool.id === "impact-map" && ["ready", "map-found", "unknown"].includes(tool.state)) ? (
         <div className="tools-part" data-part="explorer" hidden={!shows("impact")}>

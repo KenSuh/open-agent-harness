@@ -21,18 +21,32 @@
 //!   the project, its root and the bytes the plan was made from. These two are the entry points the settings
 //!   preview and apply of the app and the CLI call.
 //!
-//! Known difference: the TOML parser reads TOML 1.1, which accepts a few forms (such as a newline inside an
-//! inline table) that v0.4.0's TOML 1.0 parser refused.
+//! [`SourceConfig`] exposes the source CLI's strict section reads. Both routes use TOML 1.0.
+//! Desktop keeps unknown keys as notices. The source CLI refuses the first one in file order.
 
+mod datetime;
+mod disk;
+mod edit;
+mod encode;
 mod error;
 mod file;
+#[cfg(test)]
+mod file_tests;
+mod impact;
+mod integer;
+mod merge;
 mod patch;
 mod project;
 mod save;
 pub(crate) use save::{apply_legacy_upgrade, plan_legacy_upgrade};
 mod settings;
+mod source;
+mod table;
 mod tools;
 mod value;
+#[cfg(test)]
+mod value_tests;
+mod write;
 
 pub use error::{ConfigError, Notice, codes, notice_codes};
 pub use file::{ConfigFile, Merged};
@@ -51,10 +65,16 @@ pub use settings::{
     AUTOMATION_LEVELS, AutoloadSettings, HistorySettings, SETTINGS_TABLES, SettingsValues, THEMES,
     UiSettings, UserSettings, WikiIndexDevice, save_settings,
 };
+pub use source::{SourceConfig, SourceLeaf, SourceValue};
 pub use tools::{
     DEFAULT_GRAPH_FILE, DEFAULT_WIKI_DIR, GraphifyTool, ImpactTool, JEV_PROVIDER, JevTool,
     KeptReason, MANAGED_TABLE, ManagedTools, Portable, ProjectTools, Setting, TOOL_KEYS,
     ToolsChange, ToolsKept, WikiIndexTool, WikiTool, managed_defaults, model_problem,
     portable_problem,
 };
-pub use value::{Datetime, DatetimeKind, Table, Value};
+pub use value::{Datetime, DatetimeKind, Value, WideInteger};
+
+/// The ordered TOML table used by the editor and Desktop readers.
+pub type Table = value::Table<Value>;
+/// Ordered source defaults can also hold None and tuples, which TOML cannot represent.
+pub type SourceTable = value::Table<SourceValue>;

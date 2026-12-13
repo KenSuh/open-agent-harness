@@ -1,7 +1,7 @@
 // 설정 읽기 시험: 기본값·BOM/CRLF·잘못된 바이트·알 수 없는 키 알림·v0.4.0 단계/엔진 해석 규칙을 확인하고, 읽기가 파일을 바꾸지 않는지 본다.
 use oah_core::config::{
-    AgentId, AgentSource, AssignmentSource, ConfigFile, Format, ProjectConfig, StageFormat, Table,
-    UserSettings, Value, codes, notice_codes,
+    AgentId, AgentSource, AssignmentSource, ConfigFile, Format, ProjectConfig, SourceConfig,
+    SourceTable, SourceValue, StageFormat, Table, UserSettings, Value, codes, notice_codes,
 };
 use std::fs;
 
@@ -423,4 +423,505 @@ fn user_settings_use_the_same_rules() {
         UserSettings::read(&path).unwrap_err().code(),
         codes::INVALID
     );
+}
+
+#[test]
+fn source_errors_stop_at_the_first_unknown_key_without_changing_desktop_notices() {
+    let project = Project::with("[models]\nunknown = true\nttl_hours = false\n");
+    let before = listing(project.dir.path());
+    let source = SourceConfig::load(project.dir.path()).unwrap();
+    let defaults = oah_core::config::models_defaults();
+    let error = source.section("models", &defaults.into()).unwrap_err();
+    assert_eq!(error.code(), codes::UNKNOWN_KEY);
+    assert!(error.message().contains("models.unknown"));
+    assert!(project.error().message().contains("models.ttl_hours"));
+    assert_eq!(listing(project.dir.path()), before);
+}
+
+#[test]
+fn a_source_read_has_a_distinct_location_for_missing_files_and_commits() {
+    let project = Project::empty();
+    let missing = SourceConfig::load(project.dir.path()).unwrap();
+    assert_eq!(missing.path(), None);
+    assert_eq!(missing.where_(), ".oah/config.toml");
+    assert!(!project.config().parent().unwrap().exists());
+    let empty = Project::with("");
+    let present = SourceConfig::load(empty.dir.path()).unwrap();
+    assert_eq!(present.path(), Some(empty.config().as_path()));
+    assert_eq!(present.file().source_bytes(), Some([].as_slice()));
+    let bytes = b"\xef\xbb\xbf[stages]\r\nreview = \"codex\"\r\n";
+    let source = SourceConfig::parse(bytes.to_vec(), Some(&project.config()), Some("rev")).unwrap();
+    assert_eq!(source.path(), Some(project.config().as_path()));
+    assert_eq!(source.where_(), "rev");
+    assert_eq!(source.file().source_bytes(), Some(bytes.as_slice()));
+    assert_eq!(source.sections().collect::<Vec<_>>(), ["stages"]);
+    let unnamed = SourceConfig::parse(Vec::new(), None, Some("")).unwrap();
+    assert_eq!(unnamed.where_(), "");
+    let bad = SourceConfig::parse(vec![0xff], None, Some("")).unwrap_err();
+    assert!(bad.message().starts_with(".oah/config.toml is not UTF-8"));
+}
+
+#[test]
+fn source_tables_have_one_recursive_representation_and_keep_default_order() {
+    let config =
+        SourceConfig::parse(b"[s.child]\nz = 2\na = 'new'\n".to_vec(), None, None).unwrap();
+    let mut child = Table::new();
+    child.insert("a", Value::from("old"));
+    child.insert("z", Value::from(1_i64));
+    let mut defaults = SourceTable::new();
+    defaults.insert("child", Value::Table(child.clone()).into());
+    let explicit = SourceValue::Table(child.into());
+    assert_eq!(defaults.get("child"), Some(&explicit));
+    let merged = config.section("s", &defaults).unwrap();
+    let Some(SourceValue::Table(table)) = merged.get("child") else {
+        panic!("expected one source table");
+    };
+    assert_eq!(table.keys().collect::<Vec<_>>(), ["a", "z"]);
+    assert_eq!(table.get("z"), Some(&Value::Integer(2).into()));
+    assert_eq!(defaults.get("child"), Some(&explicit));
+}
+
+#[test]
+fn source_defaults_and_results_are_independent_including_nested_null_and_tuple() {
+    let source = SourceConfig::parse(b"[x.nested]\na = 1\n".to_vec(), None, None).unwrap();
+    let mut nested = SourceTable::new();
+    nested.insert("a", SourceValue::None);
+    nested.insert("b", SourceValue::Tuple(vec![Value::from("b")]));
+    let mut defaults = SourceTable::new();
+    defaults.insert("nested", SourceValue::Table(nested));
+    let mut first = source.section("x", &defaults).unwrap();
+    let Some(SourceValue::Table(inner)) = first.get_mut("nested") else {
+        panic!("nested defaults must merge");
+    };
+    assert_eq!(inner.get("a"), Some(&Value::Integer(1).into()));
+    inner.remove("b");
+    assert_ne!(source.section("x", &defaults).unwrap(), first);
+    assert_eq!(source.section("missing", &defaults).unwrap(), defaults);
+}
+
+#[test]
+fn source_and_desktop_report_their_own_parser_offsets_and_messages() {
+    let bytes = b"\xef\xbb\xbfx=\xff".to_vec();
+    let source = SourceConfig::parse(bytes.clone(), None, None).unwrap_err();
+    let desktop = ConfigFile::from_bytes(Path::new(".oah/config.toml"), Some(bytes)).unwrap_err();
+    assert!(source.message().contains("byte 2"));
+    assert!(desktop.message().contains("byte 5"));
+    let project = Project::with("[broken");
+    let source = SourceConfig::load(project.dir.path()).unwrap_err();
+    assert!(source.message().contains("(at end of document)"));
+    assert!(project.error().message().contains("line 1, column 8"));
+}
+
+#[test]
+fn source_keeps_the_parser_diagnostic_outside_proven_translations() {
+    let path = Path::new(".oah/config.toml");
+    for (text, detail) in [
+        ("[a]\n[a]\n", "duplicate key `a` in document root"),
+        ("[a.]\n", "column 3: invalid table header"),
+        ("[[a]\n", "expected `.`, `]]`"),
+        ("[[a]]]\n", "expected newline, `#`"),
+        ("a = {b = 1 c = 2}\n", "expected `}`"),
+        ("a = 12:34:5\n", "invalid time"),
+        ("a = \"unfinished=\n", "invalid basic string"),
+    ] {
+        let bytes = text.as_bytes().to_vec();
+        let desktop = ConfigFile::from_bytes(path, Some(bytes.clone())).unwrap_err();
+        let source = SourceConfig::parse(bytes, Some(path), None).unwrap_err();
+        assert!(desktop.message().contains(detail), "{desktop}");
+        assert_eq!(source, desktop, "{text:?}");
+    }
+}
+
+#[test]
+fn source_time_spelling_does_not_change_desktop_or_saved_precision() {
+    let text = "a = 1979-05-27T00:32:00.999999999+00:00\n";
+    let bytes = text.as_bytes().to_vec();
+    let desktop = ConfigFile::from_bytes(Path::new("file.toml"), Some(bytes.clone())).unwrap();
+    let source = SourceConfig::parse(bytes, None, None).unwrap();
+    let Some(Value::Datetime(stamp)) = source.file().values().get("a") else {
+        panic!("expected an offset datetime");
+    };
+    assert_eq!(stamp.source_text(), "1979-05-27T00:32:00.999999Z");
+    assert_eq!(stamp.text(), "1979-05-27T00:32:00.999999999+00:00");
+    assert_eq!(source.file().values(), desktop.values());
+    assert_eq!(desktop.values().get("a").unwrap().to_toml(), stamp.text());
+    assert_eq!(source.file().source_bytes(), Some(text.as_bytes()));
+}
+
+#[test]
+fn a_space_before_an_incomplete_time_leaves_a_complete_date() {
+    let error = SourceConfig::parse(b"a = 1979-05-27 07:32\n".to_vec(), None, None).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("after a statement (at line 1, column 16)"),
+        "{error}"
+    );
+}
+
+#[test]
+fn source_read_reports_a_directory_in_place_of_the_file() {
+    let project = Project::empty();
+    fs::create_dir_all(project.config()).unwrap();
+    let error = SourceConfig::load(project.dir.path()).unwrap_err();
+    assert_eq!(error.code(), codes::INVALID);
+    assert!(
+        error
+            .message()
+            .starts_with(&format!("{} cannot be read (", project.config().display()))
+    );
+    assert!(!error.message().contains("os error"));
+    assert!(project.config().is_dir());
+}
+
+#[test]
+fn source_datetime_refusals_use_the_first_token_and_its_container() {
+    let statement = "Expected newline or end of document after a statement";
+    let date = "Invalid date or datetime";
+    for (text, reason, line, column) in [
+        ("a = 23:59:60", statement, 1, 7),
+        ("a = 1979-05-27T23:59:60Z", statement, 1, 15),
+        ("a = 1979-05-27T07:32:60", statement, 1, 15),
+        ("a = 1979-05-27T07:32:60+01:00", statement, 1, 15),
+        ("a = 0000-01-01", date, 1, 5),
+        ("a = 0000-01-01T00:00:00", date, 1, 5),
+        ("d = 09:59:60.000", statement, 1, 6),
+        ("d = 1979-05-27 23:59:60", statement, 1, 16),
+        ("x = [23:59:60, 0000-01-01]", "Unclosed array", 1, 8),
+        (
+            "d = { when = 1979-05-27t23:59:60Z }",
+            "Unclosed inline table",
+            1,
+            24,
+        ),
+        ("k = [{x = [0000-03-04T01:23:45+01:00]}]", date, 1, 12),
+        ("a.x = 1\nb = 23:59:60\na.y = 0000-01-01", statement, 2, 7),
+        (
+            "[[people]]\r\n\"한\" = [\"23:59:60\", {x = 23:59:60}]",
+            "Unclosed inline table",
+            2,
+            27,
+        ),
+    ] {
+        let data = text.as_bytes().to_vec();
+        ConfigFile::from_bytes(Path::new("desktop"), Some(data.clone())).unwrap();
+        let error = SourceConfig::parse(data, None, Some("revision")).unwrap_err();
+        assert_eq!(error.code(), codes::INVALID);
+        assert_eq!(
+            error.message(),
+            format!(
+                "revision is not valid TOML ({reason} (at line {line}, column {column})); fix the syntax or remove the file to use the defaults"
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn source_does_not_move_an_initial_comma_or_skip_a_prior_date_error() {
+    for (text, expected) in [
+        (
+            "d = {x = 12:34",
+            "Unclosed inline table (at line 1, column 12)",
+        ),
+        (
+            "d = 0000-01-01 09:23",
+            "Invalid date or datetime (at line 1, column 5)",
+        ),
+        (
+            "x = {d = 23:59:60, z = \"this, too",
+            "Unclosed inline table (at line 1, column 12)",
+        ),
+        (
+            "a = {,}",
+            "Invalid initial character for a key part (at line 1, column 6)",
+        ),
+        (
+            "a = { , }",
+            "Invalid initial character for a key part (at line 1, column 7)",
+        ),
+        (
+            "a = {b = 1,}",
+            "Invalid initial character for a key part (at line 1, column 12)",
+        ),
+        (
+            "d = 0000-01-01\n[broken",
+            "Invalid date or datetime (at line 1, column 5)",
+        ),
+        (
+            "wide=1180591620717411303424\nd=0000-01-01\nx=1e400 y",
+            "Invalid date or datetime (at line 2, column 3)",
+        ),
+        (
+            "x = [0000-01-01, nope]",
+            "Invalid date or datetime (at line 1, column 6)",
+        ),
+        (
+            "x = {a = 23:59:60, b = }",
+            "Unclosed inline table (at line 1, column 12)",
+        ),
+        (
+            "x = \nzero = 0000-01-01",
+            "Invalid value (at line 1, column 5)",
+        ),
+    ] {
+        let error = SourceConfig::parse(text.as_bytes().to_vec(), None, None).unwrap_err();
+        assert_eq!(error.code(), codes::INVALID);
+        assert!(error.message().contains(expected), "{text:?}: {error}");
+    }
+}
+
+#[test]
+fn source_rounds_overflowing_floats_without_changing_input_bytes_or_desktop() {
+    let text = "a = [1e400, +1_0e3_99, -1e400, 1.8e308]\ns = '1e400'\n";
+    let data = text.as_bytes().to_vec();
+    let desktop = ConfigFile::from_bytes(Path::new("desktop"), Some(data.clone())).unwrap_err();
+    assert!(desktop.message().contains("invalid floating-point number"));
+    let source = SourceConfig::parse(data, None, None).unwrap();
+    assert_eq!(source.file().text(), text);
+    assert_eq!(source.file().source_bytes(), Some(text.as_bytes()));
+    assert_eq!(source.file().values().get("s"), Some(&Value::from("1e400")));
+    let inf = Value::Float(f64::INFINITY);
+    assert_eq!(
+        source.file().values().get("a"),
+        Some(&Value::Array(vec![
+            inf.clone(),
+            inf.clone(),
+            Value::Float(f64::NEG_INFINITY),
+            inf
+        ]))
+    );
+    for malformed in [
+        "a = 1e400_",
+        "a = 01e400",
+        "a = .1e409",
+        "a = 1e400e1",
+        "a = 1e400x y",
+    ] {
+        let error = SourceConfig::parse(malformed.as_bytes().to_vec(), None, None).unwrap_err();
+        assert_eq!(error.code(), codes::INVALID, "{malformed}");
+    }
+}
+
+#[test]
+fn wide_integers_preserve_section_selection_and_first_merge_failure() {
+    let mut defaults = SourceTable::new();
+    defaults.insert("x", Value::from(1i64).into());
+    let project = Project::with("[other]\nseed=18446744073709551615\n[s]\nx=2\n");
+    let source = SourceConfig::load(project.dir.path()).unwrap();
+    assert_eq!(
+        source.section("s", &defaults).unwrap().get("x"),
+        Some(&Value::from(2i64).into())
+    );
+    let text = "[s]\nzz=9223372036854775808\nx='bad'\n";
+    let source = SourceConfig::parse(text.as_bytes().to_vec(), None, None).unwrap();
+    let error = source.section("s", &defaults).unwrap_err();
+    assert_eq!(error.code(), codes::UNKNOWN_KEY);
+    assert!(error.message().contains("s.zz"));
+}
+
+#[test]
+fn wide_integers_keep_their_identity_across_defaults_and_radices() {
+    for (text, decimal) in [
+        ("a = 9223372036854775808\n", "9223372036854775808"),
+        ("a = -9223372036854775809\n", "-9223372036854775809"),
+        ("a = 0x8000000000000000\n", "9223372036854775808"),
+    ] {
+        let bytes = text.as_bytes().to_vec();
+        let desktop =
+            ConfigFile::from_bytes(Path::new("config.toml"), Some(bytes.clone())).unwrap();
+        let source = SourceConfig::parse(bytes, None, None).unwrap();
+        assert_eq!(source.file().values(), desktop.values());
+        let Some(Value::WideInteger(number)) = desktop.values().get("a") else {
+            panic!("lost integer in {text}");
+        };
+        assert_eq!(number.get().to_string(), decimal);
+    }
+    let text = "[s]\nlo=-9223372036854775808\nhi=9223372036854775807\n\
+                x=+9_223_372_036_854_775_808\ny=0x8000_0000_0000_0000\nz=-9223372036854775809\n";
+    let source = SourceConfig::parse(text.as_bytes().to_vec(), None, None).unwrap();
+    let raw = source.file().values().get("s").unwrap().as_table().unwrap();
+    assert_eq!(raw.get("lo").unwrap().as_integer(), Some(i64::MIN));
+    assert_eq!(raw.get("hi").unwrap().as_integer(), Some(i64::MAX));
+    let x = raw.get("x").unwrap();
+    assert_eq!(x.type_word(), "an integer");
+    assert_eq!(x.as_integer(), None);
+    assert_eq!(x, raw.get("y").unwrap());
+    assert_ne!(x, raw.get("z").unwrap());
+    let mut defaults = SourceTable::new();
+    for key in ["lo", "hi", "x", "z"] {
+        defaults.insert(key, Value::from(0i64).into());
+    }
+    defaults.insert("y", SourceValue::None);
+    assert_eq!(source.section("s", &defaults).unwrap(), raw.clone().into());
+    defaults.insert("x", Value::from("text").into());
+    let error = source.section("s", &defaults).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("s.x must be a string, not an integer")
+    );
+}
+
+#[test]
+fn wide_integer_float_defaults_round_to_even_and_refuse_overflow_at_merge() {
+    let mut defaults = SourceTable::new();
+    defaults.insert("x", Value::from(0.0).into());
+    for (number, bits) in [
+        ("9223372036854776832", 0x43e0_0000_0000_0000),
+        ("9223372036854776833", 0x43e0_0000_0000_0001),
+        ("9223372036854778880", 0x43e0_0000_0000_0002),
+        ("-9223372036854778880", 0xc3e0_0000_0000_0002),
+    ] {
+        let text = format!("[s]\nx={number}");
+        let source = SourceConfig::parse(text.into_bytes(), None, None).unwrap();
+        assert_eq!(
+            source.section("s", &defaults).unwrap().get("x"),
+            Some(&Value::Float(f64::from_bits(bits)).into())
+        );
+    }
+    let text = format!("[s]\nx=0x{}b{}", "f".repeat(13), "f".repeat(242));
+    let source = SourceConfig::parse(text.into_bytes(), None, None).unwrap();
+    assert_eq!(
+        source.section("s", &defaults).unwrap().get("x"),
+        Some(&Value::Float(f64::MAX).into())
+    );
+    let text = format!("[s]\nx=0x{}c{}\nzz=1", "f".repeat(13), "0".repeat(242));
+    let source = SourceConfig::parse(text.into_bytes(), None, None).unwrap();
+    let error = source.section("s", &defaults).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("int too large to convert to float")
+    );
+}
+
+#[test]
+fn wide_integer_spans_distinguish_real_zero_and_reordered_dotted_keys() {
+    let text = "\u{feff}9223372036854775808.k=0x00000000000000000\r\n\
+                s=9223372036854775808 # -9223372036854775809\r\n\
+                9223372036854775808.n=-9223372036854775809\r\n\
+                [[batch]]\r\nv=[0x00000000000000000, {n=0x8000000000000000}]\r\n\
+                q=\"\"\"9223372036854775808\nn=0x8000000000000000\"\"\"\r\n\
+                d=1979-05-27 07:32:00.9223372036854775808Z\r\n\
+                [[batch]]\r\nv=[9223372036854775808.0, 0b1_000000000000000000000000000000000000000000000000000000000000000]";
+    let source = SourceConfig::parse(text.as_bytes().to_vec(), None, None).unwrap();
+    assert_eq!(source.file().source_bytes(), Some(text.as_bytes()));
+    let values = source.file().values();
+    assert_eq!(
+        values.get_path(&["9223372036854775808", "k"]),
+        Some(&Value::Integer(0))
+    );
+    assert_eq!(
+        values
+            .get_path(&["9223372036854775808", "n"])
+            .unwrap()
+            .to_toml(),
+        "-9223372036854775809"
+    );
+    let batch = values.get("batch").unwrap().as_array().unwrap();
+    let first = batch[0].as_table().unwrap();
+    let mixed = first.get("v").unwrap().as_array().unwrap();
+    assert_eq!(mixed[0], Value::Integer(0));
+    assert_eq!(mixed[1].as_table().unwrap().get("n"), values.get("s"));
+    assert_eq!(
+        first.get("q").unwrap().as_str(),
+        Some("9223372036854775808\nn=0x8000000000000000")
+    );
+    assert_eq!(
+        first.get("d").unwrap().to_toml(),
+        "1979-05-27T07:32:00.922337203Z"
+    );
+    let second = batch[1]
+        .as_table()
+        .unwrap()
+        .get("v")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(second[0], Value::Float(2f64.powi(63)));
+    assert_eq!(Some(&second[1]), values.get("s"));
+}
+
+#[test]
+fn wide_integer_neighbors_do_not_extend_toml_grammar_or_shift_diagnostics() {
+    for invalid in [
+        "09223372036854775808",
+        "9223372036854775808_",
+        "9223__372036854775808",
+        "+0x8000000000000000",
+        "-0b1111111111111111111111111111111111111111111111111111111111111111",
+        "0x_8000000000000000",
+        "0o20000000000000000000008",
+        "0X8000000000000000",
+        "9223372036854775808e",
+        "9223372036854775808.0_",
+        "9223372036854775808x",
+        "9223372036854775808 2",
+        "{n=9223372036854775808,}",
+        "'unterminated",
+    ] {
+        let text = format!("n=[9223372036854775808, {invalid}]\n");
+        let data = text.into_bytes();
+        let source = SourceConfig::parse(data.clone(), None, None).unwrap_err();
+        let desktop = ConfigFile::from_bytes(Path::new("t"), Some(data)).unwrap_err();
+        assert_eq!(source.code(), codes::INVALID, "{invalid}");
+        assert_eq!(desktop.code(), codes::INVALID, "{invalid}");
+    }
+    let text = "x=['한', 9223372036854775808, {k = 1, }]\r\n";
+    let col = text.split_once('}').unwrap().0.chars().count() + 1;
+    let error = SourceConfig::parse(text.as_bytes().to_vec(), None, None).unwrap_err();
+    assert!(
+        error.message().contains(&format!("line 1, column {col}")),
+        "{error}"
+    );
+}
+
+#[test]
+fn wide_integers_report_the_separated_trailer_in_both_readers() {
+    let path = Path::new(".oah/config.toml");
+    for (text, detail) in [
+        (
+            "x=1180591620717411303424 y",
+            "line 1, column 26: expected newline, `#`",
+        ),
+        (
+            "x=+1180591620717411303424\ty",
+            "line 1, column 27: expected newline, `#`",
+        ),
+        (
+            "x=[-1180591620717411303424\t1]",
+            "line 1, column 28: invalid array\nexpected `]`",
+        ),
+        (
+            "[other]\nx=0x8000000000000000 1979-05-27\n[s]\nx=1",
+            "line 2, column 22: expected newline, `#`",
+        ),
+    ] {
+        let bytes = text.as_bytes().to_vec();
+        let source = SourceConfig::parse(bytes.clone(), Some(path), None).unwrap_err();
+        let desktop = ConfigFile::from_bytes(path, Some(bytes)).unwrap_err();
+        assert_eq!(source.code(), codes::INVALID, "{text:?}");
+        assert!(source.message().contains(detail), "{text:?}: {source}");
+        assert_eq!(source, desktop, "{text:?}");
+    }
+}
+
+#[test]
+fn wide_business_counts_are_refused_instead_of_becoming_defaults() {
+    for (table, key) in [
+        ("autoload", "budget_ms"),
+        ("autoload", "max_skills"),
+        ("history", "retention_days"),
+        ("wiki_index", "ollama_port"),
+    ] {
+        let project = Project::with(&format!("[{table}]\n{key}=9223372036854775808"));
+        let error = UserSettings::read(&project.config()).unwrap_err();
+        assert!(
+            error.message().contains(&format!("{table}.{key}")),
+            "{error}"
+        );
+    }
+    let error = Project::with("[skills]\nupdate_interval_days=-9223372036854775809").error();
+    assert!(error.message().contains("skills.update_interval_days"));
 }

@@ -455,7 +455,7 @@ describe("Korean screens leave no English sentence in the flows they cover", () 
   it("Project Tools: the cards, the wiki panel and its search, the local index, each settings editor, the map and Jev", async () => {
     await korean({ opened: true });
     await page("project-tools");
-    expect(title()).toBe("프로젝트 도구");
+    expect(title()).toBe("프로젝트 설정");
     expect(Array.from(document.querySelectorAll(".tool-card h3")).map((node) => node.textContent))
       .toEqual(["프로젝트 위키", "영향 지도", "Jev"]);
     expect(leftInEnglish(content()), "cards").toEqual([]);

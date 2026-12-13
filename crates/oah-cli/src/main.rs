@@ -1,5 +1,6 @@
 // oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
 mod cmd;
+mod source_compat;
 
 use clap::{Arg, ArgAction, Command};
 use std::process::ExitCode;
@@ -29,6 +30,9 @@ fn cli() -> Command {
 }
 
 fn main() -> ExitCode {
+    if let Some(status) = source_compat::dispatch() {
+        return status;
+    }
     let matches = match cli().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => {

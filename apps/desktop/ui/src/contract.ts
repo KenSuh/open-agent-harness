@@ -36,6 +36,22 @@ export interface AppInfoDto {
   notices: NoticeDto[];
 }
 
+/** Whether a regular terminal of this user can run the app's bundled `oah` CLI. */
+export type CliPathState = "not-installed" | "installed" | "needs-shell-setup" | "conflict" | "unavailable";
+
+/**
+ * The answer of `cli_path_status` (reads only) and `cli_path_install` (the one explicit registration). Both take
+ * `{ req: {} }`; nothing the caller holds is sent. Operational failures are an `ErrorDto`, never a state.
+ */
+export interface CliPathStatusDto {
+  state: CliPathState;
+  /**
+   * `installed` and `needs-shell-setup`: the registered executable. `conflict`: the conflicting executable or
+   * target when core knows it. Otherwise `null`.
+   */
+  path: string | null;
+}
+
 export type ProjectKind = "git" | "folder";
 export type ProjectConfigState =
   | { state: "missing" }

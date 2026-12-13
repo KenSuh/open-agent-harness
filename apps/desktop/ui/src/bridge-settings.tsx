@@ -1,22 +1,19 @@
-// 한국어: Bridge on Gemini 기기 설정 카드 — 기본값은 꺼짐이며, 스위치로 바로 켜고 끄고 켜면 Chrome 설정 단계를 이어 가며 실패하면 입력을 보존한다. 열린 프로젝트의 워커 접근은 명시적으로 누를 때만 바꾼다.
+// 한국어: Bridge on Gemini 기기 설정 카드 — 기본값은 꺼짐이며, 스위치로 바로 켜고 끄고 켜면 Chrome 설정 단계를 이어 가며 실패하면 입력을 보존한다. 프로젝트별 워커 접근은 프로젝트 설정 화면에 있다.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import type { ErrorDto, ProjectDto } from "./contract";
+import type { ErrorDto } from "./contract";
 import {
   isAbsoluteLocalPath,
   parseBridgeSettings,
   parseBridgeSetup,
-  parseBridgeWorkerAccess,
   type BridgeSetReq,
   type BridgeSettingsDto,
   type BridgeSetupAction,
   type BridgeSetupPhase,
-  type BridgeWorkerAccessAction,
-  type BridgeWorkerAccessDto,
 } from "./bridgeContract";
-import { CoreText, rich, useT, type MessageId } from "./i18n";
+import { CoreText, useT, type MessageId } from "./i18n";
 import { toErrorDto, type Transport } from "./transport/types";
 
-/** What turning it on means, shown whether it is on or off, so nobody turns it on without reading it. */
+/** What turning it on means in full, one press away under Details; the short version stays beside the switch. */
 const NOTES: readonly MessageId[] = [
   "When it is on, interactive agent sessions can send eligible text to Gemini when it helps, without a separate request each time.",
   "Background workers in approved projects can use the bridge when started through OAH. Gemini receives question text and returns advice.",
@@ -224,7 +221,10 @@ function phaseAction(phase: BridgeSetupPhase | null, found: BridgeSetupAction | 
   }
 }
 
-export function BridgeSettings({ transport, project = null }: { transport: Transport; project?: ProjectDto | null }) {
+/** The title's ID, so Project Settings' link to this device's connection lands on this card. */
+export const BRIDGE_SETTINGS_TITLE_ID = "bridge-settings-title";
+
+export function BridgeSettings({ transport }: { transport: Transport }) {
   const t = useT();
   const ids = useId();
   const [saved, setSaved] = useState<BridgeSettingsDto | null>(null);
@@ -408,8 +408,9 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
 
   const setupStep = setup.error ? { action: setup.last, label: "Try this step again" as MessageId } : phaseAction(setup.phase, setup.found);
 
-  const titleId = `${ids}-title`;
+  const titleId = BRIDGE_SETTINGS_TITLE_ID;
   const switchId = `${ids}-switch`;
+  const consentId = `${ids}-consent`;
   const pathId = `${ids}-checkout`;
   const pathHelpId = `${ids}-checkout-help`;
   const notesId = `${ids}-notes`;
@@ -418,23 +419,13 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
 
   return (
     <section className="tool-settings bridge-settings" aria-labelledby={titleId} aria-busy={busy !== null}>
-      <div>
-        <h2 id={titleId}>{t("Bridge on Gemini")}</h2>
-        <p className="muted">{t("One setting for this whole device, shared with the OAH command line. It is off until you turn it on.")}</p>
-      </div>
+      <h2 id={titleId}>{t("Bridge on Gemini")}</h2>
       <p className="bridge-state" data-bridge-state={saved ? (saved.enabled ? "on" : "off") : "unknown"}>
         <strong>
           {saved
             ? t(saved.enabled ? "On for this device" : "Off for this device")
             : busy === "load" ? t("Reading the device setting…") : t("Setting status unavailable")}
         </strong>
-        {saved?.enabled ? (
-          saved.checkout ? (
-            <> <span className="muted">{t("Checkout folder:")} <code translate="no">{saved.checkout}</code></span></>
-          ) : (
-            <> <span className="muted">{t("Uses a compatible copy OAH finds on this device.")}</span></>
-          )
-        ) : null}
       </p>
       {loadError ? (
         <div className="error-box" role="alert">
@@ -445,18 +436,19 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
           </div>
         </div>
       ) : null}
-      <ul className="bridge-notes" id={notesId}>
-        {NOTES.map((note) => <li key={note}>{t(note)}</li>)}
-      </ul>
       <form className="tool-field bridge-form" onSubmit={(event) => void submit(event)} noValidate>
         <label className="bridge-switch" htmlFor={switchId}>
           <input id={switchId} type="checkbox" role="switch" checked={draftOn} disabled={locked}
-            aria-describedby={notesId} onChange={(event) => toggle(event.currentTarget.checked)} />
+            aria-describedby={consentId} onChange={(event) => toggle(event.currentTarget.checked)} />
           <span>{t("Use Bridge on Gemini on this device")}</span>
         </label>
+        {/* What turning it on lets agents do, beside the switch and the Connect button that turn it on. */}
+        <p className="muted bridge-consent" id={consentId}>
+          {t("When on, agent sessions on this device can send question text to Gemini without asking each time. OAH may download and verify the official adapter first.")}
+        </p>
         {saved !== null && !saved.enabled && !draftOn ? (
           <div className="bridge-connect">
-            <button type="button" className="btn btn-primary" data-bridge-connect disabled={locked} onClick={() => toggle(true)}>
+            <button type="button" className="btn btn-primary" data-bridge-connect disabled={locked} aria-describedby={consentId} onClick={() => toggle(true)}>
               {t("Connect Bridge on Gemini")}
             </button>
             <p className="muted">{t("OAH then prepares Chrome. You sign in to Google and choose Allow in Chrome yourself; OAH never sees either.")}</p>
@@ -542,7 +534,20 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
           ) : null}
         </div>
       ) : null}
-      <BridgeWorkerAccess transport={transport} projectId={project?.id ?? null} />
+      <details className="tool-more" data-more="bridge">
+        <summary>{t("Details")}</summary>
+        <p className="muted">{t("One setting for this whole device, shared with the OAH command line. It is off until you turn it on.")}</p>
+        {saved?.enabled ? (
+          <p className="muted bridge-checkout-line">
+            {saved.checkout
+              ? <>{t("Checkout folder:")} <code translate="no">{saved.checkout}</code></>
+              : t("Uses a compatible copy OAH finds on this device.")}
+          </p>
+        ) : null}
+        <ul className="bridge-notes" id={notesId}>
+          {NOTES.map((note) => <li key={note}>{t(note)}</li>)}
+        </ul>
+      </details>
       <div ref={feedbackRef} tabIndex={-1} role="status" className="tool-settings-feedback bridge-feedback" data-tone={feedback.tone}>
         {feedback.message ? <span>{t(feedback.message)}</span> : null}
         {feedback.error ? (
@@ -553,129 +558,5 @@ export function BridgeSettings({ transport, project = null }: { transport: Trans
         ) : null}
       </div>
     </section>
-  );
-}
-
-const ACCESS_UNREADABLE: ErrorDto = {
-  code: "UI_BRIDGE_WORKER_ACCESS_REPLY_INVALID",
-  message: "OAH could not read this project's Bridge access.",
-  hint: null,
-};
-
-interface AccessView {
-  /** The opaque project ID the request named; a view for another project is never shown. */
-  readonly projectId: string;
-  readonly status: BridgeWorkerAccessDto | null;
-  readonly busy: BridgeWorkerAccessAction | null;
-  readonly error: ErrorDto | null;
-  /** An allow or revoke answered with the other state. */
-  readonly differs: boolean;
-}
-
-/**
- * Whether agents OAH launches in the open project may use the bridge. Opening the card or another project only reads
- * the status; access changes only when the person presses Allow or Revoke. An answer for an earlier project, or one
- * that lands after a newer request, changes nothing.
- */
-function BridgeWorkerAccess({ transport, projectId }: { transport: Transport; projectId: string | null }) {
-  const t = useT();
-  const ids = useId();
-  const [view, setView] = useState<AccessView | null>(null);
-  const ticket = useRef(0);
-
-  const ask = useCallback(async (id: string, action: BridgeWorkerAccessAction) => {
-    const step = ++ticket.current;
-    setView((view) => ({ projectId: id, status: view?.projectId === id ? view.status : null, busy: action, error: null, differs: false }));
-    try {
-      const reply = parseBridgeWorkerAccess(await transport.bridgeWorkerAccess({ project_id: id, action }));
-      if (step !== ticket.current) return;
-      if (!reply) throw ACCESS_UNREADABLE;
-      setView({ projectId: id, status: reply, busy: null, error: null, differs: action !== "status" && reply.allowed !== (action === "allow") });
-    } catch (error) {
-      if (step !== ticket.current) return;
-      setView((view) => ({ projectId: id, status: view?.projectId === id ? view.status : null, busy: null, error: toErrorDto(error), differs: false }));
-    }
-  }, [transport]);
-
-  useEffect(() => {
-    if (projectId === null) {
-      ticket.current += 1;
-      setView(null);
-      return;
-    }
-    // Looking only: the status read never allows or revokes anything.
-    void ask(projectId, "status");
-    return () => {
-      ticket.current += 1;
-    };
-  }, [ask, projectId]);
-
-  const titleId = `${ids}-worker-title`;
-  const current = view !== null && view.projectId === projectId ? view : null;
-  const status = current?.status ?? null;
-  const busy = current?.busy ?? null;
-
-  return (
-    <div className="bridge-worker-access" role="group" aria-labelledby={titleId} aria-busy={busy !== null}
-      data-worker-access={projectId === null ? "no-project" : status ? (status.allowed ? "allowed" : "not-allowed") : "unknown"}>
-      <h3 id={titleId}>{t("Agents OAH launches in this project")}</h3>
-      {projectId === null ? (
-        <p className="muted">{t("Open a project to choose whether agents OAH launches in it may use Bridge on Gemini.")}</p>
-      ) : (
-        <>
-          <p className="muted">
-            {t("This grant lets agents that OAH launches in this project use Bridge on Gemini. It is separate from the device setting above. No project has it until you allow it, here or with the OAH command line.")}
-          </p>
-          <p className="muted">
-            {rich(t("After setting up Chrome, you can also run {command} from the project folder."), {
-              command: <code translate="no">oah bridge run agy</code>,
-            })}
-          </p>
-          <p role="status" className="bridge-worker-state">
-            {busy === "status" && !status
-              ? t("Reading this project’s access…")
-              : busy === "allow"
-                ? t("Allowing agents in this project…")
-                : busy === "revoke"
-                  ? t("Revoking access for agents in this project…")
-                  : status
-                    ? t(status.allowed
-                      ? "Allowed: this project has the grant. Agents use Bridge on Gemini only while it is on for this device and the session was launched by OAH."
-                      : "Not allowed: agents OAH launches in this project cannot use Bridge on Gemini.")
-                    : current?.error ? t("This project’s access is unknown.") : null}
-          </p>
-          {status ? (
-            <p className="muted bridge-worker-root">
-              {t("Project folder:")} <code translate="no">{status.root}</code>
-              {status.launcher ? <> {t("Launcher:")} <code translate="no">{status.launcher}</code></> : null}
-            </p>
-          ) : null}
-          {current?.differs ? (
-            <p className="bridge-worker-differs" role="alert">{t("The saved access differs from the one you chose. The status above shows what is saved.")}</p>
-          ) : null}
-          {current?.error ? (
-            <div className="error-box" role="alert">
-              <strong translate="no">{current.error.code}</strong> <CoreText text={current.error.message} />
-              {current.error.hint ? <span className="muted"> <CoreText text={current.error.hint} /></span> : null}
-            </div>
-          ) : null}
-          <div className="tool-actions">
-            {status ? (
-              status.allowed ? (
-                <button type="button" data-worker-access-action="revoke" disabled={busy !== null}
-                  onClick={() => void ask(projectId, "revoke")}>{t("Revoke for this project")}</button>
-              ) : (
-                <button type="button" data-worker-access-action="allow" disabled={busy !== null}
-                  onClick={() => void ask(projectId, "allow")}>{t("Allow for this project")}</button>
-              )
-            ) : null}
-            {current?.error ? (
-              <button type="button" data-worker-access-action="status" disabled={busy !== null}
-                onClick={() => void ask(projectId, "status")}>{t("Check this project again")}</button>
-            ) : null}
-          </div>
-        </>
-      )}
-    </div>
   );
 }

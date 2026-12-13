@@ -40,19 +40,27 @@ function heldMaps(t: FakeTransport) {
   return { runs, done };
 }
 
+/** A step on the preparation's one page: the setup result that the title bar status opens. */
 function step(id: "wiki" | "impact-map"): HTMLElement {
-  const found = document.querySelector<HTMLElement>(`.prep-step[data-step="${id}"]`);
+  const found = document.querySelector<HTMLElement>(`.prep-ledger [data-step="${id}"]`);
   if (!found) throw new Error(`no step ${id}`);
   return found;
 }
-const status = (id: "wiki" | "impact-map") => step(id).querySelector(".prep-step-status")?.textContent;
-const detail = (id: "wiki" | "impact-map") => step(id).querySelector(".prep-step-detail")?.textContent;
+const status = (id: "wiki" | "impact-map") => step(id).querySelector(".seal")?.textContent;
+const detail = (id: "wiki" | "impact-map") => step(id).querySelector(".what > p")?.textContent;
 const titlebar = () => document.querySelector(".prep-status")?.textContent ?? null;
 const pageTitle = () => document.querySelector("h1")?.textContent;
 
 async function openApp(t: FakeTransport) {
   await mount(<App transport={t} />);
   return t;
+}
+
+/** Opens the preparation's page from the title bar status. */
+async function openPreparation() {
+  const status = document.querySelector<HTMLElement>(".prep-status");
+  if (!status) throw new Error("no title bar preparation status");
+  await click(status);
 }
 
 describe("Project preparation (standalone test transport)", () => {
@@ -79,16 +87,16 @@ describe("Project preparation (standalone test transport)", () => {
     expect(titlebar()).toBe("✓Prepared");
     // Opening a project with none open leads into its first setup; the title bar status opens the preparation result.
     expect(pageTitle()).toBe("First setup");
-    await click(document.querySelector<HTMLElement>(".prep-status")!);
+    await openPreparation();
     expect(document.querySelector('[data-setup-step="result"]')).not.toBeNull();
-    expect(document.querySelector('.prep-ledger [data-step="wiki"] .seal')?.textContent).toBe("Complete");
-    expect(document.querySelector('.prep-ledger [data-step="impact-map"] .seal')?.textContent).toBe("Complete");
-    await click(button("Project Tools"));
-    expect(pageTitle()).toBe("Project Tools");
     expect(status("wiki")).toBe("Complete");
     expect(detail("wiki")).toBe("Added 4 missing standard files. Existing notes were not changed.");
     expect(status("impact-map")).toBe("Complete");
     expect(detail("impact-map")).toBe("The Impact Map was built for this checkout.");
+    // Project Tools keeps the project's settings; the preparation is not repeated there.
+    await click(button("Project Settings"));
+    expect(pageTitle()).toBe("Project Settings");
+    expect(document.querySelector(".project-prep")).toBeNull();
     // Nothing optional ran: no index, Graphify or Jev action (the result only reads Jev's status), and no second map run.
     expect(t.wikiIndexRequests).toEqual([]);
     expect(t.jevRequests.filter((request) => request.input.kind !== "status")).toEqual([]);
@@ -103,7 +111,7 @@ describe("Project preparation (standalone test transport)", () => {
     await click(projectButton());
     expect(autoCalls(t)).toEqual(["project_wiki_overview", "start_impact_map"]);
     await emit(() => maps.done(0, false));
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(detail("wiki")).toBe("The wiki has every standard file. Nothing was written.");
     expect(detail("impact-map")).toBe("The Impact Map was already current. Nothing was rebuilt.");
     expect(t.wikiPlanRequests).toEqual([]);
@@ -117,16 +125,17 @@ describe("Project preparation (standalone test transport)", () => {
     t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
     heldMaps(t);
     await openApp(t);
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     await click(button("Check Again"));
     await emit(() => t.emitScan({ scope: "all", keys: [] }));
     await click(button("Team Workflow"));
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     t.override.projectOpenDialog = async () => null;
     await click(projectButton());
     // The restore and the import only read the wiki; nothing of the preparation writes or builds.
     expect(autoCalls(t).filter((call) => call !== "project_wiki_overview")).toEqual([]);
     expect(titlebar()).toBe("○Not prepared yet");
+    await openPreparation();
     expect(status("wiki")).toBe("Waiting");
     expect(detail("wiki")).toBe("This project has not been prepared yet. Nothing was written.");
     // An explicit Prepare is the other way to start it, and the first-project setup path is unchanged.
@@ -144,7 +153,7 @@ describe("Project preparation (standalone test transport)", () => {
     await openApp(t);
     await click(projectButton());
     await emit(() => t.emitScan({ scope: "config", keys: [] }));
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     await click(button("Settings"));
     await click(projectButton()); // the same project again while it runs
     // The restore at start read the wiki once; the pick then prepared it.
@@ -152,7 +161,7 @@ describe("Project preparation (standalone test transport)", () => {
     await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }));
     await emit(() => maps.done(0));
     await emit(() => t.emitScan({ scope: "all", keys: [] }));
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     expect(autoCalls(t)).toEqual(["project_wiki_overview", "project_wiki_overview", "project_wiki_plan", "start_project_wiki_apply", "start_impact_map"]);
   });
 
@@ -164,15 +173,16 @@ describe("Project preparation (standalone test transport)", () => {
     await openApp(t);
     await click(projectButton());
     expect(autoCalls(t)).toEqual(["project_wiki_overview"]);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("wiki")).toBe("Needs attention");
     expect(detail("wiki")).toBe("More than one folder looks like the wiki. Choose one in the wiki panel.");
     expect(status("impact-map")).toBe("Waiting");
     expect(detail("impact-map")).toBe("Waits until the wiki step is resolved.");
     expect(titlebar()).toBe("!Needs attention");
     await click(button("Open the Wiki Panel"));
-    // The wiki panel lives on the Wiki page, which opens with it.
+    // The step leads to the Wiki page, whose own button opens the wiki panel.
     expect(document.querySelector("h1")?.textContent).toBe("Wiki");
+    await click(document.getElementById("project-wiki-open")!);
     expect(document.activeElement?.classList.contains("wiki-panel")).toBe(true);
     await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="wiki"]')!);
     await click(button("Preview Setup"));
@@ -182,11 +192,12 @@ describe("Project preparation (standalone test transport)", () => {
     await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }));
     expect(maps.runs.map((run) => run.req.input.action)).toEqual(["refresh"]);
     await emit(() => maps.done(0));
-    expect(status("wiki")).toBe("Complete");
-    expect(status("impact-map")).toBe("Complete");
     // A second manual apply does not start the map again.
     await click(button("Back to the Wiki Overview"));
     expect(maps.runs).toHaveLength(1);
+    await openPreparation();
+    expect(status("wiki")).toBe("Complete");
+    expect(status("impact-map")).toBe("Complete");
   });
 
   it("keeps the wiki panel, its result and focus through the scan that follows a manual recovery", async () => {
@@ -197,8 +208,9 @@ describe("Project preparation (standalone test transport)", () => {
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
-    await click(button("Project Tools"));
+    await openPreparation();
     await click(button("Open the Wiki Panel"));
+    await click(document.getElementById("project-wiki-open")!);
     await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="wiki"]')!);
     await click(button("Preview Setup"));
     await click(button("Create 4 Files"));
@@ -248,7 +260,7 @@ describe("Project preparation (standalone test transport)", () => {
       arrange(t);
       await openApp(t);
       await click(projectButton());
-      await click(button("Project Tools"));
+      await openPreparation();
       expect(detail("wiki"), name).toBe(text);
       expect(button("Open the Wiki Panel"), name).toBeTruthy();
       expect(t.wikiApplyRequests, name).toEqual([]);
@@ -270,7 +282,7 @@ describe("Project preparation (standalone test transport)", () => {
       t.override.projectWikiPlan = async ({ project_id }) => planWithoutUpgrade(project_id);
       await openApp(t);
       await click(projectButton());
-      await click(button("Project Tools"));
+      await openPreparation();
       expect(status("wiki"), target.state).toBe("Needs attention");
       expect(step("wiki").querySelector(".prep-step-error")?.textContent, target.state).toBe(
         "OAH_WIKI_PATH_UNSAFE: The wiki folder is a link.",
@@ -326,8 +338,9 @@ describe("Project preparation (standalone test transport)", () => {
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
-    await click(button("Project Tools"));
+    await openPreparation();
     await click(button("Open the Wiki Panel"));
+    await click(document.getElementById("project-wiki-open")!);
     await click(document.querySelector<HTMLInputElement>('input[name="project-wiki-folder"][value="notes"]')!);
     await click(button("Preview Copy to docs/wiki"));
     await click(button(/^Copy \d+ Files?$/));
@@ -352,7 +365,7 @@ describe("Project preparation (standalone test transport)", () => {
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
-    await click(button("Project Tools"));
+    await openPreparation();
     await emit(() => t.emitWikiApply({
       event: "done",
       data: applyDone(sampleProject.id, { complete: false, counts: { created: 2, kept: 1, failed: 1, pending: 1 } }),
@@ -371,7 +384,7 @@ describe("Project preparation (standalone test transport)", () => {
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
-    await click(button("Project Tools"));
+    await openPreparation();
     await emit(() => t.emitWikiApply({ event: "failed", data: { code: "OAH_PLAN_STALE", message: "The plan is stale.", hint: null } }));
     expect(detail("wiki")).toBe("The project changed during setup. Nothing more was written.");
     expect(maps.runs).toHaveLength(0);
@@ -390,7 +403,7 @@ describe("Project preparation (standalone test transport)", () => {
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
-    await click(button("Project Tools"));
+    await openPreparation();
     await emit(() => maps.runs[0]!.send({ event: "failed", data: { code: "OAH_IMPACT_RUNNER", message: "The runner failed.", hint: null } }));
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("The Impact Map run failed.");
@@ -412,7 +425,7 @@ describe("Project preparation (standalone test transport)", () => {
     await click(projectButton());
     expect(maps.runs).toHaveLength(0);
     expect(titlebar()).toBe("✓Wiki ready");
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("This folder is not a Git repository, so it has no Impact Map. The wiki works without one.");
     expect(button("Search the Wiki")).toBeTruthy();
@@ -427,7 +440,7 @@ describe("Project preparation (standalone test transport)", () => {
       event: "done",
       data: { project_id: sampleProject.id, action: "refresh", changed: false, graph: null, refusal: "OAH_IMPACT_NO_COMMIT" },
     }));
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Not available");
     expect(detail("impact-map")).toBe("Make the first commit to build an Impact Map.");
     expect(titlebar()).toBe("✓Wiki ready");
@@ -456,7 +469,7 @@ describe("Project preparation (standalone test transport)", () => {
     t.override.projectCurrent = async () => sampleProject;
     await emit(() => t.emitScan({ scope: "root", keys: [] }));
     expect(titlebar()).toBe("○Not prepared yet");
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("wiki")).toBe("Waiting");
     expect(detail("wiki")).toBe("This project has not been prepared yet. Nothing was written.");
     expect(t.wikiApplyRequests.map((req) => req.project_id)).toEqual([sampleProject.id]);
@@ -478,7 +491,7 @@ describe("Project preparation (standalone test transport)", () => {
     await click(projectButton()); // A again
     const overviewsOfA = () => t.calls.filter((call) => call === "project_wiki_overview").length;
     expect(overviewsOfA()).toBe(2); // A once, B once: the new A run waits
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(detail("wiki")).toBe("Waiting for this project's earlier step to finish…");
     await emit(() => t.emitWikiApply({ event: "done", data: applyDone(sampleProject.id) }, 0));
     // The old result started no map for A; the new run read the wiki afresh and planned its own apply.
@@ -498,11 +511,14 @@ describe("Project preparation (standalone test transport)", () => {
     t.override.projectWikiOverview = overview(sampleWiki.overviewReady);
     const maps = heldMaps(t);
     await openApp(t);
-    await click(button("Project Tools"));
+    await openPreparation();
     // The restore found a ready wiki and no map for this checkout; it built nothing.
     expect(detail("impact-map")).toBe("No Impact Map has been built for this checkout yet. Nothing was built.");
+    // Graphify is checked from the Impact Map page; the preparation's page offers the build.
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="impact"]')!);
     await click(button("Check Graphify"));
     expect(maps.runs.map((run) => run.req.input.action)).toEqual(["status"]);
+    await openPreparation();
     await click(button("Build Impact Map"));
     expect(detail("impact-map")).toBe("Waiting for the Impact Map run already in progress…");
     await emit(() => maps.done(0, false));
@@ -515,7 +531,7 @@ describe("Project preparation (standalone test transport)", () => {
   it("calls a project without its own settings file one that uses the defaults on Project Tools only", async () => {
     const t = createFakeTransport({ project: { ...sampleProject, config: { state: "missing" } } });
     await openApp(t);
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     expect(document.querySelector(".project-card [data-config]")?.textContent).toBe("Using OAH's default settings");
     await click(button("Team Workflow"));
     expect(document.querySelector(".project-card [data-config]")?.textContent).toBe("No OAH settings file yet");
@@ -531,29 +547,31 @@ describe("Project preparation (standalone test transport)", () => {
     await emit(() => maps.done(0, false));
     expect(titlebar()).toBe("✓준비 완료");
     expect(document.querySelector(".prep-status")?.getAttribute("aria-label")).toBe("준비: 준비 완료");
-    await click(document.querySelector<HTMLElement>(".prep-status")!);
-    expect(document.querySelector('.prep-ledger [data-step="wiki"] .seal')?.textContent).toBe("완료");
-    expect(document.querySelector('.prep-ledger [data-step="impact-map"] .what p')?.textContent).toBe("영향 지도가 이미 최신이라 다시 만들지 않았습니다.");
-    await click(document.querySelector<HTMLElement>('.rail-item[data-page="project-tools"]')!);
-    expect(document.getElementById("project-prep-title")?.textContent).toBe("프로젝트 준비");
+    await openPreparation();
     expect(status("wiki")).toBe("완료");
     expect(detail("impact-map")).toBe("영향 지도가 이미 최신이라 다시 만들지 않았습니다.");
-    expect(document.querySelector("h1")?.textContent).toBe("프로젝트 도구");
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="project-tools"]')!);
+    // Project Tools names the project and keeps its settings; the preparation is not repeated there.
+    expect(document.querySelector(".project-prep")).toBeNull();
+    expect(document.getElementById("project-tools-title")?.textContent).toBe(`${sampleProject.root.split(/[\\/]/).filter(Boolean).at(-1)} 설정`);
+    expect(document.querySelector("h1")?.textContent).toBe("프로젝트 설정");
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
-  it("keeps Wiki Search one press away when prepared and returns focus to the step when the panel closes", async () => {
+  it("leads from a prepared wiki step to the Wiki page, where search opens in one press and focus returns when it closes", async () => {
     const t = createFakeTransport();
     t.override.projectWikiOverview = overview(sampleWiki.overviewReady);
     const maps = heldMaps(t);
     await openApp(t);
     await click(projectButton());
     await emit(() => maps.done(0, false));
-    await click(button("Project Tools"));
+    await openPreparation();
     await click(button("Search the Wiki"));
+    expect(pageTitle()).toBe("Wiki");
+    await click(document.getElementById("project-wiki-open")!);
     expect(document.getElementById("project-wiki-query")).not.toBeNull();
     await click(button("Close"));
-    expect(document.activeElement?.id).toBe("project-prep-wiki-action");
+    expect(document.activeElement?.id).toBe("project-wiki-open");
   });
 });
 
@@ -595,7 +613,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     expect(actions(maps)).toEqual([`${sampleProject.id}:status`, `${secondProject.id}:status`, `${sampleProject.id}:status`]);
     expect(t.wikiPlanRequests).toEqual([]);
     expect(t.wikiApplyRequests).toEqual([]);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(detail("wiki")).toBe("The wiki has every standard file. Nothing was written.");
     expect(status("impact-map")).toBe("Complete");
     expect(detail("impact-map")).toBe("The stored Impact Map is current for this checkout. Nothing was rebuilt.");
@@ -626,7 +644,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     await openApp(stale);
     await click(projectButton());
     await emit(() => staleMaps.done(0, false));
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("An Impact Map is stored, but it is not current for this checkout. Nothing was rebuilt.");
     expect(actions(staleMaps)).toEqual([`${sampleProject.id}:status`]);
@@ -642,7 +660,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     missing.override.projectToolsStatus = toolsWithMap("ready");
     const missingMaps = heldMaps(missing);
     await openApp(missing);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(detail("impact-map")).toBe("No Impact Map has been built for this checkout yet. Nothing was built.");
     expect(missingMaps.runs).toHaveLength(0);
     await click(button("Build Impact Map"));
@@ -656,7 +674,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     const unavailableMaps = heldMaps(unavailable);
     await openApp(unavailable);
     await emit(() => unavailableMaps.runs[0]!.send({ event: "failed", data: { code: "OAH_PROJECT_TOOLS_UNAVAILABLE", message: "The runner is not installed.", hint: null } }));
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("The Impact Map run failed.");
     expect(button("Try Again")).toBeTruthy();
@@ -668,7 +686,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     other.override.projectToolsStatus = async () => ({ ...sampleProjectTools, project_id: secondProject.id });
     const otherMaps = heldMaps(other);
     await openApp(other);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("The runner answered for a different project or action.");
     expect(otherMaps.runs).toHaveLength(0);
@@ -686,7 +704,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     expect(actions(maps)).toEqual([`${sampleProject.id}:status`]);
     await emit(() => maps.done(0, false));
     expect(actions(maps)).toEqual([`${sampleProject.id}:status`]);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Needs attention");
     expect(detail("impact-map")).toBe("OAH could not confirm that the stored Impact Map is current. Nothing was rebuilt.");
     await click(button("Refresh Impact Map"));
@@ -711,7 +729,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     await openApp(t);
     await click(projectButton());
     expect(maps.runs).toHaveLength(0);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("impact-map")).toBe("Not available");
   });
 
@@ -724,7 +742,7 @@ describe("Prepared projects keep their readiness (standalone test transport)", (
     });
     heldMaps(t);
     await openApp(t);
-    await click(button("Project Tools"));
+    await openPreparation();
     expect(status("wiki")).toBe("Needs attention");
     expect(detail("wiki")).toBe("Some standard wiki files are missing. Nothing was written. Prepare This Project adds them.");
     expect(t.wikiPlanRequests).toEqual([]);

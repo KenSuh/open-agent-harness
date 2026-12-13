@@ -1,0 +1,276 @@
+{
+  "bad-array": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine.command]\nx = 1\n"
+  },
+  "bad-nested": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine.tiers.low]\ntimeout_min = \"15\"\n"
+  },
+  "bad-table": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine]\ntiers = 3\n"
+  },
+  "bom-crlf": {
+    "defaults": "review = \"codex\"\ninitial = \"claude\"\n",
+    "section": "stages",
+    "text": "\ufeff[stages]\r\ninitial = \"claude\"\r\nreview = \"\ucf54\ub371\uc2a4\"\r\n"
+  },
+  "bom-utf8": {
+    "invalid": true,
+    "text": "\ufeff[stages]\nreview = \""
+  },
+  "bool-for-float": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nttl_hours = false\n"
+  },
+  "bool-for-int": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nretries = true\n"
+  },
+  "date-mismatch": {
+    "defaults": "d = 2024-03-01\n",
+    "section": "x",
+    "text": "# synthetic\n[x]\nd = 12:34:56\n"
+  },
+  "date-space-short": {
+    "parse": true,
+    "text": "a = 1979-05-27 07:32\n"
+  },
+  "dates": {
+    "defaults": "d = 2000-01-01\nt = 12:00:00\nlocal = 2000-01-01T12:00:00Z\noffset = 2000-01-01T12:00:00\n",
+    "section": "x",
+    "text": "# synthetic\n[x]\nd = 2024-03-01\nt = 01:02:03\nlocal = 2024-03-01T01:02:03\noffset = 2024-03-01T01:02:03Z\n"
+  },
+  "deep": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine]\ncommand = [\"python\", \"fake.py\"]\n[engine.tiers.high]\nmodel = \"fable\"\n"
+  },
+  "double-bom": {
+    "parse": true,
+    "text": "\ufeff\ufeffx = 3\n"
+  },
+  "empty": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": ""
+  },
+  "file-backslash": {
+    "defaults": "known = 1\n",
+    "section": "x",
+    "text": "# synthetic\n[x]\n'folder\\\\key' = 3\n"
+  },
+  "file-order": {
+    "text": "top = 1\nz = { b = 1, a = 2 }\n[stages]\nx = true\n[engines.claude]\ncommand = [\"claude\"]\n[[items]]\nid = 1\n[[items]]\nid = 2\n"
+  },
+  "first-invalid": {
+    "defaults": "review = \"codex\"\ninitial = \"claude\"\n",
+    "section": "stages",
+    "text": "# synthetic\n[stages]\ninitial = false\nreveiw = \"codex\"\n"
+  },
+  "first-unknown": {
+    "defaults": "review = \"codex\"\ninitial = \"claude\"\n",
+    "section": "stages",
+    "text": "# synthetic\n[stages]\nreveiw = \"codex\"\ninitial = false\n"
+  },
+  "float-for-int": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nretries = 2.5\n"
+  },
+  "fraction-clock": {
+    "text": "a = 07:32:00.123\nb = 07:32:00.0000001\nc = 07:32:00.000001\n"
+  },
+  "fraction-local": {
+    "text": "a = 1979-05-27T07:32:00.5\nb = 1979-05-27 00:32:00.999999999\n"
+  },
+  "fraction-offset": {
+    "defaults": "",
+    "section": "x",
+    "text": "# synthetic\n[x]\nitems = [{ a = 1979-05-27T07:32:00.5+00:00 }, 12:00:00.0000019]\n"
+  },
+  "inline": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine.tiers]\nlow = { effort = \"medium\" }\n"
+  },
+  "int-for-bool": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nstrict = 1\n"
+  },
+  "integer-for-float": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nttl_hours = 2\n"
+  },
+  "label": {
+    "defaults": "review = \"codex\"\ninitial = \"claude\"\n",
+    "label": "HEAD:.oah/config.toml",
+    "section": "stages",
+    "text": "# synthetic\n[stages]\nfuture = true\n"
+  },
+  "large-for-float": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": "# synthetic\n[lease]\nttl_hours = 9007199254740993\n"
+  },
+  "map-inherit": {
+    "defaults": "wiki_dirs = [\"docs/wiki\"]\n",
+    "impact": true,
+    "section": "impact",
+    "text": "# synthetic\n[wiki]\ndir = \"notes\"\n"
+  },
+  "map-invalid-wiki": {
+    "defaults": "wiki_dirs = [\"docs/wiki\"]\n",
+    "impact": true,
+    "section": "impact",
+    "text": "# synthetic\n[wiki]\ndir = 1\n"
+  },
+  "map-override": {
+    "defaults": "wiki_dirs = [\"docs/wiki\"]\n",
+    "impact": true,
+    "section": "impact",
+    "text": "# synthetic\n[wiki]\ndir = \"notes\"\n[impact]\nwiki_dirs = []\n"
+  },
+  "missing": {
+    "defaults": "ttl_hours = 4.0\nretries = 3\nstrict = true\n",
+    "section": "lease",
+    "text": null
+  },
+  "missing-section": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[other]\nx = 1\n"
+  },
+  "none-any": {
+    "defaults": "",
+    "none": "model",
+    "section": "x",
+    "text": "# synthetic\n[x]\nmodel = { id = \"opus\", n = 3 }\n"
+  },
+  "none-missing": {
+    "defaults": "",
+    "none": "model",
+    "section": "x",
+    "text": "# synthetic\n[y]\n"
+  },
+  "open": {
+    "defaults": "command = [\"claude\"]\ntiers = {}\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine.tiers]\nfast = { model = \"haiku\", effort = \"low\" }\n"
+  },
+  "open-root": {
+    "defaults": "",
+    "section": "free",
+    "text": "# synthetic\n[free]\na = [1, \"a\", { q = true }]\nz = 3\nb = 2\n"
+  },
+  "scalar-section": {
+    "defaults": "review = \"codex\"\ninitial = \"claude\"\n",
+    "section": "stages",
+    "text": "stages = \"claude\"\n"
+  },
+  "toml-eof": {
+    "parse": true,
+    "text": "# synthetic\n[broken"
+  },
+  "toml-escape": {
+    "parse": true,
+    "text": "text = \"\\\\e\"\n"
+  },
+  "toml-header": {
+    "parse": true,
+    "text": "# synthetic\n[stages\ninitial = \n"
+  },
+  "toml-hex": {
+    "parse": true,
+    "text": "text = \"\\\\x1b\"\n"
+  },
+  "toml-inline": {
+    "parse": true,
+    "text": "info = {\nname = \"sample\",\n}\n"
+  },
+  "toml-missing": {
+    "parse": true,
+    "text": "# synthetic\r\n[x]\r\nkey = \r\n"
+  },
+  "toml-short-date": {
+    "parse": true,
+    "text": "time = 2024-01-02T12:34Z\n"
+  },
+  "toml-time": {
+    "parse": true,
+    "text": "time = 12:34\n"
+  },
+  "toml-trailing": {
+    "parse": true,
+    "text": "info = { name = \"sample\", }\n"
+  },
+  "tools-all": {
+    "text": "# synthetic\n[wiki]\ndir = \"notes\"\n[impact]\nwiki_dirs = [\"adr\", \"wiki\"]\ngraph_file = \"data/graph.json\"\nrerank = true\n[rerank]\nenabled = true\nprovider = \"typesafe\"\n[project_tools.wiki_index]\nmanaged = true\nexclude = [\"drafts/**/*.md\"]\nembedding_model = \"bge-m3\"\n[project_tools.graphify]\nmanaged = true\n",
+    "tools": true
+  },
+  "tools-blank": {
+    "text": "# synthetic\n[wiki]\ndir = \" \"\n",
+    "tools": true
+  },
+  "tools-defaults": {
+    "text": null,
+    "tools": true
+  },
+  "tools-inherit": {
+    "text": "\ufeff[wiki]\r\ndir = \"docs/\uc704\ud0a4\"\r\n[rerank]\r\nenabled = true\r\nprovider = \"typesafe\"\r\n",
+    "tools": true
+  },
+  "tools-jev": {
+    "text": "# synthetic\n[rerank]\nenabled = 1\n",
+    "tools": true
+  },
+  "tools-list": {
+    "text": "# synthetic\n[impact]\nwiki_dirs = [\"ok\", 1]\n",
+    "tools": true
+  },
+  "tools-managed": {
+    "text": "# synthetic\n[project_tools.wiki_index]\nmanaged = \"yes\"\n",
+    "tools": true
+  },
+  "tools-notices": {
+    "text": "# synthetic\n[wiki]\ndir = \"../wiki\"\n[impact]\nwiki_dirs = []\n[project_tools.wiki_index]\nfuture = true\nexclude = [\"../**\"]\n[project_tools.future]\nflag = false\n",
+    "tools": true
+  },
+  "tuple-given": {
+    "defaults": "command = [\"claude\"]\n",
+    "section": "x",
+    "text": "# synthetic\n[x]\ncommand = [\"codex\", \"--flag\"]\n",
+    "tuple": "command"
+  },
+  "tuple-kept": {
+    "defaults": "command = [\"claude\"]\n",
+    "section": "x",
+    "text": "# synthetic\n[x]\n",
+    "tuple": "command"
+  },
+  "typed": {
+    "defaults": "",
+    "section": "x",
+    "text": "# synthetic\n[x]\nb = true\ni = -9223372036854775808\nj = 9223372036854775807\nlarge = 9007199254740993\nf = -0.0\ng = 1.25\np = inf\nn = -inf\nq = nan\n"
+  },
+  "unknown-nested": {
+    "defaults": "command = [\"claude\"]\n[tiers.low]\nmodel = \"sonnet\"\neffort = \"low\"\ntimeout_min = 15\n[tiers.high]\nmodel = \"opus\"\neffort = \"high\"\ntimeout_min = 60\n",
+    "section": "engine",
+    "text": "# synthetic\n[engine.tiers.low]\nmodle = \"x\"\n"
+  },
+  "utc-offsets": {
+    "text": "a = 1979-05-27T07:32:00+00:00\nb = 1979-05-27T07:32:00-00:00\nc = 1979-05-27T07:32:00.123456999-07:30\n"
+  },
+  "utf8": {
+    "invalid": true,
+    "text": "# synthetic\n[stages]\nreview = \""
+  }
+}

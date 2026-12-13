@@ -111,8 +111,8 @@ function mapText(prep: Preparation, t: Translate, progress: MessageId | null): s
 }
 
 /**
- * The selected project's overall preparation, in the title bar of every page: a short status that opens Project
- * Tools. It starts nothing.
+ * The selected project's overall preparation, in the title bar of every page: a short status that opens the
+ * preparation result. It starts nothing.
  */
 export function PreparationStatus({ setup, projectId, onOpen }: { setup: ProjectSetup; projectId: string; onOpen: () => void }) {
   const t = useT();
@@ -123,7 +123,7 @@ export function PreparationStatus({ setup, projectId, onOpen }: { setup: Project
       className="prep-status"
       data-prep={overall}
       onClick={onOpen}
-      title={t("Open Project Tools")}
+      title={t("Open Preparation")}
       aria-label={t("Preparation: {state}", { state: t(OVERALL[overall]) })}
     >
       <span className="prep-sign" aria-hidden="true">{OVERALL_SIGN[overall]}</span>

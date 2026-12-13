@@ -13,14 +13,15 @@ const secondProject = { ...sampleProject, id: "second-project", root: "/example/
 
 async function openPage(t = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Project Tools"));
+  await click(button("Project Settings"));
   return t;
 }
 async function manage(t = createFakeTransport({ project: sampleProject })) {
   await openPage(t);
-  await click(button("Manage Jev on this device"));
+  await click(button("Review Jev Approvals"));
   return t;
 }
+/** The project's Jev requests in order. Project Tools reads the status once for its approvals summary; opening the controls reads it again. */
 const kinds = (t: { jevRequests: { input: { kind: string } }[] }) => t.jevRequests.map((r) => r.input.kind);
 const panel = () => document.getElementById("project-tool-jev-controls");
 const feedback = () => panel()?.querySelector(".tool-settings-feedback");
@@ -38,13 +39,16 @@ const withStatus = (t: ReturnType<typeof createFakeTransport>, change: Partial<J
 describe("Jev device controls (fake transport, no real key or network)", () => {
   it("reads project approval and shared key state when opened", async () => {
     const t = await openPage();
-    expect(kinds(t)).toEqual([]);
-    expect(has("Manage Jev on this device")).toBe(true);
-    await click(button("Manage Jev on this device"));
+    // The page's approvals summary only reads: the project's status and whether this device has a key.
+    expect(t.jevRequests).toEqual([{ project_id: sampleProject.id, input: { kind: "status" } }]);
+    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }]);
+    expect(has("Review Jev Approvals")).toBe(true);
+    await click(button("Review Jev Approvals"));
     expect(t.jevRequests).toEqual([
       { project_id: sampleProject.id, input: { kind: "status" } },
+      { project_id: sampleProject.id, input: { kind: "status" } },
     ]);
-    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }]);
+    expect(t.deviceJevRequests).toEqual([{ kind: "key-state" }, { kind: "key-state" }]);
     expect(document.activeElement).toBe(panel());
     expect(panel()?.textContent).toContain("Not approved on this device.");
     expect(panel()?.textContent).toContain("https://api.typesafe.ai/v1/systemone");
@@ -60,7 +64,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "none", "none", "none"]);
     expect(button("Review Selected Features").getAttribute("aria-disabled")).toBe("true");
     await click(button("Review Selected Features"));
-    expect(kinds(t)).toEqual(["status"]);
+    expect(kinds(t)).toEqual(["status", "status"]);
   });
 
   it("an Impact-only grant from before the upgrade stays approved and ticks only Impact; a stale one is not ticked", async () => {
@@ -80,7 +84,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     const t = await manage();
     await click(box("skills"));
     await click(box("difficulty"));
-    expect(kinds(t)).toEqual(["status"]);
+    expect(kinds(t)).toEqual(["status", "status"]);
     await click(button("Review Selected Features"));
     expect(t.jevRequests.at(-1)).toEqual({ project_id: sampleProject.id, input: { kind: "prepare", scopes: ["skills", "difficulty"] } });
     expect(JSON.stringify(t.jevRequests)).not.toMatch(/key/i);
@@ -129,7 +133,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     expect(document.querySelector(".jev-preview")).toBeNull();
     expect(has("Approve on This Device")).toBe(false);
     expect(feedback()?.textContent).toMatch(/preview was discarded/);
-    expect(kinds(t)).toEqual(["status", "prepare"]);
+    expect(kinds(t)).toEqual(["status", "status", "prepare"]);
     await click(button("Review Selected Features"));
     expect(t.jevRequests.at(-1)?.input).toEqual({ kind: "prepare", scopes: ["impact", "model"] });
   });
@@ -143,7 +147,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     await click(button("Review Selected Features"));
     expect(document.querySelector(".jev-preview")).toBeNull();
     expect(feedback()?.getAttribute("data-state")).toBe("refusal");
-    expect(kinds(t)).toEqual(["status", "prepare"]);
+    expect(kinds(t)).toEqual(["status", "status", "prepare"]);
   });
 
   it("a refused confirm grants nothing and leaves review available", async () => {
@@ -171,7 +175,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     await click(button("Review Selected Features"));
     await click(projectButton());
     expect(document.querySelector(".jev-preview")).toBeNull();
-    await click(button("Manage Jev on this device"));
+    await click(button("Review Jev Approvals"));
     expect(t.jevRequests.at(-1)).toEqual({ project_id: secondProject.id, input: { kind: "status" } });
     expect(ticked()).toEqual([]);
     expect(kinds(t)).not.toContain("enable");
@@ -179,15 +183,18 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
 
   it("an unavailable answer offers reading the settings again", async () => {
     const t = createFakeTransport({ project: sampleProject });
-    let fail = true;
+    let fail = false;
     t.override.projectJevAction = async (req) => {
       if (fail) { fail = false; throw { code: "FAKE_DOWN", message: "The core did not answer.", hint: null }; }
       return sampleJevReply(req.project_id, req.input.kind, req.input);
     };
-    await manage(t);
+    await openPage(t);
+    // The controls' own read fails; the page's summary had read the status before.
+    fail = true;
+    await click(button("Review Jev Approvals"));
     expect(feedback()?.getAttribute("data-state")).toBe("unavailable");
     await click(button("Read Jev Settings Again"));
-    expect(kinds(t)).toEqual(["status", "status"]);
+    expect(kinds(t)).toEqual(["status", "status", "status"]);
     expect(panel()?.querySelector(".jev-scopes")).not.toBeNull();
   });
 
@@ -196,7 +203,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     withStatus(t, { consent: "enabled", scopes: [{ scope: "impact", state: "granted" }, { scope: "skills", state: "granted" }] });
     await manage(t);
     await click(button("Disable on this device"));
-    expect(kinds(t)).toEqual(["status", "disable"]);
+    expect(kinds(t)).toEqual(["status", "status", "disable"]);
     expect(feedback()?.getAttribute("data-state")).toBe("disabled");
     expect(has("Disable on this device")).toBe(false);
     expect(["impact", "skills", "difficulty", "model"].map(scopeState)).toEqual(["none", "none", "none", "none"]);
@@ -205,9 +212,10 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
 
   it("opens the single app Settings page from project controls", async () => {
     const t = await manage();
+    expect(kinds(t)).toEqual(["status", "status"]);
     await click(button("Manage Jev API key in Settings"));
     expect(document.getElementById("jev-key-title")?.textContent).toBe("Jev API key");
-    // Settings reads the open project's status once more for automatic Jev: a read, never an approval.
+    // Settings reads only this device's key and automatic preference: no project read, and never an approval.
     expect(kinds(t)).toEqual(["status", "status"]);
     expect(t.deviceJevRequests.map((request) => request.kind).sort()).toEqual(["auto-status", "key-state", "key-state", "key-state"]);
   });
@@ -262,7 +270,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     expect(panel()).toBeNull();
     await emit(() => late.resolve(sampleJevReply(sampleProject.id, "status")));
     expect(panel()).toBeNull();
-    expect(has("Manage Jev on this device")).toBe(true);
+    expect(has("Review Jev Approvals")).toBe(true);
     expect(kinds(t)).not.toContain("enable");
   });
 
@@ -272,7 +280,7 @@ describe("Jev device controls (fake transport, no real key or network)", () => {
     t.override.projectJevAction = (req) => (req.input.kind === "status" ? late.promise : Promise.resolve(sampleJevReply(req.project_id, req.input.kind)));
     await manage(t);
     await click(button("Close Jev Controls"));
-    expect(document.activeElement).toBe(button("Manage Jev on this device"));
+    expect(document.activeElement).toBe(button("Review Jev Approvals"));
     await emit(() => late.resolve(sampleJevReply(sampleProject.id, "status")));
     expect(panel()).toBeNull();
   });

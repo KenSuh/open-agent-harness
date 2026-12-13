@@ -1,0 +1,67 @@
+{
+  "app": {
+    "hook-refusal": {
+      "created": {},
+      "deleted": [],
+      "modified": {},
+      "status": 2,
+      "stderr": "OAH_HOOK_UNKNOWN: 'unknown' is not a hook this oah provides; known hooks: post-commit, post-merge, pre-commit, pre-push, session-start, stop. Reinstall it with oah hooks install <kind>\n",
+      "stdout": ""
+    },
+    "install": {
+      "created": {
+        ".claude/settings.local.json.oah.bak": {
+          "mode": "0644",
+          "text": "{\"theme\":\"dark\"}\r\n"
+        }
+      },
+      "deleted": [],
+      "modified": {
+        ".claude/settings.local.json": {
+          "mode": "0644",
+          "text": "{\r\n  \"theme\": \"dark\",\r\n  \"hooks\": {\r\n    \"Stop\": [\r\n      {\r\n        \"hooks\": [\r\n          {\r\n            \"type\": \"command\",\r\n            \"command\": \"oah hook stop\"\r\n          }\r\n        ]\r\n      }\r\n    ]\r\n  }\r\n}\r\n"
+        }
+      },
+      "status": 0,
+      "stderr": "",
+      "stdout": "--- a/.claude/settings.local.json\n+++ b/.claude/settings.local.json\n@@ -1 +1,15 @@\n-{\"theme\":\"dark\"}\r\n+{\r\n+  \"theme\": \"dark\",\r\n+  \"hooks\": {\r\n+    \"Stop\": [\r\n+      {\r\n+        \"hooks\": [\r\n+          {\r\n+            \"type\": \"command\",\r\n+            \"command\": \"oah hook stop\"\r\n+          }\r\n+        ]\r\n+      }\r\n+    ]\r\n+  }\r\n+}\r\nOAH_HOOK_INSTALLED kind=stop path=.claude/settings.local.json backup=.claude/settings.local.json.oah.bak\n"
+    },
+    "uninstall": {
+      "created": {},
+      "deleted": [
+        ".claude/settings.local.json"
+      ],
+      "modified": {},
+      "status": 0,
+      "stderr": "",
+      "stdout": "--- a/.claude/settings.local.json\n+++ /dev/null\n@@ -1 +0,0 @@\n-{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"oah hook stop\"}]}]}}\r\nOAH_HOOK_REMOVED kind=stop path=.claude/settings.local.json\n"
+    },
+    "version": {
+      "created": {},
+      "deleted": [],
+      "modified": {},
+      "status": 0,
+      "stderr": "",
+      "stdout": "oah 1.7.13\n"
+    }
+  },
+  "base": "df7302196630eeb2b2798af5c25956505d221f6a",
+  "unit": {
+    "answers": [
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true
+    ],
+    "calls_sha256": "7eead46b9fbe961c7daae9c88ff6e78dec35f8198b34bbd26eee94389bd9e724",
+    "test": "tests.test_scope.OverlapTest.test_overlap_table"
+  }
+}

@@ -295,19 +295,26 @@ describe("automatic Jev on this device", () => {
     await click(toggle);
     expect(t.deviceJevRequests.filter((req) => req.kind.startsWith("auto-")).map((req) => req.kind)).toEqual(["auto-status", "auto-enable"]);
     expect((document.getElementById("jev-auto-toggle") as HTMLInputElement).checked).toBe(true);
-    // Reading the project's approval is status only.
-    expect(t.jevRequests.map((req) => req.input.kind)).toEqual(["status"]);
+    // The device page reads no project's approvals: those are reviewed on the project's own Project Tools page.
+    expect(t.jevRequests).toEqual([]);
   });
 
-  it("only reads status when projects open or switch", async () => {
+  it("names the open project and links to its approvals, reading none of them when projects open or switch", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} initialPage="settings" />);
     await settingsTab("jev");
+    const projectRow = () => document.querySelector<HTMLElement>('[data-row="jev-project"]');
+    expect(projectRow()?.getAttribute("data-project")).toBe(sampleProject.id);
     t.override.projectOpenDialog = async () => other;
     await click(projectButton());
     await rail("home");
     await rail("settings");
-    expect(new Set(t.jevRequests.map((req) => req.input.kind))).toEqual(new Set(["status"]));
-    expect(t.jevRequests.map((req) => req.project_id)).toEqual(expect.arrayContaining([sampleProject.id, other.id]));
+    await settingsTab("jev");
+    expect(projectRow()?.getAttribute("data-project")).toBe(other.id);
+    expect(t.jevRequests).toEqual([]);
+    // Its one link opens Project Tools, where the approvals are read.
+    await click(projectRow()!.querySelector<HTMLElement>('[data-open-project="jev"]')!);
+    expect(document.querySelector("h1")?.textContent).toBe("Project Settings");
+    expect(t.jevRequests).toEqual([{ project_id: other.id, input: { kind: "status" } }]);
   });
 });

@@ -37,7 +37,8 @@ export function SettingsTabs({ tab, onTab, focus, panels }: {
     if (!focus || focus.seq === handled.current) return;
     handled.current = focus.seq;
     const target = document.getElementById(focus.target);
-    const holder = target?.closest<HTMLElement>("section") ?? target;
+    // A request for one control (the update's install button) lands on it while it can be pressed; otherwise on its part.
+    const holder = target instanceof HTMLButtonElement && !target.disabled ? target : target?.closest<HTMLElement>("section") ?? target;
     if (!holder) return;
     if (!holder.hasAttribute("tabindex")) holder.tabIndex = -1;
     holder.scrollIntoView?.({ block: "start" });

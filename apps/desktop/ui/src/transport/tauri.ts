@@ -8,6 +8,7 @@ import type {
   AppInfoDto,
   ApplyProjectSkillDto,
   BannerDto,
+  CliPathStatusDto,
   ImpactMapRunDto,
   ImpactQueryDto,
   InstalledSkillDto,
@@ -53,6 +54,19 @@ import { badStarterReply, parseStarterInstall, parseStarterStatus } from "../sta
 import type { JevDeviceReply, JevReply } from "../jevContract";
 import type { GithubTrendingDto, PluginApplyDto, PluginListDto } from "../pluginContract";
 import { toErrorDto, type ScanChanged, type Transport } from "./types";
+
+const CLI_PATH_STATES: ReadonlySet<unknown> = new Set(["not-installed", "installed", "needs-shell-setup", "conflict", "unavailable"]);
+
+/** A CLI PATH answer with exactly the contract's two fields; anything else is refused rather than shown. */
+function cliPathReply(value: unknown): CliPathStatusDto {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const { state, path } = value as Record<string, unknown>;
+    if (CLI_PATH_STATES.has(state) && (path === null || (typeof path === "string" && path !== ""))) {
+      return { state: state as CliPathStatusDto["state"], path: path as string | null };
+    }
+  }
+  throw { code: "UI_CLI_PATH_REPLY_INVALID", message: "OAH could not read the state of the 'oah' command.", hint: null };
+}
 
 /** Every command takes exactly one argument named `req` (CONTRACTS C3). */
 async function call<T>(command: string, req: object = {}, extra: object = {}): Promise<T> {
@@ -194,6 +208,9 @@ export function createTauriTransport(): Transport {
     graphOpen: async (req) => {
       await call<unknown>("graph_open", { kind: req.kind, locale: req.locale, theme: req.theme });
     },
+    // Both send only the empty request: no path, program name or shell command goes out.
+    cliPathStatus: async () => cliPathReply(await call<unknown>("cli_path_status")),
+    cliPathInstall: async () => cliPathReply(await call<unknown>("cli_path_install")),
     async starterSkillsStatus() {
       const groups = parseStarterStatus(await call<unknown>("starter_skills_status"));
       if (!groups) throw badStarterReply();

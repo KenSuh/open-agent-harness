@@ -1,4 +1,5 @@
 // 형식 보존 저장: 짧은 잠금 아래 읽은 원본을 다시 확인하고, v0.4.0 파일은 경고 승인과 백업 뒤에만 1.0으로 올린다.
+pub use super::edit::Edit;
 use super::error::{ConfigError, codes};
 use super::file::ConfigFile;
 use super::patch::{self, Op};
@@ -21,29 +22,7 @@ pub const PROJECT_TABLES: [&str; 5] = ["stages", "sections", "models", "agents",
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// One change a caller asks for.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Edit {
-    /// Sets the value at a key path, such as `["stages", "plan"]`.
-    Set { path: Vec<String>, value: Value },
-    /// Removes the key at a path, if present.
-    Remove { path: Vec<String> },
-}
-
 impl Edit {
-    pub fn set<S: AsRef<str>>(path: &[S], value: impl Into<Value>) -> Edit {
-        Edit::Set {
-            path: path.iter().map(|part| part.as_ref().to_string()).collect(),
-            value: value.into(),
-        }
-    }
-
-    pub fn remove<S: AsRef<str>>(path: &[S]) -> Edit {
-        Edit::Remove {
-            path: path.iter().map(|part| part.as_ref().to_string()).collect(),
-        }
-    }
-
     /// Assigns `agent` to `section`.
     pub fn stage(section: &str, agent: AgentId) -> Edit {
         Edit::set(&["stages", section], agent.as_str())

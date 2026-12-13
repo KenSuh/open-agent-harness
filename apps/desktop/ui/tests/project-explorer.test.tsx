@@ -25,7 +25,7 @@ function transport(): FakeTransport {
 
 async function openPage(t: FakeTransport = transport()) {
   await mount(<App transport={t} />);
-  await click(button("Project Tools"));
+  await click(button("Project Settings"));
   return t;
 }
 

@@ -43,6 +43,23 @@ pub enum CliState {
     Unknown,
 }
 
+/// The user registration, independent of Desktop's internal search path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CliPathStatusDto {
+    pub state: CliPathState,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CliPathState {
+    NotInstalled,
+    Installed,
+    NeedsShellSetup,
+    Conflict,
+    Unavailable,
+}
+
 /// The response of `settings_get` and `settings_set`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingsDto {

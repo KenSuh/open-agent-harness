@@ -2,6 +2,7 @@
 import type { ErrorDto } from "./contract";
 import { languageChoiceOf, useT, type LanguageChoice } from "./i18n";
 
+/** The language row of the General tab's preferences: its label and help on the left, the choice on the right. */
 export function LanguageSettings({
   choice,
   unsaved,
@@ -16,10 +17,17 @@ export function LanguageSettings({
 }) {
   const t = useT();
   return (
-    <section className="tool-settings language-settings" aria-labelledby="language-title">
-      <h2 id="language-title">{t("Language")}</h2>
-      <div className="tool-field">
-        <label htmlFor="ui-language">{t("App language")}</label>
+    <div className="settings-row language-settings" data-row="language">
+      <div className="settings-row-text">
+        <label id="language-title" className="settings-row-label" htmlFor="ui-language">{t("Language")}</label>
+        <details className="tool-more">
+          <summary>{t("Details")}</summary>
+          <span id="ui-language-help" className="muted">
+            {t("Changes the words in this app only. A project's rules files keep the language they were written in.")}
+          </span>
+        </details>
+      </div>
+      <div className="settings-row-action">
         <select
           id="ui-language"
           value={choice}
@@ -31,12 +39,6 @@ export function LanguageSettings({
           <option value="en" lang="en">English</option>
           <option value="ko" lang="ko">한국어</option>
         </select>
-        <details className="tool-more">
-          <summary>{t("Details")}</summary>
-          <span id="ui-language-help" className="muted">
-            {t("Changes the words in this app only. A project's rules files keep the language they were written in.")}
-          </span>
-        </details>
       </div>
       <p role="status" className="tool-settings-feedback">
         {unsaved ? (
@@ -46,6 +48,6 @@ export function LanguageSettings({
           </>
         ) : null}
       </p>
-    </section>
+    </div>
   );
 }

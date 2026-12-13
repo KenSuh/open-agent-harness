@@ -17,7 +17,7 @@ describe("layout A (standalone test transport)", () => {
     await mount(<App transport={t} />);
     expect(document.querySelector("header.titlebar")).not.toBeNull();
     const rail = Array.from(document.querySelectorAll("nav.rail button")).map((n) => n.textContent);
-    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Tools", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
+    expect(rail).toEqual(["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"]);
     // The window opens on Home, which leads with opening a project.
     expect(document.querySelector("h1")?.textContent).toBe("Home");
     expect(document.querySelector("[data-home-open]")?.textContent).toBe("Open Project…");
@@ -150,7 +150,7 @@ describe("project open", () => {
     expect(projectButton().textContent).toBe("Open Project…");
     expect(document.querySelector(".project-context")?.textContent).toBe("No project open");
     // A page that needs a project offers the same action where the person is looking, and reads nothing yet.
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     const inPage = Array.from(document.querySelectorAll<HTMLButtonElement>(".empty-state button"));
     expect(inPage.map((node) => node.textContent)).toEqual(["Open Project…"]);
     expect(t.calls).not.toContain("project_tools_status");
@@ -162,7 +162,7 @@ describe("project open", () => {
     expect(document.querySelector(".empty-state")).toBeNull();
     expect(projectButton().textContent).toBe("Switch Project…");
     expect(document.querySelector('[data-setup-step="agents"]')).not.toBeNull();
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
 
     // Switching goes through the same native picker and keeps the page; the context follows the project that was picked.
     t.override.projectOpenDialog = async () => ({ ...sampleProject, id: "second-project", root: "/example/second-tree", kind: "folder" });

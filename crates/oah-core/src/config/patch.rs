@@ -1,7 +1,10 @@
 // 형식 보존 패치: toml_edit 위치 정보로 바꿀 키의 바이트만 고치고, 결과를 다시 읽어 의도한 변경만 일어났는지 확인한다.
+use super::encode::encode_key;
 use super::error::{ConfigError, codes};
-use super::file::{invalid_toml, parse_values};
-use super::value::{Table, Value, encode_key};
+use super::file::{Reader, invalid_toml};
+use super::integer::Numbers;
+use super::value::{Table, Value};
+use super::write::parse_values;
 use std::collections::BTreeMap;
 
 /// One logical change to a configuration file.
@@ -88,8 +91,9 @@ pub(crate) fn patch(
     ops: &[Op],
     where_: &str,
 ) -> Result<String, ConfigError> {
-    let document =
-        toml_edit::ImDocument::parse(text).map_err(|error| invalid_toml(text, where_, &error))?;
+    let input = Numbers::default().adapt(text, Reader::Desktop);
+    let document = toml_edit::ImDocument::parse(input.as_ref())
+        .map_err(|error| invalid_toml(text, where_, &error))?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut edits: Vec<TextEdit> = Vec::new();
     let mut body_inserts: BTreeMap<usize, Vec<String>> = BTreeMap::new();

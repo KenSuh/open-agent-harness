@@ -258,6 +258,28 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(t.bridgeSet({ enabled: true, checkout: "/x" })).rejects.toEqual({ code: "OAH_BRIDGE_COLLISION", message: "taken", hint: "rename it" });
   });
 
+  it("calls cli_path_status and cli_path_install with an empty req and keeps only the contract's state and path", async () => {
+    const t = createTauriTransport();
+    invoke.mockResolvedValueOnce({ state: "not-installed", path: null, extra: "dropped" });
+    expect(await t.cliPathStatus()).toEqual({ state: "not-installed", path: null });
+    invoke.mockResolvedValueOnce({ state: "installed", path: "/opt/oah-fixtures/test/.local/bin/oah" });
+    expect(await t.cliPathInstall()).toEqual({ state: "installed", path: "/opt/oah-fixtures/test/.local/bin/oah" });
+    expect(invoke.mock.calls).toEqual([
+      ["cli_path_status", { req: {} }],
+      ["cli_path_install", { req: {} }],
+    ]);
+    for (const state of ["needs-shell-setup", "conflict", "unavailable"]) {
+      invoke.mockResolvedValueOnce({ state, path: null });
+      expect((await t.cliPathStatus()).state).toBe(state);
+    }
+    for (const bad of [{ state: "registered", path: null }, { state: "installed", path: 3 }, { state: "installed" }, { state: "installed", path: "" }, null, ["installed"]]) {
+      invoke.mockResolvedValueOnce(bad);
+      await expect(t.cliPathStatus()).rejects.toMatchObject({ code: "UI_CLI_PATH_REPLY_INVALID" });
+    }
+    invoke.mockRejectedValueOnce({ code: "OAH_CLI_PATH_CONFLICT", message: "busy", hint: "Try again." });
+    await expect(t.cliPathInstall()).rejects.toEqual({ code: "OAH_CLI_PATH_CONFLICT", message: "busy", hint: "Try again." });
+  });
+
   it("calls starter_skills_status with an empty req and install_starter_skills with exactly the engine under req", async () => {
     const t = createTauriTransport();
     const group = (engine: string) => ({ engine, skills: [{ name: "tdd", status: "missing" }, { name: "code-review", status: "occupied" }, { name: "diagnosing-bugs", status: "present" }] });

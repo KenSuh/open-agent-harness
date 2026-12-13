@@ -132,7 +132,11 @@ describe("Existing-document import (standalone test transport)", () => {
     expect(t.calls.filter((call) => call === "project_wiki_overview")).toHaveLength(1);
     expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
     expect(section().querySelector("button")).toBeNull();
-    expect(Array.from(document.querySelectorAll("button")).filter((node) => node.textContent?.trim() === "Prepare This Project")).toHaveLength(1);
+    // The Wiki page repeats no preparation; its one Prepare This Project is on the preparation's page.
+    const prepares = () => Array.from(document.querySelectorAll("button")).filter((node) => node.textContent?.trim() === "Prepare This Project");
+    expect(prepares()).toHaveLength(0);
+    await click(document.querySelector<HTMLElement>(".prep-status")!);
+    expect(prepares()).toHaveLength(1);
     await unmount();
     // A confirmed ready wiki keeps the import within reach, with no further reads.
     const ready = await openPage(withWiki());
@@ -149,11 +153,12 @@ describe("Existing-document import (standalone test transport)", () => {
     t.override.projectWikiOverview = () => held.promise;
     // The saved project is restored on start: its wiki step is still reading, and the card already found a folder.
     await openPage(t);
-    expect(document.querySelector('[data-step="wiki"]')?.getAttribute("data-status")).toBe("running");
+    const preparation = () => document.querySelector(".prep-status")?.getAttribute("data-prep");
+    expect(preparation()).toBe("checking");
     expect(document.querySelector('[data-tool="wiki"]')).not.toBeNull();
     expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
     await emit(() => held.resolve({ ...sampleWiki.overviewChoose, project_id: sampleProject.id }));
-    expect(document.querySelector('[data-step="wiki"]')?.getAttribute("data-status")).toBe("attention");
+    expect(preparation()).toBe("attention");
     expect(section().getAttribute("data-wiki-import")).toBe("unavailable");
     expect(section().querySelector("button")).toBeNull();
   });
@@ -586,20 +591,24 @@ describe("Impact Map facts (standalone test transport)", () => {
       }),
     );
     const time = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(stamp));
-    expect(builtLine()).toBe(`Last built ${time} · 0 files.`);
     // The card says the map was current and when it was actually built, not when it was checked.
     expect(document.querySelector('[data-tool="impact-map"] .tool-status')?.textContent).toBe(
       `The Impact Map was already current. Nothing was rebuilt. Last built ${time} · 0 files.`,
     );
     expect(document.querySelector("[data-graph-summary]")?.textContent).toBe("Verified graph: 1,234 nodes and 5,678 edges.");
+    // The preparation's page shows the same stored build time.
+    await click(document.querySelector<HTMLElement>(".prep-status")!);
+    expect(builtLine()).toBe(`Last built ${time} · 0 files.`);
 
     // An answer without facts (an older core) clears them: no time is made up from the check.
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="impact"]')!);
     await click(byText("button", "Check Graphify") as HTMLElement);
     await emit(() =>
       sinks[2]!({ event: "done", data: { project_id: sampleProject.id, action: "status", changed: false, graph: "stale", refusal: null } }),
     );
-    expect(builtLine()).toBeNull();
     expect(document.querySelector("[data-graph-summary]")).toBeNull();
+    await click(document.querySelector<HTMLElement>(".prep-status")!);
+    expect(builtLine()).toBeNull();
   });
 });
 

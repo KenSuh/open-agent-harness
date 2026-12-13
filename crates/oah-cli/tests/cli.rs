@@ -6,6 +6,8 @@ use std::process::Command;
 
 fn oah(args: &[impl AsRef<OsStr>]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_oah"))
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
         .args(args)
         .output()
         .expect("run oah")

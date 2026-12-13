@@ -35,8 +35,8 @@ pub use agents::{
     rfc3339_utc,
 };
 pub use app::{
-    AppInfoDto, CliDto, CliState, RefreshDto, SettingEdit, SettingValue, SettingsDto,
-    SettingsSetReq, UiDto,
+    AppInfoDto, CliDto, CliPathState, CliPathStatusDto, CliState, RefreshDto, SettingEdit,
+    SettingValue, SettingsDto, SettingsSetReq, UiDto,
 };
 pub use discovery::{
     GitHubRepositoryDto, GitHubTrendingDto, GitHubTrendingReq, OpenGitHubRepositoryReq,

@@ -6,6 +6,7 @@
 //! materialized into a temporary folder, passed to the real core API its declared function names, and its
 //! parsed result is compared with `expect.json`. Nothing is ever written under the fixture tree.
 
+use num_bigint::BigInt;
 use oah_core::config::{ConfigFile, ProjectConfig, Table, Value, notice_codes};
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeSet;
@@ -504,6 +505,8 @@ fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
 }
 
 /// A fixture JSON value as a configuration value. `null` has no configuration form.
+/// This reserves a null `toml` field for integers outside JSON's native i64/u64 range
+/// without aliasing any table that a TOML document could contain.
 pub fn json_to_value(json: &Json) -> Result<Value, String> {
     Ok(match json {
         Json::Null => return Err("null is not a configuration value".into()),
@@ -511,11 +514,23 @@ pub fn json_to_value(json: &Json) -> Result<Value, String> {
         Json::Number(number) => match number.as_i64() {
             Some(integer) => Value::Integer(integer),
             None if number.is_f64() => Value::Float(number.as_f64().expect("f64")),
-            None => return Err(format!("the number {number} does not fit a TOML integer")),
+            None => Value::from(BigInt::from(number.as_u64().ok_or("invalid integer")?)),
         },
         Json::String(text) => Value::String(text.clone()),
         Json::Array(items) => {
             Value::Array(items.iter().map(json_to_value).collect::<Result<_, _>>()?)
+        }
+        Json::Object(map) if map.len() == 2 && map.get("toml") == Some(&Json::Null) => {
+            let hex = map
+                .get("integer_hex")
+                .and_then(Json::as_str)
+                .ok_or("missing integer")?;
+            let number = BigInt::parse_bytes(hex.as_bytes(), 16).ok_or("invalid integer")?;
+            let value = Value::from(number);
+            if value_to_json(&value) != *json {
+                return Err("noncanonical integer".into());
+            }
+            value
         }
         Json::Object(map) => Value::Table(json_to_table(map)?),
     })
@@ -534,6 +549,10 @@ pub fn value_to_json(value: &Value) -> Json {
     match value {
         Value::String(text) => Json::String(text.clone()),
         Value::Integer(number) => Json::from(*number),
+        Value::WideInteger(n) => match u64::try_from(n.get()) {
+            Ok(number) => Json::from(number),
+            Err(_) => serde_json::json!({"toml": null, "integer_hex": n.get().to_str_radix(16)}),
+        },
         Value::Float(number) => serde_json::Number::from_f64(*number)
             .map(Json::Number)
             .unwrap_or_else(|| Json::String(value.to_toml())),

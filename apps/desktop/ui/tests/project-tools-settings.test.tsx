@@ -11,7 +11,7 @@ afterEach(async () => {
 
 async function openPage(t = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Project Tools"));
+  await click(button("Project Settings"));
   return t;
 }
 

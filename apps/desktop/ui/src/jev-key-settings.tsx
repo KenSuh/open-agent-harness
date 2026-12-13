@@ -152,14 +152,29 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
 
   return (
     <section className="tool-settings jev-key-settings" aria-labelledby="jev-key-title" aria-busy={busy}>
-      <div>
-        <h2 id="jev-key-title">{t("Jev API key")}</h2>
-        <p className="muted" id="jev-key-help">{t("Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.")}</p>
+      <h2 id="jev-key-title">{t("Jev API key")}</h2>
+      <div className="settings-row" data-row="jev-key">
+        <div className="settings-row-text">
+          <p className="jev-key-state" data-key-state={view.key ?? "unknown"}>
+            {saved ? <span aria-hidden="true">✓ </span> : null}
+            <strong>{view.key ? t(KEY_STATUS[view.key]) : busy ? t("Reading the device key store…") : t("Key status unavailable")}</strong>
+          </p>
+          <p className="settings-row-detail" id="jev-key-help">{t("Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.")}</p>
+        </div>
+        {!showEntry && !view.preview && !view.removing ? (
+          <div className="settings-row-action tool-actions">
+            {saved ? <>
+              <button type="button" className="tool-save" disabled={busy} onClick={() => void run(async () => {
+                const reply = await call({ kind: "prepare-test" });
+                return reply.ok && reply.status === "ready" && reply.token && reply.destination?.kind === "official"
+                  ? { preview: reply } : failure(reply);
+              }, false)}>{t("Check connection")}</button>
+              <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, editing: true, message: "" }))}>{t("Replace API key")}</button>
+              <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: true, message: "" }))}>{t("Remove API key…")}</button>
+            </> : <button type="button" disabled={busy} onClick={refresh}>{t("Refresh key status")}</button>}
+          </div>
+        ) : null}
       </div>
-      <p className="jev-key-state" data-key-state={view.key ?? "unknown"}>
-        {saved ? <span aria-hidden="true">✓ </span> : null}
-        <strong>{view.key ? t(KEY_STATUS[view.key]) : busy ? t("Reading the device key store…") : t("Key status unavailable")}</strong>
-      </p>
       {showEntry ? (
         <form className="tool-field" onSubmit={submit}>
           <label htmlFor="jev-api-key">{view.editing ? t("New API key") : t("API key")}</label>
@@ -175,19 +190,6 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
             }}>{t("Cancel")}</button> : null}
           </div>
         </form>
-      ) : null}
-      {!showEntry && !view.preview && !view.removing ? (
-        <div className="tool-actions">
-          {saved ? <>
-            <button type="button" className="tool-save" disabled={busy} onClick={() => void run(async () => {
-              const reply = await call({ kind: "prepare-test" });
-              return reply.ok && reply.status === "ready" && reply.token && reply.destination?.kind === "official"
-                ? { preview: reply } : failure(reply);
-            }, false)}>{t("Check connection")}</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, editing: true, message: "" }))}>{t("Replace API key")}</button>
-            <button type="button" disabled={busy} onClick={() => setView((previous) => ({ ...previous, removing: true, message: "" }))}>{t("Remove API key…")}</button>
-          </> : <button type="button" disabled={busy} onClick={refresh}>{t("Refresh key status")}</button>}
-        </div>
       ) : null}
       {view.preview ? (
         <section className="tool-review" tabIndex={-1} ref={test} aria-label={t("Confirm Jev connection check")}>

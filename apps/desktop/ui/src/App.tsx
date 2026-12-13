@@ -20,10 +20,11 @@ import { createProjectSetup } from "./projectSetup";
 import { DiscoveryView, type DiscoverKind } from "./discovery";
 import { InstalledView } from "./installed";
 import { PluginManagement } from "./plugins";
-import { AppUpdatesView, useAppUpdates } from "./appUpdates";
+import { APP_UPDATE_INSTALL_ID, AppUpdateNotice, AppUpdatesView, useAppUpdates } from "./appUpdates";
 import { JevKeySettings } from "./jev-key-settings";
-import { BridgeSettings } from "./bridge-settings";
+import { BRIDGE_SETTINGS_TITLE_ID, BridgeSettings } from "./bridge-settings";
 import { LanguageSettings } from "./language-settings";
+import { CliPathSettings } from "./cli-path-settings";
 import { SettingsTabs, type SettingsFocus, type SettingsTab } from "./settings-tabs";
 import { WindowLaunchers } from "./window-launchers";
 import { CoreText, I18nProvider, rich, useI18n, useT, type MessageId } from "./i18n";
@@ -63,7 +64,7 @@ const NAV: ReadonlyArray<{ readonly group: MessageId | null; readonly items: rea
       { id: "working", label: "Working", icon: "lock" },
       { id: "verification", label: "Verification", icon: "clipboard" },
       { id: "team-workflow", label: "Team Workflow", icon: "flow" },
-      { id: "project-tools", label: "Project Tools", icon: "gear", shortKo: "Project Settings" },
+      { id: "project-tools", label: "Project Settings", icon: "gear" },
     ],
   },
   {
@@ -252,7 +253,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   // The project whose Project Tools started an integration run: that page stays mounted, hidden, while another page is
   // shown, so the run and its result live on. A project change remounts it, which stops the run and drops late events.
   const [keptTools, setKeptTools] = useState<string | null>(null);
-  // The window's one app update check, shown at the rail's foot and on the General settings tab.
+  // The window's one app update check: its controls are on the General settings tab; the rail only announces an offer.
   const updates = useAppUpdates(transport);
   // The settings tab last shown in this run of the app, and a pending request to bring one part of it into view.
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -262,6 +263,18 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   const openJevKey = () => {
     setSettingsTab("jev");
     setSettingsFocus({ target: "jev-key-title", seq: ++settingsFocusSeq.current });
+    setView({ page: "settings" });
+  };
+  /** The rail's update notice: Settings opens on the General tab, at the one install button. */
+  const openUpdate = () => {
+    setSettingsTab("general");
+    setSettingsFocus({ target: APP_UPDATE_INSTALL_ID, seq: ++settingsFocusSeq.current });
+    setView({ page: "settings" });
+  };
+  /** Project Settings' link to this device's Gemini connection: Settings opens on that tab, at the connection. */
+  const openGeminiDevice = () => {
+    setSettingsTab("gemini");
+    setSettingsFocus({ target: BRIDGE_SETTINGS_TITLE_ID, seq: ++settingsFocusSeq.current });
     setView({ page: "settings" });
   };
   const page = view.page;
@@ -291,6 +304,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   useEffect(() => agentWork.onAnswered(acceptAgent), [agentWork, acceptAgent]);
   const onAgents = view.page === "agents";
   const ownHead = page !== "agents" && OWN_HEAD.has(page);
+  // Above the title: the open project's name, then the page. Settings, and a page with no project open, have the page alone.
+  const crumb = project && page !== "settings" ? [projectName(project), t(current.label)] : [t(current.label)];
   // First setup belongs to the project's Next Step in the rail, as in the design.
   const railPage = page === "setup" ? "next" : page;
   const toolsSection = page === "agents" ? undefined : TOOLS_SECTION[page];
@@ -350,6 +365,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
   };
   const goHome = (target: HomeTarget | AutoTarget) => {
     if (target === "agents") setView({ page: "agents", agent: null });
+    else if (target === "preparation") setView({ page: "setup", step: "result" });
     else setView({ page: target });
   };
   useEffect(() => {
@@ -411,25 +427,12 @@ function Shell({ transport, c, initialPage, lifecycle }: {
           >
             {t("↻ Refresh")}
           </button>
-          <label className="theme-control">
-            <span>{t("Theme")}</span>
-            <select
-              value={theme}
-              disabled={c.settings.status !== "ready"}
-              onChange={(event) => void c.setTheme(event.target.value as Theme)}
-            >
-              {THEMES.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {t(item.label)}
-                </option>
-              ))}
-            </select>
-          </label>
         </div>
       </header>
 
       <div className="body">
         <div className="rail-column">
+          <AppUpdateNotice updates={updates} onOpen={openUpdate} />
           <nav className="rail" aria-label={t("Sections")}>
             {NAV.map((group, index) => (
               <div className="rail-group" key={group.group ?? "g" + String(index)} role="group" aria-label={group.group ? t(group.group) : undefined}>
@@ -473,10 +476,9 @@ function Shell({ transport, c, initialPage, lifecycle }: {
               </button>
             ))}
           </nav>
-          <AppUpdatesView updates={updates} />
         </div>
 
-        <CrumbContext.Provider value={project && page !== "settings" ? [projectName(project), t(current.label)] : [t(current.label)]}>
+        <CrumbContext.Provider value={crumb}>
         <main className="content" data-page={page} data-wide={WIDE.has(page) ? "" : undefined}>
           {c.settings.status === "error" ? <ErrorBox error={c.settings.error} onRetry={c.reloadSettings} /> : null}
           {quickStartVisible ? (
@@ -545,7 +547,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <h1 id="page-title" className="visually-hidden">{t(current.label)}</h1>
               ) : (
                 <>
-                  <Crumb />
+                  {/* A crumb of the page's name alone would only repeat the title under it. */}
+                  {crumb.length > 1 ? <Crumb /> : null}
                   <h1 id="page-title">{t(current.label)}</h1>
                 </>
               )}
@@ -553,10 +556,12 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <div className="page-kept" hidden={!toolsSection}>
                   <ProjectTools key={toolsProject.id} revision={c.projectRevision}
                     section={toolsSection ?? "tools"}
+                    shown={Boolean(toolsSection)}
                     onShowSection={(part) => setView({ page: part === "tools" ? "project-tools" : part })}
                     transport={transport} projectId={toolsProject.id} projectName={projectName(toolsProject)}
                     mapRuns={mapRuns} setup={setup} onPrepare={() => setup.start(toolsProject)}
                     onOpenSettings={openJevKey}
+                    onOpenGeminiDevice={openGeminiDevice}
                     onKeepRun={(keep) => {
                       const id = toolsProject.id;
                       setKeptTools((now) => (keep ? id : now === id ? null : now));
@@ -567,40 +572,46 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                 <SettingsTabs tab={settingsTab} onTab={setSettingsTab} focus={settingsFocus} panels={{
                   general: () => (
                     <>
-                      <LanguageSettings
-                        choice={c.language}
-                        unsaved={c.languageUnsaved}
-                        disabled={c.settings.status !== "ready"}
-                        onChange={(choice) => void c.setLanguage(choice)}
-                      />
-                      <section className="tool-settings appearance-settings" aria-labelledby="appearance-title">
-                        <h2 id="appearance-title">{t("Appearance")}</h2>
-                        <div className="tool-field">
-                          <label htmlFor="ui-theme">{t("Theme")}</label>
-                          <select id="ui-theme" value={theme} disabled={c.settings.status !== "ready"}
-                            onChange={(event) => void c.setTheme(event.target.value as Theme)}>
-                            {THEMES.map((item) => (
-                              <option key={item.value} value={item.value}>
-                                {t(item.label)}
-                              </option>
-                            ))}
-                          </select>
+                      <section className="tool-settings preferences-settings" aria-labelledby="preferences-title">
+                        <h2 id="preferences-title">{t("Preferences")}</h2>
+                        <LanguageSettings
+                          choice={c.language}
+                          unsaved={c.languageUnsaved}
+                          disabled={c.settings.status !== "ready"}
+                          onChange={(choice) => void c.setLanguage(choice)}
+                        />
+                        <div className="settings-row" data-row="theme">
+                          <div className="settings-row-text">
+                            <label className="settings-row-label" htmlFor="ui-theme">{t("Theme")}</label>
+                          </div>
+                          <div className="settings-row-action">
+                            <select id="ui-theme" value={theme} disabled={c.settings.status !== "ready"}
+                              onChange={(event) => void c.setTheme(event.target.value as Theme)}>
+                              {THEMES.map((item) => (
+                                <option key={item.value} value={item.value}>
+                                  {t(item.label)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
                       </section>
+                      <CliPathSettings transport={transport} />
                       <section className="tool-settings version-settings" aria-labelledby="version-title">
                         <h2 id="version-title">{t("Version and updates")}</h2>
-                        <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
-                        <AppUpdatesView updates={updates} />
+                        <AppUpdatesView updates={updates}>
+                          <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
+                        </AppUpdatesView>
                       </section>
                     </>
                   ),
                   jev: () => (
                     <>
                       <JevKeySettings transport={transport} />
-                      <JevAutoSettings transport={transport} project={project} onOpenSettings={openJevKey} />
+                      <JevAutoSettings transport={transport} project={project} onOpenProject={() => setView({ page: "project-tools" })} />
                     </>
                   ),
-                  gemini: () => <BridgeSettings transport={transport} project={project} />,
+                  gemini: () => <BridgeSettings transport={transport} />,
                 }} />
               ) : !project && needsProject ? (
                 <NoProject text={t(needsProject)} busy={c.projectBusy} onOpen={() => openProject()} />
@@ -681,7 +692,8 @@ function Shell({ transport, c, initialPage, lifecycle }: {
               )}
             </section>
           ) : null}
-          <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
+          {/* Settings shows the version once, in its own version and update area. */}
+          {page === "settings" ? null : <AppInfoLine info={c.info} onRetry={c.reloadInfo} />}
         </main>
         </CrumbContext.Provider>
       </div>

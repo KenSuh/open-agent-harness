@@ -11,6 +11,7 @@
 //! when the window regains focus. Whether a focus probe checks sign-in again is decided in core (60 s per agent).
 
 pub mod bridge;
+pub(crate) mod cli_path;
 pub(crate) mod discovery;
 pub(crate) mod graph;
 pub mod wiki;

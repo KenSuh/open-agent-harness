@@ -7,6 +7,7 @@ import type {
   ApplyProjectSkillDto,
   ApplyProjectSkillReq,
   ApplyUserSkillReq,
+  CliPathStatusDto,
   DiscoverSkillsReq,
   ErrorDto,
   NoticeDto,
@@ -343,6 +344,13 @@ export interface FakeTransport extends Transport {
   bridgeWorkerAccessRequests: BridgeWorkerAccessReq[];
   /** Project IDs whose OAH-launched agents may use the bridge; none is allowed until an `allow` arrives. */
   bridgeWorkerAllowed: Set<string>;
+  /** Every `cli_path_status` and `cli_path_install` call, in order, with the `req` the production transport would send. */
+  cliPathRequests: { command: "cli_path_status" | "cli_path_install"; req: Record<string, never> }[];
+  /**
+   * What the fake core answers to `cli_path_status` without an override; a new device has no registration. An install
+   * without an override registers `/opt/oah-fixtures/test/.local/bin/oah` from `not-installed` and answers any other state as it is.
+   */
+  cliPath: CliPathStatusDto;
   /** Every `starter_skills_status` and `install_starter_skills` call, in order, with the `req` the production transport would send. */
   starterRequests: ({ command: "starter_skills_status"; req: Record<string, never> } | { command: "install_starter_skills"; req: { engine: StarterEngine } })[];
   /** What the fake core's user skills folders hold; a new device has none of the four. An install fills the missing ones and keeps `occupied` as it is. */
@@ -770,6 +778,18 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
     bridgeSetupPhase: "ready",
     bridgeWorkerAccessRequests: [],
     bridgeWorkerAllowed: new Set(),
+    cliPathRequests: [],
+    cliPath: { state: "not-installed", path: null },
+    async cliPathStatus() {
+      fake.cliPathRequests.push({ command: "cli_path_status", req: {} });
+      return fake.override.cliPathStatus ? fake.override.cliPathStatus() : { ...fake.cliPath };
+    },
+    async cliPathInstall() {
+      fake.cliPathRequests.push({ command: "cli_path_install", req: {} });
+      if (fake.override.cliPathInstall) return fake.override.cliPathInstall();
+      if (fake.cliPath.state === "not-installed") fake.cliPath = { state: "installed", path: "/opt/oah-fixtures/test/.local/bin/oah" };
+      return { ...fake.cliPath };
+    },
     starterRequests: [],
     starterGroups: (["claude", "codex"] as const).map((engine) => ({
       engine,

@@ -3,7 +3,8 @@ import type { AgentStatusDto, Theme } from "../../src/contract";
 import type { LanguageChoice } from "../../src/i18n";
 import { sampleImpactQuery } from "./explorerSamples";
 import { syntheticActivity, syntheticRecent, type SyntheticActivity } from "./syntheticActivity";
-import { createFakeTransport, sampleSettings, type FakeTransport } from "./fakeTransport";
+import { createFakeTransport, sampleJevReply, sampleSettings, type FakeTransport } from "./fakeTransport";
+import type { JevDeviceReply, JevReply } from "../../src/jevContract";
 import {
   syntheticAgentList,
   syntheticCatalog,
@@ -50,6 +51,14 @@ export interface SyntheticCase {
   activity?: SyntheticActivity;
   /** How a graph window launch answers: it opens, or native refuses it. */
   graphOpen?: "open" | "fail";
+  /** An app update the startup check offers. */
+  update?: "available";
+  /** What the 'oah' command status read answers: core found a verified CLI that the shell does not find yet. */
+  cliPath?: "needs-shell-setup";
+  /** This device's Jev approvals for the open project: two features approved and in use, with a stored key. */
+  jev?: "approved";
+  /** Bridge on Gemini on this device: on, and the read-only Chrome status answers ready (sign-in confirmed). */
+  bridge?: "connected";
 }
 
 /** 102 made-up documents of the synthetic project, in two folders. */
@@ -68,6 +77,10 @@ export function createSyntheticTransport({
   impactQuery = "fresh",
   activity = "busy",
   graphOpen = "open",
+  update,
+  cliPath,
+  jev,
+  bridge,
 }: SyntheticCase): FakeTransport {
   const t = createFakeTransport({ project: opened ? syntheticProjects.web : null });
   t.recent = syntheticRecent;
@@ -76,6 +89,27 @@ export function createSyntheticTransport({
   // The picker answers with the other work tree of the same made-up project.
   t.override.projectOpenDialog = async () => (opened ? syntheticProjects.hotfix : syntheticProjects.web);
   if (holdMap) t.override.startImpactMap = async () => "impact-held";
+  if (update === "available") t.override.checkAppUpdate = async () => ({ version: "1.3.0" });
+  if (bridge === "connected") {
+    t.bridge = { enabled: true, checkout: null };
+    t.bridgeSetupPhase = "ready";
+  }
+  if (cliPath === "needs-shell-setup") t.cliPath = { state: "needs-shell-setup", path: "~/.local/bin/oah" };
+  if (jev === "approved") {
+    t.override.projectJevAction = async (req) =>
+      req.input.kind === "status"
+        ? ({
+          ...sampleJevReply(req.project_id, "status"),
+          consent: "enabled",
+          scopes: [{ scope: "impact", state: "granted" }, { scope: "skills", state: "granted" }],
+          active_scopes: ["impact", "skills"],
+        } as JevReply)
+        : sampleJevReply(req.project_id, req.input.kind, req.input);
+    t.override.deviceJevAction = async (input) => {
+      const { project_id: _unused, ...reply } = sampleJevReply("", input.kind);
+      return { ...reply, action: input.kind, ...(input.kind === "key-state" ? { key_state: { device: "present", environment: false } } : {}) } as JevDeviceReply;
+    };
+  }
   if (graphOpen === "fail") {
     t.override.graphOpen = async () => {
       throw { code: "OAH_GRAPH_WINDOW_FAILED", message: "The graph window could not be created.", hint: "Try again, or restart OAH." };

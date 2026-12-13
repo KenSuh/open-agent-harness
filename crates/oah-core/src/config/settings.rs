@@ -209,10 +209,11 @@ fn interpret(file: &ConfigFile) -> Result<(SettingsValues, Vec<Notice>), ConfigE
         )));
     }
     let count = |table: &Table, section: &str, key: &str| -> Result<i64, ConfigError> {
-        let number = table
-            .get(key)
-            .and_then(Value::as_integer)
-            .unwrap_or_default();
+        let number = table.get(key).and_then(Value::as_integer).ok_or_else(|| {
+            ConfigError::invalid(format!(
+                "{where_}: {section}.{key} must fit a signed 64-bit integer"
+            ))
+        })?;
         if number < 0 {
             return Err(ConfigError::invalid(format!(
                 "{where_}: {section}.{key} must be zero or more"

@@ -1,11 +1,12 @@
 // 설정 오류와 알림: 안정된 코드와 사람이 읽을 메시지를 나누고, 치명적이지 않은 알림은 따로 모은다.
-use crate::fsx::FsxError;
 use std::fmt;
 
 /// Error codes this module returns.
 pub mod codes {
     /// The file cannot be read, is not UTF-8 or TOML, or a value has the wrong type or an unusable value.
     pub const INVALID: &str = "OAH_CONFIG_INVALID";
+    /// Fatal to strict source sections, a notice when Desktop interprets a project file.
+    pub const UNKNOWN_KEY: &str = super::notice_codes::UNKNOWN_KEY;
     /// A stage names Cursor, which receives skills and rules but cannot own a section.
     pub const AGENT_DEPLOY_ONLY: &str = "OAH_AGENT_DEPLOY_ONLY";
     /// A save of a v0.4.0 file was attempted without the upgrade approval.
@@ -43,6 +44,7 @@ pub mod notice_codes {
 pub struct ConfigError {
     code: &'static str,
     message: String,
+    exception: Option<&'static str>,
 }
 
 impl ConfigError {
@@ -50,7 +52,20 @@ impl ConfigError {
         ConfigError {
             code,
             message: message.into(),
+            exception: None,
         }
+    }
+
+    pub(super) fn numeric(kind: &'static str, message: &'static str) -> Self {
+        Self {
+            exception: Some(kind),
+            ..Self::invalid(message)
+        }
+    }
+
+    /// Python exceptions raised outside the release's coded ConfigError path.
+    pub fn source_exception(&self) -> Option<&'static str> {
+        self.exception
     }
 
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -74,18 +89,6 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
-
-impl From<FsxError> for ConfigError {
-    fn from(error: FsxError) -> Self {
-        let text = error.to_string();
-        let message = text
-            .strip_prefix(error.code())
-            .and_then(|rest| rest.strip_prefix(": "))
-            .unwrap_or(&text)
-            .to_string();
-        ConfigError::new(error.code(), message)
-    }
-}
 
 /// A non-fatal finding while reading: the file is still used.
 #[derive(Debug, Clone, PartialEq, Eq)]

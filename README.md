@@ -87,7 +87,7 @@ Run `git --version` in a terminal to check your installation.
 On Windows, if OAH detects an older Git version, it shows the installed and required versions before closing.
 Update Git for Windows and reopen OAH.
 
-Use **Settings → App language** to choose English, Korean, or the system language. OAH remembers your choice.
+Choose the app language and theme under **Settings → General → Preferences**.
 
 1. **Open a project.** On **Home**, choose **Open Project…** and pick a local Git worktree. To reopen a recent
    worktree, choose **Continue This Project** or expand **Remembered projects**.
@@ -127,6 +127,10 @@ The screenshots show OAH Desktop with sample project data.
 The desktop app uses `~/.oah` on macOS or `%USERPROFILE%\.oah` on Windows. It writes `settings.toml`
 and places its helper in `bin/`. These bundled commands work with the desktop configuration.
 
+To use the bundled CLI in a terminal, choose **Settings → General → Terminal command → Install 'oah' CLI to PATH**.
+Open a new terminal and run `oah --version`. If Settings shows a verified CLI location and asks for a manual step,
+add that location's parent folder to PATH in your shell's startup file, then open a new terminal.
+
 If **Project rules** reports OAH 0.4 settings, review the upgrade notice and choose
 **Upgrade settings and apply**. This keeps the original settings in `.oah/config.toml.v0.4.bak` and syncs
 the rules. From the bundled CLI, `oah sections show --json` shows the upgrade warning and `config_sha256`.
@@ -159,11 +163,11 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
   Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
   whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
   To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
-- **Jev.** Save your API key under **Settings → Jev API key** and choose **Check connection**. The key is stored
-  in macOS Keychain or Windows Credential Manager. In **Settings → Use Jev automatically**, turn on the device
-  preference and review the features approved for the open project. Approved features are available when you open
-  that project when the key has been verified. Each project's feature approvals and opt-out setting apply.
+- **Jev.** Use **Settings → Jev** to save your API key, check the connection and configure automatic use on this
+  device. Use **Project Settings → Jev** to edit the project's configuration and review its approved features.
   [Key and approval settings](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
+- **Gemini.** Connect the device under **Settings → Gemini connection**. Use **Project Settings → Gemini worker
+  access** to allow or revoke access for agents OAH starts in the open project.
 
 ### See sessions, impact and verification
 

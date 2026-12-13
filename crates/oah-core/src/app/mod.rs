@@ -12,6 +12,7 @@ mod agent_models;
 mod agent_packages;
 mod agents;
 mod cli_copy;
+mod cli_path;
 mod doctor;
 pub mod graph;
 mod impact_map;
@@ -45,6 +46,7 @@ pub use agents::{
     sign_in_due,
 };
 pub use cli_copy::{CliCopy, cli_copy};
+pub use cli_path::{cli_path_install, cli_path_status};
 pub use doctor::{
     Doctor, doctor, doctor_exit, doctor_project_commands, doctor_project_commands_with,
     doctor_with, doctor_with_options,
@@ -95,7 +97,7 @@ pub struct Session {
     project: Mutex<ProjectSlot>,
     tasks: TaskRegistry,
     self_writes: SelfWrites,
-    cli: Mutex<Option<CliCopy>>,
+    cli: Mutex<Option<cli_copy::StartedCli>>,
     agents: Mutex<agents::AgentCache>,
     agent_maintenance: Mutex<()>,
     agent_update_key: RandomState,
@@ -221,7 +223,7 @@ impl Session {
 
     /// The CLI copy of this start; `None` until [`cli_copy`] ran.
     pub fn cli(&self) -> Option<CliCopy> {
-        lock(&self.cli).clone()
+        lock(&self.cli).as_ref().map(|cli| cli.copy.clone())
     }
 
     /// A context for one operation with this session's environment.
@@ -314,10 +316,6 @@ impl Session {
         let opened = selected.opened.clone();
         slot.held = Some(selected);
         opened
-    }
-
-    pub(crate) fn set_cli(&self, copy: CliCopy) {
-        *lock(&self.cli) = Some(copy);
     }
 }
 

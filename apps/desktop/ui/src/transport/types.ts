@@ -6,6 +6,7 @@ import type {
   AgentsChangedDto,
   AgentsProbeReq,
   AppInfoDto,
+  CliPathStatusDto,
   ErrorDto,
   BannerDto,
   ImpactMapRunDto,
@@ -205,6 +206,10 @@ export interface Transport {
    * from its own selection; nothing about the project is sent.
    */
   graphOpen(req: GraphOpenReq): Promise<void>;
+  /** Reads only: whether a new terminal of this user can run the bundled `oah` CLI, and where. Sends `{ req: {} }`. */
+  cliPathStatus(): Promise<CliPathStatusDto>;
+  /** Registers the bundled `oah` CLI for this user's terminals; answers the state afterwards. Sends `{ req: {} }`. */
+  cliPathInstall(): Promise<CliPathStatusDto>;
   /** Reads only: which starter skills each engine's user skills folder holds. Sends `{ req: {} }`. */
   starterSkillsStatus(): Promise<StarterSkillGroupDto[]>;
   /** Copies the embedded starter skills that are missing for one engine and keeps every existing copy; answers that engine's group. */

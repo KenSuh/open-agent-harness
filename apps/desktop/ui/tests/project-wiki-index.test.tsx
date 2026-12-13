@@ -49,7 +49,7 @@ describe("Local Wiki Index controls", () => {
   it("is collapsed on project open and makes no call until the person opens it", async () => {
     const t = createFakeTransport({ project: sampleProject });
     await mount(<App transport={t} />);
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     expect(t.calls).not.toContain("start_wiki_index");
     expect(document.querySelector(".wiki-index-toggle")?.getAttribute("aria-expanded")).toBe("false");
     await click(button("Local Wiki Index"));

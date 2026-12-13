@@ -8,7 +8,7 @@ import { ko, koAround } from "../src/i18n/ko";
 import { click, emit, flush, mount, unmount } from "./support/dom";
 import { createFakeTransport, deferred, sampleProject, sampleSettings, type Deferred, type FakeTransport } from "./support/fakeTransport";
 
-const EN_RAIL = ["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Tools", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"];
+const EN_RAIL = ["Home", "Next Step", "Auto Progress", "Wiki", "Impact Map", "Working", "Verification", "Team Workflow", "Project Settings", "Find Skills & Plugins", "Skill Management", "Plugin Management", "Settings"];
 const KO_RAIL = ["시작", "다음 할 일", "자동 진행", "위키", "영향 지도", "작업 중", "검증", "팀워크플로우", "프로젝트 설정", "찾기", "스킬 관리", "플러그인 관리", "설정"];
 
 /** What the system asks for, as the webview reports it. */
@@ -25,7 +25,7 @@ afterEach(async () => {
 const rail = () => Array.from(document.querySelectorAll("nav.rail button")).map((node) => node.textContent);
 const openSettings = () => click(document.querySelector<HTMLButtonElement>('nav.rail [data-page="settings"]')!);
 const languageSelect = () => document.getElementById("ui-language") as HTMLSelectElement;
-const themeSelect = () => document.querySelector(".theme-control select") as HTMLSelectElement;
+const themeSelect = () => document.getElementById("ui-theme") as HTMLSelectElement;
 const saveNote = () => document.querySelector(".language-settings [role=status]")?.textContent ?? "";
 
 async function choose(select: HTMLSelectElement, value: string) {

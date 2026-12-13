@@ -12,7 +12,7 @@ afterEach(async () => {
 
 async function openPage(t = createFakeTransport({ project: sampleProject })) {
   await mount(<App transport={t} />);
-  await click(button("Project Tools"));
+  await click(button("Project Settings"));
   return t;
 }
 
@@ -89,7 +89,7 @@ describe("Project tool cards (standalone test transport)", () => {
   it("is not read without a project", async () => {
     const t = createFakeTransport();
     await mount(<App transport={t} />);
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     expect(t.calls).not.toContain("project_tools_status");
     expect(document.querySelector(".project-tools")).toBeNull();
   });
@@ -97,12 +97,11 @@ describe("Project tool cards (standalone test transport)", () => {
   it("shows the three cards as name, text status, then next step, on their own page apart from the workflow controls", async () => {
     const t = await openPage();
     expect(toolIds()).toEqual(["wiki", "impact-map", "jev"]);
-    for (const card of sampleProjectTools.tools) {
+    for (const card of sampleProjectTools.tools.filter((card) => card.id !== "jev")) {
       const node = tool(card.id);
       // The Wiki and Impact Map cards are laid out for a page of their own: the work, then the files and notes beside it.
-      const page = card.id !== "jev";
-      if (page) expect(Array.from(node.children).map((child) => child.className)).toEqual(["tool-card-main", "tool-card-side"]);
-      const main = page ? node.querySelector<HTMLElement>(":scope > .tool-card-main")! : node;
+      expect(Array.from(node.children).map((child) => child.className)).toEqual(["tool-card-main", "tool-card-side"]);
+      const main = node.querySelector<HTMLElement>(":scope > .tool-card-main")!;
       const parts = Array.from(main.children).map((child) => child.className || child.tagName);
       // On the Wiki page the summary above the card holds the next step and the open button.
       expect(parts.slice(0, card.id === "wiki" ? 2 : 3)).toEqual(card.id === "wiki" ? ["H3", "tool-status"] : ["H3", "tool-status", "tool-next"]);
@@ -116,17 +115,36 @@ describe("Project tool cards (standalone test transport)", () => {
         [
           `Edit ${card.name} Settings`,
           ...(card.id === "wiki" ? ["Local Wiki Index"] : []),
-          ...(card.id === "jev" ? ["Manage Jev on this device"] : []),
         ],
       );
     }
+    // Jev is laid out as settings rows: this project's own setting with its state and one action, then this device's
+    // approvals with theirs. A healthy setting is said once, by its chip. Core's full status, files and notes wait under
+    // Details; core's next step names a control by its old name, so the rows' own actions stand for it.
+    const jevCard = sampleProjectTools.tools.find((card) => card.id === "jev")!;
+    const jev = tool("jev");
+    expect(jev.getAttribute("data-layout")).toBe("settings");
+    expect(Array.from(jev.children).map((child) => child.className || child.tagName)).toEqual(["H3", "settings-row", "settings-row jev-approvals", "tool-more"]);
+    expect(jev.querySelector("h3")?.textContent).toBe(jevCard.name);
+    expect(jev.getAttribute("data-state")).toBe(jevCard.state);
+    expect(jev.getAttribute("aria-labelledby")).toBe(jev.querySelector("h3")?.id);
+    expect(jev.querySelector('[data-row="config"] .settings-row-label')?.textContent).toBe("This project's settings On");
+    expect(jev.querySelector('[data-row="config"] .tool-status')).toBeNull();
+    expect(jev.querySelector('[data-row="approvals"] .settings-row-label')?.textContent).toBe("Approvals on this device 0 of 4 approved");
+    const jevMore = jev.querySelector<HTMLDetailsElement>('details[data-more="jev"]')!;
+    expect(jevMore.open).toBe(false);
+    expect(jevMore.querySelector(".tool-status-full")?.textContent).toBe(jevCard.status);
+    expect(jevMore.querySelector(".tool-next")).toBeNull();
+    expect(Array.from(jev.querySelectorAll("button, a, input, select, textarea")).map((control) => control.textContent)).toEqual(
+      ["Edit Jev Settings", "Manage Jev API key in Settings", "Review Jev Approvals"],
+    );
     expect(tool("wiki").querySelector("code")?.textContent).toBe("docs/wiki");
     expect(tool("wiki").querySelector(".tool-paths")?.textContent).toContain("(in the project)");
     expect(tool("jev").querySelector(".tool-notes")?.textContent).toContain("did not look for a key");
     expect(t.calls.filter((call) => call === "project_tools_status")).toHaveLength(1);
     expect(announced()).toBe("");
     // The tools have their own page. The workflow controls stay on Team Workflow, which reads no tool status.
-    expect(document.querySelector("h1")?.textContent).toBe("Project Tools");
+    expect(document.querySelector("h1")?.textContent).toBe("Project Settings");
     expect(document.querySelectorAll("[data-section]")).toHaveLength(0);
     await click(button("Team Workflow"));
     expect(toolIds()).toEqual([]);
@@ -137,7 +155,7 @@ describe("Project tool cards (standalone test transport)", () => {
     expect(t.calls.filter((call) => call === "project_tools_status")).toHaveLength(1);
   });
 
-  it("shows the reason between the status and the next step", async () => {
+  it("shows the reason between the status and the next step, in the row of a setting that cannot run", async () => {
     const t = createFakeTransport({ project: sampleProject });
     t.override.projectToolsStatus = async ({ project_id }) => ({
       project_id,
@@ -146,9 +164,13 @@ describe("Project tool cards (standalone test transport)", () => {
       ),
     });
     await openPage(t);
-    const parts = Array.from(tool("jev").children).map((child) => child.className || child.tagName);
-    expect(parts.slice(0, 4)).toEqual(["H3", "tool-status", "tool-reason", "tool-next"]);
+    const row = tool("jev").querySelector('[data-row="config"] .settings-row-text')!;
+    expect(Array.from(row.children).map((child) => child.className)).toEqual(["settings-row-label", "tool-status", "tool-reason", "tool-next"]);
+    expect(row.querySelector(".status-chip")?.textContent).toBe("Needs attention");
     expect(tool("jev").querySelector(".tool-reason")?.textContent).toMatch(/not true or false/);
+    // The fix is in the row, not one press away.
+    expect(row.querySelector(".tool-next")?.textContent).toMatch(/^Next step: /);
+    expect(tool("jev").querySelector('details[data-more="jev"] .tool-next')).toBeNull();
   });
 
   it("drops the previous project's answer when it arrives after the swap", async () => {
@@ -194,7 +216,8 @@ describe("Project tool cards (standalone test transport)", () => {
 
     await emit(() => again.resolve(forProject(sampleProject.id, "No wiki folder found in this project.")));
     expect(tool("wiki").querySelector(".tool-status")?.textContent).toBe("No wiki folder found in this project.");
-    expect(document.querySelectorAll('.project-tools [role="status"]')).toHaveLength(1);
+    // One announcement for the check: the rows' own status lines did not read or announce again.
+    expect(Array.from(document.querySelectorAll('.project-tools [role="status"]')).filter((node) => node.textContent?.startsWith("Checked again"))).toHaveLength(1);
     expect(announced()).toMatch(/^Checked again\. Project Wiki: No wiki folder found in this project\. Impact Map: /);
     expect(document.activeElement).toBe(check);
     expect(check.getAttribute("aria-disabled")).toBe("false");
@@ -214,7 +237,7 @@ describe("Project tool cards (standalone test transport)", () => {
     await click(button("Team Workflow"));
     expect(document.querySelectorAll("[data-section]").length).toBeGreaterThan(0);
     expect(document.body.textContent).not.toContain("OAH_PROJECT_CHANGED");
-    await click(button("Project Tools"));
+    await click(button("Project Settings"));
     expect(document.querySelector(".project-tools [role='alert']")?.textContent).toContain("OAH_PROJECT_CHANGED");
 
     t.override.projectToolsStatus = undefined;

@@ -38,6 +38,25 @@ fn every_config_case_passes_against_the_real_core() {
     assert_eq!(config.deviations, 3);
 }
 
+#[test]
+fn fixture_integers_round_trip_without_aliasing_a_literal_table_or_string() {
+    use oah_conformance::runner::{json_to_value, value_to_json};
+    use oah_core::config::ConfigFile;
+    let text = "x=[18446744073709551615, -9223372036854775809, 18446744073709551616, \
+                '-8000000000000001', {integer_hex='-8000000000000001'}]";
+    let file =
+        ConfigFile::from_bytes(Path::new("fixture"), Some(text.as_bytes().to_vec())).unwrap();
+    let items = file.values().get("x").unwrap();
+    let encoded = value_to_json(items);
+    assert_eq!(encoded[0], u64::MAX);
+    assert_ne!(encoded[1], encoded[3]);
+    assert_ne!(encoded[1], encoded[4]);
+    assert_eq!(json_to_value(&encoded).unwrap(), *items);
+    for malformed in ["12", "+8000000000000001", "0ff", "-A000000000000000"] {
+        assert!(json_to_value(&serde_json::json!({"toml":null, "integer_hex":malformed})).is_err());
+    }
+}
+
 /// Each enabling slice adds its area to `ENABLED` and its own test file; the pending list follows (D-12).
 #[test]
 fn every_area_not_enabled_stays_pending_and_complete() {

@@ -75,7 +75,7 @@ OAH 데스크톱을 한 번 실행하면 네이티브 CLI가 설치됩니다. uv
 PATH에서 다른 `oah`가 선택되면 `oah doctor`가 두 경로를 보여줍니다. IDE의 MCP 설정에는
 데스크톱에서 등록한 네이티브 CLI의 절대 경로를 사용하세요.
 
-1. **OAH 데스크톱 → 설정 → Bridge on Gemini**에서 연결합니다. Gemini를 쓸 Chrome에서
+1. **OAH 데스크톱 → 설정 → Gemini 연결**에서 연결합니다. Gemini를 쓸 Chrome에서
    `chrome://inspect/#remote-debugging`을 열어 원격 디버깅을 켭니다.
 2. `needs_macos_permission`이 나오면 **시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더**에서
    MCP를 실행한 앱(Antigravity 또는 터미널 등)의 **Google Chrome** 접근을 허용합니다.
@@ -87,7 +87,7 @@ PATH에서 다른 `oah`가 선택되면 `oah doctor`가 두 경로를 보여줍�
    ```
 
 3. `bridge_status`가 `access: "unverified"`이면 확인된 로컬 에이전트 세션을 사용하거나
-   OAH 데스크톱에서 프로젝트 worker를 허용합니다. 터미널의 프로젝트 폴더에서도 허용한 뒤
+   **프로젝트 설정 → 에이전트의 Gemini 사용**에서 허용합니다. 터미널의 프로젝트 폴더에서도 허용한 뒤
    OAH를 통해 Antigravity를 시작할 수 있습니다.
 
    ```sh

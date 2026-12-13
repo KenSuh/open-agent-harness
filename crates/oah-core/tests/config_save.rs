@@ -241,6 +241,26 @@ fn an_edit_changes_only_its_own_bytes_and_keeps_everything_else() {
 }
 
 #[test]
+fn a_supported_edit_preserves_wide_values_and_replaces_the_entire_target_token() {
+    let original = format!(
+        "\u{feff}[custom]\r\nn=[0x{}, {{x=-9223372036854775809}}] # keep\r\n\
+                            [stages]\r\nplan = 'claude'\r\n[models]\r\nttl_hours = +9_223_372_036_854_775_808  # hours",
+        "f".repeat(3600)
+    );
+    let project = Project::with(&original);
+    let edits = [
+        Edit::stage("plan", AgentId::Codex),
+        Edit::set(&["models", "ttl_hours"], 24i64),
+    ];
+    save(&project, &edits).unwrap();
+    let expected = original
+        .replace("'claude'", "\"codex\"")
+        .replace("+9_223_372_036_854_775_808", "24");
+    assert_eq!(project.bytes(), expected.as_bytes());
+    assert!(save(&project, &edits).unwrap().written.is_none());
+}
+
+#[test]
 fn new_keys_land_in_their_table_and_new_tables_at_the_end() {
     let original =
         "[stages]\nplan = \"claude\"\n\n# models below\n[models]\nprofile = \"balanced\"\n";

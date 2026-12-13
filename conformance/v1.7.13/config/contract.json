@@ -1,0 +1,1101 @@
+{
+  "answers": {
+    "bad-array": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: engine.command must be an array, not a table; change it to an array or remove it to use the default"
+    },
+    "bad-nested": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: engine.tiers.low.timeout_min must be an integer, not a string; change it to an integer or remove it to use the default"
+    },
+    "bad-table": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: engine.tiers must be a table, not an integer; change it to a table or remove it to use the default"
+    },
+    "bom-crlf": {
+      "ok": {
+        "table": [
+          [
+            "review",
+            "\ucf54\ub371\uc2a4"
+          ],
+          [
+            "initial",
+            "claude"
+          ]
+        ]
+      }
+    },
+    "bom-utf8": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not UTF-8 (byte 19); save it as UTF-8"
+    },
+    "bool-for-float": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: lease.ttl_hours must be a number, not true or false; change it to a number or remove it to use the default"
+    },
+    "bool-for-int": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: lease.retries must be an integer, not true or false; change it to an integer or remove it to use the default"
+    },
+    "date-mismatch": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: x.d must be a date, not a time; change it to a date or remove it to use the default"
+    },
+    "date-space-short": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Expected newline or end of document after a statement (at line 1, column 16)); fix the syntax or remove the file to use the defaults"
+    },
+    "dates": {
+      "ok": {
+        "table": [
+          [
+            "d",
+            {
+              "date": "2024-03-01"
+            }
+          ],
+          [
+            "t",
+            {
+              "time": "01:02:03"
+            }
+          ],
+          [
+            "local",
+            {
+              "datetime": "2024-03-01T01:02:03"
+            }
+          ],
+          [
+            "offset",
+            {
+              "datetime": "2024-03-01T01:02:03Z"
+            }
+          ]
+        ]
+      }
+    },
+    "deep": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "python",
+                "fake.py"
+              ]
+            }
+          ],
+          [
+            "tiers",
+            {
+              "table": [
+                [
+                  "low",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "sonnet"
+                      ],
+                      [
+                        "effort",
+                        "low"
+                      ],
+                      [
+                        "timeout_min",
+                        15
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "high",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "fable"
+                      ],
+                      [
+                        "effort",
+                        "high"
+                      ],
+                      [
+                        "timeout_min",
+                        60
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "double-bom": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Invalid statement (at line 1, column 1)); fix the syntax or remove the file to use the defaults"
+    },
+    "empty": {
+      "ok": {
+        "table": [
+          [
+            "ttl_hours",
+            {
+              "float": "4010000000000000"
+            }
+          ],
+          [
+            "retries",
+            3
+          ],
+          [
+            "strict",
+            true
+          ]
+        ]
+      }
+    },
+    "file-backslash": {
+      "code": "OAH_CONFIG_UNKNOWN_KEY",
+      "message": ".oah/config.toml: unknown key x.folder\\\\key; remove it or use one of: known"
+    },
+    "file-order": {
+      "ok": {
+        "exists": true,
+        "raw": {
+          "table": [
+            [
+              "top",
+              1
+            ],
+            [
+              "z",
+              {
+                "table": [
+                  [
+                    "b",
+                    1
+                  ],
+                  [
+                    "a",
+                    2
+                  ]
+                ]
+              }
+            ],
+            [
+              "stages",
+              {
+                "table": [
+                  [
+                    "x",
+                    true
+                  ]
+                ]
+              }
+            ],
+            [
+              "engines",
+              {
+                "table": [
+                  [
+                    "claude",
+                    {
+                      "table": [
+                        [
+                          "command",
+                          {
+                            "array": [
+                              "claude"
+                            ]
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            ],
+            [
+              "items",
+              {
+                "array": [
+                  {
+                    "table": [
+                      [
+                        "id",
+                        1
+                      ]
+                    ]
+                  },
+                  {
+                    "table": [
+                      [
+                        "id",
+                        2
+                      ]
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        },
+        "sections": [
+          "z",
+          "stages",
+          "engines"
+        ]
+      }
+    },
+    "first-invalid": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: stages.initial must be a string, not true or false; change it to a string or remove it to use the default"
+    },
+    "first-unknown": {
+      "code": "OAH_CONFIG_UNKNOWN_KEY",
+      "message": ".oah/config.toml: unknown key stages.reveiw; remove it or use one of: initial, review"
+    },
+    "float-for-int": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: lease.retries must be an integer, not a number; change it to an integer or remove it to use the default"
+    },
+    "fraction-clock": {
+      "ok": {
+        "exists": true,
+        "raw": {
+          "table": [
+            [
+              "a",
+              {
+                "time": "07:32:00.123000"
+              }
+            ],
+            [
+              "b",
+              {
+                "time": "07:32:00"
+              }
+            ],
+            [
+              "c",
+              {
+                "time": "07:32:00.000001"
+              }
+            ]
+          ]
+        },
+        "sections": []
+      }
+    },
+    "fraction-local": {
+      "ok": {
+        "exists": true,
+        "raw": {
+          "table": [
+            [
+              "a",
+              {
+                "datetime": "1979-05-27T07:32:00.500000"
+              }
+            ],
+            [
+              "b",
+              {
+                "datetime": "1979-05-27T00:32:00.999999"
+              }
+            ]
+          ]
+        },
+        "sections": []
+      }
+    },
+    "fraction-offset": {
+      "ok": {
+        "table": [
+          [
+            "items",
+            {
+              "array": [
+                {
+                  "table": [
+                    [
+                      "a",
+                      {
+                        "datetime": "1979-05-27T07:32:00.500000Z"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "time": "12:00:00.000001"
+                }
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "inline": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "claude"
+              ]
+            }
+          ],
+          [
+            "tiers",
+            {
+              "table": [
+                [
+                  "low",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "sonnet"
+                      ],
+                      [
+                        "effort",
+                        "medium"
+                      ],
+                      [
+                        "timeout_min",
+                        15
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "high",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "opus"
+                      ],
+                      [
+                        "effort",
+                        "high"
+                      ],
+                      [
+                        "timeout_min",
+                        60
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "int-for-bool": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: lease.strict must be true or false, not an integer; change it to true or false or remove it to use the default"
+    },
+    "integer-for-float": {
+      "ok": {
+        "table": [
+          [
+            "ttl_hours",
+            {
+              "float": "4000000000000000"
+            }
+          ],
+          [
+            "retries",
+            3
+          ],
+          [
+            "strict",
+            true
+          ]
+        ]
+      }
+    },
+    "label": {
+      "code": "OAH_CONFIG_UNKNOWN_KEY",
+      "message": "HEAD:.oah/config.toml: unknown key stages.future; remove it or use one of: initial, review"
+    },
+    "large-for-float": {
+      "ok": {
+        "table": [
+          [
+            "ttl_hours",
+            {
+              "float": "4340000000000000"
+            }
+          ],
+          [
+            "retries",
+            3
+          ],
+          [
+            "strict",
+            true
+          ]
+        ]
+      }
+    },
+    "map-inherit": {
+      "ok": {
+        "table": [
+          [
+            "wiki_dirs",
+            {
+              "array": [
+                "notes"
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "map-invalid-wiki": {
+      "ok": {
+        "table": [
+          [
+            "wiki_dirs",
+            {
+              "array": [
+                "docs/wiki"
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "map-override": {
+      "ok": {
+        "table": [
+          [
+            "wiki_dirs",
+            {
+              "array": []
+            }
+          ]
+        ]
+      }
+    },
+    "missing": {
+      "ok": {
+        "table": [
+          [
+            "ttl_hours",
+            {
+              "float": "4010000000000000"
+            }
+          ],
+          [
+            "retries",
+            3
+          ],
+          [
+            "strict",
+            true
+          ]
+        ]
+      }
+    },
+    "missing-section": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "claude"
+              ]
+            }
+          ],
+          [
+            "tiers",
+            {
+              "table": [
+                [
+                  "low",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "sonnet"
+                      ],
+                      [
+                        "effort",
+                        "low"
+                      ],
+                      [
+                        "timeout_min",
+                        15
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "high",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "opus"
+                      ],
+                      [
+                        "effort",
+                        "high"
+                      ],
+                      [
+                        "timeout_min",
+                        60
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "none-any": {
+      "ok": {
+        "table": [
+          [
+            "model",
+            {
+              "table": [
+                [
+                  "id",
+                  "opus"
+                ],
+                [
+                  "n",
+                  3
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "none-missing": {
+      "ok": {
+        "table": [
+          [
+            "model",
+            null
+          ]
+        ]
+      }
+    },
+    "open": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "claude"
+              ]
+            }
+          ],
+          [
+            "tiers",
+            {
+              "table": [
+                [
+                  "fast",
+                  {
+                    "table": [
+                      [
+                        "model",
+                        "haiku"
+                      ],
+                      [
+                        "effort",
+                        "low"
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    "open-root": {
+      "ok": {
+        "table": [
+          [
+            "a",
+            {
+              "array": [
+                1,
+                "a",
+                {
+                  "table": [
+                    [
+                      "q",
+                      true
+                    ]
+                  ]
+                }
+              ]
+            }
+          ],
+          [
+            "z",
+            3
+          ],
+          [
+            "b",
+            2
+          ]
+        ]
+      }
+    },
+    "scalar-section": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: stages must be a table, not a string; write it as a [stages] section"
+    },
+    "toml-eof": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Expected ']' at the end of a table declaration (at end of document)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-escape": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Unescaped '\\\\' in a string (at line 1, column 11)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-header": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Expected ']' at the end of a table declaration (at line 2, column 8)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-hex": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Unescaped '\\\\' in a string (at line 1, column 11)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-inline": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Invalid initial character for a key part (at line 1, column 9)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-missing": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Invalid value (at line 3, column 7)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-short-date": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Expected newline or end of document after a statement (at line 1, column 18)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-time": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Expected newline or end of document after a statement (at line 1, column 10)); fix the syntax or remove the file to use the defaults"
+    },
+    "toml-trailing": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not valid TOML (Invalid initial character for a key part (at line 1, column 27)); fix the syntax or remove the file to use the defaults"
+    },
+    "tools-all": {
+      "ok": {
+        "impact": {
+          "graph_file": {
+            "explicit": true,
+            "value": "data/graph.json"
+          },
+          "rerank": {
+            "explicit": true,
+            "value": true
+          },
+          "wiki_dirs": {
+            "explicit": true,
+            "value": [
+              "adr",
+              "wiki"
+            ]
+          }
+        },
+        "jev": {
+          "enabled": {
+            "explicit": true,
+            "value": true
+          },
+          "provider": {
+            "explicit": true,
+            "value": "typesafe"
+          }
+        },
+        "managed": {
+          "graphify": {
+            "managed": {
+              "explicit": true,
+              "value": true
+            }
+          },
+          "wiki_index": {
+            "embedding_model": {
+              "explicit": true,
+              "value": "bge-m3"
+            },
+            "exclude": {
+              "explicit": true,
+              "value": [
+                "drafts/**/*.md"
+              ]
+            },
+            "managed": {
+              "explicit": true,
+              "value": true
+            }
+          }
+        },
+        "notices": [],
+        "wiki": {
+          "dir": {
+            "explicit": true,
+            "value": "notes"
+          }
+        }
+      }
+    },
+    "tools-blank": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: wiki.dir must be a folder path; set it to a folder inside the project or remove it to use the default"
+    },
+    "tools-defaults": {
+      "ok": {
+        "impact": {
+          "graph_file": {
+            "explicit": false,
+            "value": "graphify-out/graph.json"
+          },
+          "rerank": {
+            "explicit": false,
+            "value": false
+          },
+          "wiki_dirs": {
+            "explicit": false,
+            "value": [
+              "docs/wiki"
+            ]
+          }
+        },
+        "jev": {
+          "enabled": {
+            "explicit": false,
+            "value": false
+          },
+          "provider": {
+            "explicit": false,
+            "value": ""
+          }
+        },
+        "managed": {
+          "graphify": {
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          },
+          "wiki_index": {
+            "embedding_model": {
+              "explicit": false,
+              "value": ""
+            },
+            "exclude": {
+              "explicit": false,
+              "value": []
+            },
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          }
+        },
+        "notices": [],
+        "wiki": {
+          "dir": {
+            "explicit": false,
+            "value": "docs/wiki"
+          }
+        }
+      }
+    },
+    "tools-inherit": {
+      "ok": {
+        "impact": {
+          "graph_file": {
+            "explicit": false,
+            "value": "graphify-out/graph.json"
+          },
+          "rerank": {
+            "explicit": false,
+            "value": false
+          },
+          "wiki_dirs": {
+            "explicit": false,
+            "value": [
+              "docs/\uc704\ud0a4"
+            ]
+          }
+        },
+        "jev": {
+          "enabled": {
+            "explicit": true,
+            "value": true
+          },
+          "provider": {
+            "explicit": true,
+            "value": "typesafe"
+          }
+        },
+        "managed": {
+          "graphify": {
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          },
+          "wiki_index": {
+            "embedding_model": {
+              "explicit": false,
+              "value": ""
+            },
+            "exclude": {
+              "explicit": false,
+              "value": []
+            },
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          }
+        },
+        "notices": [],
+        "wiki": {
+          "dir": {
+            "explicit": true,
+            "value": "docs/\uc704\ud0a4"
+          }
+        }
+      }
+    },
+    "tools-jev": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: rerank.enabled must be true or false, not an integer; change it to true or false or remove it to use the default"
+    },
+    "tools-list": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: impact.wiki_dirs must list folder paths as strings"
+    },
+    "tools-managed": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml: project_tools.wiki_index.managed must be true or false, not a string; change it to true or false or remove it to use the default"
+    },
+    "tools-notices": {
+      "ok": {
+        "impact": {
+          "graph_file": {
+            "explicit": false,
+            "value": "graphify-out/graph.json"
+          },
+          "rerank": {
+            "explicit": false,
+            "value": false
+          },
+          "wiki_dirs": {
+            "explicit": true,
+            "value": []
+          }
+        },
+        "jev": {
+          "enabled": {
+            "explicit": false,
+            "value": false
+          },
+          "provider": {
+            "explicit": false,
+            "value": ""
+          }
+        },
+        "managed": {
+          "graphify": {
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          },
+          "wiki_index": {
+            "embedding_model": {
+              "explicit": false,
+              "value": ""
+            },
+            "exclude": {
+              "explicit": true,
+              "value": [
+                "../**"
+              ]
+            },
+            "managed": {
+              "explicit": false,
+              "value": false
+            }
+          }
+        },
+        "notices": [
+          [
+            "OAH_CONFIG_NOT_PORTABLE",
+            "project_tools.wiki_index.exclude"
+          ],
+          [
+            "OAH_CONFIG_NOT_PORTABLE",
+            "wiki.dir"
+          ],
+          [
+            "OAH_CONFIG_UNKNOWN_KEY",
+            "project_tools.future"
+          ],
+          [
+            "OAH_CONFIG_UNKNOWN_KEY",
+            "project_tools.wiki_index.future"
+          ]
+        ],
+        "wiki": {
+          "dir": {
+            "explicit": true,
+            "value": "../wiki"
+          }
+        }
+      }
+    },
+    "tuple-given": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "codex",
+                "--flag"
+              ]
+            }
+          ]
+        ],
+        "tuple": false
+      }
+    },
+    "tuple-kept": {
+      "ok": {
+        "table": [
+          [
+            "command",
+            {
+              "array": [
+                "claude"
+              ]
+            }
+          ]
+        ],
+        "tuple": true
+      }
+    },
+    "typed": {
+      "ok": {
+        "table": [
+          [
+            "b",
+            true
+          ],
+          [
+            "i",
+            -9223372036854775808
+          ],
+          [
+            "j",
+            9223372036854775807
+          ],
+          [
+            "large",
+            9007199254740993
+          ],
+          [
+            "f",
+            {
+              "float": "8000000000000000"
+            }
+          ],
+          [
+            "g",
+            {
+              "float": "3ff4000000000000"
+            }
+          ],
+          [
+            "p",
+            {
+              "float": "7ff0000000000000"
+            }
+          ],
+          [
+            "n",
+            {
+              "float": "fff0000000000000"
+            }
+          ],
+          [
+            "q",
+            {
+              "float": "7ff8000000000000"
+            }
+          ]
+        ]
+      }
+    },
+    "unknown-nested": {
+      "code": "OAH_CONFIG_UNKNOWN_KEY",
+      "message": ".oah/config.toml: unknown key engine.tiers.low.modle; remove it or use one of: effort, model, timeout_min"
+    },
+    "utc-offsets": {
+      "ok": {
+        "exists": true,
+        "raw": {
+          "table": [
+            [
+              "a",
+              {
+                "datetime": "1979-05-27T07:32:00Z"
+              }
+            ],
+            [
+              "b",
+              {
+                "datetime": "1979-05-27T07:32:00Z"
+              }
+            ],
+            [
+              "c",
+              {
+                "datetime": "1979-05-27T07:32:00.123456-07:30"
+              }
+            ]
+          ]
+        },
+        "sections": []
+      }
+    },
+    "utf8": {
+      "code": "OAH_CONFIG_INVALID",
+      "message": ".oah/config.toml is not UTF-8 (byte 31); save it as UTF-8"
+    }
+  },
+  "base": "df7302196630eeb2b2798af5c25956505d221f6a"
+}

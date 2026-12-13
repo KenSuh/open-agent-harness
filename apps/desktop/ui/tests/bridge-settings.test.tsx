@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { button, click, emit, flush, mount, projectButton, settingsTab, unmount } from "./support/dom";
-import { createFakeTransport, deferred, sampleProject, type FakeTransport } from "./support/fakeTransport";
+import { createFakeTransport, deferred, sampleProject, sampleSettings, type FakeTransport } from "./support/fakeTransport";
 import type { BridgeSettingsDto, BridgeSetupDto, BridgeSetupPhase, BridgeWorkerAccessDto } from "../src/bridgeContract";
 import type { ProjectDto } from "../src/contract";
 
@@ -16,6 +16,8 @@ const card = () => document.querySelector<HTMLElement>(".bridge-settings")!;
 const toggle = () => card().querySelector<HTMLInputElement>('input[role="switch"]')!;
 const pathField = () => card().querySelector<HTMLInputElement>('input[type="text"]');
 const state = () => card().querySelector(".bridge-state")!;
+/** The checkout in use, kept in the device setting's Details. */
+const checkoutLine = () => card().querySelector(".bridge-checkout-line")?.textContent ?? "";
 const feedback = () => card().querySelector(".bridge-feedback")!;
 const save = () => button(/^(Save Bridge setting|연동 설정 저장|Saving…|저장하는 중…)$/);
 const saveButton = () => card().querySelector<HTMLButtonElement>(".tool-save");
@@ -112,7 +114,7 @@ describe("Bridge on Gemini in app Settings", () => {
     await click(toggle());
     expect(sets(t)).toEqual([{ command: "bridge_set", req: { enabled: true, checkout: null } }]);
     expect(state().getAttribute("data-bridge-state")).toBe("on");
-    expect(state().textContent).toContain("Uses a compatible copy OAH finds on this device.");
+    expect(checkoutLine()).toBe("Uses a compatible copy OAH finds on this device.");
     expect(feedback().textContent).toContain("Bridge on Gemini is on for this device. Restart or reload");
     // No separate Save, no folder field, and the focus stays on the switch.
     expect(saveButton()).toBeNull();
@@ -277,7 +279,7 @@ describe("Bridge on Gemini in app Settings", () => {
     t.bridge = { enabled: true, checkout };
     await settings(t);
     expect(state().getAttribute("data-bridge-state")).toBe("on");
-    expect(state().textContent).toContain(checkout);
+    expect(checkoutLine()).toContain(checkout);
     expect(pathField()).toBeNull();
     await click(toggle());
     expect(sets(t)).toEqual([{ command: "bridge_set", req: { enabled: false, checkout: null } }]);
@@ -323,7 +325,7 @@ describe("Bridge on Gemini in app Settings", () => {
     await click(save());
     expect(sets(t).at(-1)).toEqual({ command: "bridge_set", req: { enabled: true, checkout } });
     expect(state().getAttribute("data-bridge-state")).toBe("on");
-    expect(state().textContent).toContain(checkout);
+    expect(checkoutLine()).toContain(checkout);
     expect(document.activeElement).toBe(feedback());
     expect(saveButton()).toBeNull();
     expect(pathField()).toBeNull();
@@ -767,58 +769,79 @@ describe("Chrome setup diagnostics for Bridge on Gemini", () => {
   });
 });
 
-describe("Bridge access for the open project's OAH-launched agents", () => {
+describe("Gemini worker access on the open project's Project Settings page", () => {
   const otherProject: ProjectDto = { ...sampleProject, id: "proj-other", root: "/work/other-project" };
-  const access = () => card().querySelector<HTMLElement>(".bridge-worker-access")!;
+  const access = () => document.querySelector<HTMLElement>(".project-tools .bridge-worker-access")!;
   const accessState = () => access().getAttribute("data-worker-access");
+  const accessText = () => access().querySelector(".bridge-worker-state")?.textContent ?? "";
   const accessButton = (action: "allow" | "revoke" | "status") =>
     access().querySelector<HTMLButtonElement>(`[data-worker-access-action="${action}"]`);
+  const more = () => access().querySelector<HTMLDetailsElement>('details[data-more="worker-access"]')!;
 
-  it("shows only guidance with no project open and sends no access request", async () => {
-    const t = await settings();
-    expect(accessState()).toBe("no-project");
-    expect(access().textContent).toContain("Open a project to choose whether agents OAH launches in it may use Bridge on Gemini.");
-    expect(access().querySelector("button")).toBeNull();
+  /** Opens Project Tools from the rail: the project's own Gemini permission is there, apart from the device's connection. */
+  async function projectTools(transport: FakeTransport = createFakeTransport({ project: sampleProject })) {
+    await mount(<App transport={transport} />);
+    await click(document.querySelector<HTMLElement>('.rail-item[data-page="project-tools"]')!);
+    return transport;
+  }
+
+  it("is not part of the device's Gemini connection, and with no project open nothing asks for access", async () => {
+    const withProject = await settings(createFakeTransport({ project: sampleProject }));
+    expect(document.querySelector(".bridge-worker-access")).toBeNull();
+    expect(withProject.bridgeWorkerAccessRequests).toEqual([]);
+    await unmount();
+    const t = await projectTools(createFakeTransport());
+    expect(document.querySelector(".bridge-worker-access")).toBeNull();
+    expect(document.querySelector(".empty-state")?.textContent).toContain("Open a project to see its wiki, Impact Map and Jev settings.");
     expect(t.bridgeWorkerAccessRequests).toEqual([]);
   });
 
   it("reads the open project's access, allows and revokes it only on a press, and leaves the device setting alone", async () => {
-    const t = await settings(createFakeTransport({ project: sampleProject }));
+    const t = await projectTools();
     // Loading only reads: nothing is allowed by default.
     expect(t.bridgeWorkerAccessRequests).toEqual([{ project_id: sampleProject.id, action: "status" }]);
     expect(t.bridgeWorkerAllowed.size).toBe(0);
     expect(accessState()).toBe("not-allowed");
-    expect(access().textContent).toContain("Not allowed: agents OAH launches in this project cannot use Bridge on Gemini.");
-    expect(access().textContent).toContain("separate from the device setting above");
-    expect(access().textContent).toContain("No project has it until you allow it, here or with the OAH command line.");
-    expect(access().textContent).not.toContain("until you allow it here.");
-    expect(access().querySelector("code[translate=no]")?.textContent).toBe("oah bridge run agy");
-    expect(access().textContent).toContain("After setting up Chrome, you can also run oah bridge run agy from the project folder.");
+    expect(accessText()).toBe("Not allowed");
+    // What allowing authorizes sits beside the action; the command line and the folder wait in Details.
+    expect(access().querySelector(".settings-row")?.textContent).toContain(
+      "When allowed, agents OAH launches in this project may send question text to Gemini while Bridge on Gemini is on for this device.",
+    );
+    expect(more().open).toBe(false);
+    expect(more().textContent).toContain("This grant is separate from this device's Gemini connection.");
+    expect(more().textContent).toContain("No project has it until you allow it, here or with the OAH command line.");
+    expect(more().querySelector("code[translate=no]")?.textContent).toBe("oah bridge run agy");
+    expect(more().textContent).toContain("After setting up Chrome, you can also run oah bridge run agy from the project folder.");
     expect(accessButton("revoke")).toBeNull();
     await click(accessButton("allow")!);
     expect(t.bridgeWorkerAccessRequests.at(-1)).toEqual({ project_id: sampleProject.id, action: "allow" });
     expect(accessState()).toBe("allowed");
-    expect(access().textContent).toContain("Allowed: this project has the grant.");
-    expect(access().textContent).toContain("only while it is on for this device and the session was launched by OAH");
-    expect(access().textContent).toContain("Launcher: oah");
-    expect(access().textContent).toContain(sampleProject.root);
+    expect(accessText()).toBe("Allowed");
+    expect(more().textContent).toContain("Launcher: oah");
+    expect(more().textContent).toContain(sampleProject.root);
     await click(accessButton("revoke")!);
     expect(t.bridgeWorkerAccessRequests.at(-1)).toEqual({ project_id: sampleProject.id, action: "revoke" });
     expect(accessState()).toBe("not-allowed");
-    // The project control never touches the device-wide switch or the Chrome setup.
-    expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
+    // The project control never touches the device-wide setting or the Chrome setup.
+    expect(t.bridgeRequests).toEqual([]);
     expect(t.bridgeSetupRequests).toEqual([]);
+    // The device's connection is one press away, in Settings, and opening it only reads the device setting.
+    await click(access().querySelector<HTMLElement>('[data-open-device="gemini"]')!);
+    expect(document.querySelector("h1")?.textContent).toBe("Settings");
+    expect(document.activeElement).toBe(card());
     expect(toggle().checked).toBe(false);
+    expect(t.bridgeRequests).toEqual([{ command: "bridge_get", req: {} }]);
+    expect(t.bridgeWorkerAccessRequests.map((req) => req.action)).toEqual(["status", "allow", "revoke"]);
   });
 
   it("disables the press while a change is pending and shows the saved state when core answers otherwise", async () => {
-    const t = await settings(createFakeTransport({ project: sampleProject }));
+    const t = await projectTools();
     const pending = deferred<BridgeWorkerAccessDto>();
     t.override.bridgeWorkerAccess = () => pending.promise;
     await click(accessButton("allow")!);
     expect(access().getAttribute("aria-busy")).toBe("true");
     expect(accessButton("allow")?.disabled).toBe(true);
-    expect(access().textContent).toContain("Allowing agents in this project…");
+    expect(accessText()).toBe("Allowing agents in this project…");
     await emit(() => pending.resolve({ root: sampleProject.root, allowed: false, launcher: null }));
     await flush();
     expect(accessState()).toBe("not-allowed");
@@ -830,8 +853,9 @@ describe("Bridge access for the open project's OAH-launched agents", () => {
     t.override.bridgeWorkerAccess = async () => {
       throw { code: "OAH_BRIDGE_PROJECT_STALE", message: "That project is no longer the open project.", hint: "Open it again." };
     };
-    await settings(t);
+    await projectTools(t);
     expect(accessState()).toBe("unknown");
+    expect(accessText()).toBe("This project’s access is unknown.");
     expect(access().querySelector('[role="alert"]')?.textContent).toContain("OAH_BRIDGE_PROJECT_STALE");
     expect(access().textContent).toContain("Open it again.");
     expect(accessButton("allow")).toBeNull();
@@ -847,7 +871,7 @@ describe("Bridge access for the open project's OAH-launched agents", () => {
     t.bridgeWorkerAllowed.add(sampleProject.id);
     const late = deferred<BridgeWorkerAccessDto>();
     t.override.bridgeWorkerAccess = () => late.promise;
-    await settings(t);
+    await projectTools(t);
     expect(accessState()).toBe("unknown");
     delete t.override.bridgeWorkerAccess;
     t.override.projectOpenDialog = async () => otherProject;
@@ -857,19 +881,19 @@ describe("Bridge access for the open project's OAH-launched agents", () => {
       { project_id: otherProject.id, action: "status" },
     ]);
     expect(accessState()).toBe("not-allowed");
-    expect(access().textContent).toContain(otherProject.root);
+    expect(more().textContent).toContain(otherProject.root);
     // The first project's answer arrives late: it changes nothing on screen.
     await emit(() => late.resolve({ root: sampleProject.root, allowed: true, launcher: "oah" }));
     await flush();
     expect(accessState()).toBe("not-allowed");
     expect(access().textContent).not.toContain(sampleProject.root + " ");
-    expect(access().textContent).toContain(otherProject.root);
+    expect(more().textContent).toContain(otherProject.root);
   });
 
   it("treats another project ID at the same folder as another project and reads its status again", async () => {
     const t = createFakeTransport({ project: sampleProject });
     t.bridgeWorkerAllowed.add(sampleProject.id);
-    await settings(t);
+    await projectTools(t);
     expect(accessState()).toBe("allowed");
     const reopened: ProjectDto = { ...sampleProject, id: "proj-reopened" };
     t.override.projectOpenDialog = async () => reopened;
@@ -882,7 +906,7 @@ describe("Bridge access for the open project's OAH-launched agents", () => {
   });
 
   it("drops a pending allow when the project changes before core answers", async () => {
-    const t = await settings(createFakeTransport({ project: sampleProject }));
+    const t = await projectTools();
     const pending = deferred<BridgeWorkerAccessDto>();
     t.override.bridgeWorkerAccess = (req) => (req.action === "allow" ? pending.promise : Promise.resolve({ root: otherProject.root, allowed: false, launcher: null }));
     await click(accessButton("allow")!);
@@ -896,17 +920,21 @@ describe("Bridge access for the open project's OAH-launched agents", () => {
   });
 
   it("shows the project access controls in Korean", async () => {
-    await settings(createFakeTransport({ project: sampleProject }));
-    await choose("ko");
-    expect(access().querySelector("h3")?.textContent).toBe("이 프로젝트에서 OAH가 실행하는 에이전트");
-    expect(access().textContent).toContain("허용 안 됨");
-    expect(access().textContent).toContain("위의 기기 설정과는 따로입니다.");
-    expect(access().textContent).toContain("여기서나 OAH 명령줄에서");
-    expect(access().textContent).toContain("oah bridge run agy");
+    const t = createFakeTransport({ project: sampleProject });
+    t.override.settingsGet = async () => ({ ...sampleSettings, ui: { theme: "light", quick_start_dismissed: true, language: "ko" } });
+    await projectTools(t);
+    expect(access().querySelector("h3")?.textContent).toBe("에이전트의 Gemini 사용");
+    expect(access().querySelector(".settings-row-label")?.textContent).toBe("이 프로젝트에서 OAH가 실행하는 에이전트");
+    expect(accessText()).toBe("허용 안 됨");
+    expect(access().textContent).toContain("허용하면 이 기기에서 Bridge on Gemini 연동이 켜져 있는 동안");
+    expect(more().querySelector("summary")?.textContent).toBe("상세보기");
+    expect(more().textContent).toContain("이 기기의 Gemini 연결과 따로입니다.");
+    expect(more().textContent).toContain("여기서나 OAH 명령줄에서");
+    expect(more().textContent).toContain("oah bridge run agy");
     expect(accessButton("allow")?.textContent).toBe("이 프로젝트에 허용");
     await click(accessButton("allow")!);
-    expect(access().textContent).toContain("허용됨: 이 프로젝트에 허용이 있습니다.");
-    expect(access().textContent).toContain("OAH가 실행한 세션일 때만");
+    expect(accessText()).toBe("허용됨");
     expect(accessButton("revoke")?.textContent).toBe("이 프로젝트에서 거두기");
+    expect(access().querySelector('[data-open-device="gemini"]')?.textContent).toBe("이 기기의 Gemini 연결");
   });
 });

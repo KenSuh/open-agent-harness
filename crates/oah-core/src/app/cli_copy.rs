@@ -7,7 +7,7 @@ use crate::paths;
 use crate::proc::{self, Run};
 use std::convert::Infallible;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a `--version` run may take.
@@ -16,6 +16,14 @@ const VERSION_DEADLINE: Duration = Duration::from_secs(10);
 const VERSION_OUTPUT_LIMIT: usize = 4096;
 /// The notice subject of every CLI copy notice, so a later start's notice replaces an earlier one.
 const SUBJECT: &str = "cli-copy";
+
+/// Only a successful private check can supply the digest for a later PATH request.
+#[derive(Debug)]
+pub(super) struct StartedCli {
+    pub copy: CliCopy,
+    pub bundled: PathBuf,
+    pub verified: Option<(Fingerprint, u64)>,
+}
 
 /// What this start's CLI copy did (CONTRACTS C7).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,12 +53,18 @@ pub struct CliCopy {
 ///   link; the sibling is not run. A failure before the rename keeps the previous copy (`kept-previous`); a
 ///   failure after it is `unknown`, and the next start compares the bytes again.
 pub fn cli_copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
-    let copy = copy(ctx, bundled);
-    ctx.session.set_cli(copy.clone());
+    let mut slot = super::lock(&ctx.session.cli);
+    let mut verified = None;
+    let copy = copy(ctx, bundled, &mut verified);
+    *slot = Some(StartedCli {
+        copy: copy.clone(),
+        bundled: bundled.into(),
+        verified,
+    });
     copy
 }
 
-fn copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
+fn copy(ctx: &Ctx<'_>, bundled: &Path, verified: &mut Option<(Fingerprint, u64)>) -> CliCopy {
     let (home, dest) = match (paths::oah_home(ctx.env), paths::cli_bin(ctx.env)) {
         (Ok(home), Ok(dest)) => (home, dest),
         (Err(error), _) | (_, Err(error)) => return kept(ctx, "finding OAH_HOME", error.message()),
@@ -72,8 +86,9 @@ fn copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
             );
         }
     };
+    let fingerprint = Fingerprint::of(&bytes);
     let same = existing
-        .filter(|(installed, _)| Fingerprint::of(installed) == Fingerprint::of(&bytes))
+        .filter(|(installed, _)| Fingerprint::of(installed) == fingerprint)
         .map(|(_, metadata)| metadata);
     if let Some(metadata) = &same
         && let Err(reason) = may_execute(metadata)
@@ -90,6 +105,7 @@ fn copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
     if let Some((step, reason)) = failed {
         return kept(ctx, step, &reason);
     }
+    *verified = Some((fingerprint, bytes.len() as u64));
     if same.is_some() {
         return CliCopy {
             state: CliState::Unchanged,
@@ -111,7 +127,7 @@ fn copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
 /// Whether this process may run the installed copy as the mode of the same opened file says: the owner's bit for
 /// its owner, the group's bit for a member of its group, otherwise the others' bit, and any bit for root.
 #[cfg(unix)]
-fn may_execute(metadata: &fs::Metadata) -> Result<(), String> {
+pub(super) fn may_execute(metadata: &fs::Metadata) -> Result<(), String> {
     use rustix::process::{getegid, geteuid, getgroups};
     use std::os::unix::fs::MetadataExt;
     let (user, group) = (geteuid(), metadata.gid());
@@ -135,7 +151,7 @@ fn may_execute(metadata: &fs::Metadata) -> Result<(), String> {
 
 /// Windows has no execute bits; a policy that applies to the installed path is not observed.
 #[cfg(not(unix))]
-fn may_execute(_metadata: &fs::Metadata) -> Result<(), String> {
+pub(super) fn may_execute(_metadata: &fs::Metadata) -> Result<(), String> {
     Ok(())
 }
 
@@ -150,9 +166,11 @@ fn check(ctx: &Ctx<'_>, program: &Path) -> Result<(), String> {
 }
 
 fn version_line(ctx: &Ctx<'_>, program: &Path) -> Result<String, String> {
+    // The terminal compatibility router must never run an interpreter for the native identity check.
+    let env = ctx.env.clone().without("OPEN_AGENT_HARNESS_PYTHON");
     let run = |deadline| {
         proc::run(
-            ctx.env,
+            &env,
             &Run {
                 program,
                 args: &["--version"],

@@ -1355,7 +1355,7 @@ function rulesText(rules: Read<RulesStateDto>, t: Translate): { tone: StepTone; 
   };
 }
 
-export type AutoTarget = "project-tools" | "team-workflow" | "working" | "verification";
+export type AutoTarget = "preparation" | "team-workflow" | "working" | "verification";
 
 /**
  * Auto Progress: whether OAH's managed workflow is set up to follow the work, read from the real preparation, rules
@@ -1421,7 +1421,7 @@ export function AutoProgressView({ transport, projectId, setup, activityReader, 
           tone={prepTone}
           title={t("Wiki and Impact Map")}
           detail={t(OVERALL_TEXT[overall])}
-          action={<button type="button" onClick={() => onOpen("project-tools")}>{t("Open Project Tools")}</button>}
+          action={<button type="button" onClick={() => onOpen("preparation")}>{t("Open Preparation")}</button>}
         />
         <ProgressStep
           tone={rule.tone}

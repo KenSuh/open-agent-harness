@@ -98,11 +98,11 @@ enabled = true
 provider = "typesafe"
 ```
 
-In Desktop, open **Settings → Jev API key** and paste the key. The app confirms it can read the saved key from
+In Desktop, open **Settings → Jev → Jev API key** and paste the key. The app confirms it can read the saved key from
 the device key store. Use **Check connection** to send one test request to the official TypeSafe address.
 You can replace or remove the key here for all projects on this device.
 
-In **Project Tools → Jev**, turn on **Use Jev in this project**. Open **Manage Jev on this device** and choose
+In **Project Settings → Jev → Edit Jev Settings**, turn on **Use Jev in this project**. Open **Review Jev Approvals** and choose
 the features you want. Select **Review Selected Features** to see the data, limits and destination for each
 selected feature, then **Approve on This Device**. For Impact Map ordering, also enable **Re-order Impact Map
 results with Jev** (`[impact].rerank = true`).
@@ -122,7 +122,7 @@ Packet plans, briefs, run records and impact results report the outcome.
 |---|---|
 | `rerank=used` | The re-ranker ran and re-ordered the candidates. It never adds or drops one. |
 | `rerank=unused(not-enabled)` | `[rerank] enabled` is not `true`. This is the default. |
-| `rerank=unused(no key)` | No credential was available for the request. Check **Settings → Jev API key**. |
+| `rerank=unused(no key)` | No credential was available for the request. Check **Settings → Jev → Jev API key**. |
 | `rerank=unused(no-consent)` | Review and approve the feature for this project on this device. |
 | `rerank=unused(consent-stale)` | Review and approve again after the approval inputs changed. |
 | `rerank=unused(consent-revoked)` | Jev was switched off for this project on this device. |

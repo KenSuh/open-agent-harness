@@ -8,6 +8,17 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "conformance/**"
+      - "src/**"
+      - "pyproject.toml"
+      - "PORTING.md"
+      - "tools/conformance/**"
+      - "tools/privacy_scan.py"
+      - "tests/test_rust_port_phase0.py"
+      - "tests/__init__.py"
+      - "tests/helpers.py"
+      - "tests/test_call.py"
+      - "tests/test_launcher_orca.py"
+      - "tests/fakes/**"
       - "apps/**"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
@@ -59,6 +70,22 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --exclude oah-desktop -- -D warnings
       - name: Test
         run: cargo test --workspace --locked --exclude oah-desktop
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+      - name: Compare the installed source CLI and the product against Phase 0
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m unittest -v tests.test_rust_port_phase0.PhaseZero.test_canonical_source_contract \
+            tests.test_rust_port_phase0.PhaseZero.test_exact_record_checks_stderr_and_deletion
+          cargo build -p oah-cli --locked
+          env_dir="$RUNNER_TEMP/oah-source"
+          python -I -m venv "$env_dir"
+          python_bin="$env_dir/bin/python"
+          if [ "$RUNNER_OS" = "Windows" ]; then python_bin="$env_dir/Scripts/python.exe"; fi
+          "$python_bin" -I -m pip install --disable-pip-version-check --no-deps .
+          "$python_bin" -I -B crates/oah-cli/tests/replay_phase0.py
 
   ui:
     name: ui (ubuntu-latest)

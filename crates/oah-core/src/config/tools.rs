@@ -32,9 +32,9 @@
 //! exactly the keys in [`TOOL_KEYS`]. `config::plan_tools_save` and `config::apply_tools_save` are the only
 //! way those edits reach the file.
 
+use super::edit::Edit;
 use super::error::{ConfigError, Notice, notice_codes};
 use super::file::{ConfigFile, Merger, not_a_table, type_error};
-use super::save::Edit;
 use super::value::{Table, Value};
 use serde::{Deserialize, Serialize};
 
@@ -326,7 +326,7 @@ fn is_blank(text: &str) -> bool {
 }
 
 /// The folder `[wiki] dir` gives, when it gives one the wiki reader accepts: a string that is not blank.
-fn selected_wiki_dir(file: &ConfigFile) -> Option<&str> {
+pub(super) fn selected_wiki_dir(file: &ConfigFile) -> Option<&str> {
     match file.values().get("wiki") {
         Some(Value::Table(table)) => match table.get("dir") {
             Some(Value::String(dir)) if !is_blank(dir) => Some(dir),

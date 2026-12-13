@@ -81,6 +81,10 @@ interface Scenario {
   activity?: "busy" | "empty" | "unavailable";
   /** How the graph window launch answers: it opens, or native refuses it. */
   graphOpen?: "open" | "fail";
+  update?: "available";
+  cliPath?: "needs-shell-setup";
+  jev?: "approved";
+  bridge?: "connected";
 }
 
 const importOpen: Step[] = [...toWiki, press("[data-wiki-import-toggle]"), shown(".wiki-import-list")];
@@ -305,7 +309,14 @@ const SCENARIOS: Record<string, Scenario> = {
   "settings-gemini": { opened: true, steps: [rail("settings"), press('[data-settings-tab="gemini"]'), shown(".bridge-settings")] },
   "launcher-tip": { opened: true, steps: [rail("wiki"), shown(".project-tools"), async () => { one("#graph-launch-database")?.focus({ focusVisible: true } as FocusOptions); await sleep(80); }] },
   "launch-failed": { opened: true, graphOpen: "fail", steps: [rail("impact"), press("#graph-launch-wiki"), shown("[data-launch-failed]")] },
-  "settings-jev-auto": { opened: true, steps: [rail("settings"), shown(".jev-auto-scopes, .jev-auto-project")], focus: ".jev-auto-settings" },
+  "settings-jev-auto": { opened: true, steps: [rail("settings"), press('[data-settings-tab="jev"]'), shown('[data-row="jev-project"]')], focus: ".jev-auto-settings" },
+  // An offered update is announced in the rail; its notice opens General at the one install button.
+  "update-notice": { opened: true, update: "available", steps: [shown(".app-update-notice button")] },
+  "settings-update": { opened: true, update: "available", steps: [shown(".app-update-notice button"), press(".app-update-notice button"), shown("#app-update-install")] },
+  "settings-cli-manual": { opened: true, cliPath: "needs-shell-setup", steps: [rail("settings"), shown('.cli-path-settings[data-cli-path="needs-shell-setup"]')], focus: ".version-settings" },
+  "unopened-settings-jev": { opened: false, steps: [rail("settings"), press('[data-settings-tab="jev"]'), shown(".jev-auto-settings")] },
+  "settings-gemini-connected": { opened: true, bridge: "connected", steps: [rail("settings"), press('[data-settings-tab="gemini"]'), shown('.bridge-setup[data-setup-phase="ready"]')] },
+  "tools-approved": { opened: true, jev: "approved", steps: [...toTools, shown('[data-row="approvals"] .status-chip')] },
   "jev-features": {
     opened: true,
     steps: [...toTools, press("#project-tool-jev-manage"), shown(".jev-scopes")],
@@ -344,6 +355,10 @@ async function run(): Promise<void> {
           impactQuery: scenario.impactQuery,
           activity: scenario.activity,
           graphOpen: scenario.graphOpen,
+          update: scenario.update,
+          cliPath: scenario.cliPath,
+          jev: scenario.jev,
+          bridge: scenario.bridge,
           theme,
           language,
         })}

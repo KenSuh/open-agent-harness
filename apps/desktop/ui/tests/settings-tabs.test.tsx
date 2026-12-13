@@ -100,7 +100,7 @@ describe("Settings tabs", () => {
   it("takes the person from the Jev card to the key on the Jev tab", async () => {
     await mount(<App transport={createFakeTransport({ project: sampleProject })} />);
     await rail("project-tools");
-    await click(button("Manage Jev on this device"));
+    await click(button("Review Jev Approvals"));
     await click(button("Manage Jev API key in Settings"));
     expect(document.querySelector("h1")?.textContent).toBe("Settings");
     expect(selected()).toBe("jev");

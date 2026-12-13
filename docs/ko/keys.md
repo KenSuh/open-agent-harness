@@ -94,11 +94,11 @@ enabled = true
 provider = "typesafe"
 ```
 
-데스크톱에서 **설정 → Jev API 키**를 열고 키를 붙여넣는다. 앱에서 기기의 키 저장소에 저장됐는지 확인한다.
+데스크톱에서 **설정 → Jev → Jev API 키**를 열고 키를 붙여넣는다. 앱에서 기기의 키 저장소에 저장됐는지 확인한다.
 **연결 확인**으로 공식 TypeSafe 주소에 테스트 요청을 한 번 보낼 수 있다. 키를 교체하거나 삭제하면
 이 기기의 모든 프로젝트에 적용된다.
 
-**프로젝트 도구 → Jev**에서 **이 프로젝트에서 Jev 사용**을 켠다. **이 기기의 Jev 관리**를 열어 쓸 기능을 고른다.
+**프로젝트 설정 → Jev → Jev 설정 편집**에서 **이 프로젝트에서 Jev 사용**을 켠다. **Jev 승인 검토**를 열어 쓸 기능을 고른다.
 **선택한 기능 검토**에서 기능별로 보내는 정보, 한도, 전송 대상을 확인한 뒤 **이 기기에서 승인**을 누른다.
 영향 지도 순서를 바꾸려면 **Jev로 영향 지도 결과 순서 바꾸기**(`[impact].rerank = true`)도 켠다.
 
@@ -116,7 +116,7 @@ CLI는 허용된 경우에 환경 변수 `TYPESAFE_API_KEY`를 우선 사용한�
 |---|---|
 | `rerank=used` | 재정렬기가 돌아 후보 순서를 다시 매겼다. 후보를 더하거나 빼지는 않는다. |
 | `rerank=unused(not-enabled)` | `[rerank] enabled`가 `true`가 아니다. 기본값이다. |
-| `rerank=unused(no key)` | 이 요청에 사용할 키가 없다. **설정 → Jev API 키**에서 확인한다. |
+| `rerank=unused(no key)` | 이 요청에 사용할 키가 없다. **설정 → Jev → Jev API 키**에서 확인한다. |
 | `rerank=unused(no-consent)` | 이 기기에서 해당 프로젝트의 기능을 검토하고 승인한다. |
 | `rerank=unused(consent-stale)` | 승인 조건이 바뀌었다. 다시 검토하고 승인한다. |
 | `rerank=unused(consent-revoked)` | 이 기기에서 해당 프로젝트의 Jev를 껐다. |

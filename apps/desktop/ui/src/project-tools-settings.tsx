@@ -575,7 +575,7 @@ function Fields({ editor, change }: { editor: Editor & { form: ToolForm; snapsho
       return (
         <>
           <p className="tool-boundary">
-            {t("Saving these settings sends nothing, looks for no key and gives no permission to use one. Save a key under Settings → Jev API key. Enable both options below, then open Manage Jev on this device to review what this project sends and approve it.")}
+            {t("Saving these settings sends nothing, looks for no key and gives no permission to use one. Save a key under Settings → Jev API key. Enable both options below, then use Review Jev Approvals to check what this project sends and approve it.")}
           </p>
           <CheckField
             id={id("enabled")}
