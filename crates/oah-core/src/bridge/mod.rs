@@ -1,6 +1,7 @@
 mod broker;
 mod browser;
 mod chrome;
+mod dependencies;
 mod profile;
 mod requests;
 mod session;
@@ -158,11 +159,19 @@ pub fn configure(env: &Env, cli: &Path, change: SetBridge) -> Result<BridgeStatu
     let mut state = read_device(&file)?;
     state.generation = state.generation.wrapping_add(1);
     if change.enabled {
-        let checkout = match change.checkout.or(state.checkout.clone()) {
+        let checkout = match change.checkout {
             Some(path) => chrome::compatible_checkout(&path)?,
-            None => chrome::discover_checkout(env)?,
+            None => match state
+                .checkout
+                .as_deref()
+                .and_then(|path| chrome::compatible_checkout(path).ok())
+                .or_else(|| chrome::discover_checkout(env))
+            {
+                Some(path) => path,
+                None => dependencies::install_adapter(env)?,
+            },
         };
-        chrome::node(env)?;
+        dependencies::ensure_node(env)?;
         let registration = state
             .registered
             .clone()

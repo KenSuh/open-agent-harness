@@ -163,6 +163,7 @@ fn install_macos(env: &Env) -> Result<(), BridgeError> {
         Path::new("/usr/bin/curl"),
         "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg",
         &image,
+        "Chrome could not be downloaded from Google.",
     )?;
     let hdiutil = Path::new("/usr/bin/hdiutil");
     if let Err(error) = succeeded(
@@ -248,6 +249,7 @@ fn install_windows(env: &Env) -> Result<(), BridgeError> {
         &system.join("curl.exe"),
         "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
         &msi,
+        "Chrome could not be downloaded from Google.",
     )?;
     let _installer = std::fs::OpenOptions::new()
         .read(true)
@@ -280,7 +282,13 @@ fn install_windows(env: &Env) -> Result<(), BridgeError> {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn download(env: &Env, curl: &Path, url: &'static str, file: &Path) -> Result<(), BridgeError> {
+pub(super) fn download(
+    env: &Env,
+    curl: &Path,
+    url: &str,
+    file: &Path,
+    failure: &'static str,
+) -> Result<(), BridgeError> {
     succeeded(
         env,
         curl,
@@ -305,7 +313,7 @@ fn download(env: &Env, curl: &Path, url: &'static str, file: &Path) -> Result<()
             OsStr::new(url),
         ],
         190,
-        "Chrome could not be downloaded from Google.",
+        failure,
     )
 }
 

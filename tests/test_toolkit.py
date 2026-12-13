@@ -660,7 +660,10 @@ class ShippedToolkitTest(unittest.TestCase):
         korean = catalog.find("humanize-korean")
         self.assertEqual((korean.default, korean.select_for), (False, ("korean-prose",)),
                          "humanize-korean is opt-in and chosen only for Korean prose tasks")
-        self.assertEqual([entry.name for entry in catalog.bundled if not entry.default], ["humanize-korean"])
+        self.assertEqual(
+            [entry.name for entry in catalog.bundled if not entry.default],
+            ["computer-use", "orca-cli", "orchestration", "humanize-korean"],
+        )
         self.assertEqual([(entry.name, entry.regional) for entry in catalog.bundled if entry.regional],
                          [("humanize-korean", "Korean")], "humanize-korean is labelled regional: Korean")
         for entry in catalog.bundled:

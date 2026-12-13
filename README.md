@@ -66,9 +66,9 @@ Get the installer and `SHA256SUMS` from the [v1.7.12 downloads](#open-agent-harn
 file with `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell. Open it only after the
 digest matches the corresponding entry.
 
-- **macOS.** Open the DMG and drag OAH into Applications. macOS may warn on the first launch because the
-  app uses an ad hoc signature and has no Apple notarization. Follow Apple's instructions after verifying
-  the file. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
+- **macOS.** Open the verified DMG and drag OAH into Applications. Try opening OAH there. If macOS
+  blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** and confirm.
+  macOS can remember this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
 - **Windows.** Run the installer. The installer is unsigned, so Microsoft Defender SmartScreen may warn and
   your organization’s policy may restrict installation.
 

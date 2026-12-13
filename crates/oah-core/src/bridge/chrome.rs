@@ -1,4 +1,4 @@
-use super::{BridgeError, browser, setup::Phase, workers::Scope};
+use super::{BridgeError, browser, dependencies, setup::Phase, workers::Scope};
 use crate::paths::{self, Env};
 use crate::proc::background_command;
 use crate::proc::resolve::{self, Resolution, Rule};
@@ -11,8 +11,8 @@ use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-const MODULE: &str = "src/chrome-autoconnect.mjs";
-const SHA: &str = "60a820fd04273f3d4aa43cc87b74316ea3ca87cfdfa1d46471144fac3ef47f9c";
+pub(super) const MODULE: &str = "src/chrome-autoconnect.mjs";
+pub(super) const SHA: &str = "60a820fd04273f3d4aa43cc87b74316ea3ca87cfdfa1d46471144fac3ef47f9c";
 const RUNNER: &str = include_str!("chrome.mjs");
 const MAX_ANSWER: u64 = 512 * 1024;
 const CANCEL_DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -64,23 +64,21 @@ fn local_drive(path: &Path) -> bool {
     )
 }
 
-pub(super) fn discover_checkout(env: &Env) -> Result<PathBuf, BridgeError> {
-    let home = paths::user_home(env)?;
+pub(super) fn discover_checkout(env: &Env) -> Option<PathBuf> {
+    let home = paths::user_home(env).ok()?;
     ["Projects/bridge-on-gemini", "bridge-on-gemini"]
         .into_iter()
         .find_map(|folder| compatible_checkout(&home.join(folder)).ok())
-        .ok_or_else(|| BridgeError::invalid("Choose your installed Bridge on Gemini checkout."))
 }
 
-pub(super) fn node(env: &Env) -> Result<PathBuf, BridgeError> {
+pub(super) fn host_node(env: &Env) -> Option<PathBuf> {
     if let Resolution::Found(node) = resolve::resolve(env, "node", Rule::host())
         && node.argv.len() == 1
+        && dependencies::supports_node(env, &node.source)
     {
-        return Ok(node.source);
+        return Some(node.source);
     }
-    Err(BridgeError::invalid(
-        "Install Node.js 22 or newer and make node available on PATH.",
-    ))
+    None
 }
 
 pub(super) struct Ask<'a> {
@@ -115,7 +113,7 @@ struct Packet {
 
 impl Client {
     pub(super) fn start(env: &Env, checkout: &Path, generation: u64) -> Result<Self, BridgeError> {
-        let program = node(env)?;
+        let program = dependencies::node(env)?;
         let home = paths::user_home(env)?;
         let env_vars = [
             "HOME",
@@ -372,7 +370,11 @@ mod tests {
     fn stalled_adapter_input_respects_the_request_deadline() {
         let home = tempfile::tempdir().unwrap();
         let node = home.path().join("node");
-        std::fs::write(&node, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
+        std::fs::write(
+            &node,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.24.0; exit; fi\nexec /bin/sleep 5\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
         let env = Env::new(home.path())
             .unwrap()

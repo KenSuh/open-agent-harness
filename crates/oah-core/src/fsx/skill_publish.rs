@@ -46,6 +46,14 @@ pub enum Engine {
     Codex,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StarterSkillStatus {
+    Missing,
+    Present,
+    Occupied,
+}
+
 /// A single portable folder name. Cannot contain a path or a Windows device name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillLeaf(String);
@@ -297,6 +305,23 @@ impl UserRoot {
         operation(&self.home.pin()?)
     }
 
+    pub(crate) fn starter_status(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+    ) -> Result<StarterSkillStatus, PublishError> {
+        self.with_home(|dir| transaction::starter_status(dir, engine, leaf))
+    }
+
+    pub(crate) fn install_starter(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        files: &[(&str, &[u8])],
+    ) -> Result<(), PublishError> {
+        self.with_home(|dir| transaction::install_starter(dir, engine, leaf, files))
+    }
+
     /// Returns a managed acquisition only after verifying the receipt, live object and complete inventory.
     pub fn installed(
         &self,
@@ -337,6 +362,21 @@ impl UserRoot {
 #[cfg(not(any(target_os = "macos", windows)))]
 impl UserRoot {
     pub fn open(_: &Path) -> Result<Self, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn starter_status(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+    ) -> Result<StarterSkillStatus, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn install_starter(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &[(&str, &[u8])],
+    ) -> Result<(), PublishError> {
         Err(PublishError::Unsupported)
     }
     pub fn installed(&self, _: Engine, _: &SkillLeaf) -> Result<Option<Acquisition>, PublishError> {

@@ -16,6 +16,7 @@ case "$*" in
     "--version") printf '%s\n' '2.1.332 (Claude Code)'; exit 0 ;;
     "auth status") printf '%s\n' '{"loggedIn":true}'; exit 0 ;;
 esac
+[ "${USER:-}" = "oah-wiki-user" ] || exit 21
 for flag in --restricted --safe-mode --strict-mcp-config --disable-slash-commands --no-chrome --no-session-persistence; do
     case " $* " in *" $flag "*) ;; *) exit 21;; esac
 done
@@ -143,6 +144,7 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
         |root, env| {
             let bin = root.join("agents");
             executable(&bin.join("claude"), FAKE_AGENT);
+            env.set("USER", "oah-wiki-user");
             let search =
                 std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
                     .unwrap();
@@ -352,4 +354,91 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
     assert!(blocked.message.contains(&result.notes[1]));
     assert_eq!(calls(), before_conflict);
     assert_eq!(tree(&fixture.project), edited);
+}
+
+#[test]
+fn codex_is_selectable_and_imports_through_an_isolated_headless_run() {
+    const CODEX_FIXTURE: &str = r#"#!/bin/sh
+case "$*" in
+    "--version") printf '%s\n' 'codex-cli 0.150.0'; exit 0 ;;
+    "login status") printf '%s\n' 'Logged in using ChatGPT'; exit 0 ;;
+    "exec --help") printf '%s\n' '--ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --sandbox --disable --json'; exit 0 ;;
+esac
+for flags in '--sandbox read-only' '--disable shell_tool' '--disable apps' '--disable plugins' '--disable multi_agent_v2' '--ignore-user-config' '--ignore-rules' 'web_search="disabled"' 'approval_policy="never"' 'mcp_servers={}'; do
+    case "$*" in *"$flags"*) ;; *) exit 21;; esac
+done
+[ "${USER:-}" = "oah-wiki-user" ] && [ -z "${ANTHROPIC_API_KEY:-}" ] || exit 21
+IFS= read -r instructions
+IFS= read -r data || :
+id=$(printf '%s' "$data" | /usr/bin/cut -d '"' -f 4)
+[ -n "$id" ] || exit 22
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"source_id\\":\\"%s\\",\\"rows\\":[{\\"id\\":0,\\"topic\\":\\"Routing\\",\\"summary\\":\\"Maps routes.\\",\\"tags\\":[\\"design\\"]}]}"}}\n' "$id"
+printf '{"type":"turn.completed"}\n'
+"#;
+    let fixture = Fixture::with_env(
+        |project| {
+            for (file, data) in oah_core::project_tools::wiki::standard_files(TODAY).unwrap() {
+                write(project, &format!("docs/wiki/{file}"), &data);
+            }
+            write(
+                project,
+                "documents/routing.md",
+                b"# Routing\nMaps verified routes.\n",
+            );
+        },
+        |root, env| {
+            let bin = root.join("agents");
+            executable(&bin.join("codex"), CODEX_FIXTURE);
+            env.set(
+                "PATH",
+                std::env::join_paths([bin, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
+                    .unwrap(),
+            );
+            env.set("USER", "oah-wiki-user");
+            env.set("ANTHROPIC_API_KEY", "fictional-claude-test-value");
+        },
+    );
+    let token = CancelToken::new();
+    let ctx = fixture.session.ctx(&token, &NoProgress);
+    app::agents_probe(
+        &ctx,
+        AgentsProbeReq {
+            agents: Some(vec![AgentIdDto(AgentId::Codex)]),
+            sign_in: true,
+            focus: false,
+            opencode_details: None,
+            capability_checks: None,
+        },
+    )
+    .unwrap();
+    let runner = fixture
+        .project
+        .parent()
+        .unwrap()
+        .join("sidecar/oah-project-tools");
+    let options = app::project_wiki_import_with_runner(
+        &ctx,
+        fixture.req(WikiImportReq::Options {}),
+        runner.clone(),
+    )
+    .unwrap();
+    assert!(
+        matches!(options.reply, WikiImportReply::Options { agents, .. } if agents.iter().any(|agent| agent.id.0 == AgentId::Codex))
+    );
+    let selected = "documents/routing.md";
+    let original = fs::read(fixture.project.join(selected)).unwrap();
+    let reply = app::run_project_wiki_import(
+        &ctx,
+        fixture.req(WikiImportRunReq {
+            folder: None,
+            paths: vec![selected.to_owned()],
+            agent: AgentIdDto(AgentId::Codex),
+            jev: WikiImportJevAvailability::Off,
+            approved: true,
+        }),
+        runner,
+    )
+    .unwrap();
+    assert_eq!(reply.saved.len(), 1);
+    assert_eq!(fs::read(fixture.project.join(selected)).unwrap(), original);
 }

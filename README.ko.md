@@ -65,8 +65,9 @@ DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 �
 [v1.7.12 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
-- **macOS.** DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴다. 앱은 임시 서명만 적용했고 Apple 공증은 받지 않아
-  처음 열 때 경고가 나올 수 있다. 파일을 검증한 뒤 Apple의 안내를 따른다. [앱 열기에 관한 Apple 안내](https://support.apple.com/en-us/102445)
+- **macOS.** 검증한 DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴 뒤 실행한다. macOS가 처음 실행을
+  막으면 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 누르고 확인한다. 이 Mac은 OAH에
+  대한 선택을 기억할 수 있다. [앱 열기에 관한 Apple 안내](https://support.apple.com/ko-kr/102445)
 - **Windows.** 설치 파일을 실행한다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen이 경고할 수 있고,
   조직 정책에 따라 설치가 제한될 수 있다.
 

@@ -98,9 +98,9 @@ to apply. The installed skill loads the guide shipped with the user's Orca CLI.
 
 | Name | Source | Pinned commit | License | Verdict | Install |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
-| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
-| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor, opt-in | `oah skills install computer-use` |
+| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor, opt-in | `oah skills install orca-cli` |
+| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor, opt-in | `oah skills install orchestration` |
 | `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |
 | `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `c82f95bc9d46` | Apache-2.0 | vendor | `oah skills install skill-creator` |
 | `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `b2fb44151ea2` | MIT | vendor | `oah skills install mattpocock-skills` |

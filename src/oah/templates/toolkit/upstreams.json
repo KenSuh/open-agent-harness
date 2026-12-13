@@ -3,6 +3,7 @@
   "bundled": [
     {
       "name": "computer-use",
+      "default": false,
       "kind": "skill",
       "repository": "https://github.com/stablyai/orca",
       "subpath": "skills/computer-use",
@@ -19,6 +20,7 @@
     },
     {
       "name": "orca-cli",
+      "default": false,
       "kind": "skill",
       "repository": "https://github.com/stablyai/orca",
       "subpath": "skills/orca-cli",
@@ -35,6 +37,7 @@
     },
     {
       "name": "orchestration",
+      "default": false,
       "kind": "skill",
       "repository": "https://github.com/stablyai/orca",
       "subpath": "skills/orchestration",

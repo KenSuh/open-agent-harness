@@ -5,7 +5,7 @@ use super::{
     portable_component_key,
 };
 use crate::Error;
-use crate::agents::{Resolved, Status};
+use crate::agents::Status;
 use crate::app::{Ctx, agents_list};
 use crate::config::AgentId;
 use crate::dto::{
@@ -74,7 +74,7 @@ pub(crate) fn agents(ctx: &Ctx<'_>) -> Result<Vec<WikiImportAgentDto>, Error> {
         .collect())
 }
 
-fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<Resolved, Error> {
+fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<agent::ImportAgent, Error> {
     let unavailable =
         WikiError::ImportInvalid("choose an installed, signed-in agent that OAH can run");
     let ready = agents_list(ctx, Empty {})?.into_iter().any(|status| {

@@ -90,9 +90,9 @@ OAH 1.7.8은 기존 선택·제외 규칙과 Codex 프로필 설정이 계속 �
 
 | 이름 | 출처 | 고정 커밋 | 라이선스 | 판정 | 설치 |
 |---|---|---|---|---|---|
-| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor | `oah skills install computer-use` |
-| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orca-cli` |
-| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor | `oah skills install orchestration` |
+| `computer-use` | <https://github.com/stablyai/orca> `skills/computer-use` | `a0cd1644f320` | MIT | vendor, 선택 사용 | `oah skills install computer-use` |
+| `orca-cli` | <https://github.com/stablyai/orca> `skills/orca-cli` | `bfa2379e8bb8` | MIT | vendor, 선택 사용 | `oah skills install orca-cli` |
+| `orchestration` | <https://github.com/stablyai/orca> `skills/orchestration` | `bfa2379e8bb8` | MIT | vendor, 선택 사용 | `oah skills install orchestration` |
 | `typesafe-ai` | <https://github.com/typesafe-ai/skills> `skills/typesafe-ai` | `302eea662c54` | MIT | vendor | `oah skills install typesafe-ai` |
 | `skill-creator` | <https://github.com/anthropics/skills> `skills/skill-creator` | `c82f95bc9d46` | Apache-2.0 | vendor | `oah skills install skill-creator` |
 | `mattpocock-skills` | <https://github.com/mattpocock/skills> `skills` | `b2fb44151ea2` | MIT | vendor | `oah skills install mattpocock-skills` |

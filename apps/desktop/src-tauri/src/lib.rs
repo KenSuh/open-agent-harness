@@ -124,6 +124,8 @@ pub fn run() {
             commands::discovery::github_trending,
             commands::discovery::open_github_repository,
             commands::skill_destinations,
+            commands::starter_skills_status,
+            commands::install_starter_skills,
             commands::apply_user_skill,
             commands::skills_installed,
             commands::inspect_installed_skill,

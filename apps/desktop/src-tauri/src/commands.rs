@@ -18,7 +18,7 @@ pub mod wiki;
 use std::path::Path;
 use std::sync::Arc;
 
-use oah_core::app::{self, Ctx, Session};
+use oah_core::app::{self, Ctx, InstallStarterSkillsReq, Session, StarterSkillGroup};
 use oah_core::dto::{
     AgentMaintenanceAction, AgentMaintenanceReason, AgentMaintenanceReq, AgentMaintenanceResult,
     AgentMaintenanceState, AgentStatusDto, AgentsChangedDto, AgentsProbeReq, AppInfoDto,
@@ -366,6 +366,26 @@ async fn manage_skill<R: Send + 'static>(
             message: "The skill operation stopped before reporting its result.".to_owned(),
             hint: Some("Refresh Installed to check the skill's current state.".to_owned()),
         })?
+}
+
+#[tauri::command]
+pub async fn starter_skills_status(
+    req: Empty,
+    shell: State<'_, Shell>,
+) -> Result<Vec<StarterSkillGroup>, ErrorDto> {
+    let Empty {} = req;
+    manage_skill(shell, app::starter_skills_status).await
+}
+
+#[tauri::command]
+pub async fn install_starter_skills(
+    req: InstallStarterSkillsReq,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<StarterSkillGroup, ErrorDto> {
+    let result = manage_skill(shell, move |ctx| app::install_starter_skills(ctx, req)).await;
+    emit_scan_changed(&app);
+    result
 }
 
 #[tauri::command]

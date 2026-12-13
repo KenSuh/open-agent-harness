@@ -12,7 +12,7 @@ use std::time::Duration;
 const DEADLINE: Duration = Duration::from_secs(120);
 const STREAM_LIMIT: usize = 512 * 1024;
 const HELP_TIMEOUT: Duration = Duration::from_secs(5);
-const ARGS: &[&str] = &[
+const CLAUDE_ARGS: &[&str] = &[
     "--print",
     "--restricted",
     "--safe-mode",
@@ -31,6 +31,45 @@ const ARGS: &[&str] = &[
     "--output-format",
     "json",
 ];
+const CODEX_ARGS: &[&str] = &[
+    "exec",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--ephemeral",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "multi_agent_v2",
+    "-c",
+    "approval_policy=\"never\"",
+    "-c",
+    "web_search=\"disabled\"",
+    "-c",
+    "mcp_servers={}",
+    "-c",
+    "project_doc_max_bytes=0",
+    "--json",
+    "-",
+];
+
+pub(super) struct ImportAgent {
+    id: AgentId,
+    program: Resolved,
+    args: &'static [&'static str],
+}
 
 #[derive(Deserialize)]
 struct Reply {
@@ -38,44 +77,50 @@ struct Reply {
     result: Option<String>,
 }
 
-pub(super) fn available(ctx: &Ctx<'_>, id: AgentId) -> Option<Resolved> {
-    if id != AgentId::Claude {
-        return None;
-    }
+pub(super) fn available(ctx: &Ctx<'_>, id: AgentId) -> Option<ImportAgent> {
+    let (command, args, help_args) = match id {
+        AgentId::Claude => ("claude", CLAUDE_ARGS, &["--help"][..]),
+        AgentId::Codex => ("codex", CODEX_ARGS, &["exec", "--help"][..]),
+        _ => return None,
+    };
     let probe = SystemProbe::new(ctx.env);
-    let Resolution::Found(program) = resolve_agent_command(&probe, "claude") else {
+    let Resolution::Found(program) = resolve_agent_command(&probe, command) else {
         return None;
     };
-    let help = probe.run(&program, &["--help"], HELP_TIMEOUT).ok()?;
+    let help = probe.run(&program, help_args, HELP_TIMEOUT).ok()?;
     if help.exit != Some(0) {
         return None;
     }
-    ARGS.iter()
+    args.iter()
         .filter(|arg| arg.starts_with("--"))
         .all(|flag| {
             help.stdout
                 .split_whitespace()
                 .any(|word| word.trim_end_matches(',') == *flag)
         })
-        .then_some(program)
+        .then_some(ImportAgent { id, program, args })
 }
 
 pub(super) fn review(
     ctx: &Ctx<'_>,
-    program: &Resolved,
+    agent: &ImportAgent,
     scratch: &Path,
     text: &[u8],
 ) -> Result<String, Error> {
     ctx.cancel.check()?;
-    let (first, fixed) = program.argv.split_first().ok_or(WikiError::ImportInvalid(
-        "the selected agent cannot be started",
-    ))?;
+    let (first, fixed) = agent
+        .program
+        .argv
+        .split_first()
+        .ok_or(WikiError::ImportInvalid(
+            "the selected agent cannot be started",
+        ))?;
     let args: Vec<_> = fixed
         .iter()
         .map(OsString::as_os_str)
-        .chain(ARGS.iter().map(OsStr::new))
+        .chain(agent.args.iter().map(OsStr::new))
         .collect();
-    let env = environment(ctx);
+    let env = environment(ctx, agent.id);
     let output = run_tree_input(
         &TreeRun {
             program: Path::new(first),
@@ -99,31 +144,81 @@ pub(super) fn review(
         Err(TreeError::Timeout) => {
             return Err(WikiError::ImportInvalid("the selected agent timed out").into());
         }
-        Ok(_) | Err(_) => {
+        Ok(output) => {
+            if authentication_failed(&output.stdout, &output.stderr) {
+                return Err(WikiError::ImportInvalid(
+                    "the selected agent is signed out for background use; sign in again or choose another agent",
+                ).into());
+            }
             return Err(WikiError::ImportInvalid(
-                "the selected agent could not analyze the documents; check its sign-in and try again",
+                "the selected agent exited before completing the analysis; try again or choose another agent",
             ).into());
         }
+        Err(TreeError::TooLarge) => return Err(WikiError::ImportInvalid(
+            "the selected agent returned too much output; choose fewer documents or another agent",
+        ).into()),
+        Err(_) => return Err(WikiError::ImportInvalid(
+            "the selected agent could not start or finish; check its installation or choose another agent",
+        ).into()),
     };
     let invalid =
         WikiError::ImportInvalid("the selected agent returned no usable document analysis");
-    let reply: Reply = serde_json::from_slice(&output.stdout).map_err(|_| invalid.clone())?;
-    match reply {
-        Reply {
-            is_error: false,
-            result: Some(result),
-        } => Ok(result),
-        _ => Err(invalid.into()),
-    }
+    let answer = match agent.id {
+        AgentId::Claude => serde_json::from_slice::<Reply>(&output.stdout)
+            .ok()
+            .and_then(|reply| match reply {
+                Reply {
+                    is_error: false,
+                    result: Some(result),
+                } => Some(result),
+                _ => None,
+            }),
+        AgentId::Codex => codex_answer(&output.stdout),
+        _ => None,
+    };
+    answer.ok_or_else(|| invalid.into())
 }
 
-fn environment(ctx: &Ctx<'_>) -> Vec<(OsString, OsString)> {
+fn authentication_failed(stdout: &[u8], stderr: &[u8]) -> bool {
+    [stdout, stderr].iter().any(|bytes| {
+        let message = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        [
+            "not logged in",
+            "please run /login",
+            "authentication_error",
+            "not authenticated",
+        ]
+        .iter()
+        .any(|marker| message.contains(marker))
+    })
+}
+
+fn codex_answer(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut last = None;
+    let mut completed = false;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let event: serde_json::Value = serde_json::from_str(line).ok()?;
+        match event.get("type")?.as_str()? {
+            "turn.completed" => completed = true,
+            "turn.failed" | "error" => return None,
+            "item.completed" if event["item"]["type"] == "agent_message" => {
+                last = event["item"]["text"].as_str().map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    last.filter(|_| completed)
+}
+
+fn environment(ctx: &Ctx<'_>, agent: AgentId) -> Vec<(OsString, OsString)> {
     let keys = [
-        "CLAUDE_CONFIG_DIR",
-        "ANTHROPIC_API_KEY",
         "PATH",
         "HOME",
         "USERPROFILE",
+        "USER",
+        "USERNAME",
+        "LOGNAME",
         "APPDATA",
         "LOCALAPPDATA",
         "PROGRAMDATA",
@@ -135,11 +230,16 @@ fn environment(ctx: &Ctx<'_>) -> Vec<(OsString, OsString)> {
         "TMPDIR",
         "TMP",
     ];
+    let agent_keys: &[_] = match agent {
+        AgentId::Claude => &["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"],
+        AgentId::Codex => &["CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY"],
+        _ => &[],
+    };
     ctx.env
         .vars()
         .filter_map(|(name, value)| {
             let name_upper = name.to_str()?.to_ascii_uppercase();
-            keys.contains(&name_upper.as_str())
+            (keys.contains(&name_upper.as_str()) || agent_keys.contains(&name_upper.as_str()))
                 .then(|| (name.to_owned(), value.to_owned()))
         })
         .collect()

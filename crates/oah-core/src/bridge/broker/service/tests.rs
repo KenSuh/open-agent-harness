@@ -333,6 +333,10 @@ fn build_browser_fixture(home: &Path) {
         r##"
 use std::io::{self, BufRead, Write};
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("v24.24.0");
+        return;
+    }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
     let path = std::path::PathBuf::from(home);
     let mut launches = std::fs::OpenOptions::new().create(true).append(true).open(path.join("browser-starts")).unwrap();
