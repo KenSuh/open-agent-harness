@@ -12,6 +12,7 @@ import sys
 import sysconfig
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 import venv
@@ -25,6 +26,9 @@ NAME = "oah.exe" if WINDOWS else "oah"
 PRODUCT = ROOT / "target/debug" / NAME
 SOURCE = Path(sys.executable).with_name(NAME)
 ROUTE = "OPEN_AGENT_HARNESS_PYTHON"
+with (ROOT / "Cargo.toml").open("rb") as manifest:
+    RELEASE_VERSION = tomllib.load(manifest)["workspace"]["package"]["version"]
+PROBE_VERSION = f'__version__ = "{RELEASE_VERSION}"\n'.encode("ascii")
 
 
 def invoke(program, *args, cwd, env, data=b""):
@@ -74,6 +78,8 @@ class Product(unittest.TestCase):
                 baseline = self.observe(SOURCE, case, name + "-python")
                 actual = self.observe(PRODUCT, case, name + "-product")
                 expected = contract[name]
+                if name == "version":
+                    expected["stdout"] = f"oah {RELEASE_VERSION}\n"
                 for stream in ("stdout", "stderr"):
                     expected[stream] = expected[stream].encode()
                 for key in expected:
@@ -327,11 +333,11 @@ class Product(unittest.TestCase):
         (package / "__init__.py").write_bytes(b'__version__ = "0.0.0"\n')
         (package / "cli.py").write_bytes(b'open("effect", "w").close()\ndef main(): return 0\n')
         refused(python)
-        (package / "__init__.py").write_bytes(b'__version__ = "1.7.13"\n')
+        (package / "__init__.py").write_bytes(PROBE_VERSION)
         (package / "cli.py").write_bytes(b'main = None\n')
         refused(python)
         version = invoke(SOURCE, "--version", cwd=self.work, env=self.env)
-        self.assertEqual(version, (0, b"oah 1.7.13" + os.linesep.encode(), b""))
+        self.assertEqual(version, (0, f"oah {RELEASE_VERSION}{os.linesep}".encode("ascii"), b""))
         self.assertTrue(invoke(dispatcher, "--version", cwd=self.work, env=self.env) == version,
                         "valid venv failed to resolve its installed package")
 
@@ -350,7 +356,7 @@ class Product(unittest.TestCase):
 
     def probe(self, *, system_site_packages: bool = False) -> dict[str, str]:
         python, package = self.isolated_python(system_site_packages=system_site_packages)
-        (package / "__init__.py").write_bytes(b'__version__ = "1.7.13"\n')
+        (package / "__init__.py").write_bytes(PROBE_VERSION)
         (package / "cli.py").write_text(PROBE, encoding="utf-8")
         return dict(self.env, **{ROUTE: str(python)})
 
