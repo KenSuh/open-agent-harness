@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -27,15 +28,20 @@ const TIMEOUTS: Timeouts = Timeouts {
 
 enum Reply {
     Send(Vec<u8>),
+    SendAfter { delay: Duration, bytes: Vec<u8> },
     HoldOpen(Vec<u8>),
 }
 
 fn ok(body: &str) -> Reply {
+    Reply::Send(ok_bytes(body))
+}
+
+fn ok_bytes(body: &str) -> Vec<u8> {
     let header = format!(
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
-    Reply::Send([header.as_bytes(), body.as_bytes()].concat())
+    [header.as_bytes(), body.as_bytes()].concat()
 }
 
 fn tags(name: &str) -> Reply {
@@ -119,6 +125,10 @@ fn exchange<'a>(
             check_request(&stream, addr, step, name);
             match reply {
                 Reply::Send(bytes) => stream.write_all(bytes).unwrap(),
+                Reply::SendAfter { delay, bytes } => {
+                    thread::sleep(*delay);
+                    stream.write_all(bytes).unwrap();
+                }
                 Reply::HoldOpen(prefix) => {
                     stream.write_all(prefix).unwrap();
                     assert_eq!(stream.read(&mut [0]).unwrap(), 0);
@@ -175,6 +185,65 @@ fn ordered_requests_keep_the_original_spelling_on_ipv4_and_ipv6() {
         assert_eq!(checked.model.digest, DIGEST);
         assert_eq!(checked.dimensions, 2);
     }
+}
+
+#[test]
+fn proxy_environment_is_ignored_on_ipv4_and_ipv6() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ordered_requests_keep_the_original_spelling_on_ipv4_and_ipv6",
+        ])
+        .envs(
+            [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ]
+            .map(|key| (key, &url)),
+        )
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the child probe test");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let result = loop {
+        let status = child.try_wait();
+        match proxy.accept() {
+            Ok(_) => break Err("the child connected to the test proxy".to_owned()),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => break Err(format!("check the test proxy listener: {error}")),
+        }
+        match status {
+            Ok(Some(_)) => break Ok(()),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => break Err("the child probe test exceeded its deadline".to_owned()),
+            Err(error) => break Err(format!("poll the child probe test: {error}")),
+        }
+    };
+    if result.is_err() {
+        child.kill().expect("stop the child probe test");
+    }
+    let output = child.wait_with_output().expect("reap the child probe test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Err(error) = result {
+        panic!("{error}\n{stdout}\n{stderr}");
+    }
+    assert!(
+        output.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored"),
+        "the child must pass its single probe test ({})\n{stdout}\n{stderr}",
+        output.status
+    );
 }
 
 #[test]
@@ -322,6 +391,26 @@ fn both_budgets_expire_even_with_a_stalled_response_body() {
         assert_eq!(error.code(), DOWN);
         assert!(start.elapsed() < WAIT);
     }
+}
+
+#[test]
+fn embed_completes_after_the_get_budget_would_expire() {
+    let timeouts = Timeouts {
+        http: Duration::from_millis(250),
+        ..TIMEOUTS
+    };
+    let delayed_embed = Reply::SendAfter {
+        delay: Duration::from_millis(600),
+        bytes: ok_bytes(EMBED),
+    };
+    let checked = exchange(
+        "127.0.0.1:0",
+        NAME,
+        timeouts,
+        &[ok(VERSION), tags("demo/embed_v1:latest"), delayed_embed],
+    )
+    .expect("the embed reply fits its own budget");
+    assert_eq!(checked.dimensions, 2);
 }
 
 #[test]

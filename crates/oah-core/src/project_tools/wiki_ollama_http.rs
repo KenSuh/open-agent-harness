@@ -3,8 +3,22 @@
 //!
 //! Responses use [the metadata decoder's strict UTF-8 JSON profile](super::wiki_ollama_metadata),
 //! excluding Python's non-finite extensions, out-of-range numbers, lone surrogates
-//! and excessive nesting. Errors preserve release codes, omitting the Python
-//! messages, response data and underlying network diagnostics.
+//! and excessive nesting. Errors omit Python's messages, response data and
+//! underlying network diagnostics.
+//!
+//! HTTP framing follows `ureq`. An incomplete `Content-Length` body yields
+//! `OAH_WIKI_INDEX_OLLAMA_DOWN`. Released Python can process the bytes received
+//! before EOF. Rust accepted 101 response headers in loopback comparisons.
+//! Python enforces a 100-header limit. Both handled `100 Continue` before
+//! `200 OK`. Rust also continued past `103 Early Hints`. Python reported
+//! `OAH_WIKI_INDEX_OLLAMA_DOWN` for the 101 headers and the `103` reply.
+//!
+//! The typed endpoint accepts literal IPv4 loopback or unscoped `::1` with a
+//! nonzero port. IPv4-mapped IPv6 loopback and port zero yield
+//! `OAH_WIKI_INDEX_NOT_LOCAL`. Released Python accepted the mapped address in
+//! the tested CPython versions and reported `OAH_WIKI_INDEX_OLLAMA_DOWN` after
+//! a port-zero connection failed. Public URL normalization belongs to the
+//! future routing layer.
 
 use std::{net::SocketAddr, time::Duration};
 
@@ -15,8 +29,9 @@ const BODY_LIMIT: u64 = 8_388_608;
 const PROBE_TEXT: &str = "oah wiki index connection check";
 
 /// Each GET gets its own HTTP budget. The POST has a longer budget for model
-/// loading. Callers can shorten the release defaults. Unlike Python's socket
-/// timeout, each deadline covers the entire exchange through the body read.
+/// loading. Callers can shorten the release defaults. Each deadline covers
+/// the entire exchange through the body read. Released Python applies a
+/// socket timeout.
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
     pub http: Duration,
