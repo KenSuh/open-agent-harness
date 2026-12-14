@@ -1,8 +1,11 @@
 //! Bounded, byte-preserving reads of version-1 lease documents.
 
+mod journal;
 mod json;
 mod timestamp;
 mod validation;
+
+pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
 
 use std::borrow::Cow;
 use std::collections::HashSet;
