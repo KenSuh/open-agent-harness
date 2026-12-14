@@ -7,7 +7,9 @@ use crate::paths;
 use crate::proc::{self, Run};
 use std::convert::Infallible;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "macos", windows))]
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How long a `--version` run may take.
@@ -21,7 +23,9 @@ const SUBJECT: &str = "cli-copy";
 #[derive(Debug)]
 pub(super) struct StartedCli {
     pub copy: CliCopy,
+    #[cfg(any(target_os = "macos", windows))]
     pub bundled: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
     pub verified: Option<(Fingerprint, u64)>,
 }
 
@@ -54,17 +58,29 @@ pub struct CliCopy {
 ///   failure after it is `unknown`, and the next start compares the bytes again.
 pub fn cli_copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
     let mut slot = super::lock(&ctx.session.cli);
+    #[cfg(any(target_os = "macos", windows))]
     let mut verified = None;
-    let copy = copy(ctx, bundled, &mut verified);
+    let copy = copy(
+        ctx,
+        bundled,
+        #[cfg(any(target_os = "macos", windows))]
+        &mut verified,
+    );
     *slot = Some(StartedCli {
         copy: copy.clone(),
+        #[cfg(any(target_os = "macos", windows))]
         bundled: bundled.into(),
+        #[cfg(any(target_os = "macos", windows))]
         verified,
     });
     copy
 }
 
-fn copy(ctx: &Ctx<'_>, bundled: &Path, verified: &mut Option<(Fingerprint, u64)>) -> CliCopy {
+fn copy(
+    ctx: &Ctx<'_>,
+    bundled: &Path,
+    #[cfg(any(target_os = "macos", windows))] verified: &mut Option<(Fingerprint, u64)>,
+) -> CliCopy {
     let (home, dest) = match (paths::oah_home(ctx.env), paths::cli_bin(ctx.env)) {
         (Ok(home), Ok(dest)) => (home, dest),
         (Err(error), _) | (_, Err(error)) => return kept(ctx, "finding OAH_HOME", error.message()),
@@ -105,7 +121,10 @@ fn copy(ctx: &Ctx<'_>, bundled: &Path, verified: &mut Option<(Fingerprint, u64)>
     if let Some((step, reason)) = failed {
         return kept(ctx, step, &reason);
     }
-    *verified = Some((fingerprint, bytes.len() as u64));
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        *verified = Some((fingerprint, bytes.len() as u64));
+    }
     if same.is_some() {
         return CliCopy {
             state: CliState::Unchanged,

@@ -63,13 +63,33 @@ struct Setup {
 }
 
 fn inspect(cli: &Cli<'_>, target: &mut Home<'_>, install: bool) -> Result<Status, Error> {
+    if !install {
+        return inspect_registration(cli, target, false);
+    }
+    target
+        .folder
+        .try_lock()
+        .map_err(|err| file_error(target.path, err))?;
+    let result = inspect_registration(cli, target, true);
+    let release = target
+        .folder
+        .unlock()
+        .map_err(|err| file_error(target.path, err));
+    match result {
+        Ok(status) => release.map(|()| status),
+        Err(error) => Err(cleanup(error, release)),
+    }
+}
+
+fn inspect_registration(
+    cli: &Cli<'_>,
+    target: &mut Home<'_>,
+    install: bool,
+) -> Result<Status, Error> {
     let ctx = cli.ctx;
     let home = target.path;
     let link = home.join(".local/bin/oah");
     let folder = &target.folder;
-    if install {
-        folder.try_lock().map_err(|e| file_error(home, e))?;
-    }
     target.local.check()?;
     for path in [
         home,

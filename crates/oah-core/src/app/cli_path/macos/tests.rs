@@ -4,6 +4,42 @@ use crate::paths::Env;
 use crate::tasks::{CancelToken, NoProgress};
 
 #[test]
+fn registration_releases_the_home_lock_with_a_duplicate_descriptor_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(temp.path()).unwrap();
+    let env = Env::new(&home).unwrap().with("HOME", &home);
+    let session = Session::new(env);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let dest = home.join("checked-oah");
+    fs::write(&dest, b"checked").unwrap();
+    let cli = Cli {
+        ctx: &ctx,
+        path: &dest,
+        bundled: &dest,
+        checked: b"checked",
+    };
+    let link = home.join(".local/bin/oah");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    fs::write(&link, b"another command").unwrap();
+    let folder = File::open(&home).unwrap();
+    let inherited = folder.try_clone().unwrap();
+    let mut target = Home {
+        path: &home,
+        folder,
+        local: BoundFolder::open(&home, ".local").unwrap(),
+    };
+
+    let result = inspect(&cli, &mut target, true).unwrap();
+    assert_eq!(result.state, State::Conflict);
+    drop(target);
+    let next_install = File::open(&home).unwrap();
+    next_install.try_lock().unwrap();
+    next_install.unlock().unwrap();
+    drop(inherited);
+}
+
+#[test]
 fn a_concurrent_edit_rolls_back_only_a_new_link() {
     for (exists, change_group) in [(false, false), (true, false), (false, true), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
