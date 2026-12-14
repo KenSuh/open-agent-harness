@@ -1,4 +1,4 @@
-//! Passage location and snippets for already verified and decoded note text.
+//! Outline, passage location and snippets for already verified and decoded note text.
 //!
 //! Note and passage inputs are UTF-8 scalar strings, with no Unicode
 //! normalization. Indices are zero-based `usize` values. Passage lengths and
@@ -13,6 +13,88 @@ pub(super) fn note_lines(text: &str) -> Vec<&str> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect()
+}
+
+/// A heading's zero-based line, ATX level, and full captured text.
+pub(super) type Heading<'a> = (usize, usize, &'a str);
+
+/// Find the first body line and collect headings from the output of `note_lines`.
+pub(super) fn outline<'a>(lines: &[&'a str]) -> (usize, Vec<Heading<'a>>) {
+    let mut body = 0;
+    if lines.first().is_some_and(|line| {
+        line.trim_start_matches('\u{feff}')
+            .trim_end_matches(is_python_space)
+            == "---"
+    }) && let Some((close, _)) = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, line)| matches!(line.trim_end_matches(is_python_space), "---" | "..."))
+    {
+        body = close + 1;
+    }
+
+    let start = (body..lines.len())
+        .find(|&index| !lines[index].trim_matches(is_python_space).is_empty())
+        .unwrap_or_else(|| body.min(lines.len().saturating_sub(1)));
+    let mut fence = None;
+    let mut headings = Vec::new();
+    for (index, line) in lines.iter().enumerate().skip(body) {
+        if !fenced(&mut fence, line)
+            && let Some((level, text)) = atx_heading(line)
+        {
+            headings.push((index, level, text));
+        }
+    }
+    (start, headings)
+}
+
+pub(super) fn heading_at<'a>(headings: &[Heading<'a>], index: usize) -> &'a str {
+    let end = headings.partition_point(|&(line, _, _)| line <= index);
+    headings[..end]
+        .last()
+        .map_or("", |&(_, _, text)| char_prefix(text, 200))
+}
+
+fn fenced(fence: &mut Option<(u8, usize)>, line: &str) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.trim_start_matches(' ');
+    // A leading tab reaches column four or beyond. Suffix tabs expand only to spaces.
+    if line.len() - rest.len() <= 3
+        && let Some(mark @ (b'`' | b'~')) = rest.bytes().next()
+    {
+        let run = rest.bytes().take_while(|&byte| byte == mark).count();
+        let suffix = &rest[run..];
+        match *fence {
+            Some((open_mark, open_run))
+                if mark == open_mark
+                    && run >= open_run
+                    && suffix.trim_matches([' ', '\t']).is_empty() =>
+            {
+                *fence = None;
+                return true;
+            }
+            None if run >= 3 && (mark != b'`' || !suffix.contains('`')) => {
+                *fence = Some((mark, run));
+            }
+            _ => {}
+        }
+    }
+    fence.is_some()
+}
+
+fn atx_heading(line: &str) -> Option<(usize, &str)> {
+    let rest = line.trim_start_matches(' ');
+    let level = rest.bytes().take_while(|&byte| byte == b'#').count();
+    let after = &rest[level..];
+    if line.len() - rest.len() > 3 || !(1..=6).contains(&level) || !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    let text = after
+        .trim_matches([' ', '\t'])
+        .trim_end_matches('#')
+        .trim_end_matches([' ', '\t']);
+    (!text.is_empty()).then_some((level, text))
 }
 
 /// Return the first line and passage length. The length may extend past the note.

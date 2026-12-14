@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 #[path = "../src/project_tools/wiki_semantic_passage.rs"]
 mod wiki_semantic_passage;
 use wiki_semantic_passage::{
-    best_line, find_passage, note_lines, query_terms, snippet, unmatched_snippet,
+    Heading, best_line, find_passage, heading_at, note_lines, outline, query_terms, snippet,
+    unmatched_snippet,
 };
 
 const DEFAULT_LIMIT: isize = 240;
@@ -22,6 +23,36 @@ const LINE_CASES: &[(&str, &[&str])] = &[
     (
         "a\u{85}\u{2028}\u{2029}\u{1c}b",
         &["a\u{85}\u{2028}\u{2029}\u{1c}b"],
+    ),
+];
+
+const OUTLINE_CASES: &[(&str, usize, &[Heading<'static>])] = &[
+    ("", 0, &[]),
+    ("\u{a0}\n\t\u{1c}\r\n", 0, &[]),
+    ("---\n---", 1, &[]),
+    ("---\n...\n\t\u{1d}\r\n", 2, &[]),
+    (
+        "\u{feff}\u{feff}---\u{a0}\r\nnot yaml\r\n# Hidden\r\n...\u{1d}\r\n\u{3000}\r\n### Body ###\r\n",
+        5,
+        &[(5, 3, "Body")],
+    ),
+    ("---\n# Visible\n ---\n\u{feff}...", 0, &[(1, 1, "Visible")]),
+    (" ---\n# Visible\n...", 0, &[(1, 1, "Visible")]),
+    ("\u{feff}# No\n# Yes", 0, &[(1, 1, "Yes")]),
+    (
+        "````rust\n# Hidden\n```\n~~~\n````\u{a0}\n  ````\t\r\r\n# Visible",
+        0,
+        &[(6, 1, "Visible")],
+    ),
+    (
+        "```lang `bad`\n    ~~~\n\t```\n- ~~~\n> ```\n  # Visible\n~~~meta `tick`\n# Hidden\n   ~~~~ \t\n## Again",
+        0,
+        &[(5, 1, "Visible"), (9, 2, "Again")],
+    ),
+    (
+        "\n#\u{a0}no\n# \u{a0}\n## \t ###\n   ###\t한#\t##\t\n###### A ###\r\r\n####### no\n    # no\n\t# no\n- # no\n> # no",
+        1,
+        &[(2, 1, "\u{a0}"), (4, 3, "한#"), (5, 6, "A ###\r")],
     ),
 ];
 
@@ -237,6 +268,29 @@ fn note_lines_preserve_lf_boundaries_and_remove_one_cr() {
 }
 
 #[test]
+fn outline_tracks_body_and_captures_headings_outside_fences() {
+    for &(note, start, headings) in OUTLINE_CASES {
+        assert_eq!(
+            outline(&note_lines(note)),
+            (start, headings.to_vec()),
+            "{note:?}"
+        );
+    }
+}
+
+#[test]
+fn heading_at_keeps_the_nearest_heading_and_limits_unicode_scalars() {
+    let prefix = format!("{}e", "🦀".repeat(199));
+    let note = format!("\n# {prefix}\u{301}!\n## Next");
+    let (_, headings) = outline(&note_lines(&note));
+    assert_eq!(headings[0].2, format!("{prefix}\u{301}!"));
+    assert_eq!(heading_at(&headings, 0), "");
+    assert_eq!(heading_at(&headings, 1), prefix);
+    assert_eq!(heading_at(&headings, 2), "Next");
+    assert_eq!(heading_at(&headings, 3), "Next");
+}
+
+#[test]
 fn passages_use_ordered_anchors_and_matching_leading_lines() {
     for &(note, passage, expected) in PASSAGE_CASES {
         assert_eq!(
@@ -359,8 +413,100 @@ fn query_line_replay() -> Vec<Value> {
     replay
 }
 
+fn observe_outline(note: &str) -> Value {
+    let lines = note_lines(note);
+    let (start, headings) = outline(&lines);
+    let nearest: Vec<_> = (0..=lines.len())
+        .map(|index| heading_at(&headings, index))
+        .collect();
+    json!([note, [start, headings, nearest]])
+}
+
+fn outline_replay() -> Vec<Value> {
+    let mut replay: Vec<_> = OUTLINE_CASES
+        .iter()
+        .map(|(note, _, _)| observe_outline(note))
+        .collect();
+    for ending in ["\n", "\r\n"] {
+        for open in [
+            "---",
+            "\u{feff}\u{feff}---\u{1f}",
+            " ---",
+            "\u{feff} ---",
+            "---\rjunk",
+            "--- # header",
+        ] {
+            for close in [
+                "---",
+                "...\u{85}",
+                "\u{feff}...",
+                " ---",
+                "---\rcontent",
+                "---\r",
+                "...\t\u{3000}",
+            ] {
+                let note = [
+                    open,
+                    "not yaml",
+                    "# Hidden?",
+                    close,
+                    "\u{202f}\u{1e}",
+                    "### Body",
+                ]
+                .join(ending);
+                replay.push(observe_outline(&note));
+            }
+        }
+        for mark in ["`", "~"] {
+            for width in [2, 3, 4] {
+                let run = mark.repeat(width);
+                let longer = mark.repeat(width + 1);
+                for indent in ["", "   ", "    ", " \t"] {
+                    for info in ["", "info `tick`", "a\rb"] {
+                        let note = [
+                            "# Before",
+                            &format!("{indent}{run}{info}"),
+                            "## After opener",
+                            &format!("    {longer}"),
+                            &format!("{run}\u{a0}"),
+                            "### After suffix",
+                            &format!(" {longer}\t"),
+                            "#### After closer",
+                        ]
+                        .join(ending);
+                        replay.push(observe_outline(&note));
+                    }
+                }
+            }
+        }
+        for level in 0..=7 {
+            let hashes = "#".repeat(level);
+            for indent in ["", "   ", "    ", "\t"] {
+                for separator in ["", " ", "\t", "\u{202f}"] {
+                    let prefix = format!("{indent}{hashes}{separator}");
+                    let note = [
+                        "# Before",
+                        &format!("{prefix}한#"),
+                        &format!("{prefix}한# #\t"),
+                        &format!("{prefix}한 \u{a0}##\t"),
+                        &format!("{prefix}한 ###\r\r"),
+                    ]
+                    .join(ending);
+                    replay.push(observe_outline(&note));
+                }
+            }
+        }
+        for width in [199, 200, 201] {
+            let text: String = "🦀한e\u{301}".chars().cycle().take(width).collect();
+            let note = ["", &format!("# {text} ###"), "## Adjacent", ""].join(ending);
+            replay.push(observe_outline(&note));
+        }
+    }
+    replay
+}
+
 #[test]
-#[ignore = "requires CPython 3.14 and the pinned OAH_WIKI_PASSAGE_ORACLE checkout"]
+#[ignore = "requires CPython 3.14.4 and the pinned OAH_WIKI_PASSAGE_ORACLE checkout"]
 fn fixed_and_generated_cases_match_pinned_python() {
     let checkout = std::env::var_os("OAH_WIKI_PASSAGE_ORACLE").expect("set the oracle checkout");
     let mut replay: Vec<_> = LINE_CASES
@@ -413,7 +559,11 @@ fn fixed_and_generated_cases_match_pinned_python() {
         }
     }
 
-    let fixtures = json!({"passages": replay, "query_lines": query_line_replay()});
+    let fixtures = json!({
+        "passages": replay,
+        "query_lines": query_line_replay(),
+        "outlines": outline_replay(),
+    });
     let mut python = Command::new("python3.14")
         .args(["-I", "-S", "-B", "-c", ORACLE])
         .arg(checkout)
@@ -431,7 +581,10 @@ fn fixed_and_generated_cases_match_pinned_python() {
         .unwrap()
         .write_all(&serde_json::to_vec(&fixtures).unwrap());
     let status = python.wait().unwrap();
-    assert!(status.success(), "passage replay exited with {status}");
+    assert!(
+        status.success(),
+        "semantic wiki replay exited with {status}"
+    );
     input.unwrap();
 }
 
@@ -440,6 +593,7 @@ import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
 import json
+import re
 import subprocess
 import sys
 import unicodedata
@@ -447,6 +601,7 @@ import unicodedata
 release = 'a02ace8a61a86562eced2d32a093739584f47150'
 source = 'src/oah/project_tools_wiki_index.py'
 markdown = 'src/oah/wiki/markdown.py'
+notes = 'src/oah/wiki/notes.py'
 
 def git(*args):
     return subprocess.check_output(
@@ -457,16 +612,25 @@ def tree(path):
     return ast.parse(git('show', f'{release}:{path}'), filename=path)
 
 def load_defs(module, path, *names):
-    definitions = [node for node in module.body if getattr(node, 'name', None) in names]
-    assert {node.name for node in definitions} == set(names)
-    exec(compile(ast.Module(body=definitions, type_ignores=[]), path, 'exec'), globals())
+    definitions = {}
+    for node in module.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            name = getattr(node.targets[0], 'id', None)
+        else:
+            name = getattr(node, 'name', None)
+        if name in names:
+            definitions[name] = node
+    assert definitions.keys() == set(names)
+    exec(compile(ast.Module(body=list(definitions.values()), type_ignores=[]), path, 'exec'), globals())
 
 assert git('rev-parse', 'HEAD').decode().strip() == release
-assert (sys.implementation.name, sys.version_info[:2]) == ('cpython', (3, 14))
+assert (sys.implementation.name, sys.version_info[:3]) == ('cpython', (3, 14, 4))
 assert unicodedata.unidata_version == '16.0.0'
-load_defs(tree(markdown), markdown, 'strip_eol')
+load_defs(tree(markdown), markdown, 'strip_eol', 'FenceTracker', '_FENCE_OPEN')
+load_defs(tree(notes), notes, 'frontmatter_span')
 module = tree(source)
-load_defs(module, source, 'Limits', '_note_lines', '_find_passage', '_snippet', '_query_terms', '_best_line')
+load_defs(module, source, 'Limits', '_note_lines', '_find_passage', '_snippet', '_query_terms', '_best_line',
+          '_HEADING', '_outline', '_heading_at')
 assert Limits().snippet_chars == 240
 answer = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == '_answer')
 [snippet] = [
@@ -499,4 +663,15 @@ for number, (case, rust) in enumerate(queries):
     expected = [terms, _best_line(lines, first, length, terms)]
     assert rust == expected, (number, case, rust, expected)
 print(f'{len(queries)} query and line fixtures match {release} (Unicode {unicodedata.unidata_version})')
+
+outlines = fixtures['outlines']
+lookups = 0
+for number, (note, rust) in enumerate(outlines):
+    lines = _note_lines(note)
+    start, headings = _outline(lines)
+    nearest = [_heading_at(headings, index) for index in range(len(lines) + 1)]
+    expected = [start, [list(heading) for heading in headings], nearest]
+    assert rust == expected, (number, note, rust, expected)
+    lookups += len(nearest)
+print(f'{len(outlines)} outline fixtures and {lookups} heading lookups match {release}')
 "#;
