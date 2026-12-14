@@ -30,6 +30,7 @@ pub mod config;
 pub mod dto;
 pub mod error;
 pub mod fsx;
+pub mod intent;
 pub mod net;
 pub mod paths;
 pub mod plan;
