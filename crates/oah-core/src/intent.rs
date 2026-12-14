@@ -1,7 +1,19 @@
-//! Port of `src/oah/intent.py` for CPython 3.14 with Unicode 16 and the default 4,300-digit conversion limit.
+//! The current exact diagnostic profile for `src/oah/intent.py` is CPython 3.14
+//! with Unicode 16.0 and its default 4,300-digit decimal conversion limit.
 //!
-//! The caller supplies UTF-8 text. BOM decoding belongs to the source reader.
-//! Keep Python routing where a different conversion limit or Unicode version must be matched.
+//! Every CPython version before 3.14 is out of profile and ineligible for an
+//! exact native route. Other interpreter profiles, Unicode versions, and
+//! runtime integer limits stay on Python until separately verified.
+//! Diagnostic quoting prints 10,294 scalars literally that CPython 3.11.15
+//! escapes, and 5,812 that CPython 3.12.13 escapes.
+//!
+//! The caller supplies UTF-8 text, which excludes lone surrogates. BOM removal
+//! belongs to the source reader.
+//!
+//! Rerun the direct comparison from the repository root with `python3.14` on PATH.
+//! ```text
+//! cargo test --offline --locked -p oah-core --test intent_replay -- --ignored --nocapture
+//! ```
 
 use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
