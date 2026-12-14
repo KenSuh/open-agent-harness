@@ -1,6 +1,6 @@
 // 한국어: 레이아웃 A(타이틀 바 + 레일 + 본문 + 토스트) 최상위 화면. 이번 슬라이스에 없는 기능의 컨트롤은 만들지 않는다.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentId, AppInfoDto, ErrorDto, ProjectDto, Theme } from "./contract";
+import type { AgentId, AppInfoDto, CliDto, CliState, ErrorDto, ProjectDto, Theme } from "./contract";
 import type { Transport } from "./transport/types";
 import type { LifecycleTransport } from "./transport/lifecycle";
 import { DesktopLifecycle } from "./desktop-lifecycle";
@@ -31,7 +31,7 @@ import { CoreText, I18nProvider, rich, useI18n, useT, type MessageId } from "./i
 import { useReview } from "./useReview";
 import { createAgentWorkStore, useObservedInstallations } from "./agentWork";
 import { createPluginAvailabilityStore } from "./pluginAvailability";
-import { useController, type Load, type RefreshTask, type Toast } from "./useController";
+import { useController, type CliRetry, type Load, type RefreshTask, type Toast } from "./useController";
 
 /** `explore` is discovery and `installed` is skill management; the ids stay as they were for every saved hook. */
 export type Page =
@@ -187,20 +187,59 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key: n
   );
 }
 
-function AppInfoLine({ info, onRetry }: { info: Load<AppInfoDto>; onRetry: () => void }) {
+const CLI_STATE_TEXT: Record<CliState, MessageId> = {
+  copied: "The managed hook CLI was copied and checked against the bundled one.",
+  unchanged: "The managed hook CLI already matches the bundled one.",
+  "kept-previous": "An existing managed hook CLI was kept as it is. It was not checked against the bundled one.",
+  missing: "The managed hook CLI is missing. Hooks that run '{cmd}' by this path cannot start until it is set up.",
+  unknown: "OAH could not verify the managed hook CLI.",
+};
+
+/** Where the managed hook CLI should be and whether OAH verified it; a retry repeats the setup once per press. */
+function CliSetupDetail({ cli, retry, onRetry }: { cli: CliDto; retry: CliRetry; onRetry: () => void }) {
+  const t = useT();
+  const verified = cli.state === "copied" || cli.state === "unchanged";
+  const pending = retry.phase === "busy";
+  return (
+    <div className="cli-setup" data-cli-setup={cli.state}>
+      <p className="muted">{rich(t(CLI_STATE_TEXT[cli.state]), { cmd: <span translate="no">oah</span> })}</p>
+      <p className="muted">
+        {t("Managed CLI location")} <code translate="no">{cli.path}</code>
+      </p>
+      {retry.phase === "error" ? (
+        <p className="status-error" role="alert" data-cli-setup-error="">
+          <span translate="no">{retry.error.code}</span>: <CoreText text={retry.error.message} />
+          {retry.error.hint ? <> <CoreText text={retry.error.hint} /></> : null}
+        </p>
+      ) : null}
+      {verified ? null : (
+        <button type="button" data-cli-setup-retry="" disabled={pending} onClick={onRetry}>
+          {pending ? t("Retrying CLI setup…") : t("Retry CLI setup")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function AppInfoLine({ info, onRetry, cliRetry, onRetryCli }: {
+  info: Load<AppInfoDto>; onRetry: () => void; cliRetry: CliRetry; onRetryCli: () => void;
+}) {
   const t = useT();
   if (info.status === "loading") return <p className="muted">{t("Loading app information…")}</p>;
   if (info.status === "error") return <ErrorBox error={info.error} onRetry={onRetry} />;
   const { version, os, cli } = info.value;
   return (
-    <p className="muted">
-      {rich(t("Version {version} · {os} · CLI copy: {state}"), {
-        version: <span translate="no">{version}</span>,
-        os: <span translate="no">{os}</span>,
-        state: cli ? <span translate="no">{cli.state}</span> : t("not run yet"),
-      })}
-      {cli?.version ? <span translate="no">{` (oah ${cli.version})`}</span> : null}
-    </p>
+    <>
+      <p className="muted">
+        {rich(t("Version {version} · {os} · CLI copy: {state}"), {
+          version: <span translate="no">{version}</span>,
+          os: <span translate="no">{os}</span>,
+          state: cli ? <span translate="no">{cli.state}</span> : t("not run yet"),
+        })}
+        {cli?.version ? <span translate="no">{` (oah ${cli.version})`}</span> : null}
+      </p>
+      {cli ? <CliSetupDetail cli={cli} retry={cliRetry} onRetry={onRetryCli} /> : null}
+    </>
   );
 }
 
@@ -600,7 +639,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                       <section className="tool-settings version-settings" aria-labelledby="version-title">
                         <h2 id="version-title">{t("Version and updates")}</h2>
                         <AppUpdatesView updates={updates}>
-                          <AppInfoLine info={c.info} onRetry={c.reloadInfo} />
+                          <AppInfoLine info={c.info} onRetry={c.reloadInfo} cliRetry={c.cliRetry} onRetryCli={c.retryCliSetup} />
                         </AppUpdatesView>
                       </section>
                     </>
@@ -693,7 +732,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
             </section>
           ) : null}
           {/* Settings shows the version once, in its own version and update area. */}
-          {page === "settings" ? null : <AppInfoLine info={c.info} onRetry={c.reloadInfo} />}
+          {page === "settings" ? null : <AppInfoLine info={c.info} onRetry={c.reloadInfo} cliRetry={c.cliRetry} onRetryCli={c.retryCliSetup} />}
         </main>
         </CrumbContext.Provider>
       </div>

@@ -130,6 +130,14 @@ describe("tauri transport (standalone, mocked @tauri-apps/api)", () => {
     await expect(t.startProjectWikiImport(run, () => undefined)).rejects.toEqual({ code: "OAH_TASK_BUSY", message: "busy", hint: null });
   });
 
+  it("calls retry_cli_setup once with an empty req and returns the app information", async () => {
+    const info = { version: "1", os: "windows", oah_home: "~/.oah", cli: { state: "missing", path: "p", version: null }, notices: [] };
+    invoke.mockResolvedValue(info);
+    const t = createTauriTransport();
+    expect(await t.retryCliSetup()).toEqual(info);
+    expect(invoke.mock.calls).toEqual([["retry_cli_setup", { req: {} }]]);
+  });
+
   it("calls the exact M1-S1 command names with a single req argument", async () => {
     invoke.mockResolvedValue(null);
     const t = createTauriTransport();

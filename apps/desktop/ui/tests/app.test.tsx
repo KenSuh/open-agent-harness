@@ -320,3 +320,79 @@ describe("events and live region", () => {
     expect(t.calls.filter((c) => c === "project_current").length).toBe(before + 1);
   });
 });
+
+describe("managed hook CLI state and retry", () => {
+  const info = (state: "copied" | "unchanged" | "kept-previous" | "missing" | "unknown", notices: NoticeDto[] = []) => ({
+    ...sampleAppInfo,
+    cli: { state, path: "C:/Users/a/.oah/bin/oah.exe", version: null },
+    notices,
+  });
+  const detail = () => document.querySelector("[data-cli-setup]");
+  const retry = () => document.querySelector<HTMLButtonElement>("[data-cli-setup-retry]");
+  const warning: NoticeDto = {
+    id: "OAH_CLI_COPY_FAILED:cli-copy", level: "warning", code: "OAH_CLI_COPY_FAILED",
+    message: "The CLI copy was not updated.", hint: null, actions: [],
+  };
+
+  it("tells previous, missing and unknown apart and shows the managed path", async () => {
+    for (const [state, text] of [
+      ["kept-previous", /existing managed hook CLI was kept/],
+      ["missing", /managed hook CLI is missing/],
+      ["unknown", /could not verify the managed hook CLI/],
+    ] as const) {
+      const t = createFakeTransport();
+      t.override.appInfo = async () => info(state);
+      await mount(<App transport={t} />);
+      expect(detail()?.getAttribute("data-cli-setup")).toBe(state);
+      expect(detail()?.textContent).toMatch(text);
+      expect(detail()?.textContent).toContain("C:/Users/a/.oah/bin/oah.exe");
+      expect(retry()).not.toBeNull();
+      await unmount();
+    }
+  });
+
+  it("offers no retry once the bundled bytes are verified", async () => {
+    const t = createFakeTransport();
+    t.override.appInfo = async () => info("unchanged");
+    await mount(<App transport={t} />);
+    expect(detail()?.textContent).toMatch(/already matches the bundled one/);
+    expect(retry()).toBeNull();
+  });
+
+  it("retries once, disables while pending, then shows ready and clears the startup warning without a restart", async () => {
+    const t = createFakeTransport();
+    t.override.appInfo = async () => info("missing", [warning]);
+    const pending = deferred<ReturnType<typeof info>>();
+    t.override.retryCliSetup = () => pending.promise;
+    await mount(<App transport={t} />);
+    expect(document.body.textContent).toMatch(/OAH_CLI_COPY_FAILED/);
+    await click(retry()!);
+    await click(retry()!);
+    expect(retry()?.disabled).toBe(true);
+    expect(t.calls.filter((c) => c === "retry_cli_setup")).toHaveLength(1);
+    await emit(() => pending.resolve(info("copied")));
+    expect(document.body.textContent).toMatch(/CLI copy: copied/);
+    expect(detail()?.textContent).toMatch(/copied and checked/);
+    expect(retry()).toBeNull();
+    expect(document.body.textContent).not.toMatch(/OAH_CLI_COPY_FAILED/);
+    expect(t.calls.filter((c) => c === "retry_cli_setup")).toHaveLength(1);
+  });
+
+  it("keeps the missing state after a refusal, shows core's error and allows another try", async () => {
+    const t = createFakeTransport();
+    t.override.appInfo = async () => info("missing", [warning]);
+    t.override.retryCliSetup = async () => { throw { code: "OAH_FILE_IO", message: "Could not write the CLI.", hint: "Check permissions." }; };
+    await mount(<App transport={t} />);
+    await click(retry()!);
+    const alert = document.querySelector("[data-cli-setup-error]");
+    expect(alert?.textContent).toMatch(/OAH_FILE_IO/);
+    expect(alert?.textContent).toMatch(/Check permissions\./);
+    expect(detail()?.getAttribute("data-cli-setup")).toBe("missing");
+    expect(document.body.textContent).toMatch(/OAH_CLI_COPY_FAILED/);
+    expect(retry()?.disabled).toBe(false);
+    t.override.retryCliSetup = async () => info("unknown", [warning]);
+    await click(retry()!);
+    expect(document.querySelector("[data-cli-setup-error]")).toBeNull();
+    expect(detail()?.getAttribute("data-cli-setup")).toBe("unknown");
+  });
+});
