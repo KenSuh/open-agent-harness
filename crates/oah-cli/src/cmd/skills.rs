@@ -3,11 +3,11 @@ use super::{ENVIRONMENT, REFUSED, USAGE, error_dto_text, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::app::{self, Session, SkillUpdateStatus};
 use oah_core::dto::{
-    ApplyProjectSkillReq, ApplyProjectSkillStatus, Empty, GateDecisionDto, InstalledSkillDto,
-    ReviewOutcomeDto, ReviewReq, ReviewSpecDto, SkillDestinationState, SkillDestinationsReq,
-    SkillScopeDto,
+    ApplyProjectSkillReq, ApplyProjectSkillStatus, ApplyUserSkillReq, Empty, GateDecisionDto,
+    InstalledSkillDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto, SkillDestinationState,
+    SkillDestinationsReq, SkillScopeDto,
 };
-use oah_core::error::ProjectSkillError;
+use oah_core::error::{ProjectSkillError, UserSkillError};
 use oah_core::fsx::skill_publish::{Engine, PublishError};
 use oah_core::paths::Env;
 use oah_core::review::identity::identity;
@@ -90,7 +90,7 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("install-reviewed")
-                .about("Install a stored skill review in the current project")
+                .about("Install a stored skill review in the current project or for the current user")
                 .arg(
                     Arg::new("review-id")
                         .value_name("REVIEW_ID")
@@ -102,13 +102,19 @@ pub fn command() -> Command {
                         .long("agent")
                         .value_parser(["claude", "codex"])
                         .required(true)
-                        .help("The agent whose project skill folder receives the skill"),
+                        .help("The agent whose skill folder receives the skill"),
+                )
+                .arg(
+                    Arg::new("user")
+                        .long("user")
+                        .action(ArgAction::SetTrue)
+                        .help("Install in your home folder (defaults to the current project)"),
                 )
                 .arg(
                     Arg::new("yes")
                         .long("yes")
                         .action(ArgAction::SetTrue)
-                        .help("Confirm the project install without a prompt"),
+                        .help("Confirm the install without a prompt"),
                 )
                 .arg(
                     Arg::new("acknowledge-warnings")
@@ -232,39 +238,64 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
     };
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let project = match app::project_open(&ctx, ctx.env.cwd()) {
-        Ok(project) => project,
-        Err(error) => return failed(session, &error, json),
+    let (scope, project, scope_name, place) = if matches.get_flag("user") {
+        (SkillScopeDto::User, None, "user", "your home folder")
+    } else {
+        let project = match app::project_open(&ctx, ctx.env.cwd()) {
+            Ok(project) => project,
+            Err(error) => return failed(session, &error, json),
+        };
+        (
+            SkillScopeDto::Project,
+            Some(project.id),
+            "project",
+            "this project",
+        )
     };
-    let install_path = || project_install_path(&ctx, &project.id, engine, &review, json);
-    let path = match install_path() {
+    let destination = || install_path(&ctx, scope, project.as_deref(), engine, &review, json);
+    let path = match destination() {
         Ok(path) => path,
         Err(refusal) => return refusal,
     };
     if !matches.get_flag("yes") {
         let action = format!(
-            "Install review {} for {agent} in this project at {}?",
+            "Install review {} for {agent} in {place} at {}?",
             terminal_text(&review.review_id),
             terminal_text(&path),
         );
         if let Err(error) = confirm_install(&action) {
             return failed_dto(REFUSED, &error, json);
         }
-        match install_path() {
+        match destination() {
             Ok(current) if current == path => {}
-            Ok(_) => return failed(session, &ProjectSkillError::ProjectChanged.into(), json),
+            Ok(_) => return failed(session, &destination_changed(scope), json),
             Err(refusal) => return refusal,
         }
     }
 
-    let req = ApplyProjectSkillReq {
-        project: project.id,
-        engine,
-        review_id: review.review_id,
-        expected_review_id: None,
-        acknowledge_warnings: matches.get_flag("acknowledge-warnings"),
+    let acknowledge_warnings = matches.get_flag("acknowledge-warnings");
+    let result = match project {
+        Some(project) => app::apply_project_skill(
+            &ctx,
+            &ApplyProjectSkillReq {
+                project,
+                engine,
+                review_id: review.review_id,
+                expected_review_id: None,
+                acknowledge_warnings,
+            },
+        ),
+        None => app::apply_user_skill(
+            &ctx,
+            &ApplyUserSkillReq {
+                engine,
+                review_id: review.review_id,
+                expected_review_id: None,
+                acknowledge_warnings,
+            },
+        ),
     };
-    match app::apply_project_skill(&ctx, &req) {
+    match result {
         Ok(result) => Printed {
             code: 0,
             stdout: if json {
@@ -276,7 +307,7 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
                     ApplyProjectSkillStatus::Unchanged => "unchanged",
                 };
                 format!(
-                    "OAH_SKILL_INSTALL {status} {} ({agent}, project)  {}\n",
+                    "OAH_SKILL_INSTALL {status} {} ({agent}, {scope_name})  {}\n",
                     terminal_text(&result.review_id),
                     terminal_text(&path),
                 )
@@ -287,9 +318,10 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
     }
 }
 
-fn project_install_path(
+fn install_path(
     ctx: &app::Ctx<'_>,
-    project: &str,
+    scope: SkillScopeDto,
+    project: Option<&str>,
     engine: Engine,
     review: &SkillDestinationsReq,
     json: bool,
@@ -299,24 +331,31 @@ fn project_install_path(
     let destination = destinations
         .into_iter()
         .find(|destination| {
-            destination.scope == SkillScopeDto::Project
-                && destination.project.as_deref() == Some(project)
+            destination.scope == scope
+                && destination.project.as_deref() == project
                 && destination.engine == engine
         })
-        .ok_or_else(|| failed(ctx.session, &ProjectSkillError::ProjectChanged.into(), json))?;
+        .ok_or_else(|| failed(ctx.session, &destination_changed(scope), json))?;
     if let Some(reason) = destination.reason {
         return Err(failed_dto(REFUSED, &reason, json));
     }
     match (destination.state, destination.path) {
         (SkillDestinationState::Vacant | SkillDestinationState::Installed, Some(path)) => Ok(path),
         (SkillDestinationState::Update | SkillDestinationState::Occupied, _) => {
-            Err(failed(ctx.session, &PublishError::Occupied.into(), json))
+            let error = match scope {
+                SkillScopeDto::Project => PublishError::Occupied.into(),
+                SkillScopeDto::User => UserSkillError::from(PublishError::Occupied).into(),
+            };
+            Err(failed(ctx.session, &error, json))
         }
-        _ => Err(failed(
-            ctx.session,
-            &ProjectSkillError::ProjectChanged.into(),
-            json,
-        )),
+        _ => Err(failed(ctx.session, &destination_changed(scope), json)),
+    }
+}
+
+fn destination_changed(scope: SkillScopeDto) -> Error {
+    match scope {
+        SkillScopeDto::Project => ProjectSkillError::ProjectChanged.into(),
+        SkillScopeDto::User => UserSkillError::from(PublishError::Changed).into(),
     }
 }
 

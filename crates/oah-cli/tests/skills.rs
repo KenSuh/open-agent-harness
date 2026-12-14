@@ -56,6 +56,7 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
         &["skills", "update", "--check"],
         &["skills", "install-reviewed", "--agent", "claude"],
         &["skills", "install-reviewed", "review-id"],
+        &["skills", "install-reviewed", "review-id", "--user"],
         &[
             "skills",
             "install-reviewed",
@@ -332,7 +333,7 @@ fn list_uses_only_user_scope_when_the_working_folder_resolves_to_home() {
 
 #[cfg(target_os = "macos")]
 mod install_reviewed {
-    use super::{oah_command, text};
+    use super::{OAH_BIN, oah_command, text};
     use oah_core::app::{self, Session};
     use oah_core::dto::{ReviewOutcomeDto, ReviewReq, ReviewSpecDto};
     use oah_core::net::RecordingTransport;
@@ -343,15 +344,18 @@ mod install_reviewed {
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
-    use std::process::Output;
+    use std::process::{Command, Output, Stdio};
     use std::sync::Arc;
     use std::time::SystemTime;
 
     const REPO: &str = "acme/skills";
     const SOURCE: &str = "skills/tidy";
     const BODY: &str = "---\r\nname: tidy\r\ndescription: Tidies notes\r\n---\r\nShort notes.\r\n";
+    const REVISED_BODY: &str =
+        "---\nname: tidy\ndescription: Tidies notes\n---\nKeep notes short.\n";
     const SUPPORT: &str = "Reference notes.\r\n";
     const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -387,6 +391,16 @@ mod install_reviewed {
         }
 
         fn review(&self, commit: &str, body: &str, warned: bool) -> ReviewOutcomeDto {
+            self.review_with_project(commit, body, warned, None)
+        }
+
+        fn review_with_project(
+            &self,
+            commit: &str,
+            body: &str,
+            warned: bool,
+            project: Option<&Path>,
+        ) -> ReviewOutcomeDto {
             let fixture: Value = serde_json::from_str(include_str!(
                 "../../../conformance/v0.4.0/review/record-mit-reviewed/input.json"
             ))
@@ -406,9 +420,15 @@ mod install_reviewed {
             let mut env = Env::new(&self.project).unwrap();
             env.set("HOME", &self.home);
             env.set("OAH_HOME", self.home.join("oah"));
+            env.set("PATH", &self.bin);
             let session = Session::with_transport(env, transport);
+            let cancel = CancelToken::new();
+            let ctx = session.ctx(&cancel, &NoProgress);
+            if let Some(project) = project {
+                app::project_open(&ctx, project).unwrap();
+            }
             app::review(
-                &session.ctx(&CancelToken::new(), &NoProgress),
+                &ctx,
                 ReviewReq {
                     spec: ReviewSpecDto {
                         repo: REPO.into(),
@@ -420,6 +440,16 @@ mod install_reviewed {
                 },
             )
             .unwrap()
+        }
+
+        fn set_project_license(&self, license: &str) {
+            let config = self.project.join(".oah");
+            fs::create_dir(&config).unwrap();
+            fs::write(
+                config.join("config.toml"),
+                format!("[skills.review]\nlicense_allow = ['{license}']\n"),
+            )
+            .unwrap();
         }
 
         fn run(&self, from: &Path, args: &[&str]) -> Output {
@@ -435,11 +465,12 @@ mod install_reviewed {
             self.run(from, &args)
         }
 
-        fn assert_refused(&self, from: &Path, id: &str, flags: &[&str], code: &str) {
+        fn assert_refused(&self, from: &Path, id: &str, flags: &[&str], code: &str) -> Value {
             let before = tree(self.dir.path());
             let result = shown(self.install(from, id, "claude", flags), 1);
             assert_eq!(result["error"]["code"], code, "{result}");
             assert_eq!(tree(self.dir.path()), before, "{code} changed the fixture");
+            result["error"].clone()
         }
     }
 
@@ -572,11 +603,9 @@ mod install_reviewed {
             &["--acknowledge-warnings"],
             "OAH_SKILLS_CONSENT_REQUIRED",
         );
-        let config = fixture.project.join(".oah/config.toml");
-        fs::create_dir(config.parent().unwrap()).unwrap();
-        fs::write(&config, "[skills.review]\nlicense_allow = ['Apache-2.0']\n").unwrap();
+        fixture.set_project_license("Apache-2.0");
         fixture.assert_refused(&fixture.project, id, approve, "OAH_SKILL_INSTALL_BLOCKED");
-        fs::remove_file(config).unwrap();
+        fs::remove_file(fixture.project.join(".oah/config.toml")).unwrap();
 
         let broken = fixture.review(COMMIT_B, BODY, false).record;
         let store = Store::new(&fixture.home.join("oah/state"));
@@ -601,5 +630,207 @@ mod install_reviewed {
             fs::read(fixture.project.join(".claude/skills/tidy/scripts/note.sh")).unwrap(),
             b"# fixture only\n"
         );
+    }
+
+    #[test]
+    fn user_install_uses_only_the_selected_home_folder_and_refuses_other_revisions() {
+        let fixture = Project::new();
+        let earlier = fixture.review(COMMIT_A, BODY, false).record;
+        let later = fixture.review(COMMIT_B, REVISED_BODY, false).record;
+        fixture.set_project_license("Apache-2.0");
+        let project = tree(&fixture.project);
+        let approved = ["--user", "--yes"];
+
+        for (cwd, agent, folder, review, body, other) in [
+            (&fixture.home, "claude", ".claude", &earlier, BODY, &later),
+            (
+                &fixture.project,
+                "codex",
+                ".agents",
+                &later,
+                REVISED_BODY,
+                &earlier,
+            ),
+        ] {
+            let run = || fixture.install(cwd, &review.id, agent, &approved);
+            assert_eq!(
+                shown(run(), 0),
+                json!({"status": "installed", "review_id": review.id})
+            );
+            let destination = fixture.home.join(folder).join("skills/tidy");
+            assert_eq!(
+                fs::read(destination.join("SKILL.md")).unwrap(),
+                body.as_bytes()
+            );
+            assert_eq!(
+                fs::read(destination.join("notes/source.txt")).unwrap(),
+                SUPPORT.as_bytes()
+            );
+            if agent == "claude" {
+                assert!(!fixture.home.join(".agents").exists());
+            }
+            let inventory = shown(
+                fixture.run(&fixture.project, &["skills", "list", "--json"]),
+                0,
+            );
+            let row = inventory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["engine"] == agent)
+                .unwrap();
+            assert_eq!(row["scope"], "user");
+            assert_eq!(
+                row["managed"],
+                json!({"review_id": review.id, "snapshot_id": review.source.snapshot,
+                "repo": REPO, "path": SOURCE})
+            );
+
+            let before = tree(fixture.dir.path());
+            assert_eq!(
+                shown(run(), 0),
+                json!({"status": "unchanged", "review_id": review.id})
+            );
+            assert_eq!(tree(fixture.dir.path()), before, "repeat wrote files");
+            let refusal = shown(fixture.install(cwd, &other.id, agent, &approved), 1);
+            assert_eq!(
+                refusal["error"]["code"], "OAH_SKILL_DESTINATION_OCCUPIED",
+                "{refusal}"
+            );
+            assert_eq!(
+                tree(fixture.dir.path()),
+                before,
+                "refused revision wrote files"
+            );
+        }
+        assert_eq!(tree(&fixture.project), project);
+    }
+
+    #[test]
+    fn user_install_refuses_an_unmanaged_destination() {
+        let fixture = Project::new();
+        let review = fixture.review(COMMIT_A, BODY, false).record;
+        let occupied = fixture.home.join(".claude/skills/tidy");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("SKILL.md"), "An unmanaged local skill.\n").unwrap();
+        fixture.assert_refused(
+            &fixture.project,
+            &review.id,
+            &["--user", "--yes"],
+            "OAH_SKILL_DESTINATION_OCCUPIED",
+        );
+        assert!(!fixture.home.join(".oah/user-skills-v1").exists());
+    }
+
+    #[test]
+    fn user_install_requires_consent_and_a_separate_warning_acknowledgement() {
+        let fixture = Project::new();
+        let review = fixture.review(COMMIT_A, BODY, true);
+        assert_eq!(review.gate.result, "warn");
+        let id = &review.record.id;
+        let consent = fixture.assert_refused(
+            &fixture.home,
+            id,
+            &["--user", "--acknowledge-warnings"],
+            "OAH_SKILLS_CONSENT_REQUIRED",
+        );
+        assert!(
+            consent["message"]
+                .as_str()
+                .unwrap()
+                .contains("your home folder at ~/.claude/skills/tidy?")
+        );
+        fixture.assert_refused(
+            &fixture.home,
+            id,
+            &["--user", "--yes"],
+            "OAH_SKILL_APPROVAL_REQUIRED",
+        );
+        let approved = ["--user", "--yes", "--acknowledge-warnings"];
+        assert_eq!(
+            shown(fixture.install(&fixture.home, id, "claude", &approved), 0),
+            json!({"status": "installed", "review_id": id})
+        );
+        assert_eq!(
+            fs::read(fixture.home.join(".claude/skills/tidy/scripts/note.sh")).unwrap(),
+            b"# fixture only\n"
+        );
+    }
+
+    #[test]
+    fn user_and_project_installs_each_enforce_their_review_policy() {
+        let fixture = Project::new();
+        let user = fixture.review(COMMIT_A, BODY, false).record;
+        fixture.set_project_license("MIT");
+        let project = fixture
+            .review_with_project(COMMIT_A, BODY, false, Some(&fixture.project))
+            .record;
+        assert_ne!(user.id, project.id);
+        let refusal = fixture.assert_refused(
+            &fixture.project,
+            &project.id,
+            &["--user", "--yes"],
+            "OAH_SKILL_INSTALL_BLOCKED",
+        );
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("your user skills, which follow OAH's default list")
+        );
+        fixture.assert_refused(
+            &fixture.project,
+            &user.id,
+            &["--yes"],
+            "OAH_SKILL_INSTALL_BLOCKED",
+        );
+        let home = tree(&fixture.home);
+        assert_eq!(
+            shown(
+                fixture.install(&fixture.project, &project.id, "claude", &["--yes"]),
+                0
+            ),
+            json!({"status": "installed", "review_id": project.id})
+        );
+        assert_eq!(tree(&fixture.home), home);
+    }
+
+    #[test]
+    fn user_install_rechecks_the_destination_after_interactive_consent() {
+        let fixture = Project::new();
+        let review = fixture.review(COMMIT_A, BODY, false).record;
+        let mut child = Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null", OAH_BIN])
+            .args([
+                "skills",
+                "install-reviewed",
+                &review.id,
+                "--agent",
+                "claude",
+                "--user",
+            ])
+            .env_clear()
+            .env("HOME", &fixture.home)
+            .env("OAH_HOME", fixture.home.join("oah"))
+            .env("PATH", &fixture.bin)
+            .current_dir(&fixture.home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut prompt = Vec::new();
+        output.read_until(b']', &mut prompt).unwrap();
+        assert!(text(&prompt).contains("your home folder at ~/.claude/skills/tidy? [y/N]"));
+
+        symlink(&fixture.project, fixture.home.join(".claude")).unwrap();
+        let before = tree(fixture.dir.path());
+        input.write_all(b"y\n").unwrap();
+        let mut refusal = String::new();
+        output.read_to_string(&mut refusal).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(1), "{refusal}");
+        assert!(refusal.contains("OAH_SKILL_PATH_UNSAFE"), "{refusal}");
+        assert_eq!(tree(fixture.dir.path()), before);
     }
 }
