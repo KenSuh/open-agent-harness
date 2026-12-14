@@ -57,10 +57,10 @@ struct Scope {
     slot: Dir,
 }
 
-struct Request<'a> {
-    binding: &'a ReviewBinding,
-    files: &'a Payload,
-    expected: Option<&'a str>,
+pub(super) struct Request<'a> {
+    pub(super) binding: &'a ReviewBinding,
+    pub(super) files: &'a Payload,
+    pub(super) expected: Option<&'a str>,
 }
 
 impl Scope {
@@ -540,8 +540,9 @@ pub(crate) struct UpdatePreview {
     phase: Phase,
 }
 
-pub(super) fn preview_project_update(
+pub(super) fn preview_update(
     root: &Dir,
+    state_dir: &[&str],
     engine: Engine,
     leaf: &SkillLeaf,
     previous: &ReviewBinding,
@@ -557,7 +558,7 @@ pub(super) fn preview_project_update(
             PublishError::StaleRevision
         })
     };
-    let Some(state) = below(root, &PROJECT_STATE, false)? else {
+    let Some(state) = below(root, state_dir, false)? else {
         return missing();
     };
     private_state_ignored(&state)?;
@@ -579,10 +580,18 @@ pub(super) fn preview_project_update(
     {
         return Err(PublishError::InvalidReceipt);
     }
+    verify_update(&scope, &generation, &decision)?;
+    Ok(UpdatePreview {
+        receipt: generation.marker,
+        phase: generation.phase,
+    })
+}
+
+fn verify_update(scope: &Scope, generation: &Generation, decision: &Decision) -> Result<()> {
     match decision {
         Decision::Resume => {
             generation.verify_staged()?;
-            if generation.retirement_source(&scope)?.is_none()
+            if generation.retirement_source(scope)?.is_none()
                 && scope.live.contains(&scope.target.leaf)?
             {
                 return Err(generation.recovery(PublishError::Occupied));
@@ -592,10 +601,7 @@ pub(super) fn preview_project_update(
         Decision::Current { replace: false, .. } | Decision::Previous { .. } => {}
         Decision::Install => return Err(PublishError::StaleRevision),
     }
-    Ok(UpdatePreview {
-        receipt: generation.marker,
-        phase: generation.phase,
-    })
+    Ok(())
 }
 
 /// Whether anything holds the live name of `leaf` now, without following a link. Advisory: a write checks the
@@ -753,37 +759,52 @@ pub(super) fn apply(
     state_dir: &[&str],
     engine: Engine,
     leaf: &SkillLeaf,
-    binding: &ReviewBinding,
-    files: &Payload,
-    expected: Option<&str>,
+    request: Request<'_>,
+    confirmed: Option<&UpdatePreview>,
 ) -> Result<PublishStatus> {
-    validate(binding, files)?;
+    validate(request.binding, request.files)?;
     root.check()?;
-    let create = expected.is_none();
+    let create = request.expected.is_none();
+    if create && confirmed.is_some() {
+        return Err(PublishError::StaleRevision);
+    }
     let state = below(root, state_dir, create)?.ok_or(PublishError::StaleRevision)?;
+    if confirmed.is_some() && !state.contains("writer.lock")? {
+        return Err(PublishError::Changed);
+    }
     state.with_lock(|| {
-        ignore_private_state(&state)?;
+        if confirmed.is_none() {
+            ignore_private_state(&state)?;
+        }
         let scope =
             Scope::open(root, &state, engine, leaf, create)?.ok_or(PublishError::StaleRevision)?;
-        apply_locked(
-            &scope,
-            Request {
-                binding,
-                files,
-                expected,
-            },
-        )
+        apply_locked(&state, &scope, request, confirmed)
     })
 }
 
-fn apply_locked(scope: &Scope, request: Request<'_>) -> Result<PublishStatus> {
+fn apply_locked(
+    state: &Dir,
+    scope: &Scope,
+    request: Request<'_>,
+    confirmed: Option<&UpdatePreview>,
+) -> Result<PublishStatus> {
     let Some(generation) = scope.latest()? else {
         scope.require_vacancy(request.expected)?;
         return scope
             .prepare(1, None, request.binding, request.files)?
             .complete(scope);
     };
-    let previous = match request.decide(scope, &generation)? {
+    if let Some(approved) = confirmed
+        && (generation.marker != approved.receipt || generation.phase != approved.phase)
+    {
+        return Err(PublishError::Changed);
+    }
+    let decision = request.decide(scope, &generation)?;
+    if confirmed.is_some() {
+        verify_update(scope, &generation, &decision)?;
+        ignore_private_state(state)?;
+    }
+    let previous = match decision {
         Decision::Resume => return generation.complete(scope),
         Decision::Install => None,
         Decision::Previous { replace: false } => return Ok(PublishStatus::Unchanged),
@@ -841,6 +862,63 @@ mod tests {
             &binding(next),
             &files(next),
         )
+    }
+
+    #[test]
+    fn user_update_checks_the_preview_under_lock_and_resumes_a_confirmed_interruption() {
+        let f = Fixture::new();
+        let root = super::super::UserRoot::open(&f.home).unwrap();
+        let engine = Engine::Codex;
+        let live = f.home.join(".agents/skills/notes");
+        let old = binding(1);
+        let new = binding(2);
+        root.apply(engine, &f.leaf, &old, &files(1), None).unwrap();
+        let preview = || root.preview_update(engine, &f.leaf, &old, &new, &files(2));
+        let apply = |approved: &UpdatePreview| {
+            root.apply_with_preview(
+                engine,
+                &f.leaf,
+                &new,
+                &files(2),
+                Some(&old.review_id),
+                Some(approved),
+            )
+        };
+        let initial = preview().unwrap();
+        let (staged, note) = root
+            .with_home(|dir| {
+                let state = below(dir, &USER_STATE, false)?.unwrap();
+                state.with_lock(|| {
+                    let scope = Scope::open(dir, &state, engine, &f.leaf, false)?.unwrap();
+                    let previous = scope.latest()?.unwrap().record.next;
+                    let pending = scope.prepare(2, Some(previous), &new, &files(2))?;
+                    let staged = preview()?;
+                    pending.retire(&scope)?;
+                    Ok((
+                        staged,
+                        pending.dir.path().join("next/references/nested/note.txt"),
+                    ))
+                })
+            })
+            .unwrap();
+        let parked = preview().unwrap();
+        assert_eq!(staged.receipt, parked.receipt);
+        assert_ne!(staged.phase, parked.phase);
+        for stale in [&initial, &staged] {
+            assert!(matches!(apply(stale), Err(PublishError::Changed)));
+            assert!(!live.exists());
+            assert_eq!(preview().unwrap(), parked);
+        }
+        fs::write(&note, b"changed").unwrap();
+        assert!(apply(&parked).is_err());
+        assert!(!live.exists());
+        assert_eq!(fs::read(&note).unwrap(), b"changed");
+        fs::write(&note, [2, 0, 255]).unwrap();
+        assert_eq!(apply(&parked).unwrap(), PublishStatus::Updated);
+        assert_eq!(
+            fs::read(live.join("references/nested/note.txt")).unwrap(),
+            [2, 0, 255]
+        );
     }
 
     #[test]

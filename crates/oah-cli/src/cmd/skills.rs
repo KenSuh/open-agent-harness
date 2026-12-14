@@ -10,6 +10,7 @@ use oah_core::dto::{
 use oah_core::error::{ProjectSkillError, UserSkillError};
 use oah_core::fsx::skill_publish::{Engine, PublishError};
 use oah_core::paths::Env;
+use oah_core::review::delivery::DeliveryError;
 use oah_core::review::identity::identity;
 use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::{Error, ErrorDto};
@@ -131,13 +132,19 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("update-reviewed")
-                .about("Update a managed project skill to an exact stored review")
+                .about("Update a managed project or user skill to an exact stored review")
                 .arg(
                     Arg::new("agent")
                         .long("agent")
                         .value_parser(["claude", "codex"])
                         .required(true)
-                        .help("The agent whose project skill to update"),
+                        .help("The agent whose skill to update"),
+                )
+                .arg(
+                    Arg::new("user")
+                        .long("user")
+                        .action(ArgAction::SetTrue)
+                        .help("Update in your home folder (defaults to the current project)"),
                 )
                 .arg(
                     Arg::new("installed-review-id")
@@ -374,54 +381,96 @@ fn update_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
         .expect("required review ID");
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let project = match app::project_open(&ctx, ctx.env.cwd()) {
-        Ok(project) => project.id,
-        Err(error) => return failed(session, &error, json),
+    let user = matches.get_flag("user");
+    let scope = if user { "user" } else { "project" };
+    let acknowledge_warnings = matches.get_flag("acknowledge-warnings");
+    let fail_update = |error: Error| {
+        let mut dto = error.to_dto(ctx.env);
+        if user
+            && matches!(
+                error,
+                Error::SkillDelivery(
+                    DeliveryError::ReviewMissing
+                        | DeliveryError::InvalidReview(_)
+                        | DeliveryError::Blocked(_)
+                )
+            )
+        {
+            dto.hint = UserSkillError::LicensePolicy.hint().map(str::to_owned);
+        }
+        failed_dto(exit_code(&error), &dto, json)
     };
-    let request = ApplyProjectSkillReq {
-        project,
-        engine,
-        review_id: review_id.clone(),
-        expected_review_id: Some(installed_id.clone()),
-        acknowledge_warnings: matches.get_flag("acknowledge-warnings"),
-    };
-    let target = match app::project_skill_update_target(&ctx, &request) {
-        Ok(target) => target,
-        Err(error) => return failed(session, &error, json),
-    };
-    if !matches.get_flag("yes") {
+    let confirm = |path: &str| {
         let action = format!(
-            "Update {agent} project skill at {} from review {} to {}?",
-            terminal_text(&target.path),
+            "Update {agent} {scope} skill at {} from review {} to {}?",
+            terminal_text(path),
             terminal_text(installed_id),
             terminal_text(review_id),
         );
-        if let Err(error) = confirm_apply(&action) {
-            return failed_dto(REFUSED, &error, json);
+        confirm_apply(&action).map_err(|error| failed_dto(REFUSED, &error, json))
+    };
+    let (path, result) = if user {
+        let request = ApplyUserSkillReq {
+            engine,
+            review_id: review_id.clone(),
+            expected_review_id: Some(installed_id.clone()),
+            acknowledge_warnings,
+        };
+        let target = match app::user_skill_update_target(&ctx, &request) {
+            Ok(target) => target,
+            Err(error) => return fail_update(error),
+        };
+        if !matches.get_flag("yes")
+            && let Err(refusal) = confirm(&target.path)
+        {
+            return refusal;
         }
-        match app::project_skill_update_target(&ctx, &request) {
-            Ok(current) if current == target => {}
-            Ok(_) => return failed(session, &PublishError::Changed.into(), json),
-            Err(error) => return failed(session, &error, json),
+        (target.path.clone(), target.apply())
+    } else {
+        let project = match app::project_open(&ctx, ctx.env.cwd()) {
+            Ok(project) => project.id,
+            Err(error) => return fail_update(error),
+        };
+        let request = ApplyProjectSkillReq {
+            project,
+            engine,
+            review_id: review_id.clone(),
+            expected_review_id: Some(installed_id.clone()),
+            acknowledge_warnings,
+        };
+        let target = match app::project_skill_update_target(&ctx, &request) {
+            Ok(target) => target,
+            Err(error) => return fail_update(error),
+        };
+        if !matches.get_flag("yes") {
+            if let Err(refusal) = confirm(&target.path) {
+                return refusal;
+            }
+            match app::project_skill_update_target(&ctx, &request) {
+                Ok(current) if current == target => {}
+                Ok(_) => return fail_update(PublishError::Changed.into()),
+                Err(error) => return fail_update(error),
+            }
         }
-    }
+        (target.path, app::apply_project_skill(&ctx, &request))
+    };
 
-    match app::apply_project_skill(&ctx, &request) {
+    match result {
         Ok(result) => Printed {
             code: 0,
             stdout: if json {
                 format!("{:#}\n", serde_json::json!(result))
             } else {
                 format!(
-                    "OAH_SKILL_UPDATE {} {} ({agent}, project)  {}\n",
+                    "OAH_SKILL_UPDATE {} {} ({agent}, {scope})  {}\n",
                     apply_status(result.status),
                     terminal_text(&result.review_id),
-                    terminal_text(&target.path),
+                    terminal_text(&path),
                 )
             },
             stderr: String::new(),
         },
-        Err(error) => failed(session, &error, json),
+        Err(error) => fail_update(error),
     }
 }
 

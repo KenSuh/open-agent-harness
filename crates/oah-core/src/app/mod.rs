@@ -70,8 +70,8 @@ pub use review::{
 };
 pub use settings::{settings_get, settings_set};
 pub use skill_apply::{
-    ProjectSkillUpdateTarget, apply_project_skill, apply_user_skill, project_skill_update_target,
-    skill_destinations,
+    ProjectSkillUpdateTarget, UserSkillUpdateTarget, apply_project_skill, apply_user_skill,
+    project_skill_update_target, skill_destinations, user_skill_update_target,
 };
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 pub use starter_skills::{

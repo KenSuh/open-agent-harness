@@ -358,6 +358,53 @@ fn a_newer_review_of_the_same_source_updates_only_with_the_installed_revision() 
 }
 
 #[test]
+fn confirmed_update_rejects_a_reinstalled_skill_or_replaced_home_with_the_same_review() {
+    for replace_home in [false, true] {
+        let fixture = Fixture::new();
+        let old = fixture.review(&recorded(COMMIT_A, SKILL_A));
+        let new = fixture.review(&recorded(COMMIT_B, SKILL_B));
+        let req = ApplyUserSkillReq {
+            engine: Engine::Claude,
+            review_id: new.record.id.clone(),
+            expected_review_id: Some(old.record.id.clone()),
+            acknowledge_warnings: false,
+        };
+        fixture.install(req.engine, &old, None, false).unwrap();
+        let sent = fixture.transport.requests().len();
+        let saved = fixture.root.join("saved");
+        let skill = ".claude/skills/tidy";
+        fixture.ctx(|ctx| {
+            let target = app::user_skill_update_target(ctx, &req).unwrap();
+            assert_eq!(target.path, fixture.display(&fixture.home.join(skill)));
+            let expected = if replace_home {
+                fs::rename(&fixture.home, &saved).unwrap();
+                fs::create_dir_all(fixture.home.join(".oah")).unwrap();
+                fs::rename(
+                    saved.join(".oah/state"),
+                    paths::user_state_dir(ctx.env).unwrap(),
+                )
+                .unwrap();
+                "OAH_SKILL_PATH_UNSAFE"
+            } else {
+                fs::create_dir_all(saved.join(".oah")).unwrap();
+                fs::rename(fixture.home.join(".claude"), saved.join(".claude")).unwrap();
+                fs::rename(fixture.receipts(), saved.join(".oah/user-skills-v1")).unwrap();
+                "OAH_SKILL_ACQUISITION_CHANGED"
+            };
+            fixture.install(req.engine, &old, None, false).unwrap();
+            let fresh = app::user_skill_update_target(ctx, &req).unwrap();
+            assert_eq!(fresh.path, target.path);
+            assert_code(target.apply(), expected);
+            assert_installed(&saved.join(skill), SKILL_A, COMMIT_A);
+            assert_installed(&fixture.home.join(skill), SKILL_A, COMMIT_A);
+            assert_eq!(fresh.apply().unwrap().status, Status::Updated);
+        });
+        assert_eq!(fixture.transport.requests().len(), sent);
+        assert_installed(&fixture.home.join(skill), SKILL_B, COMMIT_B);
+    }
+}
+
+#[test]
 fn a_standalone_user_skill_update_uses_the_user_policy_when_a_project_is_open() {
     let fixture = Fixture::new();
     let old = fixture.review(&recorded(COMMIT_A, SKILL_A));

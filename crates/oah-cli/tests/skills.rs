@@ -104,7 +104,7 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
 }
 
 #[test]
-fn update_reviewed_requires_both_ids_and_a_supported_project_agent() {
+fn update_reviewed_requires_both_ids_and_a_supported_agent_in_either_scope() {
     let home = tempfile::tempdir().unwrap();
     let options = [
         ["--agent", "codex"],
@@ -120,15 +120,19 @@ fn update_reviewed_requires_both_ids_and_a_supported_project_agent() {
             }
         }
         assert_eq!(oah(home.path(), &command).status.code(), Some(2));
+        command.push("--user");
+        assert_eq!(oah(home.path(), &command).status.code(), Some(2));
     }
     let mut full = Vec::from(args);
     full.extend(options.into_iter().flatten());
-    for flag in ["--user", "--global"] {
-        let mut unsupported = full.clone();
-        unsupported.push(flag);
-        assert_eq!(oah(home.path(), &unsupported).status.code(), Some(2));
-    }
+    let mut unsupported = full.clone();
+    unsupported.push("--global");
+    assert_eq!(oah(home.path(), &unsupported).status.code(), Some(2));
     full[3] = "gemini";
+    let refused = oah(home.path(), &full);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(text(&refused.stderr).contains("possible values: claude, codex"));
+    full.push("--user");
     let refused = oah(home.path(), &full);
     assert_eq!(refused.status.code(), Some(2));
     assert!(text(&refused.stderr).contains("possible values: claude, codex"));
@@ -640,32 +644,50 @@ mod install_reviewed {
 
     #[test]
     fn update_publishes_the_reviewed_bytes_and_repeats_without_writes() {
+        check_reviewed_update(false);
+    }
+
+    #[test]
+    fn user_update_uses_the_default_policy_and_repeats_without_writes() {
+        check_reviewed_update(true);
+    }
+
+    fn check_reviewed_update(user: bool) {
         let fixture = Project::new();
         let installed = fixture.review(COMMIT_A, BODY, false).record.id;
         let reviewed = fixture.review(COMMIT_B, REVISED_BODY, true);
         assert_eq!(reviewed.gate.result, "warn");
         let new = reviewed.record.id;
-        let home = tree(&fixture.home);
+        let (root, other) = if user {
+            fixture.set_project_license("Apache-2.0");
+            (&fixture.home, &fixture.project)
+        } else {
+            (&fixture.project, &fixture.home)
+        };
+        let untouched = tree(other);
+        let scope: &[&str] = if user { &["--user"] } else { &[] };
+        let yes = [scope, &["--yes"]].concat();
+        let acknowledged = [scope, &["--acknowledge-warnings"]].concat();
+        let approved = [scope, &["--yes", "--acknowledge-warnings"]].concat();
         for (agent, dir) in [("claude", ".claude"), ("codex", ".agents")] {
             shown(
-                fixture.install(&fixture.project, &installed, agent, &["--yes"]),
+                fixture.install(&fixture.project, &installed, agent, &yes),
                 0,
             );
             let before = tree(fixture.dir.path());
             for (flags, code) in [
-                (["--yes"], "OAH_SKILL_APPROVAL_REQUIRED"),
-                (["--acknowledge-warnings"], "OAH_SKILLS_CONSENT_REQUIRED"),
+                (&yes, "OAH_SKILL_APPROVAL_REQUIRED"),
+                (&acknowledged, "OAH_SKILLS_CONSENT_REQUIRED"),
             ] {
-                let refusal = shown(fixture.update(&installed, &new, agent, &flags), 1);
+                let refusal = shown(fixture.update(&installed, &new, agent, flags), 1);
                 assert_eq!(refusal["error"]["code"], code, "{refusal}");
                 assert_eq!(tree(fixture.dir.path()), before);
             }
-            let approved = ["--yes", "--acknowledge-warnings"];
             assert_eq!(
                 shown(fixture.update(&installed, &new, agent, &approved), 0),
                 json!({"status": "updated", "review_id": new})
             );
-            let destination = fixture.project.join(dir).join("skills/tidy");
+            let destination = root.join(dir).join("skills/tidy");
             for (file, contents) in [
                 ("SKILL.md", REVISED_BODY),
                 ("notes/source.txt", SUPPORT),
@@ -685,7 +707,96 @@ mod install_reviewed {
                 assert_eq!(tree(fixture.dir.path()), after);
             }
         }
-        assert_eq!(tree(&fixture.home), home);
+        assert_eq!(tree(other), untouched);
+    }
+
+    #[test]
+    fn user_update_refuses_wrong_evidence_and_unmanaged_targets_without_writes() {
+        let fixture = Project::new();
+        let older = fixture.review(COMMIT_A, BODY, false).record.id;
+        let installed = fixture.review(COMMIT_B, BODY, false).record.id;
+        let new = fixture.review(COMMIT_C, REVISED_BODY, false).record;
+        let foreign = fixture
+            .review_from("elsewhere/skills", COMMIT_C, REVISED_BODY, false, None)
+            .record;
+        let blocked = fixture.review(
+            COMMIT_C,
+            &format!("{REVISED_BODY}\n<!-- oah fixture -->\n"),
+            false,
+        );
+        assert_eq!(blocked.gate.result, "block");
+        fixture.set_project_license("MIT");
+        let project =
+            fixture.review_from(REPO, COMMIT_C, REVISED_BODY, false, Some(&fixture.project));
+        shown(
+            fixture.install(&fixture.project, &installed, "claude", &["--user", "--yes"]),
+            0,
+        );
+        let refuse = |expected: &str, review: &str, agent: &str, code: &str| {
+            let before = tree(fixture.dir.path());
+            let result = shown(
+                fixture.update(
+                    expected,
+                    review,
+                    agent,
+                    &["--user", "--yes", "--acknowledge-warnings"],
+                ),
+                1,
+            );
+            assert_eq!(result["error"]["code"], code, "{result}");
+            if matches!(
+                code,
+                "OAH_SKILL_REVIEW_MISSING"
+                    | "OAH_SKILL_REVIEW_INVALID"
+                    | "OAH_SKILL_INSTALL_BLOCKED"
+            ) {
+                assert_eq!(
+                    result["error"]["hint"].as_str(),
+                    oah_core::error::UserSkillError::LicensePolicy.hint()
+                );
+            }
+            assert_eq!(
+                tree(fixture.dir.path()),
+                before,
+                "{code} changed the fixture"
+            );
+        };
+        refuse(&older, &new.id, "claude", "OAH_SKILL_REVISION_STALE");
+        refuse("missing", &new.id, "claude", "OAH_SKILL_RECEIPT_INVALID");
+        refuse(&installed, "missing", "claude", "OAH_SKILL_REVIEW_MISSING");
+        refuse(
+            &installed,
+            &foreign.id,
+            "claude",
+            "OAH_SKILL_SOURCE_MISMATCH",
+        );
+        refuse(
+            &installed,
+            &blocked.record.id,
+            "claude",
+            "OAH_SKILL_INSTALL_BLOCKED",
+        );
+        refuse(
+            &installed,
+            &project.record.id,
+            "claude",
+            "OAH_SKILL_INSTALL_BLOCKED",
+        );
+        refuse(&installed, &new.id, "codex", "OAH_SKILL_REVISION_STALE");
+        let unmanaged = fixture.home.join(".agents/skills/tidy");
+        fs::create_dir_all(&unmanaged).unwrap();
+        fs::write(unmanaged.join("SKILL.md"), BODY).unwrap();
+        refuse(
+            &installed,
+            &new.id,
+            "codex",
+            "OAH_SKILL_DESTINATION_OCCUPIED",
+        );
+
+        let store = Store::new(&fixture.home.join("oah/state"));
+        let snapshot = new.source.snapshot.strip_prefix("sha256:").unwrap();
+        fs::remove_file(store.snapshots_dir().join(format!("{snapshot}.json"))).unwrap();
+        refuse(&installed, &new.id, "claude", "OAH_SKILL_REVIEW_INVALID");
     }
 
     #[test]
@@ -732,22 +843,34 @@ mod install_reviewed {
 
     #[test]
     fn update_refuses_an_edit_during_consent_and_accepts_a_fresh_confirmation() {
+        check_update_consent(false);
+    }
+
+    #[test]
+    fn user_update_rechecks_the_selected_skill_after_consent() {
+        check_update_consent(true);
+    }
+
+    fn check_update_consent(user: bool) {
         let fixture = Project::new();
         let installed = fixture.review(COMMIT_A, BODY, false).record.id;
         let new = fixture.review(COMMIT_B, REVISED_BODY, false).record.id;
+        let mut args = Vec::from(update_args(&installed, &new, "claude"));
+        let (root, scope, flags) = if user {
+            args.push("--user");
+            (&fixture.home, "user", &["--yes", "--user"][..])
+        } else {
+            (&fixture.project, "project", &["--yes"][..])
+        };
         shown(
-            fixture.install(&fixture.project, &installed, "claude", &["--yes"]),
+            fixture.install(&fixture.project, &installed, "claude", flags),
             0,
         );
-        let skill = fixture.project.join(".claude/skills/tidy/SKILL.md");
-        for (answer, edit, code, message) in [
-            ("n\n", false, 1, "OAH_SKILLS_DECLINED"),
-            ("y\n", true, 1, "OAH_SKILL_ACQUISITION_CHANGED"),
-            ("y\n", false, 0, "OAH_SKILL_UPDATE updated"),
-        ] {
+        let skill = root.join(".claude/skills/tidy/SKILL.md");
+        let respond = |answer: &str, during_prompt: &dyn Fn(), code: i32, message: &str| {
             let mut child = Command::new("/usr/bin/script")
                 .args(["-q", "/dev/null", OAH_BIN])
-                .args(update_args(&installed, &new, "claude"))
+                .args(&args)
                 .env_clear()
                 .env("HOME", &fixture.home)
                 .env("OAH_HOME", fixture.home.join("oah"))
@@ -768,23 +891,48 @@ mod install_reviewed {
                 )),
                 "{prompt}"
             );
-            if edit {
-                fs::write(&skill, "local notes\n").unwrap();
+            if user {
+                assert!(prompt.contains("~/.claude/skills/tidy"), "{prompt}");
             }
+            during_prompt();
             let before = tree(fixture.dir.path());
             input.write_all(answer.as_bytes()).unwrap();
             let mut result = String::new();
             output.read_to_string(&mut result).unwrap();
             assert_eq!(child.wait().unwrap().code(), Some(code), "{result}");
             assert!(result.contains(message), "{result}");
-            if code != 0 {
+            if code == 0 {
+                assert!(
+                    result.contains(&format!("{new} (claude, {scope})")),
+                    "{result}"
+                );
+            } else {
                 assert_eq!(tree(fixture.dir.path()), before);
             }
-            if edit {
-                assert_eq!(fs::read(&skill).unwrap(), b"local notes\n");
-                fs::write(&skill, BODY).unwrap();
-            }
+        };
+        respond("n\n", &|| {}, 1, "OAH_SKILLS_DECLINED");
+        respond(
+            "y\n",
+            &|| fs::write(&skill, "local notes\n").unwrap(),
+            1,
+            "OAH_SKILL_ACQUISITION_CHANGED",
+        );
+        assert_eq!(fs::read(&skill).unwrap(), b"local notes\n");
+        fs::write(&skill, BODY).unwrap();
+        if user {
+            let replace_home = || {
+                let saved = fixture.dir.path().join("original-home");
+                fs::rename(&fixture.home, &saved).unwrap();
+                fs::create_dir(&fixture.home).unwrap();
+                fs::rename(saved.join("oah"), fixture.home.join("oah")).unwrap();
+                shown(
+                    fixture.install(&fixture.project, &installed, "claude", flags),
+                    0,
+                );
+            };
+            respond("y\n", &replace_home, 1, "OAH_SKILL_PATH_UNSAFE");
         }
+        respond("y\n", &|| {}, 0, "OAH_SKILL_UPDATE updated");
         assert_eq!(fs::read(skill).unwrap(), REVISED_BODY.as_bytes());
     }
 
