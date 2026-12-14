@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "paths/lease_worktree.rs"]
+mod lease_worktree;
+
 const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// A temporary folder with its own home; nothing here reads or writes the real home.
