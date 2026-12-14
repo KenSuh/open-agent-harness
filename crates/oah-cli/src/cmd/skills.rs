@@ -1,14 +1,19 @@
 // oah skills review: 데스크톱 start_review 와 같은 핵심 검토 작업으로 GitHub 스킬 폴더 하나를 검토해 같은 결과 DTO 를 JSON 이나 글로 보인다.
-use super::{ENVIRONMENT, REFUSED, USAGE, error_text};
+use super::{ENVIRONMENT, REFUSED, USAGE, error_dto_text, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use oah_core::Error;
 use oah_core::app::{self, Session, SkillUpdateStatus};
 use oah_core::dto::{
-    Empty, GateDecisionDto, InstalledSkillDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
+    ApplyProjectSkillReq, ApplyProjectSkillStatus, Empty, GateDecisionDto, InstalledSkillDto,
+    ReviewOutcomeDto, ReviewReq, ReviewSpecDto, SkillDestinationState, SkillDestinationsReq,
+    SkillScopeDto,
 };
+use oah_core::error::ProjectSkillError;
+use oah_core::fsx::skill_publish::{Engine, PublishError};
 use oah_core::paths::Env;
 use oah_core::review::identity::identity;
 use oah_core::tasks::{CancelToken, NoProgress};
+use oah_core::{Error, ErrorDto};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 const SOURCE_CLI_HELP: &str = "Manage toolkit skills from your project with the full Python CLI:
@@ -25,7 +30,7 @@ Use the absolute path to your OAH source checkout or unpacked source archive.";
 
 pub fn command() -> Command {
     Command::new("skills")
-        .about("List installed skills, review GitHub skills or check an installed review for updates")
+        .about("List, review or install skills, or check an installed review for updates")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -83,6 +88,41 @@ pub fn command() -> Command {
                         .help("Print the update status, commits, license and review gate as JSON"),
                 ),
         )
+        .subcommand(
+            Command::new("install-reviewed")
+                .about("Install a stored skill review in the current project")
+                .arg(
+                    Arg::new("review-id")
+                        .value_name("REVIEW_ID")
+                        .required(true)
+                        .help("The review ID shown by oah skills review"),
+                )
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_parser(["claude", "codex"])
+                        .required(true)
+                        .help("The agent whose project skill folder receives the skill"),
+                )
+                .arg(
+                    Arg::new("yes")
+                        .long("yes")
+                        .action(ArgAction::SetTrue)
+                        .help("Confirm the project install without a prompt"),
+                )
+                .arg(
+                    Arg::new("acknowledge-warnings")
+                        .long("acknowledge-warnings")
+                        .action(ArgAction::SetTrue)
+                        .help("Acknowledge the warnings shown by oah skills review"),
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print the install result as JSON"),
+                ),
+        )
 }
 
 /// What a command printed and its exit code.
@@ -117,6 +157,7 @@ pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
         Some(("list", list)) => installed(session, list.get_flag("json")),
         Some(("review", review)) => review_skill(session, review),
         Some(("check-update", check)) => check_update(session, check),
+        Some(("install-reviewed", install)) => install_reviewed(session, install),
         _ => Printed {
             code: USAGE,
             stdout: String::new(),
@@ -145,8 +186,6 @@ fn installed(session: &Session, json: bool) -> Printed {
 }
 
 fn installed_summary(skills: &[InstalledSkillDto]) -> String {
-    use oah_core::dto::SkillScopeDto;
-
     if skills.is_empty() {
         return "No skills installed in the project or user skill folders.\n".into();
     }
@@ -175,6 +214,136 @@ fn installed_summary(skills: &[InstalledSkillDto]) -> String {
         shown.push('\n');
     }
     shown
+}
+
+fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
+    let agent = matches.get_one::<String>("agent").expect("required agent");
+    let engine = match agent.as_str() {
+        "claude" => Engine::Claude,
+        "codex" => Engine::Codex,
+        _ => unreachable!("the parser restricts the agent"),
+    };
+    let review = SkillDestinationsReq {
+        review_id: matches
+            .get_one::<String>("review-id")
+            .expect("required review ID")
+            .clone(),
+    };
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let project = match app::project_open(&ctx, ctx.env.cwd()) {
+        Ok(project) => project,
+        Err(error) => return failed(session, &error, json),
+    };
+    let install_path = || project_install_path(&ctx, &project.id, engine, &review, json);
+    let path = match install_path() {
+        Ok(path) => path,
+        Err(refusal) => return refusal,
+    };
+    if !matches.get_flag("yes") {
+        let action = format!(
+            "Install review {} for {agent} in this project at {}?",
+            terminal_text(&review.review_id),
+            terminal_text(&path),
+        );
+        if let Err(error) = confirm_install(&action) {
+            return failed_dto(REFUSED, &error, json);
+        }
+        match install_path() {
+            Ok(current) if current == path => {}
+            Ok(_) => return failed(session, &ProjectSkillError::ProjectChanged.into(), json),
+            Err(refusal) => return refusal,
+        }
+    }
+
+    let req = ApplyProjectSkillReq {
+        project: project.id,
+        engine,
+        review_id: review.review_id,
+        expected_review_id: None,
+        acknowledge_warnings: matches.get_flag("acknowledge-warnings"),
+    };
+    match app::apply_project_skill(&ctx, &req) {
+        Ok(result) => Printed {
+            code: 0,
+            stdout: if json {
+                format!("{:#}\n", serde_json::json!(result))
+            } else {
+                let status = match result.status {
+                    ApplyProjectSkillStatus::Installed => "installed",
+                    ApplyProjectSkillStatus::Updated => "updated",
+                    ApplyProjectSkillStatus::Unchanged => "unchanged",
+                };
+                format!(
+                    "OAH_SKILL_INSTALL {status} {} ({agent}, project)  {}\n",
+                    terminal_text(&result.review_id),
+                    terminal_text(&path),
+                )
+            },
+            stderr: String::new(),
+        },
+        Err(error) => failed(session, &error, json),
+    }
+}
+
+fn project_install_path(
+    ctx: &app::Ctx<'_>,
+    project: &str,
+    engine: Engine,
+    review: &SkillDestinationsReq,
+    json: bool,
+) -> Result<String, Printed> {
+    let destinations =
+        app::skill_destinations(ctx, review).map_err(|error| failed(ctx.session, &error, json))?;
+    let destination = destinations
+        .into_iter()
+        .find(|destination| {
+            destination.scope == SkillScopeDto::Project
+                && destination.project.as_deref() == Some(project)
+                && destination.engine == engine
+        })
+        .ok_or_else(|| failed(ctx.session, &ProjectSkillError::ProjectChanged.into(), json))?;
+    if let Some(reason) = destination.reason {
+        return Err(failed_dto(REFUSED, &reason, json));
+    }
+    match (destination.state, destination.path) {
+        (SkillDestinationState::Vacant | SkillDestinationState::Installed, Some(path)) => Ok(path),
+        (SkillDestinationState::Update | SkillDestinationState::Occupied, _) => {
+            Err(failed(ctx.session, &PublishError::Occupied.into(), json))
+        }
+        _ => Err(failed(
+            ctx.session,
+            &ProjectSkillError::ProjectChanged.into(),
+            json,
+        )),
+    }
+}
+
+fn confirm_install(action: &str) -> Result<(), ErrorDto> {
+    let stdin = io::stdin();
+    let (code, message) = if stdin.is_terminal() {
+        let mut answer = String::new();
+        if write!(io::stderr(), "{action} [y/N] ").is_ok()
+            && stdin.read_line(&mut answer).is_ok()
+            && ["y", "yes"]
+                .iter()
+                .any(|yes| answer.trim().eq_ignore_ascii_case(yes))
+        {
+            return Ok(());
+        }
+        ("OAH_SKILLS_DECLINED", "Nothing was written.".into())
+    } else {
+        (
+            "OAH_SKILLS_CONSENT_REQUIRED",
+            format!("{action} Run the same command with --yes to agree."),
+        )
+    };
+    Err(ErrorDto {
+        code: code.into(),
+        message,
+        hint: None,
+    })
 }
 
 fn review_skill(session: &Session, matches: &ArgMatches) -> Printed {
@@ -290,13 +459,17 @@ fn check_update(session: &Session, matches: &ArgMatches) -> Printed {
 }
 
 fn failed(session: &Session, error: &Error, json: bool) -> Printed {
-    let (stdout, stderr) = error_text(session.env(), error, json);
+    failed_dto(exit_code(error), &error.to_dto(session.env()), json)
+}
+
+fn failed_dto(code: u8, error: &ErrorDto, json: bool) -> Printed {
+    let (stdout, stderr) = error_dto_text(error, json);
     let stderr = match stderr.strip_suffix('\n') {
         Some(line) => format!("{}\n", terminal_text(line)),
         None => stderr,
     };
     Printed {
-        code: exit_code(error),
+        code,
         stdout,
         stderr,
     }

@@ -8,7 +8,7 @@ pub mod sections;
 pub mod skills;
 
 use oah_core::paths::Env;
-use oah_core::{Coded, Error, ErrorDto};
+use oah_core::{Error, ErrorDto};
 use serde::Serialize;
 use std::process::ExitCode;
 
@@ -36,14 +36,14 @@ pub fn refuse(env: &Env, error: &Error, json: bool) -> ExitCode {
 /// The C5 report of `error` as (stdout, stderr): with `--json` one JSON value for stdout, else `CODE: message`
 /// for stderr.
 pub fn error_text(env: &Env, error: &Error, json: bool) -> (String, String) {
-    let dto = error.to_dto(env);
+    error_dto_text(&error.to_dto(env), json)
+}
+
+fn error_dto_text(dto: &ErrorDto, json: bool) -> (String, String) {
     if json {
-        match serde_json::to_string_pretty(&Refusal { error: &dto }) {
+        match serde_json::to_string_pretty(&Refusal { error: dto }) {
             Ok(text) => (format!("{text}\n"), String::new()),
-            Err(_) => (
-                String::new(),
-                format!("{}: {}\n", error.code(), dto.message),
-            ),
+            Err(_) => (String::new(), format!("{}: {}\n", dto.code, dto.message)),
         }
     } else {
         (

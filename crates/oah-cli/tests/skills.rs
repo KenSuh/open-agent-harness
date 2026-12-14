@@ -15,6 +15,10 @@ fn oah(home: &Path, args: &[&str]) -> Output {
 }
 
 fn oah_from(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    oah_command(home, cwd, args).output().expect("run oah")
+}
+
+fn oah_command(home: &Path, cwd: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(OAH_BIN);
     command
         .env_clear()
@@ -31,7 +35,7 @@ fn oah_from(home: &Path, cwd: &Path, args: &[&str]) -> Output {
             command.env(name, value);
         }
     }
-    command.output().expect("run oah")
+    command
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -50,6 +54,16 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
         &["skills"][..],
         &["skills", "check-update"],
         &["skills", "update", "--check"],
+        &["skills", "install-reviewed", "--agent", "claude"],
+        &["skills", "install-reviewed", "review-id"],
+        &[
+            "skills",
+            "install-reviewed",
+            "review-id",
+            "--agent",
+            "claude",
+            "--global",
+        ],
         &["skills", "review", "--github", "acme/skills"],
         &["skills", "review", "--path", "skills/tidy"],
         &[
@@ -72,6 +86,19 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
             "{args:?}: {stderr}"
         );
     }
+    let unknown_agent = oah(
+        home.path(),
+        &[
+            "skills",
+            "install-reviewed",
+            "review-id",
+            "--agent",
+            "gemini",
+        ],
+    );
+    assert_eq!(unknown_agent.status.code(), Some(2));
+    assert!(unknown_agent.stdout.is_empty());
+    assert!(text(&unknown_agent.stderr).contains("possible values: claude, codex"));
     assert!(!home.path().join("oah").exists());
 }
 
@@ -301,4 +328,278 @@ fn list_uses_only_user_scope_when_the_working_folder_resolves_to_home() {
         );
     }
     assert!(!home.join("oah").exists());
+}
+
+#[cfg(target_os = "macos")]
+mod install_reviewed {
+    use super::{oah_command, text};
+    use oah_core::app::{self, Session};
+    use oah_core::dto::{ReviewOutcomeDto, ReviewReq, ReviewSpecDto};
+    use oah_core::net::RecordingTransport;
+    use oah_core::paths::Env;
+    use oah_core::registry::github::Recorded;
+    use oah_core::review::Store;
+    use oah_core::tasks::{CancelToken, NoProgress};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    const REPO: &str = "acme/skills";
+    const SOURCE: &str = "skills/tidy";
+    const BODY: &str = "---\r\nname: tidy\r\ndescription: Tidies notes\r\n---\r\nShort notes.\r\n";
+    const SUPPORT: &str = "Reference notes.\r\n";
+    const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct Project {
+        dir: tempfile::TempDir,
+        home: PathBuf,
+        project: PathBuf,
+        bin: PathBuf,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let [home, project, bin] = ["home", "project", "bin"].map(|name| root.join(name));
+            for path in [&home, &project, &bin] {
+                fs::create_dir(path).unwrap();
+            }
+            let git = bin.join("git");
+            fs::write(
+                &git,
+                b"#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n",
+            )
+            .unwrap();
+            fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
+            Self {
+                dir,
+                home,
+                project,
+                bin,
+            }
+        }
+
+        fn review(&self, commit: &str, body: &str, warned: bool) -> ReviewOutcomeDto {
+            let fixture: Value = serde_json::from_str(include_str!(
+                "../../../conformance/v0.4.0/review/record-mit-reviewed/input.json"
+            ))
+            .unwrap();
+            let mut recorded = Recorded::new(REPO, commit)
+                .file(
+                    "LICENSE",
+                    fixture["upstream"]["files"]["LICENSE"].as_str().unwrap(),
+                )
+                .file("skills/tidy/SKILL.md", body)
+                .file("skills/tidy/notes/source.txt", SUPPORT);
+            if warned {
+                recorded = recorded.file("skills/tidy/scripts/note.sh", "# fixture only\n");
+            }
+            let transport = Arc::new(RecordingTransport::new());
+            recorded.script(&transport);
+            let mut env = Env::new(&self.project).unwrap();
+            env.set("HOME", &self.home);
+            env.set("OAH_HOME", self.home.join("oah"));
+            let session = Session::with_transport(env, transport);
+            app::review(
+                &session.ctx(&CancelToken::new(), &NoProgress),
+                ReviewReq {
+                    spec: ReviewSpecDto {
+                        repo: REPO.into(),
+                        path: SOURCE.into(),
+                        reference: None,
+                    },
+                    scope: None,
+                    search_name: None,
+                },
+            )
+            .unwrap()
+        }
+
+        fn run(&self, from: &Path, args: &[&str]) -> Output {
+            oah_command(&self.home, from, args)
+                .env("PATH", &self.bin)
+                .output()
+                .unwrap()
+        }
+
+        fn install(&self, from: &Path, id: &str, agent: &str, flags: &[&str]) -> Output {
+            let mut args = vec!["skills", "install-reviewed", id, "--agent", agent, "--json"];
+            args.extend(flags);
+            self.run(from, &args)
+        }
+
+        fn assert_refused(&self, from: &Path, id: &str, flags: &[&str], code: &str) {
+            let before = tree(self.dir.path());
+            let result = shown(self.install(from, id, "claude", flags), 1);
+            assert_eq!(result["error"]["code"], code, "{result}");
+            assert_eq!(tree(self.dir.path()), before, "{code} changed the fixture");
+        }
+    }
+
+    fn shown(output: Output, code: i32) -> Value {
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}\n{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn tree(path: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
+        let meta = fs::metadata(path).unwrap();
+        let bytes = meta.is_file().then(|| fs::read(path).unwrap());
+        let mut children =
+            BTreeMap::from([(path.to_path_buf(), (meta.modified().unwrap(), bytes))]);
+        if meta.is_dir() {
+            for child in fs::read_dir(path).unwrap() {
+                children.extend(tree(&child.unwrap().path()));
+            }
+        }
+        children
+    }
+
+    #[test]
+    fn install_binds_the_project_receipt_and_retry_adds_no_writes() {
+        let fixture = Project::new();
+        let old = fixture.review(COMMIT_A, BODY, false);
+        let review = fixture.review(COMMIT_B, BODY, false).record;
+        let home = tree(&fixture.home);
+        fixture.assert_refused(
+            &fixture.project,
+            &review.id,
+            &[],
+            "OAH_SKILLS_CONSENT_REQUIRED",
+        );
+
+        for (agent, folder) in [("claude", ".claude"), ("codex", ".agents")] {
+            let run = || fixture.install(&fixture.project, &review.id, agent, &["--yes"]);
+            assert_eq!(
+                shown(run(), 0),
+                json!({"status": "installed", "review_id": review.id})
+            );
+            let destination = fixture.project.join(folder).join("skills/tidy");
+            assert_eq!(
+                fs::read(destination.join("SKILL.md")).unwrap(),
+                BODY.as_bytes()
+            );
+            assert_eq!(
+                fs::read(destination.join("notes/source.txt")).unwrap(),
+                SUPPORT.as_bytes()
+            );
+            if agent == "claude" {
+                assert!(!fixture.project.join(".agents").exists());
+            }
+            let inventory = shown(
+                fixture.run(&fixture.project, &["skills", "list", "--json"]),
+                0,
+            );
+            let row = inventory
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["engine"] == agent)
+                .unwrap();
+            assert_eq!(row["scope"], "project");
+            assert_eq!(
+                row["managed"],
+                json!({"review_id": review.id, "snapshot_id": review.source.snapshot,
+                "repo": REPO, "path": SOURCE})
+            );
+
+            let before = tree(fixture.dir.path());
+            assert_eq!(
+                shown(run(), 0),
+                json!({"status": "unchanged", "review_id": review.id})
+            );
+            assert_eq!(tree(fixture.dir.path()), before);
+        }
+        fixture.assert_refused(
+            &fixture.project,
+            &old.record.id,
+            &["--yes"],
+            "OAH_SKILL_DESTINATION_OCCUPIED",
+        );
+        assert_eq!(tree(&fixture.home), home);
+    }
+
+    #[test]
+    fn install_refuses_an_unmanaged_destination_and_physical_home() {
+        let fixture = Project::new();
+        let review = fixture.review(COMMIT_A, BODY, false).record;
+        let occupied = fixture.project.join(".claude/skills/tidy");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("SKILL.md"), BODY).unwrap();
+        fixture.assert_refused(
+            &fixture.project,
+            &review.id,
+            &["--yes"],
+            "OAH_SKILL_DESTINATION_OCCUPIED",
+        );
+        fixture.assert_refused(
+            &fixture.home,
+            &review.id,
+            &["--yes"],
+            "OAH_SKILL_HOME_SCOPE",
+        );
+    }
+
+    #[test]
+    fn install_refuses_missing_evidence_and_requires_separate_warning_acknowledgement() {
+        let fixture = Project::new();
+        let warned = fixture.review(COMMIT_A, BODY, true);
+        assert_eq!(warned.gate.result, "warn");
+        let id = &warned.record.id;
+        let approve = &["--yes", "--acknowledge-warnings"];
+        fixture.assert_refused(
+            &fixture.project,
+            id,
+            &["--yes"],
+            "OAH_SKILL_APPROVAL_REQUIRED",
+        );
+        fixture.assert_refused(
+            &fixture.project,
+            id,
+            &["--acknowledge-warnings"],
+            "OAH_SKILLS_CONSENT_REQUIRED",
+        );
+        let config = fixture.project.join(".oah/config.toml");
+        fs::create_dir(config.parent().unwrap()).unwrap();
+        fs::write(&config, "[skills.review]\nlicense_allow = ['Apache-2.0']\n").unwrap();
+        fixture.assert_refused(&fixture.project, id, approve, "OAH_SKILL_INSTALL_BLOCKED");
+        fs::remove_file(config).unwrap();
+
+        let broken = fixture.review(COMMIT_B, BODY, false).record;
+        let store = Store::new(&fixture.home.join("oah/state"));
+        let snapshot = broken.source.snapshot.strip_prefix("sha256:").unwrap();
+        fs::remove_file(store.snapshots_dir().join(format!("{snapshot}.json"))).unwrap();
+        fixture.assert_refused(
+            &fixture.project,
+            &broken.id,
+            approve,
+            "OAH_SKILL_REVIEW_INVALID",
+        );
+        fixture.assert_refused(
+            &fixture.project,
+            "missing-review",
+            approve,
+            "OAH_SKILL_REVIEW_MISSING",
+        );
+
+        let result = shown(fixture.install(&fixture.project, id, "claude", approve), 0);
+        assert_eq!(result, json!({"status": "installed", "review_id": id}));
+        assert_eq!(
+            fs::read(fixture.project.join(".claude/skills/tidy/scripts/note.sh")).unwrap(),
+            b"# fixture only\n"
+        );
+    }
 }
