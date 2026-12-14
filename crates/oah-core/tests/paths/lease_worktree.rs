@@ -8,6 +8,20 @@ fn linked_pair(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     (main, sandbox.root.join("linked"))
 }
 
+#[cfg(unix)]
+fn register_linked_spelling(common: &Path, worktree: &Path) {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut registered_gitdir = worktree.join(".git").into_os_string();
+    registered_gitdir.push("\n");
+    fs::write(
+        common.join("worktrees/linked/gitdir"),
+        registered_gitdir.as_bytes(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn main_and_linked_worktrees_are_verified_read_only_with_a_shared_common_dir() {
     let sandbox = Sandbox::new();
@@ -47,6 +61,43 @@ fn a_nested_git_directory_does_not_identify_the_worktree_root() {
         verify_lease_worktree(&sandbox.env(), &child, &main.join(".git")),
         Err(LeaseWorktreeError::RootMismatch)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_registered_lookup_alias_must_preserve_the_resolved_root_spelling() {
+    use std::os::unix::fs::symlink;
+
+    for (name, other) in [("Cased", "cased"), ("Caf\u{e9}", "Cafe\u{301}")] {
+        let sandbox = Sandbox::new();
+        let main = sandbox.repo("main");
+        let common = main.join(".git");
+        let parent = sandbox.folder(name).canonicalize().unwrap();
+        let alternate = if parent.ends_with(name) { other } else { name };
+        let relative = format!("../{name}/linked");
+        sandbox.git(&main, &["worktree", "add", "-q", "--detach", &relative]);
+        let recorded = sandbox.root.join(alternate).join("linked");
+        let env = sandbox.env();
+        if !recorded.is_dir() {
+            assert_eq!(
+                verify_lease_worktree(&env, &recorded, &common),
+                Err(LeaseWorktreeError::NotDirectory),
+                "lookup spelling {recorded:?} for {parent:?}",
+            );
+            continue;
+        }
+
+        let alias = sandbox.root.join("alias");
+        symlink(Path::new(alternate).join("linked"), &alias).unwrap();
+        for path in [&recorded, &alias] {
+            register_linked_spelling(&common, path);
+            assert_eq!(
+                verify_lease_worktree(&env, path, &common),
+                Err(LeaseWorktreeError::RootMismatch),
+                "registered spelling {path:?} for {parent:?}",
+            );
+        }
+    }
 }
 
 #[test]
@@ -94,9 +145,7 @@ fn another_repository_at_the_recorded_path_is_refused() {
 #[cfg(unix)]
 #[test]
 fn worktree_registration_uses_the_link_spelling_when_git_registers_it() {
-    use std::ffi::OsStr;
-    use std::fs;
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::os::unix::fs::symlink;
 
     let sandbox = Sandbox::new();
     let (main, linked) = linked_pair(&sandbox);
@@ -109,9 +158,7 @@ fn worktree_registration_uses_the_link_spelling_when_git_registers_it() {
         Err(LeaseWorktreeError::NotRegistered)
     );
 
-    let mut gitfile = alias.join(".git").into_os_string();
-    gitfile.push(OsStr::new("\n"));
-    fs::write(common.join("worktrees/linked/gitdir"), gitfile.as_bytes()).unwrap();
+    register_linked_spelling(&common, &alias);
 
     assert_eq!(verify_lease_worktree(&env, &alias, &common), Ok(()));
     assert_eq!(

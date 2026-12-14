@@ -20,7 +20,7 @@ pub enum LeaseWorktreeError {
     GitProbe,
     /// One of the directories could not be resolved.
     UnresolvedPath,
-    /// The recorded path resolves somewhere other than the Git worktree root.
+    /// The recorded path has a different resolved root or an incompatible root spelling.
     RootMismatch,
     /// The recorded worktree belongs to another repository.
     CommonDirMismatch,
@@ -50,8 +50,12 @@ impl std::error::Error for LeaseWorktreeError {}
 
 /// Verifies the recorded path against the caller's independently discovered Git common directory.
 /// Relative inputs are interpreted from [`Env::cwd`]. Root and repository identity resolve links.
+/// On Unix, root comparison also preserves case and Unicode spelling after expanding symlinks.
+/// On Windows, matching root path components are required. Junction and alternate path forms
+/// still need runtime parity checks.
 /// Registration compares the recorded spelling using native path components without resolving links.
-/// On Windows, exact component spelling is required until case and junction behavior is verified.
+/// Git root and common-directory probes require unambiguous UTF-8. Unix registration fields
+/// retain native bytes, with non-UTF-8 Python parity still unverified.
 /// This is an observation of Git and the filesystem at the time of the check.
 ///
 /// # Errors
@@ -78,7 +82,7 @@ pub fn verify_lease_worktree(
     let resolve =
         |path: &Path| canonical_folder(path).map_err(|_| LeaseWorktreeError::UnresolvedPath);
     let root = git.path(&worktree, &["rev-parse", "--show-toplevel"])?;
-    if resolve(&root)? != resolve(&worktree)? {
+    if resolve(&root)? != resolve(&worktree)? || !same_root_spelling(&root, &worktree)? {
         return Err(LeaseWorktreeError::RootMismatch);
     }
     let common_dir = git.path(
@@ -94,6 +98,61 @@ pub fn verify_lease_worktree(
         .ok_or(LeaseWorktreeError::RegistrationUnavailable)?;
     if !contains_registration(&registrations, &worktree)? {
         return Err(LeaseWorktreeError::NotRegistered);
+    }
+    Ok(())
+}
+
+fn same_root_spelling(root: &Path, recorded: &Path) -> Result<bool, LeaseWorktreeError> {
+    if root == recorded {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        let resolve = |path: &Path| -> Result<PathBuf, LeaseWorktreeError> {
+            let mut spelling = PathBuf::new();
+            let mut links_left = 40;
+            resolve_root_components(path, &mut spelling, &mut links_left)?;
+            Ok(spelling)
+        };
+        Ok(resolve(root)? == resolve(recorded)?)
+    }
+    #[cfg(not(unix))]
+    Ok(false)
+}
+
+#[cfg(unix)]
+fn resolve_root_components(
+    path: &Path,
+    spelling: &mut PathBuf,
+    links_left: &mut u8,
+) -> Result<(), LeaseWorktreeError> {
+    use crate::fsx::links::{Entry, inspect};
+    use LeaseWorktreeError::UnresolvedPath;
+    use std::path::Component;
+
+    for component in path.components() {
+        match component {
+            Component::RootDir => spelling.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                spelling.pop();
+            }
+            Component::Prefix(_) => return Err(UnresolvedPath),
+            Component::Normal(name) => {
+                spelling.push(name);
+                match inspect(spelling).map_err(|_| UnresolvedPath)? {
+                    Entry::Directory => {}
+                    Entry::Symlink { target } => {
+                        *links_left = links_left.checked_sub(1).ok_or(UnresolvedPath)?;
+                        spelling.pop();
+                        resolve_root_components(&target, spelling, links_left)?;
+                    }
+                    Entry::Missing | Entry::Junction { .. } | Entry::File | Entry::Other => {
+                        return Err(UnresolvedPath);
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
