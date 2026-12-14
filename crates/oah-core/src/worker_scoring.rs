@@ -70,6 +70,42 @@ impl fmt::Display for ScoringError {
 
 impl std::error::Error for ScoringError {}
 
+pub(crate) fn no_scores(engine: &str, failure: &str) -> ScoringError {
+    let message = if failure.is_empty() {
+        format!(
+            "no scores are available for {engine}; pin a model with [engines.{engine}.tiers] \
+             <tier> = {{ model = \"<model>\" }} in .oah/config.toml"
+        )
+    } else {
+        failure.to_owned()
+    };
+    ScoringError::NoScores(message)
+}
+
+pub(crate) fn score_bounds(
+    scale: Option<(f64, f64)>,
+    mut active_scores: impl Iterator<Item = f64>,
+) -> Option<(f64, f64)> {
+    scale.or_else(|| {
+        let first = active_scores.next()?;
+        // Python keeps the first endpoint on a tie, including equal signed zeros.
+        Some(active_scores.fold((first, first), |(low, high), score| {
+            (
+                if score < low { score } else { low },
+                if score > high { score } else { high },
+            )
+        }))
+    })
+}
+
+pub(crate) fn required_score((lowest, highest): (f64, f64), step: u8) -> f64 {
+    if step >= TOP_STEP {
+        highest
+    } else {
+        lowest + f64::from(step) / f64::from(TOP_STEP) * (highest - lowest)
+    }
+}
+
 fn price(model: &Scored<'_>) -> (bool, f64) {
     (model.cost.is_none(), model.cost.unwrap_or(0.0))
 }
@@ -110,42 +146,14 @@ pub fn choose<'a>(
     usable: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Choice<'a>, ScoringError> {
     let engine = scores.engine;
-    let Some((first, rest)) = scores.models.split_first() else {
-        let message = if scores.failure.is_empty() {
-            format!(
-                "no scores are available for {engine}; pin a model with [engines.{engine}.tiers] \
-                 <tier> = {{ model = \"<model>\" }} in .oah/config.toml"
-            )
-        } else {
-            scores.failure.to_owned()
-        };
-        return Err(ScoringError::NoScores(message));
-    };
-    let (lowest, highest) = scores.scale.unwrap_or_else(|| {
-        // Python keeps the first endpoint on a tie, including equal signed zeros.
-        rest.iter()
-            .fold((first.score, first.score), |(low, high), model| {
-                (
-                    if model.score < low { model.score } else { low },
-                    if model.score > high {
-                        model.score
-                    } else {
-                        high
-                    },
-                )
-            })
-    });
-    let span = highest - lowest;
-    let required = |step: u8| {
-        if step == TOP_STEP {
-            highest
-        } else {
-            lowest + f64::from(step) / f64::from(TOP_STEP) * span
-        }
-    };
+    if scores.models.is_empty() {
+        return Err(no_scores(engine, scores.failure));
+    }
+    let bounds = score_bounds(scores.scale, scores.models.iter().map(|model| model.score))
+        .expect("at least one active score supplies bounds");
     let floor_step = floor as u8;
     let floor_name = floor.as_str();
-    let floor_score = required(floor_step);
+    let floor_score = required_score(bounds, floor_step);
     let offset = u8::from(profile == Profile::Performance);
     let step = (tier as u8 + offset).min(TOP_STEP).max(floor_step);
     let lowest_step = if profile == Profile::Efficient {
@@ -156,7 +164,7 @@ pub fn choose<'a>(
     let slack = if profile == Profile::Performance {
         0.0
     } else {
-        MARGIN * span
+        MARGIN * (bounds.1 - bounds.0)
     };
 
     let mut meets_floor: Vec<_> = scores
@@ -183,7 +191,7 @@ pub fn choose<'a>(
         )));
     }
 
-    let required = required(lowest_step);
+    let required = required_score(bounds, lowest_step);
     let fits = meets_floor
         .iter()
         .copied()
