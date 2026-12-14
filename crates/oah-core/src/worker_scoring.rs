@@ -1,0 +1,203 @@
+use crate::worker_tier::Tier;
+use oah_core::Coded;
+use std::fmt;
+
+const TOP_STEP: u8 = Tier::Max as u8;
+const MARGIN: f64 = 0.02;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Performance,
+    Balanced,
+    Efficient,
+}
+
+pub struct Scored<'a> {
+    pub model: &'a str,
+    pub score: f64,
+    // A known price can be positive infinity after aggregation.
+    pub cost: Option<f64>,
+}
+
+pub struct ScoreSet<'a> {
+    pub engine: &'a str,
+    pub source: &'a str,
+    // Scores and scale endpoints are finite and in [0, 1]. The predicate sees this model order.
+    pub models: &'a [Scored<'a>],
+    pub failure: &'a str,
+    pub scale: Option<(f64, f64)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Choice<'a> {
+    pub model: &'a str,
+    pub step: u8,
+    pub floor_step: u8,
+    pub required: f64,
+    pub source: &'a str,
+    pub lowest_step: u8,
+}
+
+#[derive(Debug)]
+pub enum ScoringError {
+    NoScores(String),
+    FloorUnmet(String),
+}
+
+impl Coded for ScoringError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::NoScores(_) => "OAH_MODEL_NO_SCORES",
+            Self::FloorUnmet(_) => "OAH_MODEL_UNRESOLVED",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::NoScores(message) | Self::FloorUnmet(message) => message.clone(),
+        }
+    }
+}
+
+impl fmt::Display for ScoringError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for ScoringError {}
+
+fn price(model: &Scored<'_>) -> (bool, f64) {
+    (model.cost.is_none(), model.cost.unwrap_or(0.0))
+}
+
+fn value(model: &Scored<'_>) -> f64 {
+    match model.cost {
+        None => -1.0,
+        Some(cost) if cost > 0.0 => model.score / cost,
+        Some(_) => f64::INFINITY,
+    }
+}
+
+fn min_by_key<T, K: PartialOrd>(
+    items: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> K,
+) -> Option<T> {
+    items
+        .map(|item| (key(&item), item))
+        .min_by(|(a, _), (b, _)| {
+            a.partial_cmp(b)
+                .expect("normalized keys cannot contain NaN")
+        })
+        .map(|(_, item)| item)
+}
+
+pub fn choose<'a>(
+    scores: &ScoreSet<'a>,
+    tier: Tier,
+    floor: Tier,
+    profile: Profile,
+    usable: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Result<Choice<'a>, ScoringError> {
+    let engine = scores.engine;
+    let Some((first, rest)) = scores.models.split_first() else {
+        let message = if scores.failure.is_empty() {
+            format!(
+                "no scores are available for {engine}; pin a model with [engines.{engine}.tiers] \
+                 <tier> = {{ model = \"<model>\" }} in .oah/config.toml"
+            )
+        } else {
+            scores.failure.to_owned()
+        };
+        return Err(ScoringError::NoScores(message));
+    };
+    let (lowest, highest) = scores.scale.unwrap_or_else(|| {
+        // Python keeps the first endpoint on a tie, including equal signed zeros.
+        rest.iter()
+            .fold((first.score, first.score), |(low, high), model| {
+                (
+                    if model.score < low { model.score } else { low },
+                    if model.score > high {
+                        model.score
+                    } else {
+                        high
+                    },
+                )
+            })
+    });
+    let span = highest - lowest;
+    let required = |step: u8| {
+        if step == TOP_STEP {
+            highest
+        } else {
+            lowest + f64::from(step) / f64::from(TOP_STEP) * span
+        }
+    };
+    let floor_step = floor as u8;
+    let floor_name = floor.as_str();
+    let floor_score = required(floor_step);
+    let offset = u8::from(profile == Profile::Performance);
+    let step = (tier as u8 + offset).min(TOP_STEP).max(floor_step);
+    let lowest_step = if profile == Profile::Efficient {
+        step.saturating_sub(1).max(floor_step)
+    } else {
+        step
+    };
+    let slack = if profile == Profile::Performance {
+        0.0
+    } else {
+        MARGIN * span
+    };
+
+    let mut meets_floor: Vec<_> = scores
+        .models
+        .iter()
+        .filter(|model| floor_step == 0 || model.score >= floor_score)
+        .collect();
+    if meets_floor.is_empty() {
+        return Err(ScoringError::FloorUnmet(format!(
+            "no model the {engine} CLI lists and allowed_models permits reaches the {floor_name} \
+             floor, which needs a score of {floor_score:.1}, so nothing was launched or spent. \
+             Widen [engines.{engine}] allowed_models in .oah/config.toml, or update the CLI if \
+             it lists no stronger model; `oah models` shows each model's score"
+        )));
+    }
+    if let Some(usable) = usable {
+        meets_floor.retain(|model| usable(model.model));
+    }
+    if meets_floor.is_empty() {
+        return Err(ScoringError::FloorUnmet(format!(
+            "no model reaching the {floor_name} floor is runnable; nothing was launched or spent. \
+             Change [engines.{engine}.tiers] effort or [engines.{engine}.effort_caps] in \
+             .oah/config.toml, or widen allowed_models; `oah models` shows why each model was left out"
+        )));
+    }
+
+    let required = required(lowest_step);
+    let fits = meets_floor
+        .iter()
+        .copied()
+        .filter(|model| lowest_step == 0 || model.score >= required - slack);
+    let best = if profile == Profile::Efficient {
+        min_by_key(fits, |model| {
+            (-value(model), model.score, price(model), model.model)
+        })
+    } else {
+        min_by_key(fits, |model| (price(model), model.score, model.model))
+    }
+    .or_else(|| {
+        min_by_key(meets_floor.into_iter(), |model| {
+            (-model.score, price(model), model.model)
+        })
+    })
+    .expect("there is a runnable model meeting the floor");
+
+    Ok(Choice {
+        model: best.model,
+        step,
+        floor_step,
+        required,
+        source: scores.source,
+        lowest_step,
+    })
+}
