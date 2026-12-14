@@ -1,17 +1,15 @@
 //! Strict reads require a held mirror directory. The caller must authenticate
 //! the manifest and bind it and the supplied limits to that same generation.
 //! A read failure aborts the projection even for an expected empty blob.
-//! Byte limits bound input, not wall time. Windows needs a separately validated
-//! handle-based adapter before public use.
+//! Byte limits bound input, not wall time. No production generation lookup.
 
-#![cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#![cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 
-use std::{
-    fs::File,
-    io::{self, Read},
-    os::unix::fs::MetadataExt,
-};
+use std::io;
+#[cfg(unix)]
+use std::{fs::File, io::Read, os::unix::fs::MetadataExt};
 
+#[cfg(unix)]
 use rustix::{
     fs::{Mode, OFlags, openat},
     io::Errno,
@@ -21,6 +19,14 @@ use super::{
     wiki_gbrain_results::ResolvedResults,
     wiki_mirror_content::{VerifiedRow, VerifyError, verify_with},
 };
+
+#[cfg(unix)]
+type Directory = File;
+#[cfg(windows)]
+#[path = "wiki_mirror_reader/windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::{Directory, read_note};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReadError {
@@ -34,7 +40,7 @@ pub(super) enum ReadError {
 
 pub(super) fn verify_mirror<'row>(
     resolved: &'row ResolvedResults<'_, '_>,
-    directory: &File,
+    directory: &Directory,
     max_file_bytes: u64,
     max_total_bytes: u64,
 ) -> Result<Vec<VerifiedRow<'row>>, VerifyError<ReadError>> {
@@ -63,6 +69,15 @@ fn check_id(id: &str) -> Result<(), ReadError> {
     }
 }
 
+fn read_limit(max_file_bytes: u64, remaining: u64) -> (u64, ReadError) {
+    if max_file_bytes <= remaining {
+        (max_file_bytes, ReadError::NoteLimit)
+    } else {
+        (remaining, ReadError::TotalLimit)
+    }
+}
+
+#[cfg(unix)]
 fn open_note(directory: &File, id: &str) -> Result<File, ReadError> {
     check_id(id)?;
     let flags =
@@ -76,6 +91,7 @@ fn open_note(directory: &File, id: &str) -> Result<File, ReadError> {
     Ok(File::from(fd))
 }
 
+#[cfg(unix)]
 fn read_note(
     directory: &File,
     id: &str,
@@ -90,17 +106,14 @@ fn read_note(
     read_bounded(file, metadata.len(), max_file_bytes, remaining)
 }
 
+#[cfg(unix)]
 fn read_bounded(
     input: impl Read,
     reported_len: u64,
     max_file_bytes: u64,
     remaining: &mut u64,
 ) -> Result<Vec<u8>, ReadError> {
-    let (limit, exceeded) = if max_file_bytes <= *remaining {
-        (max_file_bytes, ReadError::NoteLimit)
-    } else {
-        (*remaining, ReadError::TotalLimit)
-    };
+    let (limit, exceeded) = read_limit(max_file_bytes, *remaining);
     if reported_len > limit {
         return Err(exceeded);
     }
@@ -117,6 +130,7 @@ fn read_bounded(
     Ok(bytes)
 }
 
+#[cfg(unix)]
 #[test]
 fn opens_regular_markdown_with_nonblocking_status() {
     let dir = tempfile::tempdir().unwrap();
@@ -133,6 +147,7 @@ fn opens_regular_markdown_with_nonblocking_status() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_short_size_hint_allows_at_most_one_excess_byte() {
     for (max_file, mut remaining, error) in
@@ -147,6 +162,7 @@ fn a_short_size_hint_allows_at_most_one_excess_byte() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_read_error_discards_partial_bytes() {
     let dir = tempfile::tempdir().unwrap();
