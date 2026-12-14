@@ -540,9 +540,14 @@ pub(crate) struct UpdatePreview {
     phase: Phase,
 }
 
+pub(super) enum PreviewScope {
+    Project,
+    User,
+}
+
 pub(super) fn preview_update(
     root: &Dir,
-    state_dir: &[&str],
+    target: PreviewScope,
     engine: Engine,
     leaf: &SkillLeaf,
     previous: &ReviewBinding,
@@ -551,6 +556,10 @@ pub(super) fn preview_update(
 ) -> Result<UpdatePreview> {
     validate(binding, files)?;
     root.check()?;
+    let state_dir = match target {
+        PreviewScope::Project => &PROJECT_STATE,
+        PreviewScope::User => &USER_STATE,
+    };
     let missing = || {
         Err(if occupied(root, engine, leaf)? {
             PublishError::Occupied
@@ -581,10 +590,21 @@ pub(super) fn preview_update(
         return Err(PublishError::InvalidReceipt);
     }
     verify_update(&scope, &generation, &decision)?;
+    match target {
+        PreviewScope::Project => {}
+        PreviewScope::User => require_existing_writer_lock(&state)?,
+    }
     Ok(UpdatePreview {
         receipt: generation.marker,
         phase: generation.phase,
     })
+}
+
+fn require_existing_writer_lock(state: &Dir) -> Result<()> {
+    if !state.contains("writer.lock")? {
+        return Err(PublishError::Changed);
+    }
+    Ok(())
 }
 
 fn verify_update(scope: &Scope, generation: &Generation, decision: &Decision) -> Result<()> {
@@ -769,8 +789,8 @@ pub(super) fn apply(
         return Err(PublishError::StaleRevision);
     }
     let state = below(root, state_dir, create)?.ok_or(PublishError::StaleRevision)?;
-    if confirmed.is_some() && !state.contains("writer.lock")? {
-        return Err(PublishError::Changed);
+    if confirmed.is_some() {
+        require_existing_writer_lock(&state)?;
     }
     state.with_lock(|| {
         if confirmed.is_none() {
@@ -837,11 +857,15 @@ fn apply_locked(
 
 #[cfg(test)]
 mod tests {
+    use super::super::UserRoot;
     use super::super::tests::{Fixture, binding, files};
     #[cfg(windows)]
     use super::super::tests::{assert_sharing_violation, hold_without_delete_sharing};
     use super::*;
+    use std::collections::BTreeMap;
     use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
 
     fn scope(f: &Fixture) -> (Dir, Scope) {
         let root = f.root.project.pin().unwrap();
@@ -862,6 +886,75 @@ mod tests {
             &binding(next),
             &files(next),
         )
+    }
+
+    fn installed_user_fixture() -> (Fixture, UserRoot, PathBuf) {
+        let f = Fixture::new();
+        let root = UserRoot::open(&f.home).unwrap();
+        assert_eq!(
+            root.apply(Engine::Codex, &f.leaf, &binding(1), &files(1), None)
+                .unwrap(),
+            PublishStatus::Installed
+        );
+        let lock = f
+            .home
+            .join(".oah")
+            .join("user-skills-v1")
+            .join("writer.lock");
+        (f, root, lock)
+    }
+
+    fn fixture_tree(path: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
+        let metadata = fs::metadata(path).unwrap();
+        let bytes = metadata.is_file().then(|| fs::read(path).unwrap());
+        let mut entries =
+            BTreeMap::from([(path.to_path_buf(), (metadata.modified().unwrap(), bytes))]);
+        if metadata.is_dir() {
+            for child in fs::read_dir(path).unwrap() {
+                entries.extend(fixture_tree(&child.unwrap().path()));
+            }
+        }
+        entries
+    }
+
+    #[test]
+    fn user_update_missing_writer_lock_refuses_preview_without_writes() {
+        let (f, root, lock) = installed_user_fixture();
+        let fixture_root = f.home.parent().unwrap();
+        fs::remove_file(lock).unwrap();
+        let before = fixture_tree(fixture_root);
+
+        let result =
+            root.preview_update(Engine::Codex, &f.leaf, &binding(1), &binding(2), &files(2));
+
+        assert_eq!(fixture_tree(fixture_root), before);
+        assert!(matches!(result, Err(PublishError::Changed)), "{result:?}");
+    }
+
+    #[test]
+    fn user_update_missing_writer_lock_refuses_confirmed_apply_without_writes() {
+        let (f, root, lock) = installed_user_fixture();
+        let fixture_root = f.home.parent().unwrap();
+        let previous = binding(1);
+        let next = binding(2);
+        let payload = files(2);
+        let approved = root
+            .preview_update(Engine::Codex, &f.leaf, &previous, &next, &payload)
+            .unwrap();
+        fs::remove_file(lock).unwrap();
+        let before = fixture_tree(fixture_root);
+
+        let result = root.apply_with_preview(
+            Engine::Codex,
+            &f.leaf,
+            &next,
+            &payload,
+            Some(&previous.review_id),
+            Some(&approved),
+        );
+
+        assert_eq!(fixture_tree(fixture_root), before);
+        assert!(matches!(result, Err(PublishError::Changed)), "{result:?}");
     }
 
     #[test]

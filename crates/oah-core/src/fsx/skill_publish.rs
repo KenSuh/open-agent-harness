@@ -261,7 +261,7 @@ impl ProjectRoot {
         self.with_project(|dir| {
             transaction::preview_update(
                 dir,
-                &transaction::PROJECT_STATE,
+                transaction::PreviewScope::Project,
                 engine,
                 leaf,
                 previous,
@@ -349,7 +349,7 @@ impl UserRoot {
         self.with_home(|dir| {
             transaction::preview_update(
                 dir,
-                &transaction::USER_STATE,
+                transaction::PreviewScope::User,
                 engine,
                 leaf,
                 previous,
