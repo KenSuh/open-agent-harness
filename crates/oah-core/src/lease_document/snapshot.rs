@@ -1,0 +1,208 @@
+use std::fmt;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::Coded;
+
+use super::{
+    DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseJournalError, read_lease_document,
+    read_lease_journal,
+};
+
+const RETRY_FOR: Duration = Duration::from_secs(2);
+const RETRY_SLEEP: Duration = Duration::from_millis(50);
+
+#[derive(Debug)]
+pub struct LeaseSnapshot {
+    raw: Option<Vec<u8>>,
+}
+
+impl LeaseSnapshot {
+    /// The exact validated bytes, or `None` when `leases.json` was absent.
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.raw.as_deref()
+    }
+}
+
+#[derive(Debug)]
+pub struct LeaseSnapshotError {
+    path: PathBuf,
+    kind: SnapshotErrorKind,
+}
+
+#[derive(Debug)]
+enum SnapshotErrorKind {
+    Pending,
+    TooLarge { limit: usize },
+    Document(LeaseDocumentError),
+    Journal(LeaseJournalError),
+    Io(io::Error),
+}
+
+impl LeaseSnapshotError {
+    fn at(path: &Path, kind: SnapshotErrorKind) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            kind,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Coded for LeaseSnapshotError {
+    fn code(&self) -> &'static str {
+        match &self.kind {
+            SnapshotErrorKind::Pending => "OAH_STATE_PENDING",
+            SnapshotErrorKind::TooLarge { .. } => "OAH_STATE_CORRUPT",
+            SnapshotErrorKind::Document(error) => error.code(),
+            SnapshotErrorKind::Journal(error) => error.code(),
+            SnapshotErrorKind::Io(_) => "OAH_STATE_IO",
+        }
+    }
+
+    fn message(&self) -> String {
+        let path = self.path.display();
+        match &self.kind {
+            SnapshotErrorKind::Pending => format!(
+                "{path} needs recovery. The next mutating oah command replays it under the state lock."
+            ),
+            SnapshotErrorKind::TooLarge { limit } => {
+                format!("{path} is over the {limit}-byte limit; oah never truncates it")
+            }
+            SnapshotErrorKind::Document(error) => format!(
+                "{path} is not a readable version-1 lease file ({}); oah never resets it. Repair it by hand, then run the command again",
+                error.message()
+            ),
+            SnapshotErrorKind::Journal(_) => format!("{path} is a malformed lease transaction"),
+            SnapshotErrorKind::Io(error) => format!(
+                "cannot access {path}: {error}. Check permissions and free disk space, then retry."
+            ),
+        }
+    }
+}
+
+impl fmt::Display for LeaseSnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for LeaseSnapshotError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            SnapshotErrorKind::Document(error) => Some(error),
+            SnapshotErrorKind::Journal(error) => Some(error),
+            SnapshotErrorKind::Io(error) => Some(error),
+            SnapshotErrorKind::Pending | SnapshotErrorKind::TooLarge { .. } => None,
+        }
+    }
+}
+
+/// Read a snapshot from the caller's directory of ordinary state files without taking a lock.
+/// A transaction created and cleared between the two journal checks can go unobserved.
+pub fn read_lease_snapshot(state_dir: &Path) -> Result<LeaseSnapshot, LeaseSnapshotError> {
+    read_snapshot_with(state_dir, read_bounded)
+}
+
+fn read_snapshot_with(
+    state_dir: &Path,
+    mut read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
+) -> Result<LeaseSnapshot, LeaseSnapshotError> {
+    let journal = state_dir.join("transaction.json");
+    check_journal(&journal, read(&journal, JOURNAL_LIMIT)?.as_deref())?;
+
+    let leases = state_dir.join("leases.json");
+    let raw = read(&leases, DOCUMENT_LIMIT)?;
+    read_lease_document(raw.as_deref())
+        .map_err(|error| LeaseSnapshotError::at(&leases, SnapshotErrorKind::Document(error)))?;
+
+    check_journal(&journal, read(&journal, JOURNAL_LIMIT)?.as_deref())?;
+    Ok(LeaseSnapshot { raw })
+}
+
+fn check_journal(path: &Path, raw: Option<&[u8]>) -> Result<(), LeaseSnapshotError> {
+    let journal = read_lease_journal(raw)
+        .map_err(|error| LeaseSnapshotError::at(path, SnapshotErrorKind::Journal(error)))?;
+    if journal.is_some() {
+        return Err(LeaseSnapshotError::at(path, SnapshotErrorKind::Pending));
+    }
+    Ok(())
+}
+
+fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        // Match CPython's binary open through the Windows C runtime.
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    read_bounded_with(
+        path,
+        limit,
+        || fs::metadata(path).map(|metadata| metadata.len()),
+        || options.open(path),
+    )
+}
+
+fn read_bounded_with<R: Read>(
+    path: &Path,
+    limit: usize,
+    size: impl FnOnce() -> io::Result<u64>,
+    mut open: impl FnMut() -> io::Result<R>,
+) -> Result<Option<Vec<u8>>, LeaseSnapshotError> {
+    let at_path = |kind| LeaseSnapshotError::at(path, kind);
+    match size() {
+        Ok(size) if size > limit as u64 => {
+            return Err(at_path(SnapshotErrorKind::TooLarge { limit }));
+        }
+        Ok(_) => {}
+        // A file absent at stat may exist when opened. Only the read decides absence.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(at_path(SnapshotErrorKind::Io(error))),
+    }
+
+    let read = retry_permission(RETRY_FOR, || {
+        let mut bytes = Vec::new();
+        open()?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+    match read {
+        Ok(bytes) if bytes.len() > limit => Err(at_path(SnapshotErrorKind::TooLarge { limit })),
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(at_path(SnapshotErrorKind::Io(error))),
+    }
+}
+
+fn retry_permission<T>(
+    window: Duration,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let deadline = Instant::now() + window;
+    loop {
+        match operation() {
+            Err(error) if retryable_permission(&error) && Instant::now() < deadline => {
+                std::thread::sleep(RETRY_SLEEP);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn retryable_permission(error: &io::Error) -> bool {
+    // Win32 sharing and byte-range lock violations are permission failures in CPython.
+    error.kind() == io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+#[cfg(test)]
+mod tests;
