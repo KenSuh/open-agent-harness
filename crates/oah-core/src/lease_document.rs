@@ -8,6 +8,7 @@ mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
 pub use snapshot::{LeaseSnapshot, LeaseSnapshotError, read_lease_snapshot};
+pub use timestamp::{LeaseExpiryError, lease_expired};
 
 use std::borrow::Cow;
 use std::collections::HashSet;
