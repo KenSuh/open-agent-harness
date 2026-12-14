@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
+    convert::Infallible,
     io,
     rc::Rc,
 };
@@ -14,28 +15,54 @@ pub(super) struct VerifiedRow<'row> {
     pub(super) text: Rc<str>,
 }
 
-/// A production caller must validate manifest provenance and bound reads to canonical IDs in the verified generation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum VerifyError<E> {
+    Read(E),
+    InvalidObjectFormat,
+    OidMismatch,
+}
+
+/// Released Python fixture semantics only. An I/O error supplies empty bytes,
+/// and later aliases of a path reuse the first hit unconditionally.
 pub(super) fn verify_notes<'row>(
     resolved: &'row ResolvedResults<'_, '_>,
     mut read_bytes: impl FnMut(&str) -> io::Result<Vec<u8>>,
 ) -> Result<Vec<VerifiedRow<'row>>, GbrainResultError> {
+    verify_with(
+        resolved,
+        |id| Ok::<_, Infallible>(read_bytes(id).unwrap_or_default()),
+        |_, _| Ok(()),
+    )
+    .map_err(|_| GbrainResultError::InvalidManifest)
+}
+
+pub(super) fn verify_with<'row, E>(
+    resolved: &'row ResolvedResults<'_, '_>,
+    mut read_bytes: impl FnMut(&str) -> Result<Vec<u8>, E>,
+    check_reuse: impl Fn(&ResolvedRow<'_, '_>, Option<&str>) -> Result<(), VerifyError<E>>,
+) -> Result<Vec<VerifiedRow<'row>>, VerifyError<E>> {
     let mut notes = HashMap::new();
     let mut verified = Vec::with_capacity(resolved.rows.len());
     for row in &resolved.rows {
         let text = match notes.entry(row.path) {
-            Entry::Occupied(note) => Rc::clone(note.get()),
+            Entry::Occupied(note) => {
+                let (oid, text) = note.get();
+                check_reuse(row, *oid)?;
+                Rc::clone(text)
+            }
             Entry::Vacant(note) => {
-                // The released reader treats an I/O error as empty bytes, which still need a matching blob OID.
-                let bytes = read_bytes(row.id).unwrap_or_default();
+                let bytes = read_bytes(row.id).map_err(VerifyError::Read)?;
                 let oid = match resolved.object_format {
                     Some("sha1") => blob_oid::<Sha1>(&bytes),
                     Some("sha256") => blob_oid::<Sha256>(&bytes),
-                    _ => return Err(GbrainResultError::InvalidManifest),
+                    _ => return Err(VerifyError::InvalidObjectFormat),
                 };
                 if row.oid != Some(oid.as_str()) {
-                    return Err(GbrainResultError::InvalidManifest);
+                    return Err(VerifyError::OidMismatch);
                 }
-                Rc::clone(note.insert(Rc::from(String::from_utf8_lossy(&bytes).as_ref())))
+                let text = Rc::from(String::from_utf8_lossy(&bytes).as_ref());
+                note.insert((row.oid, Rc::clone(&text)));
+                text
             }
         };
         verified.push(VerifiedRow { row, text });
