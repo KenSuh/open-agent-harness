@@ -104,6 +104,38 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
 }
 
 #[test]
+fn update_reviewed_requires_both_ids_and_a_supported_project_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let options = [
+        ["--agent", "codex"],
+        ["--installed-review-id", "installed"],
+        ["--review-id", "new"],
+    ];
+    let args = ["skills", "update-reviewed"];
+    for omitted in 0..options.len() {
+        let mut command = Vec::from(args);
+        for (index, pair) in options.iter().enumerate() {
+            if omitted != index {
+                command.extend(pair);
+            }
+        }
+        assert_eq!(oah(home.path(), &command).status.code(), Some(2));
+    }
+    let mut full = Vec::from(args);
+    full.extend(options.into_iter().flatten());
+    for flag in ["--user", "--global"] {
+        let mut unsupported = full.clone();
+        unsupported.push(flag);
+        assert_eq!(oah(home.path(), &unsupported).status.code(), Some(2));
+    }
+    full[3] = "gemini";
+    let refused = oah(home.path(), &full);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(text(&refused.stderr).contains("possible values: claude, codex"));
+    assert!(!home.path().join("oah").exists());
+}
+
+#[test]
 fn check_update_refuses_a_local_copy_without_creating_state() {
     let home = tempfile::tempdir().expect("home");
     let folder = home.path().join(".agents/skills/local");
@@ -359,6 +391,7 @@ mod install_reviewed {
     const SUPPORT: &str = "Reference notes.\r\n";
     const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const COMMIT_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
     struct Project {
         dir: tempfile::TempDir,
@@ -391,11 +424,12 @@ mod install_reviewed {
         }
 
         fn review(&self, commit: &str, body: &str, warned: bool) -> ReviewOutcomeDto {
-            self.review_with_project(commit, body, warned, None)
+            self.review_from(REPO, commit, body, warned, None)
         }
 
-        fn review_with_project(
+        fn review_from(
             &self,
+            repo: &str,
             commit: &str,
             body: &str,
             warned: bool,
@@ -405,7 +439,7 @@ mod install_reviewed {
                 "../../../conformance/v0.4.0/review/record-mit-reviewed/input.json"
             ))
             .unwrap();
-            let mut recorded = Recorded::new(REPO, commit)
+            let mut recorded = Recorded::new(repo, commit)
                 .file(
                     "LICENSE",
                     fixture["upstream"]["files"]["LICENSE"].as_str().unwrap(),
@@ -431,7 +465,7 @@ mod install_reviewed {
                 &ctx,
                 ReviewReq {
                     spec: ReviewSpecDto {
-                        repo: REPO.into(),
+                        repo: repo.into(),
                         path: SOURCE.into(),
                         reference: None,
                     },
@@ -444,7 +478,7 @@ mod install_reviewed {
 
         fn set_project_license(&self, license: &str) {
             let config = self.project.join(".oah");
-            fs::create_dir(&config).unwrap();
+            fs::create_dir_all(&config).unwrap();
             fs::write(
                 config.join("config.toml"),
                 format!("[skills.review]\nlicense_allow = ['{license}']\n"),
@@ -465,6 +499,13 @@ mod install_reviewed {
             self.run(from, &args)
         }
 
+        fn update(&self, installed: &str, review: &str, agent: &str, flags: &[&str]) -> Output {
+            let mut args = Vec::from(update_args(installed, review, agent));
+            args.push("--json");
+            args.extend(flags);
+            self.run(&self.project, &args)
+        }
+
         fn assert_refused(&self, from: &Path, id: &str, flags: &[&str], code: &str) -> Value {
             let before = tree(self.dir.path());
             let result = shown(self.install(from, id, "claude", flags), 1);
@@ -472,6 +513,19 @@ mod install_reviewed {
             assert_eq!(tree(self.dir.path()), before, "{code} changed the fixture");
             result["error"].clone()
         }
+    }
+
+    fn update_args<'a>(installed: &'a str, review: &'a str, agent: &'a str) -> [&'a str; 8] {
+        [
+            "skills",
+            "update-reviewed",
+            "--agent",
+            agent,
+            "--installed-review-id",
+            installed,
+            "--review-id",
+            review,
+        ]
     }
 
     fn shown(output: Output, code: i32) -> Value {
@@ -582,6 +636,154 @@ mod install_reviewed {
             &["--yes"],
             "OAH_SKILL_HOME_SCOPE",
         );
+    }
+
+    #[test]
+    fn update_publishes_the_reviewed_bytes_and_repeats_without_writes() {
+        let fixture = Project::new();
+        let installed = fixture.review(COMMIT_A, BODY, false).record.id;
+        let reviewed = fixture.review(COMMIT_B, REVISED_BODY, true);
+        assert_eq!(reviewed.gate.result, "warn");
+        let new = reviewed.record.id;
+        let home = tree(&fixture.home);
+        for (agent, dir) in [("claude", ".claude"), ("codex", ".agents")] {
+            shown(
+                fixture.install(&fixture.project, &installed, agent, &["--yes"]),
+                0,
+            );
+            let before = tree(fixture.dir.path());
+            for (flags, code) in [
+                (["--yes"], "OAH_SKILL_APPROVAL_REQUIRED"),
+                (["--acknowledge-warnings"], "OAH_SKILLS_CONSENT_REQUIRED"),
+            ] {
+                let refusal = shown(fixture.update(&installed, &new, agent, &flags), 1);
+                assert_eq!(refusal["error"]["code"], code, "{refusal}");
+                assert_eq!(tree(fixture.dir.path()), before);
+            }
+            let approved = ["--yes", "--acknowledge-warnings"];
+            assert_eq!(
+                shown(fixture.update(&installed, &new, agent, &approved), 0),
+                json!({"status": "updated", "review_id": new})
+            );
+            let destination = fixture.project.join(dir).join("skills/tidy");
+            for (file, contents) in [
+                ("SKILL.md", REVISED_BODY),
+                ("notes/source.txt", SUPPORT),
+                ("scripts/note.sh", "# fixture only\n"),
+            ] {
+                assert_eq!(
+                    fs::read(destination.join(file)).unwrap(),
+                    contents.as_bytes()
+                );
+            }
+            let after = tree(fixture.dir.path());
+            assert_eq!(
+                shown(fixture.update(&installed, &new, agent, &approved), 0),
+                json!({"status": "unchanged", "review_id": new})
+            );
+            assert_eq!(tree(fixture.dir.path()), after);
+        }
+        assert_eq!(tree(&fixture.home), home);
+    }
+
+    #[test]
+    fn update_refuses_stale_and_foreign_reviews_unmanaged_destinations_and_blocks() {
+        let fixture = Project::new();
+        let older = fixture.review(COMMIT_A, BODY, false).record.id;
+        let installed = fixture.review(COMMIT_B, BODY, false).record.id;
+        let new = fixture.review(COMMIT_C, REVISED_BODY, false).record.id;
+        let foreign = fixture
+            .review_from("elsewhere/skills", COMMIT_C, REVISED_BODY, false, None)
+            .record
+            .id;
+        let unmanaged = fixture.project.join(".agents/skills/tidy");
+        fs::create_dir_all(&unmanaged).unwrap();
+        fs::write(unmanaged.join("SKILL.md"), BODY).unwrap();
+        shown(
+            fixture.install(&fixture.project, &installed, "claude", &["--yes"]),
+            0,
+        );
+        let approved = ["--yes", "--acknowledge-warnings"];
+        let assert_refusal = |expected: &str, target: &str, agent: &str, code: &str| {
+            let before = tree(fixture.dir.path());
+            let refusal = shown(fixture.update(expected, target, agent, &approved), 1);
+            assert_eq!(refusal["error"]["code"], code, "{refusal}");
+            assert_eq!(tree(fixture.dir.path()), before);
+        };
+        assert_refusal(&older, &new, "claude", "OAH_SKILL_REVISION_STALE");
+        assert_refusal(&installed, &foreign, "claude", "OAH_SKILL_SOURCE_MISMATCH");
+        assert_refusal(&installed, &new, "codex", "OAH_SKILL_DESTINATION_OCCUPIED");
+        let mut args = Vec::from(update_args(&installed, &new, "claude"));
+        args.extend(["--json", "--yes"]);
+        let before = tree(fixture.dir.path());
+        let refusal = shown(fixture.run(&fixture.home, &args), 1);
+        assert_eq!(refusal["error"]["code"], "OAH_SKILL_HOME_SCOPE");
+        assert_eq!(tree(fixture.dir.path()), before);
+        assert_eq!(
+            shown(fixture.update(&installed, &new, "claude", &approved), 0)["status"],
+            "updated"
+        );
+        assert_refusal(&older, &new, "claude", "OAH_SKILL_REVISION_STALE");
+        fixture.set_project_license("Apache-2.0");
+        assert_refusal(&new, &installed, "claude", "OAH_SKILL_INSTALL_BLOCKED");
+    }
+
+    #[test]
+    fn update_refuses_an_edit_during_consent_and_accepts_a_fresh_confirmation() {
+        let fixture = Project::new();
+        let installed = fixture.review(COMMIT_A, BODY, false).record.id;
+        let new = fixture.review(COMMIT_B, REVISED_BODY, false).record.id;
+        shown(
+            fixture.install(&fixture.project, &installed, "claude", &["--yes"]),
+            0,
+        );
+        let skill = fixture.project.join(".claude/skills/tidy/SKILL.md");
+        for (answer, edit, code, message) in [
+            ("n\n", false, 1, "OAH_SKILLS_DECLINED"),
+            ("y\n", true, 1, "OAH_SKILL_ACQUISITION_CHANGED"),
+            ("y\n", false, 0, "OAH_SKILL_UPDATE updated"),
+        ] {
+            let mut child = Command::new("/usr/bin/script")
+                .args(["-q", "/dev/null", OAH_BIN])
+                .args(update_args(&installed, &new, "claude"))
+                .env_clear()
+                .env("HOME", &fixture.home)
+                .env("OAH_HOME", fixture.home.join("oah"))
+                .env("PATH", &fixture.bin)
+                .current_dir(&fixture.project)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut prompt = Vec::new();
+            output.read_until(b']', &mut prompt).unwrap();
+            let prompt = text(&prompt);
+            assert!(
+                prompt.contains(&format!(
+                    ".claude/skills/tidy from review {installed} to {new}? [y/N]"
+                )),
+                "{prompt}"
+            );
+            if edit {
+                fs::write(&skill, "local notes\n").unwrap();
+            }
+            let before = tree(fixture.dir.path());
+            input.write_all(answer.as_bytes()).unwrap();
+            let mut result = String::new();
+            output.read_to_string(&mut result).unwrap();
+            assert_eq!(child.wait().unwrap().code(), Some(code), "{result}");
+            assert!(result.contains(message), "{result}");
+            if code != 0 {
+                assert_eq!(tree(fixture.dir.path()), before);
+            }
+            if edit {
+                assert_eq!(fs::read(&skill).unwrap(), b"local notes\n");
+                fs::write(&skill, BODY).unwrap();
+            }
+        }
+        assert_eq!(fs::read(skill).unwrap(), REVISED_BODY.as_bytes());
     }
 
     #[test]
@@ -763,7 +965,7 @@ mod install_reviewed {
         let user = fixture.review(COMMIT_A, BODY, false).record;
         fixture.set_project_license("MIT");
         let project = fixture
-            .review_with_project(COMMIT_A, BODY, false, Some(&fixture.project))
+            .review_from(REPO, COMMIT_A, BODY, false, Some(&fixture.project))
             .record;
         assert_ne!(user.id, project.id);
         let refusal = fixture.assert_refused(

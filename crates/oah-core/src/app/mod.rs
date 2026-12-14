@@ -69,7 +69,10 @@ pub use review::{
     review_key,
 };
 pub use settings::{settings_get, settings_set};
-pub use skill_apply::{apply_project_skill, apply_user_skill, skill_destinations};
+pub use skill_apply::{
+    ProjectSkillUpdateTarget, apply_project_skill, apply_user_skill, project_skill_update_target,
+    skill_destinations,
+};
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 pub use starter_skills::{
     InstallStarterSkillsReq, StarterSkillGroup, install_starter_skills, starter_skills_status,

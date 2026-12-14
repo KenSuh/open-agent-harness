@@ -7,7 +7,7 @@ use crate::dto::{
 use crate::error::{Error, ProjectSkillError, UserSkillError};
 use crate::fsx::skill_publish::{
     Acquisition, Engine, ProjectRoot, PublishError, PublishStatus, ReviewBinding, SkillLeaf,
-    UserRoot,
+    UpdatePreview, UserRoot,
 };
 use crate::paths;
 use crate::review::delivery::{
@@ -101,46 +101,9 @@ pub fn apply_project_skill(
         )
     };
 
-    let config = ProjectConfig::read(&project.config_file())?;
-    let allow = license_allow(&config.effective().skills.license_allow);
-    let store = Store::new(&paths::user_state_dir(ctx.env)?);
-    let payload = authorize(
-        &store,
-        &allow,
-        agent_id(req.engine),
-        ReviewApproval {
-            review_id: &req.review_id,
-            acknowledge_warnings: req.acknowledge_warnings,
-        },
-    )
-    .map_err(|error| {
-        delivery_refusal(
-            error,
-            &store,
-            &req.review_id,
-            &allow,
-            ProjectSkillError::LicensePolicy,
-        )
-    })?;
+    let (payload, previous) = project_review(ctx, &project, req)?;
     let leaf = SkillLeaf::new(payload.name())?;
-    let binding = ReviewBinding {
-        repo: payload.source().repo().to_owned(),
-        path: payload.source().path().to_owned(),
-        review_id: payload.review().id.clone(),
-        snapshot_id: payload.snapshot().id.clone(),
-    };
-
-    let previous = req
-        .expected_review_id
-        .as_deref()
-        .map(|id| stored_binding(&store, id, payload.name()))
-        .transpose()?;
-    if previous
-        .as_ref()
-        .is_some_and(|previous| previous.repo != binding.repo || previous.path != binding.path)
-    {
-        return Err(PublishError::SourceMismatch.into());
-    }
+    let binding = binding_of(&payload);
     let files = payload
         .files()
         .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
@@ -192,6 +155,85 @@ pub fn apply_project_skill(
     };
     drop(slot);
     Ok(ApplyProjectSkillDto { status, review_id })
+}
+
+fn project_review(
+    ctx: &Ctx<'_>,
+    project: &paths::Project,
+    req: &ApplyProjectSkillReq,
+) -> Result<(ReviewedSkillPayload, Option<ReviewBinding>), Error> {
+    let config = ProjectConfig::read(&project.config_file())?;
+    let allow = license_allow(&config.effective().skills.license_allow);
+    let store = Store::new(&paths::user_state_dir(ctx.env)?);
+    let payload = authorize(
+        &store,
+        &allow,
+        agent_id(req.engine),
+        ReviewApproval {
+            review_id: &req.review_id,
+            acknowledge_warnings: req.acknowledge_warnings,
+        },
+    )
+    .map_err(|error| {
+        delivery_refusal(
+            error,
+            &store,
+            &req.review_id,
+            &allow,
+            ProjectSkillError::LicensePolicy,
+        )
+    })?;
+    let previous = req
+        .expected_review_id
+        .as_deref()
+        .map(|id| stored_binding(&store, id, payload.name()))
+        .transpose()?;
+    if previous.as_ref().is_some_and(|previous| {
+        previous.repo != payload.source().repo() || previous.path != payload.source().path()
+    }) {
+        return Err(PublishError::SourceMismatch.into());
+    }
+    Ok((payload, previous))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectSkillUpdateTarget {
+    pub path: String,
+    selection: u64,
+    preview: UpdatePreview,
+}
+
+pub fn project_skill_update_target(
+    ctx: &Ctx<'_>,
+    req: &ApplyProjectSkillReq,
+) -> Result<ProjectSkillUpdateTarget, Error> {
+    ctx.cancel.check()?;
+    let slot = lock(&ctx.session.project);
+    let held = slot.held.as_ref().ok_or(ProjectSkillError::NoProject)?;
+    if held.opened.id != req.project {
+        return Err(ProjectSkillError::ProjectChanged.into());
+    }
+    let root = held.skill_root.as_ref().map_err(Clone::clone)?;
+    let project = &held.opened.project;
+    let (payload, previous) = project_review(ctx, project, req)?;
+    let previous = previous.ok_or(PublishError::StaleRevision)?;
+    let leaf = SkillLeaf::new(payload.name())?;
+    let files = payload
+        .files()
+        .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+        .collect();
+    let preview =
+        root.preview_update(req.engine, &leaf, &previous, &binding_of(&payload), &files)?;
+    let folder = project
+        .root
+        .join(engine_folder(req.engine))
+        .join("skills")
+        .join(payload.name());
+    Ok(ProjectSkillUpdateTarget {
+        path: display_path(ctx.env, &folder),
+        selection: held.stamp.selection,
+        preview,
+    })
 }
 
 /// The folder under a root that holds an engine's native `skills` folder: Claude Code reads `.claude/skills` and

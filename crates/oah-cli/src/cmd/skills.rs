@@ -30,7 +30,7 @@ Use the absolute path to your OAH source checkout or unpacked source archive.";
 
 pub fn command() -> Command {
     Command::new("skills")
-        .about("List, review or install skills, or check an installed review for updates")
+        .about("List and review skills, check for updates, or apply stored reviews")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -129,6 +129,49 @@ pub fn command() -> Command {
                         .help("Print the install result as JSON"),
                 ),
         )
+        .subcommand(
+            Command::new("update-reviewed")
+                .about("Update a managed project skill to an exact stored review")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_parser(["claude", "codex"])
+                        .required(true)
+                        .help("The agent whose project skill to update"),
+                )
+                .arg(
+                    Arg::new("installed-review-id")
+                        .long("installed-review-id")
+                        .value_name("ID")
+                        .required(true)
+                        .help("The installed managed review ID shown by oah skills list --json"),
+                )
+                .arg(
+                    Arg::new("review-id")
+                        .long("review-id")
+                        .value_name("ID")
+                        .required(true)
+                        .help("The new stored review ID shown by oah skills review"),
+                )
+                .arg(
+                    Arg::new("yes")
+                        .long("yes")
+                        .action(ArgAction::SetTrue)
+                        .help("Confirm the update without a prompt"),
+                )
+                .arg(
+                    Arg::new("acknowledge-warnings")
+                        .long("acknowledge-warnings")
+                        .action(ArgAction::SetTrue)
+                        .help("Acknowledge the warnings shown by oah skills review"),
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print the update result as JSON"),
+                ),
+        )
 }
 
 /// What a command printed and its exit code.
@@ -164,6 +207,7 @@ pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
         Some(("review", review)) => review_skill(session, review),
         Some(("check-update", check)) => check_update(session, check),
         Some(("install-reviewed", install)) => install_reviewed(session, install),
+        Some(("update-reviewed", update)) => update_reviewed(session, update),
         _ => Printed {
             code: USAGE,
             stdout: String::new(),
@@ -222,14 +266,19 @@ fn installed_summary(skills: &[InstalledSkillDto]) -> String {
     shown
 }
 
-fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
-    let json = matches.get_flag("json");
+fn reviewed_agent(matches: &ArgMatches) -> (&str, Engine) {
     let agent = matches.get_one::<String>("agent").expect("required agent");
     let engine = match agent.as_str() {
         "claude" => Engine::Claude,
         "codex" => Engine::Codex,
         _ => unreachable!("the parser restricts the agent"),
     };
+    (agent, engine)
+}
+
+fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
+    let (agent, engine) = reviewed_agent(matches);
     let review = SkillDestinationsReq {
         review_id: matches
             .get_one::<String>("review-id")
@@ -263,7 +312,7 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
             terminal_text(&review.review_id),
             terminal_text(&path),
         );
-        if let Err(error) = confirm_install(&action) {
+        if let Err(error) = confirm_apply(&action) {
             return failed_dto(REFUSED, &error, json);
         }
         match destination() {
@@ -301,13 +350,9 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
             stdout: if json {
                 format!("{:#}\n", serde_json::json!(result))
             } else {
-                let status = match result.status {
-                    ApplyProjectSkillStatus::Installed => "installed",
-                    ApplyProjectSkillStatus::Updated => "updated",
-                    ApplyProjectSkillStatus::Unchanged => "unchanged",
-                };
                 format!(
-                    "OAH_SKILL_INSTALL {status} {} ({agent}, {scope_name})  {}\n",
+                    "OAH_SKILL_INSTALL {} {} ({agent}, {scope_name})  {}\n",
+                    apply_status(result.status),
                     terminal_text(&result.review_id),
                     terminal_text(&path),
                 )
@@ -315,6 +360,76 @@ fn install_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
             stderr: String::new(),
         },
         Err(error) => failed(session, &error, json),
+    }
+}
+
+fn update_reviewed(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
+    let (agent, engine) = reviewed_agent(matches);
+    let installed_id = matches
+        .get_one::<String>("installed-review-id")
+        .expect("required installed review ID");
+    let review_id = matches
+        .get_one::<String>("review-id")
+        .expect("required review ID");
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let project = match app::project_open(&ctx, ctx.env.cwd()) {
+        Ok(project) => project.id,
+        Err(error) => return failed(session, &error, json),
+    };
+    let request = ApplyProjectSkillReq {
+        project,
+        engine,
+        review_id: review_id.clone(),
+        expected_review_id: Some(installed_id.clone()),
+        acknowledge_warnings: matches.get_flag("acknowledge-warnings"),
+    };
+    let target = match app::project_skill_update_target(&ctx, &request) {
+        Ok(target) => target,
+        Err(error) => return failed(session, &error, json),
+    };
+    if !matches.get_flag("yes") {
+        let action = format!(
+            "Update {agent} project skill at {} from review {} to {}?",
+            terminal_text(&target.path),
+            terminal_text(installed_id),
+            terminal_text(review_id),
+        );
+        if let Err(error) = confirm_apply(&action) {
+            return failed_dto(REFUSED, &error, json);
+        }
+        match app::project_skill_update_target(&ctx, &request) {
+            Ok(current) if current == target => {}
+            Ok(_) => return failed(session, &PublishError::Changed.into(), json),
+            Err(error) => return failed(session, &error, json),
+        }
+    }
+
+    match app::apply_project_skill(&ctx, &request) {
+        Ok(result) => Printed {
+            code: 0,
+            stdout: if json {
+                format!("{:#}\n", serde_json::json!(result))
+            } else {
+                format!(
+                    "OAH_SKILL_UPDATE {} {} ({agent}, project)  {}\n",
+                    apply_status(result.status),
+                    terminal_text(&result.review_id),
+                    terminal_text(&target.path),
+                )
+            },
+            stderr: String::new(),
+        },
+        Err(error) => failed(session, &error, json),
+    }
+}
+
+fn apply_status(status: ApplyProjectSkillStatus) -> &'static str {
+    match status {
+        ApplyProjectSkillStatus::Installed => "installed",
+        ApplyProjectSkillStatus::Updated => "updated",
+        ApplyProjectSkillStatus::Unchanged => "unchanged",
     }
 }
 
@@ -359,7 +474,7 @@ fn destination_changed(scope: SkillScopeDto) -> Error {
     }
 }
 
-fn confirm_install(action: &str) -> Result<(), ErrorDto> {
+fn confirm_apply(action: &str) -> Result<(), ErrorDto> {
     let stdin = io::stdin();
     let (code, message) = if stdin.is_terminal() {
         let mut answer = String::new();

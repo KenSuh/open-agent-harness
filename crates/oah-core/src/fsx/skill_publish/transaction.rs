@@ -261,12 +261,13 @@ struct Generation {
     phase: Phase,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Backup {
     Previous,
     Pruning,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Phase {
     Pending {
         parked: bool,
@@ -494,6 +495,84 @@ pub(super) fn installed(
     } else {
         result
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdatePreview {
+    receipt: String,
+    phase: Phase,
+}
+
+pub(super) fn preview_project_update(
+    root: &Dir,
+    engine: Engine,
+    leaf: &SkillLeaf,
+    previous: &ReviewBinding,
+    binding: &ReviewBinding,
+    files: &Payload,
+) -> Result<UpdatePreview> {
+    let missing = || {
+        Err(if occupied(root, engine, leaf)? {
+            PublishError::Occupied
+        } else {
+            PublishError::StaleRevision
+        })
+    };
+    let Some(state) = below(root, &PROJECT_STATE, false)? else {
+        return missing();
+    };
+    let Some(scope) = Scope::open(root, &state, engine, leaf, false)? else {
+        return missing();
+    };
+    let Some(generation) = scope.latest()? else {
+        return missing();
+    };
+    let record = &generation.record;
+    let repeat = record.next.matches(binding, files)
+        && record.previous.as_ref().map(|old| &old.binding) == Some(previous);
+    let check_base = |current: &Acquisition| {
+        authorize_update(current, binding, Some(&previous.review_id))?;
+        if current.binding != *previous {
+            return Err(PublishError::InvalidReceipt);
+        }
+        Ok(())
+    };
+    let live = || scope.live_tree()?.ok_or(PublishError::Changed);
+    match generation.phase {
+        Phase::Pending { parked: true } => {
+            if !repeat {
+                return Err(generation.recovery(PublishError::Pending));
+            }
+            if scope.live.contains(&scope.target.leaf)? {
+                return Err(generation.recovery(PublishError::Occupied));
+            }
+            let old = record
+                .previous
+                .as_ref()
+                .ok_or(PublishError::InvalidReceipt)?;
+            old.verify(&generation.dir.child("previous")?)?;
+            record.next.verify(&generation.dir.child("next")?)?;
+        }
+        Phase::Pending { parked: false } => {
+            let old = record.previous.as_ref().ok_or(PublishError::Pending)?;
+            old.verify(&live()?)?;
+            check_base(old)?;
+            record.next.verify(&generation.dir.child("next")?)?;
+        }
+        Phase::Unstaged { published, .. } => {
+            record.next.verify(&live()?)?;
+            if !repeat {
+                if !published {
+                    return Err(generation.recovery(PublishError::Pending));
+                }
+                check_base(&record.next)?;
+            }
+        }
+    }
+    Ok(UpdatePreview {
+        receipt: generation.marker,
+        phase: generation.phase,
+    })
 }
 
 /// Whether anything holds the live name of `leaf` now, without following a link. Advisory: a write checks the
@@ -802,6 +881,28 @@ mod tests {
                 .unwrap()
         };
         assert!(!f.live().exists());
+        let preview = |previous, next| {
+            f.root.preview_update(
+                Engine::Codex,
+                &f.leaf,
+                &binding(previous),
+                &binding(next),
+                &files(next),
+            )
+        };
+        let approved = preview(1, 2).unwrap();
+        assert!(matches!(
+            preview(2, 2),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Pending)
+        ));
+        assert!(matches!(
+            preview(1, 3),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Pending)
+        ));
+        assert!(matches!(
+            f.root.preview_update(Engine::Codex, &f.leaf, &binding(1), &binding(2), &files(3)),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Pending)
+        ));
         assert!(matches!(
             f.apply(3, Some(&binding(1).review_id)),
             Err(PublishError::Recovery { .. })
@@ -812,6 +913,10 @@ mod tests {
         ));
         fs::create_dir(f.live()).unwrap();
         fs::write(f.live().join("keep"), b"intervening directory").unwrap();
+        assert!(matches!(
+            preview(1, 2),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Occupied)
+        ));
         let reopened = super::super::ProjectRoot::open(&f.path, &f.home).unwrap();
         let retry = || {
             reopened.apply(
@@ -837,7 +942,9 @@ mod tests {
         );
         assert!(f.apply(3, Some(&binding(1).review_id)).is_err());
         fs::rename(f.live(), f.path.join("user-kept")).unwrap();
+        assert_eq!(preview(1, 2).unwrap(), approved);
         assert_eq!(retry().unwrap(), PublishStatus::Updated);
+        assert_ne!(preview(1, 2).unwrap(), approved);
         assert_eq!(
             fs::read(f.live().join("references/nested/note.txt")).unwrap(),
             [2, 0, 255]
@@ -1108,8 +1215,27 @@ mod tests {
         };
         let live = f.root.installed(Engine::Codex, &f.leaf).unwrap().unwrap();
         assert_eq!(live.binding, binding(2));
+        let preview = |previous, next| {
+            f.root.preview_update(
+                Engine::Codex,
+                &f.leaf,
+                &binding(previous),
+                &binding(next),
+                &files(next),
+            )
+        };
+        let interrupted = preview(1, 2).unwrap();
+        assert!(matches!(
+            preview(2, 2),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Pending)
+        ));
+        assert!(matches!(
+            preview(2, 3),
+            Err(PublishError::Recovery { cause, .. }) if matches!(*cause, PublishError::Pending)
+        ));
         let saved = f.path.join("saved-live");
         fs::rename(f.live(), &saved).unwrap();
+        assert!(matches!(preview(1, 2), Err(PublishError::Changed)));
         assert!(matches!(
             f.apply(3, None),
             Err(PublishError::Recovery { path, .. }) if path == prior
@@ -1123,6 +1249,7 @@ mod tests {
             f.apply(2, Some(&binding(1).review_id)).unwrap(),
             PublishStatus::Unchanged
         );
+        assert_ne!(preview(1, 2).unwrap(), interrupted);
         fs::remove_dir_all(f.live()).unwrap();
         assert_eq!(f.apply(3, None).unwrap(), PublishStatus::Installed);
         assert_eq!(

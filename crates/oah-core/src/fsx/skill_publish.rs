@@ -38,6 +38,11 @@ mod os;
 mod tests;
 #[cfg(any(target_os = "macos", windows))]
 mod transaction;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use transaction::UpdatePreview;
+#[cfg(not(any(target_os = "macos", windows)))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdatePreview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -245,6 +250,19 @@ impl ProjectRoot {
         self.with_project(|dir| transaction::occupied(dir, engine, leaf))
     }
 
+    pub(crate) fn preview_update(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        previous: &ReviewBinding,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
+        self.with_project(|dir| {
+            transaction::preview_project_update(dir, engine, leaf, previous, binding, files)
+        })
+    }
+
     /// With no expected revision, installs into a vacant location or verifies an exact duplicate.
     /// An update requires the previously installed review ID and the same source. Identical files keep
     /// the existing acquisition and review ID. A retry after publication may supply the original expected revision.
@@ -409,6 +427,16 @@ impl ProjectRoot {
         Err(PublishError::Unsupported)
     }
     pub fn installed(&self, _: Engine, _: &SkillLeaf) -> Result<Option<Acquisition>, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_update(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub fn apply(
