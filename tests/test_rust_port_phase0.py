@@ -237,14 +237,22 @@ Path("pids.json").write_text(json.dumps(pids))
             parent = Path(directory)
             work = parent / "work"
             work.mkdir()
-            for name in (".git", ".oah", ".cargo"):
-                with self.subTest(marker=name):
-                    marker = parent / name
-                    marker.symlink_to("missing")
-                    with self.assertRaisesRegex(phase.Refused, "^scratch has a configured ancestor$"):
-                        phase.require_clean_ancestors(work)
-                    marker.unlink()
-            phase.require_clean_ancestors(work)
+            lstat = Path.lstat
+
+            def lstat_in_fixture(path: Path) -> os.stat_result:
+                if not path.is_relative_to(parent):
+                    raise FileNotFoundError(path)
+                return lstat(path)
+
+            with patch.object(Path, "lstat", lstat_in_fixture):
+                for name in (".git", ".oah", ".cargo"):
+                    with self.subTest(marker=name):
+                        marker = parent / name
+                        marker.symlink_to("missing")
+                        with self.assertRaisesRegex(phase.Refused, "^scratch has a configured ancestor$"):
+                            phase.require_clean_ancestors(work)
+                        marker.unlink()
+                phase.require_clean_ancestors(work)
 
     def test_recordings_refuse_links_before_opening_recording_data(self):
         for location in ("unit/.rust-anything/driver.py", "app/rust", "app/rust/app-cases/case.stdout",
