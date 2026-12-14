@@ -4,6 +4,12 @@
 
 [README and current downloads](../README.md) · [Full release index on GitHub Releases](https://github.com/KenSuh/open-agent-harness/releases)
 
+## Desktop setup and Bridge diagnostics in v1.7.13
+
+- Install starter skills from **Home** for Claude Code or Codex. Install the Orca skills separately when you need them.
+- Choose a signed-in Claude Code or supported Codex install when integrating existing documents into the wiki.
+- **Bridge on Gemini** guides Chrome connection setup and shows permission and worker diagnostics. [Full v1.7.13 release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.13)
+
 ## Wiki and database maps in v1.7.12
 
 - Open the **Wiki graph** and **Database map** in separate windows from the project header. Search notes and SQL relationships and inspect the evidence behind a connection.

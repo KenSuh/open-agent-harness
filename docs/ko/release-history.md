@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.7.13 데스크톱 초기 설정과 Bridge 진단
+
+- **시작** 화면에서 Claude Code나 Codex에 기본 스킬을 설치할 수 있습니다. Orca 관련 스킬은 필요할 때 개별 설치합니다.
+- 기존 문서를 위키에 통합할 때 로그인한 Claude Code 또는 지원되는 Codex를 선택할 수 있습니다.
+- **Bridge on Gemini**에서 Chrome 연결을 설정하고 권한 및 작업자 상태를 확인할 수 있습니다. [v1.7.13 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.13)
+
 ## v1.7.12 위키 그래프와 DB 연결 지도
 
 - 프로젝트 상단에서 **위키 그래프**와 **DB 연결 지도**를 각각 새 창으로 엽니다. 노트와 SQL 관계를 검색하고 각 연결의 근거를 확인할 수 있습니다.

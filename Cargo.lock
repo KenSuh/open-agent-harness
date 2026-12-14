@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "oah-cli"
-version = "1.7.13"
+version = "1.7.14"
 dependencies = [
  "clap",
  "oah-core",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "oah-conformance"
-version = "1.7.13"
+version = "1.7.14"
 dependencies = [
  "num-bigint",
  "oah-core",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "oah-core"
-version = "1.7.13"
+version = "1.7.14"
 dependencies = [
  "caseless",
  "cc",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "oah-desktop"
-version = "1.7.13"
+version = "1.7.14"
 dependencies = [
  "oah-core",
  "serde",

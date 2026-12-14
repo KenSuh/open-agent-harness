@@ -19,16 +19,16 @@
 
 **OAH 데스크톱에서 프로젝트에 맞는 AI 개발팀을 구성하세요.** Git 프로젝트를 열고 첫 설정을 따라가면 프로젝트 준비 상태, 에이전트별 작업 범위, 증거가 남은 검사를 한곳에서 확인할 수 있습니다.
 
-**OAH 데스크톱 v1.7.13 다운로드**
+**OAH 데스크톱 v1.7.14 다운로드**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/OAH_1.7.13_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/OAH_1.7.13_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/OAH_1.7.14_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="macOS 13 이상 Apple Silicon Mac용 OAH 다운로드"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/OAH_1.7.14_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Windows 11 x64용 OAH 다운로드"></a>
 </p>
 
 <a name="v171-스킬플러그인과-github-인기-저장소"></a>
 
-[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.13) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/SHA256SUMS) · [소스 CLI](#소스-cli)
+[첫 프로젝트 설정](#데스크톱-앱-경로-팀-구성하기) · [데스크톱 설치](#데스크톱-앱) · [프로젝트 도구](#프로젝트-도구-설정하기) · [스킬 관리](#데스크톱에서-스킬-찾기-설치-갱신) · [플러그인 관리](docs/ko/release-history.md#v171-스킬플러그인과-github-인기-저장소) · [릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.14) · [체크섬](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/SHA256SUMS) · [소스 CLI](#소스-cli)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-v1.7.11/start-dark-ko.jpg">
@@ -37,11 +37,11 @@
 
 예제 프로젝트를 연 OAH 데스크톱 v1.7.11 화면을 보며 따라 할 수 있습니다. [첫 프로젝트 설정 안내](#데스크톱-앱-경로-팀-구성하기)
 
-## v1.7.13의 새 기능
+## v1.7.14의 새 기능
 
-- **시작** 화면에서 Claude Code나 Codex에 기본 스킬을 설치할 수 있습니다. Orca 관련 스킬은 필요할 때 개별 설치합니다.
-- 기존 문서를 위키에 통합할 때 로그인한 Claude Code 또는 지원되는 Codex를 선택할 수 있습니다.
-- 설정에서 **Bridge on Gemini**에 연결하면 필요한 어댑터와 Node.js가 설치됩니다. Chrome에서 연결을 승인하고 Google에 로그인하세요. [macOS 및 Antigravity 설정](docs/ko/install-macos.md#bridge-on-gemini와-chrome-antigravity-연결)
+- macOS와 Windows에서 **설정 → 일반**의 CLI 설치 기능을 사용하면 앱에 포함된 `oah` 명령을 새 터미널에서 쓸 수 있습니다.
+- 프로젝트별 도구와 연결은 **프로젝트 설정**에서 관리하고, 데스크톱 업데이트는 **설정 → 일반**에서 확인할 수 있습니다.
+- Windows에서는 업데이트 도중 CLI나 보조 프로그램이 실행 중일 때 기존 설치를 보호합니다.
 
 <a name="릴리스-기록"></a>
 <a name="v1711-데스크톱-작업-흐름"></a>
@@ -62,7 +62,7 @@
 ### 데스크톱 앱
 
 DMG는 macOS 13 이상을 실행하는 Apple Silicon Mac용이다. NSIS 설치 파일은 Windows 11 x64용이다.
-[v1.7.13 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
+[v1.7.14 다운로드](#open-agent-harness-oah)에서 설치 파일과 `SHA256SUMS`를 받는다. macOS에서는 `shasum -a 256`,
 PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검사한다. 체크섬이 일치하면 파일을 연다.
 
 - **macOS.** 검증한 DMG를 열고 OAH를 응용 프로그램 폴더로 옮긴 뒤 실행한다. macOS가 처음 실행을
@@ -71,7 +71,7 @@ PowerShell에서는 `Get-FileHash -Algorithm SHA256`으로 받은 파일을 검�
 - **Windows.** 설치 파일을 실행한다. 서명되지 않은 설치 파일이므로 Microsoft Defender SmartScreen이 경고할 수 있고,
   조직 정책에 따라 설치가 제한될 수 있다.
 
-OAH를 사용 중이면 왼쪽 아래의 **앱 업데이트 확인**을 누른다. 새 버전이 있으면 **설치 후 다시 시작**을 선택한다.
+OAH를 사용 중이면 **설정 → 일반**에서 **앱 업데이트 확인**을 누른다. 새 버전이 있으면 **설치 후 다시 시작**을 선택한다.
 OAH가 배포 서명을 검증한 뒤 업데이트를 설치한다. v1.2.0 이전 버전을 사용 중이면 최신 설치 파일을 받는다.
 
 [OAH 데스크톱에서 첫 프로젝트 열기](#데스크톱-앱-경로-팀-구성하기)
@@ -220,18 +220,18 @@ Antigravity가 설치돼 있으면 워크플로 에이전트로 선택할 수 �
 프로젝트 초기 설정, 스킬, 전체 작업 흐름에는 소스 CLI를 쓴다. Git과 Python 3.11 이상이 필요하다.
 설치 프로그램은 필요한 도구를 확인하고 빠진 도구를 설치하기 전에 묻는다.
 
-- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
-- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
+- **macOS.** [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/install.sh)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `bash ./install.sh`를 실행한다. [macOS CLI 설치 안내](docs/ko/install-macos.md)
+- **Windows.** [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/install.ps1)를 받아 `SHA256SUMS`와 대조한 뒤, 파일을 받은 폴더에서 `powershell -ExecutionPolicy Bypass -File .\install.ps1`을 실행한다. [Windows CLI 설치 안내](docs/ko/install-windows.md)
 
-[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/open-agent-harness-v1.7.13.tar.gz)
-또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.13/open-agent-harness-v1.7.13.zip)을
+[macOS용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/open-agent-harness-v1.7.14.tar.gz)
+또는 [Windows용 소스 압축 파일](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.14/open-agent-harness-v1.7.14.zip)을
 검증해서 풀고 `install/` 안의 해당 설치 프로그램을 실행해도 된다. `--dry-run`(Windows에서는 `-DryRun`)을 붙이면 진행 단계를 미리 볼 수 있다.
 
 그다음 새 터미널을 열어 버전을 확인한다.
 
 ```console
 $ oah --version
-oah 1.7.13
+oah 1.7.14
 ```
 
 ### 다른 경로: 별도 프로젝트에서 소스 CLI 초기화하기
