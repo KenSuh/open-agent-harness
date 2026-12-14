@@ -4,7 +4,7 @@ use crate::{
     worker_tier::Tier,
 };
 use oah_core::Coded;
-use std::fmt;
+use std::{cmp::Ordering, fmt};
 
 const BELOW_FLOOR: &str = "OAH_MODEL_BELOW_FLOOR";
 
@@ -139,7 +139,10 @@ fn review_floor_checked(
             }
         })?;
         let required = required_score(bounds, input.floor_tier as u8);
-        if value < required {
+        if !matches!(
+            value.partial_cmp(&required),
+            Some(Ordering::Equal | Ordering::Greater)
+        ) {
             return Err(AdmissionError {
                 code: BELOW_FLOOR,
                 message: format!(

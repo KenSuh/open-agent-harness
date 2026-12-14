@@ -210,6 +210,40 @@ fn retired_scores_use_the_fixed_scale_even_when_there_are_no_active_models() {
 }
 
 #[test]
+fn review_floor_refuses_a_nan_score() {
+    let active = [scored("gpt-6-sol", "sol", f64::NAN)];
+    let mut call = input();
+    call.scores.active = &active;
+
+    let error = check_admission(call).unwrap_err();
+
+    assert_eq!(error.code(), "OAH_MODEL_BELOW_FLOOR");
+}
+
+#[test]
+fn review_floor_refuses_a_nan_threshold() {
+    let mut call = input();
+    call.scores.scale = Some((0.0, f64::NAN));
+
+    let error = check_admission(call).unwrap_err();
+
+    assert_eq!(error.code(), "OAH_MODEL_BELOW_FLOOR");
+}
+
+#[test]
+fn review_floor_accepts_a_score_equal_to_the_lower_step_threshold() {
+    let active = [scored("gpt-6-sol", "sol", 25.0)];
+    let mut call = input();
+    call.floor_tier = Tier::Medium;
+    call.scores.scale = Some((0.0, 75.0));
+    call.scores.active = &active;
+
+    let admission = check_admission(call).unwrap();
+
+    assert!(admission.floor_checked);
+}
+
+#[test]
 fn exact_active_score_wins_and_an_unlisted_full_claude_name_uses_its_retired_score() {
     let retired = [scored("claude-opus-5-5", "opus", 50.0)];
     let active = [scored("claude-opus-5-5", "active", 80.0)];
