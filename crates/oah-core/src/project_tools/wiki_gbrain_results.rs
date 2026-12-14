@@ -41,7 +41,13 @@ impl GbrainResultError {
 }
 
 pub(super) struct CheckedManifest<'manifest> {
-    by_id: HashMap<&'manifest str, &'manifest str>,
+    by_id: HashMap<&'manifest str, ManifestEntry<'manifest>>,
+    object_format: Option<&'manifest str>,
+}
+
+struct ManifestEntry<'manifest> {
+    path: &'manifest str,
+    oid: Option<&'manifest str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,12 +55,14 @@ pub(super) struct ResolvedRow<'manifest, 'response> {
     pub(super) row_index: usize,
     pub(super) id: &'manifest str,
     pub(super) path: &'manifest str,
+    pub(super) oid: Option<&'manifest str>,
     pub(super) row_json: &'response str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ResolvedResults<'manifest, 'response> {
     pub(super) rows: Vec<ResolvedRow<'manifest, 'response>>,
+    pub(super) object_format: Option<&'manifest str>,
     pub(super) dropped: usize,
     pub(super) degraded: Vec<String>,
 }
@@ -72,9 +80,21 @@ impl<'manifest> CheckedManifest<'manifest> {
             .ok_or(GbrainResultError::InvalidManifest)?;
         let by_id = entries
             .iter()
-            .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry.get("path")?.as_str()?)))
+            .filter_map(|entry| {
+                let id = entry.get("id")?.as_str()?;
+                let path = entry.get("path")?.as_str()?;
+                let oid = entry.get("oid").and_then(Value::as_str);
+                Some((id, ManifestEntry { path, oid }))
+            })
             .collect();
-        Ok(Self { by_id })
+        let object_format = manifest
+            .get("source")
+            .and_then(|source| source.get("object_format"))
+            .and_then(Value::as_str);
+        Ok(Self {
+            by_id,
+            object_format,
+        })
     }
 
     pub(super) fn resolve<'response>(
@@ -129,9 +149,10 @@ impl<'manifest> CheckedManifest<'manifest> {
             };
             let slug: String = decode(slug.get())?;
             let id = slug.rsplit_once('/').map_or(slug.as_str(), |(_, id)| id);
-            let Some((id, path)) = self.by_id.get_key_value(id) else {
+            let Some((id, entry)) = self.by_id.get_key_value(id) else {
                 continue;
             };
+            let path = entry.path;
             if path
                 .strip_prefix(&prefix)
                 .is_some_and(|relative| !is_excluded(relative))
@@ -140,6 +161,7 @@ impl<'manifest> CheckedManifest<'manifest> {
                     row_index,
                     id,
                     path,
+                    oid: entry.oid,
                     row_json: row.get(),
                 });
             }
@@ -148,6 +170,7 @@ impl<'manifest> CheckedManifest<'manifest> {
         Ok(ResolvedResults {
             dropped: rows.len() - resolved.len(),
             rows: resolved,
+            object_format: self.object_format,
             degraded,
         })
     }

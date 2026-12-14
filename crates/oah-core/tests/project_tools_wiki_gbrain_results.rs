@@ -441,8 +441,13 @@ fn keeps_wire_rows_and_positions_without_reinterpreting_other_fields() {
     let manifest = CheckedManifest::check(&manifest, DIGEST).unwrap();
     let result = manifest.resolve(rows, "", "docs/wiki", |_| false).unwrap();
     assert_eq!(result.dropped, 2);
+    assert_eq!(result.object_format, Some("sha1"));
     assert_eq!(result.rows.len(), 2);
     assert_eq!(result.rows[0].row_index, 1);
+    assert_eq!(
+        result.rows[0].oid,
+        Some("ee8c1ee49b4799bbd170233915a897c19e3b55e1")
+    );
     assert_eq!(
         result.rows[0].row_json,
         r#"{"slug":"first", "slug": "last", "score": 1e-9, "text": "\u00e9"}"#
