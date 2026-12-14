@@ -63,12 +63,7 @@ fn check_id(id: &str) -> Result<(), ReadError> {
     }
 }
 
-fn read_note(
-    directory: &File,
-    id: &str,
-    max_file_bytes: u64,
-    remaining: &mut u64,
-) -> Result<Vec<u8>, ReadError> {
+fn open_note(directory: &File, id: &str) -> Result<File, ReadError> {
     check_id(id)?;
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
@@ -78,7 +73,16 @@ fn read_note(
             Errno::NOENT => ReadError::Missing,
             _ => ReadError::Io(io::Error::from(err).kind()),
         })?;
-    let file = File::from(fd);
+    Ok(File::from(fd))
+}
+
+fn read_note(
+    directory: &File,
+    id: &str,
+    max_file_bytes: u64,
+    remaining: &mut u64,
+) -> Result<Vec<u8>, ReadError> {
+    let file = open_note(directory, id)?;
     let metadata = file.metadata().map_err(|err| ReadError::Io(err.kind()))?;
     if !metadata.is_file() || metadata.nlink() != 1 {
         return Err(ReadError::UnsafeFile);
@@ -111,6 +115,22 @@ fn read_bounded(
     }
     *remaining -= used;
     Ok(bytes)
+}
+
+#[test]
+fn opens_regular_markdown_with_nonblocking_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = File::open(dir.path()).unwrap();
+    let id = "w0123456789abcdef01234567";
+    std::fs::write(dir.path().join(format!("{id}.md")), b"# Fixture\n").unwrap();
+
+    let file = open_note(&held, id).unwrap();
+
+    let flags = rustix::fs::fcntl_getfl(&file).unwrap();
+    assert!(
+        flags.contains(OFlags::NONBLOCK),
+        "live file flags: {flags:?}"
+    );
 }
 
 #[test]
