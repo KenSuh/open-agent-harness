@@ -2,10 +2,12 @@
 
 mod journal;
 mod json;
+mod snapshot;
 mod timestamp;
 mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
+pub use snapshot::{LeaseSnapshot, LeaseSnapshotError, read_lease_snapshot};
 
 use std::borrow::Cow;
 use std::collections::HashSet;
