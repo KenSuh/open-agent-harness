@@ -427,7 +427,7 @@ pub(super) fn unmatched_snippet(passage: &str, limit: isize) -> String {
     text
 }
 
-fn is_python_space(c: char) -> bool {
+pub(super) fn is_python_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
