@@ -1,6 +1,7 @@
 """Run with a disposable venv's python -I -B after pip install . and cargo build -p oah-cli --locked."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from functools import cached_property
 import json
 import os
@@ -421,16 +422,22 @@ class Product(unittest.TestCase):
         cwd = self.work / f"child-{mode}-{Path(launcher[0]).stem}"
         cwd.mkdir()
         env = dict(env, OAH_PROBE_FRONT=json.dumps(launcher))
-        writer = None
-        with subprocess.Popen([*launcher, "windows-children", mode], cwd=cwd, env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL) as front:
+        handles = {}
+        with (ExitStack() as stack,
+              subprocess.Popen([*launcher, "windows-children", mode], cwd=cwd, env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL) as front):
             try:
                 wait_for(cwd / "owner")
+                processes = ["owner"]
                 if not (cwd / "denied").exists():
-                    pid = int((cwd / "writer").read_text(encoding="ascii"))
-                    process_terminate = 0x0001
-                    writer = _winapi.OpenProcess(_winapi.SYNCHRONIZE | process_terminate, False, pid)
+                    processes.extend(["writer", "writer-launcher"])
+                process_terminate = 0x0001
+                for name in processes:
+                    pid = int((cwd / name).read_text(encoding="ascii"))
+                    handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | process_terminate, False, pid)
+                    stack.callback(_winapi.CloseHandle, handle)
+                    handles[name] = handle
                 front.kill()
                 self.assertEqual(front.wait(timeout=5), 1)
             finally:
@@ -438,15 +445,14 @@ class Product(unittest.TestCase):
                     front.kill()
                     front.wait(timeout=5)
                 (cwd / "release").touch()
-                if writer is not None:
-                    try:
-                        if _winapi.WaitForSingleObject(writer, 5_000) == _winapi.WAIT_TIMEOUT:
-                            _winapi.TerminateProcess(writer, 1)
-                            _winapi.WaitForSingleObject(writer, 5_000)
-                            self.fail("released Windows writer timed out")
-                    finally:
-                        _winapi.CloseHandle(writer)
-        return writer is not None, (cwd / "late").exists()
+                timed_out = []
+                for name, handle in handles.items():
+                    if _winapi.WaitForSingleObject(handle, 5_000) == _winapi.WAIT_TIMEOUT:
+                        _winapi.TerminateProcess(handle, 1)
+                        _winapi.WaitForSingleObject(handle, 5_000)
+                        timed_out.append(name)
+                self.assertEqual(timed_out, [], "released Windows processes timed out")
+        return "writer" in handles, (cwd / "late").exists()
 
     def observe_windows_write(self, *, cancel: bool) -> None:
         env = self.probe()
@@ -547,9 +553,9 @@ def pending_write():
     await_file("release")
     Path("late").touch()
 
-def publish_pid(name):
+def publish_pid(name, pid=None):
     pending = Path(name + ".tmp")
-    pending.write_text(str(os.getpid()), encoding="ascii")
+    pending.write_text(str(os.getpid() if pid is None else pid), encoding="ascii")
     pending.replace(name)
 
 def launch_windows_writer(mode):
@@ -560,13 +566,14 @@ def launch_windows_writer(mode):
                  subprocess.CREATE_BREAKAWAY_FROM_JOB)
     command = [sys.executable, "-I", "-c", "from oah.cli import main; raise SystemExit(main())", "windows-write"]
     try:
-        subprocess.Popen(command, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(command, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as error:
         if not flags or error.winerror != 5:
             raise
         Path("denied").touch()
     else:
+        publish_pid("writer-launcher", process.pid)
         await_file("writer")
 
 def windows_children(mode):
