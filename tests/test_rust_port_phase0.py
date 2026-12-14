@@ -191,7 +191,12 @@ class PhaseZero(unittest.TestCase):
     def test_capture_preserves_stream_bytes_and_reports_spawn_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            program = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('refused\\n'); sys.exit(7)"
+            program = (
+                "import sys\n"
+                "sys.stdout.buffer.write(sys.stdin.buffer.read())\n"
+                "sys.stderr.buffer.write(b'refused\\n')\n"
+                "sys.exit(7)\n"
+            )
             result = phase.capture([sys.executable, "-I", "-S", "-c", program], cwd=work, env={}, data=b"ok\r\n",
                                    timeout=5)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b"ok\r\n", b"refused\n"))
