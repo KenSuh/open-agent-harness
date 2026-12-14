@@ -22,7 +22,7 @@ pub enum LeaseWorktreeError {
     UnresolvedPath,
     /// The recorded path has a different resolved root or an incompatible root spelling.
     RootMismatch,
-    /// The recorded worktree belongs to another repository.
+    /// Git's common directory has a different resolved location or spelling.
     CommonDirMismatch,
     /// Git did not supply a usable worktree registration list.
     RegistrationUnavailable,
@@ -49,10 +49,10 @@ impl fmt::Display for LeaseWorktreeError {
 impl std::error::Error for LeaseWorktreeError {}
 
 /// Verifies the recorded path against the caller's independently discovered Git common directory.
-/// Relative inputs are interpreted from [`Env::cwd`]. Root and repository identity resolve links.
-/// On Unix, root comparison also preserves case and Unicode spelling after expanding symlinks.
-/// On Windows, matching root path components are required. Junction and alternate path forms
-/// still need runtime parity checks.
+/// Relative inputs are interpreted from [`Env::cwd`]. On Unix, both the root and common directory
+/// comparisons expand symlinks and preserve case and Unicode spelling of ordinary components.
+/// On Windows, both comparisons require matching path components alongside filesystem resolution.
+/// Junction and alternate path forms still need runtime parity checks.
 /// Registration compares the recorded spelling using native path components without resolving links.
 /// Git root and common-directory probes require unambiguous UTF-8. Unix registration fields
 /// retain native bytes, with non-UTF-8 Python parity still unverified.
@@ -79,17 +79,15 @@ pub fn verify_lease_worktree(
         env,
         executable: find_git(env).map_err(|_| LeaseWorktreeError::GitProbe)?,
     };
-    let resolve =
-        |path: &Path| canonical_folder(path).map_err(|_| LeaseWorktreeError::UnresolvedPath);
     let root = git.path(&worktree, &["rev-parse", "--show-toplevel"])?;
-    if resolve(&root)? != resolve(&worktree)? || !same_root_spelling(&root, &worktree)? {
+    if !same_resolved_directory(&root, &worktree)? {
         return Err(LeaseWorktreeError::RootMismatch);
     }
     let common_dir = git.path(
         &root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    if resolve(&common_dir)? != resolve(&expected_common_dir)? {
+    if !same_resolved_directory(&common_dir, &expected_common_dir)? {
         return Err(LeaseWorktreeError::CommonDirMismatch);
     }
 
@@ -102,26 +100,33 @@ pub fn verify_lease_worktree(
     Ok(())
 }
 
-fn same_root_spelling(root: &Path, recorded: &Path) -> Result<bool, LeaseWorktreeError> {
-    if root == recorded {
+fn same_resolved_directory(reported: &Path, expected: &Path) -> Result<bool, LeaseWorktreeError> {
+    // A filesystem can rewrite component spelling during canonicalization. The Python verifier
+    // compares resolved spellings, so physical agreement alone cannot establish identity.
+    let physical_path =
+        |path: &Path| canonical_folder(path).map_err(|_| LeaseWorktreeError::UnresolvedPath);
+    if physical_path(reported)? != physical_path(expected)? {
+        return Ok(false);
+    }
+    if reported == expected {
         return Ok(true);
     }
     #[cfg(unix)]
     {
-        let resolve = |path: &Path| -> Result<PathBuf, LeaseWorktreeError> {
+        let resolved_spelling = |path: &Path| -> Result<PathBuf, LeaseWorktreeError> {
             let mut spelling = PathBuf::new();
             let mut links_left = 40;
-            resolve_root_components(path, &mut spelling, &mut links_left)?;
+            resolve_spelling_components(path, &mut spelling, &mut links_left)?;
             Ok(spelling)
         };
-        Ok(resolve(root)? == resolve(recorded)?)
+        Ok(resolved_spelling(reported)? == resolved_spelling(expected)?)
     }
     #[cfg(not(unix))]
     Ok(false)
 }
 
 #[cfg(unix)]
-fn resolve_root_components(
+fn resolve_spelling_components(
     path: &Path,
     spelling: &mut PathBuf,
     links_left: &mut u8,
@@ -145,7 +150,7 @@ fn resolve_root_components(
                     Entry::Symlink { target } => {
                         *links_left = links_left.checked_sub(1).ok_or(UnresolvedPath)?;
                         spelling.pop();
-                        resolve_root_components(&target, spelling, links_left)?;
+                        resolve_spelling_components(&target, spelling, links_left)?;
                     }
                     Entry::Missing | Entry::Junction { .. } | Entry::File | Entry::Other => {
                         return Err(UnresolvedPath);

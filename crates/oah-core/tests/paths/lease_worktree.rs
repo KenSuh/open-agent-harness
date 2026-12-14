@@ -185,18 +185,65 @@ fn a_link_followed_by_dotdot_keeps_its_unregistered_spelling() {
 
 #[cfg(unix)]
 #[test]
-fn a_common_directory_alias_resolves_to_the_same_repository() {
+fn resolved_worktree_paths_preserve_spelling_and_follow_real_links() {
+    use LeaseWorktreeError::{
+        CommonDirMismatch, NotDirectory, NotRegistered, RootMismatch, UnresolvedPath,
+    };
     use std::os::unix::fs::symlink;
 
-    let sandbox = Sandbox::new();
-    let (main, linked) = linked_pair(&sandbox);
-    let alias = sandbox.root.join("common-alias");
-    symlink(main.join(".git"), &alias).unwrap();
+    for (name, other) in [("Cased", "cased"), ("Caf\u{e9}", "Cafe\u{301}")] {
+        let sandbox = Sandbox::new();
+        let main = sandbox.repo(name).canonicalize().unwrap();
+        let common = main.join(".git");
+        sandbox.git(&main, &["worktree", "add", "-q", "--detach", "../linked"]);
+        let linked = sandbox.root.join("linked");
+        let alias = sandbox.root.join("real-link");
+        symlink(&main, &alias).unwrap();
+        let common_alias = sandbox.root.join("common-link");
+        symlink(&common, &common_alias).unwrap();
+        let alternate = sandbox
+            .root
+            .join(if main.ends_with(name) { other } else { name });
+        let alternate_link = sandbox.root.join("spelling-link");
+        symlink(&alternate, &alternate_link).unwrap();
+        let alternate_common = alternate.join(".git");
+        let alternate_exists = alternate.is_dir();
+        let (root_error, common_error) = if alternate_exists {
+            (RootMismatch, CommonDirMismatch)
+        } else {
+            (NotDirectory, UnresolvedPath)
+        };
+        let env = sandbox.env();
 
-    assert_eq!(
-        verify_lease_worktree(&sandbox.env(), &linked, &alias),
-        Ok(())
-    );
+        for (recorded, expected_common, expected) in [
+            (&main, common.clone(), Ok(())),
+            (&alias, common.clone(), Err(NotRegistered)),
+            (&linked, common_alias, Ok(())),
+            (&alternate, common.clone(), Err(root_error)),
+            (&linked, alternate_common.clone(), Err(common_error)),
+            (&alternate_link, common.clone(), Err(root_error)),
+            (&linked, alternate_link.join(".git"), Err(common_error)),
+        ] {
+            assert_eq!(
+                verify_lease_worktree(&env, recorded, &expected_common),
+                expected,
+                "recorded {recorded:?}, expected common {expected_common:?}"
+            );
+        }
+
+        if alternate_exists {
+            let git_dir = format!("--git-dir={}", alternate_common.to_str().unwrap());
+            sandbox.git(
+                &sandbox.root,
+                &[&git_dir, "worktree", "add", "-q", "--detach", "alternate"],
+            );
+            assert_eq!(
+                verify_lease_worktree(&env, &sandbox.root.join("alternate"), &common),
+                Err(CommonDirMismatch),
+                "Git reported the alternate spelling {alternate_common:?}"
+            );
+        }
+    }
 }
 
 #[cfg(unix)]
