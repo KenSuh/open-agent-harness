@@ -64,7 +64,10 @@ pub use recent_projects::{
     project_open_picked, project_open_recent, project_recent, project_restore_recent,
 };
 pub use refresh::{REFRESH, refresh, refresh_key};
-pub use review::{REVIEW, ReviewFailed, review, review_key};
+pub use review::{
+    REVIEW, ReviewFailed, SkillUpdateCheck, SkillUpdateStatus, check_skill_update, review,
+    review_key,
+};
 pub use settings::{settings_get, settings_set};
 pub use skill_apply::{apply_project_skill, apply_user_skill, skill_destinations};
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};

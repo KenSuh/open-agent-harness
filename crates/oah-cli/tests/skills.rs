@@ -48,6 +48,8 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
     let usage = format!("Usage: {executable} skills ");
     for args in [
         &["skills"][..],
+        &["skills", "check-update"],
+        &["skills", "update", "--check"],
         &["skills", "review", "--github", "acme/skills"],
         &["skills", "review", "--path", "skills/tidy"],
         &[
@@ -70,6 +72,29 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
             "{args:?}: {stderr}"
         );
     }
+    assert!(!home.path().join("oah").exists());
+}
+
+#[test]
+fn check_update_refuses_a_local_copy_without_creating_state() {
+    let home = tempfile::tempdir().expect("home");
+    let folder = home.path().join(".agents/skills/local");
+    let skill = folder.join("SKILL.md");
+    fs::create_dir_all(folder).unwrap();
+    fs::write(&skill, "Local skill\n").unwrap();
+
+    let list = oah(home.path(), &["skills", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0));
+    let inventory: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let location = inventory[0]["location"].as_str().unwrap();
+    let out = oah(home.path(), &["skills", "check-update", location]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        text(&out.stderr),
+        "OAH_SKILL_RECEIPT_INVALID: The original skill acquisition could not be verified.\n"
+    );
+    assert_eq!(fs::read_to_string(skill).unwrap(), "Local skill\n");
     assert!(!home.path().join("oah").exists());
 }
 

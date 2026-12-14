@@ -2,8 +2,10 @@
 use super::{ENVIRONMENT, REFUSED, USAGE, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
-use oah_core::app::{self, Session};
-use oah_core::dto::{Empty, InstalledSkillDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto};
+use oah_core::app::{self, Session, SkillUpdateStatus};
+use oah_core::dto::{
+    Empty, GateDecisionDto, InstalledSkillDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
+};
 use oah_core::paths::Env;
 use oah_core::review::identity::identity;
 use oah_core::tasks::{CancelToken, NoProgress};
@@ -12,6 +14,7 @@ use std::process::ExitCode;
 const SOURCE_CLI_HELP: &str = "Manage toolkit skills from your project with the full Python CLI:
   oah skills install NAME
   oah skills install NAME --global
+  oah skills update --check
   oah skills update --project
   oah skills update --global
 
@@ -22,7 +25,7 @@ Use the absolute path to your OAH source checkout or unpacked source archive.";
 
 pub fn command() -> Command {
     Command::new("skills")
-        .about("List locally installed skills or review a GitHub skill folder")
+        .about("List installed skills, review GitHub skills or check an installed review for updates")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -63,6 +66,23 @@ pub fn command() -> Command {
                         .help("Print the review outcome as JSON, as the desktop app receives it"),
                 ),
         )
+        .subcommand(
+            Command::new("check-update")
+                .about("Check one OAH-managed GitHub skill for updates without writing anything")
+                .after_help(SOURCE_CLI_HELP)
+                .arg(
+                    Arg::new("location")
+                        .value_name("LOCATION")
+                        .required(true)
+                        .help("The exact project or user skill location shown by oah skills list"),
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print the update status, commits, license and review gate as JSON"),
+                ),
+        )
 }
 
 /// What a command printed and its exit code.
@@ -96,6 +116,7 @@ pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
     match matches.subcommand() {
         Some(("list", list)) => installed(session, list.get_flag("json")),
         Some(("review", review)) => review_skill(session, review),
+        Some(("check-update", check)) => check_update(session, check),
         _ => Printed {
             code: USAGE,
             stdout: String::new(),
@@ -198,6 +219,76 @@ fn review_skill(session: &Session, matches: &ArgMatches) -> Printed {
     }
 }
 
+fn check_update(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
+    let location = matches
+        .get_one::<String>("location")
+        .expect("required location");
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let outcome = match app::project_open(&ctx, ctx.env.cwd())
+        .and_then(|_| app::check_skill_update(&ctx, location))
+    {
+        Ok(outcome) => outcome,
+        Err(error) => return failed(session, &error, json),
+    };
+    let (status, code, message) = match outcome.status {
+        SkillUpdateStatus::Current => (
+            "current",
+            0,
+            "Up to date. The current review matches the installed one.",
+        ),
+        SkillUpdateStatus::Reviewed if outcome.gate.result == "warn" => (
+            "reviewed",
+            0,
+            "New revision reviewed. Review passed with warnings.",
+        ),
+        SkillUpdateStatus::Reviewed => ("reviewed", 0, "New revision reviewed. Review passed."),
+        SkillUpdateStatus::Mismatch => (
+            "mismatch",
+            REFUSED,
+            "Update not applicable. The review does not match the installed copy. The installed copy is unchanged.",
+        ),
+        SkillUpdateStatus::Blocked => (
+            "blocked",
+            REFUSED,
+            "Update blocked. The installed copy is unchanged.",
+        ),
+        SkillUpdateStatus::Incompatible => (
+            "incompatible",
+            REFUSED,
+            "Update not compatible with this skill's agent. The installed copy is unchanged.",
+        ),
+    };
+    let stdout = if json {
+        format!(
+            "{:#}\n",
+            serde_json::json!({
+                "status": status,
+                "message": message,
+                "installed_commit": outcome.installed_commit,
+                "upstream_commit": outcome.upstream_commit,
+                "license": outcome.license,
+                "policy_digest": outcome.policy_digest,
+                "gate": outcome.gate,
+            })
+        )
+    } else {
+        let mut shown = format!(
+            "OAH_SKILL_UPDATE_CHECK {status} {} -> {}\n{message}\n",
+            terminal_text(&outcome.installed_commit),
+            terminal_text(&outcome.upstream_commit),
+        );
+        append_gate(&mut shown, &outcome.gate);
+        shown
+    };
+    Printed {
+        code,
+        stdout,
+        stderr: String::new(),
+    }
+}
+
 fn failed(session: &Session, error: &Error, json: bool) -> Printed {
     let (stdout, stderr) = error_text(session.env(), error, json);
     let stderr = match stderr.strip_suffix('\n') {
@@ -273,7 +364,11 @@ fn summary(outcome: &ReviewOutcomeDto) -> String {
             text(&flag["kind"])
         ));
     }
-    let gate = &outcome.gate;
+    append_gate(&mut out, &outcome.gate);
+    out
+}
+
+fn append_gate(out: &mut String, gate: &GateDecisionDto) {
     out.push_str(&format!("gate {} {}\n", gate.gate, gate.result));
     for reason in &gate.reasons {
         let lines: Vec<String> = reason.lines.iter().map(u32::to_string).collect();
@@ -288,16 +383,19 @@ fn summary(outcome: &ReviewOutcomeDto) -> String {
             terminal_text(&reason.detail)
         ));
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Printed, execute, summary};
     use oah_core::app::{self, Session};
+    #[cfg(any(target_os = "macos", windows))]
+    use oah_core::dto::{ApplyProjectSkillReq, ApplyUserSkillReq, SkillScopeDto};
     use oah_core::dto::{
         GateDecisionDto, GateReasonDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
     };
+    #[cfg(any(target_os = "macos", windows))]
+    use oah_core::fsx::skill_publish::Engine;
     use oah_core::net::{GITHUB_API, NetError, Offline, RecordingTransport};
     use oah_core::paths::Env;
     use oah_core::registry::github::Recorded;
@@ -306,6 +404,8 @@ mod tests {
     use serde_json::{Value, json};
     use std::path::Path;
     use std::sync::Arc;
+    #[cfg(any(target_os = "macos", windows))]
+    use std::{collections::BTreeMap, fs, path::PathBuf};
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
     const SKILL: &str =
@@ -331,16 +431,21 @@ mod tests {
 
     fn session(transport: Arc<RecordingTransport>) -> (tempfile::TempDir, Session) {
         let home = tempfile::tempdir().expect("home");
-        let ceiling = oah_core::paths::canonical_folder(home.path().parent().unwrap()).unwrap();
-        let env = Env::new(home.path())
+        let session = session_at(home.path(), home.path(), transport);
+        (home, session)
+    }
+
+    fn session_at(home: &Path, cwd: &Path, transport: Arc<RecordingTransport>) -> Session {
+        let ceiling = oah_core::paths::canonical_folder(home.parent().unwrap()).unwrap();
+        let env = Env::new(cwd)
             .expect("an environment")
             .with("PATH", std::env::var_os("PATH").expect("Git on PATH"))
-            .with("HOME", home.path())
-            .with("USERPROFILE", home.path())
+            .with("HOME", home)
+            .with("USERPROFILE", home)
             .with("GIT_CONFIG_NOSYSTEM", "1")
             .with("GIT_CEILING_DIRECTORIES", ceiling)
-            .with("OAH_HOME", home.path().join("oah"));
-        (home, Session::with_transport(env, transport))
+            .with("OAH_HOME", home.join("oah"));
+        Session::with_transport(env, transport)
     }
 
     fn parse(args: &[&str]) -> clap::ArgMatches {
@@ -367,6 +472,183 @@ mod tests {
         "--path",
         "skills/tidy",
     ];
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut entries = BTreeMap::new();
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                entries.extend(tree(&path));
+                entries.insert(path, None);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                entries.insert(path, Some(bytes));
+            }
+        }
+        entries
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn check_update_uses_the_installed_receipt_and_writes_nothing() {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789abcdef01";
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = oah_core::paths::canonical_folder(sandbox.path()).unwrap();
+        let project = root.join("project");
+        let home = root.join("home");
+        let unowned = project.join(".agents/skills/hand-made");
+        fs::create_dir_all(&unowned).unwrap();
+        fs::write(unowned.join("SKILL.md"), SKILL).unwrap();
+        fs::create_dir_all(project.join(".oah")).unwrap();
+        fs::create_dir(&home).unwrap();
+        let config = project.join(".oah/config.toml");
+        fs::write(&config, "[skills.review]\nlicense_allow = [\"MIT\"]\n").unwrap();
+
+        let transport = Arc::new(RecordingTransport::new());
+        let upstream = recorded(SKILL);
+        upstream.script(&transport);
+        let session = session_at(&home, &project, transport.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let project_id = app::project_open(&ctx, &project).unwrap().id;
+        let review = |scope| ReviewReq {
+            spec: ReviewSpecDto {
+                repo: "acme/skills".to_string(),
+                path: "skills/tidy".to_string(),
+                reference: None,
+            },
+            scope,
+            search_name: None,
+        };
+        let old = app::review(&ctx, review(None)).unwrap();
+        let user_old = app::review(&ctx, review(Some(SkillScopeDto::User))).unwrap();
+        app::apply_project_skill(
+            &ctx,
+            &ApplyProjectSkillReq {
+                project: project_id,
+                engine: Engine::Claude,
+                review_id: old.record.id.clone(),
+                expected_review_id: None,
+                acknowledge_warnings: false,
+            },
+        )
+        .unwrap();
+        app::apply_user_skill(
+            &ctx,
+            &ApplyUserSkillReq {
+                engine: Engine::Claude,
+                review_id: user_old.record.id,
+                expected_review_id: None,
+                acknowledge_warnings: false,
+            },
+        )
+        .unwrap();
+
+        let inventory: Vec<Value> =
+            serde_json::from_str(&run(&session, &["skills", "list", "--json"]).stdout).unwrap();
+        let location = |scope: &str, name: &str| {
+            inventory
+                .iter()
+                .find(|row| row["scope"] == scope && row["name"] == name)
+                .unwrap()["location"]
+                .as_str()
+                .unwrap()
+        };
+        let project_skill = location("project", "tidy");
+        let user_skill = location("user", "tidy");
+        let check = |location, code| {
+            let before = tree(&root);
+            let shown = run(&session, &["skills", "check-update", location, "--json"]);
+            assert_eq!(
+                (shown.code, shown.stderr.as_str()),
+                (code, ""),
+                "{}",
+                shown.stdout
+            );
+            assert_eq!(tree(&root), before);
+            serde_json::from_str::<Value>(&shown.stdout).unwrap()
+        };
+
+        let current = check(project_skill, 0);
+        assert_eq!(current["status"], "current");
+        assert_eq!(
+            current["message"],
+            "Up to date. The current review matches the installed one."
+        );
+        assert_eq!(current["installed_commit"], COMMIT);
+        assert_eq!(current["upstream_commit"], COMMIT);
+        assert_eq!(current["policy_digest"], old.record.policy_digest);
+        let plain = run(&session, &["skills", "check-update", project_skill]);
+        assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
+        assert_eq!(
+            plain.stdout,
+            format!(
+                "OAH_SKILL_UPDATE_CHECK current {COMMIT} -> {COMMIT}\nUp to date. The current review matches the installed one.\ngate oah-install-gate/v1 pass\n"
+            )
+        );
+
+        Recorded::new("acme/skills", NEXT)
+            .file("LICENSE", mit())
+            .file(
+                "skills/tidy/SKILL.md",
+                format!("{SKILL}\nUse shorter notes.\n"),
+            )
+            .script(&transport);
+        let newer = check(project_skill, 0);
+        assert_eq!(newer["status"], "reviewed");
+        assert_eq!(newer["message"], "New revision reviewed. Review passed.");
+        assert_eq!(newer["installed_commit"], COMMIT);
+        assert_eq!(newer["upstream_commit"], NEXT);
+        assert_eq!(newer["license"]["expression"], "MIT");
+        assert_eq!(newer["license"]["eligibility"], "eligible");
+        let desktop = app::review(&ctx, review(None)).unwrap();
+        assert_eq!(newer["gate"], serde_json::to_value(&desktop.gate).unwrap());
+        assert_eq!(
+            newer,
+            check(project_skill, 0),
+            "a stored newer review does not change the installed pin"
+        );
+
+        fs::write(
+            &config,
+            "[skills.review]\nlicense_allow = [\"Apache-2.0\"]\n",
+        )
+        .unwrap();
+        let blocked = check(project_skill, 1);
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["license"]["eligibility"], "excluded");
+        assert_eq!(blocked["gate"]["result"], "block");
+        let user = check(user_skill, 0);
+        assert_eq!(user["status"], "reviewed");
+        assert_eq!(user["license"]["eligibility"], "eligible");
+
+        transport.fail(
+            upstream.commit_url(),
+            NetError::Offline {
+                host: GITHUB_API.host,
+                reason: Offline::Timeout,
+                detail: "fixture".to_string(),
+            },
+        );
+        let unavailable = check(project_skill, 69);
+        assert_eq!(unavailable["error"]["code"], "OAH_NET_OFFLINE");
+        let desktop_error = app::review(&ctx, review(None)).unwrap_err().to_dto(ctx.env);
+        assert_eq!(
+            unavailable["error"],
+            serde_json::to_value(desktop_error).unwrap()
+        );
+
+        transport.clear();
+        let unowned = check(location("project", "hand-made"), 1);
+        assert_eq!(unowned["error"]["code"], "OAH_SKILL_RECEIPT_INVALID");
+        assert_eq!(
+            unowned["error"]["message"],
+            "The original skill acquisition could not be verified."
+        );
+        assert!(transport.requests().is_empty());
+    }
 
     #[test]
     fn the_parsed_command_prints_the_outcome_the_review_operation_returns() {
