@@ -677,11 +677,13 @@ mod install_reviewed {
                 );
             }
             let after = tree(fixture.dir.path());
-            assert_eq!(
-                shown(fixture.update(&installed, &new, agent, &approved), 0),
-                json!({"status": "unchanged", "review_id": new})
-            );
-            assert_eq!(tree(fixture.dir.path()), after);
+            for expected in [&installed, &new] {
+                assert_eq!(
+                    shown(fixture.update(expected, &new, agent, &approved), 0),
+                    json!({"status": "unchanged", "review_id": new})
+                );
+                assert_eq!(tree(fixture.dir.path()), after);
+            }
         }
         assert_eq!(tree(&fixture.home), home);
     }
