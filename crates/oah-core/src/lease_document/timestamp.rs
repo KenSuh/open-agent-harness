@@ -1,4 +1,55 @@
+use std::fmt;
+
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const SECONDS_PER_DAY: u32 = 24 * 60 * 60;
+const MICROS_PER_DAY: i64 = SECONDS_PER_DAY as i64 * MICROS_PER_SECOND;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseExpiryError {
+    ExpiryTimestamp,
+    ComparisonTimestamp,
+}
+
+impl fmt::Display for LeaseExpiryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::ExpiryTimestamp => "invalid or unsupported lease expiry timestamp",
+            Self::ComparisonTimestamp => "invalid or unsupported comparison timestamp",
+        })
+    }
+}
+
+impl std::error::Error for LeaseExpiryError {}
+
+/// Compare a decoded `expires_at` against a supplied aware timestamp. Equality is expired.
+///
+/// Both inputs accept `Z` or a numeric UTC offset, including offsets with fractional seconds.
+/// Calendar and ISO week dates accept extended and compact spellings, including a single Unicode
+/// date/time separator or an escaped surrogate decoded as WTF-8. Fractional seconds are truncated
+/// to microseconds. A `24:00` clock rolls over to the next date. The resulting local date must be
+/// in years 1 through 9999. Subtracting the offset may take the instant beyond that range.
+///
+/// The document reader still accepts certain clock and offset suffixes that Python ignores.
+/// Comparison returns an error for those suffixes, such as `12:00:01x` or text after a NUL in an
+/// offset fraction.
+pub fn lease_expired(expires_at: &[u8], comparison_time: &[u8]) -> Result<bool, LeaseExpiryError> {
+    let expiry = parse(expires_at, ParseMode::Compare).ok_or(LeaseExpiryError::ExpiryTimestamp)?;
+    let now =
+        parse(comparison_time, ParseMode::Compare).ok_or(LeaseExpiryError::ComparisonTimestamp)?;
+    Ok(expiry <= now)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseMode {
+    Validate,
+    Compare,
+}
+
 pub(super) fn valid(text: &[u8]) -> bool {
+    parse(text, ParseMode::Validate).is_some()
+}
+
+fn parse(text: &[u8], mode: ParseMode) -> Option<i64> {
     let replaced;
     let text = if let Some(at) = text.iter().position(|byte| *byte == b'Z') {
         let mut normalized = text[..at].to_vec();
@@ -11,11 +62,10 @@ pub(super) fn valid(text: &[u8]) -> bool {
     } else {
         text
     };
-    check(text).is_some()
+    instant(text, mode)
 }
 
-fn check(text: &[u8]) -> Option<()> {
-    let year = decimal(text.get(..4)?)?;
+fn instant(text: &[u8], mode: ParseMode) -> Option<i64> {
     let date_end = date_end(text)?;
     let separator_width = match *text.get(date_end)? {
         0..=0x7f => 1,
@@ -24,19 +74,44 @@ fn check(text: &[u8]) -> Option<()> {
         0xf0..=0xf4 => 4,
         _ => return None,
     };
-    let time = text.get(date_end + separator_width..)?;
+    let separator_end = date_end + separator_width;
+    let separator = text.get(date_end..separator_end)?;
+    if mode == ParseMode::Compare
+        && std::str::from_utf8(separator).is_err()
+        && !matches!(separator, [0xed, 0xa0..=0xbf, 0x80..=0xbf])
+    {
+        return None;
+    }
+    let time = &text[separator_end..];
     let offset_at = time.iter().position(|byte| matches!(byte, b'+' | b'-'))?;
-    let clock = parse_time(&time[..offset_at], true)?;
-    let offset = parse_time(&time[offset_at + 1..], false)?;
+    let clock = parse_time(&time[..offset_at], true, mode)?;
+    let offset = parse_time(&time[offset_at + 1..], false, mode)?;
     let midnight =
-        clock.hour == 24 && clock.minute == 0 && clock.second == 0 && clock.fraction_zero;
-    if offset.hour * 3600 + offset.minute * 60 + offset.second >= 24 * 3600
+        clock.hour == 24 && clock.minute == 0 && clock.second == 0 && clock.microsecond == 0;
+    if offset.seconds() >= SECONDS_PER_DAY
         || !midnight && (clock.hour >= 24 || clock.minute >= 60 || clock.second >= 60)
     {
         return None;
     }
 
-    let date = &text[..date_end];
+    let day = date_index(&text[..date_end], midnight)?;
+    // CPython uses UTC when the offset has zero whole seconds, even with a fraction.
+    let offset = if offset.seconds() == 0 {
+        0
+    } else {
+        offset.micros()
+    };
+    let signed_offset = if time[offset_at] == b'-' {
+        -offset
+    } else {
+        offset
+    };
+    // Fewer than 3.7 million days since 0001-01-01 and a sub-day offset fit in i64 microseconds.
+    Some(i64::from(day) * MICROS_PER_DAY + clock.micros() % MICROS_PER_DAY - signed_offset)
+}
+
+fn date_index(date: &[u8], midnight: bool) -> Option<u32> {
+    let mut year = decimal(date.get(..4)?)?;
     if let [_, _, _, _, b'-', b'W', week1, week2, rest @ ..]
     | [_, _, _, _, b'W', week1, week2, rest @ ..] = date
     {
@@ -50,9 +125,8 @@ fn check(text: &[u8]) -> Option<()> {
             return None;
         }
         let monday = week_one(year) + (week - 1) * 7;
-        return (monday < week_one(year + 1)
-            && monday + day - 1 + u32::from(midnight) < days_before(10_000))
-        .then_some(());
+        let index = monday + day - 1 + u32::from(midnight);
+        return (monday < week_one(year + 1) && index < days_before(10_000)).then_some(index);
     }
 
     let (mut month, mut day) = match date {
@@ -61,10 +135,10 @@ fn check(text: &[u8]) -> Option<()> {
         }
         _ => return None,
     };
-    let mut year = year;
-    if midnight && day <= month_days(year, month)? {
+    let month_length = *month_lengths(year).get(month as usize)?;
+    if midnight && day <= month_length {
         day += 1;
-        if day > month_days(year, month)? {
+        if day > month_length {
             month += 1;
             day = 1;
             if month == 13 {
@@ -73,7 +147,13 @@ fn check(text: &[u8]) -> Option<()> {
             }
         }
     }
-    ((1..=9999).contains(&year) && (1..=month_days(year, month)?).contains(&day)).then_some(())
+    let months = month_lengths(year);
+    let month = month as usize;
+    if !(1..=9999).contains(&year) || !(1..=*months.get(month)?).contains(&day) {
+        return None;
+    }
+    let days_in_earlier_months: u32 = months[..month].iter().sum();
+    Some(days_before(year) + days_in_earlier_months + day - 1)
 }
 
 fn date_end(text: &[u8]) -> Option<usize> {
@@ -104,20 +184,35 @@ struct Time {
     hour: u32,
     minute: u32,
     second: u32,
-    fraction_zero: bool,
+    microsecond: u32,
 }
 
-fn parse_time(mut text: &[u8], clock: bool) -> Option<Time> {
+impl Time {
+    fn seconds(&self) -> u32 {
+        self.hour * 3600 + self.minute * 60 + self.second
+    }
+
+    fn micros(&self) -> i64 {
+        i64::from(self.seconds()) * MICROS_PER_SECOND + i64::from(self.microsecond)
+    }
+}
+
+fn parse_time(mut text: &[u8], clock: bool, mode: ParseMode) -> Option<Time> {
     let mut components = [0; 3];
     let mut colons = false;
-    let mut fraction_zero = true;
+    let mut microsecond = 0;
     for (index, component) in components.iter_mut().enumerate() {
         *component = decimal(text.get(..2)?)?;
         text = &text[2..];
         match text {
             [] => break,
             // CPython treats a single byte at the end of the clock as a separator.
-            [last] if clock || *last == 0 => break,
+            [last] if clock || *last == 0 => {
+                if mode == ParseMode::Compare && !(index == 2 && matches!(last, b'.' | b',')) {
+                    return None;
+                }
+                break;
+            }
             [_] => return None,
             [_, ..] if index == 2 => {
                 let fraction = match text {
@@ -127,12 +222,12 @@ fn parse_time(mut text: &[u8], clock: bool) -> Option<Time> {
                 };
                 let (micros, rest) = fraction.split_at(fraction.len().min(6));
                 let remainder = rest.iter().find(|byte| !byte.is_ascii_digit());
-                if !micros.iter().all(u8::is_ascii_digit)
-                    || !clock && remainder.is_some_and(|byte| *byte != 0)
+                if remainder.is_some()
+                    && (mode == ParseMode::Compare || !clock && remainder != Some(&0))
                 {
                     return None;
                 }
-                fraction_zero = micros.iter().all(|byte| *byte == b'0');
+                microsecond = decimal(micros)? * 10_u32.pow(6 - micros.len() as u32);
             }
             _ => {
                 if index == 0 {
@@ -149,7 +244,7 @@ fn parse_time(mut text: &[u8], clock: bool) -> Option<Time> {
         hour,
         minute,
         second,
-        fraction_zero,
+        microsecond,
     })
 }
 
@@ -160,7 +255,7 @@ fn decimal(bytes: &[u8]) -> Option<u32> {
     })
 }
 
-fn month_days(year: u32, month: u32) -> Option<u32> {
+fn month_lengths(year: u32) -> [u32; 13] {
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     [
         0,
@@ -177,8 +272,6 @@ fn month_days(year: u32, month: u32) -> Option<u32> {
         30,
         31,
     ]
-    .get(month as usize)
-    .copied()
 }
 
 fn days_before(year: u32) -> u32 {
