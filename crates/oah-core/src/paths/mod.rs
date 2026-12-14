@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+mod lease_worktree;
+pub use lease_worktree::{LeaseWorktreeError, verify_lease_worktree};
+
 /// The environment variables and invocation folder one resolution works from.
 ///
 /// Nothing in this module reads the process environment on its own; the CLI builds an `Env` once with
