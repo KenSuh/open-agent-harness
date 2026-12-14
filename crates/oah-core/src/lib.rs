@@ -33,6 +33,7 @@ pub mod fsx;
 pub mod intent;
 pub mod lease_document;
 pub mod net;
+pub mod packet_gates;
 pub mod packet_structure;
 pub mod paths;
 pub mod plan;
