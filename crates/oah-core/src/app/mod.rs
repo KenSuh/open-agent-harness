@@ -45,7 +45,7 @@ pub use agents::{
     AGENTS_PROBE, SIGN_IN_INTERVAL, agents_list, agents_probe, agents_probe_key, agents_probe_with,
     sign_in_due,
 };
-pub use cli_copy::{CliCopy, cli_copy};
+pub use cli_copy::{CliCopy, cli_copy, retry_cli_setup};
 pub use cli_path::{cli_path_install, cli_path_status};
 pub use doctor::{
     Doctor, doctor, doctor_exit, doctor_project_commands, doctor_project_commands_with,

@@ -283,6 +283,31 @@ pub fn app_info(req: Empty, shell: State<'_, Shell>) -> Result<AppInfoDto, Error
     shell.call(|ctx| app::app_info(ctx, req))
 }
 
+#[tauri::command]
+pub async fn retry_cli_setup<R: tauri::Runtime>(
+    req: Empty,
+    window: tauri::WebviewWindow<R>,
+    shell: State<'_, Shell>,
+) -> Result<AppInfoDto, ErrorDto> {
+    if window.label() != crate::MAIN_WINDOW {
+        return Err(ErrorDto {
+            code: "OAH_CLI_SETUP_WINDOW".into(),
+            message: "Retry CLI setup from the main window.".into(),
+            hint: None,
+        });
+    }
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || shell.call(|ctx| app::retry_cli_setup(ctx, req)))
+        .await
+        .map_err(|_| ErrorDto {
+            code: "OAH_CLI_SETUP_INTERRUPTED".into(),
+            message: "CLI setup stopped before reporting its result.".into(),
+            hint: None,
+        })?
+}
+
 /// Opens the native folder picker from Rust (the webview has no dialog permission) and opens the chosen folder
 /// read-only. A cancelled picker returns `null` without calling core.
 #[tauri::command]

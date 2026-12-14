@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use oah_core::app::{self, CliCopy, Session};
-use oah_core::dto::CliState;
+use oah_core::dto::{CliState, Empty};
 use oah_core::paths::Env;
 use oah_core::tasks::{CancelToken, NoProgress};
 use std::fs;
@@ -98,7 +98,7 @@ fn an_upgrade_publishes_the_checked_bytes_without_running_the_sibling() {
 fn a_failed_check_writes_nothing_under_oah_home() {
     let (_dir, root, session) = setup("oah 9.9.9");
     let copy = start(&session, &root);
-    assert_eq!(copy.state, CliState::KeptPrevious);
+    assert_eq!(copy.state, CliState::Missing);
     assert_eq!(copy.version, None);
     let notice = copy.notice.unwrap();
     assert_eq!(notice.code, "OAH_CLI_COPY_FAILED");
@@ -112,4 +112,33 @@ fn a_failed_check_writes_nothing_under_oah_home() {
         !root.join("home").join(".oah").exists(),
         "nothing is written under OAH_HOME"
     );
+}
+
+#[test]
+fn retry_publishes_the_original_bundle_path_and_clears_the_notice() {
+    let (_dir, root, session) = setup("oah 9.9.9");
+    let bundle = root.join("bundle").join("oah");
+    let first = start(&session, &root);
+    assert_eq!(first.state, CliState::Missing);
+    assert!(first.notice.is_some());
+    assert_eq!(private_runs(&root), 1);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let failed = app::retry_cli_setup(&ctx, Empty {}).unwrap();
+    assert_eq!(failed.cli.unwrap().state, CliState::Missing);
+    assert_eq!(failed.notices.len(), 1);
+    assert_eq!(private_runs(&root), 1);
+
+    let script = fs::read_to_string(&bundle)
+        .unwrap()
+        .replace("oah 9.9.9", &format!("oah {}", oah_core::VERSION));
+    fs::write(&bundle, &script).unwrap();
+    let retried = app::retry_cli_setup(&ctx, Empty {}).unwrap();
+    let cli = retried.cli.as_ref().unwrap();
+    assert_eq!(cli.state, CliState::Copied);
+    assert_eq!(cli.path, "~/.oah/bin/oah");
+    assert_eq!(fs::read(dest(&root)).unwrap(), script.as_bytes());
+    assert!(retried.notices.is_empty());
+    assert_eq!(private_runs(&root), 1);
+    assert_eq!(app::app_info(&ctx, Empty {}).unwrap(), retried);
 }

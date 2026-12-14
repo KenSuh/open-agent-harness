@@ -111,7 +111,8 @@ mod tests {
             .manage(Shell::start(env, &bundle))
             .invoke_handler(crate::commands::graph::guard(tauri::generate_handler![
                 cli_path_status,
-                cli_path_install
+                cli_path_install,
+                crate::commands::retry_cli_setup
             ]))
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -129,6 +130,16 @@ mod tests {
             );
             assert!(invoke(&main, command, json!({"path": "/other"})).is_err());
         }
+        assert_eq!(
+            invoke(&other, "retry_cli_setup", json!({})).unwrap_err()["code"],
+            "OAH_CLI_SETUP_WINDOW"
+        );
+        assert!(invoke(&main, "retry_cli_setup", json!({"path": "/other"})).is_err());
+        let retry = invoke(&main, "retry_cli_setup", json!({})).unwrap();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert_eq!(retry["cli"]["state"], "unchanged");
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        assert_eq!(retry["cli"]["state"], "missing");
         assert!(!home.0.join(".local").exists());
         let status = || invoke(&main, "cli_path_status", json!({})).unwrap();
         let install = || invoke(&main, "cli_path_install", json!({})).unwrap();

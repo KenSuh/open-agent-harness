@@ -1,4 +1,4 @@
-// Windows 비공개 확인 폴더: 셸이 정한 로컬 앱 데이터 Temp 의 핸들에서 최종 경로·고정 볼륨·소유자·접근 목록을 확인해 유지하고, 신원이 확인된 항목만 핸들로 정리한다.
+// Windows 비공개 확인 폴더: 셸이 정한 로컬 앱 데이터 폴더의 핸들에서 최종 경로·고정 볼륨·소유자·접근 목록을 확인해 유지하고, 신원이 확인된 항목만 핸들로 정리한다.
 //! The Windows side of [`super::validate_private_copy`].
 
 mod acl;
@@ -27,12 +27,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
 };
 
-/// Verified Windows location: retains the opened `Temp` handle (and `LocalAppData` handle when selected via the
-/// shell), the handle-resolved canonical final path on a fixed local drive, its volume serial, and the current user.
+/// Verified Windows location: retains the opened folder, its handle-resolved final path on a fixed local
+/// drive, its volume serial, and the current user.
 pub(super) struct Location {
     path: PathBuf,
     _handle: File,
-    _parent: Option<File>,
     volume: u64,
     user: User,
 }
@@ -43,30 +42,22 @@ impl Location {
     }
 }
 
-/// `Temp` in the user's local application data folder, as the shell's known-folder list names it. Both folders are
-/// opened as named with `FILE_FLAG_OPEN_REPARSE_POINT`, checked for owner and DACL, resolved via
-/// `GetFinalPathNameByHandleW`, and confirmed to lie on a fixed local drive. The verified handles are kept open.
+/// The shell's per-user Local App Data folder. The private directory is created directly in this verified
+/// location, independently of the permissions on its `Temp` child.
 pub(super) fn location() -> Result<Location, FsxError> {
     let local = ffi::local_app_data()?;
     require_fixed_drive(&local)?;
     let user = User::current().map_err(|error| io_error(&local, "cannot read this user", error))?;
-    let temp = local.join("Temp");
-    let (local_handle, _) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE)?;
+    let (local_handle, local_id) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE)?;
     let local_security = acl::read_security(&local_handle, &local, &user)?;
     trusted_location_rule(&local_security).map_err(|why| refuse(&local, why))?;
     let local_final = final_path_by_handle(&local_handle, &local)?;
     require_fixed_drive(&local_final)?;
 
-    let (temp_handle, temp_id) = open_folder(&temp, READ_CONTROL, FILE_SHARE_DELETE)?;
-    let temp_security = acl::read_security(&temp_handle, &temp, &user)?;
-    trusted_location_rule(&temp_security).map_err(|why| refuse(&temp, why))?;
-    let temp_final = final_path_by_handle(&temp_handle, &temp)?;
-    require_fixed_drive(&temp_final)?;
     Ok(Location {
-        path: temp_final,
-        _handle: temp_handle,
-        _parent: Some(local_handle),
-        volume: temp_id.volume,
+        path: local_final,
+        _handle: local_handle,
+        volume: local_id.volume,
         user,
     })
 }
@@ -88,10 +79,22 @@ pub(super) fn open_base_for_test(base: &Path) -> Result<Location, FsxError> {
     Ok(Location {
         path: final_path,
         _handle: handle,
-        _parent: None,
         volume: id.volume,
         user,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn the_shell_location_is_local_app_data_itself() {
+    let local = ffi::local_app_data().unwrap();
+    let (handle, id) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE).unwrap();
+    let selected = location().unwrap();
+    assert_eq!(
+        selected.path(),
+        final_path_by_handle(&handle, &local).unwrap()
+    );
+    assert_eq!(selected.volume, id.volume);
 }
 
 struct VerifiedCopy {

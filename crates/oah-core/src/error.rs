@@ -136,7 +136,7 @@ pub fn hint_for(code: &str) -> Option<&'static str> {
             "Files changed after the plan was made. Review the new plan, then apply it again."
         }
         codes::CLI_COPY_FAILED => {
-            "OAH keeps working. Agent hooks use the previous copy until a later start copies it again."
+            "Check the hook CLI status in Desktop. Select Retry CLI setup to try again."
         }
         codes::PROJECT_NOT_FOLDER => "Choose a folder, not a file.",
         codes::AGENT_PROBE_FAILED => {

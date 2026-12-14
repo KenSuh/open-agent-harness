@@ -7,7 +7,8 @@
 //!
 //! * macOS: the per-user temporary folder the system assigns under `/var/folders` (`_CS_DARWIN_USER_TEMP_DIR`).
 //! * Linux: `/run/user/<effective uid>` when it exists, or else `/tmp`.
-//! * Windows: `Temp` in the user's local application data folder (`FOLDERID_LocalAppData`).
+//! * Windows: a fresh private directory directly in the user's local application data folder
+//!   (`FOLDERID_LocalAppData`).
 //!
 //! The location must not be `OAH_HOME` or inside it, and its authority is bound to opened handles before anything is
 //! written:
@@ -16,12 +17,11 @@
 //!   or this user, must not be writable by others unless it is sticky (as `/tmp` is), and must have no access
 //!   control list granting more (extended POSIX ACLs on Linux, allowing entries on macOS). The copy then runs by
 //!   that same path, and only root or this user could change it meanwhile.
-//! * Windows: the local application data folder and its `Temp`, as the shell names them and before anything
-//!   resolves them, must each be a folder that is not a reparse point, owned by this user, SYSTEM or
-//!   Administrators, with an access list that lets nobody else use the folder itself. Both the named path and the
-//!   final canonical path resolved directly from the opened handles must lie on a fixed local drive (`DRIVE_FIXED`).
-//!   The verified `Temp` handle and its handle-resolved canonical path are retained directly into private folder
-//!   creation without a detached canonicalization. The folders above the local application data folder belong to
+//! * Windows: the local application data folder, as the shell names it, must be a folder that is not a reparse
+//!   point, owned by this user, SYSTEM or Administrators, with an access list that lets nobody else use the
+//!   folder itself. Its named path and the final canonical path resolved directly from the opened handle must
+//!   lie on a fixed local drive (`DRIVE_FIXED`). The verified handle and its final path are retained during
+//!   private folder creation. The folders above the local application data folder belong to
 //!   the operating system's profile, and the supported account model is assumed to keep other users who are not
 //!   administrators from changing them. That is not inspected.
 //!

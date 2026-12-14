@@ -70,6 +70,7 @@ pub fn run() {
         })
         .invoke_handler(commands::graph::guard(tauri::generate_handler![
             commands::app_info,
+            commands::retry_cli_setup,
             commands::cli_path::cli_path_status,
             commands::cli_path::cli_path_install,
             lifecycle::app_lifecycle_ready,
