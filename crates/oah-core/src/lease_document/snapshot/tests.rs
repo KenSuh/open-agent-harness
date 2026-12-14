@@ -15,6 +15,8 @@ use super::{
     LeaseSnapshotError, SnapshotErrorKind, read_bounded_with, read_snapshot_with, retry_permission,
 };
 
+mod status;
+
 const LEASES: &str = "leases.json";
 const JOURNAL: &str = "transaction.json";
 const DOCUMENT: &[u8] = b" \r\n{\t\"leases\" : [ ], \"extra\" : \"\\u00e9\", \"version\" : 1 }\r\n";

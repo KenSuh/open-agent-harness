@@ -1,14 +1,15 @@
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::Coded;
 
 use super::{
-    DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseJournalError, read_lease_document,
-    read_lease_journal,
+    DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseDocumentV1, LeaseExpiryError,
+    LeaseJournalError, project_lease_status, read_lease_document, read_lease_journal,
 };
 
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -114,19 +115,120 @@ fn read_snapshot_with(
     mut read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
 ) -> Result<LeaseSnapshot, LeaseSnapshotError> {
     let journal = state_dir.join("transaction.json");
-    check_journal(&journal, read(&journal, JOURNAL_LIMIT)?.as_deref())?;
+    check_journal(&journal, &mut read)?;
 
     let leases = state_dir.join("leases.json");
     let raw = read(&leases, DOCUMENT_LIMIT)?;
-    read_lease_document(raw.as_deref())
-        .map_err(|error| LeaseSnapshotError::at(&leases, SnapshotErrorKind::Document(error)))?;
+    validate_document(&leases, raw.as_deref())?;
 
-    check_journal(&journal, read(&journal, JOURNAL_LIMIT)?.as_deref())?;
+    check_journal(&journal, &mut read)?;
     Ok(LeaseSnapshot { raw })
 }
 
-fn check_journal(path: &Path, raw: Option<&[u8]>) -> Result<(), LeaseSnapshotError> {
-    let journal = read_lease_journal(raw)
+#[derive(Debug)]
+pub struct LeaseStatusSnapshot {
+    raw: Option<Vec<u8>>,
+    entries: Vec<LeaseStatusSnapshotEntry>,
+}
+
+impl LeaseStatusSnapshot {
+    /// The exact validated bytes, or `None` when `leases.json` was absent.
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.raw.as_deref()
+    }
+
+    /// Staleness and byte ranges in the original document order.
+    pub fn entries(&self) -> &[LeaseStatusSnapshotEntry] {
+        &self.entries
+    }
+}
+
+#[derive(Debug)]
+pub struct LeaseStatusSnapshotEntry {
+    /// Half-open byte range of this record in [`LeaseStatusSnapshot::raw`].
+    pub record_span: Range<usize>,
+    pub stale: bool,
+}
+
+#[derive(Debug)]
+pub enum LeaseStatusSnapshotError {
+    Storage(LeaseSnapshotError),
+    Comparison(LeaseExpiryError),
+}
+
+impl fmt::Display for LeaseStatusSnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Storage(error) => fmt::Display::fmt(error, formatter),
+            Self::Comparison(error) => fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
+impl std::error::Error for LeaseStatusSnapshotError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => Some(error),
+            Self::Comparison(error) => Some(error),
+        }
+    }
+}
+
+/// Read and project status from the caller's directory of ordinary state files.
+///
+/// After the first journal check, call `now` once for an aware timestamp as in
+/// [super::lease_expired]. Validate and project the leases before the second journal
+/// check. The reads take no lock and can miss a transaction created and cleared
+/// between the two checks.
+pub fn read_lease_status_snapshot<T: AsRef<[u8]>>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+) -> Result<LeaseStatusSnapshot, LeaseStatusSnapshotError> {
+    read_status_snapshot_with(state_dir, now, read_bounded)
+}
+
+fn read_status_snapshot_with<T: AsRef<[u8]>>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+    mut read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
+) -> Result<LeaseStatusSnapshot, LeaseStatusSnapshotError> {
+    use LeaseStatusSnapshotError::{Comparison, Storage};
+
+    let journal = state_dir.join("transaction.json");
+    check_journal(&journal, &mut read).map_err(Storage)?;
+    let captured_time = now();
+    let comparison_time = captured_time.as_ref();
+
+    let leases = state_dir.join("leases.json");
+    let raw = read(&leases, DOCUMENT_LIMIT).map_err(Storage)?;
+    let document = validate_document(&leases, raw.as_deref()).map_err(Storage)?;
+    let entries = project_lease_status(&document, comparison_time)
+        .map_err(Comparison)?
+        .into_iter()
+        .map(|entry| LeaseStatusSnapshotEntry {
+            record_span: entry.record.span.clone(),
+            stale: entry.stale,
+        })
+        .collect();
+
+    check_journal(&journal, &mut read).map_err(Storage)?;
+    Ok(LeaseStatusSnapshot { raw, entries })
+}
+
+fn validate_document<'a>(
+    path: &Path,
+    raw: Option<&'a [u8]>,
+) -> Result<LeaseDocumentV1<'a>, LeaseSnapshotError> {
+    read_lease_document(raw)
+        .map_err(|error| LeaseSnapshotError::at(path, SnapshotErrorKind::Document(error)))
+}
+
+fn check_journal(
+    path: &Path,
+    read: &mut impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
+) -> Result<(), LeaseSnapshotError> {
+    let raw = read(path, JOURNAL_LIMIT)?;
+    let journal = read_lease_journal(raw.as_deref())
         .map_err(|error| LeaseSnapshotError::at(path, SnapshotErrorKind::Journal(error)))?;
     if journal.is_some() {
         return Err(LeaseSnapshotError::at(path, SnapshotErrorKind::Pending));
