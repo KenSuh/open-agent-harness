@@ -5,4 +5,5 @@ pub(crate) mod graph;
 pub mod runner;
 pub mod wiki;
 pub mod wiki_actions;
+pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
