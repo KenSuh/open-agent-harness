@@ -336,7 +336,7 @@ describe("managed hook CLI state and retry", () => {
 
   it("tells previous, missing and unknown apart and shows the managed path", async () => {
     for (const [state, text] of [
-      ["kept-previous", /existing managed hook CLI was kept/],
+      ["kept-previous", /previous copy of the managed hook CLI is present, but the latest setup failed/],
       ["missing", /managed hook CLI is missing/],
       ["unknown", /could not verify the managed hook CLI/],
     ] as const) {
@@ -351,12 +351,35 @@ describe("managed hook CLI state and retry", () => {
     }
   });
 
-  it("offers no retry once the bundled bytes are verified", async () => {
+  it("keeps the compact footer free of the retry once verified, and Settings keeps one enabled retry", async () => {
+    for (const state of ["copied", "unchanged"] as const) {
+      const t = createFakeTransport();
+      t.override.appInfo = async () => info(state);
+      await mount(<App transport={t} />);
+      expect(retry()).toBeNull();
+      await click(button("Settings"));
+      expect(document.querySelectorAll("[data-cli-setup-retry]")).toHaveLength(1);
+      expect(retry()?.disabled).toBe(false);
+      await unmount();
+    }
+  });
+
+  it("checks again from Settings after a verified copy was changed outside Desktop", async () => {
     const t = createFakeTransport();
-    t.override.appInfo = async () => info("unchanged");
+    let current = info("copied");
+    t.override.appInfo = async () => current;
+    t.override.retryCliSetup = async () => info("missing", [warning]);
     await mount(<App transport={t} />);
-    expect(detail()?.textContent).toMatch(/already matches the bundled one/);
-    expect(retry()).toBeNull();
+    await click(button("Settings"));
+    await click(retry()!);
+    expect(t.calls.filter((c) => c === "retry_cli_setup")).toHaveLength(1);
+    expect(detail()?.getAttribute("data-cli-setup")).toBe("missing");
+    expect(retry()?.disabled).toBe(false);
+    t.override.retryCliSetup = async () => info("unchanged");
+    await click(retry()!);
+    expect(t.calls.filter((c) => c === "retry_cli_setup")).toHaveLength(2);
+    expect(detail()?.getAttribute("data-cli-setup")).toBe("unchanged");
+    expect(retry()).not.toBeNull();
   });
 
   it("retries once, disables while pending, then shows ready and clears the startup warning without a restart", async () => {

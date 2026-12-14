@@ -190,13 +190,15 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (key: n
 const CLI_STATE_TEXT: Record<CliState, MessageId> = {
   copied: "The managed hook CLI was copied and checked against the bundled one.",
   unchanged: "The managed hook CLI already matches the bundled one.",
-  "kept-previous": "An existing managed hook CLI was kept as it is. It was not checked against the bundled one.",
+  "kept-previous": "A previous copy of the managed hook CLI is present, but the latest setup failed.",
   missing: "The managed hook CLI is missing. Hooks that run '{cmd}' by this path cannot start until it is set up.",
   unknown: "OAH could not verify the managed hook CLI.",
 };
 
 /** Where the managed hook CLI should be and whether OAH verified it; a retry repeats the setup once per press. */
-function CliSetupDetail({ cli, retry, onRetry }: { cli: CliDto; retry: CliRetry; onRetry: () => void }) {
+function CliSetupDetail({ cli, retry, onRetry, alwaysRetry }: {
+  cli: CliDto; retry: CliRetry; onRetry: () => void; alwaysRetry: boolean;
+}) {
   const t = useT();
   const verified = cli.state === "copied" || cli.state === "unchanged";
   const pending = retry.phase === "busy";
@@ -212,7 +214,7 @@ function CliSetupDetail({ cli, retry, onRetry }: { cli: CliDto; retry: CliRetry;
           {retry.error.hint ? <> <CoreText text={retry.error.hint} /></> : null}
         </p>
       ) : null}
-      {verified ? null : (
+      {verified && !alwaysRetry ? null : (
         <button type="button" data-cli-setup-retry="" disabled={pending} onClick={onRetry}>
           {pending ? t("Retrying CLI setup…") : t("Retry CLI setup")}
         </button>
@@ -221,8 +223,8 @@ function CliSetupDetail({ cli, retry, onRetry }: { cli: CliDto; retry: CliRetry;
   );
 }
 
-function AppInfoLine({ info, onRetry, cliRetry, onRetryCli }: {
-  info: Load<AppInfoDto>; onRetry: () => void; cliRetry: CliRetry; onRetryCli: () => void;
+function AppInfoLine({ info, onRetry, cliRetry, onRetryCli, alwaysRetry = false }: {
+  info: Load<AppInfoDto>; onRetry: () => void; cliRetry: CliRetry; onRetryCli: () => void; alwaysRetry?: boolean;
 }) {
   const t = useT();
   if (info.status === "loading") return <p className="muted">{t("Loading app information…")}</p>;
@@ -238,7 +240,7 @@ function AppInfoLine({ info, onRetry, cliRetry, onRetryCli }: {
         })}
         {cli?.version ? <span translate="no">{` (oah ${cli.version})`}</span> : null}
       </p>
-      {cli ? <CliSetupDetail cli={cli} retry={cliRetry} onRetry={onRetryCli} /> : null}
+      {cli ? <CliSetupDetail cli={cli} retry={cliRetry} onRetry={onRetryCli} alwaysRetry={alwaysRetry} /> : null}
     </>
   );
 }
@@ -639,7 +641,7 @@ function Shell({ transport, c, initialPage, lifecycle }: {
                       <section className="tool-settings version-settings" aria-labelledby="version-title">
                         <h2 id="version-title">{t("Version and updates")}</h2>
                         <AppUpdatesView updates={updates}>
-                          <AppInfoLine info={c.info} onRetry={c.reloadInfo} cliRetry={c.cliRetry} onRetryCli={c.retryCliSetup} />
+                          <AppInfoLine info={c.info} onRetry={c.reloadInfo} cliRetry={c.cliRetry} onRetryCli={c.retryCliSetup} alwaysRetry />
                         </AppUpdatesView>
                       </section>
                     </>
