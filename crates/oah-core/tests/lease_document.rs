@@ -517,9 +517,19 @@ fn corpus() -> Vec<Case> {
             Ok(&[b"absent".as_slice()][..]),
         ),
         (
+            "colon-delimited clock fraction without a separator",
+            "2026-01-01T10:45:00123Z",
+            Err(Error::Record { index: 0 }),
+        ),
+        (
             "negative basic offset with a long fraction",
             "2026-01-01T10:45:00-0130001234567",
             Ok(&[b"absent".as_slice()][..]),
+        ),
+        (
+            "colon-delimited offset fraction without a separator",
+            "2026-01-01T10:45:00+01:30:00123",
+            Err(Error::Record { index: 0 }),
         ),
         (
             "surrogate timestamp separator",
