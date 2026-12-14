@@ -19,10 +19,13 @@ pub struct Scored<'a> {
     pub cost: Option<f64>,
 }
 
+/// Pass finite model scores and scale endpoints in their original units, 0–100 for the
+/// released `score_set`. If supplied, the scale must be ordered from lowest to highest.
+/// Costs are absent or nonnegative, including positive infinity.
 pub struct ScoreSet<'a> {
     pub engine: &'a str,
     pub source: &'a str,
-    // Scores and scale endpoints are finite and in [0, 1]. The predicate sees this model order.
+    /// Models in the order in which the usability predicate checks them.
     pub models: &'a [Scored<'a>],
     pub failure: &'a str,
     pub scale: Option<(f64, f64)>,
@@ -87,11 +90,18 @@ fn min_by_key<T, K: PartialOrd>(
         .map(|item| (key(&item), item))
         .min_by(|(a, _), (b, _)| {
             a.partial_cmp(b)
-                .expect("normalized keys cannot contain NaN")
+                .expect("keys from valid scores and costs cannot contain NaN")
         })
         .map(|(_, item)| item)
 }
 
+/// Selects a model using the requested tier, floor, and profile.
+///
+/// The returned [`Choice::required`] and any score in a floor diagnostic use the input units.
+///
+/// # Errors
+/// Returns [`ScoringError::NoScores`] for an empty set or [`ScoringError::FloorUnmet`]
+/// when no usable model reaches the floor.
 pub fn choose<'a>(
     scores: &ScoreSet<'a>,
     tier: Tier,

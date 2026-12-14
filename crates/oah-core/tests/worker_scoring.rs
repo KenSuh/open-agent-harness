@@ -94,6 +94,37 @@ fn profile_steps_use_the_fixed_scale_or_derive_it_from_all_models() {
 }
 
 #[test]
+fn score_at_the_released_medium_floor_is_eligible() {
+    // A raw task score of 1 with leader bounds 0 and 3 becomes this score in score_set.
+    let medium_score = (1.0_f64 / 3.0) * 100.0;
+    let models = [
+        model("below-floor", medium_score.next_down(), Some(0.0)),
+        model("on-floor", medium_score, Some(1.0)),
+    ];
+    let fixed = ScoreSet {
+        scale: Some((0.0, 100.0)),
+        ..scores(&models)
+    };
+    let mut calls = Vec::new();
+    let mut usable = |name: &str| {
+        calls.push(name.to_owned());
+        true
+    };
+
+    let choice = choose(
+        &fixed,
+        Tier::Low,
+        Tier::Medium,
+        Profile::Balanced,
+        Some(&mut usable),
+    )
+    .expect("the model at the medium floor qualifies");
+
+    assert_eq!((choice.model, choice.required), ("on-floor", medium_score));
+    assert_eq!(calls, ["on-floor"]);
+}
+
+#[test]
 fn checks_effort_in_input_order_for_every_model_meeting_the_floor() {
     let models = [
         model("strongest-unknown-price", 0.6, None),
@@ -347,6 +378,7 @@ assert all(map(isfinite, benchmark_prices)) and aggregate == inf
 tiny = nextafter(0.0, inf)
 threshold = 2 / 3
 slack_boundary = threshold - 0.02
+raw_medium = (1.0 / 3.0) * 100.0
 
 datasets = {
     'derived': score_set([('mid', 0.65, 2.0), ('top', 0.9, 7.0), ('low', 0.32, 0.3)]),
@@ -354,6 +386,8 @@ datasets = {
     'top-cancellation': score_set([('low', 0.001, 0.0), ('top', 0.009, 1.0)]),
     'floor-boundary': score_set([('under', nextafter(threshold, 0.0), 0.0),
                                  ('on', threshold, 1.0), ('over', nextafter(threshold, inf), 2.0)], (0.0, 1.0)),
+    'raw-medium-floor': score_set([('under', nextafter(raw_medium, 0.0), 0.0),
+                                   ('on', raw_medium, 1.0)], (0.0, 100.0)),
     'slack-boundary': score_set([('under', nextafter(slack_boundary, 0.0), 0.0),
                                  ('on', slack_boundary, 1.0), ('over', nextafter(slack_boundary, inf), 2.0),
                                  ('top', 1.0, 10.0)], (0.0, 1.0)),
@@ -374,11 +408,14 @@ datasets = {
 
 packaged = sorted((checkout / 'conformance/v0.4.0/models').glob('packaged-*/expect.json'))
 assert len(packaged) == 6
+packaged_choices = {}
 for path in packaged:
-    data = json.loads(path.read_bytes())['ok']['score_set']
-    scale = tuple(value / 100 for value in data['scale'])
-    rows = [(row['model'], row['score'] / 100, row['cost']) for row in data['models']]
+    fixture = json.loads(path.read_bytes())['ok']
+    data = fixture['score_set']
+    scale = tuple(data['scale'])
+    rows = [(row['model'], row['score'], row['cost']) for row in data['models']]
     datasets[path.parent.name] = score_set(rows, scale, data['failure'], data['engine'], data['source'])
+    packaged_choices[path.parent.name] = fixture['choices']
 
 for name, scores in datasets.items():
     models = [(model.model, bits(model.score), None if model.cost is None else bits(model.cost))
@@ -395,9 +432,16 @@ for name, scores in datasets.items():
 
         try:
             result = asdict(scoring.choose(scores, tier, floor, profile, usable=None if allowed is None else usable))
-            result['required'] = bits(result['required'])
         except EngineError as error:
             result = {'class': type(error).__name__, 'code': error.code, 'message': str(error).split(': ', 1)[1]}
+
+        if allowed is None and name in packaged_choices:
+            # The archived choices anchor the Python run to the released score units.
+            archived = packaged_choices[name][f'{tier}/{floor}/{profile}']
+            actual = {'error': result['code']} if 'code' in result else result
+            assert actual == {key: value for key, value in archived.items() if key != 'band'}, (name, actual, archived)
+        if 'required' in result:
+            result['required'] = bits(result['required'])
 
         inputs = dict(name=name, engine=scores.engine, source=scores.source, models=models, scale=scale,
                       failure=scores.failure, tier=tier, floor=floor, profile=profile, allowed=allowed)
