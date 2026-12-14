@@ -39,6 +39,7 @@ pub mod project_tools;
 pub mod registry;
 pub mod review;
 pub mod rules;
+pub mod scope;
 pub mod skills;
 pub mod tasks;
 pub mod workflow;
