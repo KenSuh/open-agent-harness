@@ -197,6 +197,7 @@ fn rules_state(
     root: &Path,
     config: &ProjectConfig,
     agents: &[AgentStatusDto],
+    lang: Option<&str>,
 ) -> RulesStateDto {
     let refused = |error: Error| RulesStateDto {
         synced: false,
@@ -209,7 +210,11 @@ fn rules_state(
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error.into()),
     };
-    match plan_sync(&snapshot, &sync_input(config, &always)) {
+    let input = SyncInput {
+        lang,
+        ..sync_input(config, &always)
+    };
+    match plan_sync(&snapshot, &input) {
         Ok(plan) => {
             let drift: Vec<DriftDto> = plan
                 .drift()
@@ -385,7 +390,7 @@ fn view_from_config(
             .iter()
             .map(|preset| preset.to_dto(effective, agents))
             .collect(),
-        rules: rules_state(env, root, config, agents),
+        rules: rules_state(env, root, config, agents, None),
         config_format: match config.format() {
             Format::Missing => ConfigFormatDto::Missing,
             Format::Legacy => ConfigFormatDto::Legacy,
@@ -580,8 +585,17 @@ pub fn rules_check_at(
     root: &Path,
     agents: &[AgentStatusDto],
 ) -> Result<RulesStateDto, Error> {
+    rules_check_at_with_lang(env, root, agents, None)
+}
+
+fn rules_check_at_with_lang(
+    env: &Env,
+    root: &Path,
+    agents: &[AgentStatusDto],
+    lang: Option<&str>,
+) -> Result<RulesStateDto, Error> {
     let config = ProjectConfig::read(&config_path(root))?;
-    Ok(rules_state(env, root, &config, agents))
+    Ok(rules_state(env, root, &config, agents, lang))
 }
 
 fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<bool, Error> {
@@ -742,9 +756,13 @@ pub fn preset_apply(
 
 /// `rules_check` on the open project.
 pub fn rules_check(ctx: &Ctx<'_>, _req: Empty) -> Result<RulesStateDto, Error> {
+    rules_check_with_lang(ctx, None)
+}
+
+pub fn rules_check_with_lang(ctx: &Ctx<'_>, lang: Option<&str>) -> Result<RulesStateDto, Error> {
     let root = open_root(ctx, None)?;
     let agents = agents_list(ctx, Empty {})?;
-    rules_check_at(ctx.env, &root, &agents)
+    rules_check_at_with_lang(ctx.env, &root, &agents, lang)
 }
 
 /// `rules_sync` on the open project.

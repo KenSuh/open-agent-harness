@@ -3,9 +3,11 @@ use super::refuse;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
 use oah_core::app::{self, Session};
-use oah_core::dto::{AgentsProbeReq, Empty, RulesStateDto, RulesSyncDto, RulesSyncReq};
+use oah_core::dto::{AgentsProbeReq, RulesStateDto, RulesSyncDto, RulesSyncReq};
 use oah_core::paths::Env;
+use oah_core::rules::LANGS;
 use oah_core::tasks::{CancelToken, NoProgress};
+use oah_core::workflow::rules_check_with_lang;
 use serde::Serialize;
 use std::process::ExitCode;
 
@@ -24,7 +26,13 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("check")
                 .about(
-                    "Report drift without writing anything; exit 1 when a sync would change a file",
+                    "Report drift without writing anything; exit 1 when the checked rules differ",
+                )
+                .arg(
+                    Arg::new("lang")
+                        .long("lang")
+                        .value_parser(LANGS)
+                        .help("Check against this block language (default: the block's current language, else en)"),
                 )
                 .arg(json_flag()),
         )
@@ -58,7 +66,8 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         return refuse(session.env(), &error, json);
     }
     if verb == "check" {
-        match app::rules_check(&ctx, Empty {}) {
+        let lang = matches.get_one::<String>("lang").map(String::as_str);
+        match rules_check_with_lang(&ctx, lang) {
             Ok(state) => {
                 emit(&state, json, || print_state(&state));
                 exit(state.synced)
