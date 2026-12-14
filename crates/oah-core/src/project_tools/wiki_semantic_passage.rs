@@ -7,6 +7,8 @@
 //! through without clamping. The helpers accept `isize` limits and preserve
 //! Python's slice behavior for zero and negative limits.
 
+use caseless::default_case_fold_str;
+
 pub(super) fn note_lines(text: &str) -> Vec<&str> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
@@ -67,6 +69,37 @@ pub(super) fn find_passage(lines: &[&str], passage: &str) -> Option<(usize, usiz
         return Some((start, own.len() - position));
     }
     None
+}
+
+pub(super) fn query_terms(query: &str) -> Vec<String> {
+    let folded = default_case_fold_str(query);
+    let mut terms = Vec::new();
+    for term in words(&folded) {
+        if term.chars().nth(1).is_some() && !terms.iter().any(|seen| seen == term) {
+            terms.push(term.to_owned());
+            if terms.len() == 16 {
+                break;
+            }
+        }
+    }
+    terms
+}
+
+pub(super) fn best_line(lines: &[&str], first: usize, length: usize, terms: &[String]) -> usize {
+    let mut best = first;
+    let mut most = 0;
+    for (index, line) in lines.iter().enumerate().skip(first).take(length) {
+        let folded = default_case_fold_str(line);
+        let shared = terms
+            .iter()
+            .filter(|term| folded.contains(term.as_str()))
+            .count();
+        if shared > most {
+            best = index;
+            most = shared;
+        }
+    }
+    best
 }
 
 pub(super) fn snippet(lines: &[&str], index: usize, limit: isize) -> String {

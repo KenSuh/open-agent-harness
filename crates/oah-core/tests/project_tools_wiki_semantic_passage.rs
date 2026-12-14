@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 #[path = "../src/project_tools/wiki_semantic_passage.rs"]
 mod wiki_semantic_passage;
-use wiki_semantic_passage::{find_passage, note_lines, snippet, unmatched_snippet};
+use wiki_semantic_passage::{
+    best_line, find_passage, note_lines, query_terms, snippet, unmatched_snippet,
+};
 
 const DEFAULT_LIMIT: isize = 240;
 const LINE_CASES: &[(&str, &[&str])] = &[
@@ -172,6 +174,61 @@ const SNIPPET_CASES: &[(Input<'static>, &str, &str)] = &[
     (Input::new("한", "한", 0, isize::MIN), "…", ""),
 ];
 
+const MANY_TERMS: &str = "aa ab ac ad ae af ag ah ai aj ak al am an ao A aA ap aq";
+const QUERY_CASES: &[(&str, &[&str])] = &[
+    ("", &[]),
+    (
+        "ß SS ﬃ FFI İ i\u{307} ẞ 한 🦀 🦀🦀",
+        &["ss", "ffi", "i\u{307}", "🦀🦀"],
+    ),
+    (
+        "한글\u{1c}WoRD\u{1d}ςσ\u{1e}Москва\u{1f}한글\u{3000}도구\u{a0}ÅÉ",
+        &["한글", "word", "σσ", "москва", "도구", "åé"],
+    ),
+    (
+        "Éx E\u{301}X Ab\u{200b}Cd \u{1c89}한 \u{1c8a}한",
+        &["éx", "e\u{301}x", "ab\u{200b}cd", "\u{1c8a}한"],
+    ),
+    (
+        MANY_TERMS,
+        &[
+            "aa", "ab", "ac", "ad", "ae", "af", "ag", "ah", "ai", "aj", "ak", "al", "am", "an",
+            "ao", "ap",
+        ],
+    ),
+];
+
+type QueryLineInput<'a> = (&'a str, &'a [&'a str], usize, usize);
+const RANKING_QUERY: &str = "한글 Straße WELT";
+const RANKED_LINES: &[&str] = &[
+    "한글 Straße WELT",
+    "noise",
+    "WELTanschauung",
+    "prefixSTRASSEsuffix 한글한글",
+    "STRASSE 한글",
+    "한글 STRASSE WELT",
+];
+const BEST_LINE_CASES: &[(QueryLineInput<'static>, usize)] = &[
+    ((RANKING_QUERY, RANKED_LINES, 1, 4), 3),
+    ((RANKING_QUERY, RANKED_LINES, 3, 2), 3),
+    ((RANKING_QUERY, RANKED_LINES, 1, usize::MAX), 5),
+    ((RANKING_QUERY, RANKED_LINES, 1, 0), 1),
+    ((RANKING_QUERY, RANKED_LINES, 6, usize::MAX), 6),
+    (
+        (RANKING_QUERY, RANKED_LINES, usize::MAX, usize::MAX),
+        usize::MAX,
+    ),
+    ((RANKING_QUERY, &[], 0, 2), 0),
+    (("missing", RANKED_LINES, 2, 4), 2),
+    (("한 ?", RANKED_LINES, 1, 4), 1),
+    (("aa bb", &["aaa aa aa", "aabb", "bb aa"], 0, 3), 1),
+    ((MANY_TERMS, &["aq AQ aq", "ap"], 0, 2), 1),
+    (
+        ("\u{1c89}한", &["noise", "prefix\u{1c8a}한suffix"], 0, 2),
+        1,
+    ),
+];
+
 #[test]
 fn note_lines_preserve_lf_boundaries_and_remove_one_cr() {
     for &(note, expected) in LINE_CASES {
@@ -213,6 +270,25 @@ fn snippets_match_word_line_and_character_boundaries() {
     }
 }
 
+#[test]
+fn query_terms_fold_before_splitting_filtering_and_deduplicating() {
+    assert_eq!(caseless::UNICODE_VERSION, (16, 0, 0));
+    for &(query, expected) in QUERY_CASES {
+        assert_eq!(query_terms(query), expected, "{query:?}");
+    }
+}
+
+#[test]
+fn best_line_counts_substrings_and_keeps_the_first_highest_score() {
+    for &(input @ (query, lines, first, length), expected) in BEST_LINE_CASES {
+        assert_eq!(
+            best_line(lines, first, length, &query_terms(query)),
+            expected,
+            "{input:?}"
+        );
+    }
+}
+
 fn observe(input: Input<'_>) -> Value {
     let lines = note_lines(input.note);
     json!([input, {
@@ -221,6 +297,66 @@ fn observe(input: Input<'_>) -> Value {
         "snippet": snippet(&lines, input.index, input.limit),
         "unmatched": unmatched_snippet(input.passage, input.limit)
     }])
+}
+
+fn observe_query_lines(input @ (query, lines, first, length): QueryLineInput<'_>) -> Value {
+    let terms = query_terms(query);
+    let index = best_line(lines, first, length, &terms);
+    json!([input, [terms, index]])
+}
+
+fn query_line_replay() -> Vec<Value> {
+    let mut replay: Vec<_> = QUERY_CASES
+        .iter()
+        .map(|&(query, _)| observe_query_lines((query, &[], 0, 0)))
+        .chain(
+            BEST_LINE_CASES
+                .iter()
+                .map(|&(input, _)| observe_query_lines(input)),
+        )
+        .collect();
+    for (token, equivalent) in [
+        ("ß", "SS"),
+        ("ﬃ", "FFI"),
+        ("İ", "i\u{307}"),
+        ("Σς", "σΣ"),
+        ("한글", "한글"),
+        ("Мир", "МИР"),
+        ("\u{1c89}한", "\u{1c8a}한"),
+        ("🦀X", "🦀x"),
+    ] {
+        let infix_match = format!("prefix{equivalent}suffix");
+        let more_matches = format!("{token} {token} term00 term14 term15 term16");
+        let lines = [
+            "term00 term01 term02",
+            "noise",
+            &infix_match,
+            &more_matches,
+            &more_matches,
+            "",
+        ];
+        for separator in [" ", "\u{1d}", "\u{3000}"] {
+            for count in [0, 1, 14, 15, 16, 17] {
+                let extra: Vec<_> = (0..count).map(|i| format!("term{i:02}")).collect();
+                let query = format!(
+                    "{token}{separator}{equivalent}{separator}{}",
+                    extra.join(separator)
+                );
+                for (first, length) in [
+                    (0, 0),
+                    (1, 1),
+                    (1, 2),
+                    (1, 3),
+                    (3, 2),
+                    (3, usize::MAX),
+                    (lines.len(), usize::MAX),
+                ] {
+                    replay.push(observe_query_lines((&query, &lines, first, length)));
+                }
+            }
+        }
+    }
+    replay
 }
 
 #[test]
@@ -277,6 +413,7 @@ fn fixed_and_generated_cases_match_pinned_python() {
         }
     }
 
+    let fixtures = json!({"passages": replay, "query_lines": query_line_replay()});
     let mut python = Command::new("python3.14")
         .args(["-I", "-S", "-B", "-c", ORACLE])
         .arg(checkout)
@@ -292,7 +429,7 @@ fn fixed_and_generated_cases_match_pinned_python() {
         .stdin
         .take()
         .unwrap()
-        .write_all(&serde_json::to_vec(&replay).unwrap());
+        .write_all(&serde_json::to_vec(&fixtures).unwrap());
     let status = python.wait().unwrap();
     assert!(status.success(), "passage replay exited with {status}");
     input.unwrap();
@@ -305,6 +442,7 @@ from dataclasses import dataclass
 import json
 import subprocess
 import sys
+import unicodedata
 
 release = 'a02ace8a61a86562eced2d32a093739584f47150'
 source = 'src/oah/project_tools_wiki_index.py'
@@ -325,9 +463,10 @@ def load_defs(module, path, *names):
 
 assert git('rev-parse', 'HEAD').decode().strip() == release
 assert (sys.implementation.name, sys.version_info[:2]) == ('cpython', (3, 14))
+assert unicodedata.unidata_version == '16.0.0'
 load_defs(tree(markdown), markdown, 'strip_eol')
 module = tree(source)
-load_defs(module, source, 'Limits', '_note_lines', '_find_passage', '_snippet')
+load_defs(module, source, 'Limits', '_note_lines', '_find_passage', '_snippet', '_query_terms', '_best_line')
 assert Limits().snippet_chars == 240
 answer = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == '_answer')
 [snippet] = [
@@ -338,7 +477,8 @@ answer = next(node for node in module.body if isinstance(node, ast.FunctionDef) 
 unmatched = compile(ast.Expression(snippet.orelse), source, 'eval')
 
 fixtures = json.load(sys.stdin)
-for number, (case, rust) in enumerate(fixtures):
+passages = fixtures['passages']
+for number, (case, rust) in enumerate(passages):
     lines = _note_lines(case['note'])
     passage = case['passage']
     limits = Limits(snippet_chars=case['limit'])
@@ -350,5 +490,13 @@ for number, (case, rust) in enumerate(fixtures):
         'unmatched': eval(unmatched, globals(), {'passage': passage, 'limits': limits}),
     }
     assert rust == expected, (number, case, rust, expected)
-print(f'{len(fixtures)} passage fixtures match {release}')
+print(f'{len(passages)} passage fixtures match {release}')
+
+queries = fixtures['query_lines']
+for number, (case, rust) in enumerate(queries):
+    query, lines, first, length = case
+    terms = _query_terms(query)
+    expected = [terms, _best_line(lines, first, length, terms)]
+    assert rust == expected, (number, case, rust, expected)
+print(f'{len(queries)} query and line fixtures match {release} (Unicode {unicodedata.unidata_version})')
 "#;
