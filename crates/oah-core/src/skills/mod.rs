@@ -4,6 +4,7 @@
 
 pub mod hash;
 mod link_plan;
+pub mod selection;
 
 pub use hash::computed_hash;
 pub use link_plan::{
