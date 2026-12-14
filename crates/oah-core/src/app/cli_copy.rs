@@ -47,7 +47,7 @@ pub struct CliCopy {
 ///
 /// * The same bytes are `unchanged` and nothing is written. On Unix the mode of that same opened file must also
 ///   let this user run it (the owner, group or others bit that applies, any bit for root); a copy without it is
-///   reported as unverified. The installed copy is not run, so a policy that applies only to its path is not observed:
+///   reported as `unknown`. The installed copy is not run, so a policy that applies only to its path is not observed:
 ///   a `noexec` mount, access control lists or mandatory access control, quarantine or Gatekeeper on macOS, and
 ///   AppLocker, WDAC or SmartScreen rules on Windows.
 /// * Other bytes go to a temporary sibling that is renamed into place and read back without following the final
@@ -242,18 +242,16 @@ fn classify(ctx: &Ctx<'_>, dest: &Path, published: Result<WriteReceipt, FsxError
         },
         Err(error) if error.kind() == FsxErrorKind::Unverified => {
             let message = format!(
-                "{}: the CLI copy may be the old or the new version ({}); retry CLI setup to check it again",
+                "{}: the CLI copy may be the old or the new version ({})",
                 display_path(ctx.env, dest),
                 display_text(ctx.env, &Error::from(error).message()),
             );
+            let mut notice = NoticeDto::warning(FsxErrorKind::Unverified.code(), SUBJECT, message);
+            notice.hint = crate::error::hint_for(codes::CLI_COPY_FAILED).map(str::to_string);
             CliCopy {
                 state: CliState::Unknown,
                 version: None,
-                notice: Some(NoticeDto::warning(
-                    FsxErrorKind::Unverified.code(),
-                    SUBJECT,
-                    message,
-                )),
+                notice: Some(notice),
             }
         }
         Err(error) => failed_copy(ctx, "publishing the copy", &Error::from(error).message()),
@@ -316,6 +314,7 @@ mod tests {
         assert_eq!(copy.version, None);
         let notice = copy.notice.unwrap();
         assert_eq!(notice.code, "OAH_FILE_UNVERIFIED");
+        assert!(notice.hint.unwrap().contains("Retry CLI setup"));
         let shown = std::path::Path::new("~")
             .join(".oah")
             .join("bin")

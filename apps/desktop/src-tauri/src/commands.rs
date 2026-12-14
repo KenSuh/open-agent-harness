@@ -279,8 +279,17 @@ fn emit_scan_changed(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn app_info(req: Empty, shell: State<'_, Shell>) -> Result<AppInfoDto, ErrorDto> {
-    shell.call(|ctx| app::app_info(ctx, req))
+pub async fn app_info(req: Empty, shell: State<'_, Shell>) -> Result<AppInfoDto, ErrorDto> {
+    let shell = Shell {
+        session: Arc::clone(&shell.session),
+    };
+    tauri::async_runtime::spawn_blocking(move || shell.call(|ctx| app::app_info(ctx, req)))
+        .await
+        .map_err(|_| ErrorDto {
+            code: "OAH_APP_INFO_INTERRUPTED".into(),
+            message: "App information could not be read.".into(),
+            hint: None,
+        })?
 }
 
 #[tauri::command]

@@ -112,6 +112,7 @@ mod tests {
             .invoke_handler(crate::commands::graph::guard(tauri::generate_handler![
                 cli_path_status,
                 cli_path_install,
+                crate::commands::app_info,
                 crate::commands::retry_cli_setup
             ]))
             .build(mock_context(noop_assets()))
@@ -136,6 +137,7 @@ mod tests {
         );
         assert!(invoke(&main, "retry_cli_setup", json!({"path": "/other"})).is_err());
         let retry = invoke(&main, "retry_cli_setup", json!({})).unwrap();
+        assert_eq!(invoke(&main, "app_info", json!({})).unwrap(), retry);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert_eq!(retry["cli"]["state"], "unchanged");
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
