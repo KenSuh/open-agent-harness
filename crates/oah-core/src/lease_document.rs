@@ -3,11 +3,13 @@
 mod journal;
 mod json;
 mod snapshot;
+mod status_projection;
 mod timestamp;
 mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
 pub use snapshot::{LeaseSnapshot, LeaseSnapshotError, read_lease_snapshot};
+pub use status_projection::{LeaseStatusEntry, project_lease_status};
 pub use timestamp::{LeaseExpiryError, lease_expired};
 
 use std::borrow::Cow;
