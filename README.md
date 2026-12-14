@@ -41,7 +41,7 @@
 
 - Install the bundled `oah` command from **Settings → General** on macOS and Windows. Open a new terminal to use it.
 - Manage project-specific tools and connections in **Project Settings**. Check for Desktop updates from **Settings → General**.
-- On Windows, OAH protects the current installation when its CLI or helper is still running during an update.
+- On Windows, OAH checks whether its bundled CLI (`oah.exe`) is running before applying an update.
 
 <a name="release-history"></a>
 <a name="desktop-workflow-in-v1711"></a>
