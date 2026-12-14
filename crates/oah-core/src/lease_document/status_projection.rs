@@ -1,10 +1,4 @@
 //! Staleness projection for the read-only status path.
-//!
-//! The future adapter must check the pending journal, capture one comparison time,
-//! load and project the document, then check the pending journal again before
-//! returning status. Keep the bounded file reads and filesystem error behavior of
-//! the snapshot reader. Unsupported comparisons require the pinned Python fallback.
-//! Public JSON and text output also need parity, including intent and design state.
 
 use super::{LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, json, lease_expired};
 

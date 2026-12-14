@@ -8,7 +8,10 @@ mod timestamp;
 mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
-pub use snapshot::{LeaseSnapshot, LeaseSnapshotError, read_lease_snapshot};
+pub use snapshot::{
+    LeaseSnapshot, LeaseSnapshotError, LeaseStatusSnapshot, LeaseStatusSnapshotEntry,
+    LeaseStatusSnapshotError, read_lease_snapshot, read_lease_status_snapshot,
+};
 pub use status_projection::{LeaseStatusEntry, project_lease_status};
 pub use timestamp::{LeaseExpiryError, lease_expired};
 
