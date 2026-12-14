@@ -120,8 +120,10 @@ fn parse_time(mut text: &[u8], clock: bool) -> Option<Time> {
             [last] if clock || *last == 0 => break,
             [_] => return None,
             [_, ..] if index == 2 => {
-                let [b'.' | b',', fraction @ ..] = text else {
-                    return None;
+                let fraction = match text {
+                    [b'.' | b',', fraction @ ..] => fraction,
+                    fraction if !colons => fraction,
+                    _ => return None,
                 };
                 let (micros, rest) = fraction.split_at(fraction.len().min(6));
                 let remainder = rest.iter().find(|byte| !byte.is_ascii_digit());

@@ -507,6 +507,21 @@ fn corpus() -> Vec<Case> {
             Ok(&[b"absent".as_slice()][..]),
         ),
         (
+            "basic clock fraction without a separator",
+            "20260101T104500123Z",
+            Ok(&[b"absent".as_slice()][..]),
+        ),
+        (
+            "basic clock with a long fraction and an extended date",
+            "2026-01-01T1045001234567Z",
+            Ok(&[b"absent".as_slice()][..]),
+        ),
+        (
+            "negative basic offset with a long fraction",
+            "2026-01-01T10:45:00-0130001234567",
+            Ok(&[b"absent".as_slice()][..]),
+        ),
+        (
             "surrogate timestamp separator",
             r#"2026-01-01\uDFFF10Z"#,
             Ok(&[b"absent".as_slice()][..]),
@@ -540,6 +555,13 @@ fn corpus() -> Vec<Case> {
         let record = lease("first", "").replace("2026-01-01T10:00:00.000000Z", date);
         cases.push(case(name, document(&record), expected));
     }
+    cases.push(case(
+        "basic offset fraction without a separator in expires_at",
+        document(
+            &lease("first", "").replace("2026-01-01T11:00:00+01:00", "20260101T104500+013000123"),
+        ),
+        Ok(&[b"absent"]),
+    ));
     cases
 }
 
