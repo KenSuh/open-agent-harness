@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 #[path = "../src/project_tools/wiki_semantic_passage.rs"]
 mod wiki_semantic_passage;
 use wiki_semantic_passage::{
-    Heading, best_line, find_passage, heading_at, note_lines, outline, query_terms, snippet,
-    unmatched_snippet,
+    Heading, UnsupportedTitle, best_line, find_passage, heading_at, note_lines, outline,
+    query_terms, snippet, title, unmatched_snippet,
 };
 
 const DEFAULT_LIMIT: isize = 240;
@@ -55,6 +55,222 @@ const OUTLINE_CASES: &[(&str, usize, &[Heading<'static>])] = &[
         &[(2, 1, "\u{a0}"), (4, 3, "한#"), (5, 6, "A ###\r")],
     ),
 ];
+
+type TitleCase<S> = (S, S, Result<S, UnsupportedTitle>);
+const TITLE_PATH: &str = "wiki/report.v2.md";
+const TITLE_CASES: &[TitleCase<&str>] = &[
+    (
+        TITLE_PATH,
+        "\u{feff}\u{feff}---\u{a0}\r\ntitle \t:\t한국어  메모   # comment\r\n...\u{1f}\r\n# Body",
+        Ok("한국어  메모"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: first\ntitle: last\nTitle: separate\n---\n# Body",
+        Ok("last"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: first\ntitle: [last]\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: [first]\n- continued\ntitle: last\n---\n# Body",
+        Ok("last"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: first\ntitle:\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: first\nother:value\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle:\"adjacent\"\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle:\u{a0}non-ascii separator\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle :\tdeclared\n_other.한²: yes\nkey\u{1c89}\u{11f04}: yes\n---",
+        Ok("declared"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: declared\n한글: invalid start\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: declared\nkey\u{345}: combining mark\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: declared\nkey\u{16ea0}: outside Unicode 16\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: kept\n\tbogus:adjacent\n  title: ignored\n\t- ignored\n\u{3000}# comment\n---",
+        Ok("kept"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: a#part\u{a0}#also-part\t# comment\n---",
+        Ok("a#part\u{a0}#also-part"),
+    ),
+    (TITLE_PATH, "---\ntitle: #keep\n---", Ok("#keep")),
+    (
+        TITLE_PATH,
+        "---\ntitle: ' \u{a0}It''s  here # literally\u{1c} '\n---",
+        Ok("It's  here # literally"),
+    ),
+    (
+        TITLE_PATH,
+        concat!(
+            "---\ntitle: ",
+            r#""\t\uD55C\uAE00\/\"🦀\"\b\f\nline\r""#,
+            "\n---"
+        ),
+        Ok("한글/\"🦀\"\x08\x0c\nline"),
+    ),
+    (TITLE_PATH, "---\ntitle: \"\\ud83e\\udd80\"\n---", Ok("🦀")),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"quoted\" # trailer\n---",
+        Ok("quoted\" # trailer"),
+    ),
+    (TITLE_PATH, "---\ntitle: \"a\\n\tb\"\n---", Ok("a\\n\tb")),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\ud800\\q\"\n---",
+        Ok(r"\ud800\q"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\ud800\" # trailer\n---",
+        Ok(r#"\ud800" # trailer"#),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\ud800\"\n---\n# Body",
+        Err(UnsupportedTitle::LoneSurrogate),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\udfff\"\n---",
+        Err(UnsupportedTitle::LoneSurrogate),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\ud800\"\ntitle: kept\nother: \"\\udfff\"\n---",
+        Ok("kept"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\ud800\"\nmalformed\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: [\"\\ud800\", 'two, parts']\n---\n# Body",
+        Ok("Body"),
+    ),
+    (TITLE_PATH, "---\ntitle: [one] # comment\n---", Ok("[one]")),
+    (
+        TITLE_PATH,
+        "---\ntitle:\n- first\n\t- \"\\ud800\"\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\nother: ''\n-\ntitle: kept\n---",
+        Ok("kept"),
+    ),
+    (
+        TITLE_PATH,
+        "---\nother: \"\"\"\n- item\ntitle: kept\n---",
+        Ok("kept"),
+    ),
+    (
+        TITLE_PATH,
+        "---\nother: \" \"\n- item\ntitle: discarded\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\nother:\n-item\ntitle: discarded\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\n- before any key\ntitle: discarded\n---\n# Body",
+        Ok("Body"),
+    ),
+    (
+        TITLE_PATH,
+        "---\ntitle: \"\\u001c\\t\\u3000\"\n...\n~~~\n# Fenced\n~~~\n## H2\n# \u{a0}한글 \u{a0} ###\n# Second",
+        Ok("\u{a0}한글 \u{a0}"),
+    ),
+    (
+        TITLE_PATH,
+        "---\n# Visible in unclosed frontmatter\n ...\n",
+        Ok("Visible in unclosed frontmatter"),
+    ),
+    (TITLE_PATH, "---\ntitle: unclosed\n", Ok("report.v2")),
+    (TITLE_PATH, "# \u{a0}", Ok("\u{a0}")),
+    (TITLE_PATH, "~~~\n# Fenced\n~~~\n## Body", Ok("report.v2")),
+    ("wiki/.private.md", "## Body", Ok(".private")),
+    ("wiki/.md", "", Ok(".md")),
+    ("wiki/...md", "", Ok("...md")),
+    ("wiki/ 한글 ..MD", "", Ok(" 한글 .")),
+];
+
+fn title_boundaries() -> Vec<TitleCase<String>> {
+    let mut cases = Vec::new();
+    for width in [199, 200, 201] {
+        let text: String = "한🦀e\u{301}".chars().cycle().take(width).collect();
+        let expected: String = text.chars().take(200).collect();
+        cases.extend([
+            (
+                TITLE_PATH.to_owned(),
+                format!("---\ntitle: \"\\t{text}\\n\"\n---\n# Body"),
+                Ok(expected.clone()),
+            ),
+            (
+                TITLE_PATH.to_owned(),
+                format!("# {text} ###"),
+                Ok(expected.clone()),
+            ),
+            (format!("wiki/{text}.md"), String::new(), Ok(expected)),
+        ]);
+    }
+
+    for count in [198, 199, 200] {
+        let prefix = "한".repeat(count);
+        let expected = match count {
+            198 => Err(UnsupportedTitle::LoneSurrogate),
+            199 => Ok(format!("{prefix} ")),
+            _ => Ok(prefix.clone()),
+        };
+        cases.push((
+            TITLE_PATH.to_owned(),
+            format!("---\ntitle: \"\\t{prefix} \\ud800\"\n---\n# Body"),
+            expected,
+        ));
+    }
+    cases
+}
 
 type Location = Option<(usize, usize)>;
 const SEVEN_ANCHORS: &str = "missing anchor 1\nmissing anchor 2\nmissing anchor 3\nmissing anchor 4\nmissing anchor 5\nsixth anchor line\nseventh anchor line";
@@ -290,6 +506,30 @@ fn heading_at_keeps_the_nearest_heading_and_limits_unicode_scalars() {
     assert_eq!(heading_at(&headings, 3), "Next");
 }
 
+fn display_title(path: &str, note: &str) -> Result<String, UnsupportedTitle> {
+    let lines = note_lines(note);
+    let (_, headings) = outline(&lines);
+    title(path, &lines, &headings)
+}
+
+#[test]
+fn display_title_applies_the_wiki_frontmatter_and_posix_fallbacks() {
+    for &(path, note, expected) in TITLE_CASES {
+        assert_eq!(
+            display_title(path, note),
+            expected.map(str::to_owned),
+            "{path:?} {note:?}"
+        );
+    }
+}
+
+#[test]
+fn display_title_slices_scalars_and_only_reports_surrogates_in_the_result() {
+    for (path, note, expected) in title_boundaries() {
+        assert_eq!(display_title(&path, &note), expected, "{path:?} {note:?}");
+    }
+}
+
 #[test]
 fn passages_use_ordered_anchors_and_matching_leading_lines() {
     for &(note, passage, expected) in PASSAGE_CASES {
@@ -505,6 +745,83 @@ fn outline_replay() -> Vec<Value> {
     replay
 }
 
+fn observe_title(path: &str, note: &str) -> Value {
+    let title = match display_title(path, note) {
+        Ok(title) => json!(title),
+        Err(UnsupportedTitle::LoneSurrogate) => json!({"unsupported": "lone surrogate"}),
+    };
+    json!([path, note, title])
+}
+
+fn title_replay() -> Vec<Value> {
+    let mut replay: Vec<_> = TITLE_CASES
+        .iter()
+        .map(|&(path, note, _)| observe_title(path, note))
+        .chain(
+            title_boundaries()
+                .iter()
+                .map(|(path, note, _)| observe_title(path, note)),
+        )
+        .collect();
+    for ending in ["\n", "\r\n"] {
+        for assignment in [
+            "title:",
+            "title:\t[one, 'two, three']",
+            "title:[one]",
+            "title: ''",
+            "title: \"\"\"",
+            "title: \" \"",
+            "title: \"\\ud800\"",
+            "title: \"\\ud800\\udc00\"",
+            "title: \"\\ud800\\ud801\\udc00\"",
+            "title: \"\\ud8xz\"",
+            "title: \"value\\n\"",
+            "title: value # comment",
+        ] {
+            for following in [
+                "-",
+                "- item",
+                "\t- item",
+                "-adjacent",
+                "related:ok",
+                "related: ok",
+                "# comment",
+                "title: final",
+            ] {
+                let note = [
+                    "\u{feff}---\t",
+                    "title: previous",
+                    assignment,
+                    following,
+                    "...\u{85}",
+                    "~~~",
+                    "# Fenced",
+                    "~~~",
+                    "# Body",
+                ]
+                .join(ending);
+                replay.push(observe_title(TITLE_PATH, &note));
+            }
+        }
+    }
+    replay
+}
+
+fn non_ascii_key_characters() -> String {
+    let mut line = String::new();
+    (0x80..=0x10ffff)
+        .filter_map(char::from_u32)
+        .filter(|&ch| {
+            line.clear();
+            line.push('a');
+            line.push(ch);
+            line.push(':');
+            let lines = ["---", "title: declared", &line, "---"];
+            title(TITLE_PATH, &lines, &[]).unwrap() == "declared"
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "requires CPython 3.14.4 and the pinned OAH_WIKI_PASSAGE_ORACLE checkout"]
 fn fixed_and_generated_cases_match_pinned_python() {
@@ -563,6 +880,8 @@ fn fixed_and_generated_cases_match_pinned_python() {
         "passages": replay,
         "query_lines": query_line_replay(),
         "outlines": outline_replay(),
+        "titles": title_replay(),
+        "non_ascii_key_characters": non_ascii_key_characters(),
     });
     let mut python = Command::new("python3.14")
         .args(["-I", "-S", "-B", "-c", ORACLE])
@@ -592,7 +911,9 @@ const ORACLE: &str = r#"
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import zip_longest
 import json
+import pathlib
 import re
 import subprocess
 import sys
@@ -627,10 +948,10 @@ assert git('rev-parse', 'HEAD').decode().strip() == release
 assert (sys.implementation.name, sys.version_info[:3]) == ('cpython', (3, 14, 4))
 assert unicodedata.unidata_version == '16.0.0'
 load_defs(tree(markdown), markdown, 'strip_eol', 'FenceTracker', '_FENCE_OPEN')
-load_defs(tree(notes), notes, 'frontmatter_span')
+load_defs(tree(notes), notes, '_KEY', '_ITEM', '_scalar', '_flow_list', 'frontmatter_span', 'parse_frontmatter')
 module = tree(source)
 load_defs(module, source, 'Limits', '_note_lines', '_find_passage', '_snippet', '_query_terms', '_best_line',
-          '_HEADING', '_outline', '_heading_at')
+          '_HEADING', '_outline', '_heading_at', '_title')
 assert Limits().snippet_chars == 240
 answer = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == '_answer')
 [snippet] = [
@@ -674,4 +995,21 @@ for number, (note, rust) in enumerate(outlines):
     assert rust == expected, (number, note, rust, expected)
     lookups += len(nearest)
 print(f'{len(outlines)} outline fixtures and {lookups} heading lookups match {release}')
+
+titles = fixtures['titles']
+unsupported = 0
+for number, (path, note, rust) in enumerate(titles):
+    lines = _note_lines(note)
+    _, headings = _outline(lines)
+    expected = _title(path, note, headings)
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in expected):
+        expected = {'unsupported': 'lone surrogate'}
+        unsupported += 1
+    assert rust == expected, (number, path, note, rust, expected)
+print(f'{len(titles)} title fixtures match {release} ({unsupported} lone-surrogate results)')
+
+rust = fixtures['non_ascii_key_characters']
+expected = ''.join(ch for ch in map(chr, range(0x80, 0x110000)) if _KEY.fullmatch(f'a{ch}:'))
+assert rust == expected, next(pair for pair in zip_longest(rust, expected) if pair[0] != pair[1])
+print(f'{len(expected)} accepted non-ASCII key characters match Unicode {unicodedata.unidata_version}')
 "#;

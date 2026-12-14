@@ -1,4 +1,4 @@
-//! Outline, passage location and snippets for already verified and decoded note text.
+//! Titles, outlines, passage location and snippets for verified and decoded note text.
 //!
 //! Note and passage inputs are UTF-8 scalar strings, with no Unicode
 //! normalization. Indices are zero-based `usize` values. Passage lengths and
@@ -8,6 +8,10 @@
 //! Python's slice behavior for zero and negative limits.
 
 use caseless::default_case_fold_str;
+use serde::{Deserializer, de::Visitor};
+use unicode_general_category::{GeneralCategory, get_general_category};
+
+const TITLE_LIMIT: usize = 200;
 
 pub(super) fn note_lines(text: &str) -> Vec<&str> {
     text.split('\n')
@@ -20,20 +24,7 @@ pub(super) type Heading<'a> = (usize, usize, &'a str);
 
 /// Find the first body line and collect headings from the output of `note_lines`.
 pub(super) fn outline<'a>(lines: &[&'a str]) -> (usize, Vec<Heading<'a>>) {
-    let mut body = 0;
-    if lines.first().is_some_and(|line| {
-        line.trim_start_matches('\u{feff}')
-            .trim_end_matches(is_python_space)
-            == "---"
-    }) && let Some((close, _)) = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, line)| matches!(line.trim_end_matches(is_python_space), "---" | "..."))
-    {
-        body = close + 1;
-    }
-
+    let body = frontmatter_end(lines).map_or(0, |close| close + 1);
     let start = (body..lines.len())
         .find(|&index| !lines[index].trim_matches(is_python_space).is_empty())
         .unwrap_or_else(|| body.min(lines.len().saturating_sub(1)));
@@ -47,6 +38,226 @@ pub(super) fn outline<'a>(lines: &[&'a str]) -> (usize, Vec<Heading<'a>>) {
         }
     }
     (start, headings)
+}
+
+fn frontmatter_end(lines: &[&str]) -> Option<usize> {
+    if lines
+        .first()?
+        .trim_start_matches('\u{feff}')
+        .trim_end_matches(is_python_space)
+        != "---"
+    {
+        return None;
+    }
+    lines.iter().enumerate().skip(1).find_map(|(index, line)| {
+        matches!(line.trim_end_matches(is_python_space), "---" | "...").then_some(index)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UnsupportedTitle {
+    LoneSurrogate,
+}
+
+/// Select the display title as in CPython 3.14.4 for `note_lines`, their outline,
+/// and an already validated POSIX Markdown path. The frontmatter follows
+/// `wiki/notes.py`'s subset. A lone surrogate in the returned prefix requires
+/// the caller to choose a fallback.
+pub(super) fn title(
+    path: &str,
+    lines: &[&str],
+    headings: &[Heading<'_>],
+) -> Result<String, UnsupportedTitle> {
+    if let Some(value) = declared_title(lines) {
+        let title = scalar_title(value)?;
+        if !title.is_empty() {
+            return Ok(title);
+        }
+    }
+    let title = headings
+        .iter()
+        .find_map(|&(_, level, text)| (level == 1).then_some(text))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            match leaf.rsplit_once('.') {
+                Some((stem, _)) if !stem.trim_start_matches('.').is_empty() => stem,
+                _ => leaf,
+            }
+        });
+    Ok(char_prefix(title, TITLE_LIMIT).to_owned())
+}
+
+fn declared_title<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let close = frontmatter_end(lines)?;
+    let mut declared = None;
+    let mut key_is_title = false;
+    let mut accepts_items = false;
+    for &line in &lines[1..close] {
+        let content = line.trim_start_matches(is_python_space);
+        if content.is_empty() || content.starts_with('#') {
+            continue;
+        }
+        let unindented = line.trim_start_matches([' ', '\t']);
+        if accepts_items
+            && unindented
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+        {
+            if key_is_title {
+                declared = None;
+            }
+            continue;
+        }
+        if unindented.len() != line.len() {
+            continue;
+        }
+
+        let (key, raw) = line.split_once(':')?;
+        let key = key.trim_end_matches([' ', '\t']);
+        let mut name = key.chars();
+        if !matches!(name.next(), Some('a'..='z' | 'A'..='Z' | '_'))
+            || !name.all(frontmatter_key_char)
+            || !(raw.is_empty() || raw.starts_with([' ', '\t']))
+        {
+            return None;
+        }
+        let value = raw.trim_matches(is_python_space);
+        let flow_list = value.starts_with('[') && value.ends_with(']');
+        // Empty decoded scalars can start a block list, including the quote-only fallback.
+        accepts_items = flow_list || value == "''" || value.trim_matches('"').is_empty();
+        key_is_title = key == "title";
+        if key_is_title {
+            declared = (!flow_list).then_some(value);
+        }
+    }
+    declared
+}
+
+fn frontmatter_key_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    }
+    use GeneralCategory::*;
+    // Python's \w uses letters and numbers plus '_'. Add the Unicode 16 ranges
+    // missing from the locked Unicode 14 category data.
+    matches!(
+        get_general_category(c),
+        UppercaseLetter
+            | LowercaseLetter
+            | TitlecaseLetter
+            | ModifierLetter
+            | OtherLetter
+            | DecimalNumber
+            | LetterNumber
+            | OtherNumber
+    ) || matches!(
+        u32::from(c),
+        0x1c89..=0x1c8a
+            | 0xa7cb..=0xa7cd
+            | 0xa7da..=0xa7dc
+            | 0x105c0..=0x105f3
+            | 0x10d40..=0x10d65
+            | 0x10d6f..=0x10d85
+            | 0x10ec2..=0x10ec4
+            | 0x1123f..=0x11240
+            | 0x11380..=0x11389
+            | 0x1138b
+            | 0x1138e
+            | 0x11390..=0x113b5
+            | 0x113b7
+            | 0x113d1
+            | 0x113d3
+            | 0x116d0..=0x116e3
+            | 0x11bc0..=0x11be0
+            | 0x11bf0..=0x11bf9
+            | 0x11f02
+            | 0x11f04..=0x11f10
+            | 0x11f12..=0x11f33
+            | 0x11f50..=0x11f59
+            | 0x1342f
+            | 0x13441..=0x13446
+            | 0x13460..=0x143fa
+            | 0x16100..=0x1611d
+            | 0x16130..=0x16139
+            | 0x16d40..=0x16d6c
+            | 0x16d70..=0x16d79
+            | 0x18cff
+            | 0x1b132
+            | 0x1b155
+            | 0x1ccf0..=0x1ccf9
+            | 0x1d2c0..=0x1d2d3
+            | 0x1df25..=0x1df2a
+            | 0x1e030..=0x1e06d
+            | 0x1e4d0..=0x1e4eb
+            | 0x1e4f0..=0x1e4f9
+            | 0x1e5d0..=0x1e5ed
+            | 0x1e5f0..=0x1e5fa
+            | 0x2b739
+            | 0x2ebf0..=0x2ee5d
+            | 0x31350..=0x323af
+    )
+}
+
+fn scalar_title(value: &str) -> Result<String, UnsupportedTitle> {
+    if value.starts_with('"') {
+        return json_title(value).unwrap_or_else(|| Ok(trimmed_title(value.trim_matches('"'))));
+    }
+    if let Some(inner) = value
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        return Ok(trimmed_title(&inner.replace("''", "'")));
+    }
+    let end = value
+        .as_bytes()
+        .windows(2)
+        .position(|pair| matches!(pair, b" #" | b"\t#"))
+        .unwrap_or(value.len());
+    Ok(trimmed_title(&value[..end]))
+}
+
+fn trimmed_title(text: &str) -> String {
+    char_prefix(text.trim_matches(is_python_space), TITLE_LIMIT).to_owned()
+}
+
+fn json_title(value: &str) -> Option<Result<String, UnsupportedTitle>> {
+    struct JsonTitle;
+
+    impl Visitor<'_> for JsonTitle {
+        type Value = Result<String, UnsupportedTitle>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON string")
+        }
+
+        fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            match std::str::from_utf8(bytes) {
+                Ok(text) => Ok(Ok(trimmed_title(text))),
+                Err(error) => {
+                    let prefix = std::str::from_utf8(&bytes[..error.valid_up_to()])
+                        .expect("valid UTF-8 prefix")
+                        .trim_start_matches(is_python_space);
+                    // The surrogate is nonblank, so space before it is part of the title.
+                    if prefix.chars().nth(TITLE_LIMIT - 1).is_some() {
+                        Ok(Ok(char_prefix(prefix, TITLE_LIMIT).to_owned()))
+                    } else {
+                        Ok(Err(UnsupportedTitle::LoneSurrogate))
+                    }
+                }
+            }
+        }
+    }
+
+    // The byte decoder preserves lone surrogates but also accepts raw controls.
+    // The caller has already stripped outer whitespace, so any raw control is invalid.
+    if value.bytes().any(|byte| byte < b' ') {
+        return None;
+    }
+    let mut decoder = serde_json::Deserializer::from_str(value);
+    let title = decoder.deserialize_bytes(JsonTitle).ok()?;
+    decoder.end().ok()?;
+    Some(title)
 }
 
 pub(super) fn heading_at<'a>(headings: &[Heading<'a>], index: usize) -> &'a str {
