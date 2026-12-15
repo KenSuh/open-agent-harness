@@ -56,7 +56,7 @@ pub async fn device_jev_action(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source()))
+        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source))
     })
     .await
     .map_err(|_| ErrorDto {
@@ -93,5 +93,66 @@ pub fn start_wiki_index(
             });
             Ok(id)
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests {
+    use super::*;
+    use oah_core::app::Session;
+    use oah_core::net::RecordingTransport;
+    use oah_core::paths::Env;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn device_jev_probe_ipc_previews_and_refuses_without_a_project() {
+        let transport = Arc::new(RecordingTransport::new());
+        let env = Env::new(std::env::temp_dir()).unwrap();
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![device_jev_action])
+            .manage(Shell {
+                session: Arc::new(Session::with_transport(env, transport.clone())),
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let invoke = |req| {
+            tauri::test::get_ipc_response(
+                &view,
+                tauri::webview::InvokeRequest {
+                    cmd: "device_jev_action".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(json!({ "req": req })),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.into(),
+                },
+            )
+            .unwrap()
+            .deserialize::<Value>()
+            .unwrap()
+        };
+        let preview = invoke(json!({ "kind": "prepare-test" }));
+        assert_eq!(preview["action"], "prepare-test");
+        assert_eq!(preview["status"], "ready");
+        assert_eq!(
+            preview["destination"]["url"],
+            "https://api.typesafe.ai/v1/systemone"
+        );
+        assert!(preview["token"].as_str().unwrap().starts_with("v1:probe:"));
+        assert_eq!(
+            invoke(json!({ "kind": "test", "token": "wrong" })),
+            json!({ "action": "test", "ok": false, "status": "ack-required" }),
+        );
+        assert!(transport.requests().is_empty());
     }
 }

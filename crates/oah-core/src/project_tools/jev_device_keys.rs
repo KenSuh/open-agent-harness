@@ -6,12 +6,13 @@ mod windows;
 use super::runner::RunnerError;
 use crate::Error;
 use crate::dto::{JevDeviceKey, JevDeviceReply, JevInput, JevKeyState, JevResult};
+use crate::net::Token;
 use crate::paths::Env;
 use crate::tasks::CancelToken;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-const KEY_NAME: &str = "TYPESAFE_API_KEY";
+pub(super) const KEY_NAME: &str = "TYPESAFE_API_KEY";
 #[cfg(any(target_os = "macos", windows))]
 const SERVICE: &str = "oah";
 const VALUE_LIMIT: usize = 1024;
@@ -28,13 +29,23 @@ pub fn device_key_action(
     input: &JevInput,
 ) -> Result<JevDeviceReply, Error> {
     cancel.check()?;
+    key_action(input, env, &system_store(env, cancel)).map_err(Into::into)
+}
+
+fn system_store<'a>(_env: &'a Env, _cancel: &'a CancelToken) -> impl DeviceStore + 'a {
     #[cfg(target_os = "macos")]
-    let store = macos::MacKeychain::system(env, cancel);
+    let store = macos::MacKeychain::system(_env, _cancel);
     #[cfg(windows)]
     let store = windows::WindowsCredentials::system();
     #[cfg(not(any(target_os = "macos", windows)))]
     let store = NoKeychain;
-    key_action(input, env, &store).map_err(Into::into)
+    store
+}
+
+pub(super) fn read_probe_key(env: &Env, cancel: &CancelToken) -> Result<Option<Token>, SlotError> {
+    system_store(env, cancel)
+        .read()
+        .map(|secret| Token::new(secret.0.as_str()))
 }
 
 struct Secret(Zeroizing<String>);
@@ -46,7 +57,7 @@ impl Secret {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SlotError {
+pub(super) enum SlotError {
     Device(JevDeviceKey),
     #[cfg(any(target_os = "macos", test))]
     Invalid,
@@ -102,7 +113,7 @@ fn key_action(
                     environment: env.non_empty(KEY_NAME).is_some(),
                     device,
                 }),
-                ..reply(true, "ok")
+                ..JevResult::new(true, "ok")
             }
         }
         JevInput::StoreKey { key } => {
@@ -112,10 +123,10 @@ fn key_action(
             match store.write(key) {
                 Ok(written) => match store.read() {
                     Ok(saved) if saved.matches(key) => {
-                        reply(true, if written.replaced { "updated" } else { "added" })
+                        JevResult::new(true, if written.replaced { "updated" } else { "added" })
                     }
                     Ok(_) | Err(SlotError::Device(JevDeviceKey::Missing)) => {
-                        reply(false, "unconfirmed")
+                        JevResult::new(false, "unconfirmed")
                     }
                     Err(error) => mutation_refusal(error)?,
                 },
@@ -123,8 +134,8 @@ fn key_action(
             }
         }
         JevInput::DeleteKey => match store.remove() {
-            Ok(()) => reply(true, "removed"),
-            Err(SlotError::Device(JevDeviceKey::Missing)) => reply(true, "missing"),
+            Ok(()) => JevResult::new(true, "removed"),
+            Err(SlotError::Device(JevDeviceKey::Missing)) => JevResult::new(true, "missing"),
             Err(error) => mutation_refusal(error)?,
         },
         _ => return Err(RunnerError::Request),
@@ -142,24 +153,7 @@ fn mutation_refusal(error: SlotError) -> Result<JevResult, RunnerError> {
             may_have_changed: true,
         });
     }
-    Ok(reply(false, error.mutation_status()))
-}
-
-fn reply(ok: bool, status: &'static str) -> JevResult {
-    JevResult {
-        ok,
-        status: status.into(),
-        destination: None,
-        consent: None,
-        scopes: None,
-        auto_enabled: None,
-        active_scopes: None,
-        token: None,
-        key_state: None,
-        source: None,
-        requests: None,
-        timeout_seconds: None,
-    }
+    Ok(JevResult::new(false, error.mutation_status()))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

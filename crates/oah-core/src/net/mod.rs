@@ -7,8 +7,7 @@
 //! deadline. A [`Transport`] then sends it: [`HttpsTransport`] over ureq and rustls with the operating system's
 //! trust store, no proxy from the environment and no redirects, or [`RecordingTransport`], which answers from
 //! memory and records each request. Only a 2xx answer's body is read, uncompressed (`Accept-Encoding: identity`)
-//! and within the limit; any other status is an answer without a body, and one that reports a rate limit becomes
-//! [`NetError::RateLimited`].
+//! and within the limit. Other statuses are answers without bodies. The Jev probe interprets its own HTTP statuses.
 //!
 //! Failures are typed [`NetError`]s. Three carry the stable codes `OAH_NET_OFFLINE`, `OAH_NET_RATE_LIMITED` and
 //! `OAH_NET_TOO_LARGE`; each names the v0.4.0 failure word a collector reports. A token is only ever a request
@@ -16,6 +15,7 @@
 //! nothing here logs.
 
 mod https;
+pub(crate) mod jev_probe;
 pub(crate) mod plugin_catalogs;
 mod recording;
 pub mod trending;
@@ -31,7 +31,7 @@ use std::time::{Duration, UNIX_EPOCH};
 /// One row of the network table (DESIGN-C2 §9.3) that this build sends requests for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
-    /// The row's number in §9.3.
+    /// The row's number in this build's network table.
     pub number: u8,
     /// The one host the row reaches.
     pub host: &'static str,
@@ -66,13 +66,14 @@ const GITHUB_TRENDING: Row = Row {
 };
 
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 6] = [
+pub const ROWS: [Row; 7] = [
     GITHUB_API,
     GITHUB_RAW,
     CLAUDE_RELEASES,
     GITHUB_TRENDING,
     plugin_catalogs::GEMINI,
     plugin_catalogs::ANTIGRAVITY,
+    jev_probe::ROW,
 ];
 
 pub(crate) fn claude_release_channel(stable: bool) -> Request {
@@ -93,15 +94,15 @@ pub fn user_agent() -> String {
     format!("oah/{}", crate::VERSION)
 }
 
-/// The user's GitHub token as a header value only; its `Debug` never shows it.
+/// A bearer token as a header value only; its `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Token(String);
+pub struct Token(zeroize::Zeroizing<String>);
 
 impl Token {
     /// `value` when it is a non-empty run of visible ASCII characters; anything else is no token.
     pub fn new(value: &str) -> Option<Token> {
         (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
-            .then(|| Token(value.to_string()))
+            .then(|| Token(zeroize::Zeroizing::new(value.to_string())))
     }
 
     /// `GITHUB_TOKEN`, else `GH_TOKEN`, read from `env` now (§5.2) without surrounding white space. It is never
@@ -121,7 +122,7 @@ impl fmt::Debug for Token {
     }
 }
 
-/// One GET request.
+/// One GET request or the fixed Jev probe POST.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub row: Row,
@@ -132,6 +133,7 @@ pub struct Request {
     pub limit: u64,
     /// The whole call, from the connection to the last body byte.
     pub deadline: Duration,
+    body: Option<&'static [u8]>,
 }
 
 impl Request {
@@ -146,7 +148,13 @@ impl Request {
             ],
             limit,
             deadline,
+            body: None,
         }
+    }
+
+    /// The fixed POST body, or `None` for a GET.
+    pub fn body(&self) -> Option<&'static [u8]> {
+        self.body
     }
 
     /// Adds a header; its name is kept in lowercase.
@@ -157,7 +165,7 @@ impl Request {
 
     /// Adds `Authorization: Bearer <token>`; [`Client::send`] refuses it on a row without tokens.
     pub fn bearer(self, token: &Token) -> Request {
-        let value = format!("Bearer {}", token.0);
+        let value = format!("Bearer {}", token.0.as_str());
         self.header("authorization", value)
     }
 
@@ -177,7 +185,7 @@ impl fmt::Debug for Request {
             .headers
             .iter()
             .map(|(name, value)| {
-                let shown = if name == "authorization" {
+                let shown = if name.eq_ignore_ascii_case("authorization") {
                     "<redacted>"
                 } else {
                     value.as_str()
@@ -187,6 +195,7 @@ impl fmt::Debug for Request {
             .collect();
         f.debug_struct("Request")
             .field("row", &self.row.number)
+            .field("method", &if self.body.is_some() { "POST" } else { "GET" })
             .field("url", &self.url)
             .field("headers", &headers)
             .field("limit", &self.limit)
@@ -261,6 +270,10 @@ pub enum NetError {
     TooLarge { host: &'static str, limit: u64 },
     /// The secure connection could not be set up, or its certificate is not trusted by the system.
     Tls { host: &'static str, detail: String },
+    /// The presented certificate could not be verified for the Jev endpoint.
+    TlsCertificate { host: &'static str },
+    /// The trust verifier for the Jev connection could not be initialized.
+    TlsTrust { host: &'static str },
     /// An answer whose status the call does not accept.
     Status { host: &'static str, status: u16 },
     /// An answer that breaks the call's rules; `failure` is its v0.4.0 failure word.
@@ -297,7 +310,9 @@ impl NetError {
             },
             NetError::RateLimited { .. } => "rate-limited",
             NetError::TooLarge { .. } => "oversize",
-            NetError::Tls { .. } => "network",
+            NetError::Tls { .. } | NetError::TlsCertificate { .. } | NetError::TlsTrust { .. } => {
+                "network"
+            }
             NetError::Status { status, .. } => match status {
                 404 => "not-found",
                 410 => "gone",
@@ -357,6 +372,12 @@ impl fmt::Display for NetError {
                     "the secure connection to {host} could not be verified ({detail})"
                 )
             }
+            NetError::TlsCertificate { host } => {
+                write!(f, "the certificate for {host} could not be verified")
+            }
+            NetError::TlsTrust { host } => {
+                write!(f, "the trust verifier for {host} could not be initialized")
+            }
             NetError::Status { host, status } => match status {
                 404 => write!(f, "{host} answered HTTP 404: not found, or private"),
                 300..=399 => write!(
@@ -395,27 +416,32 @@ impl<'a> Client<'a> {
         Client { transport }
     }
 
-    /// Checks `request` ([`check`]), sends it, checks the encoding and byte limit of 2xx bodies, and turns a
-    /// rate-limit answer into [`NetError::RateLimited`].
+    /// Checks and sends the request. GET accepts only identity-encoded bodies and converts rate-limit
+    /// answers to [`NetError::RateLimited`]. The probe validates its own response bytes and status.
     pub fn send(&self, request: &Request) -> Result<Response, NetError> {
         check(request)?;
         let mut response = self.transport.send(request)?;
         let host = request.row.host;
         if !(200..300).contains(&response.status) {
             response.body.clear();
-            return match rate_limit(host, &response) {
-                Some(limited) => Err(limited),
-                None => Ok(response),
-            };
+            // Jev gives HTTP 403 its own result even if the server supplies rate headers.
+            if request.row != jev_probe::ROW
+                && let Some(limited) = rate_limit(host, &response)
+            {
+                return Err(limited);
+            }
+            return Ok(response);
         }
-        check_content_encoding(
-            host,
-            response
-                .headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
-                .map(|(_, value)| value.as_bytes()),
-        )?;
+        if request.row != jev_probe::ROW {
+            check_content_encoding(
+                host,
+                response
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+                    .map(|(_, value)| value.as_bytes()),
+            )?;
+        }
         let length = u64::try_from(response.body.len()).unwrap_or(u64::MAX);
         if length > request.limit {
             return Err(NetError::TooLarge {
@@ -514,6 +540,12 @@ pub fn check(request: &Request) -> Result<(), NetError> {
         return Err(refused(
             "attempt-failed",
             format!("row {} never carries a token", row.number),
+        ));
+    }
+    if (row == jev_probe::ROW || request.body.is_some()) && !jev_probe::is_fixed_request(request) {
+        return Err(refused(
+            "attempt-failed",
+            "only the fixed Jev connection probe is allowed",
         ));
     }
     if row == CLAUDE_RELEASES

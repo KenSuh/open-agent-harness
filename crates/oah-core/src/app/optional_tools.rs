@@ -5,7 +5,10 @@ use crate::dto::{
     ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
     WikiIndexReply, WorkflowProjectReq,
 };
-use crate::project_tools::runner::ProjectTools;
+use crate::project_tools::{
+    jev_probe,
+    runner::{ProjectTools, RunnerError},
+};
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
@@ -71,10 +74,19 @@ pub fn project_jev_action(
 pub fn device_jev_action(
     ctx: &Ctx<'_>,
     input: &JevInput,
-    runner: PathBuf,
+    runner: impl FnOnce() -> PathBuf,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
-    let result = ProjectTools::new(runner).jev_device(ctx, input)?;
+    let result = match input {
+        JevInput::PrepareTest => jev_probe::prepare_test(),
+        JevInput::Test { token } => {
+            if !JevInput::valid_token_handoff(token) {
+                return Err(RunnerError::Request.into());
+            }
+            jev_probe::run_test(ctx, token, None)?
+        }
+        _ => ProjectTools::new(runner()).jev_device(ctx, input)?,
+    };
     Ok(JevDeviceReply {
         action: input.action(),
         result,
