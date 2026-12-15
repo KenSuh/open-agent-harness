@@ -13,42 +13,67 @@ use crate::design_records::{
 use crate::paths::Env;
 
 pub(super) fn read(env: &Env, root: &Path, state: &Path, task: &Task) -> Judgment {
+    let b = &task.binding;
+    match with_context(
+        env,
+        root,
+        state,
+        &b.project,
+        &b.design,
+        |resolved, _, edited, _, _| judge(task, resolved, edited),
+    ) {
+        Ok(result) | Err(result) => result,
+    }
+}
+
+pub(super) fn with_context<T>(
+    env: &Env,
+    root: &Path,
+    state: &Path,
+    project_id: &str,
+    design: &str,
+    use_context: impl FnOnce(
+        &ResolvedDesign<'_>,
+        &WorktreeReader,
+        Option<String>,
+        &'static str,
+        &str,
+    ) -> T,
+) -> Result<T, Judgment> {
     let Ok(wiki) = wiki_dir(root) else {
-        return unknown("the repository wiki settings cannot be verified");
+        return Err(unknown("the repository wiki settings cannot be verified"));
     };
     let reader = match WorktreeReader::new(root, Some(&wiki)) {
         Ok(reader) => reader,
-        Err(error) => return diagnostic(error.into()),
+        Err(error) => return Err(diagnostic(error.into())),
     };
-    let b = &task.binding;
     for _ in 0..3 {
-        let project = match resolve_project(env, &reader, &b.project) {
+        let project = match resolve_project(env, &reader, project_id) {
             Ok(project) => project,
-            Err(error) => return diagnostic(error),
+            Err(error) => return Err(diagnostic(error)),
         };
-        let resolved = match project.resolve_design(&b.design) {
+        let resolved = match project.resolve_design(design) {
             Ok(resolved) => resolved,
-            Err(error) => return diagnostic(error),
+            Err(error) => return Err(diagnostic(error)),
         };
         let page = verify_contents(&resolved, &reader, &wiki);
-        let recovery = pending(state, &b.project, &b.design);
+        let recovery = pending(state, project_id, design);
         match resolved.local_unchanged() {
-            Err(error) => return diagnostic(error.into()),
+            Err(error) => return Err(diagnostic(error.into())),
             Ok(false) => continue,
             Ok(true) => {}
         }
         return match page {
-            Err(error) => diagnostic(error),
-            Ok(_) if recovery => {
-                unknown("an interrupted design write is pending; run oah design recover")
-            }
-            Ok(edited) => judge(task, &resolved, edited),
+            Err(error) => Err(diagnostic(error)),
+            Ok(_) if recovery => Err(unknown(
+                "an interrupted design write is pending; run oah design recover",
+            )),
+            Ok((edited, present)) => Ok(use_context(&resolved, &reader, edited, present, &wiki)),
         };
     }
-    unknown(format!(
-        "{}/{} changed repeatedly while oah read its records and page; retry the read",
-        b.project, b.design
-    ))
+    Err(unknown(format!(
+        "{project_id}/{design} changed repeatedly while oah read its records and page; retry the read",
+    )))
 }
 
 fn diagnostic(error: DesignReadError) -> Judgment {
@@ -132,23 +157,7 @@ fn parts(
             .filter(|name| *name != "design"),
     );
     for (pos, name) in names.enumerate() {
-        let path = format!(
-            ".oah/designs/{}/{}/revisions/r{}/{name}.md",
-            info.project, info.design, info.revision
-        );
-        let corrupt = |problem: &str| DesignError {
-            kind: DesignErrorKind::Corrupt,
-            path: path.clone(),
-            problem: problem.into(),
-        };
-        let bytes = match source {
-            DesignSource::Authority(reader) => reader.read(&path)?,
-            DesignSource::Worktree(reader) => reader.read(&path)?,
-        }
-        .ok_or_else(|| corrupt("is missing, but its revision names it"))?;
-        let text = normal(&bytes)
-            .filter(|text| digest(text.as_bytes()) == info.parts[name])
-            .ok_or_else(|| corrupt("does not match the digest its revision recorded"))?;
+        let text = part_text(source, info, name)?;
         if let Some(out) = page.as_mut() {
             if pos != 0 {
                 out.push('\n');
@@ -159,11 +168,35 @@ fn parts(
     Ok(())
 }
 
+pub(super) fn part_text(
+    source: DesignSource<'_>,
+    info: &RevisionInfo,
+    name: &str,
+) -> Result<String, DesignReadError> {
+    let path = format!(
+        ".oah/designs/{}/{}/revisions/r{}/{name}.md",
+        info.project, info.design, info.revision
+    );
+    let corrupt = |problem: &str| DesignError {
+        kind: DesignErrorKind::Corrupt,
+        path: path.clone(),
+        problem: problem.into(),
+    };
+    let bytes = match source {
+        DesignSource::Authority(reader) => reader.read(&path)?,
+        DesignSource::Worktree(reader) => reader.read(&path)?,
+    }
+    .ok_or_else(|| corrupt("is missing, but its revision names it"))?;
+    normal(&bytes)
+        .filter(|text| digest(text.as_bytes()) == info.parts[name])
+        .ok_or_else(|| corrupt("does not match the digest its revision recorded").into())
+}
+
 fn verify_contents(
     resolved: &ResolvedDesign<'_>,
     reader: &WorktreeReader,
     wiki: &str,
-) -> Result<Option<String>, DesignReadError> {
+) -> Result<(Option<String>, &'static str), DesignReadError> {
     let record = &resolved.record;
     let current = record.current();
     parts(resolved.source, current, None)?;
@@ -182,10 +215,10 @@ fn verify_contents(
     let design = &current.design;
     let path = format!("{wiki}/designs/{project}/{project}--{design}.md");
     let Some(bytes) = reader.read_page(&path)? else {
-        return Ok(None);
+        return Ok((None, "missing"));
     };
     let (Some(page), Some(local)) = (normal(&bytes), resolved.local_record()) else {
-        return Ok(Some(path));
+        return Ok((Some(path), "edited"));
     };
     let mut markers = page
         .lines()
@@ -196,25 +229,39 @@ fn verify_contents(
         .and_then(|(revision, _)| revision.parse::<u32>().ok())
         .and_then(|revision| local.revision(&revision.into()))
     else {
-        return Ok(Some(path));
+        return Ok((Some(path), "edited"));
     };
     let marker = format!(
         "<!-- OAH:DESIGN revision={} digest={} format=1 -->\n",
         info.revision, info.digest
     );
     let Some((head, body)) = page.split_once(&marker) else {
-        return Ok(Some(path));
+        return Ok((Some(path), "edited"));
     };
+    let current_title = head == page_header(info, &local.project.title);
     if markers.next().is_some()
-        || !std::iter::once(&local.project.title)
-            .chain(&local.project.former_titles)
-            .any(|title| head == page_header(info, title))
+        || !(current_title
+            || local
+                .project
+                .former_titles
+                .iter()
+                .any(|title| head == page_header(info, title)))
     {
-        return Ok(Some(path));
+        return Ok((Some(path), "edited"));
     }
     let mut expected = String::new();
     parts(DesignSource::Worktree(reader), info, Some(&mut expected))?;
-    Ok((body != expected).then_some(path))
+    if body != expected {
+        return Ok((Some(path), "edited"));
+    }
+    Ok((
+        None,
+        if current_title && info.revision == local.current().revision {
+            "clean"
+        } else {
+            "stale"
+        },
+    ))
 }
 
 fn clean(text: &str, fallback: &str) -> String {

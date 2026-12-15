@@ -24,11 +24,12 @@ pub fn dispatch() -> Option<ExitCode> {
             || command == "project-tools"
             || command == "release"
             || command == "renew"
+            || command == "start"
             || command == "status"
             || (command == "help"
                 && args
                     .next()
-                    .is_some_and(|arg| arg == "status" || arg == "doctor"))
+                    .is_some_and(|arg| arg == "status" || arg == "doctor" || arg == "start"))
             || (command == "packet" && args.next().is_some_and(|action| action == "check")))
     {
         return None;

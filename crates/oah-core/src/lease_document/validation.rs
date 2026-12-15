@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use super::json::{self, Object};
 use super::timestamp;
 
-const BASELINE_PATHS_LIMIT: usize = 2048;
-const BASELINE_BYTES_LIMIT: usize = 256 * 1024;
+pub(super) const BASELINE_PATHS_LIMIT: usize = 2048;
+pub(super) const BASELINE_BYTES_LIMIT: usize = 256 * 1024;
 const DESIGN_DECISIONS_LIMIT: usize = 64;
 
 pub(super) fn record<'a>(core: &Object<'a>) -> Option<Cow<'a, [u8]>> {

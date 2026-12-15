@@ -68,9 +68,28 @@ struct Status<T> {
 pub(super) struct StatusJson(String);
 
 impl StatusJson {
+    pub(super) fn compact_size(&self) -> usize {
+        json::tokens(&self.0)
+            .map(
+                |token| match Token::parse(token).expect("prevalidated status JSON token") {
+                    Token::Raw("," | ":") => 2,
+                    Token::String(text) => {
+                        let mut bytes = Vec::new();
+                        write_string(&mut bytes, &text).expect("write to vector");
+                        bytes.len()
+                    }
+                    _ => token.len(),
+                },
+            )
+            .sum()
+    }
+
     pub(super) fn prepare(leases: Vec<impl Serialize>) -> Option<Self> {
-        let projected =
-            serde_json::to_string(&Status { leases }).expect("validated lease projection");
+        Self::from_value(&Status { leases })
+    }
+
+    pub(super) fn from_value(value: &impl Serialize) -> Option<Self> {
+        let projected = serde_json::to_string(value).ok()?;
         // RawValue bypasses serde's pretty printer. Check its tokens before any output so
         // the caller can decide whether to fall back without emitting a partial response.
         let supported = json::tokens(&projected).all(|token| Token::parse(token).is_some());

@@ -9,6 +9,7 @@ mod mutation;
 mod release;
 mod renew;
 mod snapshot;
+mod start;
 mod status_projection;
 mod status_render;
 mod timestamp;
@@ -28,6 +29,7 @@ pub use snapshot::{
     LeaseSnapshot, LeaseSnapshotError, LeaseStatusSnapshot, LeaseStatusSnapshotEntry,
     LeaseStatusSnapshotError, read_lease_snapshot, read_lease_status_snapshot,
 };
+pub use start::{LeaseStart, StartedLease, start_lease};
 pub use status_projection::{LeaseStatusEntry, empty_lease_status_text, project_lease_status};
 #[doc(hidden)]
 pub use status_projection::{LeaseStatusOutput, lease_status_call, lease_status_state_dir};

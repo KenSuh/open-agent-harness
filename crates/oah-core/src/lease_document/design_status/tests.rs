@@ -211,15 +211,30 @@ fn current_requires_verified_parts_and_an_unchanged_basis() {
 
     fs::create_dir_all(&state).unwrap();
     let events = state.join("events.jsonl");
+    let start = json!({
+        "task":"t1", "event":"lease_started", "lease_id":"L", "design_schema":2,
+        "design":with_carry["design"],
+    });
     let finish = json!({
         "task":"t1", "event":"lease_finished", "lease_id":"L", "transaction_id":"txn", "design_schema":2,
         "design":with_carry["design"], "worktree":root, "bound_intent":row["intent"],
         "scope":row["scope"], "declared_gates":[],
     });
-    fs::write(&events, format!("{finish}\n")).unwrap();
+    fs::write(&events, format!("{start}\n{finish}\n")).unwrap();
     assert_eq!(gate_keys(None), Some(expected));
+    let history = design_events::read(&state, b"t1").unwrap();
+    assert_eq!(history.ended, Some(("finished", json!("txn"))));
+
+    let expiry =
+        json!({"task":"t1", "event":"lease_expired", "lease_id":"L", "transaction_id":"expiry"});
+    fs::write(&events, format!("{start}\n{expiry}\n")).unwrap();
+    let history = design_events::read(&state, b"t1").unwrap();
+    assert_eq!(history.ended, Some(("expired", json!("expiry"))));
+    assert_eq!(history.current_record.as_ref(), Some(&with_carry["design"]));
+    assert_eq!(gate_keys(None), Some(BTreeSet::new()));
+
     let release = json!({"task":"t1","event":"lease_released","lease_id":"L"});
-    fs::write(&events, format!("{finish}\n{release}\n")).unwrap();
+    fs::write(&events, format!("{start}\n{finish}\n{release}\n")).unwrap();
     assert_eq!(gate_keys(None), Some(BTreeSet::new()));
     fs::write(&events, b"broken\n").unwrap();
     assert_eq!(gate_keys(Some(&with_carry)), Some(BTreeSet::new()));

@@ -1,8 +1,13 @@
 //! Read-only Design judgment for a captured, open lease (including an expired one).
 mod design_context;
 mod design_events;
+mod start;
 #[cfg(test)]
 mod tests;
+
+pub(super) use start::{
+    StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,
+};
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -390,22 +395,45 @@ fn basis(entry: &LeaseStatusEntry<'_, '_>, task: &Task, intent: Option<Value>) -
 }
 
 fn basis_digest(task: &Task, intent: &Value, scope: &Value, gates: &Value) -> Option<String> {
-    let paths = |value: &Value| {
+    let entries = |value: &Value| {
         if value.is_null() {
-            Some(BTreeSet::new())
+            Some(Vec::new())
         } else {
             value
                 .as_array()?
                 .iter()
-                .map(|path| Some(path.as_str()?.nfc().default_case_fold().collect::<String>()))
-                .collect()
+                .map(|path| path.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
         }
     };
-    Some(canonical_digest(json!({
-        "version": 2, "task_identity": task.task_identity, "project_uid": task.binding.uid,
-        "design_id": task.binding.design, "intent": intent,
-        "scope": paths(scope)?, "gates": paths(gates)?
-    })))
+    Some(task_basis(
+        &task.task_identity,
+        &task.binding.uid,
+        &task.binding.design,
+        intent,
+        &entries(scope)?,
+        &entries(gates)?,
+    ))
+}
+
+fn task_basis(
+    identity: &Identity,
+    uid: &str,
+    design: &str,
+    intent: &Value,
+    scope: &[String],
+    gates: &[String],
+) -> String {
+    let paths = |entries: &[String]| {
+        entries
+            .iter()
+            .map(|path| path.nfc().default_case_fold().collect::<String>())
+            .collect::<BTreeSet<_>>()
+    };
+    canonical_digest(json!({
+        "version": 2, "task_identity": identity, "project_uid": uid,
+        "design_id": design, "intent": intent, "scope": paths(scope), "gates": paths(gates)
+    }))
 }
 
 fn judge(task: &Task, resolved: &ResolvedDesign<'_>, edited: Option<String>) -> Judgment {
