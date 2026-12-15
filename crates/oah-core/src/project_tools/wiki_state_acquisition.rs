@@ -11,29 +11,33 @@
 //! Only handoff exposes bytes. This is an observation, not a lock. The manifest
 //! still needs validation against the current record and the held generation.
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(super) fn acquire(
     _trusted_state: &std::fs::File,
     _index_id: &str,
 ) -> Result<std::convert::Infallible, std::io::ErrorKind> {
-    // The project-folder API excludes user state. No path-based Windows fallback.
     Err(std::io::ErrorKind::Unsupported)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(super) use native::*;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "wiki_state_acquisition/posix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "wiki_state_acquisition/windows.rs"]
+mod platform;
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod native {
     use std::fs::File;
     use std::io::{self, Read};
 
-    use rustix::fs::{self as fs, AtFlags, FileType, Mode, OFlags, Stat};
-    use rustix::io::Errno;
-    use rustix::process::{geteuid, getuid};
-
     use super::super::wiki_active_generation::select_records;
     use super::super::wiki_state_decode::decode_state_record;
+
+    use super::platform::{Pin, check_absent, check_root};
 
     pub(crate) const RECORD_LIMIT: usize = 1024 * 1024;
     pub(crate) const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
@@ -47,7 +51,7 @@ mod native {
         Io(io::ErrorKind),
     }
 
-    type Result<T> = std::result::Result<T, Error>;
+    pub(super) type Result<T> = std::result::Result<T, Error>;
 
     pub(crate) struct State {
         pub(crate) current: Option<Vec<u8>>,
@@ -85,7 +89,6 @@ mod native {
             || !index_id
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            || getuid() != geteuid()
         {
             return Err(Error::Refused);
         }
@@ -179,8 +182,7 @@ mod native {
         }
 
         fn read(parent: &File, name: &str, limit: usize) -> Result<Self> {
-            let pin = Pin::open(parent, name, FileType::RegularFile)?;
-            let len = usize::try_from(pin.stat.st_size).map_err(|_| Error::TooLarge)?;
+            let (pin, len) = Pin::record(parent, name)?;
             if len > limit {
                 return Err(Error::TooLarge);
             }
@@ -203,157 +205,12 @@ mod native {
                 record.pin.check(parent, name)?;
                 return Ok(Some(record.bytes));
             }
-            match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::NOENT) => Ok(None),
-                Ok(_) => Err(Error::Changed),
-                Err(err) => Err(native_error(err)),
-            }
+            check_absent(parent, name)?;
+            Ok(None)
         }
     }
 
-    struct Pin {
-        file: File,
-        stat: Stat,
-    }
-
-    impl Pin {
-        fn directory(parent: &File, name: &str) -> Result<Self> {
-            Self::open(parent, name, FileType::Directory)
-        }
-
-        fn open(parent: &File, name: &str, kind: FileType) -> Result<Self> {
-            let named = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
-                if err == Errno::NOENT {
-                    Error::Missing
-                } else {
-                    native_error(err)
-                }
-            })?;
-            validate(&named, kind)?;
-            if named.st_dev != fs::fstat(parent).map_err(native_error)?.st_dev {
-                return Err(Error::Refused);
-            }
-            let mut flags = OFlags::RDONLY
-                | OFlags::CLOEXEC
-                | OFlags::NOFOLLOW
-                | OFlags::NOCTTY
-                | OFlags::NONBLOCK;
-            if kind == FileType::Directory {
-                flags |= OFlags::DIRECTORY;
-            }
-            let file =
-                File::from(fs::openat(parent, name, flags, Mode::empty()).map_err(native_error)?);
-            let stat = fs::fstat(&file).map_err(native_error)?;
-            if !same(&named, &stat) {
-                return Err(Error::Changed);
-            }
-            let pin = Self { file, stat };
-            pin.check(parent, name)?;
-            Ok(pin)
-        }
-
-        fn check(&self, parent: &File, name: &str) -> Result<()> {
-            no_acl(&self.file, &self.stat)?;
-            let named =
-                fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(native_error)?;
-            if !same(&self.stat, &named) {
-                return Err(Error::Changed);
-            }
-            Ok(())
-        }
-    }
-
-    fn same(a: &Stat, b: &Stat) -> bool {
-        a.st_dev == b.st_dev
-            && a.st_ino == b.st_ino
-            && a.st_uid == b.st_uid
-            && a.st_gid == b.st_gid
-            && a.st_mode == b.st_mode
-            && a.st_nlink == b.st_nlink
-            && a.st_size == b.st_size
-            && a.st_mtime == b.st_mtime
-            && a.st_mtime_nsec == b.st_mtime_nsec
-            && a.st_ctime == b.st_ctime
-            && a.st_ctime_nsec == b.st_ctime_nsec
-    }
-
-    fn check_root(root: &File) -> Result<()> {
-        let stat = fs::fstat(root).map_err(native_error)?;
-        validate(&stat, FileType::Directory)?;
-        no_acl(root, &stat)
-    }
-
-    fn validate(stat: &Stat, kind: FileType) -> Result<()> {
-        let mode = Mode::from_raw_mode(stat.st_mode);
-        let compatible = match kind {
-            FileType::Directory => mode == Mode::RWXU,
-            // Released atomic JSON writes use 0666 minus umask inside the private directory.
-            FileType::RegularFile => {
-                stat.st_nlink == 1
-                    && mode.contains(Mode::RUSR)
-                    && Mode::from_raw_mode(0o644).contains(mode)
-            }
-            _ => false,
-        };
-        if !compatible
-            || stat.st_ino == 0
-            || stat.st_uid != geteuid().as_raw()
-            || FileType::from_raw_mode(stat.st_mode) != kind
-        {
-            return Err(Error::Refused);
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn no_acl(file: &File, stat: &Stat) -> Result<()> {
-        let directory = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
-        for name in ["system.posix_acl_access", "system.posix_acl_default"]
-            .into_iter()
-            .take(if directory { 2 } else { 1 })
-        {
-            match fs::fgetxattr_query(file, name) {
-                Err(Errno::NODATA) => {}
-                Ok(_) => return Err(Error::Refused),
-                Err(err) => return Err(native_error(err)),
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    fn no_acl(file: &File, _stat: &Stat) -> Result<()> {
-        use std::ffi::{c_int, c_void};
-        use std::os::fd::AsRawFd;
-
-        const ACL_TYPE_EXTENDED: c_int = 0x100;
-        unsafe extern "C" {
-            fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
-            fn acl_free(acl: *mut c_void) -> c_int;
-        }
-        // SAFETY: the file keeps the descriptor open and the returned list is owned.
-        let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
-        if !acl.is_null() {
-            // SAFETY: release this allocation exactly once, without accessing its entries.
-            unsafe { acl_free(acl) };
-            return Err(Error::Refused);
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(Errno::NOENT.raw_os_error()) {
-            Ok(())
-        } else {
-            Err(io_error(err))
-        }
-    }
-
-    fn native_error(err: Errno) -> Error {
-        match err {
-            Errno::NOENT | Errno::LOOP | Errno::NOTDIR => Error::Changed,
-            _ => io_error(err.into()),
-        }
-    }
-
-    fn io_error(err: io::Error) -> Error {
+    pub(super) fn io_error(err: io::Error) -> Error {
         match err.kind() {
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported => Error::Refused,
             kind => Error::Io(kind),
