@@ -31,6 +31,13 @@ impl<'a> Expected<'a> {
             fields: decode(envelope.event.get()).map_err(|_| Error::Event)?,
         })
     }
+
+    pub(super) fn require_utf8_text(&self) -> Result<(), Error> {
+        // Lone surrogates can compare equal in history but cannot be encoded as UTF-8.
+        object_has_utf8_text(&self.fields)
+            .then_some(())
+            .ok_or(Error::Event)
+    }
 }
 
 pub(super) fn recorded(file: &File, expected: Option<&Expected<'_>>) -> Result<bool, Error> {
@@ -75,6 +82,23 @@ enum Field<'a> {
     Text(Cow<'a, [u8]>),
     Array(Vec<Field<'a>>),
     Object(Fields<'a>),
+}
+
+impl Field<'_> {
+    fn has_utf8_text(&self) -> bool {
+        match self {
+            Self::Null | Self::Number(_) => true,
+            Self::Text(text) => std::str::from_utf8(text).is_ok(),
+            Self::Array(items) => items.iter().all(Self::has_utf8_text),
+            Self::Object(fields) => object_has_utf8_text(fields),
+        }
+    }
+}
+
+fn object_has_utf8_text(fields: &Fields<'_>) -> bool {
+    fields
+        .iter()
+        .all(|(key, value)| std::str::from_utf8(key).is_ok() && value.has_utf8_text())
 }
 
 enum Number<'a> {

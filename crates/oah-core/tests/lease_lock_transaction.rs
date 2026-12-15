@@ -255,6 +255,62 @@ fn replay_resyncs_exact_journal_and_an_existing_equivalent_event() {
 }
 
 #[test]
+fn pending_replay_requires_utf8_keys_and_values() {
+    for (pending, prior, expected) in [
+        (
+            r#"[{"text":"\ud800"}]"#,
+            r#"[{"text":"\uD800"}]"#,
+            Err(Error::Event),
+        ),
+        (
+            r#"[{"\udfff":1}]"#,
+            r#"[{"\uDFFF":1.0}]"#,
+            Err(Error::Event),
+        ),
+        (
+            r#"[{"\ud83d\ude03":"\ud83d\ude03","n":1e309,"literal":"\\ud800"}]"#,
+            r#"[{"literal":"\\ud800","n":Infinity,"😃":"😃"}]"#,
+            Ok(()),
+        ),
+        (r#"[{"text":"\ud800"}]"#, "1", Err(Error::Conflict)),
+    ] {
+        let f = Fixture::new();
+        let raw = journal(STATE).replace("\"n\":1", &format!("\"n\":{pending}"));
+        let log = format!("{{\"n\":{prior},\"transaction_id\":\"tx\"}}\r\n");
+        f.put("leases.json", OLD);
+        f.put("events.jsonl", &log);
+        f.put("transaction.json", &raw);
+
+        let accepted = expected.is_ok();
+        let result = transact_with(&f.project, &f.env, NOW, Operation::Recover, |stage| {
+            assert!(accepted, "pending {pending} reached {stage:?}");
+            Ok(())
+        });
+        match (expected, result) {
+            (Ok(()), Ok(()))
+            | (Err(Error::Event), Err(Error::Event))
+            | (Err(Error::Conflict), Err(Error::Conflict)) => {}
+            (expected, result) => {
+                panic!("pending {pending}: expected {expected:?}, got {result:?}")
+            }
+        }
+        assert_eq!(f.get("events.jsonl"), log.as_bytes(), "pending {pending}");
+        assert_eq!(
+            f.get("leases.json"),
+            if accepted { STATE.as_bytes() } else { OLD }
+        );
+        assert_eq!(f.pending(), !accepted, "pending {pending}");
+        if !accepted {
+            assert_eq!(
+                f.get("transaction.json"),
+                raw.as_bytes(),
+                "pending {pending}"
+            );
+        }
+    }
+}
+
+#[test]
 fn next_writer_recovers_before_comparing_the_prepared_preimage() {
     let f = Fixture::new();
     f.put("leases.json", OLD);

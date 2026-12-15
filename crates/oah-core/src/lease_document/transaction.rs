@@ -238,12 +238,10 @@ fn publish(
     let envelope: Envelope<'_> = serde_json::from_slice(&masked).map_err(|_| Error::Event)?;
     let events = dir.join("events.jsonl");
     let expected = Expected::new(&envelope)?;
+    let matched = check_log(&events, Some(&expected))?;
+    expected.require_utf8_text()?;
     let render = || event_json(envelope.event, 0).map(|json| json + "\n");
-    let line = if check_log(&events, Some(&expected))? {
-        None
-    } else {
-        Some(render()?)
-    };
+    let line = if matched { None } else { Some(render()?) };
     let journal = dir.join("transaction.json");
     boundary(Boundary::BeforeJournal)?;
     guard.verify(dir)?;
