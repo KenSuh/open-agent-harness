@@ -34,10 +34,12 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             || command == "renew"
             || command == "start"
             || command == "status"
+            || command == "wait"
             || command == "check"
             || (command == "help"
                 && args.next().is_some_and(|arg| {
                     arg == "status"
+                        || arg == "wait"
                         || arg == "doctor"
                         || arg == "start"
                         || arg == "check"

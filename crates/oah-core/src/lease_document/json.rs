@@ -94,6 +94,51 @@ pub(crate) fn ordered_wtf8_members(text: &str) -> Option<Vec<Wtf8Member<'_>>> {
     )
 }
 
+pub(crate) fn sort_object_keys(text: &str) -> String {
+    fn write_sorted(text: &str, out: &mut String) {
+        match text.as_bytes()[0] {
+            b'{' => {
+                let mut fields = object(text).expect("validated object").members;
+                fields.sort_by(|a, b| a.name.cmp(&b.name));
+                out.push('{');
+                let mut fields = fields.into_iter().peekable();
+                let mut first = true;
+                while let Some(field) = fields.next() {
+                    if fields.peek().is_some_and(|next| next.name == field.name) {
+                        continue;
+                    }
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    let key = tokens(&text[field.key_start..])
+                        .next()
+                        .expect("validated key");
+                    out.push_str(key);
+                    out.push(':');
+                    write_sorted(&text[field.value.span], out);
+                }
+                out.push('}');
+            }
+            b'[' => {
+                out.push('[');
+                for (index, span) in array(text).expect("validated array").enumerate() {
+                    if index != 0 {
+                        out.push(',');
+                    }
+                    write_sorted(&text[span.expect("validated member")], out);
+                }
+                out.push(']');
+            }
+            _ => out.push_str(text),
+        }
+    }
+    let mut sorted = String::with_capacity(text.len());
+    write_sorted(text, &mut sorted);
+    sorted.push('\n');
+    sorted
+}
+
 struct Lexer<'a> {
     text: &'a str,
     position: usize,

@@ -248,6 +248,17 @@ pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsxE
     install_replacement(path, &temp, || Ok(()))
 }
 
+pub(crate) fn write_private_atomic_until(
+    path: &Path,
+    bytes: &[u8],
+    deadline: Instant,
+    check_original: impl FnMut() -> io::Result<()>,
+) -> Result<(), FsxError> {
+    let folder = parent_of(path)?;
+    let temp = create_temp(&folder, path, bytes, TempUse::Private)?;
+    install_replacement_until(path, &temp, Some(deadline), check_original)
+}
+
 pub(crate) fn check_preservable_access(file: &fs::File) -> io::Result<()> {
     Access::read(file).map(|_| ())
 }
@@ -299,11 +310,23 @@ pub(crate) fn write_atomic_preserving_access(
 fn install_replacement(
     path: &Path,
     temp: &Path,
+    check_original: impl FnMut() -> io::Result<()>,
+) -> Result<(), FsxError> {
+    install_replacement_until(path, temp, None, check_original)
+}
+
+fn install_replacement_until(
+    path: &Path,
+    temp: &Path,
+    deadline: Option<Instant>,
     mut check_original: impl FnMut() -> io::Result<()>,
 ) -> Result<(), FsxError> {
     let folder = parent_of(path)?;
-    if let Err(error) = retry_sharing(|| {
+    if let Err(error) = retry_sharing_until(deadline, || {
         check_original()?;
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         fs::rename(temp, path)
     }) {
         let _ = fs::remove_file(temp);
@@ -590,15 +613,24 @@ fn sync_folder(_folder: &Path) -> io::Result<()> {
 
 /// Retries an operation for a short while when Windows reports a sharing violation (another process has the
 /// file open), which clears by itself. Elsewhere it runs once.
-fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let deadline = Instant::now() + RETRY_FOR;
+fn retry_sharing<T>(operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_sharing_until(None, operation)
+}
+
+fn retry_sharing_until<T>(
+    deadline: Option<Instant>,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let retry_until = Instant::now() + RETRY_FOR;
+    let stop = deadline.map_or(retry_until, |deadline| deadline.min(retry_until));
     loop {
         match operation() {
             Err(error) if cfg!(windows) && is_transient_sharing(&error) => {
-                if Instant::now() >= deadline {
+                let remaining = stop.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     return Err(error);
                 }
-                std::thread::sleep(RETRY_SLEEP);
+                std::thread::sleep(RETRY_SLEEP.min(remaining));
             }
             other => return other,
         }

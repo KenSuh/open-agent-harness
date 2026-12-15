@@ -32,7 +32,7 @@ impl WaitError {
     pub fn report(&self) -> WaitReport {
         let exit_code = match self.kind {
             WaitErrorKind::Deadline => 75,
-            WaitErrorKind::Storage => 69,
+            WaitErrorKind::Storage | WaitErrorKind::Environment(_) => 69,
             _ => 1,
         };
         WaitReport {
@@ -51,6 +51,10 @@ impl RunRecord {
     pub fn state(&self) -> WaitState {
         let fields = fields(self.raw_json());
         state(&fields)
+    }
+
+    pub(super) fn field(&self, key: &str) -> &str {
+        field(&fields(self.raw_json()), key)
     }
 
     pub fn report(&self, as_json: bool) -> WaitReport {
@@ -140,8 +144,28 @@ fn fields(text: &str) -> Fields<'_> {
 fn field<'a>(fields: &Fields<'a>, key: &str) -> &'a str {
     fields
         .iter()
+        .rev()
         .find(|(name, _)| name.as_ref() == key.as_bytes())
         .map_or("null", |(_, value)| value)
+}
+
+pub(super) fn object_field<'a>(object: &'a str, key: &str) -> &'a str {
+    if object.starts_with('{') {
+        field(&fields(object), key)
+    } else {
+        "null"
+    }
+}
+
+pub(super) fn terminal_cursor(launcher: &str) -> String {
+    let raw = object_field(launcher, "terminal_cursor");
+    let mut cursor = String::new();
+    if truthy(raw) {
+        push_value(&mut cursor, raw);
+    } else {
+        cursor.push('0');
+    }
+    cursor
 }
 
 fn state(record: &Fields<'_>) -> WaitState {
