@@ -6,10 +6,20 @@ use std::{
     process::ExitCode,
 };
 
+mod grade;
 mod prereg;
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
+        [eval, command, rest @ ..] if eval == "eval" && command == "grade" => {
+            Some(grade::run(rest))
+        }
+        [sep, eval, command, rest @ ..] if sep == "--" && eval == "eval" && command == "grade" => {
+            Some(grade::run(rest))
+        }
+        [help, eval, command] if help == "help" && eval == "eval" && command == "grade" => {
+            Some(grade::run(&["--help".into()]))
+        }
         [eval, command, rest @ ..] if eval == "eval" && command == "prereg" => {
             Some(prereg::run(rest))
         }

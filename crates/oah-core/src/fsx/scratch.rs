@@ -53,10 +53,10 @@ fn private_temp(base: &Path, prefix: &str) -> Result<ScratchDirectory, FsxError>
     Ok(ScratchDirectory(dir))
 }
 
-pub(crate) fn create_eval(env: &Env) -> Result<ScratchDirectory, FsxError> {
+pub(crate) fn create_eval(env: &Env, prefix: &str) -> Result<ScratchDirectory, FsxError> {
     #[cfg(unix)]
     {
-        private_temp(&selected_base(env)?, "oah-eval-prereg-")
+        private_temp(&selected_base(env)?, prefix)
     }
     #[cfg(windows)]
     {
@@ -71,7 +71,11 @@ pub(crate) fn create_eval(env: &Env) -> Result<ScratchDirectory, FsxError> {
                     "LOCALAPPDATA is not set to an absolute folder",
                 )
             })?;
-        ScratchDirectory::create_in(&local.join("oah").join("scratch"), true, "oah-eval-prereg")
+        ScratchDirectory::create_in(
+            &local.join("oah").join("scratch"),
+            true,
+            prefix.trim_end_matches('-'),
+        )
     }
 }
 
