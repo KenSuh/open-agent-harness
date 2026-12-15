@@ -237,11 +237,7 @@ impl SourceReader {
     }
 
     fn snapshot(&self, digest: &str) -> Result<Option<Value>, StateError> {
-        if let Some((rel, record)) = self.state.record("snapshots", digest)? {
-            snapshot::validate(&record).map_err(|detail| StateError::bad(&rel, detail))?;
-            return Ok(Some(record));
-        }
-        Ok(None)
+        snapshot_at(&self.state, digest)
     }
 
     fn observation(&self, digest: &str) -> Result<Value, StateError> {
@@ -254,6 +250,26 @@ impl SourceReader {
             .map_err(|detail| StateError::bad(&where_, format!("{where_}: {detail}")))?;
         Ok(record)
     }
+}
+
+pub(crate) fn evidence_snapshot(
+    cwd: &Path,
+    state: &Path,
+    digest: &str,
+) -> Option<serde_json::Map<String, Value>> {
+    let record = snapshot_at(&State::new(cwd.into(), state.into()), digest).ok()??;
+    match record {
+        Value::Object(record) => Some(record),
+        _ => None,
+    }
+}
+
+fn snapshot_at(state: &State, digest: &str) -> Result<Option<Value>, StateError> {
+    if let Some((rel, record)) = state.record("snapshots", digest)? {
+        snapshot::validate(&record).map_err(|detail| StateError::bad(&rel, detail))?;
+        return Ok(Some(record));
+    }
+    Ok(None)
 }
 
 fn freshness(head: &Value, now: DateTime<Utc>, fresh_for: TimeDelta) -> &'static str {

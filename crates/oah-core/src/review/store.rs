@@ -206,6 +206,14 @@ impl Store {
         }
     }
 
+    pub(crate) fn clone_review(&self, id: &str) -> Result<Option<ReviewedSkillV1>, StoreError> {
+        let Some(hex) = store_id_hex(id) else {
+            return Ok(None);
+        };
+        let path = self.reviews.join(&hex[..2]).join(format!("{hex}.json"));
+        Self::read_review_file(&path, hex)
+    }
+
     /// The stored snapshot with `id`: its manifest and every blob the manifest names, each checked against its
     /// name; `None` when there is no manifest under that id.
     pub fn snapshot(&self, id: &str) -> Result<Option<Snapshot>, StoreError> {
@@ -251,19 +259,23 @@ impl Store {
 
     fn read_review(&self, hex: &str) -> Result<Option<ReviewedSkillV1>, StoreError> {
         let path = self.reviews.join(format!("{hex}.json"));
-        let Some(bytes) = read_file(&path, RECORD_LIMIT)? else {
+        Self::read_review_file(&path, hex)
+    }
+
+    fn read_review_file(path: &Path, hex: &str) -> Result<Option<ReviewedSkillV1>, StoreError> {
+        let Some(bytes) = read_file(path, RECORD_LIMIT)? else {
             return Ok(None);
         };
-        let invalid_record = |_| corrupt(&path, "is not a review record");
+        let invalid_record = |_| corrupt(path, "is not a review record");
         let record: ReviewedSkillV1 = serde_json::from_slice(&bytes).map_err(invalid_record)?;
         let stored: Value = serde_json::from_slice(&bytes).map_err(invalid_record)?;
         let encoded = record.to_json();
         if !matches_record_shape(&stored, &encoded) {
-            return Err(corrupt(&path, "contains unsupported review record fields"));
+            return Err(corrupt(path, "contains unsupported review record fields"));
         }
         if store_id_hex(&record.id) != Some(hex) || digest_record_fields(encoded) != record.id {
             return Err(corrupt(
-                &path,
+                path,
                 "does not match its own digest (changed after it was stored)",
             ));
         }

@@ -339,7 +339,7 @@ def replay(root, source, native):
     observe("outside-git", "context", "sample", "booking", cwd=outside, code=69, stderr="OAH_NOT_A_REPO")
     status("outside-git", cwd=outside, code=69, stderr="OAH_NOT_A_REPO")
     before = inventory(fixtures)
-    delegated = run(["design", "coverage", "--help"],
+    delegated = run(["design", "task", "--help"],
                     env=dict(native_env, OPEN_AGENT_HARNESS_PYTHON=str(home / "missing-python")))
     assert delegated["code"] == 69 and delegated["stderr"].startswith("OAH_SOURCE_PYTHON_INVALID:")
     assert inventory(fixtures) == before

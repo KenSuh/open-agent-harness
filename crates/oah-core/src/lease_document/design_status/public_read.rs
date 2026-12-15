@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -300,6 +301,52 @@ fn missing_part(info: &RevisionInfo, part: &str, texts: &Texts) -> DesignReadErr
 }
 
 impl DesignContext<'_, '_> {
+    pub fn current_snapshot(&self) -> (&RevisionInfo, &Texts) {
+        (self.resolved.record.current(), &self.current_texts)
+    }
+
+    pub fn accepted_snapshot(&self) -> Result<(&RevisionInfo, &Texts), DesignReadError> {
+        let record = &self.resolved.record;
+        let current = record.current();
+        let item = record.accepted().ok_or_else(|| {
+            DesignReadError::refusal(
+                "OAH_DESIGN_NOT_FOUND",
+                format!(
+                    "{}/{} has no accepted revision yet",
+                    current.project, current.design
+                ),
+            )
+        })?;
+        let info = record
+            .revision(&item.revision)
+            .expect("verified acceptance");
+        Ok((
+            info,
+            self.accepted_texts.as_ref().unwrap_or(&self.current_texts),
+        ))
+    }
+
+    pub fn revision_snapshot(
+        &self,
+        revision: &BigInt,
+    ) -> Result<(&RevisionInfo, Cow<'_, Texts>), DesignReadError> {
+        let record = &self.resolved.record;
+        let current = record.current();
+        let number = revision_number(revision)?;
+        if current.revision == number {
+            return Ok((current, Cow::Borrowed(&self.current_texts)));
+        }
+        let info = record.revision(&number).ok_or_else(|| {
+            let (project, design) = (&current.project, &current.design);
+            DesignReadError::refusal("OAH_DESIGN_NOT_FOUND", format!("revision {revision} is not in the history of {project}/{design}; `oah design status {project} {design}` lists it"))
+        })?;
+        let texts = self
+            .resolved
+            .source
+            .read_texts(info, &mut HistoryBudget::new())?;
+        Ok((info, Cow::Owned(texts)))
+    }
+
     pub fn current_part(&self, part: &str) -> Result<&str, DesignReadError> {
         validate_part(part)?;
         self.current_texts

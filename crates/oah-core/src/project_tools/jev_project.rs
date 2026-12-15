@@ -248,6 +248,40 @@ impl RerankAdmission {
     }
 }
 
+pub(crate) fn design_stage_env(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    settings: &SourceTable,
+) -> Result<(String, Token), &'static str> {
+    let enabled = matches!(settings.get("enabled"),
+        Some(SourceValue::Value(value)) if value.value().as_bool() == Some(true));
+    if !enabled {
+        return Err("not-enabled");
+    }
+    match destination::text(settings, "provider", "").trim() {
+        "" => return Err("not-configured"),
+        "typesafe" => {}
+        _ => return Err("unknown-provider"),
+    }
+    let (binding, official) = destination::destination(settings).map_err(|_| "destination")?;
+    if !official {
+        return Err("destination");
+    }
+    let consent = checked_consent(ctx, root).ok().flatten().ok_or("no key")?;
+    if matches!(
+        consent.consent,
+        JevConsent::Disabled | JevConsent::DeviceState
+    ) {
+        return Err("no key");
+    }
+    let key = ctx.env.non_empty(&binding.key_name).ok_or("no key")?;
+    let key = key
+        .to_str()
+        .and_then(Token::new)
+        .ok_or("error:invalid-header")?;
+    Ok((binding.model, key))
+}
+
 fn approved_key(
     ctx: &Ctx<'_>,
     automatic: bool,

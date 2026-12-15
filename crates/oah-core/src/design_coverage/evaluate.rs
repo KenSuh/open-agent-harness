@@ -401,6 +401,18 @@ pub struct StageChoice {
 }
 
 pub fn choose_stage(report: &CoverageReport, advise: Option<&mut StageAdvisor<'_>>) -> StageChoice {
+    let advise = advise.map(|advise| {
+        |options: &BTreeMap<String, &'static str>| {
+            Ok::<_, std::convert::Infallible>(advise(options))
+        }
+    });
+    try_choose_stage(report, advise).unwrap()
+}
+
+pub fn try_choose_stage<E>(
+    report: &CoverageReport,
+    advise: Option<impl FnOnce(&BTreeMap<String, &'static str>) -> Result<StageAdvice, E>>,
+) -> Result<StageChoice, E> {
     let frontier = &report.frontier;
     let mut choice = StageChoice {
         version: 1,
@@ -432,7 +444,7 @@ pub fn choose_stage(report: &CoverageReport, advise: Option<&mut StageAdvisor<'_
                 .enumerate()
                 .map(|(index, &stage)| (format!("o{index}"), stage))
                 .collect();
-            let advice = advise(&options);
+            let advice = advise(&options)?;
             let picked = advice
                 .choice
                 .filter(|_| advice.applied)
@@ -451,5 +463,5 @@ pub fn choose_stage(report: &CoverageReport, advise: Option<&mut StageAdvisor<'_
             advice.status
         }
     };
-    choice
+    Ok(choice)
 }

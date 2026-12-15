@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use num_bigint::BigUint;
 use serde_json::{Map, Value, json, value::RawValue};
 
 use crate::design_records::MAX_DIGITS;
-use crate::intent::{python_repr, python_space};
+use crate::intent::{python_repr, python_space, read_source};
+use crate::lease_document::source_decode_reason;
+use crate::review::json::sha256_hex;
 use crate::review::{license::EligibilityStatus, record::Host};
 
 use super::catalog::reach_into;
@@ -74,6 +77,49 @@ pub struct CoverageEditRef<'a> {
 pub struct CoverageEditV1(Value);
 
 impl CoverageEditV1 {
+    pub fn from_file(path: &Path) -> Result<Self, CoverageError> {
+        let raw = read_source(path).map_err(|error| invalid(error.to_string()))?;
+        Self::parse_input(&raw)
+    }
+
+    pub fn parse_input(raw: &str) -> Result<Self, CoverageError> {
+        if raw.len() > MAX_BYTES {
+            return Err(invalid(format!("the edit is over {MAX_BYTES} bytes")));
+        }
+        let bad_json = |reason: &str| {
+            let detail: String = reason.chars().take(80).collect();
+            invalid(format!("is not valid JSON ({detail})"))
+        };
+        if let Some(reason) = source_decode_reason(raw) {
+            return Err(bad_json(&reason));
+        }
+        let deep = || invalid("nests deeper than 32 levels");
+        let parsed: Value = serde_json::from_str(raw).map_err(|error| {
+            if error.to_string().starts_with("recursion limit exceeded") {
+                deep()
+            } else {
+                bad_json(&error.to_string())
+            }
+        })?;
+        let mut pending = vec![(&parsed, 1)];
+        while let Some((item, depth)) = pending.pop() {
+            if depth > 32 {
+                return Err(deep());
+            }
+            match item {
+                Value::Array(items) => pending.extend(items.iter().map(|value| (value, depth + 1))),
+                Value::Object(items) => {
+                    pending.extend(items.values().map(|value| (value, depth + 1)))
+                }
+                _ => {}
+            }
+        }
+        if !parsed.is_object() {
+            check_shape(&parsed, false)?;
+        }
+        Self::parse(raw)
+    }
+
     pub fn parse(raw: &str) -> Result<Self, CoverageError> {
         let decode_error =
             |error| invalid(format!("the coverage edit is not valid JSON ({error})"));
@@ -126,6 +172,44 @@ impl CoverageEditV1 {
 
     pub fn summary(&self) -> String {
         summary(&self.0)
+    }
+
+    pub fn operation_count(&self) -> usize {
+        array(&self.0["ops"]).len()
+    }
+
+    pub fn render_part(
+        &self,
+        record: &CoverageRecord,
+        texts: &BTreeMap<String, String>,
+        reference: &CoverageEditRef<'_>,
+        evidence: &Evidence,
+    ) -> Result<(String, String), CoverageError> {
+        let part = render(&self.apply(record, texts, reference, evidence, Utc::now())?);
+        let event = format!(
+            "coverage-r{}-{}",
+            reference.revision,
+            &sha256_hex(part.as_bytes())[..12]
+        );
+        Ok((part, event))
+    }
+
+    pub(super) fn evidence_refs<'a>(
+        &'a self,
+        reviews: &mut BTreeSet<&'a str>,
+        sources: &mut BTreeSet<&'a str>,
+    ) {
+        for op in array(&self.0["ops"]) {
+            match op["op"].as_str() {
+                Some("link-skill") => reviews.extend(op["link"]["review"].as_str()),
+                Some("add-gap") => {
+                    if let Some(refs) = op["source_refs"].as_array() {
+                        sources.extend(refs.iter().filter_map(Value::as_str));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 

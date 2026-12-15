@@ -44,6 +44,7 @@ enum Body {
     Probe,
     Wiki(Vec<u8>),
     Difficulty(jev_difficulty::DifficultyBody),
+    DesignStage(Vec<u8>),
     Skills(Vec<u8>),
     #[cfg(any(target_os = "macos", windows))]
     Impact(Vec<u8>),
@@ -53,7 +54,7 @@ impl PostBody {
     pub(super) fn bytes(&self) -> &[u8] {
         match &self.0 {
             Body::Probe => PAYLOAD.as_bytes(),
-            Body::Wiki(bytes) | Body::Skills(bytes) => bytes,
+            Body::Wiki(bytes) | Body::Skills(bytes) | Body::DesignStage(bytes) => bytes,
             #[cfg(any(target_os = "macos", windows))]
             Body::Impact(bytes) => bytes,
             Body::Difficulty(body) => body.bytes(),
@@ -182,6 +183,19 @@ fn rerank_payload(model: &str, kind: &str, query: &str, candidates: &[impl Seria
     payload.to_string().into_bytes()
 }
 
+pub(crate) fn design_stage_request(
+    token: &Token,
+    payload: &serde_json::Value,
+    deadline: Duration,
+) -> Request {
+    official_post(
+        token,
+        ROW,
+        PostBody(Body::DesignStage(payload.to_string().into_bytes())),
+        deadline,
+    )
+}
+
 fn official_post(token: &Token, row: Row, body: PostBody, deadline: Duration) -> Request {
     Request {
         row,
@@ -204,7 +218,9 @@ pub(super) fn is_jev_row(row: Row) -> bool {
 pub(super) fn is_jev_request(request: &Request) -> bool {
     let valid_body = match (request.row, request.body.as_ref().map(|body| &body.0)) {
         (ROW, Some(Body::Probe | Body::Wiki(_))) => request.deadline == DEADLINE,
-        (ROW, Some(Body::Skills(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
+        (ROW, Some(Body::Skills(_) | Body::DesignStage(_))) => {
+            !request.deadline.is_zero() && request.deadline <= DEADLINE
+        }
         #[cfg(any(target_os = "macos", windows))]
         (ROW, Some(Body::Impact(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
         (jev_difficulty::ROW, Some(Body::Difficulty(_))) => {

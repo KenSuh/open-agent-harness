@@ -192,6 +192,7 @@ pub fn command() -> Command {
         .subcommand(write::new(action("new")))
         .subcommand(write::save(action("save")))
         .subcommand(write::accept(action("accept"), revision.clone()))
+        .subcommand(coverage::command(revision.clone()))
         .subcommand(
             Command::new("reconcile")
                 .arg(Arg::new("project"))
@@ -261,7 +262,7 @@ pub fn handles(args: &[OsString]) -> bool {
     design_args(args).is_some_and(|(tail, _)| {
         !matches!(
             tail.first().and_then(|arg| arg.to_str()),
-            Some("coverage" | "task" | "carry")
+            Some("task" | "carry")
         )
     })
 }
@@ -286,6 +287,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         Some("reconcile") => (RECONCILE_USAGE, RECONCILE_HELP, "oah design reconcile", 1),
         Some("recover") => (RECOVER_USAGE, RECOVER_HELP, "oah design recover", 1),
         Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check", 1),
+        Some("coverage") => (coverage::USAGE, coverage::HELP, "oah design coverage", 1),
         Some("project") => match tail.get(1).and_then(|arg| arg.to_str()) {
             Some("add") => (ADD_USAGE, ADD_HELP, "oah design project add", 2),
             Some("rename") => (RENAME_USAGE, RENAME_HELP, "oah design project rename", 2),
@@ -408,6 +410,11 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
                 python_repr(&context(ContextKind::InvalidSubcommand))
             ),
         ),
+        ErrorKind::MissingRequiredArgument if usage == coverage::USAGE => (
+            usage,
+            name,
+            "the following arguments are required: [edit] P D".into(),
+        ),
         ErrorKind::MissingRequiredArgument => {
             let required = match error.get(ContextKind::InvalidArg) {
                 Some(ContextValue::Strings(args)) => {
@@ -464,6 +471,7 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
         }
         ErrorKind::TooManyValues
             if usage == STATUS_USAGE
+                || usage == coverage::USAGE
                 || matches!(
                     usage,
                     write::NEW_USAGE | write::SAVE_USAGE | write::ACCEPT_USAGE
@@ -506,6 +514,19 @@ fn argument_error(usage: &str, name: &str, message: &str) -> ExitCode {
 
 fn run(matches: &ArgMatches) -> ExitCode {
     let (action, args) = matches.subcommand().expect("required action");
+    if action == "coverage"
+        && let Some(lang) = args.get_one::<String>("lang")
+        && !matches!(lang.as_str(), "en" | "ko")
+    {
+        return argument_error(
+            coverage::USAGE,
+            "oah design coverage",
+            &format!(
+                "argument --lang: invalid choice: {} (choose from en, ko)",
+                python_repr(lang)
+            ),
+        );
+    }
     let (code, output) = match execute(action, args) {
         Ok(output) => output,
         Err((code, message)) => {
@@ -570,6 +591,9 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
     }
     if matches!(action, "new" | "save" | "accept") {
         return write::execute(&env, &project, action, args).map(success);
+    }
+    if action == "coverage" {
+        return coverage::execute(&env, &project, args);
     }
     let failure = |error: DesignReadError| (error.exit_code(), error.to_string());
     let state = project.state_dir.parent().expect("versioned state path");
@@ -650,4 +674,5 @@ fn emit(mut stream: impl Write, text: &str) {
         let _ = stream.write_all(text.as_bytes());
     }
 }
+mod coverage;
 mod write;
