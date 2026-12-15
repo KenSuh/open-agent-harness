@@ -15,6 +15,9 @@ use crate::proc::{
 use super::super::runner::path_outside;
 use super::{Error, Gate, input_error, lower_hex, names, records};
 
+mod objects;
+mod user;
+
 const META_LIMIT: usize = 16 << 10;
 const OUTPUT_LIMIT: usize = 16 << 20;
 const CONFIG_LIMIT: usize = 1 << 20;
@@ -26,6 +29,7 @@ pub(super) struct Git<'a> {
     gate: &'a Gate<'a>,
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    user: user::User,
     _scratch: tempfile::TempDir,
     scratch: PathBuf,
 }
@@ -70,14 +74,7 @@ impl<'a> Git<'a> {
         {
             return Err(Error::GitUnavailable);
         }
-        for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
-            if env
-                .non_empty(key)
-                .is_some_and(|value| value != OsStr::new(NULL))
-            {
-                return Err(Error::UnsafeGitConfig);
-            }
-        }
+        let user = user::User::new(env, &program)?;
         let scratch = tempfile::Builder::new()
             .prefix("oah-impact-read-")
             .tempdir()
@@ -113,6 +110,7 @@ impl<'a> Git<'a> {
         let git = Self {
             gate,
             program,
+            user,
             env: vars,
             _scratch: scratch,
             scratch: dir,
@@ -158,7 +156,7 @@ impl<'a> Git<'a> {
         fs::create_dir(dir.join("objects")).map_err(|_| Error::Io)?;
         fs::create_dir(dir.join("refs")).map_err(|_| Error::Io)?;
         fs::create_dir(dir.join("info")).map_err(|_| Error::Io)?;
-        put(dir, "HEAD", Some(b"ref: refs/heads/oah-capture-unborn\n"))?;
+        put(dir, "HEAD", Some(format!("{head}\n").as_bytes()))?;
         let config_text = if profile.width == 40 {
             format!("{CONFIG}0\n")
         } else {
@@ -177,11 +175,21 @@ impl<'a> Git<'a> {
         }
         put(dir, "info/exclude", ignore.as_deref())?;
         put(dir, "info/attributes", attributes.as_deref())?;
-        self.verify_commit(&head, dir, timeout)?;
+        put(dir, "user-ignore", profile.ignore.as_deref())?;
+        let objects = common.folder("objects").map_err(input_error)?;
+        self.check_objects(&objects)?;
+        let object_env = [(
+            "GIT_OBJECT_DIRECTORY".into(),
+            self.gate
+                .worktree
+                .common_path
+                .join("objects")
+                .into_os_string(),
+        )];
+        self.verify_commit(&head, dir, timeout, &object_env)?;
         let prefix = self.prefix(dir, &profile);
-        let listing = self.repo_command(&prefix, &["ls-files", "-s", "-z"], timeout)?;
-        // The unborn HEAD changes the staged column. The released manifest only
-        // uses the worktree column and the untracked and unmerged records.
+        let listing = self.repo_command(&prefix, &["ls-files", "-s", "-z"], timeout, &[])?;
+        self.check_objects(&objects)?;
         let status = self.repo_command(
             &prefix,
             &[
@@ -193,7 +201,9 @@ impl<'a> Git<'a> {
                 "--ignore-submodules=all",
             ],
             timeout,
+            &object_env,
         )?;
+        self.check_objects(&objects)?;
         admin.check().map_err(input_error)?;
         if let Some(info) = info {
             info.check().map_err(input_error)?;
@@ -205,6 +215,8 @@ impl<'a> Git<'a> {
             index.as_ref().map(|(bytes, _)| bytes.as_slice()),
             ignore.as_deref(),
             attributes.as_deref(),
+            profile.ignore.as_deref(),
+            Some(profile.flags.join("\0").as_bytes()),
         ] {
             match item {
                 Some(bytes) => {
@@ -225,13 +237,9 @@ impl<'a> Git<'a> {
         })
     }
 
-    fn profile(&self, config: &[u8]) -> Result<Profile, Error> {
-        let mut profile = Profile {
-            width: 40,
-            flags: Vec::new(),
-        };
+    fn apply_config(&self, profile: &mut Profile, config: &[u8], local: bool) -> Result<(), Error> {
         if config.is_empty() {
-            return Ok(profile);
+            return Ok(());
         }
         let args = ["config", "--file", "-", "--no-includes", "-z", "--list"].map(OsString::from);
         let parsed = self
@@ -246,8 +254,15 @@ impl<'a> Git<'a> {
         for entry in records(&parsed)? {
             let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
             match key {
-                "extensions.objectformat" if value == "sha256" => profile.width = 64,
-                "extensions.objectformat" if value == "sha1" => profile.width = 40,
+                "extensions.objectformat" if local && value == "sha256" => profile.width = 64,
+                "extensions.objectformat" if local && value == "sha1" => profile.width = 40,
+                "extensions.relativeworktrees"
+                    if local
+                        && (git_false(value)
+                            || matches!(
+                                value.to_ascii_lowercase().as_str(),
+                                "true" | "yes" | "on" | "1"
+                            )) => {}
                 "core.repositoryformatversion" if matches!(value, "0" | "1") => {}
                 "core.bare"
                 | "core.splitindex"
@@ -255,7 +270,9 @@ impl<'a> Git<'a> {
                 | "core.sparsecheckoutcone"
                 | "index.sparse"
                     if git_false(value) => {}
-                "core.excludesfile" | "core.attributesfile" if value == NULL => {}
+                "core.excludesfile" if user::null(value) => profile.excludes = None,
+                "core.excludesfile" if !local => profile.excludes = Some(self.exclude_path(value)?),
+                "core.attributesfile" if user::null(value) => profile.attributes = false,
                 "core.filemode"
                 | "core.ignorecase"
                 | "core.symlinks"
@@ -287,7 +304,7 @@ impl<'a> Git<'a> {
                 _ => {}
             }
         }
-        Ok(profile)
+        Ok(())
     }
 
     fn prefix(&self, dir: &Path, profile: &Profile) -> Vec<OsString> {
@@ -299,6 +316,7 @@ impl<'a> Git<'a> {
             "core.fsmonitor=false",
             "core.untrackedcache=false",
             "core.commitGraph=false",
+            "core.multiPackIndex=false",
             "maintenance.auto=false",
             "protocol.allow=never",
             "status.submoduleSummary=false",
@@ -308,6 +326,11 @@ impl<'a> Git<'a> {
         .chain(profile.flags.iter().map(String::as_str))
         {
             args.extend(["-c".into(), flag.into()]);
+        }
+        if profile.ignore.is_some() {
+            let mut flag = OsString::from("core.excludesFile=");
+            flag.push(dir.join("user-ignore"));
+            args.extend(["-c".into(), flag]);
         }
         args.extend([
             "--git-dir".into(),
@@ -323,21 +346,20 @@ impl<'a> Git<'a> {
         prefix: &[OsString],
         command: &[&str],
         timeout: Duration,
+        extra_env: &[(OsString, OsString)],
     ) -> Result<Vec<u8>, Error> {
         let mut args = prefix.to_vec();
         args.extend(command.iter().map(OsString::from));
-        self.run(&args, &[], &[], timeout, OUTPUT_LIMIT)
+        self.run(&args, extra_env, &[], timeout, OUTPUT_LIMIT)
     }
 
-    fn verify_commit(&self, head: &str, dir: &Path, timeout: Duration) -> Result<(), Error> {
-        let objects_path = self.gate.worktree.common_path.join("objects");
-        let objects = self
-            .gate
-            .worktree
-            .common
-            .folder("objects")
-            .map_err(input_error)?;
-        check_objects(&objects, head)?;
+    fn verify_commit(
+        &self,
+        head: &str,
+        dir: &Path,
+        timeout: Duration,
+        env: &[(OsString, OsString)],
+    ) -> Result<(), Error> {
         let args = [
             "-c".into(),
             "core.multiPackIndex=false".into(),
@@ -347,10 +369,7 @@ impl<'a> Git<'a> {
             "-t".into(),
             head.into(),
         ];
-        let env = [("GIT_OBJECT_DIRECTORY".into(), objects_path.into_os_string())];
-        let kind = self.run(&args, &env, &[], timeout, META_LIMIT)?;
-        objects.check().map_err(input_error)?;
-        check_objects(&objects, head)?;
+        let kind = self.run(&args, env, &[], timeout, META_LIMIT)?;
         if kind
             .strip_suffix(b"\r\n")
             .or_else(|| kind.strip_suffix(b"\n"))
@@ -414,6 +433,9 @@ impl<'a> Git<'a> {
 struct Profile {
     width: usize,
     flags: Vec<String>,
+    excludes: Option<PathBuf>,
+    attributes: bool,
+    ignore: Option<Vec<u8>>,
 }
 
 fn git_false(value: &str) -> bool {
@@ -422,40 +444,6 @@ fn git_false(value: &str) -> bool {
             value.to_ascii_lowercase().as_str(),
             "false" | "no" | "off" | "0"
         )
-}
-
-fn check_objects(objects: &Folder, head: &str) -> Result<(), Error> {
-    if let Some(info) = optional_folder(objects, "info")? {
-        for name in ["alternates", "http-alternates"] {
-            if info.entry_type(name).map_err(input_error)?.is_some() {
-                return Err(Error::UnsafeGitConfig);
-            }
-        }
-        info.check().map_err(input_error)?;
-    }
-    if let Some(pack) = optional_folder(objects, "pack")? {
-        let listing = pack.list(10_000).map_err(input_error)?;
-        if listing.truncated {
-            return Err(Error::Limit);
-        }
-        for entry in listing.entries {
-            if entry.kind != EntryKind::File || entry.name.ends_with(".promisor") {
-                return Err(Error::UnsafeGitConfig);
-            }
-        }
-        pack.check().map_err(input_error)?;
-    }
-    let (subdir, loose) = head.split_at(2);
-    if let Some(dir) = optional_folder(objects, subdir)?
-        && !matches!(
-            dir.entry_type(loose).map_err(input_error)?,
-            None | Some(EntryType::File)
-        )
-    {
-        return Err(Error::UnsafePath);
-    }
-    objects.check().map_err(input_error)?;
-    Ok(())
 }
 
 fn head(common: &Folder, raw: &[u8], width: usize) -> Result<String, Error> {
@@ -514,18 +502,21 @@ fn line(bytes: &[u8]) -> Result<&str, Error> {
 }
 
 fn optional_folder(parent: &Folder, name: &str) -> Result<Option<Folder>, Error> {
-    match parent.entry_type(name).map_err(input_error)? {
+    match parent.working_entry_type(name).map_err(input_error)? {
         None => Ok(None),
-        Some(EntryType::Folder) => parent.folder(name).map(Some).map_err(input_error),
+        Some(EntryType::Folder) => parent.working_folder(name).map(Some).map_err(input_error),
         _ => Err(Error::UnsafePath),
     }
 }
 
 fn read(folder: &Folder, name: &str, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     folder.check().map_err(input_error)?;
-    let data = match folder.entry_type(name).map_err(input_error)? {
+    let data = match folder.working_entry_type(name).map_err(input_error)? {
         None => None,
-        Some(EntryType::File) => match folder.read(name, limit as u64).map_err(input_error)? {
+        Some(EntryType::File) => match folder
+            .read_working_file(name, limit as u64)
+            .map_err(input_error)?
+        {
             Content::Bytes(bytes) => Some(bytes),
             Content::TooLarge => return Err(Error::Limit),
         },

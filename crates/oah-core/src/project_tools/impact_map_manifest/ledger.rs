@@ -70,7 +70,7 @@ fn walk(
     if let Component::Literal(name) = selector
         && !tail.is_empty()
     {
-        return match dir.entry_type(name).map_err(input_error)? {
+        return match dir.working_entry_type(name).map_err(input_error)? {
             Some(EntryType::Folder) => walk(
                 &child(dir, name)?,
                 &format!("{prefix}{name}/"),
@@ -107,7 +107,7 @@ fn walk(
             return Err(Error::Limit);
         }
         let kind = dir
-            .entry_type(name)
+            .working_entry_type(name)
             .map_err(input_error)?
             .ok_or(Error::ChangedDuringCapture)?;
         if tail.is_empty() {
@@ -134,7 +134,10 @@ fn walk(
                 found,
                 depth + 1,
             )?;
-        } else if kind == EntryType::Link && !matches!(selector, Component::AnyDepth) {
+        } else if kind == EntryType::Link
+            && !matches!(selector, Component::AnyDepth)
+            && dir.link_targets_directory(name).map_err(input_error)?
+        {
             return Err(Error::UnsafePath);
         }
     }
@@ -146,7 +149,7 @@ fn child(dir: &Folder, name: &str) -> Result<Folder, Error> {
     if name == ".git" {
         dir.git_folder()
     } else {
-        dir.folder(name)
+        dir.working_folder(name)
     }
     .map_err(input_error)
 }

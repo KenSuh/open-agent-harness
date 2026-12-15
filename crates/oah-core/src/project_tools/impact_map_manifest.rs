@@ -77,7 +77,7 @@ impl Coded for Error {
             }
             Self::UnsafePath => "An Impact Map input uses an unsupported path or file type.",
             Self::UnsafeGitConfig => {
-                "The selected repository uses Git settings outside the native capture profile."
+                "User, system or repository Git settings are outside the native capture profile."
             }
             Self::Config => {
                 "The selected worktree's Impact Map settings are invalid or unsupported."
@@ -220,15 +220,11 @@ fn acquire<T>(
         deadline,
     };
     let state = worktree.state()?;
-    let prefix = state
-        .path
-        .strip_prefix(&worktree.root)
-        .ok()
-        .filter(|prefix| !prefix.as_os_str().is_empty());
+    let prefix = state.prefix(&worktree.root)?;
     let git = git::Git::open(&gate, ctx.session.env())?;
-    let first = sample(&gate, &git, prefix, generator)?;
+    let first = sample(&gate, &git, prefix.as_deref(), generator)?;
     let saved = acquire_saved(&state)?;
-    let second = sample(&gate, &git, prefix, generator)?;
+    let second = sample(&gate, &git, prefix.as_deref(), generator)?;
     state.check(&worktree.state()?)?;
     gate.check()?;
     if first != second {
@@ -339,7 +335,7 @@ impl Budget<'_> {
         self.gate.remaining()?;
         dir.check().map_err(input_error)?;
         let Content::Bytes(bytes) = dir
-            .read(name, limit.min(self.remaining_bytes) as u64)
+            .read_working_file(name, limit.min(self.remaining_bytes) as u64)
             .map_err(input_error)?
         else {
             return Err(Error::Limit);
@@ -367,6 +363,7 @@ fn file_key(bytes: &[u8]) -> String {
 
 enum Located<'a> {
     Absent,
+    Blocked,
     Link,
     Special,
     Folder,
@@ -382,8 +379,8 @@ fn names(path: &str) -> Result<impl Iterator<Item = &str>, Error> {
             || part == "."
             || part == ".."
             || part.eq_ignore_ascii_case(".git")
-            || part.contains(['\\', '\0'])
-            || (cfg!(windows) && part.contains(':'))
+            || part.contains('\0')
+            || (cfg!(windows) && part.contains(['\\', ':']))
     }) {
         return Err(Error::UnsafePath);
     }
@@ -395,14 +392,14 @@ fn locate<'a>(root: &Folder, path: &'a str) -> Result<Located<'a>, Error> {
     let mut dir = root.clone();
     while let Some(part) = parts.next() {
         let last = parts.peek().is_none();
-        match dir.entry_type(part).map_err(input_error)? {
+        match dir.working_entry_type(part).map_err(input_error)? {
             None => return Ok(Located::Absent),
             Some(EntryType::Link) => return Ok(Located::Link),
             Some(EntryType::Folder) if last => return Ok(Located::Folder),
-            Some(EntryType::Folder) => dir = dir.folder(part).map_err(input_error)?,
+            Some(EntryType::Folder) => dir = dir.working_folder(part).map_err(input_error)?,
             Some(EntryType::File) if last => return Ok(Located::File(dir, part)),
             Some(EntryType::Special) if last => return Ok(Located::Special),
-            Some(_) => return Ok(Located::Absent),
+            Some(_) => return Ok(Located::Blocked),
         }
     }
     Err(Error::UnsafePath)
@@ -417,7 +414,7 @@ fn working_key(
     match locate(root, path)? {
         Located::File(dir, name) => Ok(Some(file_key(&budget.read(&dir, name, CONTENT_LIMIT)?))),
         Located::Link => Ok(Some(EXCLUDED.into())),
-        Located::Absent | Located::Folder | Located::Special => Ok(None),
+        Located::Absent | Located::Blocked | Located::Folder | Located::Special => Ok(None),
     }
 }
 

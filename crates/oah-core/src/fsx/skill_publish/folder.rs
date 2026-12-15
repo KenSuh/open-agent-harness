@@ -12,7 +12,7 @@ use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
 use crate::review::identity::portable_paths;
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 mod working_tree;
 
 type Result<T> = std::result::Result<T, PublishError>;
@@ -185,6 +185,22 @@ impl Folder {
         if name != ".git" {
             leaf(name)?;
         }
+        self.inspect_entry(name)
+    }
+
+    pub(crate) fn working_entry_type(&self, name: &str) -> Result<Option<EntryType>> {
+        #[cfg(windows)]
+        {
+            self.entry_type(name)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            working_tree::component(name)?;
+            self.inspect_entry(name)
+        }
+    }
+
+    fn inspect_entry(&self, name: &str) -> Result<Option<EntryType>> {
         #[cfg(target_os = "macos")]
         {
             use rustix::fs::{AtFlags, FileType, statat};

@@ -3,10 +3,11 @@ use std::path::{Component, Path};
 
 use super::{Content, Folder, PublishError, Result};
 
-fn component(name: &str) -> Result<()> {
-    if !Path::new(name)
-        .components()
-        .eq([Component::Normal(OsStr::new(name))])
+pub(super) fn component(name: &str) -> Result<()> {
+    if name.contains('\0')
+        || !Path::new(name)
+            .components()
+            .eq([Component::Normal(OsStr::new(name))])
     {
         return Err(PublishError::UnsafePath);
     }
@@ -51,6 +52,38 @@ impl Folder {
         })
     }
 
+    pub(crate) fn link_targets_directory(&self, name: &str) -> Result<bool> {
+        component(name)?;
+        self.check()?;
+        // Match glob's directory predicate only. Never open the target or
+        // descend through it, even when its metadata says it is a folder.
+        #[cfg(target_os = "macos")]
+        let result = {
+            use rustix::fs::{AtFlags, FileType, statat};
+            use rustix::io::Errno;
+            match statat(self.dir.file(), name, AtFlags::empty()) {
+                Ok(stat) => FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => false,
+                Err(err) => return Err(std::io::Error::from(err).into()),
+            }
+        };
+        #[cfg(windows)]
+        let result = {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+            self.dir
+                .path()
+                .join(name)
+                .symlink_metadata()?
+                .file_attributes()
+                & FILE_ATTRIBUTE_DIRECTORY
+                != 0
+        };
+        self.check()?;
+        Ok(result)
+    }
+
+    #[cfg(test)]
     pub(crate) fn working_file_size(&self, name: &str) -> Option<u64> {
         component(name).ok()?;
         #[cfg(target_os = "macos")]

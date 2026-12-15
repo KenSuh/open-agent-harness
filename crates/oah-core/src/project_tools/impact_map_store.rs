@@ -184,8 +184,7 @@ impl<'a> Worktree<'a> {
         match &self.linked {
             Some(name) => self
                 .common
-                .folder("worktrees")
-                .and_then(|folder| folder.folder(name))
+                .git_worktree_admin(name)
                 .map_err(|_| Error::GitLayout),
             None => Ok(self.common.clone()),
         }
@@ -218,6 +217,16 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn prefix(&self, root: &Path) -> Result<Option<PathBuf>, Error> {
+        let path = lexical_path(&self.path).ok_or(Error::UnsafeStore)?;
+        let root = lexical_path(root).ok_or(Error::RootInvalid)?;
+        Ok(path
+            .strip_prefix(root)
+            .ok()
+            .filter(|prefix| !prefix.as_os_str().is_empty())
+            .map(Path::to_owned))
+    }
+
     pub(super) fn check(&self, now: &Self) -> Result<(), Error> {
         if self.path != now.path || self.folder.is_some() != now.folder.is_some() {
             return Err(Error::UnsafeStore);

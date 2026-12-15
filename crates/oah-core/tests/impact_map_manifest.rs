@@ -13,6 +13,9 @@ use oah_core::tasks::{CancelToken, NoProgress};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "impact_map_manifest/compatibility.rs"]
+mod compatibility;
+
 const LEGACY: Generator = Generator::Oah1_7_14;
 const PIN: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 const NULL: &str = if cfg!(windows) { "nul" } else { "/dev/null" };
