@@ -192,10 +192,12 @@ def replay(folder, source_repo, native, venv_python):
     assert Path(packages).is_relative_to(venv), packages
     write(Path(packages), "oah-fixture.pth", str(folder / "release/src") + "\n")
     explicit = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(interpreter))
+    pinned_interpreter = [interpreter, "-s", "-B", "-m", "oah"]
+    assert checked([*pinned_interpreter, "--version"], outside, env).strip() == b"oah 1.7.14"
     before = snapshot(folder)
     for remaining in ("plan", "relay"):
         args = ["capabilities", remaining, "--help"]
-        assert run([native, *args], outside, explicit) == run([*reference, *args], outside, reference_env)
+        assert run([native, *args], outside, explicit) == run([*pinned_interpreter, *args], outside, env)
     assert snapshot(folder) == before
     print("PASS plan/relay help through the isolated pinned Python override")
 
