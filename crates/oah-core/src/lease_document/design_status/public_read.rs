@@ -175,42 +175,8 @@ fn diagnostics(
         })
         .collect();
     let info = resolved.record.current();
-    let (project, design, path) = (&info.project, &info.design, &page.path);
-    let revision = page.revision.as_ref();
-    let page_diagnostic = match page.state {
-        "missing" => Some((
-            "OAH_DESIGN_PAGE_MISSING",
-            format!("{path} is missing; `oah design reconcile` writes it again"),
-        )),
-        "foreign" => Some((
-            "OAH_DESIGN_PAGE_FOREIGN",
-            format!(
-                "{path} has no `oah: design-page` mark, so oah leaves it alone; move it away, then run `oah design reconcile`"
-            ),
-        )),
-        "edited" => {
-            let based = revision.map_or_else(
-                || " its revision".into(),
-                |number| format!(" revision {number}"),
-            );
-            Some((
-                "OAH_DESIGN_UNREGISTERED_EDIT",
-                format!(
-                    "{path} differs from what oah wrote for{based}; register the edit with `oah design save {project} {design} --from-wiki --expect-revision <N> --expect-digest <digest> --reason <why>`, or delete the page to discard it"
-                ),
-            ))
-        }
-        "stale" => Some((
-            "OAH_DESIGN_PAGE_STALE",
-            format!(
-                "{path} shows revision {} or an older project title; `oah design reconcile` rewrites it",
-                revision.expect("stale page has a revision")
-            ),
-        )),
-        _ => None,
-    };
-    if let Some((code, message)) = page_diagnostic {
-        rows.push(DesignDiagnostic::warning(code, message, Some(path.clone())));
+    if let Some(item) = page_diagnostic(&info.project, &info.design, page) {
+        rows.push(item);
     }
     if let Some(local) = resolved.local_record() {
         for path in &local.orphans {
@@ -242,6 +208,48 @@ fn diagnostics(
         rows.push(rollover_diagnostic());
     }
     rows
+}
+
+pub(super) fn page_diagnostic(
+    project: &str,
+    design: &str,
+    page: &Page,
+) -> Option<DesignDiagnostic> {
+    let path = &page.path;
+    let revision = page.revision.as_ref();
+    let (code, message) = match page.state {
+        "missing" => Some((
+            "OAH_DESIGN_PAGE_MISSING",
+            format!("{path} is missing; `oah design reconcile` writes it again"),
+        )),
+        "foreign" => Some((
+            "OAH_DESIGN_PAGE_FOREIGN",
+            format!(
+                "{path} has no `oah: design-page` mark, so oah leaves it alone; move it away, then run `oah design reconcile`"
+            ),
+        )),
+        "edited" => {
+            let based = revision.map_or_else(
+                || " its revision".into(),
+                |number| format!(" revision {number}"),
+            );
+            Some((
+                "OAH_DESIGN_UNREGISTERED_EDIT",
+                format!(
+                    "{path} differs from what oah wrote for{based}; register the edit with `oah design save {project} {design} --from-wiki --expect-revision <N> --expect-digest <digest> --reason <why>`, or delete the page to discard it"
+                ),
+            ))
+        }
+        "stale" => Some((
+            "OAH_DESIGN_PAGE_STALE",
+            format!(
+                "{path} shows revision {} or an older project title; `oah design reconcile` rewrites it",
+                revision.expect("stale page has a revision")
+            ),
+        )),
+        _ => None,
+    }?;
+    Some(DesignDiagnostic::warning(code, message, Some(path.clone())))
 }
 
 pub fn read_design_revision(

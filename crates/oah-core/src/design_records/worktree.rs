@@ -118,6 +118,21 @@ impl WorktreeReader {
         self.read_file(rel, true, PAGE_LIMIT)
     }
 
+    pub(crate) fn write_path(&self, rel: &str, page: bool) -> Result<PathBuf, WorktreeError> {
+        let path = self.guarded_path(rel, page)?;
+        #[cfg(windows)]
+        if !self.long_paths_enabled {
+            let len = path.to_string_lossy().chars().count();
+            if len + 25 > 259 {
+                return Err(WorktreeError::PathInvalid(format!(
+                    "{} is {len} characters; with the temporary file oah writes beside it, it passes the 259-character Windows path limit. Move the repository to a shorter folder, use shorter project and design IDs, or enable long paths in Windows",
+                    path.display()
+                )));
+            }
+        }
+        Ok(path)
+    }
+
     /// Lists immediate names in sorted order. An absent entry or a plain non-directory is `None`.
     /// Names outside UTF-8 are shown lossily because record paths are strings.
     pub fn list_names(&self, rel: &str) -> Result<Option<Vec<String>>, WorktreeError> {

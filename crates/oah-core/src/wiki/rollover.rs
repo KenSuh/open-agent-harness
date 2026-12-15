@@ -31,7 +31,7 @@ fn date_at(now: DateTime<Utc>, local: &impl TimeZone, windows_tz: Option<&OsStr>
 }
 
 impl Wiki {
-    pub(super) fn today(&self) -> LogDate {
+    pub(crate) fn today(&self) -> LogDate {
         // Python's Windows CRT honors TZ=UTC. Chrono's Windows Local uses the OS time zone.
         let windows_tz = if cfg!(windows) {
             self.env.var("TZ")
@@ -469,7 +469,7 @@ pub(super) fn sha(bytes: &[u8]) -> String {
     fsx::Fingerprint::of(bytes).to_hex()
 }
 
-pub(super) fn publish_new(path: &Path, bytes: &[u8]) -> Result<bool, WikiError> {
+pub(crate) fn publish_new(path: &Path, bytes: &[u8]) -> Result<bool, WikiError> {
     let parent = path.parent().expect("wiki file has a parent");
     let publish = || -> io::Result<bool> {
         #[cfg(unix)]

@@ -5,7 +5,9 @@ use fancy_regex::Regex;
 use num_bigint::BigInt;
 use oah_core::design_records::DesignReadError;
 use oah_core::intent::python_repr;
-use oah_core::lease_document::{read_design_context, read_design_revision, read_design_status};
+use oah_core::lease_document::{
+    read_design_context, read_design_revision, read_design_status, write_design_project,
+};
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -14,6 +16,35 @@ use std::sync::LazyLock;
 
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const GROUP_USAGE: &str = "usage: oah design [-h] <design command> ...";
+const PROJECT_USAGE: &str = "usage: oah design project [-h] <project command> ...";
+const ADD_USAGE: &str = "usage: oah design project add [-h] --title TITLE [--event EVENT] project";
+const RENAME_USAGE: &str =
+    "usage: oah design project rename [-h] --title TITLE [--event EVENT] project";
+const PROJECT_HELP: &str = "
+positional arguments:
+  <project command>
+    add              register a project; its designs then change only on this
+                     branch
+    rename           change a project's title; its ID and files stay
+
+options:
+  -h, --help         show this help message and exit\n";
+const ADD_HELP: &str = "
+positional arguments:
+  project        the project ID, such as academy-booking
+
+options:
+  -h, --help     show this help message and exit
+  --title TITLE  the name people see, in any language
+  --event EVENT  an ID for this change, so a retry never repeats it\n";
+const RENAME_HELP: &str = "
+positional arguments:
+  project
+
+options:
+  -h, --help     show this help message and exit
+  --title TITLE
+  --event EVENT\n";
 const STATUS_USAGE: &str = "usage: oah design status [-h] [--json] [project] [design]";
 const SHOW_USAGE: &str =
     "usage: oah design show [-h] [--revision REVISION] [--part PART] project design";
@@ -99,11 +130,42 @@ pub fn command() -> Command {
         .value_name("REVISION")
         .allow_negative_numbers(true)
         .value_parser(ValueParser::new(parse_revision));
+    let project_action = |name| {
+        Command::new(name)
+            .infer_long_args(true)
+            .args_override_self(true)
+            .arg(
+                Arg::new("project")
+                    .value_name("project")
+                    .required(true)
+                    .allow_negative_numbers(true),
+            )
+            .arg(
+                Arg::new("title")
+                    .long("title")
+                    .value_name("TITLE")
+                    .required(true)
+                    .allow_negative_numbers(true),
+            )
+            .arg(
+                Arg::new("event")
+                    .long("event")
+                    .value_name("EVENT")
+                    .allow_negative_numbers(true),
+            )
+    };
     Command::new("design")
         .about("keep each product's design, its revisions and its wiki pages")
         .subcommand_required(true)
         .disable_help_subcommand(true)
         .infer_long_args(true)
+        .subcommand(
+            Command::new("project")
+                .subcommand_required(true)
+                .disable_help_subcommand(true)
+                .subcommand(project_action("add"))
+                .subcommand(project_action("rename")),
+        )
         .subcommand(
             Command::new("status")
                 .infer_long_args(true)
@@ -173,15 +235,7 @@ pub fn handles(args: &[OsString]) -> bool {
         !matches!(
             tail.first().and_then(|arg| arg.to_str()),
             Some(
-                "project"
-                    | "new"
-                    | "save"
-                    | "accept"
-                    | "coverage"
-                    | "reconcile"
-                    | "recover"
-                    | "task"
-                    | "carry"
+                "new" | "save" | "accept" | "coverage" | "reconcile" | "recover" | "task" | "carry"
             )
         )
     })
@@ -192,18 +246,19 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return None;
     }
     let (tail, direct_help) = design_args(args)?;
-    let action = tail
-        .first()
-        .and_then(|arg| arg.to_str())
-        .filter(|arg| matches!(*arg, "status" | "show" | "context" | "check"));
-    let (usage, help, name) = match action {
-        Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status"),
-        Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show"),
-        Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context"),
-        Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check"),
-        _ => (GROUP_USAGE, GROUP_HELP, "oah design"),
+    let (usage, help, name, depth) = match tail.first().and_then(|arg| arg.to_str()) {
+        Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status", 1),
+        Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show", 1),
+        Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context", 1),
+        Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check", 1),
+        Some("project") => match tail.get(1).and_then(|arg| arg.to_str()) {
+            Some("add") => (ADD_USAGE, ADD_HELP, "oah design project add", 2),
+            Some("rename") => (RENAME_USAGE, RENAME_HELP, "oah design project rename", 2),
+            _ => (PROJECT_USAGE, PROJECT_HELP, "oah design project", 1),
+        },
+        _ => (GROUP_USAGE, GROUP_HELP, "oah design", 0),
     };
-    if direct_help && tail.len() == usize::from(action.is_some()) {
+    if direct_help && tail.len() == depth {
         emit(io::stdout(), &format!("{usage}\n{help}"));
         return Some(ExitCode::SUCCESS);
     }
@@ -222,32 +277,42 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
     let context = |key| error.get(key).map(ToString::to_string).unwrap_or_default();
     let invalid = context(ContextKind::InvalidArg);
     let option = invalid.split_whitespace().next().unwrap_or_default();
+    let (subcommand, choices) = if usage == PROJECT_USAGE {
+        ("<project command>", "add, rename")
+    } else {
+        ("<design command>", ACTIONS)
+    };
     let (usage, name, message) = match error.kind() {
         ErrorKind::MissingSubcommand => (
             usage,
             name,
-            "the following arguments are required: <design command>".into(),
+            format!("the following arguments are required: {subcommand}"),
         ),
         ErrorKind::InvalidSubcommand => (
             usage,
             name,
             format!(
-                "argument <design command>: invalid choice: {} (choose from {ACTIONS})",
+                "argument {subcommand}: invalid choice: {} (choose from {choices})",
                 python_repr(&context(ContextKind::InvalidSubcommand))
             ),
         ),
         ErrorKind::MissingRequiredArgument => {
             let required = match error.get(ContextKind::InvalidArg) {
-                Some(ContextValue::Strings(args)) => args
-                    .iter()
-                    .map(|arg| {
-                        arg.split_whitespace()
-                            .next()
-                            .unwrap_or_default()
-                            .trim_matches(['<', '>'])
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                Some(ContextValue::Strings(args)) => {
+                    let mut args = args
+                        .iter()
+                        .map(|arg| {
+                            arg.split_whitespace()
+                                .next()
+                                .unwrap_or_default()
+                                .trim_matches(['<', '>'])
+                        })
+                        .collect::<Vec<_>>();
+                    if matches!(usage, ADD_USAGE | RENAME_USAGE) {
+                        args.sort_by_key(|arg| *arg != "project");
+                    }
+                    args.join(", ")
+                }
                 _ => invalid,
             };
             (
@@ -323,6 +388,9 @@ fn run(matches: &ArgMatches) -> ExitCode {
 fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     let environment = |message: String| (super::ENVIRONMENT, message);
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
+    if action == "project" && env.var("OAH_WORKER").is_some_and(|value| value == "1") {
+        return Err((1, "OAH_DESIGN_WORKER_REFUSED: dispatched workers do not run oah design project; nothing was changed. Return your work to the dispatcher, who changes, accepts and carries designs".into()));
+    }
     let not_a_repo = || {
         environment(format!(
             "OAH_NOT_A_REPO: {} is not inside a git repository",
@@ -338,6 +406,19 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     })?;
     if !matches!(project.kind, ProjectKind::Git { .. }) {
         return Err(not_a_repo());
+    }
+    if action == "project" {
+        let (verb, args) = args.subcommand().expect("required project command");
+        let required = |name| args.get_one::<String>(name).expect("required argument");
+        return write_design_project(
+            &env,
+            &project,
+            required("project"),
+            required("title"),
+            args.get_one::<String>("event").map(String::as_str),
+            verb == "rename",
+        )
+        .map_err(|error| (error.exit_code(), error.to_string()));
     }
     let failure = |error: DesignReadError| (error.exit_code(), error.to_string());
     let state = project.state_dir.parent().expect("versioned state path");

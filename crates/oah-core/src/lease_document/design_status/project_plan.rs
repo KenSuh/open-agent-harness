@@ -1,4 +1,7 @@
 mod projection;
+mod write;
+
+pub use write::write_design_project;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -63,7 +66,6 @@ pub struct DesignProjectPlan {
     pub action: DesignProjectAction,
     pub event: String,
     pub page: String,
-    /// Includes the metadata pointer bytes and log intent for a future journal executor.
     pub journal: Option<DesignJournal>,
     /// Changed project page and index, in that order. Values are snapshot bytes.
     pub edits: Vec<DesignProjectEdit>,
@@ -123,6 +125,12 @@ impl From<wiki::WikiError> for DesignProjectPlanError {
 
 type PlanResult<T> = Result<T, DesignProjectPlanError>;
 
+impl From<crate::design_records::WorktreeError> for DesignProjectPlanError {
+    fn from(error: crate::design_records::WorktreeError) -> Self {
+        Self::new(error.code(), error.message(), error.exit_code())
+    }
+}
+
 /// Plan the project mutation from a byte snapshot keyed by repository-relative POSIX paths.
 /// Capture and validate the worktree, wiki layout, and recovery state before calling. The plan
 /// covers the project record, its project page, and the index. The log is preflighted for its
@@ -131,17 +139,14 @@ pub fn plan_design_project(
     request: DesignProjectRequest<'_>,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> PlanResult<DesignProjectPlan> {
-    use DesignProjectAction::*;
-    let DesignProjectRequest {
-        operation,
-        project,
-        event,
-        head,
-        wiki_dir,
-        ..
-    } = request;
+    plan_from_source(request, &Records(files), |path| {
+        Ok(files.get(path).cloned())
+    })
+}
+
+fn validate_input<'a>(project: &str, title: &'a str, event: &str) -> PlanResult<&'a str> {
     check_id(project, "project")?;
-    let title = request.title.trim_matches(python_space);
+    let title = title.trim_matches(python_space);
     if title.is_empty()
         || title.chars().count() > 200
         || title.bytes().any(|b| b.is_ascii_control())
@@ -160,6 +165,27 @@ pub fn plan_design_project(
             ),
         ));
     }
+    Ok(title)
+}
+
+fn plan_from_source<S: RecordSource>(
+    request: DesignProjectRequest<'_>,
+    source: &S,
+    read_wiki: impl Fn(&str) -> PlanResult<Option<Vec<u8>>>,
+) -> PlanResult<DesignProjectPlan>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    use DesignProjectAction::*;
+    let DesignProjectRequest {
+        operation,
+        project,
+        event,
+        head,
+        wiki_dir,
+        ..
+    } = request;
+    let title = validate_input(project, request.title, event)?;
     validate_wiki_dir(wiki_dir)?;
     let wiki_path = |name: &str| {
         if wiki_dir == "." {
@@ -181,17 +207,16 @@ pub fn plan_design_project(
             69,
         )
     };
-    let index = files.get(&index_path).ok_or_else(|| missing(&index_path))?;
-    let log = files.get(&log_path).ok_or_else(|| missing(&log_path))?;
+    let index = read_wiki(&index_path)?.ok_or_else(|| missing(&index_path))?;
+    let log = read_wiki(&log_path)?.ok_or_else(|| missing(&log_path))?;
     let page = wiki_path(&format!("designs/{project}.md"));
-    let source = Records(files);
     let record_path = project_record_path(project);
     let input_invalid = |message| refused("OAH_DESIGN_INPUT_INVALID", message);
 
     let (action, kind, record, former) = match operation {
         DesignProjectOperation::Add { uid } => {
-            if files.contains_key(&record_path) {
-                let old = load_project(&source, project)?;
+            if let Some(data) = source.read(&record_path)? {
+                let old = ProjectRecord::decode(&data, &record_path, project)?;
                 if old.title == title {
                     return Ok(noop(Present, page, old.event));
                 }
@@ -219,7 +244,7 @@ pub fn plan_design_project(
             )
         }
         DesignProjectOperation::Rename => {
-            let mut old = load_project(&source, project)?;
+            let mut old = load_project(source, project)?;
             require_authority(head, &old)?;
             if old.title == title {
                 return Ok(noop(Unchanged, page, old.event));
@@ -232,12 +257,14 @@ pub fn plan_design_project(
     };
 
     let mut plan = noop(action, page, event.into());
+    let current_page = read_wiki(&plan.page)?;
     projection::plan(
         &mut plan,
-        &source,
+        source,
         &record,
+        current_page.as_deref(),
         index_path,
-        index,
+        &index,
         request.index_line_limit,
     )?;
     let mut after = serde_json::to_vec_pretty(&record).expect("project fields serialize to JSON");
@@ -269,7 +296,7 @@ pub fn plan_design_project(
         ));
     }
     wiki::add_entry(
-        log,
+        &log,
         &log_title,
         &format!("<!-- oah-design: {key} -->\n{body}"),
         request.today,

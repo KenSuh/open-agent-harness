@@ -17,6 +17,7 @@ pub use maintain::{
 };
 pub use new::NoteKind;
 pub use rollover::RolloverResult;
+pub(crate) use rollover::publish_new;
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -71,7 +72,7 @@ impl WikiError {
         }
     }
 
-    fn storage(path: &Path, error: impl fmt::Display) -> Self {
+    pub(crate) fn storage(path: &Path, error: impl fmt::Display) -> Self {
         Self::environment(
             "OAH_STATE_IO",
             format!(
@@ -307,6 +308,14 @@ impl Wiki {
         &self.settings.dir
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn index_line_limit(&self) -> usize {
+        usize::try_from(self.settings.index_line_limit).unwrap_or(usize::MAX)
+    }
+
     pub fn candidates_path(&self) -> PathBuf {
         self.state.join(CANDIDATES)
     }
@@ -368,6 +377,18 @@ impl Wiki {
     }
 
     fn open_session(&self, recovering: bool) -> Result<WikiSession<'_>, WikiError> {
+        self.acquire_session(recovering, true)
+    }
+
+    pub(crate) fn design_session(&self) -> Result<WikiSession<'_>, WikiError> {
+        self.acquire_session(false, false)
+    }
+
+    fn acquire_session(
+        &self,
+        recovering: bool,
+        require_dir: bool,
+    ) -> Result<WikiSession<'_>, WikiError> {
         let state = self.checked_state()?;
         let lock = self.state.join(LOCK);
         fs::create_dir_all(&state)
@@ -379,8 +400,10 @@ impl Wiki {
                 WikiError::storage(&lock, crate::Coded::message(&error))
             }
         })?;
-        if !recovering {
+        if !recovering && require_dir {
             self.check_wiki_ready(&state)?;
+        } else if !recovering {
+            self.check_rollover_pending(&state)?;
         }
         Ok(WikiSession {
             wiki: self,
@@ -406,7 +429,7 @@ impl Wiki {
         Ok(state)
     }
 
-    fn check_wiki_ready(&self, state: &Path) -> Result<(), WikiError> {
+    fn check_rollover_pending(&self, state: &Path) -> Result<(), WikiError> {
         let journal = self.state.join(JOURNAL);
         if let Some(bytes) = read_state(&state.join(JOURNAL), &journal)? {
             let data = serde_json::from_slice::<Json>(&bytes).ok();
@@ -429,6 +452,11 @@ impl Wiki {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    fn check_wiki_ready(&self, state: &Path) -> Result<(), WikiError> {
+        self.check_rollover_pending(state)?;
         if !self.dir.is_dir() {
             return Err(WikiError::environment(
                 "OAH_WIKI_MISSING",
@@ -454,10 +482,64 @@ struct Summaries {
 }
 
 impl WikiSession<'_> {
-    fn verify_lock(&self) -> Result<(), WikiError> {
+    pub(crate) fn verify_lock(&self) -> Result<(), WikiError> {
         self.guard
             .verify_named(&self.state, OsStr::new(LOCK))
             .map_err(|error| WikiError::storage(&self.wiki.state.join(LOCK), error))
+    }
+
+    pub(crate) fn state_path(&self, name: &str) -> PathBuf {
+        self.state.join(name)
+    }
+
+    pub(crate) fn publish_state_file(&self, name: &str, bytes: &[u8]) -> Result<bool, WikiError> {
+        self.verify_lock()?;
+        rollover::publish_new(&self.state_path(name), bytes)
+    }
+
+    pub(crate) fn plan_marked_log(
+        &self,
+        data: &[u8],
+        marker: &str,
+        title: &str,
+        body: &str,
+        date: LogDate,
+    ) -> Result<Option<Vec<u8>>, WikiError> {
+        use markdown::{FenceTracker, strip_eol};
+
+        let archives = rollover::archives(&self.wiki.dir)?;
+        let mut present = false;
+        for (name, bytes) in std::iter::once(("log.md", data)).chain(
+            archives
+                .values()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+        ) {
+            for entry in parse_log(bytes, name)?.entries {
+                let text = std::str::from_utf8(&entry.data).expect("parsed log is UTF-8");
+                let mut fences = FenceTracker::default();
+                present |= text.split_inclusive('\n').any(|line| {
+                    !fences.feed(line) && strip_eol(line).trim_end_matches(python_space) == marker
+                });
+            }
+        }
+        if present {
+            return Ok(None);
+        }
+        add_entry(data, title, &format!("{marker}\n{body}"), date).map(|(bytes, _)| Some(bytes))
+    }
+
+    pub(crate) fn clear_state_file(&self, name: &str, expected: &[u8]) -> Result<(), WikiError> {
+        self.verify_lock()?;
+        let path = self.state_path(name);
+        if read_state(&path, &path)?.as_deref() != Some(expected) {
+            return Err(WikiError::storage(
+                &path,
+                "state file changed during publication",
+            ));
+        }
+        fs::remove_file(&path)
+            .map_err(|error| WikiError::storage(&path, os_error(&error, &path)))?;
+        rollover::sync_folder(&self.state)
     }
 
     pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
@@ -597,7 +679,7 @@ fn os_message(error: &io::Error) -> String {
     }
 }
 
-fn os_error(error: &io::Error, path: &Path) -> String {
+pub(crate) fn os_error(error: &io::Error, path: &Path) -> String {
     error.raw_os_error().map_or_else(
         || error.to_string(),
         |number| {
