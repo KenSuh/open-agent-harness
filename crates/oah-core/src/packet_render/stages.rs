@@ -1,12 +1,17 @@
-use std::{path::Path, time::SystemTime};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use crate::{
     Coded,
     app::Ctx,
-    config::{AgentId, SourceConfig, SourceValue, Value},
+    config::{AgentId, SourceConfig, SourceTable, SourceValue, Value},
     dto::{JevApprovalScope, rfc3339_utc},
     lease_document::append_skill_telemetry,
+    net::{Client, jev_probe as wire},
     paths::user_home,
+    project_tools::jev_probe::skill_scores,
     project_tools::jev_project::{admit_rerank, rerank_settings},
     recommend_request::{DifficultyProbe, breaker::Breaker},
     skills::{
@@ -120,26 +125,8 @@ pub fn stage_plans(
     let telemetry = leaf("telemetry").and_then(Value::as_bool) == Some(true);
     let rerank_config = rerank_settings(&config).map_err(|error| error.to_string())?;
     let breaker = Breaker::new(state, &rerank_config)?;
-    let (rerank, probe) = if options.no_rerank {
-        (DISABLED.into(), None)
-    } else {
-        let status =
-            match admit_rerank(ctx, root, &config, &rerank_config, JevApprovalScope::Skills) {
-                Ok(_) => "unused(native-skill-ranking-unavailable)".to_owned(),
-                Err(reason) => format!("unused({reason})"),
-            };
-        (
-            status,
-            Some(DifficultyProbe::for_scope(
-                root,
-                state,
-                &config,
-                &rerank_config,
-                breaker,
-                scope,
-            )),
-        )
-    };
+    let probe = (!options.no_rerank)
+        .then(|| DifficultyProbe::for_scope(root, state, &config, &rerank_config, breaker, scope));
     let overrides: Vec<_> = [
         ("intensity", options.intensity),
         ("reasoning", options.reasoning),
@@ -185,6 +172,11 @@ pub fn stage_plans(
         if telemetry {
             record_selection(state, &mut selection);
         }
+        let rerank = if options.no_rerank {
+            DISABLED.to_owned()
+        } else {
+            rank_skills(ctx, root, &config, &rerank_config, &breaker, &mut selection)?
+        };
         let advice = match &probe {
             None => DISABLED.to_owned(),
             Some(probe) => probe.advisory(ctx, axes, &mut notice)?,
@@ -214,13 +206,103 @@ pub fn stage_plans(
                 })
                 .collect(),
             warnings: selection.warnings,
-            rerank: rerank.clone(),
+            rerank,
         });
     }
     Ok(PacketStagePlans {
         stages: plans,
         warnings: stages.warnings,
     })
+}
+
+fn rank_skills(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    config: &SourceConfig,
+    settings: &SourceTable,
+    breaker: &Breaker<'_>,
+    selection: &mut Selection,
+) -> Result<String, String> {
+    let check_cancel = || {
+        ctx.cancel
+            .check()
+            .map_err(|error| crate::Error::from(error).to_string())
+    };
+    let reason = 'rank: {
+        check_cancel()?;
+        let admission = admit_rerank(ctx, root, config, settings, JevApprovalScope::Skills);
+        check_cancel()?;
+        let admission = match admission {
+            Ok(admission) => admission,
+            Err(reason) => break 'rank reason.to_owned(),
+        };
+        let key = admission.key(ctx);
+        check_cancel()?;
+        let key = match key {
+            Ok(key) => key,
+            Err(reason) => break 'rank reason.to_owned(),
+        };
+        if let Some(reason) = breaker.refusal() {
+            break 'rank reason.to_owned();
+        }
+        if selection.skills.is_empty() {
+            break 'rank "no-candidates".to_owned();
+        }
+
+        let value = |name| match settings.get(name) {
+            Some(SourceValue::Value(leaf)) => Some(leaf.value()),
+            _ => None,
+        };
+        let limit = value("max_candidates")
+            .and_then(Value::as_integer)
+            .and_then(|limit| usize::try_from(limit).ok())
+            .filter(|limit| (1..=50).contains(limit))
+            .unwrap_or(50);
+        let deadline = value("timeout_seconds")
+            .and_then(Value::as_float)
+            .filter(|seconds| *seconds > 0.0 && *seconds <= wire::DEADLINE.as_secs_f64())
+            .map_or(wire::DEADLINE, |seconds| {
+                Duration::from_secs_f64(seconds).max(Duration::from_nanos(1))
+            });
+        let count = limit.min(selection.skills.len());
+        let query = format!(
+            "kind={} stage={} risk={}",
+            selection.kind, selection.stage, selection.risk
+        );
+        if let Err(reason) = breaker.reserve() {
+            break 'rank reason.to_owned();
+        }
+        let request = wire::skills_request(
+            &key,
+            &admission.model,
+            &query,
+            &selection.skills[..count],
+            deadline,
+        );
+        drop(key);
+        let transport = ctx.session.transport();
+        check_cancel()?;
+        let response = Client::new(transport.as_ref()).send(&request);
+        check_cancel()?;
+        let scores = skill_scores(response, count);
+        breaker.record(scores.as_ref().map(|_| ()).map_err(String::as_str));
+        let scores = match scores {
+            Ok(scores) => scores,
+            Err(error) => break 'rank format!("error:{error}"),
+        };
+
+        let mut ranked_prefix: Vec<_> = scores
+            .into_iter()
+            .zip(selection.skills.drain(..count))
+            .collect();
+        ranked_prefix
+            .sort_by(|(left, _), (right, _)| right.partial_cmp(left).expect("finite scores"));
+        selection
+            .skills
+            .splice(..0, ranked_prefix.into_iter().map(|(_, skill)| skill));
+        return Ok("used".into());
+    };
+    Ok(format!("unused({reason})"))
 }
 
 fn record_selection(state: &Path, selection: &mut Selection) {

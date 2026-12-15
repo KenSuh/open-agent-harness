@@ -126,6 +126,20 @@ fn result_status(answer: Result<Response, NetError>) -> String {
     }
 }
 
+pub(crate) fn skill_scores(
+    reply: Result<Response, NetError>,
+    count: usize,
+) -> Result<Vec<f64>, String> {
+    let body = response_body(reply)?;
+    let parse = || {
+        let answers = answer_fields(&body)?;
+        (0..count)
+            .map(|index| noul_probability(answers.get(&format!("c{index}"))?, false))
+            .collect::<Option<Vec<_>>>()
+    };
+    parse().ok_or_else(|| "bad-response".into())
+}
+
 pub(super) fn response_body(answer: Result<Response, NetError>) -> Result<Vec<u8>, String> {
     let status = match answer {
         Ok(response) if (200..300).contains(&response.status) => return Ok(response.body),

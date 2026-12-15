@@ -22,6 +22,7 @@ struct Record {
     requests: u64,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Breaker<'a> {
     state: &'a Path,
     failures: u64,

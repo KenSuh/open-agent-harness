@@ -1,8 +1,9 @@
 use std::{env, fs, path::Path, process::Command, sync::Arc};
 
 use oah_core::{
-    app::Session,
-    net::RecordingTransport,
+    app::{self, Session},
+    dto::{JevInput, WorkflowProjectReq},
+    net::{RecordingTransport, Response},
     packet_design::PacketDesign,
     packet_render::{self, Skill, StagePlan, StagePlanOptions, UnavailableSkill, stage_plans},
     paths::{Env, canonical_folder},
@@ -186,7 +187,7 @@ fn packet_stage_plans_match_the_pinned_python_bytes_and_warnings() {
     let base = canonical_folder(fixture.path()).unwrap();
     let home = base.join("home");
     let expected = oracle_matrix(&base, include_str!("packet_stages_oracle.py"));
-    let rows = expected.as_array().unwrap();
+    let rows = expected["plans"].as_array().unwrap();
     assert_eq!(rows.len(), 8);
     for row in rows {
         let name = row["name"].as_str().unwrap();
@@ -279,6 +280,112 @@ fn packet_stage_plans_match_the_pinned_python_bytes_and_warnings() {
     }
     println!(
         "packet stage replay matched {} pinned plans and packets, including warnings and telemetry",
+        rows.len()
+    );
+    compare_skill_ranking(&base, &home, &expected["ranking"]);
+}
+
+fn compare_skill_ranking(base: &Path, home: &Path, ranking: &Value) {
+    const KEY: &str = "synthetic-transport-sentinel";
+    const URL: &str = "https://api.typesafe.ai/v1/systemone";
+    let rows = ranking.as_array().unwrap();
+    for row in rows {
+        let name = row["name"].as_str().unwrap();
+        let repo = base.join(format!("rank-{name}"));
+        let state = repo.join(".git/oah");
+        let mut env = Env::new(&repo)
+            .unwrap()
+            .with("HOME", home)
+            .with("USERPROFILE", home)
+            .with("XDG_CONFIG_HOME", home)
+            .with("LOCALAPPDATA", home)
+            .with("OAH_HOME", home.join("oah"))
+            .with("GIT_CONFIG_NOSYSTEM", "1")
+            .with("TYPESAFE_API_KEY", KEY);
+        for name in ["PATH", "SYSTEMROOT", "WINDIR"] {
+            if let Some(value) = env::var_os(name) {
+                env.set(name, value);
+            }
+        }
+        let transport = Arc::new(RecordingTransport::new());
+        let body = if row["oversized"] == true {
+            vec![b'x'; 4 * 1024 * 1024 + 1]
+        } else {
+            serde_json::to_vec(&row["reply"]).unwrap()
+        };
+        let status = u16::try_from(row["http"].as_u64().unwrap()).unwrap();
+        transport.answer(URL, Response::new(status, body));
+        let session = Session::with_transport(env, transport.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        if row["consent"] == true {
+            let project_id = app::project_open(&ctx, &repo).unwrap().id;
+            let action = |input| {
+                app::project_jev_action(
+                    &ctx,
+                    WorkflowProjectReq {
+                        project_id: project_id.clone(),
+                        input,
+                    },
+                )
+                .unwrap()
+                .result
+            };
+            let approval =
+                action(serde_json::from_str(r#"{"kind":"prepare","scopes":["skills"]}"#).unwrap());
+            assert!(approval.ok, "{name}: {}", approval.status);
+            let enabled = action(JevInput::Enable {
+                token: approval.token.unwrap(),
+            });
+            assert!(enabled.ok, "{name}: {}", enabled.status);
+        }
+
+        let options = StagePlanOptions {
+            no_rerank: row["opt_out"].as_bool().unwrap(),
+            ..StagePlanOptions::default()
+        };
+        for expected in row["results"].as_array().unwrap() {
+            let actual = stage_plans(&ctx, &repo, &state, &[], options, |_| {
+                panic!("{name}: Skills approval must not enable difficulty advice")
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let [stage] = actual.stages.as_slice() else {
+                panic!("{name}: expected a single packet stage")
+            };
+            let skills: Vec<_> = stage
+                .skills
+                .iter()
+                .map(|skill| (&skill.id, &skill.origin, &skill.reasons))
+                .collect();
+            assert_eq!(stage.rerank, expected["status"].as_str().unwrap(), "{name}");
+            assert_eq!(serde_json::json!(skills), expected["skills"], "{name}");
+        }
+
+        let requests = transport.requests();
+        let expected = row["calls"].as_array().unwrap();
+        assert_eq!(requests.len(), expected.len(), "{name}: request count");
+        for (actual, expected) in requests.iter().zip(expected) {
+            let body: Value = serde_json::from_slice(actual.body().unwrap()).unwrap();
+            assert_eq!(body, expected["body"], "{name}: POST body");
+            assert_eq!(actual.url, expected["url"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                actual.deadline.as_secs_f64(),
+                expected["timeout"].as_f64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(actual.limit, 4 * 1024 * 1024, "{name}");
+            assert_eq!(
+                actual.header_value("content-type"),
+                Some("application/json")
+            );
+            assert_eq!(
+                actual.header_value("authorization"),
+                Some("Bearer synthetic-transport-sentinel")
+            );
+        }
+    }
+    println!(
+        "packet skill ranking matched {} pinned synthetic cases",
         rows.len()
     );
 }
