@@ -12,7 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const FILE_LIMIT: u64 = 1 << 20;
+pub(super) const FILE_LIMIT: u64 = 1 << 20;
 
 pub(super) fn read(
     engine: Engine,
@@ -115,14 +115,14 @@ impl Context<'_> {
     ) -> Entry {
         let plugin = kind == "plugin";
         let mut entry = Entry {
-            version: 1,
+            version: json!(1),
             id,
             kind: kind.into(),
-            target_digest: self.target.clone(),
+            target_digest: Value::String(self.target.clone()),
             source: Source {
                 adapter: self.adapter.into(),
                 host_session_digest: None,
-                evidence_digest: digest(evidence),
+                evidence_digest: Value::String(digest(evidence)),
                 observed_at: self.observed.to_owned(),
                 expires_at: self.expires.to_owned(),
             },
@@ -157,7 +157,7 @@ impl Context<'_> {
     }
 }
 
-fn bounded_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn bounded_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let read = || {
         if !fs::metadata(path)?.is_file() {
             return Err(io::Error::other("configuration is not a regular file"));
