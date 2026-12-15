@@ -23,6 +23,7 @@ fn cli() -> Command {
         .subcommand(cmd::check::command())
         .subcommand(cmd::ci::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::impact::command())
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
         .subcommand(cmd::models::command())
@@ -63,6 +64,9 @@ fn main() -> ExitCode {
         help.push("--help".into());
         let (action, placement) = cmd::models::route(&help).expect("models help");
         return cmd::models::run(action, placement, &help[1..]);
+    }
+    if let Some(status) = cmd::impact::dispatch(&args[1..]) {
+        return status;
     }
     if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
         return status;

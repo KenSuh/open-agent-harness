@@ -43,6 +43,7 @@ pub enum Error {
     UnsafePath,
     UnsafeGitConfig,
     Config,
+    ConfigValue(crate::config::ConfigError),
     GitUnavailable,
     GitFailed,
     GitOutput,
@@ -60,7 +61,7 @@ impl Coded for Error {
             Self::ChangedDuringCapture => "OAH_IMPACT_SNAPSHOT_CHANGED",
             Self::UnsafePath => "OAH_IMPACT_UNSAFE_INPUT",
             Self::UnsafeGitConfig => "OAH_PROJECT_TOOLS_UNSAFE_CONFIG",
-            Self::Config => "OAH_CONFIG_INVALID",
+            Self::Config | Self::ConfigValue(_) => "OAH_CONFIG_INVALID",
             Self::GitUnavailable => "OAH_PROJECT_TOOLS_GIT_UNSUPPORTED",
             Self::GitFailed => "OAH_IMPACT_GIT_FAILED",
             Self::GitOutput => "OAH_IMPACT_GIT_OUTPUT",
@@ -82,7 +83,7 @@ impl Coded for Error {
             Self::UnsafeGitConfig => {
                 "User, system or repository Git settings are outside the native capture profile."
             }
-            Self::Config => {
+            Self::Config | Self::ConfigValue(_) => {
                 "The selected worktree's Impact Map settings are invalid or unsupported."
             }
             Self::GitUnavailable => {
@@ -156,6 +157,19 @@ pub fn compare(ctx: &Ctx<'_>, project_id: &str, generator: Generator) -> Result<
     compare_with(ctx, project_id, generator, |comparison, _, _, _, _| {
         comparison
     })
+}
+
+pub fn read_status(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    generator: Generator,
+) -> Result<(Decision, Option<serde_json::Value>), Error> {
+    compare_with(
+        ctx,
+        project_id,
+        generator,
+        |comparison, judgment, _, _, _| (comparison.decision, judgment.stored),
+    )
 }
 
 fn compare_with<T>(
@@ -278,7 +292,14 @@ fn sample(
         _ => return Err(Error::Config),
     };
     let config_digest = config.as_deref().map(file_key);
-    let settings = settings::read(config.unwrap_or_default(), generator)?;
+    let config_path = config
+        .as_ref()
+        .map(|_| gate.worktree.root.join(".oah/config.toml"));
+    let settings = settings::read(
+        config.unwrap_or_default(),
+        generator,
+        config_path.as_deref(),
+    )?;
     let observed = git.observe(settings.timeout, history.then_some(settings.history_limit))?;
     let keep = |path: &str| !state.is_some_and(|prefix| Path::new(path).starts_with(prefix));
 

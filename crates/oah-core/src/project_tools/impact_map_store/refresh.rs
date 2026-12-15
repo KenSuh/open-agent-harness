@@ -49,7 +49,7 @@ pub struct Prior<'a> {
 pub enum RefreshError<E> {
     Selection(Error),
     Capture(manifest::Error),
-    LockTimeout,
+    LockTimeout { path: PathBuf, wait: Duration },
     InputsMoved,
     SavedMapTooLarge,
     InvalidData,
@@ -74,7 +74,7 @@ impl<E: Coded> Coded for RefreshError<E> {
         match self {
             Self::Selection(err) => err.code(),
             Self::Capture(err) => err.code(),
-            Self::LockTimeout => "OAH_STATE_LOCK_TIMEOUT",
+            Self::LockTimeout { .. } => "OAH_STATE_LOCK_TIMEOUT",
             Self::InputsMoved => "OAH_IMPACT_STALE",
             Self::SavedMapTooLarge => "OAH_IMPACT_INPUT_LIMIT",
             Self::InvalidData => "OAH_IMPACT_INVALID_DATA",
@@ -91,7 +91,7 @@ impl<E: Coded> Coded for RefreshError<E> {
             Self::Selection(err) => err.message(),
             Self::Capture(err) => err.message(),
             Self::Build(err) => err.message(),
-            Self::LockTimeout => "Another command holds the Impact Map writer lock.".into(),
+            Self::LockTimeout { .. } => "Another command holds the Impact Map writer lock.".into(),
             Self::InputsMoved => {
                 "The Impact Map inputs kept changing. Retry in a stable worktree.".into()
             }
@@ -104,6 +104,40 @@ impl<E: Coded> Coded for RefreshError<E> {
             }
         }
     }
+}
+
+pub fn refresh_map(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    generator: Generator,
+    force: bool,
+) -> Result<RefreshResult, RefreshError<manifest::Error>> {
+    check_cancel(ctx)?;
+    let worktree = Worktree::open(ctx.session, project_id)?;
+    match manifest::capture(ctx, project_id, generator) {
+        Ok(_) | Err(manifest::Error::ChangedDuringCapture) => {}
+        Err(error) => return Err(RefreshError::Capture(error)),
+    }
+    refresh_worktree(
+        ctx,
+        project_id,
+        &worktree,
+        generator,
+        force,
+        |_, current, prior| {
+            manifest::build_data(
+                ctx,
+                project_id,
+                current,
+                generator,
+                prior.map(|prior| (prior.data, prior.inputs)),
+            )
+            .map_err(|error| match error {
+                manifest::Error::ChangedDuringCapture => RefreshError::InputsMoved,
+                other => RefreshError::Build(other),
+            })
+        },
+    )
 }
 
 /// Refresh the selected worktree under the shared writer lock. The callback may
@@ -145,7 +179,7 @@ pub(in crate::project_tools) fn refresh_worktree<E>(
     worktree.check()?;
     let state = files::ensure_state(worktree)?;
     let impact = files::ensure_child(state.folder.as_ref().expect("materialized state"), "impact")?;
-    let lock = files::Lock::acquire(&impact, wait, || {
+    let lock = files::Lock::acquire(&impact, &state.path.join("impact"), wait, || {
         worktree.check_selection()?;
         check_cancel(ctx)
     })?;

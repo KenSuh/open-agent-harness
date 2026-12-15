@@ -181,6 +181,7 @@ fn activity_impact_edges_rank_globally_and_truncate_unique_destinations() {
     let settings = crate::project_tools::impact_map_manifest::settings::read(
         Vec::new(),
         super::super::GENERATOR,
+        None,
     )
     .unwrap();
     let query = Edges {
