@@ -19,6 +19,10 @@ use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project}
 #[cfg(test)]
 mod tests;
 
+// Count arrays and objects, including the binding object. This conservative native
+// limit leaves room for the released reader's recursive copy and its caller frames.
+const INTENT_DEPTH_LIMIT: usize = 400;
+
 #[derive(Debug)]
 pub struct LeaseStatusEntry<'document, 'raw> {
     pub record: &'document LeaseRecordV1<'raw>,
@@ -207,6 +211,23 @@ fn raw_value(raw: &str) -> &RawValue {
     serde_json::from_str(raw).expect("validated lease JSON span")
 }
 
+fn intent_exceeds_depth_limit(raw: &str) -> bool {
+    let mut depth = 0;
+    for token in json::tokens(raw) {
+        match token {
+            "[" | "{" => {
+                depth += 1;
+                if depth > INTENT_DEPTH_LIMIT {
+                    return true;
+                }
+            }
+            "]" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[derive(Debug)]
 pub struct LeaseStatusOutput {
     pub code: u8,
@@ -244,6 +265,7 @@ impl LeaseStatusOutput {
 
 /// Private read-only adapter. Design judgments belong to the caller. None means a
 /// timestamp, binding or projected JSON value is outside the native profile.
+/// An over-depth Intent binding returns an unavailable response in both modes.
 #[doc(hidden)]
 pub fn lease_status_call<T: AsRef<[u8]>>(
     env: &Env,
@@ -269,13 +291,22 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
         }
     };
     let result = with_lease_status_entries(&state, now, |_, entries| {
+        if entries.iter().any(|entry| {
+            entry
+                .non_null_field("intent")
+                .is_some_and(intent_exceeds_depth_limit)
+        }) {
+            return Some(LeaseStatusOutput::unavailable(format!(
+                "OAH_STATE_UNSUPPORTED: lease status supports at most {INTENT_DEPTH_LIMIT} container levels in an Intent binding"
+            )));
+        }
         let intents = entries
             .iter()
             .map(LeaseStatusEntry::intent_judgment)
             .collect::<Option<Vec<_>>>()?;
         let designs: Vec<_> = entries.iter().map(&mut design).collect();
         let rows = entries.iter().zip(&intents).zip(&designs);
-        if as_json {
+        let stdout = if as_json {
             let leases = rows
                 .map(|((entry, (intent, reason)), (state, why))| {
                     entry.json((intent, reason), (state, why))
@@ -290,14 +321,15 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
                     .collect()
             };
             Some(StatusStdout::Text(text))
-        }
+        }?;
+        Some(LeaseStatusOutput {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
     });
     match result {
-        Ok(stdout) => Some(LeaseStatusOutput {
-            code: 0,
-            stdout: stdout?,
-            stderr: String::new(),
-        }),
+        Ok(output) => output,
         Err(LeaseStatusSnapshotError::Storage(error)) => {
             let dir = env.non_empty("OAH_STATE_DIR").map(Path::new);
             Some(LeaseStatusOutput::unavailable(error.status_diagnostic(dir)))

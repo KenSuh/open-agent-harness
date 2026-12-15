@@ -116,6 +116,60 @@ fn deep_intent_json_matches_release_above_64_mib() {
 }
 
 #[test]
+fn intent_depth_boundary_precedes_design_and_output() {
+    let (_repo, env, path) = status_repo();
+    let extension = |arrays: usize| {
+        format!(
+            r#"{}{{"brackets":"{}","empty":{{}}}}{}"#,
+            "[".repeat(arrays),
+            r#"\"{["#.repeat(401),
+            "]".repeat(arrays),
+        )
+    };
+    let at_limit = extension(400 - 3);
+    let over_limit = extension(401 - 3);
+    for (raw, expected_code) in [
+        (LEASE.replace("null", &at_limit), 0),
+        (LEASE.replace("null", &over_limit), 69),
+        (
+            LEASE.replace(
+                r#""intent":{"#,
+                &format!(r#""unrecognized":{over_limit},"intent":{{"#),
+            ),
+            0,
+        ),
+    ] {
+        assert!(read_lease_document(Some(raw.as_bytes())).is_ok());
+        fs::write(&path, raw).unwrap();
+        for as_json in [false, true] {
+            let status = lease_status_call(
+                &env,
+                || NOW,
+                as_json,
+                |_| {
+                    assert_eq!(expected_code, 0, "over-depth Intent reached Design");
+                    ("unbound".into(), "no design is bound to this task".into())
+                },
+            )
+            .expect("Intent depth must produce a native response");
+            assert_eq!(status.code, expected_code, "{}", status.stderr);
+            let mut stdout = Vec::new();
+            status.write_stdout(&mut stdout).unwrap();
+            if expected_code == 69 {
+                assert!(stdout.is_empty());
+                assert_eq!(
+                    status.stderr.trim_end(),
+                    "OAH_STATE_UNSUPPORTED: lease status supports at most 400 container levels in an Intent binding",
+                );
+            } else {
+                assert!(!stdout.is_empty());
+                assert!(status.stderr.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn unsupported_timestamp_and_intent_prevent_a_response() {
     let (_repo, env, path) = status_repo();
     for raw in [
