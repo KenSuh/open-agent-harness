@@ -175,12 +175,15 @@ fn existing_directory(path: &Path) -> io::Result<bool> {
 }
 
 fn create_directory(path: &Path) -> io::Result<()> {
-    let mut directory = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let directory = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut directory = fs::DirBuilder::new();
         directory.mode(0o700);
-    }
+        directory
+    };
+    #[cfg(not(unix))]
+    let directory = fs::DirBuilder::new();
     match directory.create(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && existing_directory(path)? => {
             Ok(())
