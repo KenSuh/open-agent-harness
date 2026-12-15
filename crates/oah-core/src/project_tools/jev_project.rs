@@ -156,17 +156,18 @@ pub(crate) fn rerank_settings(config: &SourceConfig) -> Result<SourceTable, Conf
     config.section("rerank", &destination::defaults().into())
 }
 
-pub(crate) struct DifficultyAdmission {
+pub(crate) struct RerankAdmission {
     pub model: String,
     automatic: bool,
 }
 
-pub(crate) fn admit_difficulty(
+pub(crate) fn admit_rerank(
     ctx: &Ctx<'_>,
     root: &Path,
     config: &SourceConfig,
     settings: &SourceTable,
-) -> Result<DifficultyAdmission, &'static str> {
+    scope: Scope,
+) -> Result<RerankAdmission, &'static str> {
     let enabled = matches!(settings.get("enabled"),
         Some(SourceValue::Value(value)) if matches!(value.value(), ConfigValue::Boolean(true)));
     let configured_provider = destination::text(settings, "provider", "");
@@ -220,7 +221,7 @@ pub(crate) fn admit_difficulty(
             "not-enabled"
         });
     }
-    if !consent.official_scope_granted(Scope::Difficulty) {
+    if !consent.official_scope_granted(scope) {
         return Err(match consent.consent {
             JevConsent::Disabled => "consent-revoked",
             JevConsent::DeviceState => "device-state",
@@ -228,20 +229,20 @@ pub(crate) fn admit_difficulty(
                 if consent
                     .scopes
                     .iter()
-                    .any(|(policy, _)| policy.scope == Scope::Difficulty) =>
+                    .any(|(policy, _)| policy.scope == scope) =>
             {
                 "consent-stale"
             }
             _ => "no-consent",
         });
     }
-    Ok(DifficultyAdmission {
+    Ok(RerankAdmission {
         model: binding.model,
         automatic,
     })
 }
 
-impl DifficultyAdmission {
+impl RerankAdmission {
     pub(crate) fn key(&self, ctx: &Ctx<'_>) -> Result<Token, &'static str> {
         approved_key(ctx, self.automatic, || read_probe_key(ctx.env, ctx.cancel))
     }

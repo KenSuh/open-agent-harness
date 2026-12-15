@@ -309,6 +309,23 @@ fn check_log(path: &Path, expected: Option<&Expected<'_>>) -> Result<bool, Error
     }
 }
 
+pub(crate) fn append_skill_telemetry(dir: &Path, record: &impl Serialize) -> Result<(), Error> {
+    let path = dir.join("skills-telemetry.jsonl");
+    platform::check_directory(dir)?;
+    fs::create_dir_all(dir)?;
+    let guard = StateLock::acquire(dir, LockOptions::default())?;
+    check_log(&path, None)?;
+    let raw = to_raw_value(record).map_err(|_| Error::Event)?;
+    let line = event_json(&raw, 0)? + "\n";
+    guard.verify(dir)?;
+    let mut log = platform::open_events(&path)?;
+    log.seek(io::SeekFrom::End(0))?;
+    log.write_all(line.as_bytes())?;
+    log.sync_all()?;
+    guard.sync_directory()?;
+    Ok(())
+}
+
 // Python sorts keys recursively. Keep integers out of f64, including unknown event fields.
 fn event_json(raw: &RawValue, depth: usize) -> Result<String, Error> {
     let text = raw.get();

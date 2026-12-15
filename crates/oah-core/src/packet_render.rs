@@ -6,6 +6,9 @@ use crate::{
     packet_design::{PacketDesign, replace_section},
 };
 
+mod stages;
+pub use stages::{PacketStagePlans, PlannedStage, StagePlanOptions, stage_plans};
+
 const TEMPLATE: &str = include_str!("../../../src/oah/templates/packet/PACKET.md");
 const TASK: &str = "{{TASK}}";
 const PLAN: &str = "{{PLAN}}";

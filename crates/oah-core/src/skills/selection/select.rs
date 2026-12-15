@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     Rule, basename_suffix, list, lowered_file_kinds, matches, parse_rule, scope_kinds, text,
 };
-use crate::config::{SourceTable, SourceValue, Value};
+use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Table, Value};
 use crate::skills::inventory::{InstalledSkill, SkillRoot, casefold, installed, parse_frontmatter};
 
 const WALK_LIMIT: usize = 10_000;
@@ -58,6 +58,26 @@ const FILE_KINDS: &[(&str, &str)] = &[
     (".vue", "web"),
     (".svelte", "web"),
 ];
+
+pub(crate) fn settings_for(config: &SourceConfig) -> Result<SourceTable, ConfigError> {
+    let mut defaults = crate::init::skills_defaults();
+    let mut kinds = Table::new();
+    for &(suffix, kind) in FILE_KINDS {
+        kinds.insert(suffix, Value::from(kind));
+    }
+    defaults.insert("file_kinds", Value::Table(kinds));
+    let mut settings = config.section("skills", &defaults.into())?;
+    if !config
+        .file()
+        .values()
+        .get("skills")
+        .and_then(Value::as_table)
+        .is_some_and(|raw| raw.contains_key("rules"))
+    {
+        settings.remove("rules");
+    }
+    Ok(settings)
+}
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let implementing = ["implementation", "refactor", "fix", "migration", "security"];

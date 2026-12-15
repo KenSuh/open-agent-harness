@@ -32,7 +32,7 @@ pub(crate) use renew::paths::{
     scope as normalize_lease_scope,
 };
 pub(crate) use timestamp::benchmark_time;
-pub(crate) use transaction::StateLock;
+pub(crate) use transaction::{StateLock, append_skill_telemetry};
 mod validation;
 
 pub use finish::{CheckedLeaseFinish, FinishWikiReport, FinishedLease, LeaseFinish, finish_lease};

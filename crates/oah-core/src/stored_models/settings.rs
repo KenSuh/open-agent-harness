@@ -129,35 +129,45 @@ impl SelectionSettings {
     }
 }
 
-pub(super) struct StageSettings {
-    order: BTreeSet<String>,
+const SOURCE_STAGES: [(&str, &str, AgentId); 3] = [
+    ("initial", "build", AgentId::Claude),
+    ("review", "review", AgentId::Codex),
+    ("correction", "fix", AgentId::Codex),
+];
+
+pub(crate) struct StageSettings {
+    order: Vec<String>,
     assignments: BTreeMap<String, AgentId>,
     pub warnings: Vec<String>,
 }
 
 impl StageSettings {
+    pub(crate) fn owners(&self) -> impl Iterator<Item = (&'static str, AgentId)> + '_ {
+        self.order.iter().filter_map(|id| {
+            let &(stage, section, default) = SOURCE_STAGES.iter().find(|entry| entry.1 == id)?;
+            Some((
+                stage,
+                self.assignments.get(section).copied().unwrap_or(default),
+            ))
+        })
+    }
+
     pub fn owner(&self, stage: &str) -> Result<AgentId, String> {
-        let (section, default) = match stage {
-            "initial" => ("build", AgentId::Claude),
-            "review" => ("review", AgentId::Codex),
-            "correction" => ("fix", AgentId::Codex),
-            _ => {
-                return Err(format!(
-                    "OAH_STAGE_UNKNOWN: stage {} is not known; use one of: initial, review, correction",
-                    python_repr(stage)
-                ));
-            }
-        };
-        if !self.order.contains(section) {
+        let Some(&(_, section, _)) = SOURCE_STAGES.iter().find(|entry| entry.0 == stage) else {
             return Err(format!(
-                "OAH_STAGE_UNKNOWN: stage '{stage}' is inactive; add '{section}' to sections.order"
+                "OAH_STAGE_UNKNOWN: stage {} is not known; use one of: initial, review, correction",
+                python_repr(stage)
             ));
-        }
-        Ok(self.assignments.get(section).copied().unwrap_or(default))
+        };
+        self.owners()
+            .find_map(|(name, owner)| (name == stage).then_some(owner))
+            .ok_or_else(|| format!(
+                "OAH_STAGE_UNKNOWN: stage '{stage}' is inactive; add '{section}' to sections.order"
+            ))
     }
 }
 
-fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
+pub(crate) fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
     let raw = config.file().values();
     let invalid = |problem: &str| format!("OAH_CONFIG_INVALID: {}: {problem}", config.where_());
     let stages = config
@@ -173,7 +183,7 @@ fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
             |value| names(as_leaf(value)),
         )
         .ok_or_else(|| invalid("sections.order must list unique section IDs"))?;
-    let order: BTreeSet<_> = list.iter().cloned().collect();
+    let order: BTreeSet<_> = list.iter().map(String::as_str).collect();
     if order.len() != list.len() || !list.iter().all(|id| is_section_id(id)) {
         return Err(invalid("sections.order must list unique section IDs"));
     }
@@ -183,12 +193,8 @@ fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
     let legacy_only = !modern && !raw.contains_key("sections") && !raw.contains_key("agents");
     let stages = if legacy_only {
         let mut defaults = SourceTable::new();
-        for (stage, owner) in [
-            ("initial", "claude"),
-            ("review", "codex"),
-            ("correction", "codex"),
-        ] {
-            defaults.insert(stage, string_value(owner).into());
+        for (stage, _, owner) in SOURCE_STAGES {
+            defaults.insert(stage, string_value(owner.as_str()).into());
         }
         config
             .section("stages", &defaults)
@@ -230,7 +236,7 @@ fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
         warnings.insert(0, format!("OAH_STAGES_LEGACY_IGNORED: {} ignored because [stages] contains Desktop stage keys (plan, build, or fix). Remove the ignored assignments.", ignored.join(", ")));
     }
     Ok(StageSettings {
-        order,
+        order: list,
         assignments,
         warnings,
     })

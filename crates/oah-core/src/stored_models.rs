@@ -22,6 +22,7 @@ pub use preview::{ModelPreview, recommend_model};
 pub use report::{CatalogReport, model_catalog};
 use serde::Serialize;
 pub use settings::{SelectionSettings, SettingsError};
+pub(crate) use settings::stage_settings;
 use std::{
     cell::OnceCell,
     collections::BTreeMap,

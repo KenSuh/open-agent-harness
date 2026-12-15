@@ -73,6 +73,10 @@ impl Fixture {
     }
 
     fn approve(&self, scope: JevApprovalScope) {
+        self.approve_scopes(vec![scope]);
+    }
+
+    fn approve_scopes(&self, scopes: Vec<JevApprovalScope>) {
         let action = |input| {
             jev_project::run(&self.ctx(), &self.repo, &input, || {
                 panic!("consent read credentials")
@@ -81,7 +85,7 @@ impl Fixture {
             .finish()
         };
         let proposal = action(JevInput::Prepare {
-            scopes: Some(vec![scope]),
+            scopes: Some(scopes),
         });
         assert!(proposal.ok, "{}", proposal.status);
         let approval = action(JevInput::Enable {
@@ -116,12 +120,77 @@ impl Fixture {
     }
 }
 
-fn synthetic_key(_: &DifficultyAdmission) -> Result<Token, &'static str> {
+fn synthetic_key(_: &RerankAdmission) -> Result<Token, &'static str> {
     Token::new("synthetic-transport-sentinel").ok_or("invalid fixture")
 }
 
-fn forbidden_key(_: &DifficultyAdmission) -> Result<Token, &'static str> {
+fn forbidden_key(_: &RerankAdmission) -> Result<Token, &'static str> {
     panic!("credential lookup before admission");
+}
+
+#[test]
+fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
+    use crate::packet_render::{StagePlanOptions, stage_plans};
+
+    let f = Fixture::new();
+    f.config(&format!("{ENABLED}[skills]\ntelemetry = false\n"));
+    f.approve_scopes(vec![JevApprovalScope::Skills, JevApprovalScope::Difficulty]);
+    f.answer(0.4);
+    let env = f
+        .ctx()
+        .env
+        .clone()
+        .with("TYPESAFE_API_KEY", "synthetic-transport-sentinel");
+    let session = Session::with_transport(env, f.transport.clone());
+    let ctx = session.ctx(&f.cancel, &NoProgress);
+    let scope = ["src/code.rs", "README.md"];
+    let mut notices = Vec::new();
+    let plans = stage_plans(
+        &ctx,
+        &f.repo,
+        &f.state,
+        &scope,
+        StagePlanOptions::default(),
+        |notice| {
+            notices.push(notice.to_owned());
+        },
+    )
+    .unwrap();
+    assert_eq!(notices, [NOTICE]);
+    assert_eq!(plans.stages.len(), 3);
+    assert!(plans.stages.iter().all(|plan| plan.tier == Tier::Medium
+        && plan.advice == "used tier=low"
+        && plan.rerank == "unused(native-skill-ranking-unavailable)"));
+    let requests = f.transport.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, plan) in requests.iter().zip(plans.stages) {
+        let body: Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+        assert_eq!(body["state"]["work"], "### Scope\nsrc/code.rs\nREADME.md");
+        assert_eq!(body["state"]["axes"]["kind"], plan.axes.kind);
+    }
+    assert!(
+        !judgement_path(&f.state, "trial", "packet")
+            .unwrap()
+            .exists()
+    );
+    f.transport.clear();
+
+    let options = StagePlanOptions {
+        no_rerank: true,
+        ..StagePlanOptions::default()
+    };
+    let disabled = stage_plans(&ctx, &f.repo, &f.state, &scope, options, |_| {
+        panic!("unexpected notice")
+    })
+    .unwrap();
+    assert!(
+        disabled
+            .stages
+            .iter()
+            .all(|plan| plan.advice == "unused(disabled-by-brief)"
+                && plan.rerank == "unused(disabled-by-brief)")
+    );
+    assert!(f.transport.requests().is_empty());
 }
 
 #[test]
@@ -421,7 +490,7 @@ fn truncation_is_unicode_safe_and_privacy_scans_the_full_request() {
     let prefix = "😀".repeat(16_000);
     fs::write(f.repo.join("ask.txt"), &prefix).unwrap();
     let ask = |key| judge_with(&f.ctx(), f.req("packet", &["docs/final.md"]), |_| (), key).unwrap();
-    let judged = ask(synthetic_key as fn(&DifficultyAdmission) -> _);
+    let judged = ask(synthetic_key as fn(&RerankAdmission) -> _);
     assert!(judged.jev.truncated);
     let sent = f.transport.requests();
     let payload: Value = serde_json::from_slice(sent[0].body().unwrap()).unwrap();
