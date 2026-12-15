@@ -120,8 +120,8 @@ class Product(unittest.TestCase):
         del native[ROUTE]
         invalid = dict(self.env, **{ROUTE: str(self.work / "absent")})
         status, _, err = invoke(PRODUCT, "hook", "unknown", cwd=repo, env=native)
-        self.assertEqual(status, 0)
-        self.assertIn(b"did not run", err)
+        self.assertEqual(status, 2)
+        self.assertTrue(err.startswith(b"OAH_HOOK_UNKNOWN:"))
         desktop = Path(self.env["OAH_HOME"]) / "bin" / NAME
         desktop.parent.mkdir(parents=True)
         missing = invoke(SOURCE, "bridge", "status", cwd=repo, env=self.env)
