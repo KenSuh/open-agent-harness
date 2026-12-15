@@ -69,6 +69,12 @@ mod native {
     }
 
     #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn confirm_missing_generation_manifest(directory: &File) -> Result<()> {
+        check_generation_child(directory)?;
+        check_absent(directory, "manifest.json")
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn observe_generation_manifest(directory: &File) -> Result<ObservedRecord> {
         Record::read(directory, "manifest.json", MANIFEST_LIMIT)?
             .checked(directory, "manifest.json")
@@ -221,14 +227,43 @@ mod native {
     #[cfg(any(target_os = "macos", windows))]
     #[allow(dead_code, reason = "Native Build routing is a later step")]
     impl BuildRecords<'_> {
-        pub(crate) fn current(&self) -> Result<Option<(serde_json::Value, Generation)>> {
+        pub(crate) fn current(
+            &self,
+            rebuild: bool,
+        ) -> Result<Option<(serde_json::Value, Option<Generation>)>> {
             let Some(record) = &self.current else {
                 return Ok(None);
             };
             let current =
                 decode_state_record(&record.bytes, RECORD_LIMIT).map_err(|_| Error::Refused)?;
-            let selected = Selected::from_record(self.index, &current)?;
-            Ok(Some((current, selected.handoff(self.index)?)))
+            let name = select_records(Some(&current), None, |_| true)
+                .active
+                .and_then(|record| record["generation"].as_str())
+                .ok_or(Error::Refused)?;
+            let generation = match Selected::read(self.index, name) {
+                Ok(selected) => Some(selected.handoff(self.index)?),
+                Err(Error::Missing) if rebuild => {
+                    self.confirm_incomplete_current(name)?;
+                    None
+                }
+                Err(err) => return Err(err),
+            };
+            Ok(Some((current, generation)))
+        }
+
+        fn confirm_incomplete_current(&self, name: &str) -> Result<()> {
+            let generations = match Pin::directory(self.index, "generations") {
+                Err(Error::Missing) => return check_absent(self.index, "generations"),
+                other => other?,
+            };
+            let directory = Pin::directory(&generations.file, name);
+            generations.check(self.index, "generations")?;
+            let directory = match directory {
+                Err(Error::Missing) => return check_absent(&generations.file, name),
+                other => other?,
+            };
+            directory.check(&generations.file, name)?;
+            confirm_missing_generation_manifest(&directory.file)
         }
 
         pub(crate) fn pending(&self) -> Option<&[u8]> {

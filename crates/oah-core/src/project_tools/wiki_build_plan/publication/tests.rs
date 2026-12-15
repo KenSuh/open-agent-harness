@@ -213,6 +213,70 @@ fn interrupted_progress_resumes_beside_current_and_then_publishes() {
 }
 
 #[test]
+fn explicit_rebuild_publishes_beside_incomplete_generations_then_reuses() {
+    let f = Fixture::new();
+    let source = f.snapshot(&[]);
+    let lock = f.lock();
+    let current = f.make_current(&lock, &source);
+    let previous = f
+        .index
+        .join("generations")
+        .join(current["generation"].as_str().unwrap());
+    let mut interrupted = Writer::open(f.plan(&lock, &source, true), when(1)).unwrap();
+    interrupted.note(Phase::Mirror, when(1)).unwrap();
+    let prepared = mirror(&f, &interrupted, &source);
+    interrupted.note(Phase::Brain, when(2)).unwrap();
+    let stopped = interrupted.checked_path().unwrap().to_owned();
+    drop(prepared);
+    drop(interrupted);
+    for directory in [&previous, &stopped] {
+        fs::rename(
+            directory.join("manifest.json"),
+            directory.join("saved-manifest.json"),
+        )
+        .unwrap();
+    }
+    let old_current = fs::read(f.index.join(CURRENT)).unwrap();
+    let old_previous_files = files(&previous);
+    let old_stopped_files = files(&stopped);
+
+    let plan = f.plan(&lock, &source, true);
+    assert_eq!(plan.decision, Decision::Fresh);
+    let rebuilt = plan.checked_path().unwrap().to_owned();
+    assert_ne!(rebuilt, previous);
+    assert_ne!(rebuilt, stopped);
+    let mut build = Writer::open(plan, when(3)).unwrap();
+    assert_eq!(build.resume_at(), Phase::Mirror);
+    build.note(Phase::Mirror, when(3)).unwrap();
+    let pending: Value = serde_json::from_slice(&fs::read(f.index.join(PENDING)).unwrap()).unwrap();
+    assert_eq!(
+        pending["generation"],
+        rebuilt.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(pending["attempts"], 1);
+    assert_eq!(pending["done"], json!([]));
+    assert_eq!(fs::read(f.index.join(CURRENT)).unwrap(), old_current);
+
+    let prepared = mirror(&f, &build, &source);
+    let evidence = build.generation(prepared.directory()).unwrap();
+    note_to_verify(&mut build);
+    assert!(matches!(
+        build.publish(
+            &evidence,
+            completion(&prepared, &model(), &command(&source)),
+            &CancelToken::new(),
+        ),
+        Ok(PendingCleanup::Removed)
+    ));
+    let reused = f.plan(&lock, &source, false);
+    assert_eq!(reused.decision, Decision::Reuse);
+    assert_eq!(reused.checked_path().unwrap(), rebuilt);
+    assert!(!f.index.join(PENDING).exists());
+    assert_eq!(files(&previous), old_previous_files);
+    assert_eq!(files(&stopped), old_stopped_files);
+}
+
+#[test]
 fn first_progress_respects_observed_absence_of_either_pointer() {
     for name in [CURRENT, PENDING] {
         let f = Fixture::new();

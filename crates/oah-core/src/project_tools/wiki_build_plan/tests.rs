@@ -509,10 +509,127 @@ fn missing_pending_directory_starts_fresh_but_an_early_stop_can_resume() {
     ));
     fs::write(early.join("manifest.json"), b"{}").unwrap();
     assert!(prepare(&lock, &f.root, &source, &model(), false).is_err());
+    assert!(matches!(
+        prepare(&lock, &f.root, &source, &model(), true),
+        Err(Error::UnverifiedInputs)
+    ));
     assert_eq!(
         fs::read_dir(f.index.join("generations")).unwrap().count(),
         2
     );
+}
+
+#[test]
+fn explicit_rebuild_recovers_a_current_with_missing_generation_inputs() {
+    for missing in ["generations", "generation", "manifest"] {
+        let f = Fixture::new();
+        let source = f.snapshot(&[]);
+        let lock = f.lock();
+        let record = f.make_current(&lock, &source);
+        let name = record["generation"].as_str().unwrap();
+        let generations = f.index.join("generations");
+        let current = generations.join(name);
+        let path = match missing {
+            "generations" => generations.clone(),
+            "generation" => current.clone(),
+            "manifest" => current.join("manifest.json"),
+            _ => unreachable!(),
+        };
+        let saved = f.index.join("saved");
+        fs::rename(&path, &saved).unwrap();
+        let stopped = pending(&source, "g-unstarted");
+        f.write("pending.json", &stopped);
+
+        assert!(matches!(
+            prepare(&lock, &f.root, &source, &model(), false),
+            Err(Error::State(StateError::Missing))
+        ));
+        assert!(!path.exists());
+        let records = lock.checked_index().unwrap().records().unwrap();
+        let pointers = publication::Pointers::from_records(records.check().unwrap()).unwrap();
+        let plan = f.plan(&lock, &source, true);
+        assert_eq!(plan.decision, Decision::Fresh, "missing {missing}");
+        assert_eq!(plan.pending, PendingAction::Write);
+        assert!(plan.discard.is_none());
+        let fresh = plan.checked_path().unwrap();
+        assert_ne!(fresh, current);
+        assert_ne!(fresh, generations.join("g-unstarted"));
+        assert_eq!(fs::read_dir(fresh).unwrap().count(), 0);
+        assert!(saved.exists());
+        assert!(plan.pointers == pointers);
+        assert_eq!(
+            fs::read(f.index.join("current.json")).unwrap(),
+            serde_json::to_vec(&record).unwrap()
+        );
+        assert_eq!(
+            fs::read(f.index.join("pending.json")).unwrap(),
+            serde_json::to_vec(&stopped).unwrap()
+        );
+    }
+}
+
+#[test]
+fn explicit_rebuild_reserves_a_sibling_of_a_pending_build_missing_its_manifest() {
+    let f = Fixture::new();
+    let source = f.snapshot(&[]);
+    let lock = f.lock();
+    let original = f.snapshot(&["second.md".into()]);
+    let current = f.make_current(&lock, &original);
+    let generations = f.index.join("generations");
+    let stopped = generations.join("g-stopped");
+    private_dir(&stopped);
+    fs::write(stopped.join("keep"), b"partial work").unwrap();
+    let mut record = pending(&source, "g-stopped");
+    record["done"] = json!(["mirror"]);
+    f.write("pending.json", &record);
+
+    assert!(matches!(
+        prepare(&lock, &f.root, &source, &model(), false),
+        Err(Error::State(StateError::Missing))
+    ));
+    let plan = f.plan(&lock, &source, true);
+    assert_eq!(plan.decision, Decision::Fresh);
+    assert_eq!(plan.pending, PendingAction::Write);
+    assert_eq!(plan.discard.as_deref(), Some("g-stopped"));
+    let fresh = plan.checked_path().unwrap();
+    assert_ne!(fresh, stopped);
+    assert_ne!(
+        fresh,
+        generations.join(current["generation"].as_str().unwrap())
+    );
+    assert_eq!(fs::read_dir(fresh).unwrap().count(), 0);
+    assert_eq!(fs::read(stopped.join("keep")).unwrap(), b"partial work");
+    assert_eq!(
+        fs::read(f.index.join("current.json")).unwrap(),
+        serde_json::to_vec(&current).unwrap()
+    );
+    assert_eq!(
+        fs::read(f.index.join("pending.json")).unwrap(),
+        serde_json::to_vec(&record).unwrap()
+    );
+}
+
+#[test]
+fn explicit_rebuild_refuses_pending_that_names_the_incomplete_current() {
+    let f = Fixture::new();
+    let source = f.snapshot(&[]);
+    let lock = f.lock();
+    let record = f.make_current(&lock, &source);
+    let name = record["generation"].as_str().unwrap();
+    let generations = f.index.join("generations");
+    let generation = generations.join(name);
+    fs::rename(
+        generation.join("manifest.json"),
+        generation.join("saved-manifest.json"),
+    )
+    .unwrap();
+    f.write("pending.json", &pending(&source, name));
+
+    assert!(matches!(
+        prepare(&lock, &f.root, &source, &model(), true),
+        Err(Error::InvalidPending)
+    ));
+    assert_eq!(fs::read_dir(generations).unwrap().count(), 1);
 }
 
 #[test]
@@ -595,7 +712,7 @@ fn handoff_detects_a_new_pointer_where_the_pinned_read_observed_absence() {
     let lock = f.lock();
     let records = lock.checked_index().unwrap().records().unwrap();
     assert!(records.pending().is_none());
-    assert!(records.current().unwrap().is_none());
+    assert!(records.current(false).unwrap().is_none());
     fs::write(f.index.join("pending.json"), b"{}").unwrap();
     assert!(matches!(records.check(), Err(StateError::Changed)));
 }
