@@ -24,6 +24,7 @@ mod snapshot;
 mod start;
 mod status_projection;
 mod status_render;
+pub(crate) use status_render::write_float as write_python_json_float;
 mod timestamp;
 pub(crate) use timestamp::utc_date;
 mod transaction;

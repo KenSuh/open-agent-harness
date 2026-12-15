@@ -70,6 +70,7 @@ pub fn command() -> clap::Command {
         .subcommand(clap::Command::new("list"))
         .subcommand(clap::Command::new("show"))
         .subcommand(clap::Command::new("diff"))
+        .subcommand(clap::Command::new("dismiss"))
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -82,6 +83,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("list") => Some(help_read(false)),
                 Some("show") => Some(help_read(true)),
                 Some("diff") => Some(help_diff()),
+                Some("dismiss") => Some(mutation::help_dismiss()),
                 _ => None,
             };
         }
@@ -120,7 +122,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             )),
             "list" | "show" => Some(read(word == "show", &args[index + 1..], unknown)),
             "diff" => Some(diff(&args[index + 1..], unknown)),
-            "check" | "proposals" | "dismiss" | "materials" | "schedule" => None,
+            "dismiss" => Some(mutation::dismiss(&args[index + 1..], unknown)),
+            "check" | "proposals" | "materials" | "schedule" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",

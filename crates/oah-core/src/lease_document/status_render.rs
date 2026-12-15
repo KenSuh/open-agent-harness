@@ -199,7 +199,7 @@ fn write_ascii(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.write_all(&text.as_bytes()[start..])
 }
 
-fn write_float(out: &mut impl Write, value: f64) -> io::Result<()> {
+pub(crate) fn write_float(out: &mut impl Write, value: f64) -> io::Result<()> {
     if value.is_infinite() {
         return out.write_all(if value.is_sign_negative() {
             b"-Infinity"
