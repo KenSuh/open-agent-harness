@@ -1,5 +1,5 @@
-use crate::cmd::{ENVIRONMENT, USAGE};
-use oah_core::capabilities::{self, Engine, Inventory, Settings};
+use crate::cmd::{ENVIRONMENT, REFUSED, USAGE};
+use oah_core::capabilities::{self, Engine, Inventory, Settings, relay};
 use oah_core::intent::python_repr;
 use oah_core::paths::{self, Env, PathsErrorKind};
 use std::borrow::Cow;
@@ -13,6 +13,8 @@ use std::time::SystemTime;
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const CAP_USAGE: &str = "usage: oah capabilities [-h] <subcommand> ...";
 const SHOW_USAGE: &str = "usage: oah capabilities show [-h] [--engine {claude,codex}] [--json]";
+const RELAY_USAGE: &str = "usage: oah capabilities relay [-h] --request FILE --capability ID
+                              --result-file FILE --invocation FILE [--json]";
 
 const CAP_HELP: &str = "
 positional arguments:
@@ -33,6 +35,16 @@ options:
   --engine {claude,codex}
   --json                print machine-readable JSON";
 
+const RELAY_HELP: &str = "
+options:
+  -h, --help          show this help message and exit
+  --request FILE      the RelayRequestV1 that plan printed
+  --capability ID     the capability id the request names
+  --result-file FILE  the tool's result, UTF-8, ≤64 KiB
+  --invocation FILE   {outcome: ok|error|denied, at: ISO time,
+                      arguments_digest: sha256:...}
+  --json              print machine-readable JSON";
+
 pub fn command() -> clap::Command {
     clap::Command::new("capabilities").about("show the child's capability inventory, plan a task's capabilities, or record a parent relay result")
 }
@@ -43,6 +55,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     }
     if args.iter().eq(["help", "capabilities", "show"]) {
         return Some(help(SHOW_USAGE, SHOW_HELP));
+    }
+    if args.iter().eq(["help", "capabilities", "relay"]) {
+        return Some(help(RELAY_USAGE, RELAY_HELP));
     }
     let args = if args.first().is_some_and(|arg| arg == "--") {
         &args[1..]
@@ -66,7 +81,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             }
             name if name.starts_with("-h") => return Some(short_help(false, name, value)),
             "show" if value.is_none() => return Some(show_args(&args[index + 1..], extra)),
-            "plan" | "relay" if value.is_none() => return None,
+            "relay" if value.is_none() => return Some(relay_args(&args[index + 1..], extra)),
+            "plan" if value.is_none() => return None,
             _ if arg.starts_with('-') && arg != "-" => extra.push(arg),
             _ => {
                 return Some(usage(
@@ -155,6 +171,176 @@ fn long_option(arg: &str, long: &str) -> bool {
     arg.starts_with("--") && arg.len() > 2 && long.starts_with(arg)
 }
 
+fn relay_args<'a>(args: &'a [OsString], mut extra: Vec<Cow<'a, str>>) -> ExitCode {
+    const REQUIRED: &[&str; 4] = &["--request", "--capability", "--result-file", "--invocation"];
+    let usage = |message: &str| usage(RELAY_USAGE, "oah capabilities relay", message);
+    let mut fields = [None, None, None, None];
+    let mut json = false;
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let raw = arg.to_string_lossy();
+        let (name, value) = split_option(&raw);
+        match name {
+            "--" => {
+                extra.push(raw);
+                extra.extend(args.map(|arg| arg.to_string_lossy()));
+                break;
+            }
+            name if name.starts_with("-h") => {
+                let rest = &name[2..];
+                return if value.is_none() && rest.bytes().all(|byte| byte == b'h') {
+                    help(RELAY_USAGE, RELAY_HELP)
+                } else {
+                    usage(&flag_problem(
+                        "-h/--help",
+                        if rest.is_empty() {
+                            value.unwrap_or_default()
+                        } else {
+                            rest
+                        },
+                    ))
+                };
+            }
+            name if long_option(name, "--help") => {
+                return value.map_or_else(
+                    || help(RELAY_USAGE, RELAY_HELP),
+                    |value| usage(&flag_problem("-h/--help", value)),
+                );
+            }
+            name if long_option(name, "--json") => {
+                if let Some(value) = value {
+                    return usage(&flag_problem("--json", value));
+                }
+                json = true;
+            }
+            _ => {
+                let mut matches = REQUIRED
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, long)| long_option(name, long));
+                let Some((index, option)) = matches.next() else {
+                    extra.push(raw);
+                    continue;
+                };
+                if let Some((_, other)) = matches.next() {
+                    return usage(&format!(
+                        "ambiguous option: {name} could match {option}, {other}"
+                    ));
+                }
+                let value = value.map(OsString::from).or_else(|| {
+                    let next = args.peek()?.to_string_lossy();
+                    (!next.starts_with('-') || next == "-" || next.parse::<f64>().is_ok())
+                        .then(|| args.next().expect("peeked argument").clone())
+                });
+                let Some(value) = value else {
+                    return usage(&format!("argument {option}: expected one argument"));
+                };
+                fields[index] = Some(value);
+            }
+        }
+    }
+    let [
+        Some(request),
+        Some(capability),
+        Some(result),
+        Some(invocation),
+    ] = fields
+    else {
+        let missing = REQUIRED
+            .iter()
+            .zip(fields)
+            .filter_map(|(key, value)| value.is_none().then_some(*key))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return usage(&format!("the following arguments are required: {missing}"));
+    };
+    if !extra.is_empty() {
+        return self::usage(
+            ROOT_USAGE,
+            "oah",
+            &format!("unrecognized arguments: {}", extra.join(" ")),
+        );
+    }
+    run_relay(
+        request.into(),
+        capability.to_string_lossy(),
+        result.into(),
+        invocation.into(),
+        json,
+    )
+}
+
+fn run_relay(
+    request: PathBuf,
+    capability: Cow<'_, str>,
+    result: PathBuf,
+    invocation: PathBuf,
+    json: bool,
+) -> ExitCode {
+    if std::env::var_os("OAH_WORKER").is_some_and(|value| value == "1") {
+        let _ = emit(
+            io::stderr(),
+            format_args!(
+                "OAH_SKILLS_WORKER_REFUSED: dispatched workers do not run oah capabilities relay; only the lead records relay results\n"
+            ),
+        );
+        return ExitCode::from(REFUSED);
+    }
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => {
+            let _ = emit(io::stderr(), format_args!("{error}\n"));
+            return ExitCode::from(ENVIRONMENT);
+        }
+    };
+    let stored = match relay::ingest_files(&env, &request, &capability, &result, &invocation) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = emit(
+                io::stderr(),
+                format_args!("{}\n", redact(&env, error.to_string())),
+            );
+            return ExitCode::from(error.exit_code());
+        }
+    };
+    let record = &stored.record;
+    let id = record["id"].as_str().expect("sealed relay result");
+    let word = stored.word;
+    let line = if json {
+        #[derive(serde::Serialize)]
+        struct Readout<'a> {
+            id: &'a str,
+            word: &'a str,
+            need_id: &'a serde_json::Value,
+            prep_id: &'a serde_json::Value,
+        }
+        serde_json::to_string_pretty(&Readout {
+            id,
+            word,
+            need_id: &record["need_id"],
+            prep_id: &record["prep_id"],
+        })
+        .expect("relay readout serializes")
+    } else {
+        format!(
+            "OAH_CAPABILITY_RELAY {word} {id} for {capability} ({} bytes, attestation cooperative); call again with --relay-result {id}",
+            record["payload"]["bytes"]
+        )
+    };
+    match emit(io::stdout(), format_args!("{line}\n")).and_then(|()| io::stdout().flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = emit(
+                io::stderr(),
+                format_args!(
+                    "OAH_CAPABILITIES_IO: {error}. Check permissions and free disk space, then retry.\n"
+                ),
+            );
+            ExitCode::from(ENVIRONMENT)
+        }
+    }
+}
+
 fn help(usage: &str, body: &str) -> ExitCode {
     let _ = emit(io::stdout(), format_args!("{usage}\n{body}\n"));
     ExitCode::SUCCESS
@@ -198,15 +384,19 @@ fn explicit_flag(show: bool, name: &str, value: &str) -> ExitCode {
     } else {
         name
     };
-    let message = format!(
-        "argument {label}: ignored explicit argument {}",
-        python_repr(value)
-    );
+    let message = flag_problem(label, value);
     if show {
         show_usage(&message)
     } else {
         usage(CAP_USAGE, "oah capabilities", &message)
     }
+}
+
+fn flag_problem(label: &str, value: &str) -> String {
+    format!(
+        "argument {label}: ignored explicit argument {}",
+        python_repr(value)
+    )
 }
 
 fn inventory(engine: Engine, env: &Env) -> Result<Inventory, String> {

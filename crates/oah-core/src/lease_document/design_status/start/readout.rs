@@ -1,6 +1,5 @@
 mod block;
 mod materials;
-mod privacy;
 mod reference;
 
 use std::fmt::Write as _;
@@ -9,6 +8,7 @@ use serde_json::{Value, json, value::RawValue};
 
 use crate::design_records::{ResolvedDesign, RevisionInfo};
 use crate::lease_document::{LeaseWriteError, renew::raw_value};
+use crate::privacy;
 
 use super::super::{canonical_digest, digest};
 use super::{design_context, string};
