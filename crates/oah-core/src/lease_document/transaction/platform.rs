@@ -1,5 +1,6 @@
 //! The Python state lock is a permanent name. Only the OS lock has a lifetime.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -96,13 +97,22 @@ pub(super) fn open_events(path: &Path) -> io::Result<File> {
     regular(path, &mut open)
 }
 
-pub(super) struct Guard {
+pub(crate) struct Guard {
     lock: File,
     directory: File,
 }
 
 impl Guard {
     pub(super) fn acquire(dir: &Path, options: LockOptions) -> Result<Self, Error> {
+        Self::acquire_named(dir, OsStr::new(".lock"), options)
+    }
+
+    pub(crate) fn acquire_named(
+        dir: &Path,
+        name: &OsStr,
+        options: LockOptions,
+    ) -> Result<Self, Error> {
+        debug_assert_eq!(Path::new(name).file_name(), Some(name));
         check_directory(dir).map_err(Error::StateRoot)?;
         let mut folder = OpenOptions::new();
         folder.read(true);
@@ -120,7 +130,7 @@ impl Guard {
         open.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         open.mode(0o600);
-        let lock = regular(&dir.join(".lock"), &mut open)?;
+        let lock = regular(&dir.join(name), &mut open)?;
         let start = Instant::now();
         while !try_lock(&lock)? {
             let remaining = options.wait.saturating_sub(start.elapsed());
@@ -130,15 +140,19 @@ impl Guard {
             std::thread::sleep(options.poll.min(remaining));
         }
         let guard = Self { lock, directory };
-        guard.verify(dir)?;
+        guard.verify_named(dir, name)?;
         Ok(guard)
     }
 
     pub(super) fn verify(&self, dir: &Path) -> io::Result<()> {
+        self.verify_named(dir, OsStr::new(".lock"))
+    }
+
+    pub(crate) fn verify_named(&self, dir: &Path, name: &OsStr) -> io::Result<()> {
         #[cfg(unix)]
         for (file, name) in [
             (&self.directory, dir.to_owned()),
-            (&self.lock, dir.join(".lock")),
+            (&self.lock, dir.join(name)),
         ] {
             let held = file.metadata()?;
             let named = fs::symlink_metadata(name)?;
@@ -148,6 +162,7 @@ impl Guard {
         }
         #[cfg(windows)]
         {
+            let _ = name;
             // Both handles deny delete sharing for the entire transaction.
             check_directory(dir)?;
             if !ordinary(&self.directory.metadata()?) {

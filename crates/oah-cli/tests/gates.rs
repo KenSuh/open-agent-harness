@@ -65,6 +65,9 @@ fn native_creation_and_structural_commands_work_without_source_or_node() {
     let pending = oah(root, &["gates", "status", "task"], false);
     assert_eq!(pending.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&pending.stdout).contains("verdict=unmet"));
+    let check = oah(root, &["gates", "check", "task", "--approve"], true);
+    assert_eq!(check.status.code(), Some(69));
+    assert!(check.stderr.starts_with(b"OAH_UNLAZY_MISSING:"));
 
     fs::write(
         &custom,
@@ -132,5 +135,5 @@ fn diagnoses_invalid_task_missing_ledger_config_and_compat_route() {
     assert!(config.stderr.starts_with(b"OAH_CONFIG_UNKNOWN_KEY:"));
     let check = oah(root, &["gates", "check", "task"], true);
     assert_eq!(check.status.code(), Some(69));
-    assert!(check.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    assert!(check.stderr.starts_with(b"OAH_CONFIG_UNKNOWN_KEY:"));
 }

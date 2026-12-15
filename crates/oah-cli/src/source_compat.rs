@@ -15,7 +15,7 @@ pub fn dispatch() -> Option<ExitCode> {
             || command == "doctor"
             || command == "intent"
             || command == "log"
-            || (command == "gates" && !args.next().is_some_and(|action| action == "check"))
+            || command == "gates"
             || (command == "help"
                 && env::args_os()
                     .nth(2)
