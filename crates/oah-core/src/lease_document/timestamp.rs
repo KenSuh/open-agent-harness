@@ -43,6 +43,10 @@ pub(crate) fn aware_timestamp(text: &str) -> Option<i64> {
     parse(text.as_bytes(), ParseMode::Compare)
 }
 
+pub(crate) fn iso_aware_timestamp(text: &[u8]) -> Option<i64> {
+    instant(text, ParseMode::Compare)
+}
+
 pub(crate) fn utc_date(text: &str) -> Option<String> {
     let instant = parse(text.as_bytes(), ParseMode::Compare)?;
     let utc_day = instant.div_euclid(MICROS_PER_DAY);
@@ -136,9 +140,18 @@ fn instant(text: &[u8], mode: ParseMode) -> Option<i64> {
             return None;
         }
     }
-    let offset_at = time.iter().position(|byte| matches!(byte, b'+' | b'-'))?;
-    let clock = parse_time(&time[..offset_at], true)?;
-    let offset = parse_time(&time[offset_at + 1..], false)?;
+    let zone = time
+        .iter()
+        .position(|byte| matches!(byte, b'+' | b'-' | b'Z'))?;
+    let tail = &time[zone + 1..];
+    let (sign, offset) = match time[zone] {
+        b'Z' if matches!(tail, [] | [0, ..]) => (b'+', b"00".as_slice()),
+        b'Z' => return None,
+        sign => (sign, tail),
+    };
+    let clock = &time[..zone];
+    let clock = parse_time(clock, true)?;
+    let offset = parse_time(offset, false)?;
     let midnight =
         clock.hour == 24 && clock.minute == 0 && clock.second == 0 && clock.microsecond == 0;
     if offset.seconds() >= SECONDS_PER_DAY
@@ -154,11 +167,7 @@ fn instant(text: &[u8], mode: ParseMode) -> Option<i64> {
     } else {
         offset.micros()
     };
-    let signed_offset = if time[offset_at] == b'-' {
-        -offset
-    } else {
-        offset
-    };
+    let signed_offset = if sign == b'-' { -offset } else { offset };
     // Fewer than 3.7 million days since 0001-01-01 and a sub-day offset fit in i64 microseconds.
     Some(i64::from(day) * MICROS_PER_DAY + clock.micros() % MICROS_PER_DAY - signed_offset)
 }
