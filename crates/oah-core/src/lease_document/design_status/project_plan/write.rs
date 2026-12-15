@@ -1,4 +1,6 @@
+mod reconcile;
 mod recovery;
+pub use reconcile::reconcile_design;
 pub use recovery::recover_design;
 
 use std::fs;
@@ -72,23 +74,7 @@ pub fn write_design_project(
     let wiki_dir = wiki.relative_dir();
     validate_wiki_dir(wiki_dir)?;
     check_layout_paths(root, wiki.directory(), wiki_dir)?;
-    let session = wiki.design_session()?;
-    let journal_path = session.state_path(JOURNAL);
-    if let Some(data) = read_file(&journal_path)? {
-        return Err(pending(&journal_path, &data));
-    }
-    for name in ["index.md", "log.md"] {
-        let path = wiki.directory().join(name);
-        if !path.is_file() {
-            return Err(environment(
-                "OAH_WIKI_MISSING",
-                format!(
-                    "{} does not exist. Run `oah init` to scaffold the wiki, or set [wiki] dir in .oah/config.toml.",
-                    path.display()
-                ),
-            ));
-        }
-    }
+    let session = projection_session(&wiki)?;
     let reader = WorktreeReader::new(root, Some(wiki_dir))?;
     reader.write_path(&project_record_path(project), false)?;
     let head = head(env, root)?;
@@ -147,6 +133,27 @@ pub fn write_design_project(
         writeln!(output, "warning {}: {}", item.code, item.message).expect("writing to String");
     }
     Ok(output)
+}
+
+fn projection_session(wiki: &Wiki) -> PlanResult<WikiSession<'_>> {
+    let session = wiki.design_session()?;
+    let journal_path = session.state_path(JOURNAL);
+    if let Some(data) = read_file(&journal_path)? {
+        return Err(pending(&journal_path, &data));
+    }
+    for name in ["index.md", "log.md"] {
+        let path = wiki.directory().join(name);
+        if !path.is_file() {
+            return Err(environment(
+                "OAH_WIKI_MISSING",
+                format!(
+                    "{} does not exist. Run `oah init` to scaffold the wiki, or set [wiki] dir in .oah/config.toml.",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(session)
 }
 
 struct ProjectWrite<'a> {
@@ -278,24 +285,9 @@ impl ProjectWrite<'_> {
             let path = self.reader.write_path(README, false)?;
             wiki::publish_new(&path, README_BYTES.replace("\r\n", "\n").as_bytes())?;
         }
-        let index = wiki_path(self.wiki_dir, "index.md");
         let mut written = 0;
         for edit in edits {
-            self.session.verify_lock()?;
-            let path = if edit.path == index {
-                self.root.join(&edit.path)
-            } else {
-                self.reader.write_path(&edit.path, true)?
-            };
-            if replace(&path, edit.before.as_deref(), &edit.after)? {
-                written += 1;
-            } else {
-                diagnostics.push(DesignDiagnostic::warning(
-                    "OAH_DESIGN_LIST_STALE",
-                    format!("{} changed while oah was writing it, so it was left as it is; run `oah design reconcile`", edit.path),
-                    Some(edit.path.clone()),
-                ));
-            }
+            written += usize::from(self.apply_projection_edit(edit, diagnostics)?);
         }
         if let Some(log) = log {
             self.session.verify_lock()?;
@@ -311,6 +303,28 @@ impl ProjectWrite<'_> {
             }
         }
         Ok(written)
+    }
+
+    fn apply_projection_edit(
+        &self,
+        edit: &DesignProjectEdit,
+        diagnostics: &mut Vec<DesignDiagnostic>,
+    ) -> PlanResult<bool> {
+        self.session.verify_lock()?;
+        let path = if edit.path == wiki_path(self.wiki_dir, "index.md") {
+            self.root.join(&edit.path)
+        } else {
+            self.reader.write_path(&edit.path, true)?
+        };
+        if replace(&path, edit.before.as_deref(), &edit.after)? {
+            return Ok(true);
+        }
+        diagnostics.push(DesignDiagnostic::warning(
+            "OAH_DESIGN_LIST_STALE",
+            format!("{} changed while oah was writing it, so it was left as it is; run `oah design reconcile`", edit.path),
+            Some(edit.path.clone()),
+        ));
+        Ok(false)
     }
 
     fn design_page(

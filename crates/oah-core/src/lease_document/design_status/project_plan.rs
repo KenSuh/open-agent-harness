@@ -1,7 +1,7 @@
 mod projection;
 mod write;
 
-pub use write::{recover_design, write_design_project};
+pub use write::{reconcile_design, recover_design, write_design_project};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -265,7 +265,7 @@ where
         current_page.as_deref(),
         (index_path, &index),
         request.index_line_limit,
-        true,
+        projection::Mode::Strict,
     )?;
     let mut after = serde_json::to_vec_pretty(&record).expect("project fields serialize to JSON");
     after.push(b'\n');

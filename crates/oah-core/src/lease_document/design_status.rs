@@ -22,8 +22,8 @@ pub use packet::{
 };
 pub use project_plan::{
     DesignProjectAction, DesignProjectEdit, DesignProjectOperation, DesignProjectPlan,
-    DesignProjectPlanError, DesignProjectRequest, plan_design_project, recover_design,
-    write_design_project,
+    DesignProjectPlanError, DesignProjectRequest, plan_design_project, reconcile_design,
+    recover_design, write_design_project,
 };
 pub use public_read::{DesignContext, DesignDiagnostic, read_design_context, read_design_revision};
 pub use public_status::read_design_status;

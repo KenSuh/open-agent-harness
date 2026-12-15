@@ -18,6 +18,13 @@ struct Head {
     row: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Strict,
+    Recovery,
+    Reconcile,
+}
+
 pub(super) fn plan<S: RecordSource>(
     plan: &mut DesignProjectPlan,
     source: &S,
@@ -25,15 +32,15 @@ pub(super) fn plan<S: RecordSource>(
     current_page: Option<&[u8]>,
     index: (String, &[u8]),
     limit: usize,
-    strict: bool,
-) -> PlanResult<()>
+    mode: Mode,
+) -> PlanResult<usize>
 where
     DesignProjectPlanError: From<S::Error>,
 {
-    let (index_path, index) = index;
+    let mut unchanged = 0;
     let block = match project_block(&plan.page, current_page) {
         Ok(block) => Some(block),
-        Err(error) if strict => return Err(error),
+        Err(error) if mode == Mode::Strict => return Err(error),
         Err(error) => {
             plan.diagnostics.push(DesignDiagnostic::warning(
                 error.code,
@@ -64,27 +71,61 @@ where
                 }
             }
         }
-        edit(
+        unchanged += usize::from(!edit(
             &mut plan.edits,
             plan.page.clone(),
             current_page,
             pages::render_project_page(project, &rows, tail, eol),
-        );
+        ));
     }
-    match build_index(index, limit, source, project, &names, &mut plan.diagnostics) {
-        Ok(after) => edit(&mut plan.edits, index_path, Some(index), after),
+    Ok(unchanged + plan_index(plan, source, Some((project, &names)), index, limit, mode)?)
+}
+
+pub(super) fn plan_empty_index<S: RecordSource>(
+    plan: &mut DesignProjectPlan,
+    source: &S,
+    index: (String, &[u8]),
+    limit: usize,
+) -> PlanResult<()>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    plan_index(plan, source, None, index, limit, Mode::Reconcile)?;
+    Ok(())
+}
+
+fn plan_index<S: RecordSource>(
+    plan: &mut DesignProjectPlan,
+    source: &S,
+    current: Option<(&ProjectRecord, &Heads)>,
+    (index_path, index): (String, &[u8]),
+    limit: usize,
+    mode: Mode,
+) -> PlanResult<usize>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    match build_index(index, limit, source, current, &mut plan.diagnostics, mode) {
+        Ok(Some(after)) => Ok(usize::from(!edit(
+            &mut plan.edits,
+            index_path,
+            Some(index),
+            after,
+        ))),
+        Ok(None) => Ok(0),
         Err(error)
-            if !strict && matches!(error.code, "OAH_WIKI_INDEX_INVALID" | "OAH_CONFIG_INVALID") =>
+            if mode != Mode::Strict
+                && matches!(error.code, "OAH_WIKI_INDEX_INVALID" | "OAH_CONFIG_INVALID") =>
         {
             plan.diagnostics.push(DesignDiagnostic::warning(
                 error.code,
                 error.message,
                 Some(index_path),
             ));
+            Ok(0)
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 fn project_block<'a>(
@@ -129,14 +170,37 @@ pub(super) fn edit(
     path: String,
     before: Option<&[u8]>,
     after: Vec<u8>,
-) {
-    if before != Some(&after) {
-        edits.push(DesignProjectEdit {
-            path,
-            before: before.map(<[u8]>::to_vec),
-            after,
-        });
+) -> bool {
+    if before == Some(&after) {
+        return false;
     }
+    edits.push(DesignProjectEdit {
+        path,
+        before: before.map(<[u8]>::to_vec),
+        after,
+    });
+    true
+}
+
+pub(super) fn project_names<S: RecordSource>(source: &S, mode: Mode) -> PlanResult<Vec<String>>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    let mut projects = Vec::new();
+    for name in source.list_dir(".oah/designs")? {
+        if check_id(&name, "project").is_err() {
+            continue;
+        }
+        match source.read(&project_record_path(&name)) {
+            Ok(None) => continue,
+            Err(_) if mode == Mode::Reconcile => {
+                source.list_dir(&format!(".oah/designs/{name}"))?;
+            }
+            _ => (),
+        }
+        projects.push(name);
+    }
+    Ok(projects)
 }
 
 pub(super) fn design_names<S: RecordSource>(source: &S, project: &str) -> PlanResult<Vec<String>>
@@ -151,10 +215,9 @@ where
     Ok(names)
 }
 
-fn heads<S: RecordSource>(
-    source: &S,
-    project: &ProjectRecord,
-) -> PlanResult<BTreeMap<String, Option<Head>>>
+type Heads = BTreeMap<String, Option<Head>>;
+
+fn heads<S: RecordSource>(source: &S, project: &ProjectRecord) -> PlanResult<Heads>
 where
     DesignProjectPlanError: From<S::Error>,
 {
@@ -238,10 +301,10 @@ fn build_index<S: RecordSource>(
     bytes: &[u8],
     limit: usize,
     source: &S,
-    project: &ProjectRecord,
-    current_heads: &BTreeMap<String, Option<Head>>,
+    current: Option<(&ProjectRecord, &Heads)>,
     diagnostics: &mut Vec<DesignDiagnostic>,
-) -> PlanResult<Vec<u8>>
+    mode: Mode,
+) -> PlanResult<Option<Vec<u8>>>
 where
     DesignProjectPlanError: From<S::Error>,
 {
@@ -274,13 +337,14 @@ where
         }
     }
 
-    let mut projects = source.list_dir(".oah/designs")?;
-    projects.retain(|name| {
-        check_id(name, "project").is_ok()
-            && !matches!(source.read(&project_record_path(name)), Ok(None))
-    });
-    if let Err(index) = projects.binary_search(&project.id) {
+    let mut projects = project_names(source, mode)?;
+    if let Some((project, _)) = current
+        && let Err(index) = projects.binary_search(&project.id)
+    {
         projects.insert(index, project.id.clone());
+    }
+    if projects.is_empty() && span.is_none() {
+        return Ok(None);
     }
     let mut rendered = format!("{INDEX_BEGIN}{eol}Designs:{eol}");
     for name in projects {
@@ -292,7 +356,7 @@ where
             rendered.push_str(line);
             rendered.push_str(eol);
         };
-        if name == project.id {
+        if let Some((project, current_heads)) = current.filter(|(project, _)| name == project.id) {
             index_rows(&mut line, limit, project, current_heads, old, diagnostics)?;
         } else if let Ok(other) = load_project(source, &name) {
             let designs = heads(source, &other)?;
@@ -309,9 +373,11 @@ where
             if text[end.clone()].ends_with('\n') {
                 rendered.push_str(eol);
             }
-            Ok([&text[..begin.start], &rendered, &text[end.end..]]
-                .concat()
-                .into_bytes())
+            Ok(Some(
+                [&text[..begin.start], &rendered, &text[end.end..]]
+                    .concat()
+                    .into_bytes(),
+            ))
         }
         None => {
             let mut output = text.to_owned();
@@ -329,7 +395,7 @@ where
             }
             output.push_str(&rendered);
             output.push_str(eol);
-            Ok(output.into_bytes())
+            Ok(Some(output.into_bytes()))
         }
     }
 }

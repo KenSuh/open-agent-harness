@@ -6,8 +6,8 @@ use num_bigint::BigInt;
 use oah_core::design_records::DesignReadError;
 use oah_core::intent::python_repr;
 use oah_core::lease_document::{
-    read_design_context, read_design_revision, read_design_status, recover_design,
-    write_design_project,
+    read_design_context, read_design_revision, read_design_status, reconcile_design,
+    recover_design, write_design_project,
 };
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
 use std::ffi::OsString;
@@ -50,6 +50,7 @@ const STATUS_USAGE: &str = "usage: oah design status [-h] [--json] [project] [de
 const SHOW_USAGE: &str =
     "usage: oah design show [-h] [--revision REVISION] [--part PART] project design";
 const CONTEXT_USAGE: &str = "usage: oah design context [-h] project design";
+const RECONCILE_USAGE: &str = "usage: oah design reconcile [-h] [project] [design]";
 const RECOVER_USAGE: &str = "usage: oah design recover [-h] [--resolved]";
 const RECOVER_HELP: &str = "
 options:
@@ -103,6 +104,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit\n";
+const RECONCILE_HELP: &str = CONTEXT_HELP;
 const CHECK_HELP: &str = "
 positional arguments:
   project
@@ -188,6 +190,11 @@ pub fn command() -> Command {
         )
         .subcommand(action("context"))
         .subcommand(
+            Command::new("reconcile")
+                .arg(Arg::new("project"))
+                .arg(Arg::new("design")),
+        )
+        .subcommand(
             Command::new("recover")
                 .infer_long_args(true)
                 .args_override_self(true)
@@ -251,7 +258,7 @@ pub fn handles(args: &[OsString]) -> bool {
     design_args(args).is_some_and(|(tail, _)| {
         !matches!(
             tail.first().and_then(|arg| arg.to_str()),
-            Some("new" | "save" | "accept" | "coverage" | "reconcile" | "task" | "carry")
+            Some("new" | "save" | "accept" | "coverage" | "task" | "carry")
         )
     })
 }
@@ -265,6 +272,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status", 1),
         Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show", 1),
         Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context", 1),
+        Some("reconcile") => (RECONCILE_USAGE, RECONCILE_HELP, "oah design reconcile", 1),
         Some("recover") => (RECOVER_USAGE, RECOVER_HELP, "oah design recover", 1),
         Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check", 1),
         Some("project") => match tail.get(1).and_then(|arg| arg.to_str()) {
@@ -278,6 +286,18 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         emit(io::stdout(), &format!("{usage}\n{help}"));
         return Some(ExitCode::SUCCESS);
     }
+    let normalized;
+    let tail = if usage == RECONCILE_USAGE {
+        match reconcile_arguments(&tail[1..]) {
+            Ok(args) => {
+                normalized = args;
+                normalized.as_slice()
+            }
+            Err(code) => return Some(code),
+        }
+    } else {
+        tail
+    };
     let args = std::iter::once(OsString::from("design")).chain(tail.iter().cloned());
     Some(match command().try_get_matches_from(args) {
         Ok(matches) => run(&matches),
@@ -287,6 +307,71 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         Err(error) => display_error(&error, usage, name),
     })
+}
+
+fn reconcile_arguments(args: &[OsString]) -> Result<Vec<OsString>, ExitCode> {
+    static NEGATIVE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^-\.?\d").expect("negative number prefix"));
+    let mut positional = vec![OsString::from("reconcile"), OsString::from("--")];
+    let mut unknown = Vec::new();
+    let mut terminated = false;
+    for raw in args {
+        let arg = raw.to_string_lossy();
+        if !terminated {
+            if arg == "--" {
+                terminated = true;
+                continue;
+            }
+            let (name, inline) = arg
+                .split_once('=')
+                .map_or((arg.as_ref(), None), |(name, value)| (name, Some(value)));
+            let short_help = arg
+                .strip_prefix("-h")
+                .map(|rest| rest.trim_start_matches('h'));
+            if short_help.is_some() || (name.starts_with("--") && "--help".starts_with(name)) {
+                let explicit = if let Some(rest) = short_help {
+                    rest.strip_prefix('=')
+                        .or_else(|| rest.starts_with('-').then_some(rest))
+                } else {
+                    inline
+                };
+                if let Some(value) = explicit {
+                    return Err(argument_error(
+                        RECONCILE_USAGE,
+                        "oah design reconcile",
+                        &format!(
+                            "argument -h/--help: ignored explicit argument {}",
+                            python_repr(value)
+                        ),
+                    ));
+                }
+                return Ok(vec!["reconcile".into(), "--help".into()]);
+            }
+            if arg.starts_with('-')
+                && arg.len() > 1
+                && !arg.contains(' ')
+                && !NEGATIVE
+                    .is_match(arg.as_ref())
+                    .expect("negative number prefix")
+            {
+                unknown.push(arg);
+                continue;
+            }
+        }
+        if positional.len() < 4 {
+            positional.push(raw.clone());
+        } else {
+            unknown.push(arg);
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(argument_error(
+            ROOT_USAGE,
+            "oah",
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        ));
+    }
+    Ok(positional)
 }
 
 fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
@@ -381,6 +466,10 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
             return ExitCode::from(super::USAGE);
         }
     };
+    argument_error(usage, name, &message)
+}
+
+fn argument_error(usage: &str, name: &str, message: &str) -> ExitCode {
     emit(
         io::stderr(),
         &format!("{usage}\n{name}: error: {message}\n"),
@@ -390,7 +479,7 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
 
 fn run(matches: &ArgMatches) -> ExitCode {
     let (action, args) = matches.subcommand().expect("required action");
-    let output = match execute(action, args) {
+    let (code, output) = match execute(action, args) {
         Ok(output) => output,
         Err((code, message)) => {
             emit(io::stderr(), &format!("{message}\n"));
@@ -398,13 +487,14 @@ fn run(matches: &ArgMatches) -> ExitCode {
         }
     };
     emit(io::stdout(), &output);
-    ExitCode::SUCCESS
+    code
 }
 
-fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
+fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, String)> {
+    let success = |output| (ExitCode::SUCCESS, output);
     let environment = |message: String| (super::ENVIRONMENT, message);
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
-    if matches!(action, "project" | "recover")
+    if matches!(action, "project" | "reconcile" | "recover")
         && env.var("OAH_WORKER").is_some_and(|value| value == "1")
     {
         return Err((
@@ -432,6 +522,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     }
     if action == "recover" {
         return recover_design(&env, &project, args.get_flag("resolved"))
+            .map(success)
             .map_err(|error| (error.exit_code(), error.to_string()));
     }
     if action == "project" {
@@ -445,12 +536,19 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
             args.get_one::<String>("event").map(String::as_str),
             verb == "rename",
         )
+        .map(success)
         .map_err(|error| (error.exit_code(), error.to_string()));
     }
     let failure = |error: DesignReadError| (error.exit_code(), error.to_string());
     let state = project.state_dir.parent().expect("versioned state path");
     let project_id = args.get_one::<String>("project").map(String::as_str);
-    let Some(design) = args.get_one::<String>("design") else {
+    let design = args.get_one::<String>("design").map(String::as_str);
+    if action == "reconcile" {
+        return reconcile_design(&env, &project, project_id, design)
+            .map(|(output, skipped)| (ExitCode::from(u8::from(skipped)), output))
+            .map_err(|error| (error.exit_code(), error.to_string()));
+    }
+    let Some(design) = design else {
         return read_design_status(
             &env,
             &project.root,
@@ -458,6 +556,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
             project_id,
             args.get_flag("json"),
         )
+        .map(success)
         .map_err(failure);
     };
     let project_id = project_id.expect("a design requires a project");
@@ -466,6 +565,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     {
         let part = args.get_one::<String>("part").expect("default part");
         return read_design_revision(&env, &project.root, project_id, design, revision, part)
+            .map(success)
             .map_err(failure);
     }
     read_design_context(
@@ -508,6 +608,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
         },
     )
     .map_err(failure)?
+    .map(success)
 }
 
 fn emit(mut stream: impl Write, text: &str) {
