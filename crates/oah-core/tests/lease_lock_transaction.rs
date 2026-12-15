@@ -355,6 +355,202 @@ fn historical_numbers_match_the_released_integer_limit() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replay {
+    Append,
+    Equivalent,
+    Conflict,
+    Invalid,
+}
+
+fn comparison_cases() -> Vec<(&'static str, String, Replay)> {
+    use Replay::*;
+    let mut cases = Vec::new();
+    for (pending, prior, outcome) in [
+        ("1", "1e309", Conflict),
+        ("1", "-1e309", Conflict),
+        ("1", "Infinity", Conflict),
+        ("1", "-Infinity", Conflict),
+        ("1", "NaN", Conflict),
+        ("1e309", "Infinity", Equivalent),
+        ("-1e309", "-1e1000", Equivalent),
+        ("1e309", "-Infinity", Conflict),
+        ("1e309", "NaN", Conflict),
+        ("1", "true", Equivalent),
+        ("false", "-0.0", Equivalent),
+        ("0", "-1e-9999", Equivalent),
+        ("-0", "false", Equivalent),
+        ("1", "1.0000000000000001", Equivalent),
+        ("1", "1.0000000000000002", Conflict),
+        ("5e-324", "4.94e-324", Equivalent),
+        ("9007199254740993", "9007199254740993.0", Conflict),
+        ("9007199254740992", "9007199254740993.0", Equivalent),
+        ("18446744073709551616", "1.8446744073709552e19", Equivalent),
+        ("1", r#""1""#, Conflict),
+        ("null", "false", Conflict),
+        (
+            r#"{"k":[false,"😃",1.5]}"#,
+            r#"{"k":NaN,"\u006b":[0,"\ud83d\ude03",15e-1]}"#,
+            Equivalent,
+        ),
+        ("1", r#"[{"v":[NaN,Infinity,-Infinity]}]"#, Conflict),
+        ("1", r#""\ud800""#, Conflict),
+        ("1", "nan", Invalid),
+        ("1", "-NaN", Invalid),
+        ("1", "+Infinity", Invalid),
+        ("1", "Infinity0", Invalid),
+        ("1", "1e+", Invalid),
+        ("1", "-Infinitye-1", Invalid),
+        ("1", "01", Invalid),
+        ("1", "1.e3", Invalid),
+        ("1", "[1,]", Invalid),
+        ("1", "\"raw\tcontrol\"", Invalid),
+    ] {
+        cases.push((
+            pending,
+            format!("{{\"n\":{prior},\"transaction_id\":\"tx\"}}\n"),
+            outcome,
+        ));
+        let other = if outcome == Invalid { Invalid } else { Append };
+        cases.push((
+            "1",
+            format!("{{\"n\":[{prior}],\"transaction_id\":\"other\"}}\n"),
+            other,
+        ));
+    }
+    cases.extend([
+        (
+            "1",
+            "{\"transaction_id\":NaN,\"transaction_id\":\"t\\u0078\",\"n\":1}\r\n".into(),
+            Equivalent,
+        ),
+        (
+            "1",
+            "{\"transaction_id\":\"tx\",\"transaction_id\":Infinity}\n".into(),
+            Append,
+        ),
+        (
+            "1",
+            "{\"transaction_id\":\"tx\",\"n\":2}\n{\"n\":-NaN}\n".into(),
+            Invalid,
+        ),
+        (
+            "1",
+            "{\"transaction_id\":\"tx\",\"n\":true}\n{\"transaction_id\":\"tx\",\"n\":1}\n".into(),
+            Conflict,
+        ),
+        (
+            "1",
+            format!(
+                "{{\"transaction_id\":\"tx\",\"n\":{}0{}}}\n",
+                "[".repeat(130),
+                "]".repeat(130)
+            ),
+            Conflict,
+        ),
+        (
+            "1",
+            format!(
+                "{{\"transaction_id\":\"tx\",\"n\":1{}e-1000000}}\n",
+                "0".repeat(1_000_000)
+            ),
+            Equivalent,
+        ),
+    ]);
+    cases
+}
+
+fn check_independent_replays(source: Option<&Path>) {
+    for (index, (n, log, expected)) in comparison_cases().into_iter().enumerate() {
+        let f = Fixture::new();
+        let raw = journal(STATE).replace(r#""n":1"#, &format!(r#""n":{n}"#));
+        f.put("leases.json", OLD);
+        f.put("events.jsonl", &log);
+        f.put("transaction.json", &raw);
+        let accepted = matches!(expected, Replay::Append | Replay::Equivalent);
+        let actual = if let Some(source) = source {
+            run_python(source, &f, "history", b"")
+        } else {
+            match transact_with(&f.project, &f.env, NOW, Operation::Recover, |stage| {
+                assert!(accepted, "case {index} reached {stage:?}");
+                Ok(())
+            }) {
+                Ok(()) => "accepted",
+                Err(Error::Conflict) => "conflict",
+                Err(Error::Event) => "OAH_STATE_CORRUPT",
+                other => panic!("case {index}: {other:?}"),
+            }
+            .to_owned()
+        };
+        let outcome = match expected {
+            Replay::Append | Replay::Equivalent => "accepted",
+            Replay::Conflict => "conflict",
+            Replay::Invalid => "OAH_STATE_CORRUPT",
+        };
+        assert_eq!(actual, outcome, "case {index}, pending n={n}");
+        let mut bytes = log.into_bytes();
+        if expected == Replay::Append {
+            bytes.extend_from_slice(b"{\"n\": 1, \"transaction_id\": \"tx\"}\n");
+        }
+        assert_eq!(f.get("events.jsonl"), bytes, "case {index}");
+        assert_eq!(
+            f.get("leases.json"),
+            if accepted { STATE.as_bytes() } else { OLD }
+        );
+        assert_eq!(f.pending(), !accepted);
+        if !accepted {
+            assert_eq!(f.get("transaction.json"), raw.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn historical_values_use_python_equality_and_refusal_order() {
+    assert_history(
+        b"{\"transaction_id\":\"tx\",\"n\":1e309}\n",
+        Err(Error::Conflict),
+    );
+    assert_history(
+        b"{\"transaction_id\":\"old\",\"prior\": Infinity}\n",
+        Ok(()),
+    );
+    check_independent_replays(None);
+}
+
+fn history_boundaries(extra: usize) -> [(String, usize); 2] {
+    let depth = 256 + extra;
+    let bytes = 36 * 1024 * 1024;
+    let nested = format!("{}0{}\n", "{\"n\":".repeat(depth), "}".repeat(depth));
+    let wide = format!("{{\"n\":\"{}\"}}\n", "x".repeat(bytes + extra - 9));
+    [(nested, 256), (wide, bytes)]
+}
+
+#[test]
+fn history_limits_are_distinct_from_corrupt_records() {
+    let f = Fixture::new();
+    for (row, _) in history_boundaries(0) {
+        f.put("events.jsonl", &row);
+        f.run(Operation::Recover).unwrap();
+        assert!(f.get("events.jsonl") == row.as_bytes());
+    }
+
+    let raw = journal(STATE);
+    f.put("leases.json", OLD);
+    f.put("transaction.json", &raw);
+    for (row, limit) in history_boundaries(1) {
+        f.put("events.jsonl", &row);
+        let err = transact_with(&f.project, &f.env, NOW, Operation::Recover, |stage| {
+            panic!("unsupported history reached {stage:?}")
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::HistoryLimit { limit: found, .. } if found == limit));
+        assert_eq!(err.code(), "OAH_STATE_UNSUPPORTED");
+        assert_eq!(f.get("transaction.json"), raw.as_bytes());
+        assert_eq!(f.get("leases.json"), OLD);
+        assert!(f.get("events.jsonl") == row.as_bytes());
+    }
+}
+
 fn assert_history(log: &[u8], expected: Result<(), Error>) {
     let raw = journal(STATE);
     let record = json!({"transaction_id":"tx","n":1});
@@ -412,6 +608,9 @@ fn corrupt_live_or_pending_documents_and_bad_transactions_are_never_reset() {
             OLD,
             journal(STATE).replace("\"tx\",\"n\"", "\"other\",\"n\""),
         ),
+        (OLD, journal(STATE).replace("\"n\":1", "\"n\":Infinity")),
+        (OLD, journal(STATE).replace("\"n\":1", "\"n\":1e309")),
+        (OLD, journal(STATE).replace("\"n\":1", "\"n\":1,\"n\":1")),
         (OLD, "x".repeat(JOURNAL_LIMIT + 1)),
         (
             OLD,
@@ -450,6 +649,7 @@ fn invalid_new_input_cannot_create_a_journal() {
     for state in [
         b"broken".as_slice(),
         b"{\"version\":1,\"leases\":[{}]}",
+        b"{\"version\":1,\"leases\":[],\"other\":NaN}",
         b"\xff",
     ] {
         assert!(matches!(
@@ -603,11 +803,21 @@ else:
         elif action == "recover":
             journal.recover()
             journal.recover()
+        elif action == "legacy":
+            with mock.patch("oah.lease.secrets.token_hex", return_value="old"):
+                journal.commit(sys.stdin.buffer.read().decode(), {
+                    "prior": float("inf"), "nested": [float("-inf"), float("nan")]})
+            journal.recover()
         elif action == "history":
             try:
                 journal.recover()
             except StateCorrupt as exc:
-                print(exc.code)
+                if "conflicts with" in str(exc):
+                    print("conflict")
+                elif "is not valid UTF-8 JSONL" in str(exc):
+                    print(exc.code)
+                else:
+                    raise
             else:
                 print("accepted")
         else:
@@ -718,6 +928,23 @@ fn released_python_lock_and_publication_oracle() {
     }
     assert_eq!(rust.get("leases.json"), STATE.as_bytes());
     assert!(!py.pending() && !rust.pending());
+    let legacy = Fixture::new();
+    run_python(&source, &legacy, "legacy", OLD);
+    let log = legacy.get("events.jsonl");
+    assert_eq!(
+        log,
+        b"{\"nested\": [-Infinity, NaN], \"prior\": Infinity, \"transaction_id\": \"old\"}\n"
+    );
+    legacy.run(Operation::Recover).unwrap();
+    assert_eq!(legacy.get("events.jsonl"), log);
+    assert_history(&log, Ok(()));
+    check_independent_replays(Some(&source));
+    for (row, _) in history_boundaries(1) {
+        let history = Fixture::new();
+        history.put("events.jsonl", &row);
+        assert_eq!(run_python(&source, &history, "history", b""), "accepted");
+        assert!(history.get("events.jsonl") == row.as_bytes());
+    }
     for (log, valid) in history_cases() {
         let history = Fixture::new();
         history.put("events.jsonl", &log);

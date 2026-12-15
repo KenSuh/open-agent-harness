@@ -3,14 +3,17 @@
 //! root (the parent of `Project.state_dir`) and every ancestor. Opening the root
 //! proves existence only. It must remain stable for the lifetime of the lock.
 
+#[path = "transaction/event_history.rs"]
+mod event_history;
 #[path = "transaction/platform.rs"]
 mod platform;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
+use event_history::{Expected, recorded};
 use oah_core::Coded;
 use oah_core::fsx::{FsxError, LockOptions, write_atomic};
 use oah_core::lease_document::{
@@ -41,6 +44,7 @@ pub(super) enum Error {
     Document(LeaseDocumentError),
     Journal(LeaseJournalError),
     Event,
+    HistoryLimit { unit: &'static str, limit: usize },
     Conflict,
     Stale,
     Pending,
@@ -55,6 +59,7 @@ impl Coded for Error {
             Self::Document(_) | Self::Journal(_) | Self::Event | Self::Conflict => {
                 "OAH_STATE_CORRUPT"
             }
+            Self::HistoryLimit { .. } => "OAH_STATE_UNSUPPORTED",
             Self::Stale => "OAH_LEASE_CHANGED",
             Self::Pending => "OAH_STATE_PENDING",
             Self::Worker => "OAH_WORKER_LEASE_REFUSED",
@@ -72,6 +77,9 @@ impl Coded for Error {
             Self::Document(error) => error.message(),
             Self::Journal(error) => error.message(),
             Self::Event => "invalid lease event or incomplete event log".into(),
+            Self::HistoryLimit { unit, limit } => {
+                format!("lease event history exceeds the supported {limit} {unit} per line")
+            }
             Self::Conflict => "conflicting events for the lease transaction".into(),
             Self::Stale => "the prepared lease document is stale".into(),
             Self::Pending => "lease recovery requires a writer".into(),
@@ -200,7 +208,7 @@ fn prepare(state: &[u8], event: &Map<String, Value>) -> Result<Vec<u8>, Error> {
         .ok_or(Error::Event)?;
     let id = serde_json::to_string(id).map_err(|_| Error::Event)?;
     let event = to_raw_value(event).map_err(|_| Error::Event)?;
-    let record = event_json(&event, 0, false)?;
+    let record = event_json(&event, 0)?;
     Ok(format!(
         "{{\"event\": {record}, \"state\": {text}, \"transaction_id\": {id}, \"version\": 1}}\n"
     )
@@ -229,8 +237,13 @@ fn publish(
     let masked = [&found.raw[..span.start], b"null", &found.raw[span.end..]].concat();
     let envelope: Envelope<'_> = serde_json::from_slice(&masked).map_err(|_| Error::Event)?;
     let events = dir.join("events.jsonl");
-    check_log(&events, Some(&envelope))?;
-    let line = event_json(envelope.event, 0, false)? + "\n";
+    let expected = Expected::new(&envelope)?;
+    let render = || event_json(envelope.event, 0).map(|json| json + "\n");
+    let line = if check_log(&events, Some(&expected))? {
+        None
+    } else {
+        Some(render()?)
+    };
     let journal = dir.join("transaction.json");
     boundary(Boundary::BeforeJournal)?;
     guard.verify(dir)?;
@@ -242,7 +255,11 @@ fn publish(
     guard.verify(dir)?;
     let mut file = platform::open_events(&events)?;
     file.rewind()?;
-    if !recorded(&file, Some(&envelope))? {
+    if !recorded(&file, Some(&expected))? {
+        let line = match line {
+            Some(line) => line,
+            None => render()?,
+        };
         file.seek(io::SeekFrom::End(0))?;
         file.write_all(line.as_bytes())?;
     }
@@ -259,84 +276,15 @@ fn publish(
     Ok(state)
 }
 
-fn check_log(path: &Path, envelope: Option<&Envelope<'_>>) -> Result<(), Error> {
-    if let Some(file) = open_optional(path)? {
-        recorded(&file, envelope)?;
+fn check_log(path: &Path, expected: Option<&Expected<'_>>) -> Result<bool, Error> {
+    match open_optional(path)? {
+        Some(file) => recorded(&file, expected),
+        None => Ok(false),
     }
-    Ok(())
-}
-
-fn recorded(file: &File, envelope: Option<&Envelope<'_>>) -> Result<bool, Error> {
-    let mut reader = BufReader::new(file);
-    let mut matched = false;
-    let mut conflict = false;
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? != 0 {
-        if line.last() != Some(&b'\n') {
-            return Err(Error::Event);
-        }
-        let fields = history_fields(&line)?;
-        if let Some(expected) = envelope
-            && let Some(id) = fields.get("transaction_id")
-            && serde_json::from_str::<String>(id.get()).ok().as_ref()
-                == Some(&expected.transaction_id)
-        {
-            let actual = serde_json::from_slice::<&RawValue>(&line).map_err(|_| Error::Event)?;
-            // read_jsonl decodes the entire history before testing for conflicts.
-            conflict |=
-                matched || event_json(actual, 0, true)? != event_json(expected.event, 0, true)?;
-            matched = true;
-        }
-        line.clear();
-    }
-    if conflict {
-        Err(Error::Conflict)
-    } else {
-        Ok(matched)
-    }
-}
-
-fn history_fields(line: &[u8]) -> Result<BTreeMap<String, &RawValue>, Error> {
-    const INTEGER_DIGITS: usize = 4_300;
-    let text = std::str::from_utf8(line).map_err(|_| Error::Event)?;
-    let fields = serde_json::from_str(text).map_err(|_| Error::Event)?;
-    if line.len() <= INTEGER_DIGITS {
-        return Ok(fields);
-    }
-
-    // RawValue checks syntax without converting numbers. Unlike strict lease
-    // envelopes, read_jsonl permits repeated keys, but decodes even shadowed values.
-    let mut bytes = text.bytes().peekable();
-    let mut quoted = false;
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b'\\' if quoted => {
-                bytes.next();
-            }
-            b'"' => quoted = !quoted,
-            _ if quoted => {}
-            b'0'..=b'9' => {
-                let mut integer = true;
-                let mut width = 1usize;
-                while let Some(c) =
-                    bytes.next_if(|c| matches!(c, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
-                {
-                    integer &= c.is_ascii_digit();
-                    width += 1;
-                }
-                // CPython's integer limit excludes the sign, fractions and exponents.
-                if integer && width > INTEGER_DIGITS {
-                    return Err(Error::Event);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(fields)
 }
 
 // Python sorts keys recursively. Keep integers out of f64, including unknown event fields.
-fn event_json(raw: &RawValue, depth: usize, compare: bool) -> Result<String, Error> {
+fn event_json(raw: &RawValue, depth: usize) -> Result<String, Error> {
     let text = raw.get();
     if depth > 128 {
         return Err(Error::Event);
@@ -349,7 +297,7 @@ fn event_json(raw: &RawValue, depth: usize, compare: bool) -> Result<String, Err
             let mut items = Vec::with_capacity(fields.len());
             for (key, value) in fields {
                 let key = serde_json::to_string(&key).map_err(invalid)?;
-                let value = event_json(value, depth + 1, compare)?;
+                let value = event_json(value, depth + 1)?;
                 items.push(format!("{key}: {value}"));
             }
             Ok(format!("{{{}}}", items.join(", ")))
@@ -358,7 +306,7 @@ fn event_json(raw: &RawValue, depth: usize, compare: bool) -> Result<String, Err
             let values: Vec<&RawValue> = serde_json::from_str(text).map_err(invalid)?;
             let items = values
                 .into_iter()
-                .map(|v| event_json(v, depth + 1, compare))
+                .map(|v| event_json(v, depth + 1))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(format!("[{}]", items.join(", ")))
         }
@@ -366,19 +314,10 @@ fn event_json(raw: &RawValue, depth: usize, compare: bool) -> Result<String, Err
             let value: String = serde_json::from_str(text).map_err(invalid)?;
             serde_json::to_string(&value).map_err(invalid)
         }
-        b't' if compare => Ok("1".into()),
-        b'f' if compare => Ok("0".into()),
         b'-' | b'0'..=b'9' if text.contains(['.', 'e', 'E']) => {
             let n: f64 = text.parse().map_err(|_| Error::Event)?;
             if !n.is_finite() {
                 return Err(Error::Event);
-            }
-            if compare && n.fract() == 0.0 {
-                return Ok(if n == 0.0 {
-                    "0".into()
-                } else {
-                    format!("{n:.0}")
-                });
             }
             let shortest = format!("{n:e}");
             let (mantissa, exponent) = shortest.split_once('e').ok_or(Error::Event)?;
