@@ -16,7 +16,7 @@ pub use snapshot::{
 };
 #[doc(hidden)]
 pub use status_projection::lease_status_state_dir;
-pub use status_projection::{LeaseStatusEntry, project_lease_status};
+pub use status_projection::{LeaseStatusEntry, empty_lease_status_text, project_lease_status};
 pub use timestamp::{LeaseExpiryError, lease_expired};
 
 use std::borrow::Cow;

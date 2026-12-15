@@ -160,6 +160,8 @@ def capture(sandbox, fixtures):
                            expires_at="2099-01-01T00:00:00Z", intent=binding))
 
     lease("unbound")
+    lease("embedded-line-endings")
+    leases[-1]["scope"] = ["src\nchild", "docs\r\nchild\rtail"]
     for name, bound_source in (
         ("recorded-not-in-invocation", "notes/PACKET.md"),
         ("absolute", str(path)),
