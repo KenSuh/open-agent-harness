@@ -33,6 +33,54 @@ pub(crate) use activity::activity_report;
 const PAGE: u64 = 50;
 const MAX_OFFSET: u64 = 1_000_000;
 
+pub(crate) fn preflight_rows(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    targets: &[String],
+) -> Result<Vec<String>, String> {
+    let error_text = |error: Error| format!("{}: {}", error.code(), error.message());
+    let deadline = Instant::now() + DEADLINE;
+    compare_with(ctx, project_id, super::GENERATOR, |compared, judgment, root, settings, _| {
+        let reason = compared.decision.reason();
+        if compared.decision != Decision::Fresh {
+            let hint = if judgment.stored.is_none() { "build" } else { "refresh" };
+            return Err(format!("OAH_IMPACT_STALE: the impact map is {reason}; run oah impact {hint} (or drop --no-refresh) and retry. oah never answers from a stale map."));
+        }
+        let data = &judgment.output().ok_or_else(|| error_text(Error::Io))?["data"];
+        let files = data["files"].as_object().ok_or_else(|| error_text(Error::Io))?;
+        let ledgers = &compared.current.manifest.ledgers;
+        let mut rows = Vec::new();
+        let mut count = 0;
+        let mut remaining = store::MAP_LIMIT;
+        for target in targets {
+            let mut found = rows::Rows::new(target, ctx.cancel, deadline);
+            let needles = if entity(target).is_some() { Vec::new() } else { rows::needles(target, settings.min_needle) };
+            let (_, total, invalid) = gates::project_with_diagnostic(root, ledgers, &needles, &mut found).map_err(error_text)?;
+            if let Some(invalid) = invalid {
+                return Err(invalid);
+            }
+            count = total;
+            found.lexical(data, files, settings, &needles).map_err(error_text)?;
+            for row in found.as_slice().iter().filter(|row| row.binding <= QueryBinding::Exec) {
+                let bytes = std::mem::size_of_val(row) + row.kind.len() + row.source.len() + row.target.len() + row.detail.len();
+                remaining = remaining.checked_sub(bytes).ok_or_else(|| error_text(Error::Limit))?;
+                rows.push(row.clone());
+            }
+        }
+        let status = if ledgers.is_empty() {
+            "unavailable (no gate ledgers found; create .oah/tasks/<task>/GATES.md or configure impact.ledger_globs)".to_owned()
+        } else {
+            format!("{count} gates from {} ledgers; re-run bound checks for touched paths", ledgers.len())
+        };
+        let mut lines = vec![format!("gates: {status}")];
+        lines.extend(rank(&rows).into_iter().map(|row| {
+            let where_ = row.line.as_ref().map_or_else(|| row.source.clone(), |line| format!("{}:{line}", row.source));
+            format!("{} {where_} for {}", binding_word(row.binding), row.target)
+        }));
+        Ok(lines)
+    }).map_err(error_text)?
+}
+
 pub(crate) fn query(
     ctx: &Ctx<'_>,
     project_id: &str,

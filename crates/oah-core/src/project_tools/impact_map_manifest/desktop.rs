@@ -18,7 +18,7 @@ use crate::intent::python_printable;
 pub(super) mod query;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use query::activity_report;
-pub(crate) use query::query;
+pub(crate) use query::{preflight_rows, query};
 
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn activity_git_env(

@@ -16,25 +16,40 @@ pub(super) fn project(
     needles: &[(&str, Via)],
     rows: &mut Rows<'_>,
 ) -> Result<(QueryLayerState, u64), Error> {
+    let (state, count, _) = project_with_diagnostic(root, ledgers, needles, rows)?;
+    Ok((state, count))
+}
+
+pub(super) fn project_with_diagnostic(
+    root: &Folder,
+    ledgers: &BTreeMap<String, String>,
+    needles: &[(&str, Via)],
+    rows: &mut Rows<'_>,
+) -> Result<(QueryLayerState, u64, Option<String>), Error> {
     if ledgers.is_empty() {
-        return Ok((QueryLayerState::None, 0));
+        return Ok((QueryLayerState::None, 0, None));
     }
-    let invalid = |rows: &mut Rows<'_>| {
+    let invalid = |rows: &mut Rows<'_>, message| {
         rows.clear_gates();
-        Ok((QueryLayerState::Invalid, 0))
+        Ok((QueryLayerState::Invalid, 0, Some(message)))
     };
     let mut count = 0;
     let mut remaining = store::MAP_LIMIT;
     for (path, key) in ledgers {
         rows.check()?;
         if key == "excluded-symlink" {
-            return invalid(rows);
+            return invalid(
+                rows,
+                format!(
+                    "OAH_GATES_INVALID: {path} is linked or outside the repository; replace it with a regular ledger inside the repository and retry"
+                ),
+            );
         }
         let Ok(Located::File(folder, name)) = locate(root, path) else {
-            return invalid(rows);
+            return invalid(rows, format!("OAH_GATES_INVALID: cannot locate {path}"));
         };
         let Ok(Content::Bytes(bytes)) = folder.read_working_file(name, remaining as u64) else {
-            return invalid(rows);
+            return invalid(rows, format!("OAH_GATES_INVALID: cannot read {path}"));
         };
         remaining -= bytes.len();
         if &file_key(&bytes) != key {
@@ -42,7 +57,13 @@ pub(super) fn project(
         }
         let ledger = parse_text(&String::from_utf8_lossy(&bytes));
         if !ledger.errors.is_empty() {
-            return invalid(rows);
+            return invalid(
+                rows,
+                format!(
+                    "OAH_GATES_INVALID: {path} cannot be parsed ({} problems); fix it with oah gates lint before querying impact",
+                    ledger.errors.len()
+                ),
+            );
         }
         count += ledger.gates.len() as u64;
         for gate in ledger.gates {
@@ -68,7 +89,7 @@ pub(super) fn project(
             }
         }
     }
-    Ok((QueryLayerState::Available, count))
+    Ok((QueryLayerState::Available, count, None))
 }
 
 fn binding(check: &str, expect: &str, needle: &str) -> Option<Binding> {
