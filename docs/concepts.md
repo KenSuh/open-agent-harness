@@ -947,22 +947,23 @@ The bundled project-tools runner in Windows Desktop uses a private working area 
 It defaults to `oah\scratch` under the Windows Local App Data known folder. The runner creates the default
 scratch directory on first use if its existing ancestors pass the checks.
 
-Use the native `oah` CLI to check the selected base or inspect a different directory before selecting it:
+Use the native `oah` CLI. `--scratch-only` checks the selected base and `--scratch-path` inspects a candidate.
 
 ```powershell
 oah doctor --scratch-only --json
 oah doctor --scratch-path 'D:\OAH Scratch' --json
 ```
 
-Both checks are read-only. `ready` exits 0. `missing` and `unsafe` exit 1. The report shows the requested base,
-the path it checked and, for a refusal, the actual failed path with the reason. A directory below that same
-failed ancestor will also be refused, even if the directory itself has a private ACL.
+Both checks are read-only. `ready` exits 0. `missing` and `unsafe` exit 1. In the JSON report, `base` is the
+requested folder and `checked_path` is the path Doctor inspected. For `unsafe`, `failed_path` identifies the
+refused folder, which can be an ancestor of `base`, and `reason` explains the refusal. A directory below that
+same refused ancestor will also be refused, even if the directory itself has a private ACL.
 
 Choose an existing, dedicated directory outside project folders. It must use an absolute path on a fixed
 local NTFS drive. Each ancestor, including the drive root, must have a trusted owner and must prevent other
 accounts from replacing its children. The dedicated directory must belong to your account and have a protected
 ACL that grants access only to you. Directory junctions and other reparse points are refused.
-After Doctor reports `ready`, set the variable in the PowerShell session that launches OAH Desktop:
+After Doctor reports `ready`, set `OAH_SCRATCH_DIR` in the PowerShell session that launches OAH Desktop.
 
 ```powershell
 $env:OAH_SCRATCH_DIR = 'D:\OAH Scratch'
