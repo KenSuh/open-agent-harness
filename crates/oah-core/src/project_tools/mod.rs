@@ -20,7 +20,8 @@ mod wiki_state_acquisition;
 mod wiki_state_decode;
 
 #[cfg(any(target_os = "macos", windows))]
-pub mod wiki_lexical_search;
+#[allow(dead_code, reason = "The search route is wired separately")]
+pub(crate) mod wiki_lexical_search;
 #[cfg(any(target_os = "macos", windows))]
 #[allow(
     dead_code,

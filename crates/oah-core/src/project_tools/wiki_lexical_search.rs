@@ -5,6 +5,7 @@
 //! before child folders and admits uncommitted content. It applies neither the snapshot's mirror path limit
 //! nor Desktop's stricter note navigation rules. A search path is evidence, so opening a hit still needs the
 //! note reader's own checks.
+//! A hard-linked note counts toward the file limit. The checked reader refuses its contents.
 
 use std::cmp::Reverse;
 
@@ -13,6 +14,10 @@ use serde::Serialize;
 
 use crate::app::Ctx;
 use crate::fsx::skill_publish::{Content, EntryKind, Folder};
+#[cfg(windows)]
+use crate::fsx::windows_path::{
+    CPYTHON_SCANDIR_SUFFIX, exceeds_legacy_path_limit, windows_long_paths_enabled,
+};
 use crate::paths::ProjectKind;
 use crate::tasks::CancelToken;
 
@@ -33,6 +38,7 @@ pub enum Error {
     Worktree,
     Changed,
     Cancelled,
+    /// A matching note has a title with a lone surrogate, which the native answer cannot represent.
     Title,
 }
 
@@ -96,6 +102,26 @@ const RELEASED_LIMITS: Limits = Limits {
     query_chars: 512,
 };
 
+struct WorkingWiki {
+    folder: Folder,
+    #[cfg(windows)]
+    path: std::path::PathBuf,
+    #[cfg(windows)]
+    long_paths_enabled: bool,
+}
+
+#[cfg(windows)]
+impl WorkingWiki {
+    fn exceeds_path_limit(&self, relative: &str, suffix_units: usize) -> bool {
+        let path = if relative.is_empty() {
+            std::borrow::Cow::Borrowed(self.path.as_path())
+        } else {
+            std::borrow::Cow::Owned(self.path.join(relative))
+        };
+        exceeds_legacy_path_limit(&path, self.long_paths_enabled, suffix_units).unwrap_or(true)
+    }
+}
+
 /// Search under the session's current project pin. Project discovery has already taken place at open.
 pub fn search(
     ctx: &Ctx<'_>,
@@ -141,9 +167,16 @@ fn search_with_limits(
         None => limits.results,
     };
     let result = match descend(&root, &selection.dir) {
-        Some(wiki) => {
+        Some(folder) => {
+            let wiki = WorkingWiki {
+                folder,
+                #[cfg(windows)]
+                path: held.root.join(&selection.dir),
+                #[cfg(windows)]
+                long_paths_enabled: windows_long_paths_enabled(),
+            };
             let result = hits(&wiki, selection, query, count, limits, ctx.cancel, &check);
-            wiki.check().map_err(|_| Error::Changed)?;
+            wiki.folder.check().map_err(|_| Error::Changed)?;
             result
         }
         None => Ok(answer(query, Vec::new(), false, 0)),
@@ -174,7 +207,7 @@ fn descend(root: &Folder, path: &str) -> Option<Folder> {
 }
 
 fn working_notes(
-    wiki: &Folder,
+    wiki: &WorkingWiki,
     selection: &Selection,
     limits: Limits,
     cancel: &CancelToken,
@@ -184,7 +217,11 @@ fn working_notes(
     let mut pending = vec![String::new()];
     while let Some(relative) = pending.pop() {
         check()?;
-        let Some(folder) = descend(wiki, &relative) else {
+        #[cfg(windows)]
+        if wiki.exceeds_path_limit(&relative, CPYTHON_SCANDIR_SUFFIX.len()) {
+            continue;
+        }
+        let Some(folder) = descend(&wiki.folder, &relative) else {
             continue;
         };
         let Ok(listing) = folder.list(usize::MAX) else {
@@ -225,7 +262,7 @@ fn working_notes(
 }
 
 fn hits(
-    wiki: &Folder,
+    wiki: &WorkingWiki,
     selection: &Selection,
     query: String,
     count: usize,
@@ -248,8 +285,13 @@ fn hits(
     let mut remaining = limits.total_bytes;
     for relative in &notes {
         check()?;
+        // A listing can supply a file's size even when CPython cannot open the full path.
+        #[cfg(windows)]
+        if wiki.exceeds_path_limit(relative, 0) {
+            continue;
+        }
         let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
-        let Some(folder) = descend(wiki, parent) else {
+        let Some(folder) = descend(&wiki.folder, parent) else {
             continue;
         };
         let data = folder.read_working_file(name, remaining.min(limits.file_bytes));

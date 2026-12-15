@@ -167,6 +167,41 @@ impl Fixture {
             "wide needle",
         );
     }
+
+    #[cfg(windows)]
+    fn seed_windows_boundaries(&self) {
+        fn at_length(parent: &Path, prefix: &str, suffix: &str, units: usize) -> PathBuf {
+            use std::os::windows::ffi::OsStrExt;
+
+            let base = parent.join(format!("{prefix}{units}-𐐀"));
+            let padding = units
+                .checked_sub(base.as_os_str().encode_wide().count() + suffix.len())
+                .expect("use a short ordinary Windows TEMP path");
+            parent.join(format!("{prefix}{units}-𐐀{}{suffix}", "x".repeat(padding)))
+        }
+
+        assert!(
+            !self
+                .root
+                .as_os_str()
+                .as_encoded_bytes()
+                .starts_with(br"\\?\")
+        );
+        let scan = self.root.join("scan-boundary");
+        for units in [254, 255, 256, 259, 260] {
+            write(
+                at_length(&scan, "dir", "", units).join("a.md"),
+                format!("# {units}\nboundary needle"),
+            );
+        }
+        let read = self.root.join("read-boundary");
+        for units in [255, 256, 259, 260] {
+            write(
+                at_length(&read, "file", ".md", units),
+                format!("# {units}\nboundary needle"),
+            );
+        }
+    }
 }
 
 fn write(path: PathBuf, data: impl AsRef<[u8]>) {
@@ -259,6 +294,14 @@ fn uncommitted_scope_uses_the_released_selection_and_leaves_protected_files_unch
         ),
         ("docs/notes/a-child/alpha.md", 2, 1.0)
     );
+    #[cfg(windows)]
+    {
+        let wide = search(&ctx, &id, &scope, "wide", None).unwrap();
+        let enabled = windows_long_paths_enabled();
+        assert_eq!(wide.notes, 11 + usize::from(enabled));
+        assert_eq!(wide.results.len(), usize::from(enabled));
+        assert!(!wide.truncated);
+    }
     assert!(
         search(&ctx, &id, &scope, "protected", None)
             .unwrap()
@@ -365,11 +408,121 @@ fn hard_link_contents_stay_unread() {
     let linked = f.root.join(DIR).join("looks-regular.md");
     fs::create_dir_all(linked.parent().unwrap()).unwrap();
     fs::hard_link(source, linked).unwrap();
+    write(f.root.join(DIR).join("ordinary.md"), "ordinary");
     let (session, id) = f.select(&f.root);
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let result = search(&ctx, &id, &selection(DIR, &[]).unwrap(), "protected", None).unwrap();
+    let scope = selection(DIR, &[]).unwrap();
+    let result = search(&ctx, &id, &scope, "protected", None).unwrap();
+    assert_eq!((result.notes, result.truncated), (2, false));
     assert!(result.results.is_empty());
+    let bounded = search_with_limits(
+        &ctx,
+        &id,
+        &scope,
+        "ordinary",
+        None,
+        Limits {
+            files: 1,
+            ..RELEASED_LIMITS
+        },
+    )
+    .unwrap();
+    assert_eq!((bounded.notes, bounded.truncated), (1, true));
+    assert!(bounded.results.is_empty());
+}
+
+#[test]
+fn matching_a_lone_surrogate_title_returns_a_title_error() {
+    let f = Fixture::new();
+    write(f.root.join(DIR).join("good.md"), "needle in the good note");
+    write(
+        f.root.join(DIR).join("odd.md"),
+        "---\ntitle: \"\\ud800x\"\n---\nneedle in the odd note\n",
+    );
+    let (session, id) = f.select(&f.root);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let scope = selection(DIR, &[]).unwrap();
+    assert_eq!(
+        search(&ctx, &id, &scope, "needle", None).unwrap_err(),
+        Error::Title
+    );
+    assert_eq!(
+        search(&ctx, &id, &scope, "good", None)
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_scanning_and_reading_have_distinct_path_limits() {
+    let f = Fixture::new();
+    f.seed_windows_boundaries();
+    let before = inventory(&f.scratch);
+    let (session, _) = f.select(&f.root);
+    let root = session
+        .project_pin()
+        .unwrap()
+        .pin
+        .unwrap()
+        .folder()
+        .unwrap();
+    let cancel = CancelToken::new();
+    for (dir, legacy_notes, long_notes, legacy_titles, long_titles) in [
+        (
+            "scan-boundary",
+            2,
+            5,
+            &["254"][..],
+            &["254", "255", "256", "259", "260"][..],
+        ),
+        (
+            "read-boundary",
+            4,
+            4,
+            &["255", "256", "259"][..],
+            &["255", "256", "259", "260"][..],
+        ),
+    ] {
+        let selection = selection(dir, &[]).unwrap();
+        let mut wiki = WorkingWiki {
+            folder: descend(&root, dir).unwrap(),
+            path: f.root.join(dir),
+            long_paths_enabled: false,
+        };
+        for (enabled, notes, titles) in [
+            (false, legacy_notes, legacy_titles),
+            (true, long_notes, long_titles),
+        ] {
+            wiki.long_paths_enabled = enabled;
+            let result = hits(
+                &wiki,
+                &selection,
+                "needle".into(),
+                20,
+                RELEASED_LIMITS,
+                &cancel,
+                &|| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(
+                (result.notes, result.truncated),
+                (notes, false),
+                "{dir}, enabled={enabled}"
+            );
+            let actual: Vec<_> = result
+                .results
+                .iter()
+                .map(|hit| hit.title.as_str())
+                .collect();
+            assert_eq!(actual, titles, "{dir}, enabled={enabled}");
+        }
+    }
+    assert_eq!(inventory(&f.scratch), before);
 }
 
 #[test]
@@ -378,6 +531,8 @@ fn released_text_search_matches_exactly_on_disposable_worktrees() {
     let checkout = std::env::var_os("OAH_WIKI_LEXICAL_ORACLE").expect("set the release checkout");
     let f = Fixture::new();
     f.seed();
+    #[cfg(windows)]
+    f.seed_windows_boundaries();
     let before = inventory(&f.scratch);
     let (session, project) = f.select(&f.root.join(DIR));
     let (plain, plain_id) = f.select(&f.outside);
@@ -533,6 +688,17 @@ fn released_text_search_matches_exactly_on_disposable_worktrees() {
         "needle",
         None,
     )));
+    let extra_cases = [(DIR, "wide", GLOBS)];
+    #[cfg(windows)]
+    let extra_cases = extra_cases.into_iter().chain([
+        ("scan-boundary", "needle", &[][..]),
+        ("read-boundary", "needle", &[][..]),
+    ]);
+    for (directory, query, globs) in extra_cases {
+        inputs.push(json!({"query": query, "selection": {"wiki_dir": directory, "exclude": globs}, "limits": {}}));
+        let scope = selection(directory, globs).unwrap();
+        native.push(normalize(search(&ctx, &project, &scope, query, None)));
+    }
     assert_eq!(
         inventory(&f.scratch),
         before,
@@ -563,14 +729,47 @@ fn released_text_search_matches_exactly_on_disposable_worktrees() {
     );
     let released: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(native.len(), released.len());
-    for (i, ((ours, theirs), input)) in native.into_iter().zip(released).zip(inputs).enumerate() {
-        assert_eq!(ours, theirs, "case {i} {input}");
-    }
+    let mismatches: Vec<_> = native
+        .iter()
+        .zip(&released)
+        .enumerate()
+        .filter(|(_, (ours, theirs))| ours != theirs)
+        .map(|(i, (ours, theirs))| mismatch(i, ours, theirs))
+        .collect();
     assert_eq!(
         inventory(&f.scratch),
         before,
         "release search changed the fixture"
     );
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} cases differ (native / release):\n{}",
+        mismatches.len(),
+        native.len(),
+        mismatches.join("\n")
+    );
+    eprintln!(
+        "Matched {} pinned wiki lexical cases with identical inventory",
+        native.len()
+    );
+}
+
+fn mismatch(index: usize, ours: &Value, theirs: &Value) -> String {
+    let keys: std::collections::BTreeSet<_> = [ours, theirs]
+        .into_iter()
+        .flat_map(|value| value.as_object().unwrap().keys())
+        .filter(|key| ours.get(*key) != theirs.get(*key))
+        .collect();
+    let hits = |value: &Value| value["results"].as_array().map(Vec::len);
+    format!(
+        "case {index}: fields {keys:?}, notes {} / {}, truncated {} / {}, hits {:?} / {:?}",
+        ours["notes"],
+        theirs["notes"],
+        ours["truncated"],
+        theirs["truncated"],
+        hits(ours),
+        hits(theirs)
+    )
 }
 
 fn normalize(result: Result<Answer, Error>) -> Value {
@@ -623,12 +822,12 @@ paths.run_git = discovery
 wiki._run_tool = wiki._ollama = wiki._load_state = forbidden
 
 results = []
-for case in json.load(sys.stdin):
+for case in json.loads(sys.stdin.buffer.read().decode('utf-8')):
     root = plain if case.pop('plain', False) else worktree
     limits = wiki.Limits(**case.pop('limits'))
     answer = wiki.text_search(root, limits=limits, **case)
     if not answer['ok']:
         assert answer.pop('message')
     results.append(answer)
-json.dump(results, sys.stdout, ensure_ascii=True)
+sys.stdout.buffer.write(json.dumps(results, ensure_ascii=True).encode('utf-8'))
 "#;
