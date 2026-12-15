@@ -9,6 +9,7 @@ pub mod eval;
 pub mod gates;
 pub mod graph;
 pub mod hook;
+pub mod hooks;
 pub mod impact;
 pub mod intent;
 pub mod log;

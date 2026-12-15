@@ -288,6 +288,32 @@ pub fn git_worktree_root(env: &Env, folder: &Path) -> Result<Option<PathBuf>, Pa
     }
 }
 
+pub fn git_hook_path(env: &Env, root: &Path, hook: &str) -> Result<PathBuf, PathsError> {
+    let git = find_git(env)?;
+    let failed = |detail: &str| {
+        PathsError::new(
+            PathsErrorKind::GitProbeFailed,
+            format!("git could not name the hooks folder: {detail}"),
+        )
+    };
+    let output = proc::run_args_in(
+        env,
+        &git,
+        &["rev-parse", "--git-path", &format!("hooks/{hook}")],
+        Duration::from_secs(30),
+        64 * 1024,
+        Some(root),
+        None,
+    )
+    .map_err(|error| failed(&error.to_string()))?;
+    let path = String::from_utf8_lossy(&output.stdout);
+    let path = path.trim();
+    if !output.status.success() || path.is_empty() {
+        return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(root.join(native_git_path(path.as_bytes())?))
+}
+
 pub(crate) fn git_worktree_paths(env: &Env) -> Result<Option<(PathBuf, PathBuf)>, PathsError> {
     match probe_git(env, env.cwd())? {
         GitProbe::WorkTree { root, common_dir } => Ok(Some((root, common_dir))),

@@ -85,8 +85,52 @@ fn read(path: &Path) -> Result<String, CheckError> {
 }
 
 // Containers refer to nodes by index so dropping a document takes constant call stack.
-struct Document {
+pub(in crate::cmd) struct Document {
     values: Vec<Value>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::cmd) struct Node<'a> {
+    document: &'a Document,
+    index: usize,
+}
+
+impl<'a> Node<'a> {
+    fn value(self) -> &'a Value {
+        &self.document.values[self.index]
+    }
+
+    pub(in crate::cmd) fn get(self, key: &str) -> Option<Self> {
+        let Value::Object(fields) = self.value() else {
+            return None;
+        };
+        let field = fields.get(&key.encode_utf16().collect::<Vec<_>>())?;
+        Some(Self {
+            index: field.node,
+            ..self
+        })
+    }
+
+    pub(in crate::cmd) fn members(self) -> Option<impl Iterator<Item = Self> + 'a> {
+        let Value::Object(fields) = self.value() else {
+            return None;
+        };
+        Some(fields.values().map(move |field| Self {
+            index: field.node,
+            ..self
+        }))
+    }
+
+    pub(in crate::cmd) fn items(self) -> Option<impl Iterator<Item = Self> + 'a> {
+        let Value::Array(items) = self.value() else {
+            return None;
+        };
+        Some(items.iter().map(move |&index| Self { index, ..self }))
+    }
+
+    pub(in crate::cmd) fn is_string(self, expected: &str) -> bool {
+        matches!(self.value(), Value::String(units) if units.iter().copied().eq(expected.encode_utf16()))
+    }
 }
 
 enum Value {
@@ -111,11 +155,21 @@ impl Value {
 }
 
 impl Document {
+    pub(in crate::cmd) fn root(&self) -> Node<'_> {
+        Node {
+            document: self,
+            index: ROOT,
+        }
+    }
+
     fn child(&self, node: usize, part: &str) -> Option<usize> {
         match &self.values[node] {
-            Value::Object(fields) => fields
-                .get(&part.encode_utf16().collect::<Vec<_>>())
-                .map(|member| member.node),
+            Value::Object(_) => Node {
+                document: self,
+                index: node,
+            }
+            .get(part)
+            .map(|value| value.index),
             Value::Array(items) if part == "0" => items.first().copied(),
             Value::Array(items)
                 if part.starts_with(|c| ('1'..='9').contains(&c))
@@ -296,7 +350,7 @@ struct Parser<'a> {
     offset: usize,
 }
 
-fn parse(input: &str) -> Result<Document, String> {
+pub(in crate::cmd) fn parse(input: &str) -> Result<Document, String> {
     Parser { input, offset: 0 }.document()
 }
 
