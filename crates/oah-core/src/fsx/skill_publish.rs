@@ -43,6 +43,8 @@ mod os;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests;
 #[cfg(any(target_os = "macos", windows))]
+pub(crate) mod toolkit;
+#[cfg(any(target_os = "macos", windows))]
 mod transaction;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use transaction::UpdatePreview;

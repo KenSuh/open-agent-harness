@@ -46,6 +46,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [help, skills, list] if help == "help" && skills == "skills" && list == "list" => {
             Some(list_help())
         }
+        [help, skills, install] if help == "help" && skills == "skills" && install == "install" => {
+            Some(super::public_install::help())
+        }
         [skills, help, ..] if skills == "skills" && is_help(&help.to_string_lossy()) => {
             Some(group_help())
         }
@@ -55,11 +58,14 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 let name = arg.split_once('=').map_or(&*arg, |(name, _)| name);
                 matches!(name, "--installed" | "--global" | "--user")
             }) {
-                desktop_list(args)
+                desktop_command(args)
             } else {
                 list_command(rest)
             },
         ),
+        [skills, install, rest @ ..] if skills == "skills" && install == "install" => {
+            Some(super::public_install::run(rest))
+        }
         _ => None,
     }
 }
@@ -82,7 +88,7 @@ fn list_help() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn desktop_list(args: &[OsString]) -> ExitCode {
+pub(super) fn desktop_command(args: &[OsString]) -> ExitCode {
     match super::command()
         .bin_name("oah skills")
         .try_get_matches_from(args)
@@ -169,25 +175,7 @@ fn option_error(message: &str) -> ExitCode {
 
 fn inventory(json: bool) -> Result<String, String> {
     let env = Env::from_process().map_err(|error| error.to_string())?;
-    let not_in_repo = || {
-        format!(
-            "OAH_NOT_A_REPO: {} is not inside a git repository",
-            env.cwd().display()
-        )
-    };
-    let project = locate_project(&env, env.cwd()).map_err(|error| match error.kind() {
-        PathsErrorKind::GitMissing => "OAH_GIT_MISSING: git was not found on PATH".into(),
-        PathsErrorKind::GitProbeFailed => not_in_repo(),
-        _ => error.to_string(),
-    })?;
-    let ProjectKind::Git { common_dir } = project.kind else {
-        return Err(not_in_repo());
-    };
-    let state = env
-        .var("OAH_STATE_DIR")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| common_dir.join("oah"), PathBuf::from);
-    let home = user_home(&env).map_err(|error| error.to_string())?;
+    let (project, state, home) = toolkit_context(&env)?;
     let bundle = bundled_skills(&env);
     let rows =
         toolkit::list_rows(bundle.as_deref(), &state, &project.root, &home).map_err(|error| {
@@ -216,7 +204,32 @@ fn inventory(json: bool) -> Result<String, String> {
     Ok(text)
 }
 
-fn bundled_skills(env: &Env) -> Option<PathBuf> {
+pub(super) fn toolkit_context(
+    env: &Env,
+) -> Result<(oah_core::paths::Project, PathBuf, PathBuf), String> {
+    let not_in_repo = || {
+        format!(
+            "OAH_NOT_A_REPO: {} is not inside a git repository",
+            env.cwd().display()
+        )
+    };
+    let project = locate_project(env, env.cwd()).map_err(|error| match error.kind() {
+        PathsErrorKind::GitMissing => "OAH_GIT_MISSING: git was not found on PATH".into(),
+        PathsErrorKind::GitProbeFailed => not_in_repo(),
+        _ => error.to_string(),
+    })?;
+    let ProjectKind::Git { ref common_dir } = project.kind else {
+        return Err(not_in_repo());
+    };
+    let state = env
+        .var("OAH_STATE_DIR")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| common_dir.join("oah"), PathBuf::from);
+    let home = user_home(env).map_err(|error| error.to_string())?;
+    Ok((project, state, home))
+}
+
+pub(super) fn bundled_skills(env: &Env) -> Option<PathBuf> {
     if let Some(root) = env.var("OAH_KIT_DIR").filter(|path| !path.is_empty()) {
         let skills = Path::new(root).join("skills");
         return skills.is_dir().then_some(skills);
@@ -235,7 +248,7 @@ fn bundled_skills(env: &Env) -> Option<PathBuf> {
     .then_some(parent)
 }
 
-fn emit(mut stream: impl Write, text: &str) {
+pub(super) fn emit(mut stream: impl Write, text: &str) {
     if cfg!(windows) {
         let _ = stream.write_all(text.replace('\n', "\r\n").as_bytes());
     } else {
