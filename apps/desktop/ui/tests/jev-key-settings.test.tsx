@@ -69,6 +69,40 @@ describe("Jev API key in app Settings", () => {
     ]);
   });
 
+  it("shows the official key page link only while no key is saved", async () => {
+    const t = await settings();
+    const link = () => document.querySelector<HTMLAnchorElement>("[data-jev-key-signup] a");
+    expect(link()?.getAttribute("href")).toBe("https://console.typesafe.ai/keys");
+    expect(link()?.textContent).toBe("https://console.typesafe.ai/keys");
+    expect(document.querySelector("[data-jev-key-signup]")?.textContent).toContain("Sign up or sign in, create an API key, paste it here, save it, then use Check connection.");
+    await enterKey(fixture);
+    await click(button("Save API key"));
+    expect(link()).toBeNull();
+    await click(button("Remove API key…"));
+    await click(button("Remove key"));
+    expect(link()?.getAttribute("href")).toBe("https://console.typesafe.ai/keys");
+    const language = document.getElementById("ui-language") as HTMLSelectElement;
+    await emit(() => {
+      language.value = "ko";
+      language.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(document.querySelector("[data-jev-key-signup]")?.textContent).toContain("아래 주소에서 가입하거나 로그인해");
+    expect(t.jevRequests).toEqual([]);
+  });
+
+  it("keeps the link off for locked and error key stores", async () => {
+    for (const device of ["locked", "denied", "unsupported", "error"] as const) {
+      const t = createFakeTransport();
+      t.override.deviceJevAction = async (input) => {
+        const { project_id, ...reply } = sampleJevReply("", input.kind);
+        return { ...reply, action: input.kind, ...(input.kind === "key-state" ? { key_state: { device, environment: false } } : {}) };
+      };
+      await settings(t);
+      expect(document.querySelector("[data-jev-key-signup]")).toBeNull();
+      await unmount();
+    }
+  });
+
   it("keeps the status missing when a success acknowledgment has no stored key", async () => {
     const t = await settings(keyStore(false));
     await enterKey(fixture);

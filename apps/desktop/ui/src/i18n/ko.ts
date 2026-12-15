@@ -1041,6 +1041,7 @@ export const ko = {
   "The API key was removed.": "API 키를 삭제했습니다.",
   "OAH could not confirm that the key was removed.": "키가 삭제되었는지 확인하지 못했습니다.",
   "Jev API key": "Jev API 키",
+  "Sign up or sign in, create an API key, paste it here, save it, then use Check connection.": "아래 주소에서 가입하거나 로그인해 API 키를 만든 뒤, 여기에 붙여 넣고 저장한 다음 '연결 확인'을 누르세요.",
   "Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.": "이 기기의 모든 OAH 프로젝트에 쓸 키 하나를 저장합니다. 각 프로젝트는 결과를 Jev로 보내기 전에 승인을 요청합니다.",
   "Reading the device key store…": "기기 키 저장소를 읽는 중…",
   "Key status unavailable": "키 상태를 알 수 없음",

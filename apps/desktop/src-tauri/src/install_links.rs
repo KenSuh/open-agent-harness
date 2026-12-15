@@ -13,6 +13,8 @@
 //!   on an STA-initialized worker thread off the WebView2 navigation callback on Windows). Because
 //!   navigation is cancelled immediately, OAH stays responsive and focused on the same view when the
 //!   user returns.
+//! - One fixed TypeSafe key page (`https://console.typesafe.ai/keys`, shown by Settings → Jev when no device key is saved)
+//!   takes the same exact-match handoff path as the catalog addresses.
 //! - Every other destination is rejected (`false`) without launching anything.
 
 use crate::commands::graph::Kind;
@@ -21,6 +23,9 @@ use oah_core::config::AgentId;
 use oah_core::net::trending::GitHubRepositoryName;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{Manager, Url};
+
+/// Official TypeSafe key page shown by Settings → Jev when no device key is saved (pinned from the TypeSafe quick start).
+const JEV_KEY_URL: &str = "https://console.typesafe.ai/keys";
 
 /// Witness that a parsed navigation URL matched one of `oah_core::agents::profile`'s seven canonical
 /// HTTPS install URLs. Its inner string is always the static catalog constant, never renderer bytes.
@@ -37,6 +42,7 @@ impl CanonicalInstallUrl {
         AgentId::ALL
             .into_iter()
             .map(|id| profile(id).install_url)
+            .chain(std::iter::once(JEV_KEY_URL))
             .find(|&canonical| canonical.starts_with("https://") && canonical == candidate)
             .map(Self)
     }
@@ -538,6 +544,35 @@ mod tests {
             assert!(!allow, "webview navigation must cancel for {raw:?}");
             assert_eq!(launched.len(), 1);
             assert_eq!(launched[0].as_str().as_bytes(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn jev_key_page_launches_only_its_exact_canonical_address_from_the_main_window() {
+        for is_windows in [false, true] {
+            let parsed = parse("https://CONSOLE.typesafe.ai:443/keys");
+            let (allow, launched) = run_handler(true, &parsed, None, is_windows);
+            assert!(!allow, "the key page must cancel in-app navigation");
+            assert_eq!(launched.len(), 1);
+            assert_eq!(launched[0].as_str(), "https://console.typesafe.ai/keys");
+            let (allow, launched) = run_handler(false, &parsed, None, is_windows);
+            assert!(
+                !allow && launched.is_empty(),
+                "non-main windows never launch"
+            );
+        }
+        for raw in [
+            "http://console.typesafe.ai/keys",
+            "https://console.typesafe.ai/keys/",
+            "https://console.typesafe.ai/keys?x=1",
+            "https://console.typesafe.ai/keys#a",
+            "https://console.typesafe.ai/",
+            "https://console.typesafe.ai.evil.example/keys",
+            "https://typesafe.ai/keys",
+            "https://user@console.typesafe.ai/keys",
+        ] {
+            let (allow, launched) = run_handler(true, &parse(raw), None, false);
+            assert!(!allow && launched.is_empty(), "{raw}");
         }
     }
 
