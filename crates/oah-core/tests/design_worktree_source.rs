@@ -455,8 +455,44 @@ fn replay_against_release() {
         ("design", "missing"),
         ("design", "incomplete"),
     ];
-    let before = inventory(dir.path());
-    let reader = WorktreeReader::new(&root, Some(WIKI)).unwrap();
+    assert_release_replay(&root, dir.path(), &queries);
+}
+
+#[test]
+#[ignore = "requires CPython 3.14 and OAH_DESIGN_REFERENCE pointing at public 1.7.14"]
+fn replay_listing_boundary_against_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    #[cfg(windows)]
+    assert!(root.is_absolute() && !root.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+
+    let mut files = vec![(format!("{REGISTRY}/short"), format!("{REGISTRY}/file"))];
+    for length in [255usize, 256, 259, 260] {
+        let at_length = |name| {
+            let prefix = format!("{REGISTRY}/{name}-𐐀'");
+            let units = root.join(&prefix).to_str().unwrap().encode_utf16().count();
+            let padding = length.checked_sub(units).expect("use a short TEMP path");
+            format!("{prefix}{}", "x".repeat(padding))
+        };
+        files.push((at_length("dir"), at_length("file")));
+    }
+
+    let mut queries = Vec::new();
+    for (folder, file) in &files {
+        write(root, &format!("{folder}/f"), b"entry");
+        write(root, file, b"file contents");
+        queries.extend([
+            ("list", folder.as_str()),
+            ("list", file.as_str()),
+            ("read", file.as_str()),
+        ]);
+    }
+    assert_release_replay(root, root, &queries);
+}
+
+fn assert_release_replay(root: &Path, fixture: &Path, queries: &[(&str, &str)]) {
+    let before = inventory(fixture);
+    let reader = WorktreeReader::new(root, Some(WIKI)).unwrap();
     let native: Vec<_> = queries
         .iter()
         .map(|&(op, arg)| {
@@ -465,7 +501,7 @@ fn replay_against_release() {
         })
         .collect();
     assert_eq!(
-        inventory(dir.path()),
+        inventory(fixture),
         before,
         "native reader modified the fixture"
     );
@@ -476,9 +512,9 @@ fn replay_against_release() {
         .args(["-I", "-S", "-B"])
         .arg(oracle)
         .arg(std::env::var_os("OAH_DESIGN_REFERENCE").expect("pinned 1.7.14 checkout"))
-        .arg(&root)
+        .arg(root)
         .arg(WIKI)
-        .arg(serde_json::to_string(queries.as_slice()).unwrap())
+        .arg(serde_json::to_string(queries).unwrap())
         .output()
         .expect("run the published WorktreeReader oracle");
     assert!(
@@ -492,7 +528,7 @@ fn replay_against_release() {
         assert_eq!(actual, expected, "{query:?}");
     }
     assert_eq!(
-        inventory(dir.path()),
+        inventory(fixture),
         before,
         "published reader modified the fixture"
     );

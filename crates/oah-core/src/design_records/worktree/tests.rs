@@ -131,7 +131,7 @@ fn a_persistent_guard_link_after_acquisition_is_refused() {
         let error = reader
             .acquire(query, false, |target| {
                 if list {
-                    assert_eq!(list_once(target)?.unwrap(), ["record"]);
+                    assert_eq!(reader.list_once(target)?.unwrap(), ["record"]);
                 } else {
                     let bytes = retry_read(target, || read_once(target, RECORD_LIMIT))?;
                     assert_eq!(bytes.unwrap(), b"old");
@@ -160,12 +160,20 @@ fn a_persistent_guard_link_after_acquisition_is_refused() {
 #[cfg(windows)]
 #[test]
 fn windows_long_path_policy_preserves_enabled_reads_and_lists() {
+    use std::os::windows::ffi::OsStrExt;
+
     let dir = tempfile::tempdir().unwrap();
     let folder = format!("{REGISTRY}/{}/{}", "x".repeat(150), "y".repeat(150));
     let page = format!("{folder}/page.md");
     let short = format!("{REGISTRY}/short");
     let absent = format!("{REGISTRY}/absent");
+    let prefix = dir.path().join(REGISTRY).join("d");
+    let boundary_padding = 256usize
+        .checked_sub(prefix.as_os_str().encode_wide().count())
+        .expect("use a short ordinary Windows TEMP path");
+    let boundary_folder = format!("{REGISTRY}/d{}", "x".repeat(boundary_padding));
     fs::create_dir_all(dir.path().join(&folder)).unwrap();
+    fs::create_dir_all(dir.path().join(&boundary_folder)).unwrap();
     fs::write(dir.path().join(&page), b"long").unwrap();
     fs::write(dir.path().join(&short), b"short").unwrap();
     let mut reader = WorktreeReader::new(dir.path(), Some(".oah")).unwrap();
@@ -186,15 +194,36 @@ fn windows_long_path_policy_preserves_enabled_reads_and_lists() {
             reader.list_names(&folder).unwrap(),
             enabled.then(|| vec!["page.md".into()])
         );
+        if enabled {
+            assert!(
+                reader
+                    .list_names(&boundary_folder)
+                    .unwrap()
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            let error = reader.list_names(&boundary_folder).unwrap_err();
+            assert_eq!(
+                (error.code(), error.exit_code()),
+                ("OAH_DESIGN_PATH_INVALID", 69)
+            );
+            assert!(error.message().contains(": [WinError 3] "), "{error}");
+        }
     }
 
-    let boundary = format!(r"C:\{}\{}x", "a".repeat(150), "𐐀".repeat(52));
-    assert!(!exceeds_legacy_path_limit(Path::new(&boundary), false).unwrap());
+    let last_listable = format!(r"C:\{}\{}x", "a".repeat(150), "𐐀".repeat(50));
+    let suffix_units = CPYTHON_SCANDIR_SUFFIX.len();
+    assert!(!exceeds_legacy_path_limit(Path::new(&last_listable), false, suffix_units).unwrap());
+    let too_long_to_list = format!("{last_listable}x");
+    assert!(exceeds_legacy_path_limit(Path::new(&too_long_to_list), false, suffix_units).unwrap());
+    let boundary = format!("{last_listable}xxxx");
+    assert!(!exceeds_legacy_path_limit(Path::new(&boundary), false, 0).unwrap());
     let over = format!("{boundary}x");
-    assert!(exceeds_legacy_path_limit(Path::new(&over), false).unwrap());
-    assert!(!exceeds_legacy_path_limit(Path::new(&over), true).unwrap());
+    assert!(exceeds_legacy_path_limit(Path::new(&over), false, 0).unwrap());
+    assert!(!exceeds_legacy_path_limit(Path::new(&over), true, suffix_units).unwrap());
     let verbatim = format!(r"\\?\{over}");
-    assert!(!exceeds_legacy_path_limit(Path::new(&verbatim), false).unwrap());
+    assert!(!exceeds_legacy_path_limit(Path::new(&verbatim), false, suffix_units).unwrap());
 }
 
 #[test]
