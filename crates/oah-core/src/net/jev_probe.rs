@@ -1,4 +1,8 @@
 use super::{Request, Row, Token};
+use serde::Serialize;
+use serde_json::json;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub(crate) const URL: &str = "https://api.typesafe.ai/v1/systemone";
@@ -27,6 +31,63 @@ const HEADERS: [(&str, &str); 5] = [
 ];
 
 pub(crate) fn request(token: &Token) -> Request {
+    official_post(token, PostBody(Cow::Borrowed(PAYLOAD.as_bytes())))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct PostBody(Cow<'static, [u8]>);
+
+impl PostBody {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct WikiJevDocument<'a> {
+    pub(crate) excerpt: &'a str,
+    pub(crate) topic: &'a str,
+}
+
+pub(crate) struct WikiJevBatch<'a>(&'a [WikiJevDocument<'a>]);
+
+impl<'a> WikiJevBatch<'a> {
+    pub(crate) fn new(documents: &'a [WikiJevDocument<'a>]) -> Option<Self> {
+        ((1..=12).contains(&documents.len())
+            && documents
+                .iter()
+                .all(|doc| doc.excerpt.chars().count() <= 800 && doc.topic.chars().count() <= 120))
+        .then_some(Self(documents))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+pub(crate) fn wiki_request(token: &Token, model: &str, batch: &WikiJevBatch<'_>) -> Request {
+    let questions: BTreeMap<_, _> = (0..batch.len())
+        .map(|index| {
+            (
+                format!("d{index}"),
+                json!({
+                    "type": "noul",
+                    "instructions": format!(
+                        "Does `documents[{index}].excerpt` provide clear evidence that \
+                         `documents[{index}].topic` is a topic of the document?"
+                    ),
+                }),
+            )
+        })
+        .collect();
+    let payload = json!({"model": model, "state": {"documents": batch.0}, "questions": questions});
+    official_post(
+        token,
+        PostBody(Cow::Owned(payload.to_string().into_bytes())),
+    )
+}
+
+fn official_post(token: &Token, body: PostBody) -> Request {
     Request {
         row: ROW,
         url: URL.into(),
@@ -36,17 +97,17 @@ pub(crate) fn request(token: &Token) -> Request {
             .collect(),
         limit: LIMIT,
         deadline: DEADLINE,
-        body: Some(PAYLOAD.as_bytes()),
+        body: Some(body),
     }
     .bearer(token)
 }
 
-pub(super) fn is_fixed_request(request: &Request) -> bool {
+pub(super) fn is_jev_request(request: &Request) -> bool {
     request.row == ROW
         && request.url == URL
         && request.limit == LIMIT
         && request.deadline == DEADLINE
-        && request.body == Some(PAYLOAD.as_bytes())
+        && request.body.is_some()
         && request.headers.len() == HEADERS.len() + 1
         && HEADERS
             .iter()
@@ -65,7 +126,7 @@ mod tests {
     use crate::net::{Client, NetError, RecordingTransport};
 
     #[test]
-    fn jev_probe_admits_only_the_fixed_post() {
+    fn jev_posts_require_the_official_destination_and_headers() {
         let fixed = request(&Token::new("fixture-key").unwrap());
         let mut wrong_host = fixed.clone();
         wrong_host.url = "https://elsewhere.invalid/v1/systemone".into();
@@ -75,8 +136,9 @@ mod tests {
         wrong_limit.limit += 1;
         let mut wrong_time = fixed.clone();
         wrong_time.deadline += Duration::from_secs(1);
-        let mut wrong_body = fixed.clone();
-        wrong_body.body = Some(b"{}");
+        let mut wrong_row = fixed.clone();
+        wrong_row.row = super::super::GITHUB_API;
+        wrong_row.url = "https://api.github.com/repos/example/wiki".into();
         let transport = RecordingTransport::new();
         let client = Client::new(&transport);
         for request in [
@@ -85,7 +147,7 @@ mod tests {
             wrong_path,
             wrong_limit,
             wrong_time,
-            wrong_body,
+            wrong_row,
             fixed.header("cookie", "fixture-other-key"),
         ] {
             assert!(matches!(

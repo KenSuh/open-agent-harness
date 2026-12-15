@@ -7,15 +7,142 @@ use self::destination::{Binding, Settings};
 use self::identity::Project;
 use self::policy::{POLICIES, Policy, ascii_json_digest, by_name};
 use self::record::Record;
-use super::{jev_auto, jev_device_keys::has_device_key, runner::RunnerError};
+use super::jev_device_keys::{has_device_key, read_probe_key};
+use super::jev_probe::{answer_fields, noul_probability};
+use super::{jev_auto, runner::RunnerError};
 use crate::Error;
 use crate::app::Ctx;
 use crate::dto::{
     JevApprovalScope as Scope, JevConsent, JevDestination, JevDestinationKind, JevInput, JevResult,
 };
+use crate::net::jev_probe::{self as wire, WikiJevBatch};
+use crate::net::{Client, Token};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
+
+pub(crate) use wire::WikiJevDocument;
+
+pub(crate) enum WikiJevInput<'a> {
+    Status,
+    Judge {
+        approved: bool,
+        documents: &'a [WikiJevDocument<'a>],
+    },
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WikiJevReply {
+    pub(crate) ok: bool,
+    pub(crate) status: WikiJevState,
+    pub(crate) supported: Vec<bool>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WikiJevState {
+    Ready,
+    Used,
+    Off,
+    Unavailable,
+}
+
+impl WikiJevReply {
+    pub(crate) fn state(status: WikiJevState) -> Self {
+        Self {
+            ok: true,
+            status,
+            supported: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn wiki_classification(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    input: WikiJevInput<'_>,
+) -> Result<WikiJevReply, Error> {
+    wiki_classification_with(ctx, root, input, || {
+        read_probe_key(ctx.env, ctx.cancel).ok().flatten()
+    })
+}
+
+fn wiki_classification_with(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    input: WikiJevInput<'_>,
+    device_key: impl FnOnce() -> Option<Token>,
+) -> Result<WikiJevReply, Error> {
+    use WikiJevState::{Off, Ready, Unavailable, Used};
+    ctx.cancel.check()?;
+    let batch = match input {
+        WikiJevInput::Status => None,
+        WikiJevInput::Judge {
+            approved,
+            documents,
+        } => {
+            let batch = WikiJevBatch::new(documents).ok_or(RunnerError::Request)?;
+            if !approved {
+                return Ok(WikiJevReply::state(Off));
+            }
+            Some(batch)
+        }
+    };
+    let unavailable = || WikiJevReply::state(Unavailable);
+    let Some(current) = checked_consent(ctx, root)? else {
+        return Ok(unavailable());
+    };
+    if matches!(current.consent, JevConsent::None | JevConsent::Disabled) {
+        return Ok(WikiJevReply::state(Off));
+    }
+    let Ok(target) = current.settings else {
+        return Ok(unavailable());
+    };
+    if !matches!(current.consent, JevConsent::Enabled) || !target.official {
+        return Ok(unavailable());
+    }
+    ctx.cancel.check()?;
+    let key = device_key();
+    ctx.cancel.check()?;
+    let Some(key) = key else {
+        return Ok(unavailable());
+    };
+    let Some(batch) = batch else {
+        return Ok(WikiJevReply::state(Ready));
+    };
+    let request = wire::wiki_request(&key, &target.binding.model, &batch);
+    drop(key);
+    let transport = ctx.session.transport();
+    ctx.cancel.check()?;
+    let reply = Client::new(transport.as_ref()).send(&request);
+    ctx.cancel.check()?;
+    let supported = reply
+        .ok()
+        .filter(|reply| (200..300).contains(&reply.status))
+        .and_then(|reply| wiki_support(&reply.body, batch.len()));
+    Ok(match supported {
+        Some(supported) => WikiJevReply {
+            supported,
+            ..WikiJevReply::state(Used)
+        },
+        None => unavailable(),
+    })
+}
+
+fn wiki_support(body: &[u8], count: usize) -> Option<Vec<bool>> {
+    let answers = answer_fields(body)?;
+    if answers.len() != count {
+        return None;
+    }
+    (0..count)
+        .map(|index| {
+            let answer = answers.get(&format!("d{index}"))?;
+            Some(noul_probability(answer, true)? >= 0.7)
+        })
+        .collect()
+}
 
 pub(crate) fn device_available(ctx: &Ctx<'_>) -> bool {
     has_device_key(ctx.env, ctx.cancel)
@@ -304,3 +431,6 @@ fn token(project: &Project, binding: &Binding, scopes: &[&Policy]) -> String {
     ]));
     format!("v1:{names}:{digest}")
 }
+
+#[cfg(test)]
+mod wiki_tests;

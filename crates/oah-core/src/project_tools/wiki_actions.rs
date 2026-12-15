@@ -31,11 +31,11 @@ use crate::config::{
 use crate::dto::{
     Empty, ProjectWikiDto, SignInDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
     WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
-    WikiImportDto, WikiImportJevAvailability, WikiImportReply, WikiImportReq, WikiImportRunDto,
-    WikiImportRunReq, WikiNoteDto, WikiNoteReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode,
-    WikiProblemDto, WikiSearchDto, WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto,
-    WikiSettingValue, WikiSettingsPlanDto, WikiSettingsResultDto, WikiSettingsState, WikiTargetDto,
-    WikiTargetState, WikiUpgradeDto, WorkflowProjectReq, rfc3339_utc,
+    WikiImportDto, WikiImportReply, WikiImportReq, WikiImportRunDto, WikiImportRunReq, WikiNoteDto,
+    WikiNoteReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto,
+    WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
+    WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
+    WorkflowProjectReq, rfc3339_utc,
 };
 use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
@@ -983,11 +983,7 @@ fn import_request(
         WikiImportReq::Scan { folder } => destination.scan(folder.as_deref())?,
         WikiImportReq::Options => WikiImportReply::Options {
             agents: wiki::import::automatic::agents(ctx)?,
-            jev: runner
-                .as_ref()
-                .map_or(WikiImportJevAvailability::Unavailable, |runner| {
-                    wiki::import::automatic::jev_availability(ctx, &scope.root, runner)
-                }),
+            jev: wiki::import::automatic::jev_availability(ctx, &scope.root, runner.as_ref())?,
         },
         WikiImportReq::Plan {
             folder,
@@ -1094,6 +1090,21 @@ pub fn run_project_wiki_import(
     req: WorkflowProjectReq<WikiImportRunReq>,
     runner: PathBuf,
 ) -> Result<WikiImportRunDto, Error> {
+    run_wiki_import(ctx, req, Some(super::runner::ProjectTools::new(runner)))
+}
+
+pub fn run_project_wiki_import_native(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportRunReq>,
+) -> Result<WikiImportRunDto, Error> {
+    run_wiki_import(ctx, req, None)
+}
+
+fn run_wiki_import(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportRunReq>,
+    runner: Option<super::runner::ProjectTools>,
+) -> Result<WikiImportRunDto, Error> {
     let (selection, scope) = open_scope(ctx, &req.project_id)?;
     let config = plan_tools_save(&scope.binding(), &[])?;
     let dir = configured_dir(&config);
@@ -1118,7 +1129,7 @@ pub fn run_project_wiki_import(
         },
         req.input,
         &today,
-        &super::runner::ProjectTools::new(runner),
+        runner.as_ref(),
         selected,
     )
 }
