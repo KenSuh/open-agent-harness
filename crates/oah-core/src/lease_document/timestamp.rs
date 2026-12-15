@@ -38,6 +38,38 @@ pub fn lease_expired(expires_at: &[u8], comparison_time: &[u8]) -> Result<bool, 
     Ok(expiry <= now)
 }
 
+pub(crate) fn utc_date(text: &str) -> Option<String> {
+    let instant = parse(text.as_bytes(), ParseMode::Compare)?;
+    let utc_day = instant.div_euclid(MICROS_PER_DAY);
+    let (year, month, day) = calendar_date(u32::try_from(utc_day).ok()?)?;
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+fn calendar_date(index: u32) -> Option<(u32, u32, u32)> {
+    if index >= days_before(10_000) {
+        return None;
+    }
+    let mut low = 1;
+    let mut high = 10_000;
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if days_before(middle) <= index {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut remaining = index - days_before(low);
+    let months = month_lengths(low);
+    for (month, length) in months.iter().enumerate().skip(1) {
+        if remaining < *length {
+            return Some((low, month as u32, remaining + 1));
+        }
+        remaining -= length;
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParseMode {
     Validate,

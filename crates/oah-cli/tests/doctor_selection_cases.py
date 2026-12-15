@@ -35,6 +35,29 @@ def model_cases(fixture):
     report, _ = stored.compare("stored unpooled model and unavailable explicit pool", 0)
     assert [row["model"] for row in report["model_notices"]] == ["codex-extra"]
     assert report["model_choices"][0]["tiers"]["low"]["error"].startswith("OAH_MODEL_UNRESOLVED:")
+    date_cases = [
+        ("year-forward", "2025-12-31T23:30:00-02:00", "2026-01-01"),
+        ("year-back", "2026-01-01T00:30:00+02:00", "2025-12-31"),
+        ("day-forward", "2026-03-01T00:15:00+01:00", "2026-02-28"),
+        ("fractional", "2026-03-01T00:15:00.125000Z", "2026-03-01"),
+        ("unicode-separator", "2026-03-01한00:15:00Z", "2026-03-01"),
+        ("naive", "2026-03-01T00:15:00", ""),
+        ("invalid", "not-a-date", ""),
+        ("trailing-garbage", "2026-03-01T00:15:00Zbad", ""),
+        ("invalid-date", "2026-02-29T00:15:00Z", ""),
+    ]
+    record(catalog, {"codex": dict(cli_version="fixture", source="fixture", checked_at=STAMP,
+                                  models=[model(name, ("low",)) for name, _, _ in date_cases])})
+    for name, stamp, _ in date_cases:
+        record(catalog, {"codex": dict(cli_version="fixture", source="fixture", checked_at=stamp,
+                                      models=[model(name, ("low",))])})
+        report, text = stored.compare(f"stored notice date {name}", 0)
+        assert report["model_notices"] == [{"code": "OAH_MODEL_NEW_UNPOOLED", "engine": "codex",
+            "model": name, "date": next(date for case, _, date in date_cases if case == name),
+            "message": report["model_notices"][0]["message"]}]
+        assert stamp not in json.dumps(report["model_notices"])
+        assert f"OAH_MODEL_NEW_UNPOOLED: the codex CLI lists {name}" in text
+        assert stamp not in text
     write(stored.cwd / ".oah/config.toml", pool_config + '[engines.codex.tiers.high]\nmodel = "codex-pinned"\n')
     record(catalog, {"codex": entry(model("codex-extra", ("low",)), model("codex-current", ("low",)))})
     report, _ = stored.compare("stored unpooled model, pool, pin and no usable scores", 0)
