@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::Coded;
+use crate::intent::io_description;
+#[cfg(windows)]
+use crate::intent::python_repr;
 
 use super::{
     DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseDocumentV1, LeaseExpiryError,
-    LeaseJournalError, LeaseStatusEntry, project_lease_status, read_lease_document,
-    read_lease_journal,
+    LeaseJournalError, LeaseStatusEntry, project_lease_status, read_document, read_lease_journal,
 };
 
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -32,6 +34,15 @@ impl LeaseSnapshot {
 pub struct LeaseSnapshotError {
     path: PathBuf,
     kind: SnapshotErrorKind,
+    document_reason: Option<String>,
+    io_stage: IoStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IoStage {
+    Metadata,
+    Open,
+    Read,
 }
 
 #[derive(Debug)]
@@ -48,6 +59,8 @@ impl LeaseSnapshotError {
         Self {
             path: path.to_path_buf(),
             kind,
+            document_reason: None,
+            io_stage: IoStage::Metadata,
         }
     }
 
@@ -73,7 +86,7 @@ impl LeaseSnapshotError {
             }
         }
         let path = self.path.display();
-        let reason = match self.kind {
+        let reason = match &self.kind {
             SnapshotErrorKind::Document(LeaseDocumentError::Record { .. }) => {
                 return format!(
                     "{}: {path} holds a malformed lease record; repair the record before running the command again",
@@ -84,10 +97,34 @@ impl LeaseSnapshotError {
             SnapshotErrorKind::Document(LeaseDocumentError::Version) => {
                 "not a version-1 lease list"
             }
+            SnapshotErrorKind::Document(_) if self.document_reason.is_some() => {
+                self.document_reason.as_deref().unwrap()
+            }
+            SnapshotErrorKind::Io(error) => {
+                let detail = status_io_description(error, &self.path, self.io_stage);
+                return format!(
+                    "{}: cannot access {path}: {detail}. Check permissions and free disk space, then retry.",
+                    self.code()
+                );
+            }
             _ => return self.to_string(),
         };
         format!("{}: {}", self.code(), unreadable_lease(&self.path, reason))
     }
+}
+
+fn status_io_description(error: &io::Error, path: &Path, stage: IoStage) -> String {
+    #[cfg(windows)]
+    if stage == IoStage::Open && retryable_permission(error) {
+        return format!(
+            "[Errno 13] Permission denied: {}",
+            python_repr(&path.to_string_lossy())
+        );
+    }
+
+    let filename =
+        (stage != IoStage::Read || error.kind() == io::ErrorKind::IsADirectory).then_some(path);
+    io_description(error, filename)
 }
 
 fn unreadable_lease(path: &Path, reason: &str) -> String {
@@ -279,8 +316,11 @@ fn validate_document<'a>(
     path: &Path,
     raw: Option<&'a [u8]>,
 ) -> Result<LeaseDocumentV1<'a>, LeaseSnapshotError> {
-    read_lease_document(raw)
-        .map_err(|error| LeaseSnapshotError::at(path, SnapshotErrorKind::Document(error)))
+    read_document(raw).map_err(|error| {
+        let mut snapshot = LeaseSnapshotError::at(path, SnapshotErrorKind::Document(error.kind));
+        snapshot.document_reason = error.reason;
+        snapshot
+    })
 }
 
 fn check_journal(
@@ -332,16 +372,24 @@ fn read_bounded_with<R: Read>(
         Err(error) => return Err(at_path(SnapshotErrorKind::Io(error))),
     }
 
+    let mut stage = IoStage::Open;
     let read = retry_permission(RETRY_FOR, || {
+        stage = IoStage::Open;
+        let file = open()?;
+        stage = IoStage::Read;
         let mut bytes = Vec::new();
-        open()?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         Ok(bytes)
     });
     match read {
         Ok(bytes) if bytes.len() > limit => Err(at_path(SnapshotErrorKind::TooLarge { limit })),
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(at_path(SnapshotErrorKind::Io(error))),
+        Err(error) => {
+            let mut error = at_path(SnapshotErrorKind::Io(error));
+            error.io_stage = stage;
+            Err(error)
+        }
     }
 }
 

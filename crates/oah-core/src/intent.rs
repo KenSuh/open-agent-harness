@@ -28,6 +28,7 @@ mod binding;
 mod source;
 
 pub(crate) use binding::{Binding, explain_binding};
+pub(crate) use source::io_description;
 pub(crate) use source::read_source;
 
 pub const BEGIN: &str = "<!-- OAH_INTENT:BEGIN -->";
@@ -452,6 +453,12 @@ pub(crate) fn python_repr(text: &str) -> String {
     };
     let mut repr = String::with_capacity(text.len() + 2);
     repr.push(quote);
+    push_python_repr(&mut repr, text, quote);
+    repr.push(quote);
+    repr
+}
+
+pub(crate) fn push_python_repr(repr: &mut String, text: &str, quote: char) {
     for c in text.chars() {
         match c {
             '\n' => repr.push_str("\\n"),
@@ -473,8 +480,6 @@ pub(crate) fn python_repr(text: &str) -> String {
             }
         }
     }
-    repr.push(quote);
-    repr
 }
 
 fn python_printable(c: char) -> bool {

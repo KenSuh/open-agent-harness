@@ -119,6 +119,21 @@ impl std::error::Error for LeaseDocumentError {}
 
 /// Pass `None` for absent state. A present document must be a valid version-1 lease list.
 pub fn read_lease_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, LeaseDocumentError> {
+    read_document(raw).map_err(|error| error.kind)
+}
+
+struct DocumentReadError {
+    kind: LeaseDocumentError,
+    reason: Option<String>,
+}
+
+impl From<LeaseDocumentError> for DocumentReadError {
+    fn from(kind: LeaseDocumentError) -> Self {
+        Self { kind, reason: None }
+    }
+}
+
+fn read_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, DocumentReadError> {
     use LeaseDocumentError as Error;
 
     let Some(bytes) = raw else {
@@ -129,25 +144,31 @@ pub fn read_lease_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, Le
         });
     };
     if bytes.len() > DOCUMENT_LIMIT {
-        return Err(Error::TooLarge { bytes: bytes.len() });
+        return Err(Error::TooLarge { bytes: bytes.len() }.into());
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
-    let outer = json::object(text).map_err(|_| Error::Envelope)?;
+    let envelope = |reason| DocumentReadError {
+        kind: Error::Envelope,
+        reason: Some(reason),
+    };
+    let outer = json::object(text).map_err(|error| envelope(error.reason(text, 0)))?;
     let mut lease_members = outer
         .members
         .iter()
         .filter(|member| member.name.as_ref() == b"leases");
-    let leases = lease_members.next().ok_or(Error::Envelope)?;
-    if lease_members.next().is_some() {
-        return Err(Error::Envelope);
-    }
+    let leases = lease_members
+        .next()
+        .filter(|_| lease_members.next().is_none())
+        .ok_or_else(|| envelope("there must be exactly one leases member".into()))?;
     let start = leases.value.span.start;
-    let elements = json::array(&text[leases.value.span.clone()]).map_err(|_| Error::Envelope)?;
+    let elements = json::array(&text[leases.value.span.clone()])
+        .and_then(|elements| elements.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| envelope(error.reason(text, start)))?;
     let mut records = Vec::new();
     for relative in elements {
-        let relative = relative.map_err(|_| Error::Envelope)?;
         let span = (start + relative.start)..(start + relative.end);
-        let mut core = json::object(&text[span.clone()]).map_err(|_| Error::Envelope)?;
+        let mut core = json::object(&text[span.clone()])
+            .map_err(|error| envelope(error.reason(text, span.start)))?;
         let mut design = Vec::new();
         core.members.retain(|member| {
             if member.name.as_ref() == b"design" {
@@ -170,10 +191,17 @@ pub fn read_lease_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, Le
             .iter()
             .any(|(_, core, _)| !json::strict_members(core, None))
     {
-        return Err(Error::CoreJson);
+        let masked = mask_design_for_diagnostic(text, records.iter().map(|(span, _, _)| span));
+        return Err(DocumentReadError {
+            kind: Error::CoreJson,
+            reason: json::core_decode_reason(&masked).map(|reason| {
+                let prefix: String = reason.chars().take(120).collect();
+                format!("its core does not decode: {prefix}")
+            }),
+        });
     }
     if !validation::version_is(outer.get("version"), 1) {
-        return Err(Error::Version);
+        return Err(Error::Version.into());
     }
 
     let records = records
@@ -193,13 +221,13 @@ pub fn read_lease_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, Le
                 design: design_field(core.text, start, &design),
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let mut tasks = HashSet::new();
     if records
         .iter()
         .any(|record| !tasks.insert(record.task.as_ref()))
     {
-        return Err(Error::DuplicateTask);
+        return Err(Error::DuplicateTask.into());
     }
     let sha256 = Some(Fingerprint::of(bytes).to_hex());
     Ok(LeaseDocumentV1 {
@@ -207,6 +235,41 @@ pub fn read_lease_document(raw: Option<&[u8]>) -> Result<LeaseDocumentV1<'_>, Le
         sha256,
         records,
     })
+}
+
+fn mask_design_for_diagnostic<'a>(
+    text: &str,
+    spans: impl Iterator<Item = &'a Range<usize>>,
+) -> String {
+    use std::fmt::Write;
+
+    let mut masked = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for span in spans {
+        let record = json::object(&text[span.clone()]).expect("already scanned lease object");
+        let mut used: HashSet<_> = record
+            .members
+            .iter()
+            .map(|member| member.name.clone())
+            .collect();
+        for (index, member) in record
+            .members
+            .iter()
+            .filter(|member| member.name == b"design".as_slice())
+            .enumerate()
+        {
+            let mut placeholder = format!("design#{index}");
+            while used.contains(placeholder.as_bytes()) {
+                placeholder.push('#');
+            }
+            masked.push_str(&text[cursor..span.start + member.key_start]);
+            write!(masked, "\"{placeholder}\": null").unwrap();
+            used.insert(placeholder.into_bytes().into());
+            cursor = span.start + member.value.span.end;
+        }
+    }
+    masked.push_str(&text[cursor..]);
+    masked
 }
 
 fn core_member(member: Member<'_>, start: usize) -> CoreMember<'_> {

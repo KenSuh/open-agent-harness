@@ -1,4 +1,6 @@
 import argparse
+from contextlib import contextmanager
+import errno
 import hashlib
 import io
 import json
@@ -43,17 +45,47 @@ def checked(argv, **kwargs):
     return result["stdout"]
 
 
-def inventory(root):
+def inventory(root, unreadable=None):
     def entry(path):
         found = path.lstat()
         digest = None
-        if stat.S_ISREG(found.st_mode):
+        if stat.S_ISREG(found.st_mode) and path != unreadable:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if stat.S_ISLNK(found.st_mode):
             digest = os.readlink(path)
         return found.st_mode, found.st_ino, found.st_mtime_ns, digest
 
     return {path.relative_to(root): entry(path) for path in (root, *root.rglob("*"))}
+
+
+@contextmanager
+def refuse_read(path):
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(0)
+        try:
+            yield
+        finally:
+            path.chmod(mode)
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    open_file.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    handle = open_file(str(path), 0x80000000, 0, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        assert close(handle)
 
 
 def write_json(path, value):
@@ -104,17 +136,17 @@ def run_fixtures(root, source, native):
 
     cases = []
 
-    def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None, no_git=False):
+    def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None, no_git=False, unreadable=None):
         child_env = dict(env)
         if override is not None:
             child_env["OAH_STATE_DIR"] = override
         if no_git:
             child_env["PATH"] = str(home)
         modes = {}
-        before = inventory(fixtures)
+        before = inventory(fixtures, unreadable)
         for mode, args in (("text", []), ("json", ["--json"])):
             result = capture([*oah, "status", *args], cwd=cwd, env=child_env)
-            assert inventory(fixtures) == before, (name, mode, "status changed fixture paths, metadata or bytes")
+            assert inventory(fixtures, unreadable) == before, (name, mode, "status changed fixture paths, metadata or bytes")
             assert result["code"] == code, (name, mode, result)
             if diagnostic is None:
                 assert result["stderr"] == "", (name, mode, result)
@@ -124,7 +156,7 @@ def run_fixtures(root, source, native):
                 handed_off = capture([str(native), "status", *args], cwd=cwd,
                                      env=dict(child_env, OPEN_AGENT_HARNESS_PYTHON=str(interpreter)))
                 assert handed_off == result, (name, mode, result, handed_off)
-                assert inventory(fixtures) == before, (name, mode, "native entry point changed fixture state")
+                assert inventory(fixtures, unreadable) == before, (name, mode, "native entry point changed fixture state")
             modes[mode] = result
         designs = []
         if code == 0:
@@ -163,6 +195,9 @@ def run_fixtures(root, source, native):
     observe("relative-override", nested, "override", relative, rows=[("relative", False, "unbound", "unbound")])
     absent_override = fixtures / "no state here"
     observe("absent-absolute-override", other, str(absent_override), absent_override)
+    empty = fixtures / "empty state directory"
+    empty.mkdir()
+    observe("missing-input-files", repo, str(empty), empty)
     observe("outside-git-before-override", home, str(common), None, code=69,
             diagnostic=f"OAH_NOT_A_REPO: {home} is not inside a git repository")
     bare = fixtures / "bare.git"
@@ -189,6 +224,38 @@ def run_fixtures(root, source, native):
     observe("malformed-journal-before-record", repo, str(broken), broken, code=69,
             diagnostic=f"OAH_STATE_CORRUPT: {broken / 'transaction.json'} is a malformed lease transaction")
 
+    def storage_io(path, number):
+        return (f"OAH_STATE_IO: cannot access {path}: [Errno {number}] {os.strerror(number)}: {str(path)!r}. "
+                "Check permissions and free disk space, then retry.")
+
+    directory_errno = errno.EACCES if os.name == "nt" else errno.EISDIR
+    bad_io = nested / "owner's café state"
+    bad_io.mkdir()
+    (bad_io / "leases.json").mkdir()
+    spelling = f"./{bad_io.name}/./"
+    observe("directory-in-place-of-lease", nested, spelling, bad_io, code=69,
+            diagnostic=storage_io(Path(spelling) / "leases.json", directory_errno))
+    journal_io = fixtures / "journal directory before invalid lease"
+    (journal_io / "transaction.json").mkdir(parents=True)
+    (journal_io / "leases.json").write_bytes(b"{")
+    observe("directory-in-place-of-journal", repo, str(journal_io), journal_io, code=69,
+            diagnostic=storage_io(journal_io / "transaction.json", directory_errno))
+    file_override = nested / "state file"
+    file_override.write_bytes(b"")
+    if os.name == "nt":
+        observe("file-in-place-of-state-dir", nested, file_override.name, file_override)
+    else:
+        observe("file-in-place-of-state-dir", nested, file_override.name, file_override, code=69,
+                diagnostic=storage_io(Path(file_override.name) / "transaction.json", errno.ENOTDIR))
+    denied = fixtures / "unreadable state"
+    leases(denied)
+    denied_file = denied / "leases.json"
+    before = inventory(fixtures)
+    with refuse_read(denied_file):
+        observe("unreadable-file", repo, str(denied), denied, code=69,
+                diagnostic=storage_io(denied_file, errno.EACCES), unreadable=denied_file)
+    assert inventory(fixtures) == before, "unreadable-file fixture changed after restoring access"
+
     def malformed(path):
         return (f"OAH_STATE_CORRUPT: {path / 'leases.json'} holds a malformed lease record; "
                 "repair the record before running the command again")
@@ -208,11 +275,43 @@ def run_fixtures(root, source, native):
         ):
             observe(name, nested, override, state, code=69, diagnostic=malformed(Path(override)))
     duplicate = record("same", repo)
+    duplicate_key = '{"version":1,"leases":[' + json.dumps(duplicate)[:-1] + ',"n\\u006fte":""}]}'
+    nested_syntax = '{"version":1,\n"leases":[{"design":{"masked":"longer data"}, "café":[0,]}]}'
+    masked_syntax = nested_syntax.replace('"design":{"masked":"longer data"}', '"design#0": null')
+
+    def decode_error(raw):
+        try:
+            json.loads(raw)
+        except ValueError as error:
+            return str(error)
+        raise AssertionError("malformed fixture unexpectedly decoded")
+
+    bad_key = r'"\uX123"'
+    excess_digits = '{"version":1,"leases":[],"x":' + ('1' * 4301) + '}'
     for name, raw, reason in (
         ("duplicate-tasks", json.dumps(dict(version=1, leases=[duplicate, duplicate])).encode(),
          "two leases name the same task"),
         ("wrong-version-before-record", b'{"version":2,"leases":[{}]}', "not a version-1 lease list"),
         ("invalid-utf8", b"\xff", "not UTF-8"),
+        ("trailing-object-comma", b'{"version":1,"leases":[],}', "an object key was expected"),
+        ("lease-record-trailing-comma", b'{"version":1,"leases":[{"note":"x",}]}', "an object key was expected"),
+        ("trailing-array-comma", b'{"version":1,"leases":[{},]}', "unbalanced brackets"),
+        ("missing-colon", b'{"version" 1,"leases":[]}', "a ':' was expected"),
+        ("missing-leases", b'{"version":1}', "there must be exactly one leases member"),
+        ("duplicate-leases", b'{"version":1,"leases":[],"leas\\u0065s":[]}', "there must be exactly one leases member"),
+        ("non-array-leases", b'{"version":1,"leases":{}}', "an array was expected"),
+        ("non-object-entry", b'{"version":1,"leases":[true]}', "an object was expected"),
+        ("array-error-before-record", b'{"version":1,"leases":[true,]}', "unbalanced brackets"),
+        ("unreadable-key", ('{"version":1,"leases":[{' + bad_key + ':0}]}').encode(),
+         f"an unreadable key ({decode_error(bad_key)})"),
+        ("unexpected-character", '{"café":?,"leases":[]}'.encode(), "an unexpected character at offset 8"),
+        ("duplicate-core-note", duplicate_key.encode(), "its core does not decode: duplicate key 'note'"),
+        ("nested-before-outer-duplicate", b'{"version":1,"version":1,"leases":[{"x":{"y":0,"y":1}}]}',
+         "its core does not decode: duplicate key 'y'"),
+        ("surrogate-duplicate", br'{"version":1,"leases":[{"\ud800":1,"\uD800":2}]}',
+         r"its core does not decode: duplicate key '\ud800'"),
+        ("masked-core-syntax", nested_syntax.encode(), f"its core does not decode: {decode_error(masked_syntax)}"),
+        ("core-integer-limit", excess_digits.encode(), f"its core does not decode: {decode_error(excess_digits)[:120]}"),
     ):
         state = fixtures / name
         state.mkdir()
@@ -276,7 +375,7 @@ def run_fixtures(root, source, native):
     invalid = fixtures / "invalid design"
     leases(invalid, dict(bound, design=None))
     observe("invalid-design", design_repo, str(invalid), invalid, rows=[("follow", False, "current", "invalid")])
-    return fixtures, cases
+    return fixtures, cases, denied_file
 
 
 DESIGN_SETUP = """
@@ -320,7 +419,7 @@ def main():
             tar.extractall(source, filter="data")
         assert hashlib.sha256((source / "src/oah/lease_cli.py").read_bytes()).digest() == hashlib.sha256(
             subprocess.check_output([*git, "show", f"{RELEASE}:src/oah/lease_cli.py"])).digest()
-        fixtures, cases = run_fixtures(root, source, args.native.resolve() if args.native else None)
+        fixtures, cases, denied_file = run_fixtures(root, source, args.native.resolve() if args.native else None)
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, version="oah 1.7.14",
                         file_effects="no paths, bytes, modes, inodes or mtimes changed during status", cases=cases)
         if args.output:
@@ -333,8 +432,11 @@ def main():
             before = inventory(fixtures)
             cases_path = root / "cases.json"
             write_json(cases_path, artifact)
-            subprocess.run([str(args.probe.resolve()), "--exact", "compare_pinned_status_projection", "--ignored",
-                            "--nocapture"], check=True, env=dict(os.environ, OAH_STATUS_CASES=str(cases_path)))
+            with refuse_read(denied_file):
+                restricted = inventory(fixtures, denied_file)
+                subprocess.run([str(args.probe.resolve()), "--exact", "compare_pinned_status_projection", "--ignored",
+                                "--nocapture"], check=True, env=dict(os.environ, OAH_STATUS_CASES=str(cases_path)))
+                assert inventory(fixtures, denied_file) == restricted, "the native read changed restricted state"
             assert inventory(fixtures) == before, "the Rust projection changed fixture paths, metadata or bytes"
             print("native status projection left fixture inventory unchanged", flush=True)
 

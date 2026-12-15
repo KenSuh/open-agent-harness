@@ -7,8 +7,31 @@ use serde::de::Visitor;
 use serde_json::value::RawValue;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+mod diagnostic;
+pub(super) use diagnostic::core_decode_reason;
+
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Unreadable;
+pub(super) enum Unreadable {
+    Expected(&'static str),
+    UnexpectedCharacter(usize),
+    KeyEncoding { start: usize, end: usize },
+}
+
+impl Unreadable {
+    pub(super) fn reason(self, text: &str, offset: usize) -> String {
+        match self {
+            Self::Expected(reason) => reason.into(),
+            Self::UnexpectedCharacter(index) => {
+                let index = text[..offset + index].chars().count();
+                format!("an unexpected character at offset {index}")
+            }
+            Self::KeyEncoding { start, end } => {
+                let key = &text[offset + start..offset + end];
+                format!("an unreadable key ({})", diagnostic::unreadable_string(key))
+            }
+        }
+    }
+}
 
 pub(super) struct ValueSpan {
     pub span: Range<usize>,
@@ -92,13 +115,18 @@ impl<'a> Lexer<'a> {
         false
     }
 
-    fn expect(&mut self, byte: u8) -> Result<(), Unreadable> {
-        self.take(byte).then_some(()).ok_or(Unreadable)
+    fn expect(&mut self, byte: u8, reason: &'static str) -> Result<(), Unreadable> {
+        self.take(byte)
+            .then_some(())
+            .ok_or(Unreadable::Expected(reason))
     }
 
     fn finish(&mut self) -> Result<(), Unreadable> {
         self.skip_space();
-        self.peek().is_none().then_some(()).ok_or(Unreadable)
+        self.peek()
+            .is_none()
+            .then_some(())
+            .ok_or(Unreadable::Expected("text after the document"))
     }
 
     fn string_end(&mut self) -> Result<(), Unreadable> {
@@ -108,11 +136,13 @@ impl<'a> Lexer<'a> {
             match byte {
                 b'"' => return Ok(()),
                 b'\\' => self.position += 1,
-                0..=0x1f => return Err(Unreadable),
+                0..=0x1f => {
+                    return Err(Unreadable::Expected("a control character inside a string"));
+                }
                 _ => {}
             }
         }
-        Err(Unreadable)
+        Err(Unreadable::Expected("an unterminated string"))
     }
 
     fn digit_width(&self) -> Option<usize> {
@@ -150,7 +180,10 @@ impl<'a> Lexer<'a> {
         let mut depth = 0;
         let mut digits = 0;
         loop {
-            match self.peek().ok_or(Unreadable)? {
+            match self
+                .peek()
+                .ok_or(Unreadable::Expected("the document ends inside a value"))?
+            {
                 b'"' => self.string_end()?,
                 open @ (b'{' | b'[') => {
                     self.brackets.push(if open == b'{' { b'}' } else { b']' });
@@ -159,7 +192,7 @@ impl<'a> Lexer<'a> {
                 }
                 close @ (b'}' | b']') => {
                     if self.brackets.pop() != Some(close) {
-                        return Err(Unreadable);
+                        return Err(Unreadable::Expected("unbalanced brackets"));
                     }
                     self.position += 1;
                 }
@@ -172,7 +205,7 @@ impl<'a> Lexer<'a> {
                 byte if byte == b'-' || self.digit_width().is_some() => {
                     digits = digits.max(self.number_end());
                 }
-                _ => return Err(Unreadable),
+                _ => return Err(Unreadable::UnexpectedCharacter(self.position)),
             }
             if self.brackets.is_empty() {
                 return Ok(ValueSpan {
@@ -185,7 +218,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn object(&mut self) -> Result<Vec<Member<'a>>, Unreadable> {
-        self.expect(b'{')?;
+        self.expect(b'{', "an object was expected")?;
         let mut members = Vec::new();
         if self.take(b'}') {
             return Ok(members);
@@ -193,11 +226,15 @@ impl<'a> Lexer<'a> {
         loop {
             let key_start = self.position;
             if self.peek() != Some(b'"') {
-                return Err(Unreadable);
+                return Err(Unreadable::Expected("an object key was expected"));
             }
             self.string_end()?;
-            let name = string(&self.text[key_start..self.position]).ok_or(Unreadable)?;
-            self.expect(b':')?;
+            let name =
+                string(&self.text[key_start..self.position]).ok_or(Unreadable::KeyEncoding {
+                    start: key_start,
+                    end: self.position,
+                })?;
+            self.expect(b':', "a ':' was expected")?;
             let value = self.value()?;
             members.push(Member {
                 name,
@@ -207,7 +244,7 @@ impl<'a> Lexer<'a> {
             if self.take(b'}') {
                 return Ok(members);
             }
-            self.expect(b',')?;
+            self.expect(b',', "',' or '}' was expected")?;
             self.skip_space();
         }
     }
@@ -217,7 +254,7 @@ pub(super) fn array(
     text: &str,
 ) -> Result<impl Iterator<Item = Result<Range<usize>, Unreadable>> + '_, Unreadable> {
     let mut lexer = Lexer::new(text);
-    lexer.expect(b'[')?;
+    lexer.expect(b'[', "an array was expected")?;
     let mut next = if lexer.take(b']') {
         lexer.finish()?;
         None
@@ -230,7 +267,7 @@ pub(super) fn array(
             if lexer.take(b']') {
                 lexer.finish()?;
             } else {
-                lexer.expect(b',')?;
+                lexer.expect(b',', "',' or ']' was expected")?;
                 next = Some(lexer);
             }
             Ok(value.span)
