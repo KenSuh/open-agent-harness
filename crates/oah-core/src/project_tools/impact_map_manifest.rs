@@ -24,6 +24,7 @@ pub mod default_branch;
 pub(crate) mod desktop;
 mod git;
 mod ledger;
+pub mod live_query;
 mod revision;
 pub use revision::{RevisionMap, RevisionMapInfo, resolve_rev, snapshot};
 mod settings;

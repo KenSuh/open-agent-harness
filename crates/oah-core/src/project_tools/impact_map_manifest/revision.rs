@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -82,38 +82,23 @@ pub(super) fn build_snapshot(
     let head = reader.resolve(rev)?;
     let raw_history = reader.history(&head, settings)?;
     let history = history(&raw_history, &head, gate)?;
-    let tree = reader.tree(&head, settings)?;
+    let tree = reader.tree(&head, settings.timeout)?;
     let (files, excluded_paths) = tree_files(&tree, head.len(), gate)?;
-    let mut request = String::with_capacity(files.len() * (head.len() + 1));
-    for oid in files.values() {
-        gate.remaining()?;
-        request.push_str(oid);
-        request.push('\n');
-    }
-    let blobs = reader.blobs(request.as_bytes(), settings)?;
-    let mut batch = blobs.as_slice();
     let mut data = Data::new(settings)?;
-    let format = if head.len() == 40 { "sha1" } else { "sha256" };
-    for (&path, &oid) in &files {
-        budget.visit(1)?;
-        let bytes = take_blob(&mut batch, oid)?;
-        budget.remaining_bytes = budget
-            .remaining_bytes
-            .checked_sub(bytes.len())
-            .ok_or(Error::Limit)?;
-        if git_blob_oid(bytes, format).as_deref() != Some(oid) {
-            return Err(Error::GitOutput);
-        }
-        data.add(
-            path,
-            bytes,
-            !path.contains('\n') && data.db_paths.is_match(path),
-        )?;
-    }
-    if !batch.is_empty() {
-        return Err(Error::GitOutput);
-    }
-    drop(blobs);
+    visit_blobs(
+        reader,
+        &head,
+        &files,
+        settings.timeout,
+        &mut budget,
+        |path, bytes| {
+            data.add(
+                path,
+                bytes,
+                !path.contains('\n') && data.db_paths.is_match(path),
+            )
+        },
+    )?;
     let data =
         Value::Object(data.finish(gate, &excluded_paths, history, None, &BTreeSet::new())?);
     let sql_unparsed = data["db"]["unparsed"]
@@ -155,7 +140,11 @@ fn check_revision(rev: &str) -> Result<(), Error> {
 
 type TreeFiles<'a> = (BTreeMap<&'a str, &'a str>, BTreeSet<String>);
 
-fn tree_files<'a>(raw: &'a [u8], width: usize, gate: &Gate<'_>) -> Result<TreeFiles<'a>, Error> {
+pub(super) fn tree_files<'a>(
+    raw: &'a [u8],
+    width: usize,
+    gate: &Gate<'_>,
+) -> Result<TreeFiles<'a>, Error> {
     let mut files = BTreeMap::new();
     let mut excluded = BTreeSet::new();
     let mut previous = None;
@@ -181,6 +170,41 @@ fn tree_files<'a>(raw: &'a [u8], width: usize, gate: &Gate<'_>) -> Result<TreeFi
         }
     }
     Ok((files, excluded))
+}
+
+pub(super) fn visit_blobs<'a>(
+    reader: &git::Committed<'_>,
+    head: &str,
+    files: &BTreeMap<&'a str, &str>,
+    timeout: Duration,
+    budget: &mut Budget<'_>,
+    mut visit: impl FnMut(&'a str, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut request = String::with_capacity(files.len() * (head.len() + 1));
+    for oid in files.values() {
+        budget.gate.remaining()?;
+        request.push_str(oid);
+        request.push('\n');
+    }
+    let blobs = reader.blobs(request.as_bytes(), timeout)?;
+    let mut batch = blobs.as_slice();
+    let format = if head.len() == 40 { "sha1" } else { "sha256" };
+    for (&path, &oid) in files {
+        budget.visit(1)?;
+        let bytes = take_blob(&mut batch, oid)?;
+        budget.remaining_bytes = budget
+            .remaining_bytes
+            .checked_sub(bytes.len())
+            .ok_or(Error::Limit)?;
+        if git_blob_oid(bytes, format).as_deref() != Some(oid) {
+            return Err(Error::GitOutput);
+        }
+        visit(path, bytes)?;
+    }
+    if !batch.is_empty() {
+        return Err(Error::GitOutput);
+    }
+    Ok(())
 }
 
 fn take_blob<'a>(batch: &mut &'a [u8], oid: &str) -> Result<&'a [u8], Error> {
