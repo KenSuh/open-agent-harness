@@ -155,7 +155,7 @@ pub struct InstalledSet {
     pub issues: Vec<String>,
 }
 
-fn casefold(text: &str) -> String {
+pub(super) fn casefold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     for c in text.chars() {
         // caseless includes Unicode 16 additions. CPython 3.11 leaves Unicode 14 unassigned scalars alone.

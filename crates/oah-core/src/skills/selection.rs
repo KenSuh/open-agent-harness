@@ -1,4 +1,4 @@
-//! Pure metadata rules from Python `oah.skillsel` at `a02ace8a61a8` (package version 1.7.14).
+//! Read-only explicit-root selection from Python `oah.skillsel` at `a02ace8a61a8` (version 1.7.14).
 //!
 //! Scope paths follow CPython 3.11 `PurePosixPath` suffix rules after treating backslashes as slashes.
 //! CPython 3.14 differs on trailing dots and names such as `..env`.
@@ -10,17 +10,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{SourceValue, Value};
 
+mod select;
+pub use select::{SelectedSkill, Selection, Unavailable, select};
+
 /// Returns sorted unique file kinds and the original folder entries in input order.
 /// If suffixes collide after lowercasing, the last table entry wins.
 pub fn file_kinds<'scope, 'kind>(
     scope_paths: &[&'scope str],
     table: &[(&str, &'kind str)],
 ) -> (Vec<&'kind str>, Vec<&'scope str>) {
-    let mut lowered = BTreeMap::new();
-    for &(suffix, kind) in table {
-        lowered.insert(suffix.to_lowercase(), kind);
-    }
+    scope_kinds(scope_paths, &lowered_file_kinds(table))
+}
 
+fn lowered_file_kinds<'kind>(table: &[(&str, &'kind str)]) -> BTreeMap<String, &'kind str> {
+    table
+        .iter()
+        .map(|&(suffix, kind)| (suffix.to_lowercase(), kind))
+        .collect()
+}
+
+fn scope_kinds<'scope, 'kind>(
+    scope_paths: &[&'scope str],
+    lowered: &BTreeMap<String, &'kind str>,
+) -> (Vec<&'kind str>, Vec<&'scope str>) {
     let mut kinds = BTreeSet::new();
     let mut folders = Vec::new();
     for &entry in scope_paths {
@@ -40,6 +52,10 @@ fn posix_suffix(entry: &str) -> Option<&str> {
     let name = entry
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty() && *part != ".")?;
+    basename_suffix(name)
+}
+
+fn basename_suffix(name: &str) -> Option<&str> {
     let dot = name.rfind('.')?;
     (dot > 0 && dot + 1 < name.len()).then_some(&name[dot..])
 }
