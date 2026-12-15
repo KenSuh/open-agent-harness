@@ -1,5 +1,7 @@
 use super::Shell;
-use crate::{MAIN_WINDOW, bundled};
+use crate::MAIN_WINDOW;
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::bundled;
 use oah_core::ErrorDto;
 use oah_core::app::{
     Ctx,
@@ -203,9 +205,12 @@ pub async fn graph_read<R: tauri::Runtime>(
     };
     let result = read(&window, move |ctx| match kind {
         Kind::Wiki => graph::project_wiki_graph(ctx, &project),
-        Kind::Database => {
-            graph::project_database_graph(ctx, &project, bundled::project_tools_source)
-        }
+        Kind::Database => graph::project_database_graph(
+            ctx,
+            &project,
+            #[cfg(not(any(target_os = "macos", windows)))]
+            bundled::project_tools_source,
+        ),
     })
     .await;
     let mut bindings = windows.bindings();

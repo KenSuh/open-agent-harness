@@ -6,7 +6,6 @@ use crate::tasks::{CancelToken, NoProgress};
 use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const DEVICE_KEY: &str = "fixture-device-key";
@@ -222,8 +221,7 @@ fn settings_previews_and_refuses_without_a_project_or_runner() {
     assert!(session.project().is_none());
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let runner = || -> PathBuf { panic!("the probe must not access the bundled runner") };
-    let preview = device_jev_action(&ctx, &JevInput::PrepareTest, runner).unwrap();
+    let preview = device_jev_action(&ctx, &JevInput::PrepareTest).unwrap();
     let mut expected = fixture.preview;
     expected["action"] = json!("prepare-test");
     assert_eq!(serde_json::to_value(preview).unwrap(), expected);
@@ -233,7 +231,6 @@ fn settings_previews_and_refuses_without_a_project_or_runner() {
             &JevInput::Test {
                 token: token.into(),
             },
-            runner,
         )
         .unwrap();
         assert_eq!(
@@ -248,14 +245,13 @@ fn settings_previews_and_refuses_without_a_project_or_runner() {
         &JevInput::Test {
             token: "invalid token".into(),
         },
-        runner,
     )
     .err()
     .unwrap();
     assert_eq!(error.to_dto(ctx.env).code, "OAH_PROJECT_TOOLS_REQUEST");
     cancel.cancel();
     assert!(
-        device_jev_action(&ctx, &JevInput::PrepareTest, runner)
+        device_jev_action(&ctx, &JevInput::PrepareTest)
             .err()
             .unwrap()
             .is_cancelled()

@@ -28,6 +28,38 @@ const DIGEST: &str = "df2d8397808bbc20a8894430ae2bcfa9ffec246c346115c77fa6a234dc
 const RELEASE: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 
 #[test]
+fn desktop_project_tools_app_apis_accept_no_runner() {
+    use app::graph::{GraphData, GraphProject, project_database_graph};
+    use oah_core::dto::{ImpactMapRunDto, ImpactMapRunReq, ImpactQueryDto, ImpactQueryReq};
+    use oah_core::{Error, app::Ctx};
+
+    let _: fn(&Ctx<'_>, &GraphProject) -> Result<GraphData, Error> = project_database_graph;
+    let _: fn(&Ctx<'_>, WorkflowProjectReq<ImpactMapRunReq>) -> Result<ImpactMapRunDto, Error> =
+        app::run_impact_map;
+    let _: fn(&Ctx<'_>, WorkflowProjectReq<ImpactQueryReq>) -> Result<ImpactQueryDto, Error> =
+        app::project_impact_query;
+    let _: fn(&Ctx<'_>, WorkflowProjectReq<ActivityInput>) -> Result<ActivityReply, Error> =
+        app::project_activity;
+    let _: fn(&Ctx<'_>, &JevInput) -> Result<JevDeviceReply, Error> = app::device_jev_action;
+    let _: fn(&Ctx<'_>, WorkflowProjectReq<WikiIndexInput>) -> Result<WikiIndexReply, Error> =
+        app::project_wiki_index;
+}
+
+fn assert_project_tools_sidecar_absent() {
+    let executable = std::env::current_exe().unwrap();
+    let sidecar = executable
+        .parent()
+        .unwrap()
+        .join(oah_core::project_tools::runner::SIDECAR_NAME);
+    assert!(!sidecar.exists(), "sidecar present at {sidecar:?}");
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if tauri::is_dev() {
+        let staged = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries/oah-project-tools-macos");
+        assert!(!staged.exists(), "staged sidecar present at {staged:?}");
+    }
+}
+
+#[test]
 fn device_jev_probe_ipc_previews_and_refuses_without_a_project() {
     use oah_core::app::Session;
     use oah_core::net::RecordingTransport;
@@ -419,7 +451,7 @@ fn exercise(oracle: Option<&Path>) {
         "OAH_PROJECT_CHANGED"
     );
     if std::env::var_os("OAH_WIKI_STATUS_REQUIRE_NO_RUNNER").is_some() {
-        assert!(!bundled::project_tools_source().exists());
+        assert_project_tools_sidecar_absent();
     }
     let run = || {
         assert!(invoke(&window, &id).unwrap().is_string());

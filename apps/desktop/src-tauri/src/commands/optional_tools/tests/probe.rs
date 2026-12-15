@@ -168,7 +168,7 @@ fn exercise_probe(oracle: Option<&Path>) {
         "OAH_PROJECT_CHANGED"
     );
     if std::env::var_os("OAH_WIKI_PROBE_REQUIRE_NO_RUNNER").is_some() {
-        assert!(!bundled::project_tools_source().exists());
+        assert_project_tools_sidecar_absent();
     }
 
     let check = |label: &str,

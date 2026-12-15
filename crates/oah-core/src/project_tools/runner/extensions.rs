@@ -11,6 +11,7 @@ use crate::dto::{
 use crate::net::jev_probe::WikiJevBatch;
 use crate::paths::oah_home;
 use crate::proc::tree::TreeRun;
+use crate::project_tools::is_relative_note;
 use crate::project_tools::jev_project::{WikiJevInput, WikiJevReply, WikiJevState};
 use crate::tasks::{NoProgress, Progress};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -412,16 +413,4 @@ impl ProjectTools {
         }
         Ok(())
     }
-}
-
-pub(in crate::project_tools) fn is_relative_note(file: &str) -> bool {
-    file.len() <= 1024
-        && !file.contains(['\\', ':'])
-        && !file.chars().any(char::is_control)
-        && Path::new(file)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        && file
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.'))
 }

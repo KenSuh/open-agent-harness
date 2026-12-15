@@ -15,6 +15,7 @@ use crate::project_tools::runner::{
 use crate::project_tools::runner::{ImpactAction, ImpactRequest, ProjectTools, QueryRequest};
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
+#[cfg(not(any(target_os = "macos", windows)))]
 use std::path::PathBuf;
 
 fn map_timestamp(stamp: &str) -> bool {
@@ -47,7 +48,7 @@ pub fn impact_map_key(
 pub fn run_impact_map(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactMapRunReq>,
-    _runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactMapRunDto, Error> {
     ctx.cancel.check()?;
     let (_root, pin, _selection) = {
@@ -143,7 +144,7 @@ pub fn run_impact_map(
             ImpactMapAction::Status => ImpactAction::Status,
             ImpactMapAction::Refresh => ImpactAction::Refresh,
         };
-        let runner = ProjectTools::new(_runner());
+        let runner = ProjectTools::new(runner());
         let result = runner.impact(
             ctx,
             &ImpactRequest {
@@ -211,7 +212,7 @@ fn query_target(target: &str) -> bool {
 pub fn project_impact_query(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactQueryReq>,
-    _runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactQueryDto, Error> {
     ctx.cancel.check()?;
     let refused = |code: &str| ImpactQueryDto {
@@ -277,7 +278,7 @@ pub fn project_impact_query(
         answer
     };
     #[cfg(not(any(target_os = "macos", windows)))]
-    let answer = ProjectTools::new(_runner()).impact_query(
+    let answer = ProjectTools::new(runner()).impact_query(
         ctx,
         &QueryRequest {
             root: &_root,
@@ -306,7 +307,7 @@ pub fn project_impact_query(
 pub fn project_database_graph(
     ctx: &Ctx<'_>,
     project: &GraphProject,
-    _runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<GraphData, Error> {
     ctx.cancel.check()?;
     let held = project.pin(ctx)?;
@@ -318,7 +319,7 @@ pub fn project_database_graph(
     #[cfg(any(target_os = "macos", windows))]
     let graph = desktop::database_graph(ctx, &held.project_id).map_err(read_error)?;
     #[cfg(not(any(target_os = "macos", windows)))]
-    let graph = ProjectTools::new(_runner()).database_graph(ctx, &held.root)?;
+    let graph = ProjectTools::new(runner()).database_graph(ctx, &held.root)?;
     root.verify_selection()?;
     if !ctx
         .session

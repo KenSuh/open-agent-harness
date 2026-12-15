@@ -12,7 +12,8 @@ use crate::fsx::skill_publish::ProjectRoot;
 use crate::paths::{self, ProjectKind};
 use crate::workflow::WorkflowError;
 
-use super::runner::{ReplyProblem, RunnerError, is_relative_note};
+use super::is_relative_note;
+use super::runner::{ReplyProblem, RunnerError};
 use super::wiki_active_generation::{SelectedRecords, select_records};
 use super::wiki_index_probe as tool;
 use super::wiki_index_status::{

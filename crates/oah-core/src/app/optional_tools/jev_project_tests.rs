@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
@@ -282,12 +282,8 @@ fn native_jev_project_shares_approval_between_git_worktrees() {
 }
 
 fn device_without_runner(fixture: &Fixture, action: JevInput) {
-    let result = device_jev_action_with(
-        &fixture.ctx(),
-        &action,
-        || panic!("resolved a runner"),
-        |_, _, _| panic!("looked up a key"),
-    );
+    let result =
+        device_jev_action_with(&fixture.ctx(), &action, |_, _, _| panic!("looked up a key"));
     assert!(result.unwrap().result.ok);
 }
 
