@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import hashlib
 import io
 import json
@@ -149,7 +150,10 @@ def replay(root, repo_source, native, unlazy):
     unpinned = root / "unlazy-files-only"
     shutil.copytree(unlazy / "scripts", unpinned / "scripts")
     compare("checkout-required", status, options=dict(env, OAH_UNLAZY_DIR=str(unpinned)), code=69)
-    compare("check-source-help", ["check", "--help"], options=dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python)), code=0)
+    help_result = run([native, "gates", "check", "--help"], cwd=repo,
+                      env=dict(env, OPEN_AGENT_HARNESS_PYTHON="invalid-python"))
+    assert help_result[0] == 0 and all(flag in help_result[1] for flag in ("--approve", "--timeout", "--ledger"))
+    check_compared = check_cases(root, env, python, native, git)
     binding_fixture = (
         "import os\n"
         "from pathlib import Path\n"
@@ -177,7 +181,352 @@ def replay(root, repo_source, native, unlazy):
         assert result[0] == 1 and "binding=stale" in result[1] and not result[2], result
         assert inventory(state) == snapshot, name
         legacy_cases.append(name)
-    return compared, legacy_cases + native_bindings(root, repo, state, env, python, native, git, node, unlazy)
+    return compared, check_compared, legacy_cases + native_bindings(root, repo, state, env, python, native, git, node, unlazy)
+
+
+def lease_for(repo, gates=()):
+    return {
+        "task": "trial", "agent": "codex", "id": "gate-check-fixture", "generation": 1,
+        "worktree": str(repo.resolve()), "branch": "main", "scope": ["src"], "gates": list(gates),
+        "note": "", "created_at": "2026-01-01T00:00:00Z", "expires_at": "2999-01-01T00:00:00Z",
+    }
+
+
+class CheckFixture:
+    def __init__(self, folder, env, command, git):
+        self.folder = folder
+        self.repo = folder / "repo"
+        self.repo.mkdir(parents=True)
+        self.state = folder / "state"
+        self.state.mkdir(mode=0o700)
+        isolated = {key: value for key, value in env.items()
+                    if not key.startswith(("GIT_", "UNLAZY_")) and key != "OAH_WORKER"}
+        self.env = dict(isolated, OAH_HOME=str(folder / "home"), OAH_STATE_DIR=str(self.state),
+                        UNLAZY_APPROVAL_DIR=str(folder / "approvals"), GATE_FIXTURE=str(folder),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="Gate Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                        GIT_COMMITTER_NAME="Gate Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        checked([git, "init", "-q", "-b", "main", "--template="], cwd=self.repo, env=self.env)
+        self.command = command
+        self.ledger = self.repo / ".oah/tasks/trial/GATES.md"
+        self.ledger.parent.mkdir(parents=True)
+        self.summary = self.ledger.with_name("GATES.summary.md")
+        self.bindings = self.state / "gates/trial/bindings.json"
+        self.marker = folder / "marker"
+        self.source = self.repo / "src/main.txt"
+        self.source.parent.mkdir()
+        self.source.write_text("original\n")
+        self.leases = self.state / "leases.json"
+        self.write_lease(lease_for(self.repo))
+        (self.repo / "check.cjs").write_text(
+            """const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.env.GATE_FIXTURE;
+const mode = process.argv[2];
+fs.appendFileSync(path.join(dir, "marker"), mode + "\\n");
+if (mode === "fail") process.exit(3);
+if (mode === "slow") {
+  console.log("fixture passed");
+  setTimeout(() => {}, 3500);
+}
+else {
+  if (mode === "change") fs.writeFileSync("src/main.txt", "changed during check\\n");
+  if (mode === "renew") {
+    const leases = path.join(dir, "state", "leases.json");
+    const data = JSON.parse(fs.readFileSync(leases));
+    data.leases[0].generation += 1;
+    fs.writeFileSync(leases, JSON.stringify(data));
+  }
+  if (mode === "edit-intent") fs.writeFileSync("INTENT.md", "replacement intent");
+  console.log("fixture passed");
+}
+""", encoding="utf-8")
+
+    def write_lease(self, lease):
+        self.leases.write_text(json.dumps({"version": 1, "leases": [lease]}), encoding="utf-8")
+
+    def command_ledger(self, mode):
+        self.ledger.write_text(
+            f"- [ ] G1: fixture command\n  CHECK: node check.cjs {mode}\n"
+            "  EXPECT: fixture passed\n  EVIDENCE: pending\n", encoding="utf-8")
+
+    def call(self, action, *args, **options):
+        return run([*self.command, "gates", action, "trial", *args], cwd=self.repo, env=dict(self.env, **options))
+
+    def entry(self, name=None):
+        key = name or self.ledger.relative_to(self.repo).as_posix()
+        return json.loads(self.bindings.read_bytes())["ledgers"][key]["G1"]
+
+    def activity(self):
+        relative = self.ledger.relative_to(self.repo).as_posix()
+        key = hashlib.sha256(os.fsencode(os.path.normcase(os.path.realpath(self.repo))) + b"\0"
+                             + relative.encode()).hexdigest()
+        path = self.state / "gate-activity" / f"{key}.json"
+        return json.loads(path.read_bytes())
+
+
+def check_cases(root, env, python, native, git):
+    source = CheckFixture(root / "source-check", env, [python, "-B", "-m", "oah"], git)
+    rust = CheckFixture(root / "native-check", env, [native], git)
+    engines = [source, rust]
+    rust.env["OPEN_AGENT_HARNESS_PYTHON"] = "invalid-python"
+    tested = []
+
+    def normalized(fixture, result):
+        code, stdout, stderr = result
+        def clean(text):
+            return "\n".join("    APPROVED: <fixture>" if line.startswith("    APPROVED: ") else
+                             line.replace(str(fixture.folder), "<fixture>") for line in text.splitlines())
+        return code, clean(stdout), clean(stderr)
+
+    def compare(name, action, *args, code, contains, exact=True, **options):
+        results = [item.call(action, *args, **options) for item in engines]
+        for result in results:
+            assert result[0] == code and contains in "".join(result[1:]), (name, result)
+        if exact:
+            assert normalized(source, results[0]) == normalized(rust, results[1]), (name, results)
+        tested.append(name)
+
+    for item in engines:
+        item.command_ledger("pass")
+    compare("check-missing-unlazy", "check", code=69, contains="OAH_UNLAZY_MISSING:", OAH_UNLAZY_DIR=str(root / "missing"))
+    compare("check-missing-node", "check", code=69, contains="node was not found", OAH_NODE="", PATH=str(root / "git-only"))
+    compare("check-unpinned", "check", code=69, contains="OAH_UNLAZY_UNPINNED:", OAH_UNLAZY_DIR=str(root / "unlazy-files-only"))
+    compare("check-node-options", "check", "--approve", code=69, contains="OAH_NODE_OPTIONS_REFUSED:", NODE_OPTIONS="--no-warnings")
+    compare("check-approval-preview", "check", code=1, contains="OAH_GATE G1 not-run")
+    for item in engines:
+        assert not item.marker.exists()
+        assert not (item.folder / "approvals").exists()
+        assert not item.summary.exists()
+        assert json.loads(item.bindings.read_bytes())["ledgers"][item.ledger.relative_to(item.repo).as_posix()] == {}
+    compare("check-approved", "check", "--approve", code=0, contains="OAH_GATES_CHECKED task=trial run=1 attest=0 carry=0")
+    first = [item.entry() for item in engines]
+    assert first[0]["inputs"] != first[1]["inputs"]
+    for item, entry in zip(engines, first):
+        raw = item.ledger.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        activity = item.activity()
+        assert activity == {"ledger": digest, "session": "gate-check-fixture", "actions": {"G1": "run"}}
+        activity_folder = item.state / "gate-activity"
+        assert len(list(activity_folder.glob("*.running.json"))) == 1
+        summary = item.summary.read_text()
+        assert f"ledger: {digest}\n" in summary and f"inputs={entry['inputs']}\n" in summary
+        assert "binding=run" in summary and all(value not in summary for value in ("check.cjs", "fixture passed", "trial"))
+        assert item.marker.read_text() == "pass\n"
+    for item in engines:
+        before = inventory(item.repo), inventory(item.state)
+        status = item.call("status")
+        assert status[0] == 0 and "OAH_GATE G1 binding=fresh" in status[1], status
+        assert before == (inventory(item.repo), inventory(item.state))
+    compare("check-unchanged-carry", "check", "--approve", code=0, contains="run=0 attest=0 carry=1")
+    for item, entry in zip(engines, first):
+        carry = item.entry()
+        assert carry["carry"] == {"old_inputs": entry["inputs"], "new_inputs": entry["inputs"], "evidence": entry["evidence"]}
+        assert item.marker.read_text() == "pass\n" and item.activity()["actions"] == {"G1": "carry"}
+        item.source.write_text("next input\n")
+    compare("check-prior-approval-on-new-inputs", "check", code=0, contains="OAH_GATE G1 run")
+    for item in engines:
+        assert item.marker.read_text() == "pass\npass\n"
+    for mode, label in (("fail", "failed"), ("change", "invalidated"), ("slow", "failed")):
+        for item in engines:
+            item.command_ledger(mode)
+        compare(f"check-{mode}", "check", "--approve", "--timeout", "1", code=1, contains=f"OAH_GATE G1 {label}")
+        for item in engines:
+            assert item.activity()["actions"] == {"G1": label}
+            assert item.call("status")[0] == 1
+            assert not json.loads(item.bindings.read_bytes())["ledgers"][item.ledger.relative_to(item.repo).as_posix()]
+    for item in engines:
+        item.ledger.write_text(MANUAL.replace("  EVIDENCE:", "  OAH-INPUTS: src\n  EVIDENCE:"))
+    compare("check-manual-attestation", "check", code=0, contains="OAH_GATE G1 attest")
+    for item in engines:
+        item.source.write_text("stale manual evidence\n")
+    compare("check-stale-manual", "check", code=1, contains="OAH_GATE G1 stale")
+    stale_retry = rust.call("check")
+    assert stale_retry[0] == 1 and "OAH_GATE G1 stale" in stale_retry[1], stale_retry
+    assert rust.call("status")[0] == 1
+    tested.append("native-stale-manual-remains-stale-on-retry")
+    for item in engines:
+        item.ledger.write_text(MANUAL.replace("review 42", "review 43")
+                               + '- [ ] G2: deferred\nABANDON: G2 ci-check: "fixture CI" later\n')
+    compare("check-deferred-handoff", "check", code=1, contains="OAH_GATES_HANDOFF_REQUIRED task=trial abandoned=G2")
+    for item in engines:
+        assert "G2 abandoned binding=none" in item.summary.read_text() and "fixture CI" not in item.summary.read_text()
+        item.ledger.write_text(MANUAL.replace("G1:", "A1:"))
+    compare("check-summary-field-refusal", "check", code=1, contains="OAH_SUMMARY_FIELD_REJECTED:")
+    for item in engines:
+        custom = item.repo / "fixture [gate].md"
+        custom.write_text(MANUAL)
+        item.ledger.write_text(MANUAL)
+        item.write_lease(lease_for(item.repo, ["fixture [gate].md", item.ledger.relative_to(item.repo).as_posix()]))
+    compare("check-declared-summary-awaits-other-ledger", "check", code=0, contains="OAH_GATES_SUMMARY_NOT_WRITTEN: OAH_GATES_STALE:")
+    compare("check-declared-summary-two-ledgers", "check", "--ledger", "fixture [gate].md", code=0, contains="OAH_GATES_SUMMARY_WRITTEN")
+    for item in engines:
+        assert item.summary.read_text().count("\nledger: ") == 2
+        assert item.entry("fixture [gate].md")["inputs"] == item.entry()["inputs"]
+        (item.repo / ".oah/config.toml").write_text("[gates]\ncommit_ledgers = true\ncheck_timeout = 1\n")
+        item.ledger.write_text(MANUAL.replace("review 42", "review 44"))
+    compare("check-commit-full-ledger", "check", code=0, contains="OAH_GATES_SUMMARY_SKIPPED:")
+    for item in engines:
+        item.command_ledger("slow")
+    compare("check-configured-timeout", "check", "--approve", "--timeout", "0", code=1, contains="OAH_GATE G1 failed")
+    for item in engines:
+        item.command_ledger("refuse")
+        item.bindings.write_text('{"version": 9, "ledgers": {}}')
+    marks = [item.marker.read_bytes() for item in engines]
+    compare("check-corrupt-binding-refused", "check", "--approve", code=69, contains="OAH_STATE_CORRUPT:")
+    for item, marker in zip(engines, marks):
+        assert item.marker.read_bytes() == marker and json.loads(item.bindings.read_bytes())["version"] == 9
+        item.leases.write_text('{"version": 9, "leases": []}')
+    compare("check-corrupt-lease-refused", "check", "--approve", code=69, contains="OAH_STATE_CORRUPT:", exact=False)
+    for item, marker in zip(engines, marks):
+        assert item.marker.read_bytes() == marker
+    return tested + design_check_cases(root, env, python, native, git)
+
+
+def fixture_design(action):
+    from oah import intent
+    from oah.design import binding as design
+    from oah.design.store import open_store
+    from oah.wiki.notes import scaffold_files
+
+    day = datetime.date(2026, 1, 1)
+    root = Path.cwd()
+    leases = Path(os.environ["OAH_STATE_DIR"]) / "leases.json"
+    data = json.loads(leases.read_bytes())
+    lease = data["leases"][0]
+    store = open_store(root)
+    if action == "initialize":
+        for relative, content in scaffold_files(day).items():
+            path = root / "docs/wiki" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        store.add_project("demo", title="Fixture", today=day)
+        revision = store.new("demo", "example", title="Example", parts={"design": "A test fixture.\n"}, today=day)
+        assert revision.digest is not None
+        store.accept("demo", "example", revision=1, digest=revision.digest, reason="fixture", today=day)
+        reference = store.context("demo", "example").binding("accepted")
+        text = (
+            "<!-- OAH_INTENT:BEGIN -->\n## Intent\nIntent-ID: trial\nRevision: 1\nStatus: accepted\n"
+            "### Problem\nA fixture.\n### Desired outcome\nChecked.\n### Success conditions\n"
+            "- AC1: Works.\n### Constraints\nLocal only.\n### Non-goals\nNone.\n### Open questions\nNone.\n"
+            "<!-- OAH_INTENT:END -->\n"
+        )
+        (root / "INTENT.md").write_text(text, encoding="utf-8")
+        lease["intent"] = intent.parse(text).bind("INTENT.md").to_json()
+        identity = design.TaskIdentity(design.repo_identity(root), "trial", "1" * 32)
+        basis = design.TaskBasis.of(identity, project_uid=reference.uid, design=reference.design,
+                                    intent=lease["intent"], scope=lease["scope"], gates=lease["gates"])
+        record = design.TaskBinding(identity, basis.digest, reference)
+    elif action == "accept":
+        current = store.context("demo", "example").current
+        revision = store.save("demo", "example", expect_revision=current.revision, expect_digest=current.digest,
+                              reason="update", parts={"design": "Revised fixture.\n"}, today=day)
+        assert revision.revision is not None and revision.digest is not None
+        store.accept("demo", "example", revision=revision.revision, digest=revision.digest, reason="fixture", today=day)
+        return
+    else:
+        old = design.TaskBinding.from_json(lease["design"])
+        basis = design.basis_of(old, intent=lease["intent"], scope=lease["scope"], gates=lease["gates"])
+        context = store.context("demo", "example")
+        current = context.current
+        record, outcome = design.carry(old, context, basis=basis, revision=current.revision, digest=current.digest,
+                                       reason="fixture", agent="codex", at=f"{day}T00:00:00Z", authority=None)
+        assert outcome == "carried" and record is not None
+        lease["generation"] += 1
+    lease["design"] = record.to_json()
+    leases.write_text(json.dumps(data), encoding="utf-8")
+    provenance = design.gate_provenance(leases.parent, "trial", root=root)
+    assert provenance is not None and provenance.state == "current", provenance
+    print(json.dumps({"key": record.key, "observation": {
+        "current": record.key, "accepts": sorted(record.keys()), "state": "current", "generation": lease["generation"]
+    }}))
+
+
+def design_check_cases(root, env, python, native, git):
+    tested = []
+    for label, command in (("source", [python, "-B", "-m", "oah"]), ("native", [native])):
+        item = CheckFixture(root / f"{label}-design", env, command, git)
+        checked([git, "add", "src/main.txt"], cwd=item.repo, env=item.env)
+        checked([git, "commit", "-qm", "fixture"], cwd=item.repo, env=item.env)
+
+        def design(action):
+            result = checked([python, "-B", Path(__file__).resolve(), "--fixture-design", action],
+                             cwd=item.repo, env=item.env)
+            return json.loads(result) if result else {}
+
+        reference = design("initialize")
+        manual = MANUAL.replace("  EVIDENCE:", "  OAH-INPUTS: src\n  EVIDENCE:")
+        item.ledger.write_text(manual)
+        result = item.call("check")
+        assert result[0] == 0 and "OAH_GATE G1 attest" in result[1], (label, result)
+        first = item.entry()
+        observation = "sha256:" + hashlib.sha256(json.dumps(reference["observation"], sort_keys=True).encode()).hexdigest()
+        assert first["design"] == reference["key"] and first["observation"] == {"p0": observation, "p1": observation}
+        previous = item.bindings.read_bytes()
+        assert "OAH_GATE G1 carry" in item.call("check")[1]
+        assert item.bindings.read_bytes() == previous
+        design("accept")
+        assert "binding=stale" in item.call("status")[1]
+        item.command_ledger("refuse")
+        refused = item.call("check", "--approve")
+        assert refused[0] == 1 and "OAH_DESIGN_CONTEXT_STALE:" in refused[2], (label, refused)
+        assert not item.marker.exists() and item.bindings.read_bytes() == previous
+        item.ledger.write_text(manual)
+        reference = design("carry")
+        result = item.call("check")
+        assert result[0] == 0 and "OAH_GATE G1 carry" in result[1], (label, result)
+        carried = item.entry()
+        assert carried["design"] == reference["key"]
+        assert carried["carry"] == {"decision": "explicit-design-carry", "source_kind": "attest",
+                                     "old_design": first["design"], "new_design": carried["design"],
+                                     "old_inputs": first["inputs"], "new_inputs": first["inputs"],
+                                     "evidence": first["evidence"]}
+        data = json.loads(item.bindings.read_bytes())
+        assert data["design_history"] == [first]
+        data["design_history"].extend(dict(first, title=f"{number:064x}") for number in range(127))
+        item.bindings.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        previous = item.bindings.read_bytes()
+        digest = hashlib.sha256(previous).hexdigest()
+        item.ledger.write_text(manual.replace("review 42", "review 43"))
+        result = item.call("check")
+        assert result[0] == 0 and "OAH_GATE G1 attest" in result[1], (label, result)
+        data = json.loads(item.bindings.read_bytes())
+        assert data["design_history"] == [carried]
+        assert data["design_archive_head"] == {"sha256": digest, "bytes": len(previous), "previous_head": None}
+        assert (item.bindings.parent / "design-history" / f"{digest}.json").read_bytes() == previous
+        previous = item.bindings.read_bytes()
+        if label == "native":
+            active = item.leases.read_bytes()
+            item.leases.unlink()
+            result = item.call("status")
+            assert result[0] == 1 and "binding=stale" in result[1], result
+            result = item.call("check", "--approve")
+            assert result[0] == 1 and "OAH_DESIGN_BINDING_REQUIRED:" in result[2], result
+            assert not item.marker.exists() and item.bindings.read_bytes() == previous
+            item.leases.write_bytes(active)
+            tested.append("native-design-authority-missing")
+        malformed = dict(data, design_history={"unexpected": "fixture"})
+        item.bindings.write_text(json.dumps(malformed))
+        item.command_ledger("refuse")
+        result = item.call("check", "--approve")
+        if label == "native":
+            assert result[0] == 1 and "OAH_GATES_HISTORY_INVALID:" in result[2], result
+            assert not item.marker.exists()
+        else:
+            assert result[0] == 1 and "OAH_GATES_HISTORY_INVALID:" in result[2], result
+            assert item.marker.read_text() == "refuse\n"
+            item.marker.unlink()
+        assert json.loads(item.bindings.read_bytes()) == malformed
+        item.bindings.write_bytes(previous)
+        for mode in ("renew", "edit-intent"):
+            item.command_ledger(mode)
+            result = item.call("check", "--approve")
+            assert result[0] == 1 and "OAH_DESIGN_CHANGED:" in result[2], (label, result)
+            assert item.bindings.read_bytes() == previous
+        assert item.marker.read_text() == "renew\nedit-intent\n"
+        tested.extend(f"{label}-design-{case}" for case in ("stamp", "unchanged", "stale", "explicit-carry",
+                                                           "create-only-history", "generation-moved", "intent-moved"))
+    return tested
 
 
 def write_native_fixture(ledger, native, git, node, shell, unlazy):
@@ -365,13 +714,16 @@ def main():
     args = parser.parse_args()
     repo_source = Path(__file__).resolve().parents[3]
     with tempfile.TemporaryDirectory(prefix="gates-oracle-", dir=args.fixtures.resolve()) as directory:
-        compared, native = replay(Path(directory), repo_source, args.native.resolve(), args.unlazy.resolve())
+        compared, checked_cases, native = replay(Path(directory), repo_source, args.native.resolve(), args.unlazy.resolve())
     print(f"{len(compared)} pinned CLI comparisons matched stdout, stderr and exit status: {', '.join(compared)}")
+    print(f"{len(checked_cases)} gate-check differential and refusal scenarios passed: {', '.join(checked_cases)}")
     print(f"{len(native)} native runtime and freshness cases passed: {', '.join(native)}")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--emit-native-fixture"]:
         write_native_fixture(*map(Path, sys.argv[2:]))
+    elif sys.argv[1:2] == ["--fixture-design"]:
+        fixture_design(sys.argv[2])
     else:
         main()

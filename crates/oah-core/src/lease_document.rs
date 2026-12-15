@@ -1,7 +1,7 @@
 //! Bounded, byte-preserving reads and guarded mutations for version-1 lease documents.
 
 mod design_status;
-pub(crate) use design_status::{gate_design_keys, intent_design_line};
+pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod journal;
 mod json;
 mod log;
@@ -14,6 +14,7 @@ mod status_render;
 mod timestamp;
 pub(crate) use timestamp::utc_date;
 mod transaction;
+pub(crate) use transaction::StateLock;
 mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};

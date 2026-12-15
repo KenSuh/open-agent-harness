@@ -5,6 +5,7 @@
 mod event_history;
 #[path = "transaction/platform.rs"]
 mod platform;
+pub(crate) use platform::Guard as StateLock;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -29,7 +30,7 @@ pub(super) struct Publication<Record = Map<String, Value>> {
 }
 
 #[derive(Debug)]
-pub(super) enum Error {
+pub(crate) enum Error {
     Timeout,
     StateRoot(io::Error),
     Io(io::Error),

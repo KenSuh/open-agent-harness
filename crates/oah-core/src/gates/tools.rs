@@ -15,6 +15,7 @@ pub const PINNED_COMMIT: &str = "16671491f6679ad9378f52604d3bc2415b4120c7";
 const NODE_HINT: &str =
     "install Node.js from https://nodejs.org (the LTS installer), then open a new terminal";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(120);
+const REVERIFY_TIMEOUT: Duration = Duration::from_secs(3600);
 const LIMIT: usize = 8 * 1024 * 1024;
 
 // The complete call closure from the public Python pin, including the Stop entry point.
@@ -170,6 +171,41 @@ impl Unlazy {
                 ledger.as_os_str(),
             ],
             false,
+            STATUS_TIMEOUT,
+            env.cwd(),
+        )
+    }
+
+    pub(super) fn reverify(
+        &self,
+        env: &Env,
+        root: &Path,
+        ledger: &Path,
+        approve: bool,
+        timeout: i64,
+    ) -> Result<ToolResult, ToolError> {
+        let timeout = timeout.to_string();
+        let mut args = vec![OsStr::new("--reverify")];
+        if approve {
+            args.push(OsStr::new("--approve"));
+        }
+        args.extend([
+            OsStr::new("--timeout"),
+            OsStr::new(&timeout),
+            OsStr::new("--cwd"),
+            root.as_os_str(),
+            OsStr::new("--root"),
+            root.as_os_str(),
+            OsStr::new("--"),
+            ledger.as_os_str(),
+        ]);
+        self.run(
+            env,
+            "scripts/gate-check.mjs",
+            &args,
+            false,
+            REVERIFY_TIMEOUT,
+            root,
         )
     }
 
@@ -179,7 +215,14 @@ impl Unlazy {
             args.push(OsStr::new("--strict"));
         }
         args.extend([OsStr::new("--"), ledger.as_os_str()]);
-        self.run(env, "scripts/gate-lint.mjs", &args, true)
+        self.run(
+            env,
+            "scripts/gate-lint.mjs",
+            &args,
+            true,
+            STATUS_TIMEOUT,
+            env.cwd(),
+        )
     }
 
     fn run(
@@ -188,6 +231,8 @@ impl Unlazy {
         script: &str,
         args: &[&OsStr],
         lint: bool,
+        timeout: Duration,
+        cwd: &Path,
     ) -> Result<ToolResult, ToolError> {
         if env.non_empty("NODE_OPTIONS").is_some() {
             return Err(ToolError::new(
@@ -239,9 +284,9 @@ impl Unlazy {
                     env,
                     Path::new(program),
                     &argv,
-                    STATUS_TIMEOUT,
+                    timeout,
                     LIMIT,
-                    Some(env.cwd()),
+                    Some(cwd),
                     None,
                 );
                 let (code, stdout, stderr) = match result {

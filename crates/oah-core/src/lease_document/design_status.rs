@@ -56,17 +56,23 @@ pub(crate) fn gate_design_keys(
     if std::str::from_utf8(&worktree).ok().map(Path::new) != Some(root) {
         return reject();
     }
+    gate_design_record(document, entry)
+        .map(|(_, keys)| keys)
+        .or_else(reject)
+}
+
+pub(crate) fn gate_design_record(
+    document: &LeaseDocumentV1<'_>,
+    entry: &LeaseStatusEntry<'_, '_>,
+) -> Option<(String, BTreeSet<String>)> {
     let DesignField::Valid { span } = &entry.record.design else {
-        return reject();
+        return None;
     };
-    let Some(record) = document
-        .raw
-        .and_then(|raw| raw.get(span.clone()))
-        .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-    else {
-        return reject();
-    };
-    Some(evidence_keys(&record))
+    let record: Value = serde_json::from_slice(document.raw?.get(span.clone())?).ok()?;
+    Some((
+        gate_design_key(&record, &record["binding"]),
+        evidence_keys(&record),
+    ))
 }
 
 fn finished_evidence_keys(
@@ -110,23 +116,25 @@ fn finished_evidence_keys(
 
 fn evidence_keys(record: &Value) -> BTreeSet<String> {
     let binding = &record["binding"];
-    let key = |reference: &Value| {
-        canonical_digest(json!({
-            "version": 2, "task_identity": record["task_identity"], "task_basis_digest": record["basis"],
-            "design_binding": {"project": binding["project"], "uid": binding["uid"], "design": binding["design"],
-                "revision": reference["revision"], "digest": reference["digest"]},
-        }))
-    };
-    std::iter::once(key(binding))
+    std::iter::once(gate_design_key(record, binding))
         .chain(
             record["carried"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|decision| decision["basis"] == record["basis"])
-                .map(|decision| key(&decision["from"])),
+                .map(|decision| gate_design_key(record, &decision["from"])),
         )
         .collect()
+}
+
+fn gate_design_key(record: &Value, reference: &Value) -> String {
+    let binding = &record["binding"];
+    canonical_digest(json!({
+        "version": 2, "task_identity": record["task_identity"], "task_basis_digest": record["basis"],
+        "design_binding": {"project": binding["project"], "uid": binding["uid"], "design": binding["design"],
+            "revision": reference["revision"], "digest": reference["digest"]},
+    }))
 }
 
 fn unknown(reason: impl Into<String>) -> Judgment {
