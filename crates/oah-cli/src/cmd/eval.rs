@@ -10,15 +10,15 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
         [eval, report, rest @ ..] if eval == "eval" && report == "report" => Some(run(rest)),
         [eval, help] if eval == "eval" && matches!(help.to_str(), Some("-h" | "--help")) => {
-            print_eval_help();
+            print_platform(format!("{}\n", eval_help()));
             Some(ExitCode::SUCCESS)
         }
         [help, eval] if help == "help" && eval == "eval" => {
-            print_eval_help();
+            print_platform(format!("{}\n", eval_help()));
             Some(ExitCode::SUCCESS)
         }
         [help, eval, report] if help == "help" && eval == "eval" && report == "report" => {
-            print_report_help();
+            print_platform(format!("{}\n", report_help()));
             Some(ExitCode::SUCCESS)
         }
         [sep, eval, report, rest @ ..] if sep == "--" && eval == "eval" && report == "report" => {
@@ -28,16 +28,28 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     }
 }
 
-fn print_eval_help() {
-    println!(
-        "usage: oah eval [-h] <eval command> ...\n\npositional arguments:\n  <eval command>\n    prereg        freeze cases, variants, metrics and grader rules before\n                  running\n    run           run every variant on every case in fresh, isolated\n                  workspaces\n    grade         compare a run's outputs with the oracles by explicit match\n                  rules\n    report        aggregate a graded run by split and variant, with its limits\n\noptions:\n  -h, --help      show this help message and exit"
-    );
+fn eval_help() -> &'static str {
+    "usage: oah eval [-h] <eval command> ...\n\npositional arguments:\n  <eval command>\n    prereg        freeze cases, variants, metrics and grader rules before\n                  running\n    run           run every variant on every case in fresh, isolated\n                  workspaces\n    grade         compare a run's outputs with the oracles by explicit match\n                  rules\n    report        aggregate a graded run by split and variant, with its limits\n\noptions:\n  -h, --help      show this help message and exit"
 }
 
-fn print_report_help() {
-    println!(
-        "usage: oah eval report [-h] [--json] run_dir\n\npositional arguments:\n  run_dir     the graded run folder\n\noptions:\n  -h, --help  show this help message and exit\n  --json      print the report as JSON"
-    );
+fn report_help() -> &'static str {
+    "usage: oah eval report [-h] [--json] run_dir\n\npositional arguments:\n  run_dir     the graded run folder\n\noptions:\n  -h, --help  show this help message and exit\n  --json      print the report as JSON"
+}
+
+fn platform_text(text: String) -> String {
+    if cfg!(windows) {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+
+fn print_platform(text: String) {
+    print!("{}", platform_text(text));
+}
+
+fn eprint_platform(text: String) {
+    eprint!("{}", platform_text(text));
 }
 
 fn run(args: &[OsString]) -> ExitCode {
@@ -51,7 +63,7 @@ fn run(args: &[OsString]) -> ExitCode {
             continue;
         }
         if !after_sep && matches!(s, "-h" | "--help") {
-            print_report_help();
+            print_platform(format!("{}\n", report_help()));
             return ExitCode::SUCCESS;
         }
         if !after_sep && s == "--json" {
@@ -72,23 +84,25 @@ fn run(args: &[OsString]) -> ExitCode {
     match build(&path) {
         Ok(value) => {
             if json_output {
-                println!(
-                    "{}",
+                print_platform(format!(
+                    "{}\n",
                     serde_json::to_string_pretty(&value).expect("JSON serializes")
-                );
+                ));
             } else {
-                print!("{}", render(&value));
+                print_platform(render(&value));
             }
             ExitCode::SUCCESS
         }
         Err((code, message)) => {
-            eprintln!("{code}: {}", message.replace('\n', " "));
+            eprint_platform(format!("{code}: {}\n", message.replace('\n', " ")));
             ExitCode::from(1)
         }
     }
 }
 fn usage(message: &str) -> ExitCode {
-    eprintln!("usage: oah eval report [-h] [--json] run_dir\noah eval report: error: {message}");
+    eprint_platform(format!(
+        "usage: oah eval report [-h] [--json] run_dir\noah eval report: error: {message}\n"
+    ));
     ExitCode::from(2)
 }
 type Failure = (String, String);

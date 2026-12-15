@@ -9,7 +9,8 @@ import tarfile
 import tempfile
 from typing import Any
 
-RELEASE = "v1.7.14"
+RELEASE = "a02ace8a61a86562eced2d32a093739584f47150"
+SOURCE_TREE = "0e531d129f81cfdb063115d017f23a641cbbd966"
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -55,6 +56,9 @@ def main() -> None:
     native = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix="oah-eval-report-") as temp:
         root = Path(temp)
+        tree = subprocess.run(["git", "rev-parse", f"{RELEASE}:src/oah"], cwd=ROOT,
+                              check=True, capture_output=True, text=True).stdout.strip()
+        assert tree == SOURCE_TREE, (tree, SOURCE_TREE)
         archive = subprocess.run(["git", "archive", RELEASE, "src/oah"], cwd=ROOT,
                                  check=True, capture_output=True).stdout
         release = root / "release"
