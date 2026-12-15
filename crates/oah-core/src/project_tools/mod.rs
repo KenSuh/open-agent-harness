@@ -18,6 +18,9 @@ mod wiki_build_lock;
 #[allow(dead_code, reason = "Native Build routing is a later step")]
 mod wiki_build_plan;
 #[cfg(any(target_os = "macos", windows))]
+#[allow(dead_code, reason = "Native Build routing is a later step")]
+mod wiki_build_provider;
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_probe;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_search;

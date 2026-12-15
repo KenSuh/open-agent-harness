@@ -57,20 +57,10 @@ pub(crate) fn run(
     };
     let inside_repo = |path: &Path| inside(path, root) || inside(path, &common_dir);
     let env = external_path(ctx.env, root, &common_dir);
-    let Ok(git) = paths::find_git(&env) else {
+    let Some(git) = trusted_git(&env, &inside_repo) else {
         return Ok(unavailable(GIT));
     };
-    if !local_absolute(&git) || inside_repo(&git) {
-        return Ok(unavailable(GIT));
-    }
-    let Ok(git) = fs::canonicalize(git) else {
-        return Ok(unavailable(GIT));
-    };
-    if !local_absolute(&git)
-        || !executable_name(&git)
-        || inside_repo(&git)
-        || !verify_repo(ctx, &env, root, &common_dir, &git)?
-    {
+    if !verify_repo(ctx, &env, root, &common_dir, &git)? {
         return Ok(unavailable(GIT));
     }
     let program = match program(&env, device) {
@@ -181,6 +171,15 @@ pub(super) fn external_path(env: &Env, root: &Path, common_dir: &Path) -> Env {
         None => env.remove("PATH"),
     }
     env
+}
+
+pub(super) fn trusted_git(env: &Env, forbidden: &impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let git = paths::find_git(env).ok()?;
+    if !local_absolute(&git) || forbidden(&git) {
+        return None;
+    }
+    let git = fs::canonicalize(git).ok()?;
+    (local_absolute(&git) && executable_name(&git) && !forbidden(&git)).then_some(git)
 }
 
 pub(super) fn program(env: &Env, device: &WikiIndexDevice) -> Result<PathBuf, Problem> {
@@ -406,6 +405,40 @@ pub(super) fn tool_env(
     for child in [&tmp, &dir.join("work")] {
         fs::create_dir(child).ok()?;
     }
+    child_env(
+        env,
+        ToolDirectories {
+            work_parent: dir,
+            home,
+            tmp: &tmp,
+            git_config: None,
+        },
+        tools,
+        base_url,
+        inside_repo,
+    )
+}
+
+pub(super) struct ToolDirectories<'a> {
+    pub(super) work_parent: &'a Path,
+    pub(super) home: &'a Path,
+    pub(super) tmp: &'a Path,
+    pub(super) git_config: Option<&'a Path>,
+}
+
+pub(super) fn child_env(
+    env: &Env,
+    directories: ToolDirectories<'_>,
+    tools: [&Path; 3],
+    base_url: &str,
+    inside_repo: &impl Fn(&Path) -> bool,
+) -> Option<Vec<(OsString, OsString)>> {
+    let ToolDirectories {
+        work_parent,
+        home,
+        tmp,
+        git_config,
+    } = directories;
     let mut search: Vec<_> = tools
         .into_iter()
         .filter_map(Path::parent)
@@ -453,22 +486,29 @@ pub(super) fn tool_env(
     let path = std::env::join_paths(search).ok()?;
     let separator = if cfg!(windows) { b';' } else { b':' };
     let home_parent = home.parent()?;
-    if [dir, home_parent]
+    if [work_parent, home_parent]
         .iter()
         .any(|path| path.as_os_str().as_encoded_bytes().contains(&separator))
     {
         return None;
     }
     let ceiling = std::env::join_paths(
-        [dir]
+        [work_parent]
             .into_iter()
-            .chain((home_parent != dir).then_some(home_parent)),
+            .chain((home_parent != work_parent).then_some(home_parent)),
     )
     .ok()?;
     let null = if cfg!(windows) { "nul" } else { "/dev/null" };
     vars.extend([
         ("PATH".into(), path),
         ("GIT_CEILING_DIRECTORIES".into(), ceiling),
+        (
+            "GIT_CONFIG_GLOBAL".into(),
+            git_config
+                .unwrap_or_else(|| Path::new(null))
+                .as_os_str()
+                .to_owned(),
+        ),
         ("HOME".into(), home.as_os_str().to_owned()),
         ("GBRAIN_HOME".into(), home.as_os_str().to_owned()),
         (
@@ -488,13 +528,12 @@ pub(super) fn tool_env(
             home.join(".local/state").into_os_string(),
         ),
     ]);
-    vars.extend(["TEMP", "TMP", "TMPDIR"].map(|key| (key.into(), tmp.clone().into_os_string())));
+    vars.extend(["TEMP", "TMP", "TMPDIR"].map(|key| (key.into(), tmp.as_os_str().to_owned())));
     vars.extend(
         [
             ("LC_ALL", "C"),
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_SYSTEM", null),
-            ("GIT_CONFIG_GLOBAL", null),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GBRAIN_SELF_UPGRADE_MODE", "off"),
             ("GBRAIN_SKIP_STARTUP_HOOKS", "1"),

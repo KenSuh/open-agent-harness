@@ -64,17 +64,38 @@ pub(super) struct Failure {
 
 #[derive(Debug)]
 pub(super) struct Prepared {
+    path: PathBuf,
     directory: Folder,
+    mirror: Folder,
     manifest: Value,
 }
 
 impl Prepared {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(super) fn directory(&self) -> &Folder {
         &self.directory
     }
 
+    pub(super) fn mirror(&self) -> &Folder {
+        &self.mirror
+    }
+
     pub(super) fn manifest(&self) -> &Value {
         &self.manifest
+    }
+
+    pub(super) fn check_git_config(&self) -> Result<(), Cause> {
+        match self.directory.read("gitconfig", 1024)? {
+            crate::fsx::skill_publish::Content::Bytes(bytes)
+                if bytes == git::config().as_bytes() =>
+            {
+                Ok(())
+            }
+            _ => Err(Cause::Manifest),
+        }
     }
 }
 
@@ -108,15 +129,15 @@ pub(super) fn prepare(
         incomplete: None,
     })?;
 
-    let manifest =
-        materialize(ctx, snapshot, generation, &directory, deadline, salt).map_err(|cause| {
-            Failure {
-                cause,
-                incomplete: Some(generation.to_owned()),
-            }
+    let (manifest, mirror) = materialize(ctx, snapshot, generation, &directory, deadline, salt)
+        .map_err(|cause| Failure {
+            cause,
+            incomplete: Some(generation.to_owned()),
         })?;
     Ok(Prepared {
+        path: generation.to_owned(),
         directory,
+        mirror,
         manifest,
     })
 }
@@ -128,7 +149,7 @@ fn materialize(
     directory: &Folder,
     deadline: Instant,
     salt: u64,
-) -> Result<Value, Cause> {
+) -> Result<(Value, Folder), Cause> {
     let worktree = snapshot.worktree.to_str().ok_or(Cause::Manifest)?;
     let salt = format!("{salt:016x}");
     let mirror = new_child(directory, "mirror")?;
@@ -176,7 +197,7 @@ fn materialize(
         check_generation_child(folder.handle())?;
     }
     remaining(ctx.cancel, deadline)?;
-    Ok(manifest)
+    Ok((manifest, mirror))
 }
 
 fn new_child(directory: &Folder, name: &str) -> Result<Folder, Cause> {
