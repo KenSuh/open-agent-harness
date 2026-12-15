@@ -43,13 +43,31 @@ pub struct DefaultBranch {
     pub branch: Option<String>,
     pub commit: Option<String>,
     map: Option<Value>,
+    map_change: Option<MapChange>,
     generation: Option<String>,
     source: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub struct MapChange {
+    pub action: &'static str,
+    pub changed: usize,
+    pub reason: String,
 }
 
 impl DefaultBranch {
     pub fn data(&self) -> Option<&Value> {
         self.map.as_ref()?.get("data")
+    }
+
+    pub fn map_record(&self) -> Option<(&Value, &MapChange)> {
+        Some((self.map.as_ref()?, self.map_change.as_ref()?))
+    }
+
+    pub fn report_manifest_digest(&self) -> Option<String> {
+        let mut manifest = self.map.as_ref()?.get("manifest")?.clone();
+        manifest.as_object_mut()?.remove("generation");
+        super::super::impact_map_validate::canonical_digest(&manifest)
     }
 
     pub fn reference(&self) -> Option<String> {
@@ -83,6 +101,7 @@ impl DefaultBranch {
                 branch,
                 commit: None,
                 map: None,
+                map_change: None,
                 generation: None,
                 source: None,
             }
@@ -346,6 +365,7 @@ impl Refresh<'_> {
                 return Err(reason);
             }
         };
+        let map_change = cache::map_change(previous.and_then(|prior| prior.map.as_ref()), &record);
         let map_lock = store::Lock::acquire(
             target.impact,
             target.path.parent().expect("mirrors in impact"),
@@ -370,6 +390,7 @@ impl Refresh<'_> {
             branch: Some(branch),
             commit: Some(commit),
             map: Some(record),
+            map_change: Some(map_change),
             generation: Some(generation_name),
             source: Some(source),
         })

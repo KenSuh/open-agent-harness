@@ -177,8 +177,21 @@ fn graph_attachment(root: &Folder, name: &str, head: &str) -> (GraphSummary, Opt
             None,
         )
     };
-    if !relative(name) {
+    let graph = match graph_file(root, name) {
+        Ok(Some(graph)) => graph,
+        Ok(None) => return empty(AttachmentState::Absent),
+        Err(()) => return empty(AttachmentState::Unproven),
+    };
+    let Some(summary) = graph_summary(&graph, head) else {
         return empty(AttachmentState::Unproven);
+    };
+    let available = summary.state == AttachmentState::Available;
+    (summary, available.then_some(graph))
+}
+
+pub(super) fn graph_file(root: &Folder, name: &str) -> Result<Option<Value>, ()> {
+    if !relative(name) {
+        return Err(());
     }
     let normalized = name
         .split('/')
@@ -186,58 +199,21 @@ fn graph_attachment(root: &Folder, name: &str, head: &str) -> (GraphSummary, Opt
         .collect::<Vec<_>>();
     let path = normalized.join("/");
     match locate(root, &path) {
-        Ok(Located::Absent | Located::Blocked) => empty(AttachmentState::Absent),
+        Ok(Located::Absent | Located::Blocked) => Ok(None),
         Ok(Located::File(dir, file)) => {
             let Ok(Content::Bytes(bytes)) = dir.read_working_file(file, store::MAP_LIMIT as u64)
             else {
-                return empty(AttachmentState::Unproven);
+                return Err(());
             };
-            let checked = serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .and_then(|graph| {
-                    let summary = graph_summary(&graph, head)?;
-                    let available = summary.state == AttachmentState::Available;
-                    Some((summary, available.then_some(graph)))
-                });
-            checked.unwrap_or_else(|| empty(AttachmentState::Unproven))
+            serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
         }
-        _ => empty(AttachmentState::Unproven),
+        _ => Err(()),
     }
 }
 
 fn graph_summary(graph: &Value, head: &str) -> Option<GraphSummary> {
-    let nodes = graph.get("nodes")?.as_array()?;
-    let edges = graph
-        .get("links")
-        .or_else(|| graph.get("edges"))?
-        .as_array()?;
-    let mut declared = BTreeSet::new();
-    let mut files = 0;
-    for node in nodes {
-        if !declared.insert(node["id"].as_str()?) {
-            return None;
-        }
-        if ["source_file", "file", "path"]
-            .iter()
-            .any(|key| node.get(*key).is_some_and(|value| !value.is_string()))
-        {
-            return None;
-        }
-        if node_path(node).is_some() {
-            files += 1;
-        }
-    }
-    if edges.iter().any(|edge| {
-        ["source", "target"]
-            .iter()
-            .any(|key| !edge[*key].as_str().is_some_and(|id| declared.contains(id)))
-    }) {
-        return None;
-    }
-    let recorded = [&graph["commit"], &graph["graph"]["commit"]]
-        .into_iter()
-        .find(|value| truthy(value))
-        .unwrap_or(&graph["built_at_commit"]);
+    let (nodes, edges) = graph_collections(graph).ok()?;
+    let recorded = graph_commit(graph);
     let state = match recorded.as_str() {
         Some(commit)
             if matches!(commit.len(), 40 | 64)
@@ -253,12 +229,56 @@ fn graph_summary(graph: &Value, head: &str) -> Option<GraphSummary> {
     };
     Some(GraphSummary {
         state,
-        nodes: files,
+        nodes: nodes
+            .iter()
+            .filter(|node| node_path(node).is_some())
+            .count() as u64,
         edges: edges.len() as u64,
     })
 }
 
-fn truthy(value: &Value) -> bool {
+pub(super) enum GraphError {
+    Invalid,
+    Duplicate,
+}
+
+pub(super) fn graph_collections(graph: &Value) -> Result<(&[Value], &[Value]), GraphError> {
+    let nodes = graph["nodes"].as_array().ok_or(GraphError::Invalid)?;
+    let edges = graph
+        .get("links")
+        .unwrap_or(&graph["edges"])
+        .as_array()
+        .ok_or(GraphError::Invalid)?;
+    let mut declared = BTreeSet::new();
+    for node in nodes {
+        if ["source_file", "file", "path"]
+            .iter()
+            .any(|key| node.get(*key).is_some_and(|value| !value.is_string()))
+        {
+            return Err(GraphError::Invalid);
+        }
+        if !declared.insert(node["id"].as_str().ok_or(GraphError::Invalid)?) {
+            return Err(GraphError::Duplicate);
+        }
+    }
+    if edges.iter().any(|edge| {
+        ["source", "target"]
+            .iter()
+            .any(|key| !edge[*key].as_str().is_some_and(|id| declared.contains(id)))
+    }) {
+        return Err(GraphError::Invalid);
+    }
+    Ok((nodes, edges))
+}
+
+pub(super) fn graph_commit(graph: &Value) -> &Value {
+    [&graph["commit"], &graph["graph"]["commit"]]
+        .into_iter()
+        .find(|value| truthy(value))
+        .unwrap_or(&graph["built_at_commit"])
+}
+
+pub(super) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
@@ -269,7 +289,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn node_path(node: &Value) -> Option<String> {
+pub(super) fn node_path(node: &Value) -> Option<String> {
     let path = ["source_file", "file", "path"]
         .iter()
         .filter_map(|key| node[*key].as_str())

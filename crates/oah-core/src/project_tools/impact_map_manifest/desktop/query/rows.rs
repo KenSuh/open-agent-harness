@@ -608,7 +608,7 @@ fn array(value: &Value) -> Result<&[Value], Error> {
     }
 }
 
-fn graph_relation(value: &Value) -> String {
+pub(in crate::project_tools::impact_map_manifest) fn graph_relation(value: &Value) -> String {
     match value {
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
