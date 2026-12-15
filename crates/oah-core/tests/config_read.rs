@@ -533,6 +533,36 @@ fn source_keeps_the_parser_diagnostic_outside_proven_translations() {
 }
 
 #[test]
+fn source_maps_invalid_value_tokens_after_equals_without_rewriting_other_strings() {
+    let path = Path::new(".oah/config.toml");
+    for (text, column) in [
+        ("[impact]\nhistory_limit = @\n", 17),
+        ("[impact]\ncount = !\n", 9),
+        ("[impact]\nenabled = ?\n", 11),
+        ("[impact]\nratio = %\n", 9),
+        ("[impact]\nname = &\n", 8),
+        ("[impact]\nhistory_limit = @", 17),
+    ] {
+        let bytes = text.as_bytes().to_vec();
+        let desktop = ConfigFile::from_bytes(path, Some(bytes.clone())).unwrap_err();
+        let source = SourceConfig::parse(bytes, Some(path), None).unwrap_err();
+        assert!(desktop.message().contains("invalid string"), "{desktop}");
+        assert!(
+            source
+                .message()
+                .contains(&format!("Invalid value (at line 2, column {column})")),
+            "{source}"
+        );
+    }
+
+    let text = "[impact]\nhistory_limit = \"unfinished=\n";
+    let bytes = text.as_bytes().to_vec();
+    let desktop = ConfigFile::from_bytes(path, Some(bytes.clone())).unwrap_err();
+    let source = SourceConfig::parse(bytes, Some(path), None).unwrap_err();
+    assert_eq!(source, desktop);
+}
+
+#[test]
 fn source_time_spelling_does_not_change_desktop_or_saved_precision() {
     let text = "a = 1979-05-27T00:32:00.999999999+00:00\n";
     let bytes = text.as_bytes().to_vec();
