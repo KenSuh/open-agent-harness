@@ -223,6 +223,44 @@ fn local_git_names_and_relative_worktrees() {
     }
 }
 
+#[test]
+#[ignore = "requires the pinned 1.7.14 writer"]
+fn literal_ledger_components() {
+    let repo = Repo::new("sha1").unwrap();
+    let tasks = repo.root.join(".oah/tasks");
+    fs::create_dir(repo.root.join(".oah")).unwrap();
+
+    let missing = fresh(&repo, &repo.root, "missing literal ledger component");
+    assert_eq!(missing["manifest"]["ledgers"], json!({}));
+
+    put(&repo.root, ".oah/tasks", b"a plain file");
+    let file = fresh(&repo, &repo.root, "plain file at literal ledger component");
+    assert_eq!(file["manifest"]["ledgers"], json!({}));
+    fs::remove_file(&tasks).unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::symlink;
+
+        for (target, case) in [
+            ("../tracked.txt", "file link at literal ledger component"),
+            ("missing", "dangling link at literal ledger component"),
+        ] {
+            symlink(target, &tasks).unwrap();
+            let linked = fresh(&repo, &repo.root, case);
+            assert_eq!(linked["manifest"]["ledgers"], json!({}));
+            fs::remove_file(&tasks).unwrap();
+        }
+    }
+
+    put(&repo.root, ".oah/tasks/a/GATES.md", b"ledger");
+    let folder = fresh(&repo, &repo.root, "directory at literal ledger component");
+    assert_eq!(
+        folder["manifest"]["ledgers"],
+        json!({".oah/tasks/a/GATES.md": key(b"ledger")})
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires the pinned 1.7.14 writer"]

@@ -79,7 +79,9 @@ fn walk(
                 found,
                 depth + 1,
             ),
-            Some(EntryType::Link) => Err(Error::UnsafePath),
+            Some(EntryType::Link) if dir.link_targets_directory(name).map_err(input_error)? => {
+                Err(Error::UnsafePath)
+            }
             _ => Ok(()),
         };
     }
