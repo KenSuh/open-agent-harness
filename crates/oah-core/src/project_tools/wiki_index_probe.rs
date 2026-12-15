@@ -28,7 +28,7 @@ const NOT_CONFIGURED: Problem = (
     "OAH_WIKI_INDEX_TOOL_NOT_CONFIGURED",
     "Choose a gbrain executable in Local Tools Setup or put it on your device's PATH.",
 );
-const MISSING: Problem = (
+pub(super) const MISSING: Problem = (
     "OAH_WIKI_INDEX_TOOL_MISSING",
     "The gbrain executable was not found. Check your device's PATH.",
 );
@@ -36,7 +36,7 @@ const REJECTED: Problem = (
     "OAH_WIKI_INDEX_TOOL_REJECTED",
     "Use a gbrain executable installed outside this project.",
 );
-const FAILED: Problem = (
+pub(super) const FAILED: Problem = (
     "OAH_WIKI_INDEX_TOOL_FAILED",
     "gbrain could not complete this action. Check your device's installation.",
 );
@@ -56,15 +56,7 @@ pub(crate) fn run(
         return Ok(unavailable(NOT_A_REPO));
     };
     let inside_repo = |path: &Path| inside(path, root) || inside(path, &common_dir);
-    let mut env = ctx.env.clone();
-    match env
-        .var("PATH")
-        .and_then(|path| path_outside(path, root))
-        .and_then(|path| path_outside(&path, &common_dir))
-    {
-        Some(path) => env.set("PATH", path),
-        None => env.remove("PATH"),
-    }
+    let env = external_path(ctx.env, root, &common_dir);
     let Ok(git) = paths::find_git(&env) else {
         return Ok(unavailable(GIT));
     };
@@ -81,13 +73,9 @@ pub(crate) fn run(
     {
         return Ok(unavailable(GIT));
     }
-    let program = if device.gbrain.is_empty() {
-        let Some(program) = gbrain_on_path(&env) else {
-            return Ok(unavailable(NOT_CONFIGURED));
-        };
-        program
-    } else {
-        PathBuf::from(&device.gbrain)
+    let program = match program(&env, device) {
+        Ok(program) => program,
+        Err(problem) => return Ok(unavailable(problem)),
     };
     let entry = (!device.bun_entry.is_empty()).then(|| Path::new(&device.bun_entry));
     let qualify = || qualify_command(&program, entry, &inside_repo);
@@ -126,9 +114,14 @@ pub(crate) fn run(
     };
     let dir = scratch.environment_path();
     let base_url = format!("http://{endpoint}/v1");
-    let Some(vars) = version_env(
+    let home = dir.join("home");
+    if fs::create_dir(&home).is_err() {
+        return Ok(unavailable(STATE));
+    }
+    let Some(vars) = tool_env(
         ctx.env,
         dir,
+        &home,
         [&program, &executable, &git],
         &base_url,
         &inside_repo,
@@ -175,6 +168,27 @@ fn cancelled() -> Error {
         may_have_changed: false,
     }
     .into()
+}
+
+pub(super) fn external_path(env: &Env, root: &Path, common_dir: &Path) -> Env {
+    let mut env = env.clone();
+    match env
+        .var("PATH")
+        .and_then(|path| path_outside(path, root))
+        .and_then(|path| path_outside(&path, common_dir))
+    {
+        Some(path) => env.set("PATH", path),
+        None => env.remove("PATH"),
+    }
+    env
+}
+
+pub(super) fn program(env: &Env, device: &WikiIndexDevice) -> Result<PathBuf, Problem> {
+    if device.gbrain.is_empty() {
+        gbrain_on_path(env).ok_or(NOT_CONFIGURED)
+    } else {
+        Ok(PathBuf::from(&device.gbrain))
+    }
 }
 
 fn verify_repo(
@@ -233,7 +247,7 @@ fn default_model(ctx: &Ctx<'_>, project_id: &str) -> &'static str {
     if legacy { LEGACY_MODEL } else { DEFAULT_MODEL }
 }
 
-fn qualify_command(
+pub(super) fn qualify_command(
     program: &Path,
     entry: Option<&Path>,
     inside_repo: &impl Fn(&Path) -> bool,
@@ -302,7 +316,7 @@ fn local_absolute(path: &Path) -> bool {
     }
 }
 
-fn inside(path: &Path, folder: &Path) -> bool {
+pub(super) fn inside(path: &Path, folder: &Path) -> bool {
     if path.starts_with(folder) {
         return true;
     }
@@ -380,16 +394,16 @@ fn runnable(path: &Path) -> bool {
     }
 }
 
-fn version_env(
+pub(super) fn tool_env(
     env: &Env,
     dir: &Path,
+    home: &Path,
     tools: [&Path; 3],
     base_url: &str,
     inside_repo: &impl Fn(&Path) -> bool,
 ) -> Option<Vec<(OsString, OsString)>> {
-    let home = dir.join("home");
     let tmp = dir.join("tmp");
-    for child in [&home, &tmp, &dir.join("work")] {
+    for child in [&tmp, &dir.join("work")] {
         fs::create_dir(child).ok()?;
     }
     let mut search: Vec<_> = tools
@@ -419,7 +433,7 @@ fn version_env(
             search.extend([system.join("System32"), system.to_owned()]);
         }
         vars.extend([
-            ("USERPROFILE".into(), home.clone().into_os_string()),
+            ("USERPROFILE".into(), home.as_os_str().to_owned()),
             (
                 "APPDATA".into(),
                 home.join("AppData/Roaming").into_os_string(),
@@ -438,15 +452,25 @@ fn version_env(
     search.retain(|path| local_absolute(path) && !inside_repo(path));
     let path = std::env::join_paths(search).ok()?;
     let separator = if cfg!(windows) { b';' } else { b':' };
-    if dir.as_os_str().as_encoded_bytes().contains(&separator) {
+    let home_parent = home.parent()?;
+    if [dir, home_parent]
+        .iter()
+        .any(|path| path.as_os_str().as_encoded_bytes().contains(&separator))
+    {
         return None;
     }
+    let ceiling = std::env::join_paths(
+        [dir]
+            .into_iter()
+            .chain((home_parent != dir).then_some(home_parent)),
+    )
+    .ok()?;
     let null = if cfg!(windows) { "nul" } else { "/dev/null" };
     vars.extend([
         ("PATH".into(), path),
-        ("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_owned()),
-        ("HOME".into(), home.clone().into_os_string()),
-        ("GBRAIN_HOME".into(), home.clone().into_os_string()),
+        ("GIT_CEILING_DIRECTORIES".into(), ceiling),
+        ("HOME".into(), home.as_os_str().to_owned()),
+        ("GBRAIN_HOME".into(), home.as_os_str().to_owned()),
         (
             "XDG_CONFIG_HOME".into(),
             home.join(".config").into_os_string(),
@@ -488,7 +512,7 @@ fn version_env(
     Some(vars)
 }
 
-fn ollama_problem(code: &'static str) -> Problem {
+pub(super) fn ollama_problem(code: &'static str) -> Problem {
     let message = match code {
         "OAH_WIKI_INDEX_OLLAMA_DOWN" => {
             "Start Ollama on the port in Local Tools Setup and try again."

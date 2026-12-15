@@ -12,7 +12,7 @@ use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
 use crate::review::identity::portable_paths;
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 mod working_tree;
 
 type Result<T> = std::result::Result<T, PublishError>;

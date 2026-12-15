@@ -43,6 +43,9 @@ mod native {
     use super::platform::{Pin, check_absent, check_root};
 
     #[cfg(any(target_os = "macos", windows))]
+    pub(crate) mod query;
+
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn open_private_generation(parent: &File, name: &str) -> Result<File> {
         if !super::super::wiki_active_generation::valid_generation_name(name) {
             return Err(Error::Refused);

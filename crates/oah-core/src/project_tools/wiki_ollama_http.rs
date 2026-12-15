@@ -22,6 +22,8 @@
 
 use std::{net::SocketAddr, time::Duration};
 
+#[cfg(any(target_os = "macos", windows))]
+use super::wiki_ollama_metadata::ListedModel;
 use super::wiki_ollama_metadata::{self as metadata, CheckedModel, MetadataError};
 use ureq::{Agent, Body, config::AutoHeaderValue, http::Response};
 
@@ -109,17 +111,7 @@ impl Ollama {
         configured: Option<usize>,
         timeouts: Timeouts,
     ) -> Result<CheckedModel<'a>, ProbeError> {
-        let defaults = Timeouts::default();
-        let config = Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .user_agent(AutoHeaderValue::None)
-            .accept("application/json")
-            .accept_encoding("identity")
-            .timeout_global(Some(timeouts.http.min(defaults.http)))
-            .build();
-        let agent = Agent::new_with_config(config);
+        let agent = agent(timeouts.http);
         let base = format!("http://{}", self.0);
         let get = |path: &str| {
             let response = agent.get(format!("{base}{path}")).call()?;
@@ -135,7 +127,9 @@ impl Ollama {
             .post(format!("{base}/api/embed"))
             .header("Content-Type", "application/json")
             .config()
-            .timeout_global(Some(timeouts.probe_embed.min(defaults.probe_embed)))
+            .timeout_global(Some(
+                timeouts.probe_embed.min(Timeouts::default().probe_embed),
+            ))
             .build()
             .send(payload.to_string())?;
         let dimensions = metadata::measure(&body(response, ProbeError::EmbedStatus)?, configured)?;
@@ -145,6 +139,31 @@ impl Ollama {
             dimensions,
         })
     }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn listed_model<'a>(&self, name: &'a str) -> Result<ListedModel<'a>, ProbeError> {
+        metadata::model_names(name)?;
+        let response = agent(Timeouts::default().http)
+            .get(format!("http://{}/api/tags", self.0))
+            .call()?;
+        Ok(metadata::listed_model(
+            name,
+            &body(response, ProbeError::HttpStatus)?,
+        )?)
+    }
+}
+
+fn agent(timeout: Duration) -> Agent {
+    let config = Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent(AutoHeaderValue::None)
+        .accept("application/json")
+        .accept_encoding("identity")
+        .timeout_global(Some(timeout.min(Timeouts::default().http)))
+        .build();
+    Agent::new_with_config(config)
 }
 
 fn body(

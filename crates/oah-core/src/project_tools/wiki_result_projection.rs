@@ -40,23 +40,23 @@ pub(super) enum UnsupportedProjection {
 
 #[derive(Debug, Serialize)]
 pub(super) struct ProjectedResults<'a> {
-    results: Vec<ProjectedHit<'a>>,
-    truncated: bool,
+    pub(super) results: Vec<ProjectedHit<'a>>,
+    pub(super) truncated: bool,
     dropped: usize,
     degraded: &'a [String],
 }
 
 #[derive(Debug, Serialize)]
-struct ProjectedHit<'a> {
-    path: &'a str,
-    title: String,
-    heading: &'a str,
-    line: usize,
+pub(super) struct ProjectedHit<'a> {
+    pub(super) path: &'a str,
+    pub(super) title: String,
+    pub(super) heading: &'a str,
+    pub(super) line: usize,
     located: bool,
     #[serde(rename = "match")]
     match_strength: Option<&'static str>,
     current: bool,
-    snippet: String,
+    pub(super) snippet: String,
     score: Option<f64>,
 }
 

@@ -246,6 +246,12 @@ pub enum WikiIndexInput {
 }
 
 impl WikiIndexInput {
+    pub(crate) fn desktop_query(query: &str) -> Option<&str> {
+        let query = query.trim();
+        (!query.is_empty() && query.chars().count() <= 300 && !query.chars().any(char::is_control))
+            .then_some(query)
+    }
+
     pub(crate) fn action(&self) -> &'static str {
         match self {
             Self::Status => "status",

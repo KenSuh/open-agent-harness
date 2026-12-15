@@ -277,14 +277,7 @@ impl ProjectTools {
     ) -> Result<WikiIndexResult, RunnerError> {
         let query = match request {
             WikiIndexInput::Search { query } => {
-                let query = query.trim();
-                if query.is_empty()
-                    || query.chars().count() > 300
-                    || query.chars().any(char::is_control)
-                {
-                    return Err(RunnerError::Request);
-                }
-                Some(query)
+                Some(WikiIndexInput::desktop_query(query).ok_or(RunnerError::Request)?)
             }
             _ => None,
         };
@@ -436,7 +429,7 @@ impl ProjectTools {
     }
 }
 
-fn is_relative_note(file: &str) -> bool {
+pub(in crate::project_tools) fn is_relative_note(file: &str) -> bool {
     file.len() <= 1024
         && !file.contains(['\\', ':'])
         && !file.chars().any(char::is_control)
