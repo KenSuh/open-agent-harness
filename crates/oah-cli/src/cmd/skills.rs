@@ -1,5 +1,6 @@
 // oah skills review: 데스크톱 start_review 와 같은 핵심 검토 작업으로 GitHub 스킬 폴더 하나를 검토해 같은 결과 DTO 를 JSON 이나 글로 보인다.
 mod public;
+mod public_install;
 
 use super::{ENVIRONMENT, REFUSED, USAGE, error_dto_text, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -21,10 +22,11 @@ use std::process::ExitCode;
 
 pub use public::dispatch as dispatch_public;
 
-const SOURCE_CLI_HELP: &str =
-    "Use the full source CLI for project toolkit installs, complete packs, and toolkit updates:
+const SOURCE_CLI_HELP: &str = "Install toolkit skills in a Git worktree:
   oah skills install NAME
   oah skills install mattpocock-skills --global
+
+Use the full source CLI for toolkit updates:
   oah skills update --check
   oah skills update --project
   oah skills update --global
@@ -65,7 +67,7 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("install")
-                .about("Install a named bundled starter skill in your user skill folders")
+                .about("Install toolkit skills, or use --starter for the Desktop user installer")
                 .after_help(SOURCE_CLI_HELP)
                 .arg(
                     Arg::new("name").required(true).value_name("NAME").help(
@@ -84,7 +86,7 @@ pub fn command() -> Command {
                     Arg::new("project")
                         .long("project")
                         .action(ArgAction::SetTrue)
-                        .help("Project toolkit installs require the source CLI"),
+                        .help("Select project toolkit folders on the public install route"),
                 )
                 .arg(
                     Arg::new("target")
@@ -288,14 +290,14 @@ fn install_bundled(session: &Session, matches: &ArgMatches) -> Printed {
     if !matches.get_flag("global") {
         return refusal(
             "OAH_SKILLS_SOURCE_REQUIRED",
-            "Project toolkit installs require the source CLI in a Git worktree. Use --global for a bundled user install.",
+            "The Desktop starter installer requires --global or --user.",
         );
     }
     let name = matches.get_one::<String>("name").expect("required name");
     let Some(skill) = app::BundledSkill::named(name) else {
         return refusal(
             "OAH_SKILLS_NOT_BUNDLED",
-            "This binary installs diagnosing-bugs, tdd, code-review, and writing-for-agents by name. Use the source CLI for other toolkit entries.",
+            "The Desktop starter installer offers diagnosing-bugs, tdd, code-review, and writing-for-agents. Omit --starter to install a toolkit entry.",
         );
     };
     let engines = match matches.get_one::<String>("target").map(String::as_str) {

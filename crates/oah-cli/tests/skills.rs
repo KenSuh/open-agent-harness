@@ -64,7 +64,7 @@ fn bundled_install_refuses_out_of_scope_arguments() {
             "possible values: claude, codex, both",
         ),
     ] {
-        let mut command = vec!["skills", "install"];
+        let mut command = vec!["skills", "install", "--starter"];
         command.extend_from_slice(args);
         let out = oah(dir.path(), &command);
         assert_eq!(out.status.code(), Some(code), "{args:?}");
@@ -97,7 +97,7 @@ fn bundled_install_runs_without_tools_or_project_and_preserves_existing_content(
             .output()
             .unwrap()
     };
-    let planned = run(&["--user", "--dry-run"]);
+    let planned = run(&["--starter", "--user", "--dry-run"]);
     let claude = home.join(".claude/skills/tdd");
     let codex = home.join(".agents/skills/tdd");
     assert_eq!(planned.status.code(), Some(0), "{}", text(&planned.stderr));
@@ -425,6 +425,10 @@ fn public_list_and_help_bypass_source_compatibility() {
         (
             &["skills", "list", "--help"][..],
             "usage: oah skills list [-h] [--json]",
+        ),
+        (
+            &["skills", "install", "--help"][..],
+            "usage: oah skills install [-h] [--all]",
         ),
     ] {
         let out = oah_command(root.path(), root.path(), args)

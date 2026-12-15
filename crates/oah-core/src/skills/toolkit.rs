@@ -1,10 +1,13 @@
 mod frontmatter;
+mod install;
+pub use install::{Installed, apply_install, post_install_notice, run_linked};
 
 use crate::error::Coded;
 use crate::fsx::skill_publish::Engine;
 use crate::intent::python_repr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -43,6 +46,8 @@ struct Bundled {
     skills: Vec<String>,
     #[serde(default = "default_item")]
     default: bool,
+    #[serde(default)]
+    support: BTreeMap<String, Vec<String>>,
 }
 
 fn default_item() -> bool {
@@ -137,6 +142,8 @@ pub struct InstallPlan {
     /// In selection order. A missing local source means the upstream pin would be fetched.
     pub sources: Vec<(String, Option<PathBuf>)>,
     pub publication_home: PathBuf,
+    commits: BTreeMap<String, String>,
+    level: InstallLevel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +155,21 @@ pub enum InstallConsent {
 
 #[derive(Debug)]
 pub struct InstallError(&'static str, String);
+
+impl InstallError {
+    pub fn exit_code(&self) -> u8 {
+        match self.0 {
+            "OAH_SKILLS_IO"
+            | "OAH_TOOLKIT_CATALOG_INVALID"
+            | "OAH_SKILLS_TOOL_MISSING"
+            | "OAH_SKILLS_FETCH_UNAVAILABLE"
+            | "OAH_GIT_MISSING"
+            | "OAH_NOT_A_REPO" => 69,
+            code if code.starts_with("OAH_STATE_") => 69,
+            _ => 1,
+        }
+    }
+}
 
 impl Coded for InstallError {
     fn code(&self) -> &'static str {
@@ -262,9 +284,12 @@ impl InstallPlan {
 
 /// Inspect local sources and destinations and describe the install without applying it.
 pub fn plan_install(request: InstallRequest<'_>) -> Result<InstallPlan, InstallError> {
-    let catalog: Catalog = serde_json::from_str(SHIPPED_CATALOG)
-        .map_err(|error| InstallError("OAH_TOOLKIT_CATALOG_INVALID", error.to_string()))?;
-    catalog.plan_install(request)
+    shipped_catalog()?.plan_install(request)
+}
+
+fn shipped_catalog() -> Result<Catalog, InstallError> {
+    serde_json::from_str(SHIPPED_CATALOG)
+        .map_err(|error| InstallError("OAH_TOOLKIT_CATALOG_INVALID", error.to_string()))
 }
 
 impl Catalog {
@@ -295,6 +320,8 @@ impl Catalog {
             linked: Vec::new(),
             sources: Vec::new(),
             publication_home: path_spelling(request.home),
+            commits: BTreeMap::new(),
+            level: request.level,
         };
         let engines: &[Engine] = match request.target {
             InstallTarget::Claude => &[Engine::Claude],
@@ -339,6 +366,7 @@ impl Catalog {
                     .map_err(|error| InstallError("OAH_TOOLKIT_CATALOG_INVALID", error))?,
                 None => entry.commit.clone(),
             };
+            plan.commits.insert(name.into(), commit.clone());
             let targets = targets.get_or_insert_with(|| {
                 let repo = real_path(request.project_root);
                 engines
@@ -396,10 +424,8 @@ impl Catalog {
 }
 
 fn classify(dest: &Path, item: &str, project: bool, commit: &str) -> (CopyAction, String) {
-    use CopyAction::*;
-
     if !dest.exists() {
-        return (Install, String::new());
+        return (CopyAction::Install, String::new());
     }
     let path = dest.join(MARKER);
     let marker = if path.is_file() {
@@ -407,6 +433,16 @@ fn classify(dest: &Path, item: &str, project: bool, commit: &str) -> (CopyAction
     } else {
         None
     };
+    classify_existing(marker.as_ref(), item, project, commit)
+}
+
+fn classify_existing(
+    marker: Option<&Value>,
+    item: &str,
+    project: bool,
+    commit: &str,
+) -> (CopyAction, String) {
+    use CopyAction::*;
     let Some(marker) = marker.filter(|marker| marker["kit"].as_str() == Some(KIT_MARK)) else {
         return (
             Conflict,
@@ -583,54 +619,55 @@ fn full_commit(text: &str) -> bool {
 }
 
 fn upstream_commit(path: &Path) -> Result<String, String> {
-    let read = || -> Result<String, String> {
-        let value = json_file(path).map_err(|error| format!("cannot be read ({error})"))?;
-        let record = value.as_object().ok_or("expected a JSON object")?;
-        for key in [
-            "name",
-            "repository",
-            "subpath",
-            "ref",
-            "commit",
-            "spdx",
-            "license_path",
-            "license_file",
-            "license_sha256",
-        ] {
-            string(record, key)?;
+    let value =
+        json_file(path).map_err(|error| format!("{}: cannot be read ({error})", path.display()))?;
+    upstream_commit_from(&value).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn upstream_commit_from(value: &Value) -> Result<String, String> {
+    let record = value.as_object().ok_or("expected a JSON object")?;
+    for key in [
+        "name",
+        "repository",
+        "subpath",
+        "ref",
+        "commit",
+        "spdx",
+        "license_path",
+        "license_file",
+        "license_sha256",
+    ] {
+        string(record, key)?;
+    }
+    let mut paths = vec![string(record, "license_file")?];
+    for key in ["notice_files", "executables"] {
+        paths.extend(strings(record, key)?);
+    }
+    let files = record
+        .get("files")
+        .and_then(Value::as_object)
+        .filter(|files| {
+            files
+                .values()
+                .all(|value| value.as_str().is_some_and(full_commit))
+        })
+        .ok_or("files must map each path to its git blob id")?;
+    string(record, "fetched")?;
+    strings(record, "include")?;
+    let commit = string(record, "commit")?;
+    if !full_commit(commit) {
+        return Err("commit must be a full 40-character commit id".into());
+    }
+    for name in paths.into_iter().chain(files.keys().map(String::as_str)) {
+        if name.contains(['\\', ':']) || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(format!(
+                "{} must be a relative path inside the item",
+                python_repr(name)
+            ));
         }
-        let mut paths = vec![string(record, "license_file")?];
-        for key in ["notice_files", "executables"] {
-            paths.extend(strings(record, key)?);
-        }
-        let files = record
-            .get("files")
-            .and_then(Value::as_object)
-            .filter(|files| {
-                files
-                    .values()
-                    .all(|value| value.as_str().is_some_and(full_commit))
-            })
-            .ok_or("files must map each path to its git blob id")?;
-        string(record, "fetched")?;
-        strings(record, "include")?;
-        let commit = string(record, "commit")?;
-        if !full_commit(commit) {
-            return Err("commit must be a full 40-character commit id".into());
-        }
-        for name in paths.into_iter().chain(files.keys().map(String::as_str)) {
-            if name.contains(['\\', ':'])
-                || name.split('/').any(|part| matches!(part, "" | "." | ".."))
-            {
-                return Err(format!(
-                    "{} must be a relative path inside the item",
-                    python_repr(name)
-                ));
-            }
-        }
-        Ok(commit.into())
-    };
-    read().map_err(|error| format!("{}: {error}", path.display()))
+    }
+    Ok(commit.into())
 }
 
 fn json_file(path: &Path) -> io::Result<Value> {

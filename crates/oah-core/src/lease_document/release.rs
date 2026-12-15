@@ -19,6 +19,27 @@ pub fn release_lease(
     reason: &str,
     force: bool,
 ) -> Result<String, LeaseWriteError> {
+    release(env, task, agent, reason, force, None)
+}
+
+pub(crate) fn release_owned_lease(
+    env: &Env,
+    task: &str,
+    agent: &str,
+    reason: &str,
+    id: &str,
+) -> Result<String, LeaseWriteError> {
+    release(env, task, agent, reason, false, Some(id))
+}
+
+fn release(
+    env: &Env,
+    task: &str,
+    agent: &str,
+    reason: &str,
+    force: bool,
+    id: Option<&str>,
+) -> Result<String, LeaseWriteError> {
     let project = mutation::locate_writer_project(env)?;
     mutation::validate_names(task, agent)?;
     let reason = reason.trim_matches(python_space);
@@ -40,6 +61,12 @@ pub fn release_lease(
         None,
         |document| {
             let publication = prepare(&document, task, agent, reason, force)?;
+            if id.is_some_and(|id| publication.event.lease_id != id) {
+                return Err(LeaseWriteError::new(
+                    "OAH_SKILLS_LEASE_REQUIRED",
+                    "the skill publication lease expired or changed; rerun the skills command",
+                ));
+            }
             holder = Some(publication.event.holder.clone());
             Ok::<_, LeaseWriteError>(Some(publication))
         },

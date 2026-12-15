@@ -86,6 +86,24 @@ On macOS, use the same Cargo command and run the oracle with `python3 -B` and
 `target/debug/oah`. It runs both CLIs in disposable fixtures and compares exit
 status, stdout and stderr. Windows execution is tracked separately.
 
+### Public skills installation
+
+Run `oah skills install NAME` from a Git worktree to copy a toolkit skill into
+the project. `--all` selects the default bundles. Opt-in items and linked
+installers require their names. Use `--global` or `--user` for the user folders
+and `--yes` to consent to writes outside the project in a script.
+
+`oah skills install --starter NAME --global` selects the Desktop starter
+installer. Existing single-name user invocations for the four starters also
+select that installer. Pass `--toolkit` to use the public toolkit lookup for
+those names. The toolkit resolves local sources from the kit cache and
+`OAH_KIT_DIR` or the packaged `skills/` directory. The native command reports
+when it needs a pinned upstream fetch or when automatic cache refresh is due.
+
+Run the isolated comparison with
+`python3 -B -X utf8 crates/oah-cli/tests/skills_install_oracle.py target/debug/oah`.
+On Windows, use `py -3 -B -X utf8` and `target/debug/oah.exe`.
+
 ## Coverage and routing
 
 The [source parser](src/oah/cli.py) discovers 35 commands from 28 `*_cli.py` modules.
