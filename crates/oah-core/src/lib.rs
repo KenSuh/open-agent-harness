@@ -27,6 +27,7 @@ pub mod agents;
 pub mod app;
 pub mod bridge;
 pub mod config;
+pub mod design_records;
 pub mod dto;
 pub mod error;
 pub mod fsx;

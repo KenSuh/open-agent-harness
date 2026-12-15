@@ -1,0 +1,103 @@
+//! Read-only verification of the version-1 Design store. The caller selects
+//! one worktree or authority snapshot and supplies all bytes and entry names.
+//! Only records are verified here. Part files and page freshness are separate.
+
+mod model;
+mod store;
+mod wire;
+
+pub use model::{
+    AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
+};
+pub use store::{DesignRecord, RecordSource, load_design, load_project};
+
+use crate::Coded;
+use std::fmt;
+
+/// Largest input allowed by the released authority reader. A worktree
+/// adapter must enforce its smaller 4 MiB limit before returning bytes.
+pub const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_HISTORY_READS: usize = 65_536;
+pub const MAX_DIRECTORY_ENTRIES: usize = 65_536;
+
+fn check_size(path: &str, bytes: usize) -> Result<(), DesignError> {
+    if bytes > MAX_RECORD_BYTES {
+        return Err(DesignError::limit(
+            path,
+            format!("{bytes} bytes, over the {MAX_RECORD_BYTES}-byte limit"),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignErrorKind {
+    Corrupt,
+    NotFound,
+    InvalidId,
+    Limit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignError {
+    pub kind: DesignErrorKind,
+    pub path: String,
+    pub problem: String,
+}
+
+impl DesignError {
+    fn new(kind: DesignErrorKind, path: &str, problem: impl Into<String>) -> Self {
+        Self {
+            kind,
+            path: path.into(),
+            problem: problem.into(),
+        }
+    }
+
+    fn corrupt(path: &str, problem: impl Into<String>) -> Self {
+        Self::new(DesignErrorKind::Corrupt, path, problem)
+    }
+
+    fn limit(path: &str, problem: impl Into<String>) -> Self {
+        Self::new(DesignErrorKind::Limit, path, problem)
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        match self.kind {
+            DesignErrorKind::Corrupt | DesignErrorKind::Limit => 69,
+            DesignErrorKind::NotFound | DesignErrorKind::InvalidId => 1,
+        }
+    }
+}
+
+impl Coded for DesignError {
+    fn code(&self) -> &'static str {
+        match self.kind {
+            DesignErrorKind::Corrupt => "OAH_DESIGN_CORRUPT",
+            DesignErrorKind::NotFound => "OAH_DESIGN_NOT_FOUND",
+            DesignErrorKind::InvalidId => "OAH_DESIGN_ID_INVALID",
+            DesignErrorKind::Limit => "OAH_DESIGN_PATH_INVALID",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self.kind {
+            DesignErrorKind::Corrupt => format!(
+                "{}: {}. oah never repairs design records; restore the file from git (for example \
+                 `git checkout -- <path>`) or from the authority branch, then retry",
+                self.path, self.problem
+            ),
+            DesignErrorKind::Limit => format!("{}: {}", self.path, self.problem),
+            _ => self.problem.clone(),
+        }
+    }
+}
+
+impl fmt::Display for DesignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for DesignError {}
