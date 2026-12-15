@@ -22,7 +22,7 @@ struct Record {
     requests: u64,
 }
 
-pub(super) struct Breaker<'a> {
+pub(crate) struct Breaker<'a> {
     state: &'a Path,
     failures: u64,
     window: Duration,
@@ -30,7 +30,7 @@ pub(super) struct Breaker<'a> {
 }
 
 impl<'a> Breaker<'a> {
-    pub(super) fn new(state: &'a Path, settings: &SourceTable) -> Result<Self, String> {
+    pub(crate) fn new(state: &'a Path, settings: &SourceTable) -> Result<Self, String> {
         let integer = |key, min, max: Option<u64>, default| {
             let value = match settings.get(key) {
                 Some(SourceValue::Value(value)) => value
@@ -57,7 +57,7 @@ impl<'a> Breaker<'a> {
         })
     }
 
-    pub(super) fn refusal(&self) -> Option<&'static str> {
+    pub(crate) fn refusal(&self) -> Option<&'static str> {
         self.blocked(&self.read(), SystemTime::now())
     }
 
@@ -110,7 +110,7 @@ impl<'a> Breaker<'a> {
             .map_err(|_| "circuit-busy")
     }
 
-    pub(super) fn reserve(&self) -> Result<(), &'static str> {
+    pub(crate) fn reserve(&self) -> Result<(), &'static str> {
         let lock = self.lock()?;
         let now = SystemTime::now();
         let mut record = self.read();
@@ -129,7 +129,7 @@ impl<'a> Breaker<'a> {
         Ok(())
     }
 
-    pub(super) fn record(&self, outcome: Result<(), &str>) {
+    pub(crate) fn record(&self, outcome: Result<(), &str>) {
         if outcome.is_err_and(|failure| !counted(failure)) {
             return;
         }

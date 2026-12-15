@@ -1,8 +1,5 @@
-use std::fmt::Write as _;
-
 use num_bigint::BigInt;
 use oah_core::app::Ctx;
-use oah_core::impact_order;
 use oah_core::impact_scope::{self as scope, AmbiguousName, FallbackCheck, Gap};
 use oah_core::impact_targets::{self as targets, Selection};
 use oah_core::project_tools::impact_map_manifest::{
@@ -10,7 +7,7 @@ use oah_core::project_tools::impact_map_manifest::{
     cli_query::{Config, ReadError},
     default_branch::{self, DefaultBranch, State},
     live_query,
-    query_rows::{self as rows, FoundIn, Row},
+    query_rows::{self as rows, FoundIn},
 };
 use serde_json::{Value, json};
 
@@ -312,7 +309,7 @@ fn compose(
         .map_err(|error| (error.code, error.detail))?
         .unwrap_or_default();
     let ranked: Vec<_> = report.rows.iter().map(|(row, _)| row).collect();
-    let (shown, total, overflow) = rows::cap(
+    let (mut shown, total, overflow) = rows::cap(
         ranked.iter().copied(),
         &BigInt::from(config.limit()),
         args.strong_only,
@@ -330,12 +327,24 @@ fn compose(
         Some(&found),
         branch.data().zip(branch.commit.as_deref()),
     )?;
-    let rerank = rerank_status(args, config, &shown, |path| {
+    let is_known_file = |path: &str| {
         data["files"].get(path).is_some()
             || branch
                 .data()
                 .is_some_and(|map| map["files"].get(path).is_some())
-    });
+    };
+    let rerank = if args.no_rerank {
+        String::from("unused(disabled-by-brief)")
+    } else {
+        config.order_impact(
+            ctx,
+            root,
+            &mut shown,
+            is_known_file,
+            args.offline,
+            args.strong_only,
+        )
+    };
     let plan = rows::rerun_plan(
         ranked
             .iter()
@@ -532,30 +541,6 @@ fn word(value: impl Serialize) -> String {
         .as_str()
         .expect("row label")
         .to_owned()
-}
-
-fn rerank_status(
-    args: &Args<'_>,
-    config: &Config,
-    shown: &[&Row],
-    is_known_file: impl Fn(&str) -> bool,
-) -> &'static str {
-    if args.no_rerank {
-        return "unused(disabled-by-brief)";
-    }
-    if !config.rerank() {
-        return "unused(not-enabled)";
-    }
-    let Some(limit) = config.score_limit() else {
-        return "unused(not-configured)";
-    };
-    if args.offline {
-        "unused(offline)"
-    } else if impact_order::candidate_labels(shown, is_known_file, limit).is_empty() {
-        "unused(no-candidates)"
-    } else {
-        "unused(native-impact-score-unavailable)"
-    }
 }
 
 fn coverage<'a>(name: &'static str, info: &'a MapInfo<'_>) -> impl Iterator<Item = Gap> + 'a {

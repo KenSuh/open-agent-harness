@@ -27,19 +27,17 @@ impl Settings {
     pub(super) fn read(root: &Path) -> Result<Self, &'static str> {
         let invalid = |_| "config-invalid";
         let config = SourceConfig::load(root).map_err(invalid)?;
-        let merged = config
-            .section("rerank", &defaults().into())
-            .map_err(invalid)?;
+        let merged = super::rerank_settings(&config).map_err(invalid)?;
+        Self::from_config(&config, &merged)
+    }
+
+    pub(super) fn from_config(
+        config: &SourceConfig,
+        merged: &SourceTable,
+    ) -> Result<Self, &'static str> {
         let settings = &config.file().values();
-        let (binding, official) = destination(&merged)?;
-        let permits = |section, key| match settings.get(section) {
-            None => true,
-            Some(Value::Table(table)) => table
-                .get(key)
-                .is_none_or(|value| matches!(value, Value::Boolean(true))),
-            Some(_) => false,
-        };
-        let provider = text(&merged, "provider", "");
+        let (binding, official) = destination(merged)?;
+        let provider = text(merged, "provider", "");
         let impact_is_table = settings
             .get("impact")
             .is_none_or(|value| matches!(value, Value::Table(_)));
@@ -47,9 +45,9 @@ impl Settings {
             binding,
             official,
             allows_auto: impact_is_table
-                && permits("rerank", "enabled")
+                && permits(config, "rerank", "enabled")
                 && matches!(provider.as_str(), "" | "typesafe"),
-            allows_auto_impact: permits("impact", "rerank"),
+            allows_auto_impact: permits(config, "impact", "rerank"),
         })
     }
 
@@ -63,6 +61,16 @@ impl Settings {
             url: self.binding.url.clone(),
             model: self.binding.model.clone(),
         }
+    }
+}
+
+pub(super) fn permits(config: &SourceConfig, section: &str, key: &str) -> bool {
+    match config.file().values().get(section) {
+        None => true,
+        Some(Value::Table(table)) => table
+            .get(key)
+            .is_none_or(|value| matches!(value, Value::Boolean(true))),
+        Some(_) => false,
     }
 }
 

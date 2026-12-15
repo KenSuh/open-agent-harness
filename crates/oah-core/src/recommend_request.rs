@@ -1,4 +1,4 @@
-mod breaker;
+pub(crate) mod breaker;
 #[cfg(test)]
 mod tests;
 

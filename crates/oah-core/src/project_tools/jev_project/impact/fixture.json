@@ -1,0 +1,20 @@
+{
+  "rows": [
+    ["pin", "gates", "gate", "local gate", null],
+    ["exec", "lexical", "workflow", "Makefile", 1],
+    ["link", "lexical", "doc", "docs/a.md", 4],
+    ["link", "db", "migration", "db/schema.sql", 6],
+    ["link", "wiki", "custom", "notes/b.md", null],
+    ["mention", "graph", "code", "src/a.py", null],
+    ["mention", "cochange", "test", "tests/test_b.py", 7],
+    ["mention", "lexical", "doc", "docs/c.md", null]
+  ],
+  "candidates": [
+    {"name": "docs/a.md:4", "description": "link lexical doc"},
+    {"name": "notes/b.md", "description": "link wiki other"},
+    {"name": "src/a.py", "description": "mention graph code"},
+    {"name": "tests/test_b.py:7", "description": "mention cochange test"}
+  ],
+  "scores": [0.1, 0.9, 0.2, 0.8],
+  "order": [0, 1, 4, 3, 2, 6, 5, 7]
+}
