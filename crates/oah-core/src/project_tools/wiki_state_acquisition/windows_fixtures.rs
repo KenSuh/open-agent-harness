@@ -163,6 +163,31 @@ pub(super) fn assert_directory(held: &File, path: &Path) {
 }
 
 #[test]
+fn relative_private_directory_creation_reuses_no_existing_entry() {
+    use crate::fsx::windows_handle::{self, ChildOpenError};
+
+    let fixture = Fixture::empty();
+    let path = fixture.state.join("relative");
+    let create = || {
+        create_with_owner(&path, &user_sddl("D:P(A;OICI;FA;;;OW)"), |_, attrs| {
+            // SAFETY: create_with_owner retains the security descriptor for the synchronous call.
+            Ok(unsafe {
+                windows_handle::create_directory(
+                    &fixture.root,
+                    std::ffi::OsStr::new("relative"),
+                    attrs.lpSecurityDescriptor,
+                )
+            }
+            .map_err(ChildOpenError::into_io))
+        })
+    };
+    let created = create().unwrap();
+    assert_directory(&created, &path);
+    assert_eq!(create().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_directory(&created, &path);
+}
+
+#[test]
 fn root_requires_a_protected_dacl_and_cannot_be_a_junction() {
     let f = Fixture::empty();
     let inherited = f.state.join("wiki-index");

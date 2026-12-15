@@ -100,6 +100,15 @@ pub(crate) fn create_test_private_directory(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn create_test_private_file(path: &Path) -> io::Result<File> {
+    Descriptor::for_file(&User::current()?)?.create_file(path)
+}
+
+pub(crate) fn create_private_directory_at(parent: &File, name: &OsStr) -> io::Result<File> {
+    Descriptor::for_directory(&User::current()?)?.create_directory_at(parent, name)
+}
+
+#[cfg(test)]
 #[test]
 fn the_shell_location_is_local_app_data_itself() {
     let local = ffi::local_app_data().unwrap();

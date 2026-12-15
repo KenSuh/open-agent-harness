@@ -27,7 +27,7 @@ mod open;
 mod root;
 #[path = "windows_security.rs"]
 mod security;
-pub(crate) use root::{open_state, released_id};
+pub(crate) use root::{open_state, open_state_ancestor, released_id};
 use security::{Policy, private};
 
 pub(super) fn check_root(root: &File, state_policy: StatePolicy) -> Result<()> {
@@ -48,6 +48,12 @@ pub(super) fn check_generation_child(directory: &File) -> Result<()> {
     private(directory, Policy::Generation)
 }
 
+pub(crate) fn same_directory(held: &File, named: &File) -> Result<()> {
+    let held = Stamp::read(held, true)?;
+    let named = Stamp::read(named, true)?;
+    held.same_object(&named).then_some(()).ok_or(Error::Changed)
+}
+
 pub(crate) fn check_private_record(file: &File) -> Result<()> {
     Stamp::read(file, false)?;
     private(file, Policy::Child)
@@ -57,7 +63,7 @@ pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
     match open::child(parent, name, false) {
         Err(Error::Missing) => Ok(()),
         Ok(_) => Err(Error::Changed),
-        Err(err) => Err(err),
+        Err(err) => Err(err.reader_refusal()),
     }
 }
 
@@ -99,7 +105,7 @@ pub(super) struct Pin {
 
 impl Pin {
     pub(super) fn directory(parent: &File, name: &str) -> Result<Self> {
-        Self::open(parent, name, true)
+        Self::legacy_directory(parent, name).map_err(Error::reader_refusal)
     }
 
     pub(super) fn build_directory(parent: &File, name: &str) -> Result<Self> {
@@ -107,9 +113,28 @@ impl Pin {
     }
 
     pub(super) fn record(parent: &File, name: &str) -> Result<(Self, usize)> {
+        Self::legacy_record(parent, name).map_err(Error::reader_refusal)
+    }
+
+    pub(super) fn legacy_directory(parent: &File, name: &str) -> Result<Self> {
+        Self::open(parent, name, true)
+    }
+
+    pub(super) fn legacy_record(parent: &File, name: &str) -> Result<(Self, usize)> {
         let pin = Self::open(parent, name, false)?;
         let len = usize::try_from(pin.stamp.size).map_err(|_| Error::TooLarge)?;
         Ok((pin, len))
+    }
+
+    pub(super) fn probe_build_lock(parent: &File, name: &str) -> Result<()> {
+        // Probe the writer's access without creating, locking, or reading the file.
+        let file = open::child_with_access(
+            parent,
+            OsStr::new(name),
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )?;
+        Self::validate(parent, name, file, false).map(drop)
     }
 
     fn open(parent: &File, name: &str, directory: bool) -> Result<Self> {
@@ -137,7 +162,7 @@ impl Pin {
         let held = Stamp::read(&self.file, directory)?;
         let named = Self::open(parent, name, directory).map_err(|err| match err {
             Error::Missing => Error::Changed,
-            other => other,
+            other => other.reader_refusal(),
         })?;
         if held != self.stamp || named.stamp != self.stamp {
             return Err(Error::Changed);

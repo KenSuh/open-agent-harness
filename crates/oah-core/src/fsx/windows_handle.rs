@@ -11,13 +11,16 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_NORMAL, FILE_NAME_OPENED, GetDriveTypeW, GetFinalPathNameByHandleW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_NAME_OPENED,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW,
     GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
 };
 
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_DIRECTORY_FILE: u32 = 0x1;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_PERSISTENT_ACLS: u32 = 8;
 const DRIVE_FIXED: u32 = 3;
@@ -84,7 +87,7 @@ pub(crate) fn open_child(
     access: u32,
     share: u32,
 ) -> Result<File, ChildOpenError> {
-    open_entry(parent, name, access, share, false)
+    open_entry(parent, name, access, share, OpenMode::Existing)
 }
 
 pub(crate) fn open_or_create_file(
@@ -93,7 +96,31 @@ pub(crate) fn open_or_create_file(
     access: u32,
     share: u32,
 ) -> Result<File, ChildOpenError> {
-    open_entry(parent, name, access, share, true)
+    open_entry(parent, name, access, share, OpenMode::File)
+}
+
+/// Creates one new directory without following a reparse point or replacing an entry.
+///
+/// # Safety
+/// `descriptor` must point to a valid security descriptor that lives through the call.
+pub(crate) unsafe fn create_directory(
+    parent: &File,
+    name: &OsStr,
+    descriptor: *const c_void,
+) -> Result<File, ChildOpenError> {
+    open_entry(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_TRAVERSE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        OpenMode::Directory(descriptor),
+    )
+}
+
+enum OpenMode {
+    Existing,
+    File,
+    Directory(*const c_void),
 }
 
 fn open_entry(
@@ -101,7 +128,7 @@ fn open_entry(
     name: &OsStr,
     access: u32,
     share: u32,
-    create: bool,
+    mode: OpenMode,
 ) -> Result<File, ChildOpenError> {
     if name.is_empty()
         || name == "."
@@ -120,31 +147,42 @@ fn open_entry(
         MaximumLength: bytes,
         Buffer: wide.as_mut_ptr(),
     };
+    let (creation, descriptor) = match mode {
+        OpenMode::Existing => (None, null()),
+        OpenMode::File => (
+            Some((FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE, FILE_ATTRIBUTE_NORMAL)),
+            null(),
+        ),
+        OpenMode::Directory(descriptor) => (
+            Some((FILE_CREATE, FILE_DIRECTORY_FILE, FILE_ATTRIBUTE_DIRECTORY)),
+            descriptor,
+        ),
+    };
     let attributes = ObjectAttributes {
         length: size_of::<ObjectAttributes>() as u32,
         root_directory: parent.as_raw_handle(),
         object_name: &component,
         attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        security_descriptor: null(),
+        security_descriptor: descriptor,
         security_quality_of_service: null(),
     };
     let mut raw = null_mut();
     let mut io_status = [0; 2];
     let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
-    // SAFETY: parent and counted string live through the synchronous call. IO_STATUS_BLOCK
-    // consists of a pointer-sized union and ULONG_PTR, and both output locations are writable.
+    // SAFETY: the parent, counted string and optional descriptor live through the synchronous
+    // call. IO_STATUS_BLOCK is a pointer-sized union and ULONG_PTR, both writable here.
     let status = unsafe {
-        if create {
+        if let Some((disposition, kind, file_attributes)) = creation {
             NtCreateFile(
                 &mut raw,
                 access,
                 &attributes,
                 &mut io_status,
                 null(),
-                FILE_ATTRIBUTE_NORMAL,
+                file_attributes,
                 share,
-                FILE_OPEN_IF,
-                options | FILE_NON_DIRECTORY_FILE,
+                disposition,
+                options | kind,
                 null(),
                 0,
             )

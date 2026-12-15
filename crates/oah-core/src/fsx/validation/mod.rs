@@ -65,14 +65,16 @@ pub(super) use unix::prepare_scratch as prepare_unix_scratch;
 pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;
-#[cfg(all(test, windows))]
-pub(crate) use windows::create_test_private_directory;
+#[cfg(windows)]
+pub(crate) use windows::create_private_directory_at;
 #[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
 #[cfg(windows)]
 pub(super) use windows::scratch as windows_scratch;
 #[cfg(windows)]
 pub(crate) use windows::verify_user_skill_directory;
+#[cfg(all(test, windows))]
+pub(crate) use windows::{create_test_private_directory, create_test_private_file};
 
 /// How many fresh names are tried when a private folder name is already taken.
 const NAME_ATTEMPTS: usize = 16;

@@ -167,6 +167,28 @@ mod tests {
         write(&index.join("current.json"), CURRENT);
 
         let root = directory(&state);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            use super::wiki_state_acquisition::{
+                check_private_state, probe_released_index, same_directory,
+            };
+
+            check_private_state(&root).unwrap();
+            #[cfg(target_os = "macos")]
+            super::wiki_state_acquisition::check_owned_state(&root).unwrap();
+            #[cfg(windows)]
+            super::wiki_state_acquisition::open_state_ancestor(state.parent().unwrap()).unwrap();
+            let (checked, rebuild) = probe_released_index(&root, &legacy.index_id).unwrap();
+            assert!(!rebuild);
+            checked
+                .confirm_created(&directory(&indexes), &directory(&index))
+                .unwrap();
+            assert_eq!(same_directory(&root, &legacy.root), Err(Error::Changed));
+            assert_eq!(
+                checked.check(&legacy.root, &legacy.index_id),
+                Err(Error::Changed)
+            );
+        }
         let rebuilt = acquire(&root, &legacy.index_id).unwrap().handoff().unwrap();
         assert_eq!(rebuilt.generation.unwrap().manifest, b"rebuilt manifest");
         assert!(rebuilt.pending.is_none());

@@ -40,10 +40,12 @@ pub(crate) use atomic::{
 pub use error::{FsxError, FsxErrorKind};
 pub use lock::{FileLock, LockOptions};
 pub use selfwrite::{SelfWriteMatch, SelfWrites};
-#[cfg(all(test, windows))]
-pub(crate) use validation::create_test_private_directory;
+#[cfg(windows)]
+pub(crate) use validation::create_private_directory_at;
 #[cfg(target_os = "macos")]
 pub(crate) use validation::open_state_directory;
 #[cfg(windows)]
 pub(crate) use validation::process_uses_current_user;
 pub(crate) use validation::validate_private_copy;
+#[cfg(all(test, windows))]
+pub(crate) use validation::{create_test_private_directory, create_test_private_file};

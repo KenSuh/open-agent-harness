@@ -3,6 +3,7 @@
 
 use super::super::windows_rules::{DescriptorTarget, private_sddl_units};
 use super::ffi::{LocalMem, User, invalid_data};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
@@ -83,6 +84,19 @@ impl Descriptor {
         } else {
             Ok(())
         }
+    }
+
+    pub(super) fn create_directory_at(&self, parent: &File, name: &OsStr) -> io::Result<File> {
+        use crate::fsx::windows_handle::{self, ChildOpenError};
+
+        if self.target != DescriptorTarget::Directory {
+            return Err(invalid_data(
+                "wrong descriptor target for directory creation",
+            ));
+        }
+        // SAFETY: the Windows-allocated descriptor belongs to self and remains live for the call.
+        unsafe { windows_handle::create_directory(parent, name, self.mem.as_ptr()) }
+            .map_err(ChildOpenError::into_io)
     }
 
     /// Exclusively creates the private copy `path` with explicit current-user ownership, open-final-entry semantics,
