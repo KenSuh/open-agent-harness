@@ -17,6 +17,7 @@ from oah.toolkit import update
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SRC = REPO / "src" / "oah"
+NATIVE_SCRATCH = REPO / "crates" / "oah-core" / "src" / "fsx" / "scratch.rs"
 PAGES = ("concepts", "troubleshooting", "upgrade", "keys", "how-it-works", "commands")
 EXAMPLE = REPO / "examples" / "hello-oah"
 CODE = re.compile(r"\bOAH_[A-Z0-9]+(?:_[A-Z0-9]+)*\b")
@@ -55,7 +56,12 @@ def read(path: pathlib.Path) -> str:
 
 
 def codes_in(text: str) -> set[str]:
-    return set(CODE.findall(INSTALLER_FILENAME.sub(" ", text))) - NOT_DIAGNOSTICS
+    declared_scratch_selectors = re.findall(
+        r'^pub\(crate\) const OVERRIDE: &str = "(OAH_[A-Z0-9]+(?:_[A-Z0-9]+)*)";$',
+        read(NATIVE_SCRATCH), re.MULTILINE,
+    )
+    tokens = set(CODE.findall(INSTALLER_FILENAME.sub(" ", text)))
+    return tokens - NOT_DIAGNOSTICS - set(declared_scratch_selectors)
 
 
 def source_text(src_root: pathlib.Path) -> str:
@@ -169,6 +175,22 @@ class TroubleshootingCodesTest(unittest.TestCase):
                 path.write_text(original.replace(code, "OAH_LEASE_RENAMED_FOR_TEST"), encoding="utf-8")
         self.assertEqual(missing_codes(text, copy), [code])
 
+    def test_native_scratch_selector_does_not_hide_unknown_codes(self):
+        selector = "OAH_SCRATCH_DIR"
+        unknown = "OAH_SCRATCH_DIR_UNKNOWN_REFUSAL"
+        self.assertEqual(missing_codes(f"{selector} {unknown}", SRC), [unknown])
+
+        renamed = "OAH_SCRATCH_RENAMED_FOR_TEST"
+        scratch = make_tmp_dir(self) / "scratch.rs"
+        scratch.write_text(
+            f'pub(crate) const OVERRIDE: &str = "{renamed}";\n'
+            f'pub(crate) const UNSAFE: &str = "{unknown}";\n'
+            f'// The old name was {selector}.\n',
+            encoding="utf-8",
+        )
+        with patch(f"{__name__}.NATIVE_SCRATCH", scratch):
+            self.assertEqual(missing_codes(f"{selector} {unknown} {renamed}", SRC), [selector, unknown])
+
     def test_troubleshooting_pages_list_the_same_codes(self):
         english = codes_in(read(REPO / "docs/troubleshooting.md"))
         korean = codes_in(read(REPO / "docs/ko/troubleshooting.md"))
@@ -184,6 +206,21 @@ class TroubleshootingCodesTest(unittest.TestCase):
 
 
 class AccuracyTest(unittest.TestCase):
+    def test_windows_scratch_guidance_is_linked_in_both_languages(self):
+        for directory, heading in (
+            ("docs", "Native Windows project tools"),
+            ("docs/ko", "Windows 네이티브 프로젝트 도구"),
+        ):
+            with self.subTest(directory=directory):
+                concepts = read(REPO / directory / "concepts.md")
+                troubleshooting = read(REPO / directory / "troubleshooting.md")
+                scratch, _ = split_section(concepts, f"### {heading}")
+                anchor, = heading_anchors(f"### {heading}")
+                self.assertIn(f"concepts.md#{anchor}", LINK.findall(troubleshooting))
+                for term in ("OAH_SCRATCH_DIR", "--scratch-only", "--scratch-path", "base", "failed_path"):
+                    self.assertIn(f"`{term}`", scratch)
+                    self.assertIn(term, troubleshooting)
+
     def test_no_fixed_effort_cap(self):
         for page in all_docs():
             for number, line in enumerate(read(page).splitlines(), 1):
