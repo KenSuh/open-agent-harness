@@ -239,4 +239,7 @@ pub(crate) use optional_tools::{
     WikiIndexHit, WikiIndexMode, WikiIndexModel, WikiIndexSource, WikiIndexState,
 };
 mod desktop_activity;
-pub use desktop_activity::{ActivityInput, ActivityReply, ActivityReport};
+pub use desktop_activity::{
+    ActivityGate, ActivityGateState, ActivityInput, ActivityReply, ActivityReport, ActivitySession,
+    ActivitySessionState, SnapshotState,
+};

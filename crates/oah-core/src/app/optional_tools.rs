@@ -16,19 +16,27 @@ use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "macos", windows))]
+mod activity;
+
 pub fn project_activity(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<ActivityInput>,
-    runner: PathBuf,
+    runner: impl FnOnce() -> PathBuf,
 ) -> Result<ActivityReply, Error> {
     ctx.cancel.check()?;
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
     if held.project_id != request.project_id {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    let pin = held.pin?;
+    let pin = held.pin.as_ref().map_err(Clone::clone)?;
     pin.verify_selection()?;
-    let report = ProjectTools::new(runner).activity(ctx, &held.root, &request.input)?;
+    let report = match &request.input {
+        #[cfg(any(target_os = "macos", windows))]
+        ActivityInput::Snapshot => activity::snapshot(ctx, &held, pin)?,
+        input => ProjectTools::new(runner()).activity(ctx, &held.root, input)?,
+    };
+    ctx.cancel.check()?;
     pin.verify_selection()?;
     if !ctx
         .session

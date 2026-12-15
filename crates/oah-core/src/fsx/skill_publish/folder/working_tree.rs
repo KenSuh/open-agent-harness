@@ -45,6 +45,18 @@ fn windows_leaf(name: &str) -> bool {
 }
 
 impl Folder {
+    pub(crate) fn open_working_file(&self, name: &str) -> Result<std::fs::File> {
+        self.check()?;
+        match self.working_entry_type(name)? {
+            Some(super::EntryType::File) => {}
+            None => return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into()),
+            _ => return Err(PublishError::UnsafePath),
+        }
+        let file = self.dir.regular(name, super::FileAccess::ReadShared)?;
+        self.check()?;
+        Ok(file)
+    }
+
     pub(crate) fn working_folder(&self, name: &str) -> Result<Self> {
         component(name)?;
         Ok(Self {

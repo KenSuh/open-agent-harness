@@ -283,6 +283,34 @@ pub fn with_lease_status_entries<T: AsRef<[u8]>, R>(
     read_status_with(state_dir, now, read_bounded, project).map(|(_, projected)| projected)
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn with_desktop_lease_entries<T: AsRef<[u8]>, R>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+    mut read: impl FnMut(&str, usize) -> io::Result<Option<Vec<u8>>>,
+    project: impl FnOnce(&[LeaseStatusEntry<'_, '_>]) -> R,
+) -> Result<R, LeaseStatusSnapshotError> {
+    read_status_with(
+        state_dir,
+        now,
+        |path, _limit| {
+            let name = if path.ends_with("transaction.json") {
+                "transaction.json"
+            } else {
+                "leases.json"
+            };
+            let raw = read(name, DOCUMENT_LIMIT)
+                .map_err(|error| LeaseSnapshotError::at(path, SnapshotErrorKind::Io(error)))?;
+            if name == "transaction.json" && raw.is_some() {
+                return Err(LeaseSnapshotError::at(path, SnapshotErrorKind::Pending));
+            }
+            Ok(raw)
+        },
+        |_, entries| project(entries),
+    )
+    .map(|(_, projected)| projected)
+}
+
 fn read_status_snapshot_with<T: AsRef<[u8]>>(
     state_dir: &Path,
     now: impl FnOnce() -> T,
