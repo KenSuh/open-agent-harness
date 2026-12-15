@@ -117,10 +117,10 @@ impl Context<'_> {
         let mut entry = Entry {
             version: 1,
             id,
-            kind,
+            kind: kind.into(),
             target_digest: self.target.clone(),
             source: Source {
-                adapter: self.adapter,
+                adapter: self.adapter.into(),
                 host_session_digest: None,
                 evidence_digest: digest(evidence),
                 observed_at: self.observed.to_owned(),
@@ -131,19 +131,20 @@ impl Context<'_> {
                     "plugin-feature"
                 } else {
                     "json-schema"
-                },
+                }
+                .into(),
                 sha256: None,
                 metadata_digest: None,
-                provenance: "unknown",
+                provenance: "unknown".into(),
             },
-            registered: "yes",
-            installed,
-            enabled,
-            connection: if plugin { "not-applicable" } else { "unknown" },
-            approval,
-            callability: "unknown",
+            registered: "yes".into(),
+            installed: installed.into(),
+            enabled: enabled.into(),
+            connection: if plugin { "not-applicable" } else { "unknown" }.into(),
+            approval: approval.into(),
+            callability: "unknown".into(),
             permission: Permission {
-                effects: [],
+                effects: vec![],
                 scope_digest: None,
                 policy_digest: None,
                 known: false,
