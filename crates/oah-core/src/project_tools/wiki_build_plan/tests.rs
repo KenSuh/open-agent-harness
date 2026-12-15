@@ -313,13 +313,14 @@ archive = pathlib.Path(sys.argv[1])
 source = "src/oah/project_tools_wiki_index.py"
 release = "a02ace8a61a86562eced2d32a093739584f47150"
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 14, 4)
-git = ["git", "--no-replace-objects", "--no-optional-locks"]
+git = ["git", "--no-replace-objects", "--no-optional-locks", "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
+blob = subprocess.check_output([*git, "cat-file", "blob", f"{release}:{source}"])
+assert hashlib.sha256(blob).hexdigest() == "e2f50ba99a6e4e35ccaa4bd18f9e743d4e0c7500c8c11b6d9561e4cc469f7b1f"
 subprocess.run([*git, "archive", "--format=zip", "-o", archive, release, "src/oah"], check=True)
 with zipfile.ZipFile(archive) as z:
     assert z.comment.decode() == release
     data = z.read(source)
-assert data == subprocess.check_output([*git, "show", f"{release}:{source}"])
-assert hashlib.sha256(data).hexdigest() == "e2f50ba99a6e4e35ccaa4bd18f9e743d4e0c7500c8c11b6d9561e4cc469f7b1f"
+assert data == blob
 sys.path.insert(0, str(archive / "src"))
 from oah import project_tools_wiki_index as wiki
 assert pathlib.Path(wiki.__file__) == archive / source
@@ -695,7 +696,10 @@ fn redirects_cannot_supply_generations_or_pending_even_for_discard() {
         #[cfg(target_os = "macos")]
         fs::remove_file(link).unwrap();
         #[cfg(windows)]
-        junction::delete(link).unwrap();
+        {
+            junction::delete(link).unwrap();
+            fs::remove_dir(link).unwrap();
+        }
         if link == &generations {
             private_dir(&generations);
         }
