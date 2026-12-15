@@ -1,0 +1,219 @@
+//! Read-only wiki index acquisition. The caller must already have authenticated
+//! the local per-user state directory and its ancestry. The root handle is
+//! authoritative even if its original path is renamed.
+//!
+//! Pass the index ID derived from the caller's existing verified canonical Git
+//! worktree snapshot. The released ID is the first 16 lowercase hexadecimal
+//! digits of SHA-256 over the canonical path's native bytes (POSIX bytes or
+//! little-endian UTF-16 on Windows), as implemented by `paths::folder_id`.
+//! Acquisition validates the ID's format and uses it directly for selection.
+//!
+//! Only handoff exposes bytes. This is an observation, not a lock. The manifest
+//! still needs validation against the current record and the held generation.
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub(super) fn acquire(
+    _trusted_state: &std::fs::File,
+    _index_id: &str,
+) -> Result<std::convert::Infallible, std::io::ErrorKind> {
+    Err(std::io::ErrorKind::Unsupported)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(super) use native::*;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "wiki_state_acquisition/posix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "wiki_state_acquisition/windows.rs"]
+mod platform;
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod native {
+    use std::fs::File;
+    use std::io::{self, Read};
+
+    use super::super::wiki_active_generation::select_records;
+    use super::super::wiki_state_decode::decode_state_record;
+
+    use super::platform::{Pin, check_absent, check_root};
+
+    pub(crate) const RECORD_LIMIT: usize = 1024 * 1024;
+    pub(crate) const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum Error {
+        Missing,
+        Refused,
+        TooLarge,
+        Changed,
+        Io(io::ErrorKind),
+    }
+
+    pub(super) type Result<T> = std::result::Result<T, Error>;
+
+    pub(crate) struct State {
+        pub(crate) current: Option<Vec<u8>>,
+        pub(crate) pending: Option<Vec<u8>>,
+        pub(crate) generation: Option<Generation>,
+    }
+
+    pub(crate) struct Generation {
+        pub(crate) directory: File,
+        pub(crate) manifest: Vec<u8>,
+    }
+
+    pub(crate) struct Acquisition<'a> {
+        root: &'a File,
+        indexes: Pin,
+        index_id: &'a str,
+        index: Pin,
+        current: Option<Record>,
+        pending: Option<Record>,
+        generation: Option<Selected>,
+    }
+
+    struct Selected {
+        generations: Pin,
+        name: String,
+        directory: Pin,
+        manifest: Record,
+    }
+
+    pub(crate) fn acquire<'a>(
+        trusted_state: &'a File,
+        index_id: &'a str,
+    ) -> Result<Acquisition<'a>> {
+        if index_id.len() != 16
+            || !index_id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(Error::Refused);
+        }
+        check_root(trusted_state)?;
+        let indexes = Pin::directory(trusted_state, "wiki-index")?;
+        let index = Pin::directory(&indexes.file, index_id)?;
+        let current = Record::optional(&index.file, "current.json")?;
+        let pending = Record::optional(&index.file, "pending.json")?;
+        let generation = current
+            .as_ref()
+            .map(|record| Selected::open(&index.file, &record.bytes))
+            .transpose()?;
+        Ok(Acquisition {
+            root: trusted_state,
+            indexes,
+            index_id,
+            index,
+            current,
+            pending,
+            generation,
+        })
+    }
+
+    impl Selected {
+        fn open(index: &File, bytes: &[u8]) -> Result<Self> {
+            let current = decode_state_record(bytes, RECORD_LIMIT).map_err(|_| Error::Refused)?;
+            let mut selected = Err(Error::Refused);
+            // The existing selector calls this predicate only for a valid current generation.
+            select_records(Some(&current), None, |name| {
+                selected = Self::read(index, name);
+                selected.is_ok()
+            });
+            selected
+        }
+
+        fn read(index: &File, name: &str) -> Result<Self> {
+            let generations = Pin::directory(index, "generations")?;
+            let directory = Pin::directory(&generations.file, name)?;
+            let manifest = Record::read(&directory.file, "manifest.json", MANIFEST_LIMIT)?;
+            Ok(Self {
+                generations,
+                name: name.to_owned(),
+                directory,
+                manifest,
+            })
+        }
+
+        fn handoff(self, index: &File) -> Result<Generation> {
+            self.generations.check(index, "generations")?;
+            self.directory.check(&self.generations.file, &self.name)?;
+            self.manifest
+                .pin
+                .check(&self.directory.file, "manifest.json")?;
+            Ok(Generation {
+                directory: self.directory.file,
+                manifest: self.manifest.bytes,
+            })
+        }
+    }
+
+    impl Acquisition<'_> {
+        pub(crate) fn handoff(self) -> Result<State> {
+            check_root(self.root)?;
+            self.indexes.check(self.root, "wiki-index")?;
+            self.index.check(&self.indexes.file, self.index_id)?;
+            let generation = self
+                .generation
+                .map(|selected| selected.handoff(&self.index.file))
+                .transpose()?;
+            let pending = Record::handoff(self.pending, &self.index.file, "pending.json")?;
+            let current = Record::handoff(self.current, &self.index.file, "current.json")?;
+            Ok(State {
+                current,
+                pending,
+                generation,
+            })
+        }
+    }
+
+    struct Record {
+        pin: Pin,
+        bytes: Vec<u8>,
+    }
+
+    impl Record {
+        fn optional(index: &File, name: &str) -> Result<Option<Self>> {
+            match Self::read(index, name, RECORD_LIMIT) {
+                Err(Error::Missing) => Ok(None),
+                other => other.map(Some),
+            }
+        }
+
+        fn read(parent: &File, name: &str, limit: usize) -> Result<Self> {
+            let (pin, len) = Pin::record(parent, name)?;
+            if len > limit {
+                return Err(Error::TooLarge);
+            }
+            let mut bytes = Vec::with_capacity(len);
+            (&pin.file)
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(io_error)?;
+            if bytes.len() > limit {
+                return Err(Error::TooLarge);
+            }
+            if bytes.len() != len {
+                return Err(Error::Changed);
+            }
+            Ok(Self { pin, bytes })
+        }
+
+        fn handoff(record: Option<Self>, parent: &File, name: &str) -> Result<Option<Vec<u8>>> {
+            if let Some(record) = record {
+                record.pin.check(parent, name)?;
+                return Ok(Some(record.bytes));
+            }
+            check_absent(parent, name)?;
+            Ok(None)
+        }
+    }
+
+    pub(super) fn io_error(err: io::Error) -> Error {
+        match err.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported => Error::Refused,
+            kind => Error::Io(kind),
+        }
+    }
+}
