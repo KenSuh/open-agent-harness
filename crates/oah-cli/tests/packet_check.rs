@@ -1,0 +1,80 @@
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn oah(root: &Path, args: &[&str], configure_invalid_python: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
+    command
+        .current_dir(root)
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
+        .env("OAH_STATE_DIR", root.join("unused state"))
+        .args(args);
+    if configure_invalid_python {
+        command.env("OPEN_AGENT_HARNESS_PYTHON", root.join("missing-python"));
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn native_help_and_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let usage = format!("Usage: oah{} packet", std::env::consts::EXE_SUFFIX);
+    let check_usage = format!("{usage} check");
+    let help = oah(root, &["packet", "--help"], false);
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("check"));
+
+    for flag in ["--help", "-h"] {
+        let help = oah(root, &["packet", "check", flag], true);
+        assert!(help.status.success());
+        assert!(help.stderr.is_empty());
+        let stdout = String::from_utf8(help.stdout).unwrap();
+        for text in [check_usage.as_str(), "--file <PATH>", "--allow-draft"] {
+            assert!(stdout.contains(text), "{stdout}");
+        }
+    }
+
+    for (args, diagnostic) in [
+        (&["packet"][..], usage.as_str()),
+        (&["packet", "check"], "required arguments"),
+        (&["packet", "check", "--allow-draft"], "required arguments"),
+        (&["packet", "check", "--file"], "a value is required"),
+        (
+            &["packet", "check", "t", "--file", "packet.md"],
+            "cannot be used with",
+        ),
+        (
+            &["packet", "check", "t", "--unknown"],
+            "unexpected argument",
+        ),
+    ] {
+        let out = oah(root, args, false);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
+    }
+    assert!(!root.join("unused state").exists());
+}
+
+#[test]
+fn only_check_bypasses_the_configured_source_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let native = oah(root, &["packet", "check", "--file", "absent.md"], true);
+    assert_eq!(native.status.code(), Some(1));
+    assert!(native.stderr.is_empty());
+    let stdout = String::from_utf8(native.stdout).unwrap();
+    assert!(stdout.contains("error OAH_INTENT_SOURCE_MISSING:"));
+    assert!(stdout.contains("OAH_PACKET_INVALID"));
+
+    for action in ["new", "design"] {
+        let delegated = oah(root, &["packet", action, "--help"], true);
+        assert_eq!(delegated.status.code(), Some(69));
+        assert!(delegated.stdout.is_empty());
+        assert!(delegated.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    }
+    assert!(!root.join("unused state").exists());
+}

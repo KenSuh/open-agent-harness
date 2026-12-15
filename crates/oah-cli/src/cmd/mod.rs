@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod check;
 pub mod doctor;
 pub mod hook;
+pub mod packet;
 pub mod project_tools;
 pub mod rules;
 pub mod sections;

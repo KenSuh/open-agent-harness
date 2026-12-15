@@ -15,6 +15,7 @@ pub fn dispatch() -> Option<ExitCode> {
             || command == "project-tools"
             || command == "status"
             || (command == "help" && args.next().is_some_and(|arg| arg == "status"))
+            || (command == "packet" && args.next().is_some_and(|action| action == "check"))
             || (command == "doctor"
                 && args.take_while(|arg| arg != "--").any(|arg| {
                     arg == "--scratch-only"

@@ -1,4 +1,9 @@
-use std::{borrow::Cow, fs, path::Path, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::LazyLock,
+};
 
 use regex::RegexSet;
 
@@ -72,6 +77,35 @@ static PROCESS_PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
     }))
     .expect("static process-warning patterns")
 });
+
+pub fn packet_path(root: &Path, task: &str) -> Result<PathBuf, Problem> {
+    if !intent::valid_id(task) {
+        return Err(Problem::new(
+            "OAH_TASK_INVALID",
+            format!(
+                "{}: use letters, digits, '.', '_' or '-' (max 64), starting with a letter or digit",
+                python_repr(task)
+            ),
+        ));
+    }
+    Ok(root.join(".oah").join("tasks").join(task).join("PACKET.md"))
+}
+
+pub fn task_of(path: &Path) -> Option<&str> {
+    let mut components = path.components().rev();
+    let Component::Normal(file) = components.next()? else {
+        return None;
+    };
+    let Component::Normal(task) = components.next()? else {
+        return None;
+    };
+    let task = task.to_str()?;
+    (file == "PACKET.md"
+        && components.next() == Some(Component::Normal("tasks".as_ref()))
+        && components.next() == Some(Component::Normal(".oah".as_ref()))
+        && intent::valid_id(task))
+    .then_some(task)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PacketCheck {
