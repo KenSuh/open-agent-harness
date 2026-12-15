@@ -18,7 +18,8 @@ use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     EqualSid, GetLengthSid, GetTokenInformation, IsValidSid, IsWellKnownSid, PSID, TOKEN_QUERY,
-    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    TOKEN_USER, TokenUser, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
+    WinCreatorOwnerRightsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{
@@ -231,6 +232,12 @@ impl User {
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
             {
                 Ok(Who::Trusted)
+            } else if IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 {
+                Ok(Who::OwnerRights)
+            } else if IsWellKnownSid(sid, WinAuthenticatedUserSid) != 0 {
+                Ok(Who::AuthenticatedUsers)
+            } else if EqualSid(sid, TRUSTED_INSTALLER.as_ptr().cast_mut().cast()) != 0 {
+                Ok(Who::Installer)
             } else {
                 Ok(Who::Other)
             }
@@ -254,6 +261,11 @@ impl User {
         Ok(sid.encode_wide().collect())
     }
 }
+
+// S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
+static TRUSTED_INSTALLER: [u32; 8] = [
+    0x601, 0x05000000, 80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
+];
 
 pub(crate) fn process_uses_current_user(pid: u32) -> io::Result<bool> {
     // SAFETY: OpenProcess takes scalar inputs and returns a handle or null.

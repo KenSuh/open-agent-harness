@@ -3,6 +3,13 @@ mod wiki_state_acquisition;
 #[cfg(windows)]
 #[path = "support/windows_context.rs"]
 mod windows_context;
+#[cfg(windows)]
+#[path = "../src/fsx/windows_handle.rs"]
+pub(crate) mod windows_handle;
+#[cfg(windows)]
+mod fsx {
+    pub(crate) use super::windows_handle;
+}
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[test]

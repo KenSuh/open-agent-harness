@@ -50,12 +50,17 @@ pub(super) fn open_folder(path: &Path, access: u32, share: u32) -> Result<(File,
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|error| io_error(path, "cannot open the folder", error))?;
-    let info = winapi_util::file::information(&folder)
+    let id = folder_id(&folder, path)?;
+    Ok((folder, id))
+}
+
+pub(super) fn folder_id(folder: &File, path: &Path) -> Result<WinId, FsxError> {
+    let info = winapi_util::file::information(folder)
         .map_err(|error| io_error(path, "cannot inspect", error))?;
     if !is_plain_dir(info.file_attributes()) {
         return Err(refuse(path, "it is a reparse point or not a folder"));
     }
-    Ok((folder, WinId::of(&info)))
+    Ok(WinId::of(&info))
 }
 
 /// Resolves the normalized final DOS path directly from an already-open verified handle.

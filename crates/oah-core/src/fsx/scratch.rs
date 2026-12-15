@@ -1,0 +1,148 @@
+#[cfg(unix)]
+use super::FsxErrorKind;
+use super::{FsxError, validation};
+use crate::paths::Env;
+use serde::Serialize;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+pub(crate) use validation::windows_scratch::ScratchDirectory;
+#[cfg(windows)]
+pub(crate) const OVERRIDE: &str = "OAH_SCRATCH_DIR";
+
+pub(crate) const UNSAFE: &str = "OAH_SCRATCH_UNSAFE";
+#[cfg(windows)]
+const OPERATIONS: &[&str] = &["Windows Desktop bundled project tools"];
+#[cfg(unix)]
+const OPERATIONS: &[&str] = &[];
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ready,
+    Missing,
+    Unsafe,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Missing => "missing",
+            Self::Unsafe => "unsafe",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub status: Status,
+    pub base: String,
+    pub checked_path: String,
+    pub failed_path: Option<String>,
+    pub error: Option<&'static str>,
+    pub reason: Option<String>,
+    pub hint: Option<&'static str>,
+    pub example_operations: &'static [&'static str],
+}
+
+/// Inspects the selected location even when it is missing. Selection and opening never write to disk.
+pub fn diagnose(env: &Env, candidate: Option<&Path>) -> Report {
+    let base = match candidate
+        .map(Path::to_path_buf)
+        .map_or_else(|| selected_base(env), Ok)
+    {
+        Ok(base) => base,
+        Err(err) => return report(err.path(), Err(&err)),
+    };
+    #[cfg(windows)]
+    let checked = validation::windows_scratch::check(&base);
+    #[cfg(unix)]
+    let checked = validation::check_unix_scratch(&base);
+    report(&base, checked.as_deref())
+}
+
+fn report(base: &Path, checked: Result<&Path, &FsxError>) -> Report {
+    let (status, checked_path, failed_path, error, reason, hint) = match checked {
+        Ok(path) => (Status::Ready, path, None, None, None, None),
+        Err(err)
+            if err
+                .io_error()
+                .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
+        {
+            (
+                Status::Missing,
+                err.path(),
+                None,
+                None,
+                Some(
+                    "the folder does not exist, so its private permissions cannot be checked"
+                        .into(),
+                ),
+                None,
+            )
+        }
+        Err(err) => (
+            Status::Unsafe,
+            err.path(),
+            Some(err.path().display().to_string()),
+            Some(UNSAFE),
+            Some(err.detail().to_owned()),
+            Some(hint(base, err.path())),
+        ),
+    };
+    Report {
+        status,
+        base: base.display().to_string(),
+        checked_path: checked_path.display().to_string(),
+        failed_path,
+        error,
+        reason,
+        hint,
+        example_operations: OPERATIONS,
+    }
+}
+
+#[cfg(windows)]
+fn selected_base(env: &Env) -> Result<PathBuf, FsxError> {
+    validation::windows_scratch::selected_base(env.var(OVERRIDE))
+}
+
+#[cfg(unix)]
+fn selected_base(env: &Env) -> Result<PathBuf, FsxError> {
+    if !cfg!(target_os = "macos")
+        && let Some(cache) = env
+            .var("XDG_CACHE_HOME")
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+    {
+        return Ok(cache.join("oah/scratch"));
+    }
+    let home = crate::paths::user_home(env)
+        .map_err(|err| FsxError::new(FsxErrorKind::NotOwned, Path::new("~"), err.to_string()))?;
+    let cache = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    Ok(home.join(cache).join("oah/scratch"))
+}
+
+#[cfg(windows)]
+fn hint(base: &Path, failed: &Path) -> &'static str {
+    if base
+        .ancestors()
+        .skip(1)
+        .any(|path| path.as_os_str().eq_ignore_ascii_case(failed.as_os_str()))
+    {
+        "Choose a dedicated directory outside the refused ancestor, then verify it with oah doctor --scratch-path."
+    } else {
+        "Verify a dedicated, owner-only directory with oah doctor --scratch-path before selecting it with OAH_SCRATCH_DIR."
+    }
+}
+
+#[cfg(unix)]
+fn hint(_base: &Path, _failed: &Path) -> &'static str {
+    "Check ownership and access along the path. The scratch base must be owned by you with mode 0700."
+}

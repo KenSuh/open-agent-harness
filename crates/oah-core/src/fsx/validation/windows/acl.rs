@@ -178,7 +178,7 @@ unsafe fn describe(
             header.AceSize,
         )
         .map_err(invalid_data)?;
-        let who = if header.AceType == ALLOW_ACE_TYPE {
+        let (who, mask) = if header.AceType == ALLOW_ACE_TYPE {
             let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
             let sid_aligned = ace
                 .cast::<u8>()
@@ -198,16 +198,20 @@ unsafe fn describe(
             let (sid_rev, sub_auth_count) = unsafe { (*sid_ptr, *sid_ptr.add(1)) };
             let sid_len = validate_sid_layout(sid_offset, ace_size, sid_rev, sub_auth_count)
                 .map_err(invalid_data)?;
-            // SAFETY: `sid_ptr` is aligned and bounded to `sid_len` bytes inside the live ACL.
-            unsafe { user.classify_sid(sid_ptr.cast(), Some(sid_len))? }
+            // SAFETY: the checked allow ACE contains its mask and the aligned SID, inside the live ACL.
+            unsafe {
+                let mask = (&raw const (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask).read_unaligned();
+                (user.classify_sid(sid_ptr.cast(), Some(sid_len))?, mask)
+            }
         } else {
-            Who::Other
+            (Who::Other, 0)
         };
         let inherit_only = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
         entries.push(Entry {
             kind: header.AceType,
             inherit_only,
             who,
+            mask,
         });
     }
     Ok(Security {

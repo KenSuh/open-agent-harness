@@ -34,6 +34,8 @@ pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};
 use crate::app::Ctx;
 use crate::error::Coded;
+#[cfg(windows)]
+use crate::fsx::scratch::{OVERRIDE, ScratchDirectory, UNSAFE};
 use crate::paths::Env;
 use crate::proc::Output;
 use crate::proc::tree::{TreeError, TreeRun, run_tree, run_tree_input};
@@ -362,6 +364,8 @@ pub enum RunnerError {
     Unavailable,
     /// The installed tool did not report this build's exact version. No action was started.
     Version,
+    #[cfg(windows)]
+    Scratch,
     /// The project root or the Git program is not an absolute path. Nothing was started.
     Request,
     Cancelled {
@@ -386,7 +390,12 @@ impl RunnerError {
         matches!(self, RunnerError::Cancelled { .. })
     }
 
-    fn from_run(error: TreeError, may_have_changed: bool) -> RunnerError {
+    fn from_run(error: BundledRunError, may_have_changed: bool) -> RunnerError {
+        let error = match error {
+            BundledRunError::Process(error) => error,
+            #[cfg(windows)]
+            BundledRunError::Scratch => return RunnerError::Scratch,
+        };
         match error {
             TreeError::Cancelled => RunnerError::Cancelled { may_have_changed },
             TreeError::Timeout => RunnerError::TimedOut { may_have_changed },
@@ -415,6 +424,8 @@ impl Coded for RunnerError {
         match self {
             RunnerError::Unavailable => "OAH_PROJECT_TOOLS_UNAVAILABLE",
             RunnerError::Version => "OAH_PROJECT_TOOLS_VERSION",
+            #[cfg(windows)]
+            RunnerError::Scratch => UNSAFE,
             RunnerError::Request => "OAH_PROJECT_TOOLS_REQUEST",
             RunnerError::Cancelled { .. } => "OAH_PROJECT_TOOLS_CANCELLED",
             RunnerError::TimedOut { .. } => "OAH_PROJECT_TOOLS_TIMEOUT",
@@ -433,6 +444,10 @@ impl Coded for RunnerError {
             RunnerError::Version => format!(
                 "the installed project tools are not the ones of OAH {}",
                 crate::VERSION
+            ),
+            #[cfg(windows)]
+            RunnerError::Scratch => String::from(
+                "could not use private scratch for the Windows project tools. Run oah doctor --scratch-only",
             ),
             RunnerError::Request => {
                 String::from("the project folder or the Git program is not an absolute path")
@@ -687,7 +702,7 @@ impl ProjectTools {
         deadline: Duration,
         stdout_limit: usize,
         cancel: &CancelToken,
-    ) -> Result<Output, TreeError> {
+    ) -> Result<Output, BundledRunError> {
         run_bundled(
             &TreeRun {
                 program: &self.program,
@@ -705,27 +720,35 @@ impl ProjectTools {
     }
 }
 
-fn run_bundled(run: &TreeRun<'_>, cancel: &CancelToken, input: &[u8]) -> Result<Output, TreeError> {
+enum BundledRunError {
+    Process(TreeError),
+    #[cfg(windows)]
+    Scratch,
+}
+
+fn run_bundled(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: &[u8],
+) -> Result<Output, BundledRunError> {
     let execute = |spec: &TreeRun<'_>| {
-        if input.is_empty() {
+        let output = if input.is_empty() {
             run_tree(spec, cancel)
         } else {
             run_tree_input(spec, cancel, input)
-        }
+        };
+        output.map_err(BundledRunError::Process)
     };
     #[cfg(windows)]
     {
-        let parent = run
+        let selected = run
             .env
             .iter()
-            .find(|(name, value)| name == "TEMP" && Path::new(value).is_absolute())
-            .map_or_else(std::env::temp_dir, |(_, value)| PathBuf::from(value));
-        let scratch = tempfile::Builder::new()
-            .prefix("oah-project-tools-")
-            .tempdir_in(parent)
-            .map_err(TreeError::Spawn)?;
+            .find(|(name, _)| name == OVERRIDE)
+            .map(|(_, value)| value.as_os_str());
+        let scratch = ScratchDirectory::create(selected).map_err(|_| BundledRunError::Scratch)?;
         let mut env = run.env.to_vec();
-        env.retain(|(name, _)| name != "TEMP" && name != "TMP");
+        env.retain(|(name, _)| name != OVERRIDE && name != "TEMP" && name != "TMP");
         for name in ["TEMP", "TMP"] {
             env.push((OsString::from(name), scratch.path().as_os_str().to_owned()));
         }
@@ -742,6 +765,10 @@ fn tool_env(env: &Env, root: &Path, with_path: bool) -> Vec<(OsString, OsString)
         .iter()
         .filter_map(|name| Some((OsString::from(name), set(name)?.to_os_string())))
         .collect();
+    #[cfg(windows)]
+    if let Some(path) = env.var(OVERRIDE) {
+        vars.push((OsString::from(OVERRIDE), path.to_os_string()));
+    }
     if with_path && let Some(path) = set("PATH").and_then(|path| path_outside(path, root)) {
         vars.push((OsString::from("PATH"), path));
     }

@@ -5,6 +5,7 @@ mod acl;
 mod descriptor;
 mod ffi;
 mod handle;
+pub(in crate::fsx) mod scratch;
 
 use super::rules::{CleanupCheck, Who, may_cleanup, private_folder_rule, trusted_location_rule};
 use super::{NAME_ATTEMPTS, io_error, refuse, unique_name};
@@ -32,6 +33,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 pub(super) struct Location {
     path: PathBuf,
     _handle: File,
+    _ancestors: Vec<File>,
     volume: u64,
     user: User,
 }
@@ -57,6 +59,7 @@ pub(super) fn location() -> Result<Location, FsxError> {
     Ok(Location {
         path: local_final,
         _handle: local_handle,
+        _ancestors: Vec::new(),
         volume: local_id.volume,
         user,
     })
@@ -79,6 +82,7 @@ pub(super) fn open_base_for_test(base: &Path) -> Result<Location, FsxError> {
     Ok(Location {
         path: final_path,
         _handle: handle,
+        _ancestors: Vec::new(),
         volume: id.volume,
         user,
     })
@@ -119,10 +123,14 @@ impl Private {
     /// left untouched; an entry whose owner and directory identity are proven but whose ACL policy is insufficient
     /// is deleted through its verified handle.
     pub(super) fn create(base: Location) -> Result<Private, FsxError> {
+        Self::create_named(base, "oah-validate")
+    }
+
+    fn create_named(base: Location, prefix: &str) -> Result<Private, FsxError> {
         let descriptor = Descriptor::for_directory(&base.user)
             .map_err(|error| io_error(base.path(), "cannot describe a private folder", error))?;
         for _ in 0..NAME_ATTEMPTS {
-            let path = base.path().join(unique_name());
+            let path = base.path().join(unique_name(prefix));
             match descriptor.create_directory(&path) {
                 Ok(()) => {}
                 Err(error) if error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) => continue,
@@ -262,6 +270,12 @@ fn remove_verified_copy(copy: &VerifiedCopy, user: &User) -> io::Result<()> {
 /// Re-verifies the already-open directory handle (`plain directory`, `owner == Who::User`, `WinId == expected`)
 /// and marks that exact handle for deletion on close. Unverified handles are left untouched.
 fn cleanup_verified_dir(folder: &File, path: &Path, expected: WinId, user: &User) {
+    if verified_dir(folder, path, expected, user) {
+        let _ = retry_removal(|| mark_delete_on_close(folder));
+    }
+}
+
+fn verified_dir(folder: &File, path: &Path, expected: WinId, user: &User) -> bool {
     let check = match (
         winapi_util::file::information(folder),
         acl::read_owner(folder, path, user),
@@ -274,7 +288,5 @@ fn cleanup_verified_dir(folder: &File, path: &Path, expected: WinId, user: &User
         },
         _ => CleanupCheck::unverified(),
     };
-    if may_cleanup(check) {
-        let _ = retry_removal(|| mark_delete_on_close(folder));
-    }
+    may_cleanup(check)
 }
