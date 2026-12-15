@@ -1,6 +1,6 @@
 use super::super::{
-    Bundled, CopyAction, InstallLevel, KIT_MARK, MARKER, SkillCopy, UPSTREAM, classify_existing,
-    frontmatter, shipped_catalog, strings, upstream_commit_from,
+    Bundled, Catalog, CopyAction, InstallLevel, KIT_MARK, MARKER, SkillCopy, UPSTREAM,
+    classify_existing, frontmatter, stage, strings, upstream_commit_from,
 };
 use super::{Env, InstallError, InstallPlan, Installed, Project, io_error};
 use crate::Coded;
@@ -47,6 +47,7 @@ pub(super) fn apply(
     env: &Env,
     project: &Project,
     plan: &InstallPlan,
+    catalog: &Catalog,
 ) -> Result<Installed, InstallError> {
     let project_level = plan.level == InstallLevel::Project;
     let home =
@@ -136,8 +137,9 @@ pub(super) fn apply(
             }
             Ok(())
         })?;
-        let catalog = shipped_catalog()?;
-        let stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+        let now = Utc::now();
+        let stamp = now.to_rfc3339_opts(SecondsFormat::Micros, true);
+        let mut fetched = BTreeMap::new();
         let mut payloads = Vec::with_capacity(targets.len());
         for ((copy, _, _), live) in targets.iter().zip(&destinations) {
             if copy.action == CopyAction::Keep
@@ -152,15 +154,26 @@ pub(super) fn apply(
                 .iter()
                 .find(|entry| entry.name == copy.item)
                 .ok_or_else(|| changed(&copy.dest))?;
-            let source = &sources[copy.item.as_str()];
-            let data = &source_trees[copy.item.as_str()].payload;
+            let key = copy.item.as_str();
+            let (path, data) = if let Some(source) = sources.get(key) {
+                (source.path.as_path(), &source_trees[key].payload)
+            } else {
+                let data = match fetched.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(stage::fetch_item(env, item, now.date_naive())?)
+                    }
+                };
+                (Path::new(key), &*data)
+            };
             payloads.push(Some(build_copy(
                 copy,
                 item,
-                &source.path,
+                path,
                 data,
                 &plan.commits[&copy.item],
                 &stamp,
+                !sources.contains_key(key),
             )?));
         }
         let mut paths = Vec::new();
@@ -397,6 +410,7 @@ fn build_copy(
     data: &Payload,
     commit: &str,
     stamp: &str,
+    fetched: bool,
 ) -> Result<Payload, InstallError> {
     let invalid = |error| {
         InstallError(
@@ -438,7 +452,9 @@ fn build_copy(
     let license = upstream["license_file"]
         .as_str()
         .expect("validated license path");
-    for path in std::iter::once(license).chain(strings(record, "notice_files").map_err(&invalid)?) {
+    let mut extras = vec![license];
+    extras.extend(strings(record, "notice_files").map_err(&invalid)?);
+    for &path in &extras {
         if !target.contains_key(basename(path)) {
             let file = data
                 .get(path)
@@ -496,6 +512,9 @@ fn build_copy(
         }
     }
     verify_skill(&target, &where_)?;
+    if fetched {
+        stage::verify_copy(&target, data, &extras, &executables)?;
+    }
     Ok(target)
 }
 
@@ -555,3 +574,7 @@ fn verify_skill(payload: &Payload, path: &Path) -> Result<(), InstallError> {
         Err(invalid(problems.join("; ")))
     }
 }
+
+#[cfg(test)]
+#[path = "publication/tests.rs"]
+mod tests;

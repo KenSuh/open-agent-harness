@@ -315,10 +315,14 @@ def replay(native, git, root, source):
     compare("automatic maintenance defers on an active lease", ["superpowers"],
             prepare=lambda: with_lease("README.md", True))
     setup()
-    before = snapshot(fixture)
-    missing = capture([native, "skills", "install", "orca-cli"], repo, native_env)
-    assert missing[0] == 69 and missing[2].startswith(b"OAH_SKILLS_FETCH_UNAVAILABLE:"), missing
-    assert snapshot(fixture) == before, "missing upstream dependency changed the native fixture"
+    before = skill_trees(repo, home)
+    missing = capture([native, "skills", "install", "orca-cli"], repo,
+                      native_env | {"HTTPS_PROXY": "http://["})
+    assert missing[0] == 69 and missing[2].startswith(b"OAH_SKILLS_FETCH_FAILED:"), missing
+    assert b"HTTPS_PROXY is not a credential-free proxy" in missing[2], missing
+    assert skill_trees(repo, home) == before
+    assert json.loads((repo / ".git/oah/leases.json").read_bytes())["leases"] == []
+    assert not any(p.name.startswith(("oah-skills-", "oah-git-home-")) for p in home.rglob("*"))
     starter_args = ["skills", "install", "tdd", "--global", "--dry-run"]
     assert capture([native, *starter_args, "--toolkit"], repo, native_env) == capture(
         [*ref, *starter_args], repo, reference_env)

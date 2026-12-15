@@ -97,8 +97,9 @@ and `--yes` to consent to writes outside the project in a script.
 installer. Existing single-name user invocations for the four starters also
 select that installer. Pass `--toolkit` to use the public toolkit lookup for
 those names. The toolkit resolves local sources from the kit cache and
-`OAH_KIT_DIR` or the packaged `skills/` directory. The native command reports
-when it needs a pinned upstream fetch or when automatic cache refresh is due.
+`OAH_KIT_DIR` or the packaged `skills/` directory. When no local source exists,
+the native command fetches the catalog's exact commit, validates the selected
+files and license, and installs the skill.
 
 Run the isolated comparison with
 `python3 -B -X utf8 crates/oah-cli/tests/skills_install_oracle.py target/debug/oah`.
