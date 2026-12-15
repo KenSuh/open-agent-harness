@@ -1,5 +1,5 @@
 use super::authority::{REGISTRY, head_ref, local_branches};
-use super::store::{check_id, pointer_path, project_record_path};
+use super::store::{check_id, pointer_path, project_record_path, verify_context_parts};
 use super::{
     AuthorityError, DesignError, DesignErrorKind, DesignRecord, FRESHNESS_UNKNOWN_CODE,
     GitRefReader, ProjectRecord, RecordSource, WorktreeError, WorktreeReader, load_design,
@@ -265,6 +265,14 @@ pub struct ResolvedDesign<'a> {
 }
 
 impl<'a> ResolvedDesign<'a> {
+    pub fn verify_context_parts(&self) -> Result<(), DesignReadError> {
+        match self.source {
+            DesignSource::Authority(reader) => verify_context_parts(reader, &self.record)?,
+            DesignSource::Worktree(reader) => verify_context_parts(reader, &self.record)?,
+        }
+        Ok(())
+    }
+
     pub fn local_project(&self) -> Option<&'a ProjectRecord> {
         self.local_project
     }

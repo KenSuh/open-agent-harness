@@ -281,6 +281,13 @@ impl Project {
     }
 }
 
+pub fn git_worktree_root(env: &Env, folder: &Path) -> Result<Option<PathBuf>, PathsError> {
+    match probe_git(env, &absolute_in(env, folder))? {
+        GitProbe::WorkTree { root, .. } => Ok(Some(root)),
+        GitProbe::NotARepository => Ok(None),
+    }
+}
+
 /// Finds the project that `folder` (resolved against the invocation folder) belongs to.
 ///
 /// Git is asked first, through its argument vector and never a shell. Inside a work tree the root is Git's top

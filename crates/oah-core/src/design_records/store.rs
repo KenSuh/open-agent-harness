@@ -84,6 +84,49 @@ impl DesignRecord<'_> {
     }
 }
 
+pub(super) fn verify_context_parts<S: RecordSource>(
+    source: &S,
+    record: &DesignRecord<'_>,
+) -> Result<(), S::Error> {
+    let current = record.current();
+    let accepted = record
+        .accepted()
+        .and_then(|accepted| record.revision(&accepted.revision))
+        .filter(|accepted| accepted.revision != current.revision);
+    let mut budget = HistoryBudget::new();
+    for info in accepted.into_iter().chain([current]) {
+        let paths: Vec<_> = info
+            .parts
+            .keys()
+            .map(|part| {
+                format!(
+                    ".oah/designs/{}/{}/revisions/r{}/{part}.md",
+                    info.project, info.design, info.revision
+                )
+            })
+            .collect();
+        source.preflight_batch(&paths)?;
+        let bytes = source.read_history(&paths, &mut budget)?;
+        for ((path, expected), bytes) in paths.iter().zip(info.parts.values()).zip(bytes) {
+            let bytes = bytes.ok_or_else(|| {
+                DesignError::corrupt(path, "is missing, but its revision names it")
+            })?;
+            let matches = std::str::from_utf8(&bytes).is_ok_and(|text| {
+                let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                *expected == crate::intent::digest_of(text)
+            });
+            if !matches {
+                return Err(DesignError::corrupt(
+                    path,
+                    "does not match the digest its revision recorded",
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     if !valid_id(id, 40) {
         return Err(DesignError::new(
