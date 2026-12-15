@@ -1,6 +1,6 @@
 mod workspace;
 
-use super::{Failure, contains, file_error, inputs, resolved};
+use super::{Failure, contains, file_error, inputs, local_path_display, resolved};
 use crate::{
     config::{SourceConfig, SourceTable, SourceValue, Value as ConfigValue},
     fsx::{read_regular_optional, write_atomic},
@@ -23,6 +23,26 @@ const VERDICT_INVALID: &str = "OAH_EVAL_VERDICT_INVALID";
 const GRADE: &str = "grade.json";
 const VERDICTS: [&str; 4] = ["false-positive", "valid", "duplicate", "out-of-scope"];
 const HUMAN: &str = "needs-human-judgement";
+
+#[cfg(all(test, windows))]
+mod path_display_tests {
+    use super::super::local_path_display;
+    use std::path::Path;
+
+    #[test]
+    fn missing_result_diagnostic_uses_native_windows_separators() {
+        let shown = Path::new("cases/alpha/only/result.json");
+        let message = format!(
+            "{} is missing; the run folder is incomplete, so run again",
+            local_path_display(shown)
+        );
+
+        assert_eq!(
+            message,
+            "cases\\alpha\\only\\result.json is missing; the run folder is incomplete, so run again"
+        );
+    }
+}
 
 fn settings(env: &Env) -> Result<f64, Failure> {
     let root = git_worktree_root(env, env.cwd())
@@ -47,7 +67,7 @@ fn settings(env: &Env) -> Result<f64, Failure> {
 fn storage_error(path: &Path, error: &io::Error) -> String {
     format!(
         "OAH_STATE_IO: cannot access {}: {}. Check permissions and free disk space, then retry.",
-        path.display(),
+        local_path_display(path),
         file_error(path, error)
     )
 }
@@ -62,7 +82,7 @@ fn read(path: &Path, shown: &Path, missing: impl FnOnce() -> String) -> Result<V
     let data = bytes.as_ref().map(|(bytes, _)| serde_json::from_slice::<Value>(bytes)).transpose().map_err(|error| {
         Failure::new(RUN_INVALID, format!(
             "OAH_STATE_CORRUPT: {} is not valid UTF-8 JSON ({error}). oah never resets it; repair or remove the file by hand.",
-            shown.display()
+            local_path_display(shown)
         ))
     })?;
     data.filter(Value::is_object)
@@ -135,10 +155,15 @@ fn load_verdicts(path: &Path, shown: &Path) -> Result<(Verdicts, String), Failur
                 VERDICT_INVALID,
                 error
                     .message
-                    .replace(&path.display().to_string(), &shown.display().to_string()),
+                    .replace(&local_path_display(path), &local_path_display(shown)),
             )
         })?;
-    let fail = |message| Failure::new(VERDICT_INVALID, format!("{}: {message}", shown.display()));
+    let fail = |message| {
+        Failure::new(
+            VERDICT_INVALID,
+            format!("{}: {message}", local_path_display(shown)),
+        )
+    };
     let missing = || fail("each [[verdict]] needs case, variant and finding".to_owned());
     let mut result = BTreeMap::new();
     if let Some(items) = data.get("verdict") {
@@ -420,7 +445,7 @@ pub fn grade_run(
     let run = read(&dir.join("run.json"), &run_dir.join("run.json"), || {
         format!(
             "{} is not an oah eval run folder (no run.json); pass the folder that oah eval run printed",
-            run_dir.display()
+            local_path_display(run_dir)
         )
     })?;
     let mut oracles = BTreeMap::<String, Oracle>::new();
@@ -464,7 +489,7 @@ pub fn grade_run(
                 "OAH_EVAL_ORACLE_IN_CASE",
                 format!(
                     "{} is inside the case folder {case_path}, where agents would see it; move it outside and preregister again",
-                    oracle.path.display()
+                    local_path_display(&oracle.path)
                 ),
             ));
         }
@@ -478,7 +503,7 @@ pub fn grade_run(
                     "OAH_EVAL_ORACLE_CHANGED",
                     format!(
                         "{} has changed since preregistration (SHA-256 {actual}, preregistered {expected}); grade with the preregistered oracle",
-                        oracle.path.display()
+                        local_path_display(&oracle.path)
                     ),
                 ));
             }
@@ -520,7 +545,7 @@ pub fn grade_run(
             let result = read(&stored, &shown, || {
                 format!(
                     "{} is missing; the run folder is incomplete, so run again",
-                    shown.display()
+                    local_path_display(&shown)
                 )
             })?;
             let name = field(result_entry, "variant")?;
