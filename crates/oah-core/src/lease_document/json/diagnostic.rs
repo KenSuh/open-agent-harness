@@ -227,14 +227,13 @@ fn decode_reason(text: &str, source: bool) -> Option<String> {
 
 fn read_string<'a>(lexer: &mut Lexer<'a>) -> Result<Cow<'a, [u8]>, String> {
     let start = lexer.position;
-    lexer
-        .string_end()
-        .map_err(|_| located(lexer.text, start, "Unterminated string starting at"))?;
-    let raw = &lexer.text[start..lexer.position];
-    string(raw).ok_or_else(|| {
-        string_error(raw).map_or_else(
-            || "Invalid JSON string".into(),
-            |(at, reason)| located(lexer.text, start + at, reason),
-        )
-    })
+    if lexer.string_end().is_ok()
+        && let Some(text) = string(&lexer.text[start..lexer.position])
+    {
+        return Ok(text);
+    }
+    Err(string_error(&lexer.text[start..]).map_or_else(
+        || "Invalid JSON string".into(),
+        |(at, reason)| located(lexer.text, start + at, reason),
+    ))
 }

@@ -15,11 +15,11 @@ pub(super) fn status_line(mut text: String, windows: bool) -> String {
     }
 }
 
-pub(super) fn push_text(output: &mut String, text: &[u8]) {
+pub(crate) fn push_text(output: &mut String, text: &[u8]) {
     push_decoded(output, text, String::push_str);
 }
 
-pub(super) fn push_decoded(output: &mut String, text: &[u8], push: impl Fn(&mut String, &str)) {
+pub(crate) fn push_decoded(output: &mut String, text: &[u8], push: impl Fn(&mut String, &str)) {
     for part in decoded_parts(text) {
         match part {
             Decoded::Text(text) => push(output, text),
@@ -65,7 +65,7 @@ struct Status<T> {
 }
 
 #[derive(Debug)]
-pub(super) struct StatusJson(String);
+pub(crate) struct StatusJson(String);
 
 impl StatusJson {
     pub(super) fn compact_size(&self) -> usize {
@@ -88,7 +88,7 @@ impl StatusJson {
         Self::from_value(&Status { leases })
     }
 
-    pub(super) fn from_value(value: &impl Serialize) -> Option<Self> {
+    pub(crate) fn from_value(value: &impl Serialize) -> Option<Self> {
         let projected = serde_json::to_string(value).ok()?;
         // RawValue bypasses serde's pretty printer. Check its tokens before any output so
         // the caller can decide whether to fall back without emitting a partial response.
@@ -96,7 +96,7 @@ impl StatusJson {
         supported.then_some(Self(projected))
     }
 
-    pub(super) fn write(&self, out: &mut impl Write, windows: bool) -> io::Result<()> {
+    pub(crate) fn write(&self, out: &mut impl Write, windows: bool) -> io::Result<()> {
         let newline: &[u8] = if windows { b"\r\n" } else { b"\n" };
         let mut depth = 0;
         let mut tokens = json::tokens(&self.0).peekable();

@@ -289,7 +289,7 @@ pub(super) fn array(
     }))
 }
 
-pub(super) fn tokens(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = &str> {
     let mut lexer = Lexer::new(text);
     std::iter::from_fn(move || {
         lexer.skip_space();
