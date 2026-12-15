@@ -137,6 +137,16 @@ def replay(root, source, native):
         cases.append((label, actual[0], sorted(changed)))
         return actual
 
+    def locked_call(argv, child_env):
+        with subprocess.Popen([*python, "-c", HOLD_LOCK], cwd=repo, env=oracle_env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as locker:
+            assert locker.stdout is not None and locker.stdin is not None
+            assert locker.stdout.readline().strip() == b"locked"
+            result = capture(argv, cwd=repo, env=child_env)
+            locker.stdin.close()
+        assert locker.returncode == 0, "could not release fixture lease lock"
+        return result
+
     git_run("init", "-qb", "main")
     git_run("commit", "--allow-empty", "-qm", "Initial")
     for suffix in (("project",), ("project", "add"), ("project", "rename")):
@@ -216,15 +226,19 @@ for design in ('clean', 'edited', 'foreign'):
     assert (root / sample_page).read_bytes().endswith(marker)
     compare("unchanged title", *rename)
 
-    with subprocess.Popen([*python, "-c", HOLD_LOCK], cwd=repo, env=oracle_env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as locker:
-        assert locker.stdout is not None and locker.stdin is not None
-        try:
-            assert locker.stdout.readline().strip() == b"locked"
-            busy = compare("Python wiki lock blocks project writes", *rename, code=1)
-            assert busy[2].startswith("OAH_WIKI_BUSY:")
-        finally:
-            locker.stdin.close()
+    label = "Python wiki lock blocks project writes"
+    before = inventory()
+    expected = locked_call([*oracle, "design", *rename], oracle_env)
+    reference = inventory()
+    assert change(before, reference) == set() and reference == before, (label, change(before, reference))
+    before = inventory()
+    actual = locked_call([native, "design", *rename], native_env)
+    live = inventory()
+    assert expected == actual and actual[0] == 1, (label, expected, actual)
+    assert change(before, live) == set(), (label, change(before, live))
+    assert live == before
+    assert actual[2].startswith("OAH_WIKI_BUSY:")
+    cases.append((label, actual[0], []))
 
     journal = root / JOURNAL
     for payload in (b"{", b"null", b'{"kind":"renamed","project":"sample","design":null}'):
