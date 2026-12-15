@@ -34,6 +34,7 @@ pub mod fsx;
 pub mod gates;
 pub mod intent;
 pub mod lease_document;
+pub mod models_records;
 pub mod net;
 pub mod packet_check;
 pub mod packet_design;

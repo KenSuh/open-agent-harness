@@ -6,6 +6,7 @@ pub mod gates;
 pub mod hook;
 pub mod intent;
 pub mod log;
+pub mod models;
 pub mod packet;
 pub mod recommend;
 

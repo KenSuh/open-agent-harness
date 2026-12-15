@@ -65,6 +65,10 @@ pub(super) fn claude_aliases() -> impl Iterator<Item = &'static str> {
     FAMILIES.engines.claude.aliases.keys().map(String::as_str)
 }
 
+pub(super) fn packaged_names() -> impl Iterator<Item = &'static str> {
+    claude_aliases().chain(FAMILIES.engines.codex.families.keys().map(String::as_str))
+}
+
 pub(super) struct Candidate<'a> {
     pub(super) model: &'a str,
     pub(super) family: &'a str,

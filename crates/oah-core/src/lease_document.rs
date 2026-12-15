@@ -5,6 +5,7 @@ pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_desi
 mod journal;
 mod json;
 pub(crate) use json::core_decode_reason;
+pub(crate) use json::{ordered_wtf8_members, string as source_string};
 mod log;
 mod mutation;
 mod release;
