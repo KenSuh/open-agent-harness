@@ -34,6 +34,7 @@ pub mod error;
 pub mod fsx;
 pub mod gates;
 pub mod graph;
+pub mod impact_calls;
 mod impact_rows;
 pub mod intent;
 pub mod lease_document;
