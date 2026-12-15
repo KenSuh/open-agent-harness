@@ -1,9 +1,11 @@
 mod channels;
 mod grade;
 mod inputs;
+mod runner;
 mod snapshot;
 
 pub use grade::grade_run;
+pub use runner::run_eval;
 
 use crate::{
     fsx,
@@ -200,6 +202,19 @@ fn output_error(path: &Path, error: impl fmt::Display) -> Failure {
     ))
 }
 
+fn decode_json(bytes: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| crate::error::python_utf8_error(bytes, error))?;
+    if text.starts_with('\u{feff}') {
+        return Err(
+            "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)".into(),
+        );
+    }
+    serde_json::from_str(text).map_err(|error| {
+        crate::lease_document::core_decode_reason(text).unwrap_or_else(|| error.to_string())
+    })
+}
+
 fn scratch(env: &Env, prefix: &str) -> Result<fsx::scratch::ScratchDirectory, Failure> {
     fsx::scratch::create_eval(env, prefix).map_err(|error| {
         let hint = if cfg!(windows) {
@@ -382,7 +397,10 @@ pub fn preregister(
             "config_text": variant.config, "files": files, "channel_files": channel_files,
         }));
     }
-    let data = freeze(&plan, folder, frozen_cases, variants, &grader);
+    let mut data = source_data(&plan, folder, frozen_cases, variants);
+    data["oracle_path_checks"] = json!(grader.path_checks());
+    data["oracle_normalization"] = json!(channels::NORMALIZATION);
+    data["created_at"] = json!(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
     let text = pretty_bytes(&data, 2);
     let digest = sha256_hex(text.as_bytes());
     let parent = destination
@@ -412,13 +430,7 @@ pub fn preregister(
     Ok((digest, resolved(&destination)))
 }
 
-fn freeze(
-    plan: &Plan,
-    folder: &Path,
-    cases: Vec<Value>,
-    variants: Vec<Value>,
-    grader: &Grader,
-) -> Value {
+fn source_data(plan: &Plan, folder: &Path, cases: Vec<Value>, variants: Vec<Value>) -> Value {
     json!({
         "format": "oah-eval-prereg/1",
         "plan": plan.path,
@@ -435,8 +447,5 @@ fn freeze(
             "unmatched_findings": "human-judgement",
             "false_positives": "only from a human verdict file",
         },
-        "oracle_path_checks": grader.path_checks(),
-        "oracle_normalization": channels::NORMALIZATION,
-        "created_at": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
     })
 }

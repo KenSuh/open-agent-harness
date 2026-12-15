@@ -91,7 +91,7 @@ pub(crate) fn run_tree(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output
 }
 
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::null, None)
+    run_with_stdio(run, cancel, &[], Stdio::null(), Stdio::null, None)
 }
 
 pub(crate) fn run_tree_input(
@@ -99,7 +99,12 @@ pub(crate) fn run_tree_input(
     cancel: &CancelToken,
     input: &[u8],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, input, Stdio::piped, None)
+    let stdin = if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    };
+    run_with_stdio(run, cancel, input, stdin, Stdio::piped, None)
 }
 
 pub(crate) fn run_tree_with_timeout_output(
@@ -107,13 +112,23 @@ pub(crate) fn run_tree_with_timeout_output(
     cancel: &CancelToken,
     output: &mut [Vec<u8>; 2],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::piped, Some(output))
+    run_with_stdio(run, cancel, &[], Stdio::null(), Stdio::piped, Some(output))
+}
+
+pub(crate) fn run_tree_file_with_timeout_output(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: std::fs::File,
+    output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(run, cancel, &[], input.into(), Stdio::piped, Some(output))
 }
 
 fn run_with_stdio(
     run: &TreeRun<'_>,
     cancel: &CancelToken,
     input: &[u8],
+    stdin: Stdio,
     output: fn() -> Stdio,
     timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
@@ -127,11 +142,7 @@ fn run_with_stdio(
         .env_clear()
         .envs(run.env.iter().map(|(name, value)| (name, value)))
         .current_dir(run.cwd)
-        .stdin(if input.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
+        .stdin(stdin)
         .stdout(output())
         .stderr(output());
     let mut tree = os::Tree::spawn(&mut command).map_err(TreeError::Spawn)?;

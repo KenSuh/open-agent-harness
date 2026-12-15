@@ -17,6 +17,7 @@
 mod atomic;
 mod error;
 mod identity;
+pub(crate) use identity::rename_new;
 pub mod links;
 mod lock;
 mod ownership;

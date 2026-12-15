@@ -15,7 +15,13 @@ use sha2::{Digest, Sha256};
 /// The compact sorted form.
 pub(crate) fn canonical(value: &Value) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, None, 0);
+    write_value(&mut out, value, Layout::Compact, 0);
+    out
+}
+
+pub(crate) fn spaced(value: &Value) -> String {
+    let mut out = String::new();
+    write_value(&mut out, value, Layout::Spaced, 0);
     out
 }
 
@@ -26,7 +32,7 @@ pub(crate) fn record_bytes(value: &Value) -> String {
 
 pub(crate) fn pretty_bytes(value: &Value, indent: usize) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, Some(indent), 0);
+    write_value(&mut out, value, Layout::Pretty(indent), 0);
     out.push('\n');
     out
 }
@@ -44,7 +50,14 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: usize) {
+#[derive(Clone, Copy)]
+enum Layout {
+    Compact,
+    Spaced,
+    Pretty(usize),
+}
+
+fn write_value(out: &mut String, value: &Value, layout: Layout, level: usize) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
@@ -59,12 +72,12 @@ fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: us
             out.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    comma(out, layout);
                 }
-                break_line(out, indent, level + 1);
-                write_value(out, item, indent, level + 1);
+                break_line(out, layout, level + 1);
+                write_value(out, item, layout, level + 1);
             }
-            break_line(out, indent, level);
+            break_line(out, layout, level);
             out.push(']');
         }
         Value::Object(map) => {
@@ -77,21 +90,32 @@ fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: us
             out.push('{');
             for (index, (key, item)) in entries.into_iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    comma(out, layout);
                 }
-                break_line(out, indent, level + 1);
+                break_line(out, layout, level + 1);
                 write_text(out, key);
-                out.push_str(if indent.is_some() { ": " } else { ":" });
-                write_value(out, item, indent, level + 1);
+                out.push_str(if matches!(layout, Layout::Compact) {
+                    ":"
+                } else {
+                    ": "
+                });
+                write_value(out, item, layout, level + 1);
             }
-            break_line(out, indent, level);
+            break_line(out, layout, level);
             out.push('}');
         }
     }
 }
 
-fn break_line(out: &mut String, indent: Option<usize>, level: usize) {
-    if let Some(width) = indent {
+fn comma(out: &mut String, layout: Layout) {
+    out.push(',');
+    if matches!(layout, Layout::Spaced) {
+        out.push(' ');
+    }
+}
+
+fn break_line(out: &mut String, layout: Layout, level: usize) {
+    if let Layout::Pretty(width) = layout {
         out.push('\n');
         out.extend(std::iter::repeat_n(' ', width * level));
     }

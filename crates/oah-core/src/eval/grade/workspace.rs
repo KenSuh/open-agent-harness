@@ -92,7 +92,7 @@ impl CaseWorkspace {
     }
 }
 
-fn git_env(env: &Env) -> Result<Env, Failure> {
+pub(in crate::eval) fn git_env(env: &Env) -> Result<Env, Failure> {
     let mut clean = Env::new(env.cwd()).map_err(|error| Failure::environment(error.to_string()))?;
     for (key, value) in env.vars() {
         if !key
@@ -169,7 +169,7 @@ fn init_git(env: &Env, git: &Path, repo: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn materialize(root: &Path, tree: &Tree) -> io::Result<()> {
+pub(in crate::eval) fn materialize(root: &Path, tree: &Tree) -> io::Result<()> {
     for (name, entry) in tree {
         #[cfg(windows)]
         crate::review::identity::portable_paths(std::slice::from_ref(name))

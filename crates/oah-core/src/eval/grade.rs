@@ -1,4 +1,4 @@
-mod workspace;
+pub(super) mod workspace;
 
 use super::{Failure, contains, file_error, inputs, local_path_display, resolved};
 use crate::{
@@ -44,24 +44,32 @@ mod path_display_tests {
     }
 }
 
-fn settings(env: &Env) -> Result<f64, Failure> {
+pub(super) fn settings(env: &Env) -> Result<(f64, f64), Failure> {
     let root = git_worktree_root(env, env.cwd())
         .map_err(|error| Failure::new(error.code(), error.message()).with_exit(69))?;
-    let Some(root) = root else { return Ok(300.0) };
+    let Some(root) = root else {
+        return Ok((1800.0, 300.0));
+    };
     let mut defaults = SourceTable::new();
     defaults.insert("timeout_seconds", ConfigValue::Float(1800.0).into());
     defaults.insert("test_timeout_seconds", ConfigValue::Float(300.0).into());
     let merged = SourceConfig::load(&root)
         .and_then(|file| file.section("eval", &defaults))
         .map_err(|error| Failure::new(error.code(), error.message()).with_exit(69))?;
-    let Some(SourceValue::Value(timeout)) = merged.get("test_timeout_seconds") else {
-        unreachable!("section merges the defaults");
+    let timeout = |key, default| {
+        let Some(SourceValue::Value(timeout)) = merged.get(key) else {
+            return default;
+        };
+        timeout
+            .value()
+            .as_float()
+            .or_else(|| timeout.value().as_integer().map(|i| i as f64))
+            .unwrap_or(default)
     };
-    Ok(timeout
-        .value()
-        .as_float()
-        .or_else(|| timeout.value().as_integer().map(|i| i as f64))
-        .unwrap_or(300.0))
+    Ok((
+        timeout("timeout_seconds", 1800.0),
+        timeout("test_timeout_seconds", 300.0),
+    ))
 }
 
 fn storage_error(path: &Path, error: &io::Error) -> String {
@@ -232,7 +240,7 @@ fn toml_string(item: Option<&Item>) -> String {
     }
 }
 
-fn python_string(value: &Value, nested: bool) -> String {
+pub(super) fn python_string(value: &Value, nested: bool) -> String {
     match value {
         Value::String(s) if nested => python_repr(s),
         Value::String(s) => s.clone(),
@@ -440,7 +448,7 @@ pub fn grade_run(
     oracle_paths: &[PathBuf],
     verdicts_path: Option<&Path>,
 ) -> Result<(String, PathBuf), Failure> {
-    let timeout = settings(env)?;
+    let (_, timeout) = settings(env)?;
     let dir = resolved(&env.cwd().join(run_dir));
     let run = read(&dir.join("run.json"), &run_dir.join("run.json"), || {
         format!(

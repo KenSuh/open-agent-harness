@@ -1,12 +1,14 @@
 // Windows 항목을 따라가지 않는 핸들, 비대체 이동과 FAT 디렉터리 할당 증거를 제공한다.
 use std::ffi::OsString;
-use std::ffi::c_void;
-use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
+#[cfg(test)]
+use std::{
+    ffi::c_void,
+    fs::{File, OpenOptions},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+};
 
 /// No `MOVEFILE_REPLACE_EXISTING`: an existing target, file or folder, is refused.
 const NO_REPLACE: u32 = 0;
@@ -14,6 +16,7 @@ const NO_REPLACE: u32 = 0;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    #[cfg(test)]
     fn GetVolumeInformationByHandleW(
         file: *mut c_void,
         volume_name: *mut u16,
@@ -24,6 +27,7 @@ unsafe extern "system" {
         filesystem: *mut u16,
         filesystem_size: u32,
     ) -> i32;
+    #[cfg(test)]
     fn DeviceIoControl(
         file: *mut c_void,
         code: u32,
@@ -36,6 +40,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(test)]
 pub(super) fn open(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(0)
@@ -46,6 +51,7 @@ pub(super) fn open(path: &Path) -> io::Result<File> {
 
 #[repr(C)]
 #[derive(Default)]
+#[cfg(test)]
 struct Retrieval {
     count: u32,
     starting: i64,
@@ -53,8 +59,10 @@ struct Retrieval {
     lcn: i64,
 }
 
+#[cfg(test)]
 const _: () = assert!(std::mem::size_of::<Retrieval>() == 32);
 
+#[cfg(test)]
 pub(super) fn directory_cluster(file: &File, attributes: u64) -> io::Result<Option<u64>> {
     if attributes & 0x10 == 0 {
         return Ok(None);

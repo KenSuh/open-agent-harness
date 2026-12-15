@@ -5,9 +5,7 @@
 
 #[cfg(all(test, windows))]
 use std::fs::File;
-#[cfg(test)]
 use std::io;
-#[cfg(test)]
 use std::path::Path;
 
 /// Historical identity of a managed entry itself, without following a link or keeping an OS handle open.
@@ -159,8 +157,7 @@ pub(super) fn now(path: &Path, recorded: EntryId) -> io::Result<Now> {
 }
 
 /// Renames `from` to `to` without ever replacing what is at `to`; an occupied `to` is `AlreadyExists`.
-#[cfg(test)]
-pub(super) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -180,7 +177,7 @@ pub(super) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod move_tests;
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 mod windows;
 #[cfg(all(test, windows))]
 mod tests {

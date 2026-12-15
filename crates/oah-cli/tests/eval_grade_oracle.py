@@ -177,9 +177,9 @@ def main() -> None:
         assert invoke([binary, "--", *native[1:], "-h"], root, env) == help_
         invalid_override = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(temp / "absent.exe"))
         assert invoke(native + ["--help"], root, invalid_override) == help_
-        assert invoke([binary, "eval", "run", "--help"], root, invalid_override)[2].startswith(
-            b"OAH_SOURCE_PYTHON_INVALID:"
-        )
+        run_help = invoke([sys.executable, "-X", "utf8", "-B", "-m", "oah", "eval", "run", "--help"],
+                          root, legacy_env)
+        assert invoke([binary, "eval", "run", "--help"], root, invalid_override) == run_help
         for invalid in ([], ["missing"], ["--oracle"], ["missing", "--oracle", paths[0], "--typo"]):
             compare(invalid, 2)
         compare(["missing", *options], 1)
