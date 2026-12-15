@@ -3,6 +3,7 @@ pub(crate) mod diff;
 mod target;
 
 pub use detect::{Detection, detect};
+pub use diff::unified_diff;
 
 use crate::{
     config::{SourceConfig, SourceTable, SourceValue, Value},
@@ -285,9 +286,14 @@ impl Plan {
             .is_some_and(|before| lf(before) == self.text)
     }
     pub fn diff(&self) -> String {
-        self.existing
-            .as_ref()
-            .map_or_else(String::new, |before| diff::unified(&lf(before), &self.text))
+        self.existing.as_ref().map_or_else(String::new, |before| {
+            diff::unified_diff(
+                &lf(before),
+                &self.text,
+                &format!("{WORKFLOW_PATH} (current)"),
+                &format!("{WORKFLOW_PATH} (new)"),
+            )
+        })
     }
     pub fn write(self) -> Result<(), Error> {
         target::write(

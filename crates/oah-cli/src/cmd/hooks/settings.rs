@@ -1,10 +1,20 @@
 use super::StatusError;
-use crate::cmd::check::json::{self, Document};
+use super::manage::{Backup, Change, backup_path};
+use crate::cmd::check::json::{self, Document, Node};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub(super) fn load(path: &Path) -> Result<Option<Document>, StatusError> {
+pub(super) fn path(root: &Path, shared: bool) -> PathBuf {
+    root.join(".claude").join(if shared {
+        "settings.json"
+    } else {
+        "settings.local.json"
+    })
+}
+
+pub(super) fn load(path: &Path) -> Result<Option<(String, Document)>, StatusError> {
     let Some(text) = read_text(path)? else {
         return Ok(None);
     };
@@ -30,7 +40,7 @@ pub(super) fn load(path: &Path) -> Result<Option<Document>, StatusError> {
             path.display()
         )));
     }
-    Ok(Some(doc))
+    Ok(Some((text, doc)))
 }
 
 pub(super) fn installed(data: &Document, kind: &str, event: &str) -> bool {
@@ -43,13 +53,101 @@ pub(super) fn installed(data: &Document, kind: &str, event: &str) -> bool {
         .flatten()
         .filter_map(|group| group.get("hooks").and_then(|hooks| hooks.items()))
         .flatten()
-        .any(|hook| {
-            hook.get("type")
-                .is_some_and(|value| value.is_string("command"))
-                && hook
-                    .get("command")
-                    .is_some_and(|value| value.is_string(&command))
+        .any(|hook| is_ours(hook, &command))
+}
+
+fn is_ours(hook: Node<'_>, command: &str) -> bool {
+    hook.get("type")
+        .is_some_and(|value| value.is_string("command"))
+        && hook
+            .get("command")
+            .is_some_and(|value| value.is_string(command))
+}
+
+pub(super) fn uninstall(
+    path: &Path,
+    kind: &str,
+    event: &str,
+    inspect_backup: bool,
+) -> Result<Change, StatusError> {
+    let Some((before, data)) = load(path)? else {
+        return Ok(Change::unchanged());
+    };
+    if !installed(&data, kind, event) {
+        return Ok(Change::unchanged());
+    }
+    let root = data.root();
+    let hooks = root.get("hooks").expect("installed hook has an event map");
+    let groups = hooks.get(event).expect("installed hook has an event");
+    let command = format!("oah hook {kind}");
+    let mut omitted = HashSet::new();
+    let mut keeps_event = false;
+    for group in groups.items().expect("validated event list") {
+        let Some(handlers) = group.get("hooks").and_then(Node::items) else {
+            keeps_event = true;
+            continue;
+        };
+        let mut removed = 0;
+        let mut kept = 0;
+        for handler in handlers {
+            if is_ours(handler, &command) {
+                omitted.insert(handler.index());
+                removed += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        if removed > 0 && kept == 0 {
+            omitted.insert(group.index());
+        } else {
+            keeps_event = true;
+        }
+    }
+    if !keeps_event {
+        omitted.insert(groups.index());
+        if hooks.members().expect("validated event map").count() == 1 {
+            omitted.insert(hooks.index());
+        }
+    }
+    let after = if root
+        .members()
+        .expect("validated settings object")
+        .all(|member| omitted.contains(&member.index()))
+    {
+        None
+    } else {
+        let rendered = data.pretty_omitting(&omitted).map_err(|error| {
+            StatusError::refused(format!(
+                "OAH_HOOKS_SETTINGS_INVALID: {}: {error}; oah left it untouched",
+                path.display()
+            ))
+        })?;
+        Some(if before.contains("\r\n") {
+            rendered.replace('\n', "\r\n")
+        } else {
+            rendered
         })
+    };
+    let backup = backup_path(path);
+    let previous = if inspect_backup {
+        read_text(&backup)?
+    } else {
+        None
+    };
+    let restored = previous
+        .as_deref()
+        .and_then(|text| json::parse(text).ok())
+        .is_some_and(|previous| {
+            let replacement =
+                json::parse(after.as_deref().unwrap_or("null")).expect("rendered settings parse");
+            previous.same_value(&replacement)
+        });
+    Ok(Change {
+        before: Some(before),
+        after,
+        action: "uninstall",
+        backup: restored.then_some(Backup::Remove(backup)),
+    })
 }
 
 pub(super) fn read_text(path: &Path) -> Result<Option<String>, StatusError> {

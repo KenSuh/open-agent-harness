@@ -1,3 +1,4 @@
+mod manage;
 mod settings;
 
 use clap::Command;
@@ -6,7 +7,7 @@ use oah_core::paths::{Env, PathsErrorKind, canonical_folder, git_hook_path, git_
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 const CLAUDE: [(&str, &str); 3] = [
@@ -18,6 +19,7 @@ const GIT: [&str; 4] = ["pre-commit", "post-commit", "post-merge", "pre-push"];
 const GROUP_ABOUT: &str = "install, remove or list oah's opt-in Claude Code and git hooks";
 const STATUS_ABOUT: &str = "show which hooks are installed";
 const GROUP_USAGE: &str = "usage: oah hooks [-h] <action> ...";
+const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const STATUS_USAGE: &str = "usage: oah hooks status [-h] [--shared]";
 
 pub fn command() -> Command {
@@ -29,12 +31,24 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [group, action, options @ ..] if group == "hooks" && action == "status" => {
             Some(status_args(options))
         }
+        [group, action, options @ ..]
+            if group == "hooks" && matches!(action.to_str(), Some("install" | "uninstall")) =>
+        {
+            Some(manage::args(action == "install", options))
+        }
         [group, opt, ..] if group == "hooks" && help_option(&opt.to_string_lossy()) => {
             Some(group_help())
         }
         [help, group] if help == "help" && group == "hooks" => Some(group_help()),
         [help, group, action] if help == "help" && group == "hooks" && action == "status" => {
             Some(status_help())
+        }
+        [help, group, action]
+            if help == "help"
+                && group == "hooks"
+                && matches!(action.to_str(), Some("install" | "uninstall")) =>
+        {
+            Some(manage::help(action == "install"))
         }
         [group] if group == "hooks" => Some(usage_error(
             GROUP_USAGE,
@@ -80,7 +94,7 @@ fn status_args(args: &[OsString]) -> ExitCode {
             .split_once('=')
             .map_or((arg.as_ref(), None), |(flag, value)| (flag, Some(value)));
         if !after_separator {
-            let shared_option = flag.starts_with("--s") && "--shared".starts_with(flag);
+            let shared_option = flag_prefix("--shared", flag);
             if shared_option || help_option(flag) {
                 if let Some(value) = value {
                     let flag = if shared_option {
@@ -110,9 +124,13 @@ fn status_args(args: &[OsString]) -> ExitCode {
         return run(shared);
     }
     usage_error(
-        "usage: oah [-h] [--version] <command> ...",
+        ROOT_USAGE,
         &format!("oah: error: unrecognized arguments: {}", unknown.join(" ")),
     )
+}
+
+fn flag_prefix(option: &str, flag: &str) -> bool {
+    flag.starts_with("--") && flag.len() > 2 && option.starts_with(flag)
 }
 
 fn usage_error(usage: &str, problem: &str) -> ExitCode {
@@ -163,33 +181,38 @@ fn run(shared: bool) -> ExitCode {
     }
 }
 
-fn inventory(env: &Env, shared: bool) -> Result<String, StatusError> {
+fn repo_root(env: &Env) -> Result<PathBuf, StatusError> {
     let not_a_repo = || {
         StatusError::environment(format!(
             "OAH_NOT_A_REPO: {} is not inside a git repository",
             env.cwd().display()
         ))
     };
-    let root = git_worktree_root(env, env.cwd())
+    git_worktree_root(env, env.cwd())
         .map_err(|error| match error.kind() {
             PathsErrorKind::GitMissing => {
                 StatusError::environment("OAH_GIT_MISSING: git was not found on PATH".into())
             }
             _ => not_a_repo(),
         })?
-        .ok_or_else(not_a_repo)?;
-    let settings = root.join(".claude").join(if shared {
-        "settings.json"
-    } else {
-        "settings.local.json"
-    });
+        .ok_or_else(not_a_repo)
+}
+
+fn hook_path(env: &Env, root: &Path, kind: &str) -> Result<PathBuf, StatusError> {
+    git_hook_path(env, root, kind)
+        .map_err(|error| StatusError::refused(format!("OAH_HOOK_GIT_FAILED: {}", error.message())))
+}
+
+fn inventory(env: &Env, shared: bool) -> Result<String, StatusError> {
+    let root = repo_root(env)?;
+    let settings = settings::path(&root, shared);
     let data = settings::load(&settings)?;
     let root_for_display = canonical_folder(&root).unwrap_or_else(|_| root.clone());
     let mut report = String::new();
     for (kind, event) in CLAUDE {
         let state = if data
             .as_ref()
-            .is_some_and(|data| settings::installed(data, kind, event))
+            .is_some_and(|(_, data)| settings::installed(data, kind, event))
         {
             "installed"
         } else {
@@ -203,9 +226,7 @@ fn inventory(env: &Env, shared: bool) -> Result<String, StatusError> {
         );
     }
     for kind in GIT {
-        let path = git_hook_path(env, &root, kind).map_err(|error| {
-            StatusError::refused(format!("OAH_HOOK_GIT_FAILED: {}", error.message()))
-        })?;
+        let path = hook_path(env, &root, kind)?;
         let state = match settings::read_text(&path)? {
             None => "absent",
             Some(text) if text == git_hook(kind) => "installed",
@@ -226,6 +247,10 @@ fn row(report: &mut String, kind: &str, state: &str, path: &str) {
 }
 
 fn display_path(path: &Path, root: &Path) -> String {
+    relative_path(path, root).unwrap_or_else(|| path.display().to_string())
+}
+
+fn relative_path(path: &Path, root: &Path) -> Option<String> {
     let resolved = path.ancestors().find_map(|prefix| {
         let canonical = canonical_folder(prefix).ok()?;
         let rest = path.strip_prefix(prefix).ok()?;
@@ -240,20 +265,18 @@ fn display_path(path: &Path, root: &Path) -> String {
         }
         Some(resolved)
     });
-    if let Some(relative) = resolved
-        .as_deref()
-        .and_then(|path| path.strip_prefix(root).ok())
-    {
-        if relative.as_os_str().is_empty() {
-            return ".".into();
-        }
-        return relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+    let relative = resolved.as_deref()?.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty() {
+        Some(".".into())
+    } else {
+        Some(
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
     }
-    path.display().to_string()
 }
 
 fn git_hook(kind: &str) -> String {
