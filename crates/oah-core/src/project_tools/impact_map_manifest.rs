@@ -23,6 +23,8 @@ pub use build_data::build_data;
 pub(crate) mod desktop;
 mod git;
 mod ledger;
+mod revision;
+pub use revision::{RevisionMap, RevisionMapInfo, resolve_rev, snapshot};
 mod settings;
 
 const DEADLINE: Duration = Duration::from_secs(300);
@@ -48,6 +50,7 @@ pub enum Error {
     GitFailed,
     GitOutput,
     NoCommit,
+    BadRef(String),
     Io,
 }
 
@@ -66,6 +69,7 @@ impl Coded for Error {
             Self::GitFailed => "OAH_IMPACT_GIT_FAILED",
             Self::GitOutput => "OAH_IMPACT_GIT_OUTPUT",
             Self::NoCommit => "OAH_IMPACT_NO_COMMIT",
+            Self::BadRef(_) => "OAH_IMPACT_BAD_REF",
             Self::Io => "OAH_PROJECT_TOOLS_IO",
         }
     }
@@ -92,6 +96,11 @@ impl Coded for Error {
             Self::GitFailed => "Git could not read the selected worktree's Impact Map inputs.",
             Self::GitOutput => "Git returned an unsupported Impact Map input record.",
             Self::NoCommit => "The selected repository has no commit.",
+            Self::BadRef(rev) => {
+                return format!(
+                    "{rev:?} is not a commit in this repository; check the name with git log"
+                );
+            }
             Self::Io => "An Impact Map input could not be read.",
         }
         .into()
@@ -286,20 +295,7 @@ fn sample(
         remaining_bytes: CONTENT_LIMIT,
         remaining_entries: MAX_RECORDS,
     };
-    let config = match locate(root, ".oah/config.toml")? {
-        Located::Absent => None,
-        Located::File(dir, name) => Some(budget.read(&dir, name, CONFIG_LIMIT)?),
-        _ => return Err(Error::Config),
-    };
-    let config_digest = config.as_deref().map(file_key);
-    let config_path = config
-        .as_ref()
-        .map(|_| gate.worktree.root.join(".oah").join("config.toml"));
-    let settings = settings::read(
-        config.unwrap_or_default(),
-        generator,
-        config_path.as_deref(),
-    )?;
+    let (settings, config_digest) = read_settings(gate, generator, &mut budget)?;
     let observed = git.observe(settings.timeout, history.then_some(settings.history_limit))?;
     let keep = |path: &str| !state.is_some_and(|prefix| Path::new(path).starts_with(prefix));
 
@@ -372,6 +368,24 @@ fn sample(
     ))
 }
 
+fn read_settings(
+    gate: &Gate<'_>,
+    generator: Generator,
+    budget: &mut Budget<'_>,
+) -> Result<(settings::Settings, Option<String>), Error> {
+    let config = match locate(&gate.worktree.folder, ".oah/config.toml")? {
+        Located::Absent => None,
+        Located::File(dir, name) => Some(budget.read(&dir, name, CONFIG_LIMIT)?),
+        _ => return Err(Error::Config),
+    };
+    let digest = config.as_deref().map(file_key);
+    let path = config
+        .as_ref()
+        .map(|_| gate.worktree.root.join(".oah").join("config.toml"));
+    let settings = settings::read(config.unwrap_or_default(), generator, path.as_deref())?;
+    Ok((settings, digest))
+}
+
 struct Budget<'a> {
     gate: &'a Gate<'a>,
     remaining_bytes: usize,
@@ -428,6 +442,11 @@ enum Located<'a> {
 }
 
 fn names(path: &str) -> Result<impl Iterator<Item = &str>, Error> {
+    check_path(path)?;
+    Ok(path.split('/'))
+}
+
+fn check_path(path: &str) -> Result<(), Error> {
     if path.len() > MAX_PATH_BYTES || path.split('/').count() > MAX_PATH_DEPTH {
         return Err(Error::Limit);
     }
@@ -441,7 +460,7 @@ fn names(path: &str) -> Result<impl Iterator<Item = &str>, Error> {
     }) {
         return Err(Error::UnsafePath);
     }
-    Ok(path.split('/'))
+    Ok(())
 }
 
 fn locate<'a>(root: &Folder, path: &'a str) -> Result<Located<'a>, Error> {
