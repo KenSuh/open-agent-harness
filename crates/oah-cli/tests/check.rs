@@ -177,6 +177,93 @@ fn python_regex_search_handles_multiline_character_classes_and_backtracking() {
 }
 
 #[test]
+fn python_314_regex_matches_and_misses_are_complementary() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    for (text, pattern, found) in [
+        ("a", r"\N{LATIN SMALL LETTER A}", true),
+        ("A7", r"\N{LATIN CAPITAL LETTER A}\N{DIGIT SEVEN}", true),
+        (
+            "hello",
+            r"[\N{latin small letter h}-\N{LATIN SMALL LETTER J}]",
+            true,
+        ),
+        ("ab", r"^(a)?(?(1)b|z)$", true),
+        ("z", r"^(a)?(?(1)b|z)$", true),
+        ("az", r"^(a)?(?(1)b|z)$", false),
+        ("", r"^(a)?(?(1)b)$", true),
+        ("", r"^(a)?(?(1))$", true),
+        ("bb", r"^(?(1)a|b)(b)$", true),
+        ("ab", r"^(?(1)a|b)(b)$", false),
+        ("aab", r"(?P<á>a)(?P=á)(?(á)b|c)", true),
+        ("aa", r"(?P<한글>a)(?P=한글)", true),
+        ("ıİα", r"(?i)(ı)\1", false),
+        ("İi", r"(?i)(i)\1", true),
+        ("Σς", r"(?i)(Σ)\1", false),
+        ("Σσ", r"(?i)(Σ)\1", true),
+        ("\u{264}", r"(?i)\ua7cb", true),
+        ("\u{345}", r"(?i)[\w]", false),
+        ("\u{345}", r"(?i)[^\w]", true),
+        ("\u{345}", r"(?i)[\wι]", true),
+        ("\u{345}", r"(?i)\b", false),
+        ("Iİ", r"(?ai)^i\W", true),
+        ("ı", r"(?ai)[A-Z]", false),
+        ("kK", r"(?i)^(?a:[a-z])(?a:k)$", false),
+        ("é", r"(?ai)É", false),
+        ("Éé", r"(?ai)(.)\1", false),
+        ("Kk", r"(?i)(k)\1", true),
+        ("\u{11f50}", r"\d", true),
+        ("", r"\B", true),
+        ("café\n", r"\z", true),
+        ("café\n", r"é\z", false),
+        ("", r"(?=z)*", true),
+        ("a", r"(?=z)+", false),
+        ("a", r"(?=(a))*\1", true),
+        ("a", r"(?:(?=a))+", true),
+        ("b", r"(?i)(?:(?=a)){0}b", true),
+        ("aa", r"(?=(a)){2,3}\1", true),
+        ("aa", r"(?x) (?=a) (?#check) + a", true),
+        ("ab", r"(a)(?<=\1)b", true),
+    ] {
+        fs::write(root.join("text"), text).unwrap();
+        let contains = ["contains", "text", pattern, "--regex"];
+        let absent = ["absent", "text", pattern, "--regex"];
+        if found {
+            success(root, &contains, "contains text");
+            failure(root, &absent, 1, "still contains");
+        } else {
+            failure(root, &contains, 1, "does not contain");
+            success(
+                root,
+                &absent,
+                &format!("absent '{}' in text", pattern.replace('\\', "\\\\")),
+            );
+        }
+    }
+}
+
+#[test]
+fn regex_limits_do_not_turn_evaluation_errors_into_absence() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(root.join("text"), "a".repeat(36)).unwrap();
+    for verb in ["contains", "absent"] {
+        failure(
+            root,
+            &[verb, "text", r"^(a|aa)+\1OAH_CHECK_OK", "--regex"],
+            1,
+            "backtrack",
+        );
+        failure(
+            root,
+            &[verb, "text", r"a{10000000}", "--regex"],
+            2,
+            "OAH_CHECK_USAGE:",
+        );
+    }
+}
+
+#[test]
 fn regex_and_cli_usage_errors_cannot_validate_absence_or_print_a_success_token() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
@@ -185,7 +272,20 @@ fn regex_and_cli_usage_errors_cannot_validate_absence_or_print_a_success_token()
         r"[",
         r"\p{Letter}",
         r"\x{68}",
-        r"\N{LATIN SMALL LETTER H}",
+        r"\N{LATIN SMALL LETTER HH}",
+        r"\N{LATIN SMALL LETTER H",
+        r"(?P<3á>hello)",
+        r"(?P<á>h)(?P<á>e)",
+        r"(?(1)h|e)",
+        r"(?(0)h|e)",
+        r"(?(999999999)h|e)(l)",
+        r"(h)(?(missing)e)",
+        r"(h)(?(1)e|l|o)",
+        r"(h)(?(1)(?<=h+)e|l)",
+        r"(h+)(?<=\1)e",
+        r"(?<=(h)\1)e",
+        r"(?=h)**",
+        r"\z*",
         r"(?<=h|he)l",
         r"(?<=h+)e",
         r"(?<name>hello)",

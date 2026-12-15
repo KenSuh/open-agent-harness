@@ -1,5 +1,6 @@
 use super::{CheckError, repr};
 use fancy_regex::{Expr, Regex, RegexBuilder};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -7,6 +8,7 @@ use std::sync::LazyLock;
 const WORD: &str = r"\pL\pN_";
 const ASCII_WORD: &str = "A-Za-z0-9_";
 const I_FOLD: &str = "Iiİı";
+const MAX_GROUP_DEPTH: usize = 64;
 
 pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
     let usage = |error: &dyn std::fmt::Display| {
@@ -15,12 +17,12 @@ pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
             repr(pattern)
         ))
     };
-    let translated = Translator::new(pattern, text)
+    let (translated, subject) = Translator::new(pattern, text)
         .translate()
         .map_err(|error| usage(&error))?;
     if translated.contains("(?<=") || translated.contains("(?<!") {
         let tree = Expr::parse_tree(&translated).map_err(|error| usage(&error))?;
-        fixed_width(&tree.expr).map_err(|error| usage(&error))?;
+        fixed_width(&tree.expr, &mut vec![None]).map_err(|error| usage(&error))?;
     }
     let regex = RegexBuilder::new(&translated)
         .multi_line(true)
@@ -29,7 +31,7 @@ pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
         .max_prog_size(100_000)
         .build()
         .map_err(|error| usage(&error))?;
-    regex.is_match(text).map_err(|error| {
+    regex.is_match(subject.as_ref()).map_err(|error| {
         CheckError::Failed(format!(
             "cannot evaluate regular expression {}: {error}",
             repr(pattern)
@@ -37,14 +39,17 @@ pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
     })
 }
 
-fn fixed_width(expr: &Expr) -> Result<Option<usize>, TranslationError> {
+fn fixed_width(
+    expr: &Expr,
+    captures: &mut Vec<Option<usize>>,
+) -> Result<Option<usize>, TranslationError> {
     use Expr::*;
     let width = match expr {
         Empty | Assertion(_) => Some(0),
         Any { .. } | Delegate { .. } => Some(1),
         Literal { val, .. } => Some(val.chars().count()),
         LookAround(inner, direction) => {
-            let inner = fixed_width(inner)?;
+            let inner = fixed_width(inner, captures)?;
             if matches!(
                 direction,
                 fancy_regex::LookAround::LookBehind | fancy_regex::LookAround::LookBehindNeg
@@ -54,11 +59,24 @@ fn fixed_width(expr: &Expr) -> Result<Option<usize>, TranslationError> {
             }
             Some(0)
         }
-        Group(inner) => fixed_width(inner)?,
-        AtomicGroup(inner) | AstNode(fancy_regex::AstNode::AstGroup { inner, .. }, _) => {
-            fixed_width(inner)?
+        Group(inner) => {
+            let index = captures.len();
+            captures.push(None);
+            captures[index] = fixed_width(inner, captures)?;
+            captures[index]
         }
-        Repeat { child, lo, hi, .. } => match fixed_width(child)? {
+        Backref { group, .. } => captures.get(*group).copied().flatten(),
+        AtomicGroup(inner) => fixed_width(inner, captures)?,
+        Conditional {
+            true_branch,
+            false_branch,
+            ..
+        } => {
+            let yes = fixed_width(true_branch, captures)?;
+            let no = fixed_width(false_branch, captures)?;
+            if yes == no { yes } else { None }
+        }
+        Repeat { child, lo, hi, .. } => match fixed_width(child, captures)? {
             Some(0) => Some(0),
             Some(width) if lo == hi => width.checked_mul(*lo),
             _ => None,
@@ -66,7 +84,7 @@ fn fixed_width(expr: &Expr) -> Result<Option<usize>, TranslationError> {
         Concat(parts) | Alt(parts) => {
             let widths = parts
                 .iter()
-                .map(fixed_width)
+                .map(|part| fixed_width(part, captures))
                 .collect::<Result<Vec<_>, _>>()?;
             if matches!(expr, Concat(_)) {
                 widths
@@ -93,10 +111,86 @@ struct Flags {
     caseless: bool,
 }
 
+#[derive(Default)]
+struct Backrefs {
+    sensitive: bool,
+    ascii: bool,
+    unicode: bool,
+    lower: bool,
+    subject_max: Option<char>,
+}
+
+impl Backrefs {
+    fn observe(&mut self, flags: Flags) {
+        if !flags.caseless {
+            self.sensitive = true;
+        } else if flags.mode == Some('a') {
+            self.ascii = true;
+        } else {
+            self.unicode = true;
+        }
+    }
+
+    fn engine_can_fold(&mut self, flags: Flags, text: &str) -> bool {
+        if !flags.caseless {
+            return false;
+        }
+        let limit = if flags.mode == Some('a') {
+            '\x7f'
+        } else {
+            '\u{ff}'
+        };
+        let max = *self
+            .subject_max
+            .get_or_insert_with(|| text.chars().max().unwrap_or_default());
+        self.lower |= max > limit;
+        max <= limit
+    }
+
+    fn subject<'a>(&self, text: &'a str) -> Result<Cow<'a, str>, TranslationError> {
+        if !self.lower {
+            return Ok(Cow::Borrowed(text));
+        }
+        if self.sensitive || (self.ascii && self.unicode) {
+            return Err("mixed case modes with non-ASCII case-insensitive backreferences");
+        }
+        // CPython compares simple lowercase scalars for backreferences. The engine
+        // instead folds equivalent characters and requires equal UTF-8 byte counts.
+        if self.ascii {
+            return Ok(Cow::Owned(text.to_ascii_lowercase()));
+        }
+        static CHANGES: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\p{Changes_When_Lowercased}").unwrap());
+        let mut lower = String::with_capacity(text.len());
+        for c in text.chars() {
+            let c = if c.is_ascii() {
+                c.to_ascii_lowercase()
+            } else if CHANGES
+                .is_match(c.encode_utf8(&mut [0; 4]))
+                .map_err(|_| "could not classify lowercase mapping")?
+            {
+                c.to_lowercase().next().unwrap()
+            } else {
+                c
+            };
+            lower.push(c);
+        }
+        Ok(Cow::Owned(lower))
+    }
+}
+
 struct Scope {
     flags: Flags,
     capture: Option<usize>,
-    lookbehind: bool,
+    lookbehind_start: Option<usize>,
+    kind: GroupKind,
+}
+
+enum GroupKind {
+    Ordinary,
+    Lookaround(usize),
+    Wrapper { start: usize, body: usize },
+    Conditional { has_else: bool },
 }
 
 struct Translator<'a> {
@@ -105,10 +199,12 @@ struct Translator<'a> {
     output: String,
     scopes: Vec<Scope>,
     captures: Vec<bool>,
+    forward_condition: usize,
     names: HashMap<&'a str, usize>,
     started: bool,
     repeatable: bool,
-    checked_unicode: bool,
+    assertion: Option<usize>,
+    backrefs: Backrefs,
 }
 
 type TranslationError = &'static str;
@@ -128,17 +224,20 @@ impl<'a> Translator<'a> {
             scopes: vec![Scope {
                 flags,
                 capture: None,
-                lookbehind: false,
+                lookbehind_start: None,
+                kind: GroupKind::Ordinary,
             }],
             captures: vec![false],
+            forward_condition: 0,
             names: HashMap::new(),
             started: false,
             repeatable: false,
-            checked_unicode: false,
+            assertion: None,
+            backrefs: Backrefs::default(),
         }
     }
 
-    fn translate(mut self) -> Result<String, TranslationError> {
+    fn translate(mut self) -> Result<(String, Cow<'a, str>), TranslationError> {
         while let Some(c) = self.take() {
             if self.flags().verbose {
                 if " \t\n\r\x0b\x0c".contains(c) {
@@ -155,6 +254,9 @@ impl<'a> Translator<'a> {
                 }
                 continue;
             }
+            if !matches!(c, ')' | '*' | '+' | '?' | '{') {
+                self.assertion = None;
+            }
             if c == '(' && self.group()? {
                 continue;
             }
@@ -165,13 +267,30 @@ impl<'a> Translator<'a> {
                     if self.scopes.len() == 1 {
                         return Err("unmatched closing parenthesis");
                     }
-                    if let Some(capture) = self.scopes.pop().and_then(|scope| scope.capture) {
+                    let scope = self.scopes.pop().unwrap();
+                    if let Some(capture) = scope.capture {
                         self.captures[capture] = true;
                     }
+                    self.assertion = match scope.kind {
+                        GroupKind::Lookaround(start) => Some(start),
+                        GroupKind::Wrapper { start, body } if self.assertion == Some(body) => {
+                            Some(start)
+                        }
+                        _ => None,
+                    };
                     self.output.push(')');
                     self.repeatable = true;
                 }
                 '^' | '$' | '|' => {
+                    if c == '|'
+                        && let GroupKind::Conditional { has_else } =
+                            &mut self.scopes.last_mut().unwrap().kind
+                    {
+                        if *has_else {
+                            return Err("conditional group has more than two branches");
+                        }
+                        *has_else = true;
+                    }
                     match (c, self.flags().multiline) {
                         ('^', false) => self.output.push_str(r"\A"),
                         ('$', false) => self.output.push_str(r"(?:\z|(?=\n\z))"),
@@ -193,12 +312,13 @@ impl<'a> Translator<'a> {
                     if let Some(bounds) = self.repeat_bounds()? {
                         self.repeat(c, Some(bounds))?;
                     } else {
-                        self.literal(c)?;
+                        self.assertion = None;
+                        self.literal(c);
                         self.repeatable = true;
                     }
                 }
                 _ => {
-                    self.literal(c)?;
+                    self.literal(c);
                     self.repeatable = true;
                 }
             }
@@ -206,7 +326,10 @@ impl<'a> Translator<'a> {
         if self.scopes.len() != 1 {
             return Err("unclosed group");
         }
-        Ok(self.output)
+        if self.forward_condition >= self.captures.len() {
+            return Err("invalid conditional group reference");
+        }
+        Ok((self.output, self.backrefs.subject(self.text)?))
     }
 
     fn take(&mut self) -> Option<char> {
@@ -248,35 +371,69 @@ impl<'a> Translator<'a> {
         self.scopes.last().unwrap().flags
     }
 
-    fn in_lookbehind(&self) -> bool {
-        self.scopes.iter().any(|scope| scope.lookbehind)
+    fn check_reference(&self, index: usize) -> Result<(), TranslationError> {
+        if self.captures.get(index) != Some(&true) {
+            return Err("invalid group reference");
+        }
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.lookbehind_start.is_some_and(|first| index >= first))
+        {
+            return Err("cannot reference a group defined in the same lookbehind");
+        }
+        Ok(())
     }
 
     fn group(&mut self) -> Result<bool, TranslationError> {
         let mut flags = self.flags();
         let mut capture = None;
-        let mut lookbehind = false;
+        let start = self.output.len();
+        let mut kind = GroupKind::Ordinary;
         let mut name = None;
         let syntax = if self.consume("?P<") {
             let candidate = self.until('>')?;
             if !identifier(candidate) || self.names.contains_key(candidate) {
-                return Err(
-                    "capture names must be unique ASCII Python identifiers in the native engine",
-                );
+                return Err("capture names must be unique Python identifiers");
             }
             name = Some(candidate);
-            "(?P<"
+            "("
         } else if self.consume("?P=") {
             let name = self.until(')')?;
             let index = *self.names.get(name).ok_or("unknown named capture")?;
             self.backreference(index)?;
             self.started = true;
             return Ok(true);
+        } else if self.consume("?(") {
+            let target = self.until(')')?;
+            let index = if target.bytes().all(|b| b.is_ascii_digit()) {
+                target
+                    .parse()
+                    .map_err(|_| "invalid conditional group number")?
+            } else {
+                *self
+                    .names
+                    .get(target)
+                    .ok_or("unknown conditional group name")?
+            };
+            if index >= self.captures.len()
+                && !self
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.lookbehind_start.is_some())
+            {
+                self.forward_condition = self.forward_condition.max(index);
+            } else {
+                self.check_reference(index)?;
+            }
+            // A bare (?(n)) tests participation in fancy-regex. Python's empty
+            // branches both succeed, so make the true branch explicitly zero-width.
+            write!(self.output, "(?({index})(?=)").unwrap();
+            kind = GroupKind::Conditional { has_else: false };
+            ""
         } else if self.consume("?<=") {
-            lookbehind = true;
             "(?<="
         } else if self.consume("?<!") {
-            lookbehind = true;
             "(?<!"
         } else if self.consume("?=") {
             "(?="
@@ -311,20 +468,32 @@ impl<'a> Translator<'a> {
         } else {
             "("
         };
+        if self.scopes.len() > MAX_GROUP_DEPTH {
+            return Err("regular expression nesting limit exceeded");
+        }
+        let lookbehind_start = matches!(syntax, "(?<=" | "(?<!").then_some(self.captures.len());
         self.output.push_str(syntax);
-        if syntax == "(" || name.is_some() {
+        if matches!(syntax, "(?=" | "(?!" | "(?<=" | "(?<!") {
+            kind = GroupKind::Lookaround(start);
+        } else if matches!(syntax, "(?:" | "") && matches!(kind, GroupKind::Ordinary) {
+            kind = GroupKind::Wrapper {
+                start,
+                body: self.output.len(),
+            };
+        }
+        if syntax == "(" {
             let index = self.captures.len();
             self.captures.push(false);
             capture = Some(index);
             if let Some(name) = name {
                 self.names.insert(name, index);
-                write!(self.output, "{name}>").unwrap();
             }
         }
         self.scopes.push(Scope {
             flags,
             capture,
-            lookbehind,
+            lookbehind_start,
+            kind,
         });
         Ok(false)
     }
@@ -332,7 +501,7 @@ impl<'a> Translator<'a> {
     fn inline_flags(
         &mut self,
         mut flags: Flags,
-    ) -> Result<(Flags, String, bool), TranslationError> {
+    ) -> Result<(Flags, &'static str, bool), TranslationError> {
         let end = self.rest.find([':', ')']).ok_or("unclosed flag group")?;
         let scoped = self.rest.as_bytes()[end] == b':';
         let spec = &self.rest[..end];
@@ -365,43 +534,35 @@ impl<'a> Translator<'a> {
                 *state = false;
             }
         }
-        if flags.caseless {
-            check_case_folding(self.text, flags.mode)?;
-        }
         self.rest = &self.rest[end + 1..];
-        let mut engine_flags: String = enable.chars().filter(|c| "is".contains(*c)).collect();
-        let disabled: String = disable.chars().filter(|c| "is".contains(*c)).collect();
-        if !disabled.is_empty() {
-            engine_flags.push('-');
-            engine_flags.push_str(&disabled);
-        }
+        let engine_flags = if enable.contains('s') {
+            "s"
+        } else if disable.contains('s') {
+            "-s"
+        } else {
+            ""
+        };
         Ok((flags, engine_flags, scoped))
     }
 
-    fn literal(&mut self, c: char) -> Result<(), TranslationError> {
-        self.check_literal(c)?;
+    fn literal(&mut self, c: char) {
+        self.backrefs.observe(self.flags());
         if self.unicode_caseless() && I_FOLD.contains(c) {
             write!(self.output, "[{I_FOLD}]").unwrap();
+        } else if self.unicode_caseless() {
+            self.output.push_str("(?i:");
+            emit_literal(&mut self.output, c);
+            self.output.push(')');
+        } else if self.flags().caseless && c.is_ascii_alphabetic() {
+            write!(
+                self.output,
+                "[{}{}]",
+                c.to_ascii_lowercase(),
+                c.to_ascii_uppercase()
+            )
+            .unwrap();
         } else {
-            self.emit_literal(c);
-        }
-        Ok(())
-    }
-
-    fn emit_literal(&mut self, c: char) {
-        if c.is_alphanumeric() || c == ' ' || c == '_' {
-            self.output.push(c);
-        } else {
-            write!(self.output, "\\x{{{:x}}}", c as u32).unwrap();
-        }
-    }
-
-    fn check_literal(&self, c: char) -> Result<(), TranslationError> {
-        let flags = self.flags();
-        if flags.caseless && flags.mode == Some('a') && !c.is_ascii() {
-            Err("case-insensitive ASCII mode with non-ASCII literals is unsupported")
-        } else {
-            Ok(())
+            emit_literal(&mut self.output, c);
         }
     }
 
@@ -451,6 +612,15 @@ impl<'a> Translator<'a> {
         if !self.repeatable {
             return Err("nothing to repeat");
         }
+        let bounds = if let Some(start) = self.assertion.take() {
+            // A lookaround is atomic and consumes nothing. Wrapping it permits
+            // a quantifier without a new capture or a counted zero-width loop.
+            self.output.insert_str(start, "(?>");
+            self.output.push(')');
+            bounds.map(|(low, high)| (low.min(1), Some(high.unwrap_or(1).min(1))))
+        } else {
+            bounds
+        };
         match bounds {
             Some((low, Some(high))) => write!(self.output, "{{{low},{high}}}").unwrap(),
             Some((low, None)) => write!(self.output, "{{{low},}}").unwrap(),
@@ -469,19 +639,18 @@ impl<'a> Translator<'a> {
         let c = self.take().ok_or("trailing backslash")?;
         self.repeatable = true;
         match c {
-            'd' | 'D' | 's' | 'S' | 'w' | 'W' => self.category(c),
-            'A' | 'Z' => {
+            'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+                let category = self.category(c);
+                self.output.push_str(&category);
+                Ok(())
+            }
+            'A' | 'Z' | 'z' => {
                 self.output.push_str(if c == 'A' { r"\A" } else { r"\z" });
                 self.repeatable = false;
                 Ok(())
             }
             'b' | 'B' => {
-                if c == 'B' && self.text.is_empty() {
-                    return Err(
-                        r"\B on empty text has different results across supported Python versions",
-                    );
-                }
-                let word = self.word()?;
+                let word = self.word();
                 let (first, second) = if c == 'b' { ('=', '!') } else { ('!', '=') };
                 write!(
                     self.output,
@@ -500,7 +669,8 @@ impl<'a> Translator<'a> {
             }
             _ => {
                 let literal = self.literal_escape(c)?;
-                self.literal(literal)
+                self.literal(literal);
+                Ok(())
             }
         }
     }
@@ -510,13 +680,14 @@ impl<'a> Translator<'a> {
     }
 
     fn backreference(&mut self, index: usize) -> Result<(), TranslationError> {
-        if self.in_lookbehind() || self.captures.get(index) != Some(&true) {
-            return Err("invalid group reference or unsupported group reference in lookbehind");
+        self.check_reference(index)?;
+        let flags = self.flags();
+        self.backrefs.observe(flags);
+        if self.backrefs.engine_can_fold(flags, self.text) {
+            write!(self.output, r"(?i:\{index})").unwrap();
+        } else {
+            write!(self.output, r"(?:\{index})").unwrap();
         }
-        if self.unicode_caseless() && !self.text.chars().all(|c| c <= '\u{ff}') {
-            return Err("case-insensitive backreferences outside Latin-1 are unsupported");
-        }
-        write!(self.output, r"(?:\{index})").unwrap();
         self.repeatable = true;
         Ok(())
     }
@@ -547,7 +718,7 @@ impl<'a> Translator<'a> {
             'r' => return Ok('\r'),
             't' => return Ok('\t'),
             'v' => return Ok('\x0b'),
-            'N' => return Err("Unicode character names are unsupported by the native engine"),
+            'N' if self.consume("{") => return named_character(self.until('}')?),
             '8' | '9' | 'A'..='Z' | 'a'..='z' => {
                 return Err("unknown or unsupported Python escape");
             }
@@ -563,113 +734,145 @@ impl<'a> Translator<'a> {
             .ok_or("escape is outside Unicode scalar values")
     }
 
-    fn word(&mut self) -> Result<&'static str, TranslationError> {
+    fn word(&mut self) -> &'static str {
         if self.flags().mode == Some('a') {
-            return Ok(ASCII_WORD);
+            self.backrefs.ascii = true;
+            ASCII_WORD
+        } else {
+            WORD
         }
-        if self.unicode_caseless() && self.text.contains('\u{345}') {
-            return Err(
-                "Greek combining marks require Python word classification in case-insensitive patterns",
-            );
-        }
-        self.check_unicode()?;
-        Ok(WORD)
     }
 
-    fn check_unicode(&mut self) -> Result<(), TranslationError> {
-        static ADDED_ALPHANUMERIC: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"[[\pL\pN]--\p{Age:14.0}]").unwrap());
-        if !self.checked_unicode && ADDED_ALPHANUMERIC.is_match(self.text).unwrap_or(true) {
-            return Err("character classification depends on the Python Unicode version");
-        }
-        self.checked_unicode = true;
-        Ok(())
-    }
-
-    fn category(&mut self, c: char) -> Result<(), TranslationError> {
+    fn category(&mut self, c: char) -> String {
         let ascii = self.flags().mode == Some('a');
         let inner = match c.to_ascii_lowercase() {
-            'w' => self.word()?,
+            'w' => self.word(),
             'd' if ascii => "0-9",
-            'd' => {
-                self.check_unicode()?;
-                r"\p{Nd}"
-            }
+            'd' => r"\p{Nd}",
             's' if ascii => r"\x20\t\n\r\x0b\x0c",
             _ => r"\p{White_Space}\x1c-\x1f",
         };
-        write!(
-            self.output,
-            "[{}{inner}]",
-            if c.is_ascii_uppercase() { "^" } else { "" }
-        )
-        .unwrap();
-        Ok(())
+        let sign = if c.is_ascii_uppercase() { "^" } else { "" };
+        format!("[{sign}{inner}]")
     }
 
     fn class(&mut self) -> Result<(), TranslationError> {
-        self.output.push('[');
-        if self.consume("^") {
-            self.output.push('^');
-        }
+        let negated = self.consume("^");
+        let mut literals = String::new();
+        let mut categories = String::new();
         let mut first = true;
         loop {
             if !first && self.consume("]") {
-                self.output.push(']');
-                return Ok(());
+                break;
             }
             first = false;
-            let start = self.class_atom()?;
-            if self.rest.starts_with('-') && !self.rest.starts_with("-]") {
+            let start = self.class_atom(&mut categories)?;
+            let (start, end) = if self.rest.starts_with('-') && !self.rest.starts_with("-]") {
                 self.take();
                 let start = start.ok_or("invalid character range")?;
-                let end = self.class_atom()?.ok_or("invalid character range")?;
+                let end = self
+                    .class_atom(&mut categories)?
+                    .ok_or("invalid character range")?;
                 if start > end {
                     return Err("invalid character range");
                 }
-                self.check_literal(start)?;
-                self.check_literal(end)?;
-                self.emit_literal(start);
-                self.output.push('-');
-                self.emit_literal(end);
-                if self.unicode_caseless() && I_FOLD.chars().any(|c| (start..=end).contains(&c)) {
-                    self.output.push_str(I_FOLD);
-                }
+                (start, end)
             } else if let Some(c) = start {
-                self.literal(c)?;
+                (c, c)
+            } else {
+                continue;
+            };
+            self.backrefs.observe(self.flags());
+            emit_range(&mut literals, start, end);
+            if self.unicode_caseless() {
+                if I_FOLD.chars().any(|c| (start..=end).contains(&c)) {
+                    literals.push_str(I_FOLD);
+                }
+            } else if self.flags().caseless {
+                if start <= 'Z' && end >= 'A' {
+                    emit_range(
+                        &mut literals,
+                        start.max('A').to_ascii_lowercase(),
+                        end.min('Z').to_ascii_lowercase(),
+                    );
+                }
+                if start <= 'z' && end >= 'a' {
+                    emit_range(
+                        &mut literals,
+                        start.max('a').to_ascii_uppercase(),
+                        end.min('z').to_ascii_uppercase(),
+                    );
+                }
             }
         }
+        let sign = if negated { "^" } else { "" };
+        // Only literals and ranges participate in case folding. Folding \w
+        // would incorrectly include the non-word combining mark U+0345.
+        if !self.unicode_caseless() || literals.is_empty() {
+            write!(self.output, "[{sign}{literals}{categories}]").unwrap();
+        } else if categories.is_empty() {
+            write!(self.output, "(?i:[{sign}{literals}])").unwrap();
+        } else if negated {
+            write!(self.output, "(?:(?!(?i:[{literals}]))[^{categories}])").unwrap();
+        } else {
+            write!(self.output, "(?:(?i:[{literals}])|[{categories}])").unwrap();
+        }
+        Ok(())
     }
 
-    fn class_atom(&mut self) -> Result<Option<char>, TranslationError> {
+    fn class_atom(&mut self, categories: &mut String) -> Result<Option<char>, TranslationError> {
         let c = self.take().ok_or("unterminated character class")?;
         if c != '\\' {
             return Ok(Some(c));
         }
         let c = self.take().ok_or("trailing backslash")?;
         if "dDsSwW".contains(c) {
-            self.category(c)?;
+            categories.push_str(&self.category(c));
             return Ok(None);
         }
         self.literal_escape(c).map(Some)
     }
 }
 
-fn check_case_folding(text: &str, mode: Option<char>) -> Result<(), TranslationError> {
-    static VERSION_DEPENDENT_FOLDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"[\u019b\u0264\u1c89-\u1c8a\ua7cb-\ua7cd\ua7da-\ua7dc\U00010d50-\U00010d65\U00010d70-\U00010d85]").unwrap()
-    });
-    if mode == Some('a') {
-        if !text.is_ascii() {
-            return Err("case-insensitive ASCII mode with non-ASCII text is unsupported");
-        }
-    } else if VERSION_DEPENDENT_FOLDS.is_match(text).unwrap_or(true) {
-        return Err("case-insensitive matching depends on the Python Unicode version");
+fn emit_range(output: &mut String, start: char, end: char) {
+    emit_literal(output, start);
+    if start != end {
+        output.push('-');
+        emit_literal(output, end);
     }
-    Ok(())
+}
+
+fn emit_literal(output: &mut String, c: char) {
+    if c.is_alphanumeric() || c == ' ' || c == '_' {
+        output.push(c);
+    } else {
+        write!(output, "\\x{{{:x}}}", c as u32).unwrap();
+    }
 }
 
 fn identifier(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    static IDENTIFIER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[_\p{XID_Start}]\p{XID_Continue}*\z").unwrap());
+    IDENTIFIER.is_match(name).unwrap_or(false)
+}
+
+fn named_character(name: &str) -> Result<char, TranslationError> {
+    const DIGITS: [&str; 10] = [
+        "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE",
+    ];
+    let name = name.to_ascii_uppercase();
+    for (prefix, base) in [
+        ("LATIN SMALL LETTER ", b'a'),
+        ("LATIN CAPITAL LETTER ", b'A'),
+    ] {
+        if let Some([letter @ b'A'..=b'Z']) = name.strip_prefix(prefix).map(str::as_bytes) {
+            return Ok((base + (letter - b'A')) as char);
+        }
+    }
+    if let Some(digit) = name.strip_prefix("DIGIT ")
+        && let Some(index) = DIGITS.iter().position(|&d| d == digit)
+    {
+        return Ok((b'0' + index as u8) as char);
+    }
+    Err("unknown or unsupported Unicode character name")
 }
