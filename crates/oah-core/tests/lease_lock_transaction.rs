@@ -43,9 +43,15 @@ fn transact_with(
 ) -> Result<(), Error> {
     match operation {
         Operation::CheckPending => transaction::check_pending(transaction::lease_root(project)?),
-        Operation::Recover => {
-            transaction::transact_with(project, env, options, false, None, |_| Ok(None), boundary)
-        }
+        Operation::Recover => transaction::transact_with(
+            project,
+            env,
+            options,
+            false,
+            None,
+            |_| Ok(None::<Publication>),
+            boundary,
+        ),
         Operation::Commit {
             expected,
             state,

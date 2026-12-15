@@ -25,6 +25,7 @@ fn cli() -> Command {
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
         .subcommand(cmd::packet::command())
+        .subcommand(cmd::release::command())
         .subcommand(cmd::sections::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
@@ -38,7 +39,10 @@ fn main() -> ExitCode {
     if let Some(status) = source_compat::dispatch() {
         return status;
     }
-    let mut args = std::env::args_os().collect();
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "release") {
+        return cmd::release::run(&args[2..]);
+    }
     cmd::check::normalize_args(&mut args);
     cmd::log::normalize_args(&mut args);
     let is_status = args.get(1).is_some_and(|arg| arg == "status");

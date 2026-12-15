@@ -5,6 +5,8 @@ pub(crate) use design_status::intent_design_line;
 mod journal;
 mod json;
 mod log;
+mod mutation;
+mod release;
 mod snapshot;
 mod status_projection;
 mod status_render;
@@ -14,6 +16,8 @@ mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
 pub use log::{LeaseLogError, append_lease_note};
+pub use mutation::LeaseWriteError;
+pub use release::release_lease;
 #[doc(hidden)]
 pub use snapshot::with_lease_status_entries;
 pub use snapshot::{

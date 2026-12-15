@@ -19,13 +19,13 @@ use oah_core::lease_document::{
     LeaseJournalV1, read_lease_document, read_lease_journal,
 };
 use oah_core::paths::{Env, Project, ProjectKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Map, Value};
 
-pub(super) struct Publication {
+pub(super) struct Publication<Record = Map<String, Value>> {
     pub state: Vec<u8>,
-    pub event: Map<String, Value>,
+    pub event: Record,
 }
 
 #[derive(Debug)]
@@ -123,13 +123,13 @@ pub(super) fn check_pending(dir: &Path) -> Result<(), Error> {
 }
 
 /// Recover first, then prepare and publish the update under the same permanent lock.
-pub(super) fn transact_with<E: From<Error>>(
+pub(super) fn transact_with<E: From<Error>, Record: Serialize>(
     project: &Project,
     env: &Env,
     options: LockOptions,
     provision: bool,
     expected: Option<Option<&[u8]>>,
-    update: impl FnOnce(LeaseDocumentV1<'_>) -> Result<Option<Publication>, E>,
+    update: impl FnOnce(LeaseDocumentV1<'_>) -> Result<Option<Publication<Record>>, E>,
     mut boundary: impl FnMut(Boundary) -> io::Result<()>,
 ) -> Result<(), E> {
     let dir = lease_root(project)?;
@@ -186,7 +186,7 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-fn prepare(state: &[u8], event: &Map<String, Value>) -> Result<Vec<u8>, Error> {
+fn prepare(state: &[u8], event: &impl Serialize) -> Result<Vec<u8>, Error> {
     read_lease_document(Some(state)).map_err(Error::Document)?;
     let text = std::str::from_utf8(state)
         .map_err(|_| Error::Document(LeaseDocumentError::InvalidUtf8))?
@@ -195,13 +195,17 @@ fn prepare(state: &[u8], event: &Map<String, Value>) -> Result<Vec<u8>, Error> {
     if !text.starts_with('{') || !text.ends_with('}') {
         return Err(Error::Document(LeaseDocumentError::Envelope));
     }
-    let id = event
-        .get("transaction_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .ok_or(Error::Event)?;
-    let id = serde_json::to_string(id).map_err(|_| Error::Event)?;
     let event = to_raw_value(event).map_err(|_| Error::Event)?;
+    #[derive(Deserialize)]
+    struct Identity {
+        transaction_id: String,
+    }
+    let Identity { transaction_id } =
+        serde_json::from_str(event.get()).map_err(|_| Error::Event)?;
+    if transaction_id.is_empty() {
+        return Err(Error::Event);
+    }
+    let id = serde_json::to_string(&transaction_id).map_err(|_| Error::Event)?;
     let record = event_json(&event, 0)?;
     Ok(format!(
         "{{\"event\": {record}, \"state\": {text}, \"transaction_id\": {id}, \"version\": 1}}\n"

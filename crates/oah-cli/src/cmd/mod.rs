@@ -7,6 +7,7 @@ pub mod intent;
 pub mod log;
 pub mod packet;
 pub mod project_tools;
+pub mod release;
 pub mod rules;
 pub mod sections;
 pub mod skills;
