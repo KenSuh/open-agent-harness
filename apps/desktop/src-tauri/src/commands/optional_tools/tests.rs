@@ -42,29 +42,7 @@ fn device_jev_probe_ipc_previews_and_refuses_without_a_project() {
     let view = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
         .build()
         .unwrap();
-    let probe = |req| {
-        get_ipc_response(
-            &view,
-            InvokeRequest {
-                cmd: "device_jev_action".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: if cfg!(windows) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
-                body: InvokeBody::Json(json!({ "req": req })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            },
-        )
-        .unwrap()
-        .deserialize::<Value>()
-        .unwrap()
-    };
+    let probe = |req| invoke_device_jev(&view, req);
     let preview = probe(json!({ "kind": "prepare-test" }));
     assert_eq!(preview["action"], "prepare-test");
     assert_eq!(preview["status"], "ready");
@@ -77,6 +55,74 @@ fn device_jev_probe_ipc_previews_and_refuses_without_a_project() {
         probe(json!({ "kind": "test", "token": "wrong" })),
         json!({ "action": "test", "ok": false, "status": "ack-required" }),
     );
+    assert!(transport.requests().is_empty());
+}
+
+fn invoke_device_jev(view: &WebviewWindow<MockRuntime>, req: Value) -> Value {
+    get_ipc_response(
+        view,
+        InvokeRequest {
+            cmd: "device_jev_action".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body: InvokeBody::Json(json!({ "req": req })),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .unwrap()
+    .deserialize()
+    .unwrap()
+}
+
+#[test]
+fn device_jev_auto_ipc_matches_the_public_preference_replies() {
+    use oah_core::net::RecordingTransport;
+
+    let scratch = canonical_folder(&std::env::temp_dir()).unwrap();
+    let dir = Temp(scratch.join(format!("oah-jev-auto-ipc-{}", std::process::id())));
+    fs::create_dir(&dir.0).unwrap();
+    let home = dir.0.join("oah-home");
+    let env = Env::new(&dir.0).unwrap().with("OAH_HOME", &home);
+    let transport = Arc::new(RecordingTransport::new());
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![device_jev_action])
+        .manage(Shell {
+            session: Arc::new(app::Session::with_transport(env, transport.clone())),
+        })
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+
+    for (index, (action, enabled)) in [
+        ("auto-status", false),
+        ("auto-enable", true),
+        ("auto-status", true),
+        ("auto-disable", false),
+        ("auto-status", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = invoke_device_jev(&view, json!({ "kind": action }));
+        assert_eq!(
+            reply,
+            json!({ "action": action, "ok": true, "status": "ok", "auto_enabled": enabled })
+        );
+        if index == 0 {
+            assert!(!home.exists());
+        }
+        println!("jev-auto-ipc {reply}");
+    }
     assert!(transport.requests().is_empty());
 }
 

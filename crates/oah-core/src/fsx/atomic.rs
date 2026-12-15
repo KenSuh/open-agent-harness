@@ -241,6 +241,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError>
     verify(path, bytes, || fs::read(path))
 }
 
+/// Publishes a private state file without reading back a potentially newer concurrent write.
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsxError> {
+    let folder = parent_of(path)?;
+    let temp = create_temp(&folder, path, bytes, TempUse::Private)?;
+    install_replacement(path, &temp, || Ok(()))
+}
+
 pub(crate) fn check_preservable_access(file: &fs::File) -> io::Result<()> {
     Access::read(file).map(|_| ())
 }
@@ -435,6 +442,7 @@ fn write_temp(folder: &Path, path: &Path, bytes: &[u8]) -> Result<PathBuf, FsxEr
 #[derive(Clone, Copy)]
 enum TempUse<'a> {
     Data,
+    Private,
     Protected(&'a Access),
     Executable,
 }
@@ -443,7 +451,9 @@ impl TempUse<'_> {
     fn suffix(self) -> &'static str {
         match self {
             TempUse::Executable if cfg!(windows) => ".tmp.exe",
-            TempUse::Data | TempUse::Protected(_) | TempUse::Executable => ".tmp",
+            TempUse::Data | TempUse::Private | TempUse::Protected(_) | TempUse::Executable => {
+                ".tmp"
+            }
         }
     }
 }
@@ -453,7 +463,7 @@ fn set_temp_mode(file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match usage {
         TempUse::Executable => file.set_permissions(fs::Permissions::from_mode(0o755)),
-        TempUse::Data | TempUse::Protected(_) => Ok(()),
+        TempUse::Data | TempUse::Private | TempUse::Protected(_) => Ok(()),
     }
 }
 
@@ -493,14 +503,14 @@ fn create_temp(
         ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        if let TempUse::Protected(_) = usage {
+        if matches!(usage, TempUse::Private | TempUse::Protected(_)) {
             Access::configure(&mut options);
         }
         match options.open(&temp) {
             Ok(mut file) => {
                 let prepared = match usage {
                     TempUse::Protected(access) => access.prepare(&file),
-                    TempUse::Data | TempUse::Executable => Ok(()),
+                    TempUse::Data | TempUse::Private | TempUse::Executable => Ok(()),
                 };
                 let written = prepared
                     .map_err(|error| ("cannot match the temporary file access protection", error))
