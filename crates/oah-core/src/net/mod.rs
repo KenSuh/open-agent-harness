@@ -17,6 +17,7 @@
 mod https;
 pub(crate) mod jev_difficulty;
 pub(crate) mod jev_probe;
+pub(crate) mod model_benchmarks;
 pub(crate) mod plugin_catalogs;
 mod recording;
 pub mod trending;
@@ -67,7 +68,7 @@ const GITHUB_TRENDING: Row = Row {
 };
 
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 8] = [
+pub const ROWS: [Row; 10] = [
     GITHUB_API,
     GITHUB_RAW,
     CLAUDE_RELEASES,
@@ -76,6 +77,8 @@ pub const ROWS: [Row; 8] = [
     plugin_catalogs::ANTIGRAVITY,
     jev_probe::ROW,
     jev_difficulty::ROW,
+    model_benchmarks::AA,
+    model_benchmarks::EPOCH,
 ];
 
 pub(crate) fn claude_release_channel(stable: bool) -> Request {
@@ -187,7 +190,9 @@ impl fmt::Debug for Request {
             .headers
             .iter()
             .map(|(name, value)| {
-                let shown = if name.eq_ignore_ascii_case("authorization") {
+                let shown = if name.eq_ignore_ascii_case("authorization")
+                    || name.eq_ignore_ascii_case("x-api-key")
+                {
                     "<redacted>"
                 } else {
                     value.as_str()
@@ -418,16 +423,16 @@ impl<'a> Client<'a> {
         Client { transport }
     }
 
-    /// Checks and sends the request. GET accepts only identity-encoded bodies and converts rate-limit
-    /// answers to [`NetError::RateLimited`]. Jev callers validate their own response bytes and status.
+    /// Checks and sends the request. GitHub-style rate-limit answers are converted to
+    /// [`NetError::RateLimited`]. Jev and benchmark callers handle their own HTTP statuses.
     pub fn send(&self, request: &Request) -> Result<Response, NetError> {
         check(request)?;
         let mut response = self.transport.send(request)?;
         let host = request.row.host;
         if !(200..300).contains(&response.status) {
             response.body.clear();
-            // Jev gives HTTP 403 its own result even if the server supplies rate headers.
             if !jev_probe::is_jev_row(request.row)
+                && model_benchmarks::policy(request.row).is_none()
                 && let Some(limited) = rate_limit(host, &response)
             {
                 return Err(limited);
@@ -536,6 +541,18 @@ pub fn check(request: &Request) -> Result<(), NetError> {
         return Err(refused(
             "attempt-failed",
             "a header name or value holds characters a header may not hold",
+        ));
+    }
+    if model_benchmarks::policy(row).is_some() && !model_benchmarks::allows(request) {
+        return Err(refused(
+            "attempt-failed",
+            "only the canonical model benchmark requests are allowed",
+        ));
+    }
+    if row != model_benchmarks::AA && request.header_value("x-api-key").is_some() {
+        return Err(refused(
+            "attempt-failed",
+            "the benchmark key is only sent to Artificial Analysis",
         ));
     }
     if !row.token && request.header_value("authorization").is_some() {

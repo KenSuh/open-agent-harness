@@ -1,11 +1,16 @@
+mod benchmark_refresh;
 mod benchmarks;
+mod candidates;
 mod catalog;
 mod current;
+mod epoch;
 mod families;
 mod prepared;
 mod preview;
+mod report;
 mod scores;
 mod settings;
+mod state;
 
 use self::{
     benchmarks::{PACKAGED, StoredBenchmarks},
@@ -14,6 +19,7 @@ use self::{
 };
 pub use crate::{worker_scoring::Profile, worker_tier::Tier};
 pub use preview::{ModelPreview, recommend_model};
+pub use report::{CatalogReport, model_catalog};
 use serde::Serialize;
 pub use settings::{SelectionSettings, SettingsError};
 use std::{
@@ -111,31 +117,18 @@ impl StoredModels {
         let mut rows = Vec::new();
         for engine in Engine::ALL {
             let config = &settings.engines[engine as usize];
-            let Some(entry) = self.entry(engine).filter(|_| !config.pools.is_empty()) else {
+            let Some(entry) = self.entry(engine) else {
                 continue;
             };
-            let mut models: Vec<_> = entry
-                .models
-                .iter()
-                .filter(|model| {
-                    model.listed
-                        && plain_name(&model.name)
-                        && !config
-                            .pools
-                            .iter()
-                            .flat_map(|(_, names)| names)
-                            .flatten()
-                            .any(|pooled| pooled == &model.name)
-                })
-                .map(|model| model.name.as_str())
-                .collect();
-            models.sort_unstable();
-            models.dedup();
-            rows.extend(models.into_iter().map(|model| UnpooledModel {
-                engine,
-                model,
-                checked_at: entry.checked_at.as_deref(),
-            }));
+            rows.extend(
+                unpooled(entry, config)
+                    .into_iter()
+                    .map(|model| UnpooledModel {
+                        engine,
+                        model,
+                        checked_at: entry.checked_at.as_deref(),
+                    }),
+            );
         }
         Ok(rows)
     }
@@ -249,6 +242,28 @@ impl StoredModels {
     }
 }
 
+fn unpooled<'a>(entry: &'a Entry, config: &settings::EngineSettings) -> Vec<&'a str> {
+    if config.pools.is_empty() {
+        return Vec::new();
+    }
+    let pooled: std::collections::BTreeSet<_> = config
+        .pools
+        .iter()
+        .flat_map(|(_, names)| names.iter().flatten().map(String::as_str))
+        .collect();
+    let mut names: Vec<_> = entry
+        .models
+        .iter()
+        .filter(|model| {
+            model.listed && plain_name(&model.name) && !pooled.contains(model.name.as_str())
+        })
+        .map(|model| model.name.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 pub struct Preview {
     pub engine: Engine,
     pub tier: Tier,
@@ -294,7 +309,21 @@ pub struct ReportedScore {
     pub model: String,
     pub family: String,
     pub score: f64,
+    #[serde(serialize_with = "serialize_cost")]
     pub cost: Option<f64>,
+}
+
+fn serialize_cost<S: serde::Serializer>(
+    cost: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match cost {
+        Some(value) if value.fract() == 0.0 && (0.0..i64::MAX as f64).contains(value) => {
+            serializer.serialize_i64(*value as i64)
+        }
+        Some(value) => serializer.serialize_f64(*value),
+        None => serializer.serialize_none(),
+    }
 }
 
 fn plain_name(name: &str) -> bool {

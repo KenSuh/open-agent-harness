@@ -145,6 +145,19 @@ pub fn choose<'a>(
     profile: Profile,
     usable: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Choice<'a>, ScoringError> {
+    let floor_step = floor as u8;
+    let offset = u8::from(profile == Profile::Performance);
+    let step = (tier as u8 + offset).min(TOP_STEP).max(floor_step);
+    pick_at_step(scores, step, floor, profile, usable)
+}
+
+pub(crate) fn pick_at_step<'a>(
+    scores: &ScoreSet<'a>,
+    step: u8,
+    floor: Tier,
+    profile: Profile,
+    usable: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Result<Choice<'a>, ScoringError> {
     let engine = scores.engine;
     if scores.models.is_empty() {
         return Err(no_scores(engine, scores.failure));
@@ -154,8 +167,6 @@ pub fn choose<'a>(
     let floor_step = floor as u8;
     let floor_name = floor.as_str();
     let floor_score = required_score(bounds, floor_step);
-    let offset = u8::from(profile == Profile::Performance);
-    let step = (tier as u8 + offset).min(TOP_STEP).max(floor_step);
     let lowest_step = if profile == Profile::Efficient {
         step.saturating_sub(1).max(floor_step)
     } else {

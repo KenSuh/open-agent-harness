@@ -48,7 +48,7 @@ pub(super) struct EngineSettings {
     pub allowed: Vec<String>,
     pub order: Vec<String>,
     pub pools: Vec<(String, Option<Vec<String>>)>,
-    pub caps: BTreeMap<String, Option<String>>,
+    pub caps: Vec<(String, Option<String>)>,
     pub tiers: [TierSettings; 4],
     valid_order: bool,
     valid_allowed: bool,
@@ -97,6 +97,10 @@ impl SelectionSettings {
                         python_repr(&profile_name)
                     )
                 })
+            })
+            .or_else(|| {
+                (!matches!(leaf(&models, "fetch_scores"), Some(Value::Boolean(_))))
+                    .then(|| "models.fetch_scores must be true or false".to_owned())
             });
         Ok(Self {
             engines,

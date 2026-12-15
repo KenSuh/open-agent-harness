@@ -71,21 +71,22 @@ impl<'a> MacKeychain<'a> {
     }
 
     fn find(&self, password: bool) -> Result<Zeroizing<Vec<u8>>, SlotError> {
+        self.find_named(KEY_NAME, password)
+    }
+
+    fn find_named(&self, name: &str, password: bool) -> Result<Zeroizing<Vec<u8>>, SlotError> {
         let args = [
             "find-generic-password",
             "-s",
             self.service,
             "-a",
-            KEY_NAME,
+            name,
             "-w",
         ];
         self.run(if password { &args } else { &args[..5] }, &[])
     }
-}
-
-impl DeviceStore for MacKeychain<'_> {
-    fn read(&self) -> Result<Secret, SlotError> {
-        let output = self.find(true)?;
+    pub(super) fn read_named(&self, name: &str) -> Result<Secret, SlotError> {
+        let output = self.find_named(name, true)?;
         let text = Zeroizing::new(String::from_utf8_lossy(&output).into_owned());
         let value = text
             .strip_suffix('\n')
@@ -95,6 +96,12 @@ impl DeviceStore for MacKeychain<'_> {
             return Err(SlotError::Device(JevDeviceKey::Missing));
         }
         Ok(Secret(Zeroizing::new(value.to_owned())))
+    }
+}
+
+impl DeviceStore for MacKeychain<'_> {
+    fn read(&self) -> Result<Secret, SlotError> {
+        self.read_named(KEY_NAME)
     }
 
     fn write(&self, key: &str) -> Result<Written, SlotError> {

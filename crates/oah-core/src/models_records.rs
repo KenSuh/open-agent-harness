@@ -50,7 +50,7 @@ pub fn read(env: &Env, format: OutputFormat) -> Result<Output, String> {
     Ok(Output { stdout, warning })
 }
 
-fn ascii_json(json: &str) -> String {
+pub(crate) fn ascii_json(json: &str) -> String {
     use std::fmt::Write;
 
     let mut result = String::with_capacity(json.len());

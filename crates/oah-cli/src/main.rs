@@ -24,6 +24,7 @@ fn cli() -> Command {
         .subcommand(cmd::doctor::command())
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
+        .subcommand(cmd::models::command())
         .subcommand(cmd::packet::command())
         .subcommand(cmd::recommend::command())
         .subcommand(cmd::release::command())
@@ -47,6 +48,19 @@ fn main() -> ExitCode {
     }
     if args.iter().skip(1).eq(["help", "recommend"]) {
         return cmd::recommend::run(&["--help".into()]);
+    }
+    if args.get(1).is_some_and(|arg| arg == "help")
+        && args.get(2).is_some_and(|arg| arg == "models")
+        && matches!(
+            args.get(3).and_then(|arg| arg.to_str()),
+            None | Some("report" | "export")
+        )
+        && args.len() <= 4
+    {
+        let mut help = args[2..].to_vec();
+        help.push("--help".into());
+        let (action, placement) = cmd::models::route(&help).expect("models help");
+        return cmd::models::run(action, placement, &help[1..]);
     }
     if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
         return status;
