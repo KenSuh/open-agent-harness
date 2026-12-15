@@ -13,6 +13,12 @@ const NAME: &str = "oah-ci.yml";
 const MOVE_HINT: &str =
     "move it away or replace it with a regular file, then run oah ci init again";
 
+pub(super) struct CheckedTarget {
+    path: PathBuf,
+    #[cfg(windows)]
+    blocked_parent: Option<PathBuf>,
+}
+
 fn read_error(path: &Path, detail: &str) -> Error {
     Error::new(
         69,
@@ -23,7 +29,7 @@ fn read_error(path: &Path, detail: &str) -> Error {
     )
 }
 
-pub(super) fn checked(root: &Path) -> Result<PathBuf, Error> {
+pub(super) fn checked(root: &Path) -> Result<CheckedTarget, Error> {
     let path = root.join(DIRECTORIES[0]).join(DIRECTORIES[1]).join(NAME);
     let mut part = root.to_owned();
     for name in DIRECTORIES.into_iter().chain([NAME]) {
@@ -52,10 +58,21 @@ pub(super) fn checked(root: &Path) -> Result<PathBuf, Error> {
             ));
         }
         if name != NAME && !metadata.is_dir() {
+            #[cfg(windows)]
+            if metadata.is_file() {
+                return Ok(CheckedTarget {
+                    path,
+                    blocked_parent: Some(part),
+                });
+            }
             return Err(read_error(&path, "Not a directory"));
         }
     }
-    Ok(path)
+    Ok(CheckedTarget {
+        path,
+        #[cfg(windows)]
+        blocked_parent: None,
+    })
 }
 
 fn is_link(metadata: &fs::Metadata) -> bool {
@@ -81,8 +98,13 @@ fn os_message(error: &io::Error) -> String {
     }
 }
 
-pub(super) fn read(path: &Path) -> Result<Option<String>, Error> {
+pub(super) fn read(target: &CheckedTarget) -> Result<Option<String>, Error> {
     use std::error::Error as _;
+    #[cfg(windows)]
+    if target.blocked_parent.is_some() {
+        return Ok(None);
+    }
+    let path = &target.path;
     fsx::read_regular_optional(path).map_err(|err| {
         let detail = err.source().and_then(|source| source.downcast_ref::<io::Error>())
             .map_or_else(|| err.detail().to_owned(), os_message);
@@ -115,8 +137,8 @@ fn storage(path: &Path, cause: impl std::fmt::Display) -> Error {
     )
 }
 
-pub(super) fn canonical(root: &Path, path: &Path) -> Result<PathBuf, Error> {
-    crate::paths::canonical_folder(root).map_err(|err| storage(path, err))
+pub(super) fn canonical(root: &Path, target: &CheckedTarget) -> Result<PathBuf, Error> {
+    crate::paths::canonical_folder(root).map_err(|err| storage(&target.path, err))
 }
 
 pub(super) fn write(
@@ -125,11 +147,23 @@ pub(super) fn write(
     before: Option<&str>,
     after: &str,
 ) -> Result<(), Error> {
-    let path = checked(root)?;
-    if canonical(root, &path)? != physical || read(&path)?.as_deref() != before {
-        return Err(changed(&path));
+    let target = checked(root)?;
+    if canonical(root, &target)? != physical || read(&target)?.as_deref() != before {
+        return Err(changed(&target.path));
     }
-    publish(physical, &path, before.map(str::as_bytes), after.as_bytes())
+    #[cfg(windows)]
+    if let Some(parent) = &target.blocked_parent {
+        use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+        // Python's recursive mkdir reports the first parent it cannot create.
+        let error = io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS as i32);
+        return Err(storage(&target.path, io_description(&error, Some(parent))));
+    }
+    publish(
+        physical,
+        &target.path,
+        before.map(str::as_bytes),
+        after.as_bytes(),
+    )
 }
 
 #[cfg(any(target_os = "macos", windows))]
