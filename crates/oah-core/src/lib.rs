@@ -63,6 +63,7 @@ pub mod registry;
 pub mod review;
 pub mod review_records;
 pub mod rules;
+pub mod saved_runs;
 pub mod scope;
 pub mod skills;
 pub mod stored_models;
