@@ -52,7 +52,7 @@ impl Default for HttpsTransport {
 
 impl Transport for HttpsTransport {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        if request.row == jev_probe::ROW || request.body().is_some() {
+        if jev_probe::is_jev_row(request.row) || request.body().is_some() {
             check(request)?;
         }
         let answer = if let Some(body) = request.body() {
@@ -123,8 +123,11 @@ pub(super) fn failure(request: &Request, error: ureq::Error) -> NetError {
     let host = request.row.host;
     let limit = request.limit;
     let probe = request.row == jev_probe::ROW;
+    let jev = jev_probe::is_jev_row(request.row);
     let detail = if probe {
         "the connection probe failed".into()
+    } else if jev {
+        "the difficulty advice request failed".into()
     } else {
         error.to_string()
     };
@@ -133,7 +136,7 @@ pub(super) fn failure(request: &Request, error: ureq::Error) -> NetError {
         reason,
         detail: detail.clone(),
     };
-    if probe {
+    if jev {
         let tls = match &error {
             ureq::Error::Rustls(error) => Some(error),
             ureq::Error::Io(error) => error.get_ref().and_then(|inner| inner.downcast_ref()),
