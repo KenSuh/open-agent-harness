@@ -126,7 +126,7 @@ fn synthetic_readiness_matches_pinned_python() {
 import ast, datetime, json, os, pathlib, sys
 repo_src = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(repo_src))
-tree = ast.parse((repo_src / 'oah/toolupdate/run.py').read_text())
+tree = ast.parse((repo_src / 'oah/toolupdate/run.py').read_text(encoding='utf-8'))
 nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in {'readiness','_run_status'}) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'IN_FLIGHT' for t in n.targets))]
 module = ast.Module(body=nodes, type_ignores=[])
 import json as jsonmod, pathlib as pathlibmod
@@ -139,7 +139,7 @@ exec(compile(module, '<pinned readiness>', 'exec'), ns)
 print(json.dumps([ns['readiness'](pathlib.Path(p)) for p in json.load(sys.stdin)]))
 "#;
     let mut child = Command::new(python)
-        .args(["-I", "-S", "-c", script])
+        .args(["-I", "-S", "-X", "utf8", "-c", script])
         .arg(&source)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
