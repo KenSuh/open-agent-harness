@@ -136,6 +136,39 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+#[cfg(unix)]
+pub(crate) fn check_executable_format(path: &Path) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Read};
+
+    // execvp can pass an unrecognized executable to /bin/sh. Python reports ENOEXEC instead.
+    let mut header = [0; 4];
+    let complete = match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header))
+    {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error),
+    };
+    let valid = complete
+        && (header.starts_with(b"#!")
+            || header == *b"\x7fELF"
+            || matches!(
+                u32::from_be_bytes(header),
+                0xfeedface
+                    | 0xfeedfacf
+                    | 0xcefaedfe
+                    | 0xcffaedfe
+                    | 0xcafebabe
+                    | 0xcafebabf
+                    | 0xbebafeca
+                    | 0xbfbafeca
+            ));
+    if !valid {
+        return Err(rustix::io::Errno::NOEXEC.into());
+    }
+    Ok(())
+}
+
 /// v0.4.0's Windows search: per absolute folder, the `PATHEXT` names in order, matched without regard to case.
 pub(crate) fn find_windows(env: &Env, name: &str) -> Option<PathBuf> {
     let names = windows_names(env, name);

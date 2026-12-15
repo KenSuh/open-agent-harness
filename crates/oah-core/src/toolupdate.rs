@@ -1,5 +1,7 @@
+pub mod probes;
 mod readiness;
 mod records;
+pub mod steps;
 pub mod verdict;
 
 pub use readiness::readiness;
@@ -13,9 +15,7 @@ pub use records::{
 use crate::lease_document::aware_timestamp;
 use records::{COMPONENTS, STATUSES, component_key, history_problem};
 use std::borrow::Cow;
-use std::fs;
 use std::path::Path;
-use toml_edit::DocumentMut;
 
 const CODEX_PLUGINS_NOTE: &str = "Codex plugins are not updated automatically: update them with codex plugin marketplace upgrade, then approve their hooks again in /hooks";
 const SKILLS_NOTE: &str = "oah's skills keep their own daily check (oah skills update)";
@@ -28,7 +28,7 @@ pub fn status_lines(home: &Path, codex_home: Option<&Path>) -> Vec<String> {
     let dir = home.join(".oah").join("updates");
     let default_codex = home.join(".codex");
     let mut lines = vec![format!("oah: {SKILLS_NOTE}")];
-    if codex_plugins_installed(codex_home.unwrap_or(&default_codex)) != Some(false) {
+    if probes::codex_plugins_installed(codex_home.unwrap_or(&default_codex)) != Some(false) {
         lines.push(format!("oah: {CODEX_PLUGINS_NOTE}"));
     }
     let has_runs = match read_runs(&dir) {
@@ -108,38 +108,6 @@ pub fn status_lines(home: &Path, codex_home: Option<&Path>) -> Vec<String> {
         lines.push(format!("oah: {RESTART_NOTE}"));
     }
     lines
-}
-
-fn codex_plugins_installed(home: &Path) -> Option<bool> {
-    let text = fs::read_to_string(home.join("config.toml")).ok()?;
-    let config = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&text)
-        .parse::<DocumentMut>()
-        .ok()?;
-    let Some(plugins) = config.get("plugins") else {
-        return Some(false);
-    };
-    let plugins = plugins.as_table_like()?;
-    let valid_part = |part: &str| {
-        part.len() <= 100
-            && part
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    };
-    plugins
-        .iter()
-        .all(|(id, entry)| {
-            entry.as_table_like().is_some()
-                && id
-                    .split_once('@')
-                    .is_some_and(|(name, marketplace)| valid_part(name) && valid_part(marketplace))
-        })
-        .then(|| !plugins.is_empty())
 }
 
 fn pass_line(when: &str, pass: &Pass, finished: &Finished) -> String {
