@@ -1,4 +1,7 @@
-//! Private v1 adapter. The caller owns Git discovery, a stable state root and fresh transaction IDs.
+//! Private v1 adapter. The caller owns Git discovery and fresh transaction IDs.
+//! Before commit or recovery, the caller must have durably provisioned the legacy
+//! root (the parent of `Project.state_dir`) and every ancestor. Opening the root
+//! proves existence only. It must remain stable for the lifetime of the lock.
 
 #[path = "transaction/platform.rs"]
 mod platform;
@@ -32,6 +35,7 @@ pub(super) enum Operation<'a> {
 #[derive(Debug)]
 pub(super) enum Error {
     Timeout,
+    StateRoot(io::Error),
     Io(io::Error),
     Atomic(FsxError),
     Document(LeaseDocumentError),
@@ -47,7 +51,7 @@ impl Coded for Error {
     fn code(&self) -> &'static str {
         match self {
             Self::Timeout => "OAH_STATE_LOCK_TIMEOUT",
-            Self::Io(_) | Self::Atomic(_) => "OAH_STATE_IO",
+            Self::StateRoot(_) | Self::Io(_) | Self::Atomic(_) => "OAH_STATE_IO",
             Self::Document(_) | Self::Journal(_) | Self::Event | Self::Conflict => {
                 "OAH_STATE_CORRUPT"
             }
@@ -60,6 +64,9 @@ impl Coded for Error {
     fn message(&self) -> String {
         match self {
             Self::Timeout => "another writer holds the lease lock".into(),
+            Self::StateRoot(error) => {
+                format!("expected a pre-provisioned lease directory: {error}")
+            }
             Self::Io(error) => error.to_string(),
             Self::Atomic(error) => error.to_string(),
             Self::Document(error) => error.message(),
@@ -233,12 +240,10 @@ fn publish(
     write_atomic(&dir.join("leases.json"), &state).map_err(Error::Atomic)?;
     boundary(Boundary::StateDurable)?;
     guard.verify(dir)?;
-    let mut file = platform::regular(
-        &events,
-        OpenOptions::new().read(true).append(true).create(true),
-    )?;
+    let mut file = platform::open_events(&events)?;
     file.rewind()?;
     if !recorded(&file, Some(&envelope))? {
+        file.seek(io::SeekFrom::End(0))?;
         file.write_all(line.as_bytes())?;
     }
     boundary(Boundary::EventWritten)?;
@@ -264,27 +269,70 @@ fn check_log(path: &Path, envelope: Option<&Envelope<'_>>) -> Result<(), Error> 
 fn recorded(file: &File, envelope: Option<&Envelope<'_>>) -> Result<bool, Error> {
     let mut reader = BufReader::new(file);
     let mut matched = false;
+    let mut conflict = false;
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? != 0 {
         if line.last() != Some(&b'\n') {
             return Err(Error::Event);
         }
-        let fields: BTreeMap<String, &RawValue> =
-            serde_json::from_slice(&line).map_err(|_| Error::Event)?;
+        let fields = history_fields(&line)?;
         if let Some(expected) = envelope
             && let Some(id) = fields.get("transaction_id")
             && serde_json::from_str::<String>(id.get()).ok().as_ref()
                 == Some(&expected.transaction_id)
         {
             let actual = serde_json::from_slice::<&RawValue>(&line).map_err(|_| Error::Event)?;
-            if matched || event_json(actual, 0, true)? != event_json(expected.event, 0, true)? {
-                return Err(Error::Conflict);
-            }
+            // read_jsonl decodes the entire history before testing for conflicts.
+            conflict |=
+                matched || event_json(actual, 0, true)? != event_json(expected.event, 0, true)?;
             matched = true;
         }
         line.clear();
     }
-    Ok(matched)
+    if conflict {
+        Err(Error::Conflict)
+    } else {
+        Ok(matched)
+    }
+}
+
+fn history_fields(line: &[u8]) -> Result<BTreeMap<String, &RawValue>, Error> {
+    const INTEGER_DIGITS: usize = 4_300;
+    let text = std::str::from_utf8(line).map_err(|_| Error::Event)?;
+    let fields = serde_json::from_str(text).map_err(|_| Error::Event)?;
+    if line.len() <= INTEGER_DIGITS {
+        return Ok(fields);
+    }
+
+    // RawValue checks syntax without converting numbers. Unlike strict lease
+    // envelopes, read_jsonl permits repeated keys, but decodes even shadowed values.
+    let mut bytes = text.bytes().peekable();
+    let mut quoted = false;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'0'..=b'9' => {
+                let mut integer = true;
+                let mut width = 1usize;
+                while let Some(c) =
+                    bytes.next_if(|c| matches!(c, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
+                {
+                    integer &= c.is_ascii_digit();
+                    width += 1;
+                }
+                // CPython's integer limit excludes the sign, fractions and exponents.
+                if integer && width > INTEGER_DIGITS {
+                    return Err(Error::Event);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(fields)
 }
 
 // Python sorts keys recursively. Keep integers out of f64, including unknown event fields.

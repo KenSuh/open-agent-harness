@@ -65,6 +65,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        let fixture = Self::unprovisioned();
+        fs::create_dir_all(&fixture.dir).unwrap();
+        fixture
+    }
+
+    fn unprovisioned() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let common_dir = root.join("common");
@@ -104,7 +110,6 @@ impl Fixture {
     }
 
     fn put(&self, name: &str, bytes: impl AsRef<[u8]>) {
-        fs::create_dir_all(&self.dir).unwrap();
         fs::write(self.dir.join(name), bytes).unwrap();
     }
 
@@ -123,6 +128,35 @@ fn commit(event: &Map<String, Value>) -> Operation<'_> {
         state: STATE.as_bytes(),
         event,
     }
+}
+
+#[test]
+fn writers_require_an_existing_lease_root_before_first_publication() {
+    let f = Fixture::unprovisioned();
+    let parent = f.dir.parent().unwrap();
+    for existing_parent in [false, true] {
+        if existing_parent {
+            fs::create_dir(parent).unwrap();
+        }
+        for op in [Operation::Recover, commit(&event())] {
+            let error = f.run(op).unwrap_err();
+            assert_eq!(error.code(), "OAH_STATE_IO");
+            assert!(matches!(error, Error::StateRoot(_)));
+            assert_eq!(parent.exists(), existing_parent);
+            assert!(!f.dir.exists());
+        }
+    }
+
+    fs::create_dir(&f.dir).unwrap();
+    f.run(commit(&event())).unwrap();
+    assert_eq!(f.get("leases.json"), STATE.as_bytes());
+    let log = f.get("events.jsonl");
+    assert!(log.ends_with(b"\n"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&log).unwrap(),
+        Value::Object(event())
+    );
+    assert!(!f.pending());
 }
 
 #[test]
@@ -252,7 +286,7 @@ fn next_writer_recovers_before_comparing_the_prepared_preimage() {
 
 #[test]
 fn readers_and_workers_never_create_or_replay() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::unprovisioned();
     f.run(Operation::CheckPending).unwrap();
     f.env.set("OAH_WORKER", "1");
     assert_eq!(
@@ -261,6 +295,7 @@ fn readers_and_workers_never_create_or_replay() {
     );
     assert!(!f.dir.exists());
     let raw = journal(STATE);
+    fs::create_dir_all(&f.dir).unwrap();
     f.put("transaction.json", &raw);
     for operation in [
         Operation::CheckPending,
@@ -278,34 +313,91 @@ fn malformed_and_conflicting_logs_refuse_before_publishing() {
     for log in [
         "{\"transaction_id\":\"tx\", \"n\":2}\n",
         "{\"transaction_id\":\"tx\",\"n\":1}\n{\"n\":1,\"transaction_id\":\"tx\"}\n",
-        "{\"n\":1}",
-        "{}\n\n",
-        "[]\n",
-        "{}\n{bad}\n",
     ] {
-        for recovering in [false, true] {
-            let f = Fixture::new();
-            f.put("events.jsonl", log);
-            f.put("leases.json", OLD);
-            let raw = journal(STATE);
-            let record = json!({"transaction_id":"tx","n":1});
-            let op = if recovering {
-                f.put("transaction.json", &raw);
-                Operation::Recover
-            } else {
-                Operation::Commit {
-                    expected: Some(OLD),
-                    state: STATE.as_bytes(),
-                    event: record.as_object().unwrap(),
-                }
-            };
-            assert_eq!(f.run(op).unwrap_err().code(), "OAH_STATE_CORRUPT", "{log}");
-            assert_eq!(f.get("events.jsonl"), log.as_bytes());
-            assert_eq!(f.get("leases.json"), OLD);
-            assert_eq!(f.pending(), recovering);
-            if recovering {
-                assert_eq!(f.get("transaction.json"), raw.as_bytes());
+        assert_history(log.as_bytes(), Err(Error::Conflict));
+    }
+    for log in [
+        b"{\"n\":1}".as_slice(),
+        b"{}\n\n",
+        b"[]\n",
+        b"{}\n{bad}\n",
+        b"{\"nested\":[\"\xff\"]}\n",
+        b"{\"transaction_id\":\"tx\",\"n\":2}\n{bad}\n",
+    ] {
+        assert_history(log, Err(Error::Event));
+    }
+}
+
+fn history_cases() -> [(String, bool); 7] {
+    let limit = "7".repeat(4_300);
+    let over = format!("{limit}7");
+    let old = format!("{{\"transaction_id\":\"old\",\"n\":{over}}}\n");
+    let nested = format!("{{\"nested\":[{{\"n\":-{over},\"n\":1}}]}}\n");
+    let same_id = format!("{{\"transaction_id\":\"tx\",\"n\":{over}}}\n");
+    let after_match = format!("{{\"transaction_id\":\"tx\",\"n\":1}}\n{{\"n\":{over}}}\n");
+    let floats = format!("{{\"n\":0.{over},\"n\":{over}e-4301,\"s\":\"\\\"{over}\"}}\n");
+    let deep = format!("{{\"prior\":{}0{}}}\n", "[".repeat(130), "]".repeat(130));
+    [
+        (format!("{{\"prior\":{limit},\"n\":[-{limit}]}}\r\n"), true),
+        (floats, true),
+        (deep, true),
+        (old, false),
+        (nested, false),
+        (same_id, false),
+        (after_match, false),
+    ]
+}
+
+#[test]
+fn historical_numbers_match_the_released_integer_limit() {
+    for (log, valid) in history_cases() {
+        assert_history(log.as_bytes(), valid.then_some(()).ok_or(Error::Event));
+    }
+}
+
+fn assert_history(log: &[u8], expected: Result<(), Error>) {
+    let raw = journal(STATE);
+    let record = json!({"transaction_id":"tx","n":1});
+    for recovering in [false, true] {
+        let f = Fixture::new();
+        f.put("events.jsonl", log);
+        f.put("leases.json", OLD);
+        let op = if recovering {
+            f.put("transaction.json", &raw);
+            Operation::Recover
+        } else {
+            Operation::Commit {
+                expected: Some(OLD),
+                state: STATE.as_bytes(),
+                event: record.as_object().unwrap(),
             }
+        };
+        let result = transact_with(&f.project, &f.env, NOW, op, |stage| {
+            assert!(expected.is_ok(), "invalid history reached {stage:?}");
+            Ok(())
+        });
+        match (&expected, result) {
+            (Ok(()), Ok(())) => {
+                let appended = [log, b"{\"n\": 1, \"transaction_id\": \"tx\"}\n"].concat();
+                assert_eq!(f.get("leases.json"), STATE.as_bytes());
+                assert_eq!(f.get("events.jsonl"), appended);
+                assert!(!f.pending());
+                f.put("transaction.json", &raw);
+                f.run(Operation::Recover).unwrap();
+                assert_eq!(f.get("events.jsonl"), appended);
+                assert!(!f.pending());
+            }
+            (Err(Error::Event), Err(error @ Error::Event))
+            | (Err(Error::Conflict), Err(error @ Error::Conflict)) => {
+                assert_eq!(error.code(), "OAH_STATE_CORRUPT");
+                assert_eq!(f.get("events.jsonl"), log);
+                assert_eq!(f.get("leases.json"), OLD);
+                assert_eq!(f.pending(), recovering);
+                if recovering {
+                    assert_eq!(f.get("transaction.json"), raw.as_bytes());
+                }
+            }
+            (_, result) => panic!("recovering={recovering}: expected {expected:?}, got {result:?}"),
         }
     }
 }
@@ -472,7 +564,9 @@ const ORACLE: &str = r#"
 import json, os, pathlib, sys
 from unittest import mock
 assert sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14)
+assert sys.get_int_max_str_digits() == 4300
 sys.path.insert(0, sys.argv[1] + "/src")
+from oah.atomic import StateCorrupt
 from oah.lease import LeaseJournal
 from oah.lockfile import LockTimeout, StateLock
 directory = pathlib.Path(sys.argv[2])
@@ -509,6 +603,13 @@ else:
         elif action == "recover":
             journal.recover()
             journal.recover()
+        elif action == "history":
+            try:
+                journal.recover()
+            except StateCorrupt as exc:
+                print(exc.code)
+            else:
+                print("accepted")
         else:
             raise AssertionError(action)
 "#;
@@ -617,6 +718,24 @@ fn released_python_lock_and_publication_oracle() {
     }
     assert_eq!(rust.get("leases.json"), STATE.as_bytes());
     assert!(!py.pending() && !rust.pending());
+    for (log, valid) in history_cases() {
+        let history = Fixture::new();
+        history.put("events.jsonl", &log);
+        history.put("leases.json", OLD);
+        let python = run_python(&source, &history, "history", b"");
+        let expected = if valid {
+            "accepted"
+        } else {
+            "OAH_STATE_CORRUPT"
+        };
+        assert_eq!(python, expected);
+        let result = history.run(Operation::Recover);
+        let actual = result.as_ref().err().map_or("accepted", Coded::code);
+        assert_eq!(actual, python);
+        assert_eq!(history.get("events.jsonl"), log.as_bytes());
+        assert_eq!(history.get("leases.json"), OLD);
+        assert!(!history.pending());
+    }
     println!(
         "{RELEASE}: bidirectional contention, journal, cross-replay, state and event bytes matched"
     );

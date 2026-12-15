@@ -70,6 +70,16 @@ pub(super) fn regular(path: &Path, options: &mut OpenOptions) -> io::Result<File
     Ok(file)
 }
 
+pub(super) fn open_events(path: &Path) -> io::Result<File> {
+    let mut open = OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    // On Windows append mode strips FILE_WRITE_DATA even with write(true).
+    // FlushFileBuffers requires GENERIC_WRITE. The lock covers the seek to EOF.
+    #[cfg(unix)]
+    open.append(true);
+    regular(path, &mut open)
+}
+
 pub(super) struct Guard {
     lock: File,
     directory: File,
@@ -77,8 +87,7 @@ pub(super) struct Guard {
 
 impl Guard {
     pub(super) fn acquire(dir: &Path, options: LockOptions) -> Result<Self, Error> {
-        fs::create_dir_all(dir)?;
-        check_directory(dir)?;
+        check_directory(dir).map_err(Error::StateRoot)?;
         let mut folder = OpenOptions::new();
         folder.read(true);
         #[cfg(unix)]
@@ -90,7 +99,7 @@ impl Guard {
         folder
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-        let directory = folder.open(dir)?;
+        let directory = folder.open(dir).map_err(Error::StateRoot)?;
         let mut open = OpenOptions::new();
         open.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
