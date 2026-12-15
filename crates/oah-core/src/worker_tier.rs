@@ -63,6 +63,181 @@ pub struct Recommendation {
     pub reasons: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ScoredAxisValues {
+    pub kind: String,
+    pub intensity: String,
+    pub reasoning: String,
+    pub risk: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ScoredAxes {
+    pub axes: ScoredAxisValues,
+    pub reasons: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct UnknownStage(pub String);
+
+impl Coded for UnknownStage {
+    fn code(&self) -> &'static str {
+        "OAH_STAGE_UNKNOWN"
+    }
+    fn message(&self) -> String {
+        format!(
+            "stage {} is not known; use one of: initial, review, correction",
+            python_repr(&self.0)
+        )
+    }
+}
+
+impl fmt::Display for UnknownStage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.code(), self.message())
+    }
+}
+impl std::error::Error for UnknownStage {}
+
+const DOC_SUFFIXES: &[&str] = &[".md", ".markdown", ".txt", ".rst", ".adoc"];
+const RISK_TOKENS: &[&str] = &[
+    "auth", "oauth", "authn", "authz", "billing", "payment", "payments", "security",
+];
+
+fn risk_reason(path: &str) -> Option<String> {
+    let normalized = path.replace('\\', "/").to_lowercase();
+    let parts: Vec<_> = normalized
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let label = if parts.len() >= 3 && parts[0] == ".github" && parts[1] == "workflows" {
+        Some("workflow")
+    } else if parts[..parts.len().saturating_sub(1)].contains(&"migrations")
+        || parts.last() == Some(&"migrations")
+    {
+        Some("migration")
+    } else if parts.last().is_some_and(|part| part.ends_with(".sql")) {
+        Some("SQL")
+    } else {
+        let mut hits = Vec::new();
+        for part in &parts {
+            let tokens: Vec<_> = part
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|token| !token.is_empty())
+                .collect();
+            hits.extend(
+                RISK_TOKENS
+                    .iter()
+                    .copied()
+                    .filter(|token| tokens.contains(token)),
+            );
+        }
+        hits.sort_unstable();
+        hits.first().copied()
+    }?;
+    Some(format!("risk path {path} ({label})"))
+}
+
+pub fn score_axes(
+    stage: &str,
+    kind: Option<&str>,
+    scope: &[&str],
+    overrides: &[(&str, &str)],
+) -> Result<ScoredAxes, UnknownStage> {
+    let kind = kind.filter(|value| !value.is_empty());
+    let stage_kind = match stage {
+        "initial" | "correction" => "implementation",
+        "review" => "review",
+        _ => return Err(UnknownStage(stage.to_owned())),
+    };
+    let actual_kind = kind.unwrap_or(stage_kind);
+    let mut reasons = vec![kind.map_or_else(
+        || format!("kind {stage_kind} from stage {stage}"),
+        |value| format!("kind {value} given explicitly"),
+    )];
+    let mut warnings = Vec::new();
+    let paths: Vec<_> = scope
+        .iter()
+        .copied()
+        .filter(|path| !path.is_empty())
+        .collect();
+    let (intensity, mut reasoning) = if paths.is_empty() {
+        warnings.push("OAH_SCOPE_EMPTY: this task has no Scope paths, so difficulty was scored without file kinds; add paths to the packet's ## Scope or the lease, or pass --tier".to_owned());
+        reasons.push("intensity low: empty scope".to_owned());
+        reasons.push("reasoning medium: empty scope".to_owned());
+        ("low", "medium")
+    } else if paths.contains(&"repo") {
+        reasons.push("intensity high: scope is the whole repository".to_owned());
+        reasons.push("reasoning medium: scope is the whole repository".to_owned());
+        ("high", "medium")
+    } else {
+        let count = paths.len();
+        let intensity = if count >= 13 {
+            "high"
+        } else if count >= 4 {
+            "medium"
+        } else {
+            "low"
+        };
+        reasons.push(format!("intensity {intensity}: {count} scope path(s)"));
+        let docs_only = paths.iter().all(|path| {
+            let path = path.to_lowercase();
+            DOC_SUFFIXES.iter().any(|suffix| path.ends_with(suffix))
+        });
+        let reasoning = if docs_only { "low" } else { "medium" };
+        reasons.push(format!(
+            "reasoning {reasoning}: {}",
+            if docs_only {
+                "documents only"
+            } else {
+                "code or other files"
+            }
+        ));
+        (intensity, reasoning)
+    };
+    let mut risk = "normal";
+    for path in &paths {
+        if let Some(reason) = risk_reason(path) {
+            risk = "high";
+            if REASONING_SCORES
+                .iter()
+                .find(|&&(name, _)| name == reasoning)
+                .map(|&(_, score)| score)
+                .unwrap_or(0)
+                < 2
+            {
+                reasoning = "high";
+            }
+            reasons.push(reason);
+        }
+    }
+    let mut values = ScoredAxisValues {
+        kind: actual_kind.to_owned(),
+        intensity: intensity.to_owned(),
+        reasoning: reasoning.to_owned(),
+        risk: risk.to_owned(),
+    };
+    for &(axis, value) in overrides {
+        match axis {
+            "kind" => values.kind = value.to_owned(),
+            "intensity" => values.intensity = value.to_owned(),
+            "reasoning" => values.reasoning = value.to_owned(),
+            "risk" => values.risk = value.to_owned(),
+            _ => continue,
+        }
+        reasons.push(format!("{axis} {value}: given explicitly"));
+    }
+    Ok(ScoredAxes {
+        axes: values,
+        reasons,
+        warnings,
+    })
+}
+
 #[derive(Debug)]
 pub struct InvalidAxis {
     pub flag: &'static str,
