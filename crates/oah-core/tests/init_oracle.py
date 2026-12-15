@@ -14,6 +14,53 @@ PIN = "a02ace8a61a86562eced2d32a093739584f47150"
 TREE = "0e531d129f81cfdb063115d017f23a641cbbd966"
 
 
+def run_agents_case(init, case, root):
+    from oah import benchmarks, call, models
+
+    op = case["op"]
+    if op == "agent_text":
+        return list(init.agent_text(case["tier"], case["model"], case["effort"]))
+    if op == "agent_classify":
+        data = bytes(case["data"])
+        status, update = init.agent_check(case["tier"], data, bytes(case["expected"]))
+        return [status, None if update is None else list(update), init.agent_values(data) if update else None]
+    if op != "tier_agents":
+        raise ValueError(op)
+
+    config = init.parse_config(case["config"].encode("utf-8"))
+    engines = config.section("engines", call.ENGINE_DEFAULTS)
+    models_section = config.section("models", models.DEFAULTS)
+    files = case["store"]
+    state = None
+    if files is not None:
+        state = root / "state"
+        (state / "models").mkdir(parents=True)
+        for name, text in files.items():
+            (state / "models" / name).write_bytes(text.encode("utf-8"))
+
+    def snapshot():
+        return {
+            path.relative_to(root): path.read_bytes() if path.is_file() else None
+            for path in root.rglob("*")
+        }
+
+    before = snapshot()
+    forbidden = AssertionError("the tier file planner must stay offline")
+    with (
+        patch.object(subprocess, "Popen", side_effect=forbidden) as launch,
+        patch.object(benchmarks, "_refresh", side_effect=forbidden) as refresh,
+        patch.object(models.Catalog, "ensure_fresh", side_effect=forbidden) as discover,
+    ):
+        options = dict(profile=models_section["profile"], models_section=models_section, state_dir=state)
+        plan = init.tier_agents(engines, **options)
+        assert init.agent_files(engines, **options) == plan.files
+    launch.assert_not_called()
+    refresh.assert_not_called()
+    discover.assert_not_called()
+    assert snapshot() == before
+    return {"files": [[path, list(data)] for path, data in plan.files.items()], "scores": plan.scores}
+
+
 def run_case(init, case, root):
     op = case["op"]
     if op == "questions":
@@ -84,7 +131,7 @@ def run_case(init, case, root):
         ):
             plan = init._rules_plan(root, lang=case.get("lang"))
         return [plan.lang, list(plan.agents_after), list(plan.claude_after), plan.block_bytes]
-    raise ValueError(op)
+    return run_agents_case(init, case, root)
 
 
 def main():
@@ -100,9 +147,22 @@ def main():
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             archive.extractall(root, filter="data")
         sys.path.insert(0, str(root / "src"))
-        from oah import init
+        profile = str(root / "profile")
+        env = dict.fromkeys(
+            ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+             "XDG_CACHE_HOME", "XDG_DATA_HOME", "OAH_HOME"),
+            profile,
+        )
+        cases = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        results = []
+        with patch.dict(os.environ, env, clear=True):
+            from oah import init
 
-        json.dump([run_case(init, case, root) for case in json.load(sys.stdin)], sys.stdout)
+            for index, case in enumerate(cases):
+                fixture = root / "fixtures" / str(index)
+                fixture.mkdir(parents=True)
+                results.append(run_case(init, case, fixture))
+        sys.stdout.buffer.write(json.dumps(results, ensure_ascii=False).encode("utf-8"))
 
 
 if __name__ == "__main__":

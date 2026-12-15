@@ -168,12 +168,21 @@ impl StoredModels {
     }
 
     pub fn claude_agent_pairs(&self, settings: &SelectionSettings) -> [(String, String); 4] {
+        Self::claude_agent_selection(settings, Some(self)).0
+    }
+
+    pub(crate) fn claude_agent_selection(
+        settings: &SelectionSettings,
+        store: Option<&Self>,
+    ) -> ([(String, String); 4], String) {
         let engine = Engine::Claude;
         let config = &settings.engines[engine as usize];
         let profile = settings.profile.unwrap_or(Profile::Balanced);
-        let stored = self.prepared(engine, settings).filter(|view| {
-            view.entry.models.iter().any(|model| model.listed) && view.scores.scale.is_some()
-        });
+        let stored = store
+            .and_then(|store| store.prepared(engine, settings))
+            .filter(|view| {
+                view.entry.models.iter().any(|model| model.listed) && view.scores.scale.is_some()
+            });
         let view = stored.unwrap_or_else(|| {
             Prepared::new(
                 engine,
@@ -183,12 +192,18 @@ impl StoredModels {
                 profile,
             )
         });
-        TIERS.map(|tier| {
+        let pairs = TIERS.map(|tier| {
             let model = view
                 .select(tier, Tier::Low, None)
                 .map_or_else(|_| "inherit".to_owned(), |(model, _)| model);
             (model, config.tiers[tier as usize].effort.clone())
-        })
+        });
+        let scores = if view.scores.scale.is_some() && !view.data.source.is_empty() {
+            format!("{} {}", view.data.source, view.data.date)
+        } else {
+            "none".to_owned()
+        };
+        (pairs, scores)
     }
 
     fn entry(&self, engine: Engine) -> Option<&Entry> {
