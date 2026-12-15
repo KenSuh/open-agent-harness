@@ -27,7 +27,7 @@ const INTENT_DEPTH_LIMIT: usize = 400;
 pub struct LeaseStatusEntry<'document, 'raw> {
     pub record: &'document LeaseRecordV1<'raw>,
     pub stale: bool,
-    raw: &'raw str,
+    pub(super) raw: &'raw str,
 }
 
 pub(crate) struct LeaseIntentBinding<'raw> {
