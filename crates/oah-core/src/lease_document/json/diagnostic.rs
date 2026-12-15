@@ -81,7 +81,7 @@ enum Expect {
     Delimiter,
 }
 
-pub(in crate::lease_document) fn core_decode_reason(text: &str) -> Option<String> {
+pub(crate) fn core_decode_reason(text: &str) -> Option<String> {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?").unwrap()
     });

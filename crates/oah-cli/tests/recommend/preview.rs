@@ -1,0 +1,480 @@
+use super::{DESIGN, RELEASED, inspect_oracle};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const QUICK: &[&str] = &[
+    "recommend",
+    "--kind",
+    "quick",
+    "--intensity",
+    "low",
+    "--reasoning",
+    "low",
+    "--risk",
+    "low",
+];
+const AXES: &[&str] = &[
+    "recommend",
+    "--kind",
+    "implementation",
+    "--intensity",
+    "low",
+    "--reasoning",
+    "low",
+    "--risk",
+    "low",
+];
+const CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = prefix ]; then shift; fi
+case "$1" in
+--version) printf '%s\n' '2.1.316 (Claude Code)' ;;
+--help) printf "%s\n" "--model MODEL use 'opus', 'sonnet', 'haiku', or 'fable'" "--effort LEVEL (low, medium, high, xhigh, max)" ;;
+*) printf 'unexpected claude call\n' > "$HOME/unexpected"; exit 91 ;;
+esac
+"#;
+
+const CODEX: &str = r#"#!/bin/sh
+case "$1" in
+--version) printf '%s\n' "codex-cli ${FAKE_CODEX_VERSION:-0.163.0}" ;;
+*) printf 'unexpected codex call\n' > "$HOME/unexpected"; exit 91 ;;
+esac
+"#;
+
+const ORACLE: &str = r#"
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(sys.argv[1]) / 'src'))
+from oah.cli import main
+raise SystemExit(main(sys.argv[2:]))
+"#;
+
+struct Project {
+    temp: tempfile::TempDir,
+    cwd: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "bin",
+            "home",
+            "home/.codex",
+            "outside",
+            "repo",
+            "repo/.oah",
+            "scratch",
+        ] {
+            fs::create_dir(root.join(path)).unwrap();
+        }
+        let alias_scratch = root.join(if cfg!(target_os = "macos") {
+            "home/Library/Caches/oah/scratch"
+        } else {
+            "home/.cache/oah/scratch"
+        });
+        fs::create_dir_all(&alias_scratch).unwrap();
+        fs::set_permissions(alias_scratch, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(root.join("scratch"), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink("/usr/bin/git", root.join("bin/git")).unwrap();
+        let cwd = root.join("repo");
+        let project = Self { temp, cwd };
+        let initialized = project
+            .command("/usr/bin/git")
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(initialized.status.success(), "{initialized:?}");
+        project.executable("bin/codex", CODEX);
+        project.executable("bin/claude", CLAUDE);
+        project.cache(&[
+            ("gpt-6-luna", true),
+            ("gpt-6.1-terra", true),
+            ("gpt-6.1-sol", true),
+            ("gpt-6-astra", true),
+        ]);
+        project
+    }
+
+    fn write(&self, relative: &str, contents: impl AsRef<[u8]>) {
+        let path = self.temp.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn executable(&self, relative: &str, contents: &str) {
+        self.write(relative, contents);
+        fs::set_permissions(
+            self.temp.path().join(relative),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+
+    fn config(&self, config: &str) {
+        self.write("repo/.oah/config.toml", config);
+    }
+
+    fn cache(&self, rows: &[(&str, bool)]) {
+        let models: Vec<_> = rows.iter().map(|(name, listed)| json!({
+            "slug": name, "visibility": if *listed { "list" } else { "hide" },
+            "supported_reasoning_levels": ["low", {"effort": "medium"}, "high", "xhigh", "max"]
+        })).collect();
+        self.write(
+            "home/.codex/models_cache.json",
+            serde_json::to_vec(&json!({"models": models})).unwrap(),
+        );
+    }
+
+    fn catalog(&self, stamp: &str, version: &str, names: &[&str]) {
+        let models: Vec<_> = names.iter().map(|name| json!({
+            "name": name, "listed": true, "efforts": ["low", "medium", "high", "xhigh", "max"]
+        })).collect();
+        self.write(
+            "state/models/catalog.json",
+            serde_json::to_vec(&json!({"codex": {
+                "checked_at": stamp, "cli_version": version, "models": models
+            }}))
+            .unwrap(),
+        );
+    }
+
+    fn command(&self, program: impl AsRef<Path>) -> Command {
+        let root = self.temp.path();
+        let mut command = Command::new(program.as_ref());
+        command
+            .env_clear()
+            .current_dir(&self.cwd)
+            .env("HOME", root.join("home"))
+            .env("USERPROFILE", root.join("home"))
+            .env("PATH", root.join("bin"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CEILING_DIRECTORIES", root)
+            .env("OAH_HOME", root.join("unused-oah-home"))
+            .env("OAH_STATE_DIR", root.join("state"))
+            .env("OAH_SCRATCH_DIR", root.join("scratch"))
+            .env("TMPDIR", root.join("scratch"))
+            .env("OPEN_AGENT_HARNESS_PYTHON", root.join("missing-python"));
+        command
+    }
+
+    fn snapshot(&self) -> BTreeMap<PathBuf, (u32, Option<Vec<u8>>)> {
+        fn visit(path: &Path, result: &mut BTreeMap<PathBuf, (u32, Option<Vec<u8>>)>) {
+            let metadata = path.symlink_metadata().unwrap();
+            let bytes = if metadata.is_symlink() {
+                Some(
+                    fs::read_link(path)
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec(),
+                )
+            } else if metadata.is_file() {
+                Some(fs::read(path).unwrap())
+            } else {
+                None
+            };
+            result.insert(path.to_owned(), (metadata.permissions().mode(), bytes));
+            if metadata.is_dir() {
+                for entry in fs::read_dir(path).unwrap() {
+                    visit(&entry.unwrap().path(), result);
+                }
+            }
+        }
+        let mut result = BTreeMap::new();
+        visit(self.temp.path(), &mut result);
+        result
+    }
+}
+
+fn run(
+    project: &Project,
+    axes: &[&str],
+    flags: &[&str],
+    oracle: Option<(&Path, &Path)>,
+) -> (Output, Output) {
+    let before = project.snapshot();
+    let invoke = |json: bool| {
+        let run = |mut command: Command| {
+            command.args(axes).args(flags);
+            if json {
+                command.arg("--json");
+            }
+            command.output().unwrap()
+        };
+        let native = run(project.command(env!("CARGO_BIN_EXE_oah")));
+        assert_eq!(
+            project.snapshot(),
+            before,
+            "native mutated fixture: {flags:?}"
+        );
+        if let Some((python, released)) = oracle {
+            let mut command = project.command(python);
+            command.args(["-I", "-S", "-B", "-c", ORACLE]).arg(released);
+            let released = run(command);
+            assert_eq!(
+                project.snapshot(),
+                before,
+                "released CLI mutated fixture: {flags:?}"
+            );
+            let expected = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            assert_eq!(
+                native.status.code(),
+                released.status.code(),
+                "{flags:?}: {native:?} vs {released:?}"
+            );
+            assert_eq!(
+                expected(&native.stderr),
+                expected(&released.stderr),
+                "{flags:?}"
+            );
+            if json && native.status.success() {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&native.stdout).unwrap(),
+                    serde_json::from_slice::<Value>(&released.stdout).unwrap(),
+                    "{flags:?}",
+                );
+            } else {
+                assert_eq!(
+                    expected(&native.stdout),
+                    expected(&released.stdout),
+                    "{flags:?}"
+                );
+            }
+        }
+        native
+    };
+    (invoke(true), invoke(false))
+}
+
+fn cases(oracle: Option<(&Path, &Path)>) {
+    let project = Project::new();
+    let check = |axes: &[&str], flags: &[&str], expected: &str| {
+        let (json, text) = run(&project, axes, flags, oracle);
+        let stdout = String::from_utf8(json.stdout).unwrap();
+        let stderr = String::from_utf8(json.stderr).unwrap();
+        if expected.starts_with("OAH_") {
+            assert_eq!(json.status.code(), Some(1), "{stdout} {stderr}");
+            assert!(stdout.is_empty(), "{stdout}");
+            assert!(stderr.starts_with(expected), "{stderr}");
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+        } else {
+            assert!(json.status.success(), "{stdout} {stderr}");
+            assert!(text.status.success(), "{text:?}");
+            let row: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(row["model"]["model"], expected, "{row}");
+            return row;
+        }
+        Value::Null
+    };
+    let codex = ["--engine", "codex"];
+    let claude = ["--engine", "claude"];
+    let review = ["--stage", "review"];
+    let initial = ["--stage", "initial"];
+
+    assert_eq!(
+        check(QUICK, &codex, "gpt-6-luna")["model"]["stage"],
+        Value::Null
+    );
+    let lifted = check(QUICK, &review, "gpt-6.1-terra");
+    assert_eq!(lifted["tier"], "low");
+    assert_eq!(lifted["model"]["tier"], "medium");
+    assert_eq!(lifted["model"]["floor_tier"], "medium");
+    assert_eq!(lifted["model"]["floor_checked"], true);
+    assert_eq!(lifted["model"]["score_source"], "Epoch AI");
+    assert!(
+        lifted["model"]["score_credit"]
+            .as_str()
+            .unwrap()
+            .contains("Epoch AI")
+    );
+    assert_eq!(check(DESIGN, &codex, "gpt-6.1-sol")["tier"], "max");
+    check(QUICK, &initial, "haiku");
+    project.config("[engines.claude]\ncommand = [\"../bin/claude\", \"prefix\"]\n");
+    check(QUICK, &claude, "haiku");
+    project.config("");
+    project.executable("bin/claude", r#"#!/bin/sh
+case "$1" in
+--version) printf '%s\n' '2.1.316 (Claude Code)' ;;
+--help) printf "%s\n" "--model MODEL use 'opus' or 'sonnet'" "--effort LEVEL (low, medium, high, xhigh, max)" ;;
+--bare)
+    case "$5" in
+    haiku) printf 'Not logged in\n'; exit 1 ;;
+    *) printf '[claude-code:unrecognized_model]\n' >&2; exit 1 ;;
+    esac ;;
+*) printf 'unexpected claude call\n' > "$HOME/unexpected"; exit 91 ;;
+esac
+"#);
+    check(QUICK, &claude, "haiku");
+    project.executable("bin/claude", CLAUDE);
+    let aa_path = "state/models/benchmarks-aa.json";
+    project.write(
+        aa_path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "source": "Artificial Analysis",
+            "date": "2026-12-01",
+            "credit": "Artificial Analysis, https://artificialanalysis.ai/",
+            "url": "https://artificialanalysis.ai/",
+            "source_url": "https://artificialanalysis.ai/api/v2/data/llms/models",
+            "fetched_at": "2026-12-01T00:00:00Z",
+            "min_tasks": 1,
+            "scores": {
+                "gpt-6-luna": {"Coding Index": 0.1},
+                "gpt-6.1-terra": {"Coding Index": 0.4},
+                "gpt-6.1-sol": {"Coding Index": 0.7},
+                "gpt-6-astra": {"Coding Index": 0.9},
+            }
+        }))
+        .unwrap(),
+    );
+    let stored_score = check(QUICK, &codex, "gpt-6-luna");
+    assert_eq!(stored_score["model"]["score_source"], "Artificial Analysis");
+    assert_eq!(stored_score["model"]["score_date"], "2026-12-01");
+    project.config("[models]\nfetch_scores = false\n");
+    assert_eq!(
+        check(QUICK, &codex, "gpt-6-luna")["model"]["score_source"],
+        "Epoch AI"
+    );
+    fs::remove_file(project.temp.path().join(aa_path)).unwrap();
+
+    project.config("[stages]\ninitial = 'codex'\ncorrection = 'claude'\nbuild = 'opencode'\n[sections]\norder = ['build', 'fix']\n");
+    check(QUICK, &initial, "OAH_STAGE_ENGINE_UNSUPPORTED:");
+    check(
+        QUICK,
+        &["--engine", "codex", "--stage", "initial"],
+        "gpt-6-luna",
+    );
+    check(QUICK, &review, "OAH_STAGE_UNKNOWN:");
+    check(
+        QUICK,
+        &["--engine", "codex", "--stage", "review"],
+        "OAH_STAGE_UNKNOWN:",
+    );
+    project.config("[stages]\nreview = 'disabled'\n");
+    check(QUICK, &review, "OAH_CONFIG_INVALID:");
+    project.config("[engines.codex]\ncommand = ['missing-codex']\n");
+    check(QUICK, &codex, "OAH_ENGINE_MISSING:");
+    project.config("[engines.claude]\ncommand = ['missing-claude']\n");
+    check(QUICK, &claude, "OAH_ENGINE_MISSING:");
+
+    project.config("[engines.codex.tiers.medium]\nmodel = 'gpt-6-luna'\n");
+    check(AXES, &review, "OAH_MODEL_BELOW_FLOOR:");
+    project.config("[engines.codex]\nallowed_models = ['gpt-6-luna']\n");
+    check(AXES, &review, "OAH_MODEL_BELOW_FLOOR:");
+    project.config("[engines.claude.tiers.medium]\nmodel = 'claude-opus-4-8'\n");
+    check(
+        AXES,
+        &["--engine", "claude", "--stage", "review"],
+        "OAH_MODEL_BELOW_FLOOR:",
+    );
+    project.config("[engines.claude.tiers.medium]\nmodel = 'claude-opus-5-5'\n");
+    let full_claude = check(
+        AXES,
+        &["--engine", "claude", "--stage", "review"],
+        "claude-opus-5-5",
+    );
+    assert_eq!(full_claude["model"]["family"], "opus");
+    project.config("[engines.codex.tier_pools]\nmedium = ['gpt-6.1-sol', 'gpt-6.1-terra']\n");
+    assert_eq!(
+        check(AXES, &review, "gpt-6.1-sol")["model"]["source"],
+        "pool"
+    );
+    project.config("[engines.codex]\nquality_order = ['gpt-6.1-sol', 'gpt-6.1-terra']\n");
+    assert_eq!(
+        check(AXES, &review, "gpt-6.1-terra")["model"]["source"],
+        "quality_order"
+    );
+    project.config("[engines.codex.effort_caps]\n'unknown-model' = 'low'\n");
+    check(AXES, &codex, "OAH_CONFIG_INVALID:");
+    project.config("[engines.codex.tiers.max]\nmodel = 'gpt-6-astra'\n[engines.codex.effort_caps]\n'gpt-6-astra' = 'high'\n");
+    assert_eq!(
+        check(DESIGN, &codex, "gpt-6-astra")["model"]["effort"],
+        "high"
+    );
+
+    project.catalog("2099-01-01T00:00:00Z", "0.162.0", &["gpt-6.1-terra"]);
+    project.cache(&[
+        ("gpt-6-luna", true),
+        ("gpt-6.1-sol", true),
+        ("gpt-6.1-terra", false),
+    ]);
+    project.config("");
+    check(AXES, &review, "gpt-6.1-sol");
+    project.config("[engines.codex.tiers.medium]\nmodel = 'gpt-6.1-terra'\n");
+    check(AXES, &review, "gpt-6.1-terra");
+    project.config("[engines.codex.tiers.medium]\nmodel = 'unlisted-pin'\n");
+    check(AXES, &review, "OAH_MODEL_NOT_LISTED:");
+    project.catalog("2000-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
+    project.config("");
+    check(AXES, &review, "gpt-6.1-sol");
+    project.catalog("2099-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
+    check(AXES, &review, "gpt-6.1-terra");
+    project.catalog("2000-01-01T00:00:00Z", "0.163.0", &["gpt-6.1-terra"]);
+    project.write("home/.codex/models_cache.json", "not JSON");
+    check(AXES, &review, "gpt-6.1-terra");
+    project.config("[engines.codex.tiers.medium]\nmodel = 'unlisted-pin'\n");
+    assert_eq!(
+        check(AXES, &review, "unlisted-pin")["model"]["floor_checked"],
+        false
+    );
+    project.write("state/models/benchmarks-epoch.json", "not JSON");
+    check(AXES, &review, "unlisted-pin");
+    project.write("state/models/catalog.json", "{broken");
+    check(AXES, &review, "OAH_STATE_CORRUPT:");
+    let catalog = project.temp.path().join("state/models/catalog.json");
+    fs::remove_file(&catalog).unwrap();
+    fs::create_dir(&catalog).unwrap();
+    check(AXES, &review, "OAH_STATE_IO:");
+
+    let outside = Project {
+        cwd: project.temp.path().join("outside"),
+        ..project
+    };
+    let (json, _) = run(&outside, QUICK, &codex, oracle);
+    assert_eq!(json.status.code(), Some(1));
+    assert!(json.stderr.starts_with(b"OAH_NOT_A_REPO:"), "{json:?}");
+    println!("matched preview fixtures in JSON and text without state, project or home mutations");
+}
+
+#[test]
+fn model_previews_are_native_and_read_only() {
+    cases(None);
+}
+
+#[test]
+#[ignore = "requires CPython 3.14 and the released checkout via OAH_WORKER_TIER_ORACLE"]
+fn previews_match_the_released_cli() {
+    let released = PathBuf::from(std::env::var_os("OAH_WORKER_TIER_ORACLE").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert_eq!(
+        inspect_oracle(&released, &["rev-parse", "HEAD"]).trim(),
+        RELEASED
+    );
+    assert!(
+        inspect_oracle(
+            &released,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                "src/oah"
+            ]
+        )
+        .is_empty()
+    );
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3.14"))
+        .find(|path| path.is_file())
+        .expect("installed CPython 3.14");
+    cases(Some((&python, &released)));
+}

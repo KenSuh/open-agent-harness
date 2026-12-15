@@ -88,7 +88,7 @@ impl fmt::Display for AdmissionError {
 
 impl std::error::Error for AdmissionError {}
 
-fn shown(model: &str) -> &str {
+pub(crate) fn shown(model: &str) -> &str {
     if let [first, rest @ ..] = model.as_bytes()
         && first.is_ascii_alphanumeric()
         && rest.len() <= 127

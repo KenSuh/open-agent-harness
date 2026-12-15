@@ -2,6 +2,7 @@ use super::{Engine, Profile, TIERS, Tier};
 use crate::config::{
     AgentId, BUILTIN_SECTIONS, SourceConfig, SourceTable, SourceValue, Table, Value, is_section_id,
 };
+use crate::intent::python_repr;
 use crate::worker_effort::rank;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,40 +13,45 @@ pub struct SelectionSettings {
     pub(super) engines: [EngineSettings; 2],
     pub(super) profile: Option<Profile>,
     pub(super) fetch_scores: bool,
-    valid_ttl: bool,
-    valid_stages: bool,
+    pub(super) ttl_hours: f64,
+    stages: Result<StageSettings, String>,
+    validation: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub enum SettingsError {
-    Config,
-    Engine,
+    Config(String),
+    Engine(String),
 }
 
 impl SettingsError {
-    pub fn source_name(self) -> &'static str {
+    pub fn source_name(&self) -> &'static str {
         match self {
-            Self::Config => "ConfigError",
-            Self::Engine => "EngineError",
+            Self::Config(_) => "ConfigError",
+            Self::Engine(_) => "EngineError",
         }
     }
 }
 
 impl std::fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.source_name())
+        match self {
+            Self::Config(message) | Self::Engine(message) => formatter.write_str(message),
+        }
     }
 }
 
 impl std::error::Error for SettingsError {}
 
 pub(super) struct EngineSettings {
+    pub command: Option<Vec<String>>,
     pub allowed: Vec<String>,
     pub order: Vec<String>,
-    pub pools: BTreeMap<String, Option<Vec<String>>>,
+    pub pools: Vec<(String, Option<Vec<String>>)>,
     pub caps: BTreeMap<String, Option<String>>,
     pub tiers: [TierSettings; 4],
-    valid_lists: bool,
+    valid_order: bool,
+    valid_allowed: bool,
 }
 
 pub(super) struct TierSettings {
@@ -56,88 +62,174 @@ pub(super) struct TierSettings {
 
 impl SelectionSettings {
     pub fn from_config(config: &SourceConfig) -> Result<Self, SettingsError> {
+        let config_error =
+            |error: crate::config::ConfigError| SettingsError::Config(error.to_string());
+        let stages = stage_settings(config);
         let engines = config
             .section("engines", &DEFAULTS.0)
-            .map_err(|_| SettingsError::Config)?;
+            .map_err(config_error)?;
         let models = config
             .section("models", &DEFAULTS.1)
-            .map_err(|_| SettingsError::Config)?;
-        let profile = match string(&models, "profile").as_str() {
+            .map_err(config_error)?;
+        let profile_name = string(&models, "profile");
+        let profile = match profile_name.as_str() {
             "performance" => Some(Profile::Performance),
             "balanced" => Some(Profile::Balanced),
             "efficient" => Some(Profile::Efficient),
             _ => None,
         };
+        let engines =
+            Engine::ALL.map(|engine| EngineSettings::from_table(table(&engines, engine.as_str())));
+        let ttl_hours = leaf(&models, "ttl_hours")
+            .and_then(Value::as_float)
+            .unwrap_or(f64::NAN);
+        let validation = Engine::ALL
+            .into_iter()
+            .find_map(|engine| engines[engine as usize].invalid(engine))
+            .or_else(|| {
+                (!positive(&models, "ttl_hours"))
+                    .then(|| "models.ttl_hours must be a positive number of hours".to_owned())
+            })
+            .or_else(|| {
+                profile.is_none().then(|| {
+                    format!(
+                        "models.profile = {}; use one of: performance, balanced, efficient",
+                        python_repr(&profile_name)
+                    )
+                })
+            });
         Ok(Self {
-            engines: Engine::ALL
-                .map(|engine| EngineSettings::from_table(table(&engines, engine.as_str()))),
+            engines,
             profile,
             fetch_scores: leaf(&models, "fetch_scores").and_then(Value::as_bool) == Some(true),
-            valid_ttl: positive(&models, "ttl_hours"),
-            valid_stages: valid_stages(config).is_some(),
+            ttl_hours,
+            stages,
+            validation,
         })
     }
 
     pub(super) fn validate_preview(&self) -> Result<(), SettingsError> {
-        if !self.valid_stages {
-            return Err(SettingsError::Config);
+        if let Err(error) = &self.stages {
+            return Err(SettingsError::Config(error.clone()));
         }
-        if self.profile.is_none()
-            || !self.valid_ttl
-            || self.engines.iter().any(|engine| {
-                !engine.valid_lists
-                    || engine.allowed.iter().any(String::is_empty)
-                    || engine.tiers.iter().any(|tier| !tier.positive_timeout)
-                    || engine
-                        .caps
-                        .values()
-                        .any(|cap| rank(cap.as_deref()).is_none())
-                    || engine.pools.iter().any(|(tier, names)| {
-                        !TIERS.iter().any(|known| known.as_str() == tier)
-                            || names
-                                .as_ref()
-                                .is_none_or(|names| names.iter().any(String::is_empty))
-                    })
-            })
-        {
-            return Err(SettingsError::Engine);
+        if let Some(message) = &self.validation {
+            return Err(SettingsError::Engine(format!(
+                "OAH_CONFIG_INVALID: .oah/config.toml: {message}"
+            )));
         }
         Ok(())
     }
+
+    pub(super) fn stages(&self) -> &StageSettings {
+        self.stages.as_ref().expect("validated stages")
+    }
 }
 
-fn valid_stages(config: &SourceConfig) -> Option<()> {
+pub(super) struct StageSettings {
+    order: BTreeSet<String>,
+    assignments: BTreeMap<String, AgentId>,
+    pub warnings: Vec<String>,
+}
+
+impl StageSettings {
+    pub fn owner(&self, stage: &str) -> Result<AgentId, String> {
+        let (section, default) = match stage {
+            "initial" => ("build", AgentId::Claude),
+            "review" => ("review", AgentId::Codex),
+            "correction" => ("fix", AgentId::Codex),
+            _ => {
+                return Err(format!(
+                    "OAH_STAGE_UNKNOWN: stage {} is not known; use one of: initial, review, correction",
+                    python_repr(stage)
+                ));
+            }
+        };
+        if !self.order.contains(section) {
+            return Err(format!(
+                "OAH_STAGE_UNKNOWN: stage '{stage}' is inactive; add '{section}' to sections.order"
+            ));
+        }
+        Ok(self.assignments.get(section).copied().unwrap_or(default))
+    }
+}
+
+fn stage_settings(config: &SourceConfig) -> Result<StageSettings, String> {
     let raw = config.file().values();
-    let stages = config.section("stages", &SourceTable::new()).ok()?;
-    let sections = config.section("sections", &SourceTable::new()).ok()?;
-    let list = match sections.get("order") {
-        Some(value) => names(as_leaf(value))?,
-        None => BUILTIN_SECTIONS.iter().map(|id| (*id).to_owned()).collect(),
-    };
-    let mut order = BTreeSet::new();
-    if !list
-        .iter()
-        .all(|id| is_section_id(id) && order.insert(id.as_str()))
-    {
-        return None;
+    let invalid = |problem: &str| format!("OAH_CONFIG_INVALID: {}: {problem}", config.where_());
+    let stages = config
+        .section("stages", &SourceTable::new())
+        .map_err(|error| error.to_string())?;
+    let sections = config
+        .section("sections", &SourceTable::new())
+        .map_err(|error| error.to_string())?;
+    let list = sections
+        .get("order")
+        .map_or_else(
+            || Some(BUILTIN_SECTIONS.map(str::to_owned).to_vec()),
+            |value| names(as_leaf(value)),
+        )
+        .ok_or_else(|| invalid("sections.order must list unique section IDs"))?;
+    let order: BTreeSet<_> = list.iter().cloned().collect();
+    if order.len() != list.len() || !list.iter().all(|id| is_section_id(id)) {
+        return Err(invalid("sections.order must list unique section IDs"));
     }
     let modern = ["plan", "build", "fix"]
         .iter()
         .any(|key| stages.contains_key(key));
     let legacy_only = !modern && !raw.contains_key("sections") && !raw.contains_key("agents");
+    let stages = if legacy_only {
+        let mut defaults = SourceTable::new();
+        for (stage, owner) in [
+            ("initial", "claude"),
+            ("review", "codex"),
+            ("correction", "codex"),
+        ] {
+            defaults.insert(stage, string_value(owner).into());
+        }
+        config
+            .section("stages", &defaults)
+            .map_err(|error| error.to_string())?
+    } else {
+        stages
+    };
+    let mut warnings = Vec::new();
+    let mut ignored = Vec::new();
+    let mut assignments = BTreeMap::new();
     for (key, owner) in stages.iter() {
-        let legacy = matches!(key, "initial" | "correction");
-        if legacy_only && !legacy && key != "review" {
-            return None;
-        }
-        if (legacy && !modern) || order.contains(key) {
-            as_leaf(owner)
-                .and_then(Value::as_str)
-                .and_then(AgentId::parse)
-                .filter(|owner| owner.can_own_section())?;
-        }
+        let legacy = match key {
+            "initial" => Some("build"),
+            "correction" => Some("fix"),
+            _ => None,
+        };
+        let name = format!("stages.{key}");
+        let section = if let Some(section) = legacy.filter(|_| !modern) {
+            section
+        } else if order.contains(key) {
+            key
+        } else {
+            if legacy.is_some() {
+                ignored.push(name);
+            } else {
+                warnings.push(format!("OAH_SECTION_UNLISTED: {} is ignored because its section is absent from sections.order. Add the section to sections.order or remove the assignment.", python_repr(&name)));
+            }
+            continue;
+        };
+        let value = as_leaf(owner)
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(&format!("{name} must be a string")))?;
+        let agent = AgentId::parse(value).filter(|owner| owner.can_own_section()).ok_or_else(|| invalid(&format!(
+            "{name} = {}; use one of: claude, codex, gemini, copilot, opencode, antigravity", python_repr(value)
+        )))?;
+        assignments.insert(section.to_owned(), agent);
     }
-    Some(())
+    if !ignored.is_empty() {
+        warnings.insert(0, format!("OAH_STAGES_LEGACY_IGNORED: {} ignored because [stages] contains Desktop stage keys (plan, build, or fix). Remove the ignored assignments.", ignored.join(", ")));
+    }
+    Ok(StageSettings {
+        order,
+        assignments,
+        warnings,
+    })
 }
 
 impl EngineSettings {
@@ -145,7 +237,11 @@ impl EngineSettings {
         let allowed = names(leaf(config, "allowed_models"));
         let order = names(leaf(config, "quality_order"));
         Self {
-            valid_lists: allowed.is_some() && order.is_some(),
+            command: names(leaf(config, "command")),
+            valid_allowed: allowed
+                .as_ref()
+                .is_some_and(|items| !items.iter().any(String::is_empty)),
+            valid_order: order.is_some(),
             allowed: allowed.unwrap_or_default(),
             order: order.unwrap_or_default(),
             pools: table(config, "tier_pools")
@@ -170,6 +266,52 @@ impl EngineSettings {
                 }
             }),
         }
+    }
+
+    fn invalid(&self, engine: Engine) -> Option<String> {
+        if !self.valid_order {
+            return Some(format!(
+                "engines.{engine}.quality_order must list model names as strings"
+            ));
+        }
+        if !self.valid_allowed {
+            return Some(format!(
+                "engines.{engine}.allowed_models must list model names as strings, or be empty to allow every model the CLI lists"
+            ));
+        }
+        for (tier, names) in &self.pools {
+            if !TIERS.iter().any(|known| known.as_str() == tier) {
+                return Some(format!(
+                    "engines.{engine}.tier_pools.{tier} is not a tier; use one of: low, medium, high, max"
+                ));
+            }
+            if names
+                .as_ref()
+                .is_none_or(|names| names.iter().any(String::is_empty))
+            {
+                return Some(format!(
+                    "engines.{engine}.tier_pools.{tier} must list model names as strings, such as {tier} = [\"<model>\"], or be empty"
+                ));
+            }
+        }
+        for (model, cap) in &self.caps {
+            if rank(cap.as_deref()).is_none() {
+                let cap = cap
+                    .as_deref()
+                    .map_or_else(|| "None".to_owned(), python_repr);
+                return Some(format!(
+                    "engines.{engine}.effort_caps.{model} = {cap} is not an effort level; use one of: none, minimal, low, medium, high, xhigh, max, or remove the entry"
+                ));
+            }
+        }
+        self.tiers.iter().zip(TIERS).find_map(|(values, tier)| {
+            (!values.positive_timeout).then(|| {
+                format!(
+                    "engines.{engine}.tiers.{}.timeout_min must be a positive number of minutes",
+                    tier.as_str()
+                )
+            })
+        })
     }
 }
 

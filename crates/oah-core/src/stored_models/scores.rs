@@ -2,14 +2,16 @@ use super::{
     Engine,
     benchmarks::Benchmark,
     catalog::Entry,
-    families::{Candidate, candidate, in_data},
+    families::{Candidate, candidate, claude_ids_for_admission, in_data},
 };
+use crate::worker_admission::ModelScore;
 use crate::worker_scoring::Scored;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ScorePreparation<'a> {
     pub models: Vec<Scored<'a>>,
     pub families: BTreeMap<&'a str, &'a str>,
+    pub retired: Vec<ModelScore<'a>>,
     pub left_out: BTreeMap<&'a str, &'static str>,
     pub scale: Option<(f64, f64)>,
     pub failure: String,
@@ -29,6 +31,7 @@ pub(super) fn prepare<'a>(
     let mut result = ScorePreparation {
         models: Vec::new(),
         families: BTreeMap::new(),
+        retired: Vec::new(),
         left_out: BTreeMap::new(),
         scale: None,
         failure: none_listed,
@@ -118,6 +121,28 @@ pub(super) fn prepare<'a>(
             .total_cmp(&left.score)
             .then(left.model.cmp(right.model))
     });
+    let mut retired = BTreeMap::new();
+    let full_ids = (engine == Engine::Claude)
+        .then(|| claude_ids_for_admission(data))
+        .into_iter()
+        .flatten();
+    for item in in_data(engine, data).chain(full_ids).chain(candidates) {
+        if !result.families.contains_key(item.model)
+            && item
+                .tasks
+                .is_some_and(|tasks| common.iter().all(|&key| tasks.contains_key(key)))
+        {
+            retired.insert(
+                item.model,
+                ModelScore {
+                    model: item.model,
+                    family: item.family,
+                    score: record(&item).score,
+                },
+            );
+        }
+    }
+    result.retired = retired.into_values().collect();
     result.scale = Some(
         leaders
             .iter()

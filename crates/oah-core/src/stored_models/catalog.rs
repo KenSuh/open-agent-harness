@@ -1,32 +1,68 @@
 use super::Engine;
-use crate::fsx::{RegularOpenError, open_regular};
+use crate::{
+    fsx::{RegularOpenError, open_regular},
+    intent::io_description,
+    lease_document::core_decode_reason,
+};
 use serde_json::Value;
 use std::{
     io::{self, Read as _},
     path::Path,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Entry {
+    pub cli_version: Option<String>,
     pub checked_at: Option<String>,
     pub models: Vec<Model>,
 }
 
+#[derive(Clone)]
 pub(super) struct Model {
     pub name: String,
     pub listed: bool,
     pub efforts: Vec<String>,
 }
 
-pub(super) fn read(dir: &Path) -> [Result<Option<Entry>, ()>; 2] {
-    const LIMIT: u64 = 2 * 1024 * 1024;
-    let Ok(Some(bytes)) = read_bounded(&dir.join("catalog.json"), LIMIT) else {
-        return [Ok(None), Ok(None)];
+impl Entry {
+    pub fn model(&self, name: &str) -> Option<&Model> {
+        self.models.iter().find(|model| model.name == name)
+    }
+}
+
+pub(super) fn read_catalog(dir: &Path) -> Result<[Result<Option<Entry>, ()>; 2], String> {
+    let path = dir.join("catalog.json");
+    let corrupt = |detail: &dyn std::fmt::Display| {
+        format!(
+            "OAH_STATE_CORRUPT: {} is not valid UTF-8 JSON ({detail}). oah never resets it; repair or remove the file by hand.",
+            path.display()
+        )
     };
-    let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {
-        return [Ok(None), Ok(None)];
+    let bytes = match read_bounded(&path, 2 * 1024 * 1024) {
+        Ok(None) => return Ok([Ok(None), Ok(None)]),
+        Ok(Some(bytes)) => bytes,
+        Err(ReadError::TooLarge) => return Err(corrupt(&"over the 2 MB limit")),
+        Err(ReadError::Io(error)) => {
+            #[cfg(unix)]
+            let error = if error.kind() == io::ErrorKind::InvalidData
+                && std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            {
+                io::Error::from_raw_os_error(rustix::io::Errno::ISDIR.raw_os_error())
+            } else {
+                error
+            };
+            let detail = io_description(&error, Some(&path));
+            return Err(format!(
+                "OAH_STATE_IO: cannot access {}: {detail}. Check permissions and free disk space, then retry.",
+                path.display()
+            ));
+        }
     };
-    Engine::ALL.map(|engine| decode_entry(&data[engine.as_str()]))
+    let text = std::str::from_utf8(&bytes).map_err(|error| corrupt(&error))?;
+    let data = serde_json::from_str::<Value>(text).map_err(|error| {
+        core_decode_reason(text).map_or_else(|| corrupt(&error), |reason| corrupt(&reason))
+    })?;
+    Ok(Engine::ALL.map(|engine| decode_entry(&data[engine.as_str()])))
 }
 
 fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
@@ -59,13 +95,14 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
         });
     }
     Ok(Some(Entry {
+        cli_version: value["cli_version"].as_str().map(str::to_owned),
         checked_at: value["checked_at"].as_str().map(str::to_owned),
         models,
     }))
 }
 
 pub(crate) enum ReadError {
-    Io,
+    Io(io::Error),
     TooLarge,
 }
 
@@ -75,12 +112,14 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, R
         Err(RegularOpenError::Inspect(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(None);
         }
-        Err(RegularOpenError::Inspect(_) | RegularOpenError::Open(_)) => return Err(ReadError::Io),
+        Err(RegularOpenError::Inspect(error) | RegularOpenError::Open(error)) => {
+            return Err(ReadError::Io(error));
+        }
     };
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| ReadError::Io)?;
+        .map_err(ReadError::Io)?;
     if bytes.len() as u64 > limit {
         return Err(ReadError::TooLarge);
     }
