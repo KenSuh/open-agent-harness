@@ -6,7 +6,7 @@ use rustix::fs::{self as fs, AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use rustix::process::{geteuid, getuid};
 
-use super::native::{Error, Result, io_error};
+use super::native::{Error, Result, StatePolicy, io_error};
 
 pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
     match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -40,7 +40,7 @@ impl Pin {
                 native_error(err)
             }
         })?;
-        validate(&named, kind)?;
+        validate(&named, kind, StatePolicy::Private)?;
         if named.st_dev != fs::fstat(parent).map_err(native_error)?.st_dev {
             return Err(Error::Refused);
         }
@@ -84,19 +84,25 @@ fn same(a: &Stat, b: &Stat) -> bool {
         && a.st_ctime_nsec == b.st_ctime_nsec
 }
 
-pub(super) fn check_root(root: &File) -> Result<()> {
+pub(super) fn check_root(root: &File, policy: StatePolicy) -> Result<()> {
     if getuid() != geteuid() {
         return Err(Error::Refused);
     }
     let stat = fs::fstat(root).map_err(native_error)?;
-    validate(&stat, FileType::Directory)?;
+    validate(&stat, FileType::Directory, policy)?;
     no_acl(root, &stat)
 }
 
-fn validate(stat: &Stat, kind: FileType) -> Result<()> {
+fn validate(stat: &Stat, kind: FileType, policy: StatePolicy) -> Result<()> {
     let mode = Mode::from_raw_mode(stat.st_mode);
     let compatible = match kind {
-        FileType::Directory => mode == Mode::RWXU,
+        FileType::Directory => match policy {
+            StatePolicy::Private => mode == Mode::RWXU,
+            #[cfg(target_os = "macos")]
+            StatePolicy::OwnedAncestor => {
+                mode.contains(Mode::RUSR | Mode::XUSR) && Mode::from_raw_mode(0o755).contains(mode)
+            }
+        },
         // Released atomic JSON writes use 0666 minus umask inside the private directory.
         FileType::RegularFile => {
             stat.st_nlink == 1

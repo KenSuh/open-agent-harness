@@ -26,6 +26,7 @@ use super::{Error, Result};
 #[derive(Clone, Copy)]
 pub(super) enum Policy {
     Ancestor { volume_root: bool },
+    OwnedAncestor,
     Root,
     Child,
     // Python's mkdtemp can add SYSTEM and Administrators to the generation and its children.
@@ -169,6 +170,11 @@ unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
     // SAFETY: the caller holds a live ACL checked by IsValidAcl.
     let header = unsafe { acl.read_unaligned() };
     let end = acl.addr() + usize::from(header.AclSize);
+    let ancestor = match policy {
+        Policy::Ancestor { volume_root } => Some(volume_root),
+        Policy::OwnedAncestor => Some(false),
+        _ => None,
+    };
     let mut granted = false;
     for index in 0..header.AceCount {
         let mut ace = null_mut();
@@ -201,7 +207,7 @@ unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
             }
             if EqualSid(owner, sid) != 0 || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 {
                 granted |= u32::from(entry.AceFlags) & INHERIT_ONLY_ACE == 0;
-            } else if let Policy::Ancestor { volume_root } = policy {
+            } else if let Some(volume_root) = ancestor {
                 let mask = (&raw const (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask).read_unaligned();
                 if u32::from(entry.AceFlags) & INHERIT_ONLY_ACE == 0
                     && !ancestor_grant(sid, mask, volume_root)
@@ -216,7 +222,7 @@ unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
             }
         }
     }
-    granted || matches!(policy, Policy::Ancestor { .. })
+    granted || ancestor.is_some()
 }
 
 unsafe fn checked_sid(sid: PSID, end: usize) -> bool {

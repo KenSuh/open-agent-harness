@@ -72,8 +72,16 @@ mod native {
         pub manifest: Vec<u8>,
     }
 
+    #[derive(Clone, Copy)]
+    pub(super) enum StatePolicy {
+        Private,
+        #[cfg(any(target_os = "macos", windows))]
+        OwnedAncestor,
+    }
+
     pub(crate) struct Acquisition<'a> {
         root: &'a File,
+        state_policy: StatePolicy,
         indexes: Pin,
         index_id: &'a str,
         index: Pin,
@@ -89,9 +97,26 @@ mod native {
         manifest: Record,
     }
 
+    #[allow(dead_code, reason = "Retained for callers with a private state handle")]
     pub(crate) fn acquire<'a>(
         trusted_state: &'a File,
         index_id: &'a str,
+    ) -> Result<Acquisition<'a>> {
+        acquire_with_policy(trusted_state, index_id, StatePolicy::Private)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn acquire_from_owned_state<'a>(
+        state: &'a File,
+        index_id: &'a str,
+    ) -> Result<Acquisition<'a>> {
+        acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor)
+    }
+
+    fn acquire_with_policy<'a>(
+        trusted_state: &'a File,
+        index_id: &'a str,
+        state_policy: StatePolicy,
     ) -> Result<Acquisition<'a>> {
         if index_id.len() != 16
             || !index_id
@@ -100,7 +125,7 @@ mod native {
         {
             return Err(Error::Refused);
         }
-        check_root(trusted_state)?;
+        check_root(trusted_state, state_policy)?;
         let indexes = Pin::directory(trusted_state, "wiki-index")?;
         let index = Pin::directory(&indexes.file, index_id)?;
         let current = Record::optional(&index.file, "current.json")?;
@@ -111,6 +136,7 @@ mod native {
             .transpose()?;
         Ok(Acquisition {
             root: trusted_state,
+            state_policy,
             indexes,
             index_id,
             index,
@@ -159,7 +185,7 @@ mod native {
 
     impl Acquisition<'_> {
         pub(crate) fn handoff(self) -> Result<State> {
-            check_root(self.root)?;
+            check_root(self.root, self.state_policy)?;
             self.indexes.check(self.root, "wiki-index")?;
             self.index.check(&self.indexes.file, self.index_id)?;
             let generation = self

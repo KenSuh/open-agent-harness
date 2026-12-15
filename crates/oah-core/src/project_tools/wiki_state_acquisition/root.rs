@@ -10,7 +10,7 @@ use crate::paths::{self, ProjectKind};
 
 use super::wiki_active_generation::select_records;
 pub use super::wiki_state_acquisition::{Error, Generation, State};
-use super::wiki_state_acquisition::{RECORD_LIMIT, acquire};
+use super::wiki_state_acquisition::{RECORD_LIMIT, acquire_from_owned_state};
 use super::wiki_state_decode::decode_state_record;
 
 type Record = serde_json::Map<String, serde_json::Value>;
@@ -78,7 +78,8 @@ pub fn read(session: &Session, project_id: &str) -> Result<State, Error> {
     if !root.is_absolute() || root.components().any(|c| c == Component::ParentDir) {
         return Err(Error::Refused);
     }
-    let result = open_state(&root).and_then(|state| acquire(&state, &selected_id)?.handoff());
+    let result = open_state(&root)
+        .and_then(|state| acquire_from_owned_state(&state, &selected_id)?.handoff());
     check_selection()?;
     result
 }

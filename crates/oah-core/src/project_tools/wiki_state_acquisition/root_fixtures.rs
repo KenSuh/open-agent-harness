@@ -290,6 +290,44 @@ fn aliases_above_and_at_state_cannot_supply_an_existing_index() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn ordinary_state_can_read_a_private_legacy_cache_without_writing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Desktop::new(None);
+    f.populate();
+    fs::set_permissions(&f.home, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o755)).unwrap();
+    let root = platform::directory(&f.state);
+    f.unchanged(|| {
+        assert_eq!(
+            super::acquire(&root, &f.id).err(),
+            Some(super::Error::Refused)
+        );
+        let saved = f.read().unwrap();
+        assert_eq!(saved.current.as_deref(), Some(CURRENT));
+        assert_eq!(saved.pending.as_deref(), Some(PENDING));
+        let held = saved.generation.unwrap();
+        assert_eq!(held.manifest, b"manifest bytes");
+        platform::assert_directory(&held.directory, &f.index.join(GENERATION));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn handoff_rechecks_permissions_on_owned_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Desktop::new(None);
+    f.populate();
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o755)).unwrap();
+    let root = platform::directory(&f.state);
+    let held = crate::wiki_state_acquisition::acquire_from_owned_state(&root, &f.id).unwrap();
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o775)).unwrap();
+    assert_eq!(held.handoff().err(), Some(super::Error::Refused));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn ordinary_state_and_writable_ancestors_stay_unmodified() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -297,9 +335,9 @@ fn ordinary_state_and_writable_ancestors_stay_unmodified() {
     fs::create_dir_all(&f.state).unwrap();
     populate_index(&f.index);
     for (home, state, refused) in [
-        (0o755, 0o755, true),
+        (0o755, 0o775, true),
         (0o755, 0o700, false),
-        (0o775, 0o700, true),
+        (0o775, 0o755, true),
     ] {
         fs::set_permissions(&f.home, fs::Permissions::from_mode(home)).unwrap();
         fs::set_permissions(&f.state, fs::Permissions::from_mode(state)).unwrap();
@@ -311,4 +349,7 @@ fn ordinary_state_and_writable_ancestors_stay_unmodified() {
             }
         });
     }
+    fs::set_permissions(&f.home, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(f.index.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+    f.unchanged(|| assert_eq!(f.read().err(), Some(Error::Refused)));
 }

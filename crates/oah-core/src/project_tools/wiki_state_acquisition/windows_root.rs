@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
 };
 
-use super::{Error, Policy, Result, Stamp, check_root, open, private};
+use super::{Error, Policy, Result, Stamp, StatePolicy, check_root, open, private};
 
 // On pinned local drives, Python realpath preserves the input prefix while
 // Desktop canonicalization chooses the prefix by length.
@@ -69,7 +69,7 @@ pub(crate) fn open_state(path: &Path) -> Result<File> {
             return Err(Error::Refused);
         }
         if parts.peek().is_none() {
-            check_root(&child)?;
+            check_root(&child, StatePolicy::OwnedAncestor)?;
             return Ok(child);
         }
         private(&child, Policy::Ancestor { volume_root: false })?;

@@ -74,7 +74,7 @@ fn open_location(raw: &Path) -> Result<Location, FsxError> {
 
 /// Unlike the OS temporary location, an environment-selected path may not resolve
 /// through a link. Check the filesystem of every opened directory, including
-/// nested mounts. The reader separately enforces owner-only access on the last one.
+/// nested mounts. The reader separately verifies current-user ownership of state.
 #[cfg(target_os = "macos")]
 pub(crate) fn open_state_directory(path: &Path) -> Result<File, FsxError> {
     if !path.is_absolute() || rustix::process::getuid() != rustix::process::geteuid() {

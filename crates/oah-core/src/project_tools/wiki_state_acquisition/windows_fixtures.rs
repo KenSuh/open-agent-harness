@@ -293,23 +293,52 @@ fn root_owner_pair(user: &str, dacl: &str) {
 }
 
 #[test]
-fn inherited_state_and_a_writable_parent_are_refused_without_acl_changes() {
+fn inherited_user_state_observes_absence_and_reads_a_private_legacy_cache() {
     use oah_core::project_tools::wiki_state::Error as ReadError;
-    for inherited in [true, false] {
+    let f = Desktop::new(Some("absolute"));
+    let user = ProcessContext::read().unwrap().user_sid;
+    create_directory(
+        &f.home,
+        &format!("O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+    );
+    create_directory(&f.state, &user_sddl(""));
+    f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::Missing)));
+
+    populate_index(&f.index);
+    let root = directory(&f.state);
+    f.unchanged(|| {
+        assert_eq!(acquire(&root, &f.id).err(), Some(Error::Refused));
+        let saved = f.read().unwrap();
+        assert_eq!(saved.current.as_deref(), Some(CURRENT));
+        assert_eq!(saved.pending.as_deref(), Some(PENDING));
+        let held = saved.generation.unwrap();
+        assert_eq!(held.manifest, b"manifest bytes");
+        assert_directory(&held.directory, &f.index.join(GENERATION));
+    });
+    f.unchanged(|| {
+        let held = crate::wiki_state_acquisition::acquire_from_owned_state(&root, &f.id).unwrap();
+        assert!(fs::rename(f.index.parent().unwrap(), f.scratch.join("moved")).is_err());
+        assert_eq!(held.handoff().unwrap().current.as_deref(), Some(CURRENT));
+    });
+}
+
+#[test]
+fn desktop_refuses_foreign_writes_to_home_or_state_without_changing_acls() {
+    use oah_core::project_tools::wiki_state::Error as ReadError;
+    let private_dacl = "D:P(A;OICI;FA;;;OW)";
+    let writable_dacl = "D:P(A;OICI;FA;;;OW)(A;;FW;;;WD)";
+    for (home_dacl, state_dacl) in [(writable_dacl, private_dacl), (private_dacl, writable_dacl)] {
         let f = Desktop::new(Some("absolute"));
-        if inherited {
-            private(&f.home);
-            create_directory(&f.state, &user_sddl(""));
-        } else {
-            create_directory(&f.home, &user_sddl("D:P(A;OICI;FA;;;OW)(A;;FW;;;WD)"));
-            private(&f.state);
-        }
+        create_directory(&f.home, &user_sddl(home_dacl));
+        create_directory(&f.state, &user_sddl(state_dacl));
         populate_index(&f.index);
-        if !inherited {
-            let root = directory(&f.state);
-            assert!(acquire(&root, &f.id).unwrap().handoff().is_ok());
-        }
-        f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::Refused)));
+        f.unchanged(|| {
+            if state_dacl == private_dacl {
+                let root = directory(&f.state);
+                assert!(acquire(&root, &f.id).unwrap().handoff().is_ok());
+            }
+            assert_eq!(f.read().err(), Some(ReadError::Refused));
+        });
     }
 }
 
