@@ -85,7 +85,12 @@ fn sources_reads_run_with_an_unavailable_python_and_preserve_state() {
     assert_eq!(sources.read_dir().unwrap().count(), 1);
     assert!(!dir.join("oah-home").exists());
 
-    let compatibility = native(&["sources", "register", "--help"]);
+    for action in ["register", "remove"] {
+        let help = native(&["sources", action, "--help"]);
+        assert!(help.status.success());
+        assert!(String::from_utf8_lossy(&help.stdout).contains(action));
+    }
+    let compatibility = native(&["sources", "check", "--help"]);
     assert_eq!(compatibility.status.code(), Some(69));
     assert!(
         compatibility

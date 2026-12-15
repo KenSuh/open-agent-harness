@@ -1,18 +1,23 @@
-use std::collections::BTreeMap;
+mod register;
+
 use std::sync::LazyLock;
 
-use caseless::Caseless;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
-use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_normalization::UnicodeNormalization;
 
-use crate::review::json::{canonical, sha256_hex};
+use crate::review::{
+    identity::portable_paths,
+    json::{canonical, sha256_hex},
+};
+
+pub use register::RegistrationInput;
 
 const POLICY: &str = "source-verification-v1";
 const SELECTION: &str = "release-selection-v2";
+const MAX_PATHS: usize = 16;
+const MAX_FOR: usize = 16;
 const OUTCOMES: &[&str] = &["unchanged", "changed", "unverified", "blocked", "failed"];
 const PROBLEMS: &[&str] = &[
     "tag-moved",
@@ -58,9 +63,9 @@ pub struct SourceSpec {
     verification: Verification,
     pub id: String,
     #[serde(rename = "for")]
-    designs: Vec<String>,
+    pub(super) designs: Vec<String>,
     pub registration: String,
-    registered_at: String,
+    pub(super) registered_at: String,
     pub spec_digest: String,
 }
 
@@ -97,11 +102,10 @@ impl SourceSpec {
         let registration = entry["registration"].as_str().filter(|s| hex(s, 32))?;
         timestamp(&entry["registered_at"])?;
         let registered_at = entry["registered_at"].as_str()?;
-        let value = serde_json::to_value(&verification).ok()?;
-        let spec_digest = format!("sha256:{}", sha256_hex(canonical(&value).as_bytes()));
+        let spec_digest = verification.digest();
         let mut designs = sequence(&entry["for"])?;
         if entry["spec_digest"] != spec_digest
-            || designs.len() > 16
+            || designs.len() > MAX_FOR
             || designs.iter().any(|item| {
                 !item
                     .split_once('/')
@@ -140,6 +144,11 @@ struct Verification {
 }
 
 impl Verification {
+    fn digest(&self) -> String {
+        let value = serde_json::to_value(self).expect("serializable source verification");
+        format!("sha256:{}", sha256_hex(canonical(&value).as_bytes()))
+    }
+
     fn parse(entry: &Value) -> Option<Self> {
         let locator = entry["locator"].as_str()?;
         let (host, path) = locator.strip_prefix("https://")?.split_once('/')?;
@@ -172,13 +181,8 @@ impl Verification {
         if !(channel == "stable" || release && channel == "prerelease") {
             return None;
         }
-        static TAG: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\A(?:[A-Za-z0-9._@][A-Za-z0-9._/@-]{0,63})?\z").unwrap());
         let tag_prefix = default_text(&entry["tag_prefix"], "")?;
-        if !TAG.is_match(tag_prefix)
-            || tag_prefix.contains("..")
-            || (!release && !tag_prefix.is_empty())
-        {
+        if !valid_tag_prefix(tag_prefix) || (!release && !tag_prefix.is_empty()) {
             return None;
         }
         let order = default_text(&entry["release_order"], if release { "auto" } else { "" })?;
@@ -189,7 +193,10 @@ impl Verification {
         }
         let reference = reference(track, &entry["ref"])?;
         let mut paths = sequence(&entry["paths"])?;
-        if paths.len() > 16 || !portable_paths(&paths) {
+        if paths.len() > MAX_PATHS
+            || paths.iter().any(|path| !valid_path_syntax(path))
+            || portable_paths(&paths).is_err()
+        {
             return None;
         }
         paths.sort();
@@ -200,7 +207,8 @@ impl Verification {
             if !matches!(
                 path.rsplit('/').next(),
                 Some("Cargo.toml" | "package.json" | "pyproject.toml")
-            ) || !portable_paths(std::slice::from_ref(&path))
+            ) || !valid_path_syntax(&path)
+                || portable_paths(std::slice::from_ref(&path)).is_err()
             {
                 return None;
             }
@@ -226,16 +234,11 @@ impl Verification {
 }
 
 fn valid_locator(provider: &str, host: &str, path: &str) -> bool {
-    static GITHUB: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A[a-z0-9][a-z0-9-]{0,38}/[a-z0-9._-]{1,100}\z").unwrap());
     static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\z").unwrap()
     });
     if provider == "github" {
-        host == "github.com"
-            && GITHUB.is_match(path)
-            && !matches!(path.split_once('/').map(|(_, repo)| repo), Some("." | ".."))
-            && !path.ends_with(".git")
+        host == "github.com" && valid_github_path(path) && !path.ends_with(".git")
     } else {
         host.len() <= 253
             && HOST.is_match(host)
@@ -244,6 +247,12 @@ fn valid_locator(provider: &str, host: &str, path: &str) -> bool {
                 .bytes()
                 .all(|b| (b'!'..=b'~').contains(&b) && b != b'?' && b != b'#')
     }
+}
+
+fn valid_github_path(path: &str) -> bool {
+    static GITHUB: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[a-z0-9][a-z0-9-]{0,38}/[a-z0-9._-]{1,100}\z").unwrap());
+    GITHUB.is_match(path) && !matches!(path.split_once('/').map(|(_, repo)| repo), Some("." | ".."))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -280,56 +289,34 @@ fn device(name: &str) -> bool {
         )
 }
 
-fn portable_paths(paths: &[String]) -> bool {
-    let mut seen = BTreeMap::new();
-    for path in paths {
-        if path.chars().count() > 300
-            || path.starts_with('-')
-            || path
-                .chars()
-                .any(|c| c.is_ascii_control() || "\\[]:*?\"<>|".contains(c))
-        {
-            return false;
-        }
-        let mut normalized_path = String::new();
-        let mut end = 0;
-        for part in path.split('/') {
-            if end != 0 {
-                normalized_path.push('/');
-                end += 1;
-            }
-            end += part.len();
-            let normalized: String = part.nfkc().default_case_fold().collect();
-            let stem = normalized.split('.').next().unwrap().trim_end_matches(' ');
-            if normalized.is_empty()
-                || normalized == ".git"
-                || normalized.ends_with(['.', ' '])
-                || device(stem)
-                || normalized.chars().any(|c| {
-                    c.is_ascii_control()
-                        || "<>:\"/\\|?*\u{fffd}".contains(c)
-                        || get_general_category(c) == GeneralCategory::Format
-                })
-            {
-                return false;
-            }
-            normalized_path.push_str(&normalized);
-            let spelling = &path[..end];
-            let leaf = end == path.len();
-            if let Some((previous, previous_leaf)) =
-                seen.insert(normalized_path.clone(), (spelling, leaf))
-                && (previous != spelling || previous_leaf || leaf)
-            {
-                return false;
-            }
-        }
-    }
-    true
+fn valid_path_syntax(path: &str) -> bool {
+    !path.is_empty()
+        && path.chars().count() <= 300
+        && !path.starts_with(['/', '-'])
+        && !path.ends_with('/')
+        && !path.contains("//")
+        && !path
+            .chars()
+            .any(|c| c.is_ascii_control() || "\\[]:*?\"<>|".contains(c))
+}
+
+fn valid_tag_prefix(prefix: &str) -> bool {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A(?:[A-Za-z0-9._@][A-Za-z0-9._/@-]{0,63})?\z").unwrap());
+    TAG.is_match(prefix) && !prefix.contains("..")
+}
+
+fn valid_branch(name: &str) -> bool {
+    static BRANCH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9._][A-Za-z0-9._/-]{0,99}\z").unwrap());
+    BRANCH.is_match(name)
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.ends_with('/')
+        && !name.ends_with(".lock")
 }
 
 fn reference(track: &str, value: &Value) -> Option<String> {
-    static BRANCH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9._][A-Za-z0-9._/-]{0,99}\z").unwrap());
     let short = if value.is_null() || value == "" {
         None
     } else {
@@ -345,15 +332,7 @@ fn reference(track: &str, value: &Value) -> Option<String> {
     }
     match short {
         None | Some("" | "HEAD") => Some("HEAD".into()),
-        Some(name)
-            if BRANCH.is_match(name)
-                && !name.contains("..")
-                && !name.contains("//")
-                && !name.ends_with('/')
-                && !name.ends_with(".lock") =>
-        {
-            Some(format!("refs/heads/{name}"))
-        }
+        Some(name) if valid_branch(name) => Some(format!("refs/heads/{name}")),
         _ => None,
     }
 }

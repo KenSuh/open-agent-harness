@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::io::{self, Read};
@@ -5,15 +6,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::fsx::{RegularOpenError, open_regular};
+use crate::Coded;
+use crate::fsx::{LockOptions, RegularOpenError, open_regular, write_atomic};
 use crate::intent::io_description;
-use crate::lease_document::source_decode_reason;
+use crate::lease_document::{StateLock, source_decode_reason};
 use crate::review::json::sha256_hex;
 
 use super::model::hex_digest;
 
 const LIMIT: usize = 1 << 20;
 const BLOB_LIMIT: usize = 8 << 20;
+const LOCK: &str = "sources.lock";
 
 pub(super) enum StateError {
     Corrupt(String),
@@ -50,7 +53,7 @@ impl State {
         }
     }
 
-    fn read(&self, rel: &str, limit: usize) -> Result<Option<Vec<u8>>, StateError> {
+    fn path(&self, rel: &str) -> Result<PathBuf, StateError> {
         let mut path = self.root.clone();
         if is_link(&self.cwd, &path)? {
             return Err(StateError::bad("sources", "is a symbolic link"));
@@ -61,6 +64,11 @@ impl State {
                 return Err(StateError::bad(rel, "is or passes through a symbolic link"));
             }
         }
+        Ok(path)
+    }
+
+    pub(super) fn read(&self, rel: &str, limit: usize) -> Result<Option<Vec<u8>>, StateError> {
+        let path = self.path(rel)?;
         let (file, meta) = match open_regular(&self.cwd.join(&path)) {
             Ok(opened) => opened,
             Err(RegularOpenError::Open(error) | RegularOpenError::Inspect(error)) => {
@@ -99,6 +107,59 @@ impl State {
             .map(|bytes| decode(&bytes, rel))
             .transpose()
             .map(|value| value.filter(|value| !value.is_null()))
+    }
+
+    pub(super) fn lock(&self) -> Result<StateLock, StateError> {
+        let path = self.path(LOCK)?;
+        let root = self.cwd.join(&self.root);
+        fs::create_dir_all(&root).map_err(|error| io_error(&error, Some(&self.root)))?;
+        StateLock::acquire_named(&root, OsStr::new(LOCK), LockOptions::default()).map_err(|error| {
+            if error.code() == "OAH_STATE_LOCK_TIMEOUT" {
+                StateError::Io(format!(
+                    "OAH_STATE_LOCK_TIMEOUT: another oah command holds {}; waited 10s",
+                    path.display()
+                ))
+            } else {
+                StateError::Io(format!(
+                    "OAH_SOURCES_IO: {}. Check permissions and free disk space, then retry.",
+                    error.message()
+                ))
+            }
+        })
+    }
+
+    pub(super) fn write_registry(&self, lock: &StateLock, data: &[u8]) -> Result<(), StateError> {
+        let rel = "registry.json";
+        let path = self.path(rel)?;
+        lock.verify_named(&self.cwd.join(&self.root), OsStr::new(LOCK))
+            .map_err(|error| io_error(&error, Some(&path)))?;
+        write_atomic(&self.cwd.join(&path), data).map_err(|error| {
+            let detail = error.io_error().map_or_else(
+                || error.detail().to_owned(),
+                |error| io_description(error, Some(&path)),
+            );
+            StateError::Io(format!(
+                "OAH_STATE_IO: cannot access {}: {detail}. Check permissions and free disk space, then retry.",
+                path.display()
+            ))
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn retire_head(&self, id: &str) -> Result<(), StateError> {
+        let rel = format!("heads/{id}.json");
+        let Some(bytes) = self.read(&rel, 256 * 1024)? else {
+            return Ok(());
+        };
+        let token = sha256_hex(&bytes);
+        let source = self.path(&rel)?;
+        let target = self.path(&format!("heads/removed/{id}.{}.json", &token[..16]))?;
+        let parent = target.parent().expect("removed heads directory");
+        fs::create_dir_all(self.cwd.join(parent))
+            .map_err(|error| io_error(&error, Some(parent)))?;
+        let source_path = self.cwd.join(&source);
+        let target_path = self.cwd.join(&target);
+        fs::rename(source_path, target_path).map_err(|error| io_error(&error, Some(&source)))
     }
 
     pub(super) fn record(
@@ -166,7 +227,7 @@ fn is_reparse(metadata: &Metadata) -> bool {
     }
 }
 
-fn decode(bytes: &[u8], rel: &str) -> Result<Value, StateError> {
+pub(super) fn decode(bytes: &[u8], rel: &str) -> Result<Value, StateError> {
     let text = std::str::from_utf8(bytes).map_err(|_| StateError::bad(rel, "is not UTF-8"))?;
     let invalid = |reason: &str| {
         StateError::bad(

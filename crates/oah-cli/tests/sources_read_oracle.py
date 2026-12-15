@@ -305,7 +305,7 @@ def replay(root, source_repo, native):
         finally:
             registry.chmod(0o600)
 
-    delegated = run([native, "sources", "register", "--help"], repo, native_env)
+    delegated = run([native, "sources", "check", "--help"], repo, native_env)
     assert delegated[0] == 69 and b"OAH_SOURCE_PYTHON_INVALID" in delegated[2], delegated
     assert b"sources" in checked([native, "--help"], repo, env)
     for name in cases:
