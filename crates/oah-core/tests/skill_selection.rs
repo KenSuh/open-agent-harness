@@ -634,6 +634,8 @@ fn folder_selection_limits_replay() {
     let repo = base.join("repo");
     for path in [
         "bound/a-first",
+        "bound/a-first/a-tsx",
+        "bound/a-first/z-unknown",
         "bound/z-later",
         "visible/.hidden",
         "visible/node_modules",
@@ -642,9 +644,10 @@ fn folder_selection_limits_replay() {
         fs::create_dir_all(repo.join(path)).unwrap();
     }
     fs::write(repo.join("bound/z-later/late.rs"), b"").unwrap();
-    fs::write(repo.join("bound/a-first/Early.TSX"), b"").unwrap();
+    fs::write(repo.join("bound/a-first/a-tsx/Early.TSX"), b"").unwrap();
     for index in 0..9_999 {
-        fs::File::create(repo.join(format!("bound/a-first/{index:04}.unknown"))).unwrap();
+        fs::File::create(repo.join(format!("bound/a-first/z-unknown/{index:04}.unknown")))
+            .unwrap();
     }
     for path in [
         "visible/one.x",
