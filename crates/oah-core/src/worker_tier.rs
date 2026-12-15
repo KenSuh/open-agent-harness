@@ -114,7 +114,7 @@ fn risk_reason(path: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let label = if parts.len() >= 3 && parts[0] == ".github" && parts[1] == "workflows" {
+    let label = if parts.len() >= 2 && parts[0] == ".github" && parts[1] == "workflows" {
         Some("workflow")
     } else if parts[..parts.len().saturating_sub(1)].contains(&"migrations")
         || parts.last() == Some(&"migrations")
@@ -123,21 +123,24 @@ fn risk_reason(path: &str) -> Option<String> {
     } else if parts.last().is_some_and(|part| part.ends_with(".sql")) {
         Some("SQL")
     } else {
-        let mut hits = Vec::new();
+        let mut first_hit = None;
         for part in &parts {
             let tokens: Vec<_> = part
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
                 .filter(|token| !token.is_empty())
                 .collect();
-            hits.extend(
-                RISK_TOKENS
-                    .iter()
-                    .copied()
-                    .filter(|token| tokens.contains(token)),
-            );
+            let mut hits: Vec<_> = RISK_TOKENS
+                .iter()
+                .copied()
+                .filter(|token| tokens.contains(token))
+                .collect();
+            hits.sort_unstable();
+            if let Some(hit) = hits.first() {
+                first_hit = Some(*hit);
+                break;
+            }
         }
-        hits.sort_unstable();
-        hits.first().copied()
+        first_hit
     }?;
     Some(format!("risk path {path} ({label})"))
 }

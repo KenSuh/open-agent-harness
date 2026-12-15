@@ -68,6 +68,19 @@ fn scores_stage_scope_risk_and_overrides_with_ordered_reasons() {
         error.to_string(),
         "OAH_STAGE_UNKNOWN: stage 'deploy' is not known; use one of: initial, review, correction"
     );
+    for (path, category) in [
+        (".github/workflows", "workflow"),
+        ("security/auth.rs", "security"),
+        ("security-auth/payment.rs", "auth"),
+    ] {
+        let scored = score_axes("initial", None, &[path], &[]).unwrap();
+        assert!(
+            scored
+                .reasons
+                .iter()
+                .any(|reason| reason == &format!("risk path {path} ({category})"))
+        );
+    }
 }
 
 const AXES_ORACLE: &str = r#"
@@ -131,6 +144,12 @@ fn matches_synthetic_score_axes_fixture_against_released_python() {
         (
             "initial".into(),
             None,
+            vec![".github/workflows".into()],
+            vec![],
+        ),
+        (
+            "initial".into(),
+            None,
             vec![r".github\workflows\ci.yml".into()],
             vec![],
         ),
@@ -138,6 +157,18 @@ fn matches_synthetic_score_axes_fixture_against_released_python() {
             "initial".into(),
             None,
             vec!["src/security-auth-billing.rs".into()],
+            vec![],
+        ),
+        (
+            "initial".into(),
+            None,
+            vec!["security/auth.rs".into()],
+            vec![],
+        ),
+        (
+            "initial".into(),
+            None,
+            vec!["security-auth/payment.rs".into()],
             vec![],
         ),
         (
