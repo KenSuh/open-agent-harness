@@ -29,9 +29,8 @@ impl std::error::Error for LeaseExpiryError {}
 /// to microseconds. A `24:00` clock rolls over to the next date. The resulting local date must be
 /// in years 1 through 9999. Subtracting the offset may take the instant beyond that range.
 ///
-/// The document reader still accepts certain clock and offset suffixes that Python ignores.
-/// Comparison returns an error for those suffixes, such as `12:00:01x` or text after a NUL in an
-/// offset fraction.
+/// The clock may end with a single ignored byte or with ignored bytes after six fractional digits.
+/// An offset may end with a lone NUL or a NUL and suffix after six fractional digits.
 pub fn lease_expired(expires_at: &[u8], comparison_time: &[u8]) -> Result<bool, LeaseExpiryError> {
     let expiry = parse(expires_at, ParseMode::Compare).ok_or(LeaseExpiryError::ExpiryTimestamp)?;
     let now =
@@ -76,16 +75,17 @@ fn instant(text: &[u8], mode: ParseMode) -> Option<i64> {
     };
     let separator_end = date_end + separator_width;
     let separator = text.get(date_end..separator_end)?;
-    if mode == ParseMode::Compare
-        && std::str::from_utf8(separator).is_err()
-        && !matches!(separator, [0xed, 0xa0..=0xbf, 0x80..=0xbf])
-    {
-        return None;
-    }
     let time = &text[separator_end..];
+    if mode == ParseMode::Compare {
+        let valid_separator = std::str::from_utf8(separator).is_ok()
+            || matches!(separator, [0xed, 0xa0..=0xbf, 0x80..=0xbf]);
+        if !valid_separator || std::str::from_utf8(time).is_err() {
+            return None;
+        }
+    }
     let offset_at = time.iter().position(|byte| matches!(byte, b'+' | b'-'))?;
-    let clock = parse_time(&time[..offset_at], true, mode)?;
-    let offset = parse_time(&time[offset_at + 1..], false, mode)?;
+    let clock = parse_time(&time[..offset_at], true)?;
+    let offset = parse_time(&time[offset_at + 1..], false)?;
     let midnight =
         clock.hour == 24 && clock.minute == 0 && clock.second == 0 && clock.microsecond == 0;
     if offset.seconds() >= SECONDS_PER_DAY
@@ -197,7 +197,7 @@ impl Time {
     }
 }
 
-fn parse_time(mut text: &[u8], clock: bool, mode: ParseMode) -> Option<Time> {
+fn parse_time(mut text: &[u8], clock: bool) -> Option<Time> {
     let mut components = [0; 3];
     let mut colons = false;
     let mut microsecond = 0;
@@ -207,12 +207,7 @@ fn parse_time(mut text: &[u8], clock: bool, mode: ParseMode) -> Option<Time> {
         match text {
             [] => break,
             // CPython treats a single byte at the end of the clock as a separator.
-            [last] if clock || *last == 0 => {
-                if mode == ParseMode::Compare && !(index == 2 && matches!(last, b'.' | b',')) {
-                    return None;
-                }
-                break;
-            }
+            [last] if clock || *last == 0 => break,
             [_] => return None,
             [_, ..] if index == 2 => {
                 let fraction = match text {
@@ -221,9 +216,11 @@ fn parse_time(mut text: &[u8], clock: bool, mode: ParseMode) -> Option<Time> {
                     _ => return None,
                 };
                 let (micros, rest) = fraction.split_at(fraction.len().min(6));
-                let remainder = rest.iter().find(|byte| !byte.is_ascii_digit());
-                if remainder.is_some()
-                    && (mode == ParseMode::Compare || !clock && remainder != Some(&0))
+                if !clock
+                    && rest
+                        .iter()
+                        .find(|byte| !byte.is_ascii_digit())
+                        .is_some_and(|byte| *byte != 0)
                 {
                     return None;
                 }
