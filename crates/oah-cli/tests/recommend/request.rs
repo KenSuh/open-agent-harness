@@ -2,6 +2,35 @@ use super::*;
 use std::ffi::OsString;
 
 impl Fixture {
+    fn claude_fixture(&self) -> PathBuf {
+        let source = self.root.path().join("claude-fixture.rs");
+        let path = self.root.path().join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+        fs::write(
+            &source,
+            r#"fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => println!("2.1.316 (Claude Code)"),
+        Some("--help") => {
+            println!("--model MODEL use 'opus', 'sonnet', 'haiku', or 'fable'");
+            println!("--effort LEVEL (low, medium, high, xhigh, max)");
+        }
+        _ => std::process::exit(91),
+    }
+}"#,
+        )
+        .unwrap();
+        let compiled = Command::new("rustc")
+            .args([source.as_os_str(), std::ffi::OsStr::new("-o"), path.as_os_str()])
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{compiled:?}");
+        path
+    }
+
     fn git_command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut cmd = self.command(program);
         cmd.env("PATH", std::env::var_os("PATH").unwrap());
@@ -59,7 +88,11 @@ fn args(kind: &str) -> Vec<&str> {
 #[test]
 fn records_no_consent_with_exact_public_fields_and_preserves_preview() {
     let f = Fixture::repo();
-    f.configure("[rerank]\nenabled = true\nprovider = 'typesafe'\n");
+    let claude = f.claude_fixture();
+    f.configure(&format!(
+        "[engines.claude]\ncommand = [{}]\n\n[rerank]\nenabled = true\nprovider = 'typesafe'\n",
+        serde_json::to_string(claude.as_os_str().to_string_lossy().as_ref()).unwrap()
+    ));
     let mut command = args("design");
     command.extend([
         "--scope",
