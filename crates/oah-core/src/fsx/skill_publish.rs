@@ -51,6 +51,17 @@ pub enum Engine {
     Codex,
 }
 
+impl Engine {
+    pub(crate) fn skill_folder(self) -> &'static str {
+        match self {
+            Self::Claude => ".claude",
+            Self::Codex => ".agents",
+        }
+    }
+}
+
+pub(crate) type BundledPreview = Vec<String>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StarterSkillStatus {
@@ -376,6 +387,27 @@ impl UserRoot {
         self.with_home(|dir| transaction::install_starter(dir, engine, leaf, files))
     }
 
+    pub(crate) fn preview_bundled(
+        &self,
+        engines: &[Engine],
+        leaf: &SkillLeaf,
+    ) -> Result<BundledPreview, PublishError> {
+        self.with_home(|dir| transaction::preview_bundled(dir, engines, leaf))
+    }
+
+    pub(crate) fn install_bundled(
+        &self,
+        engines: &[Engine],
+        leaf: &SkillLeaf,
+        preview: &BundledPreview,
+        files: &[(&str, &[u8])],
+        installed: impl FnMut(Engine),
+    ) -> Result<(), PublishError> {
+        self.with_home(|dir| {
+            transaction::install_bundled(dir, engines, leaf, preview, files, installed)
+        })
+    }
+
     /// Returns a managed acquisition only after verifying the receipt, live object and complete inventory.
     pub fn installed(
         &self,
@@ -460,6 +492,23 @@ impl UserRoot {
         _: Engine,
         _: &SkillLeaf,
         _: &[(&str, &[u8])],
+    ) -> Result<(), PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_bundled(
+        &self,
+        _: &[Engine],
+        _: &SkillLeaf,
+    ) -> Result<BundledPreview, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn install_bundled(
+        &self,
+        _: &[Engine],
+        _: &SkillLeaf,
+        _: &BundledPreview,
+        _: &[(&str, &[u8])],
+        _: impl FnMut(Engine),
     ) -> Result<(), PublishError> {
         Err(PublishError::Unsupported)
     }

@@ -6,6 +6,7 @@ use super::super::refuse;
 #[cfg(target_vendor = "apple")]
 use super::super::{io_error, refuse};
 use crate::fsx::error::FsxError;
+#[cfg(not(target_vendor = "apple"))]
 use rustix::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +62,7 @@ pub(super) fn require_no_grants(fd: &OwnedFd, path: &Path) -> Result<(), FsxErro
 
 /// Refuses an access control list with any entry that allows something; entries that only deny are harmless.
 #[cfg(target_vendor = "apple")]
-pub(super) fn require_no_grants(fd: &OwnedFd, path: &Path) -> Result<(), FsxError> {
+pub(super) fn require_no_grants(fd: &impl rustix::fd::AsFd, path: &Path) -> Result<(), FsxError> {
     use rustix::fd::AsRawFd;
     use std::ffi::{c_int, c_void};
     use std::io;
@@ -82,7 +83,7 @@ pub(super) fn require_no_grants(fd: &OwnedFd, path: &Path) -> Result<(), FsxErro
     }
 
     // SAFETY: the descriptor stays open for the call; a returned list is ours and freed below.
-    let acl = unsafe { acl_get_fd_np(fd.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    let acl = unsafe { acl_get_fd_np(fd.as_fd().as_raw_fd(), ACL_TYPE_EXTENDED) };
     if acl.is_null() {
         let error = io::Error::last_os_error();
         return match error.raw_os_error() {

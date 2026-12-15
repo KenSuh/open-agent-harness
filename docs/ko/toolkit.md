@@ -32,6 +32,17 @@
 | `oah skills plan` | 작업의 다음 발주가 어떤 스킬 본문을 담을지, 아니면 왜 거절될지 보여 준다. 아무것도 쓰지 않는다. |
 
 `install` 에 `--dry-run` 을 붙이면 계획만 보여 주고 아무것도 쓰지 않는다. 거절할 때는 다음에 실행할 명령을 함께 알려 준다.
+
+macOS와 Windows의 데스크톱 CLI는 내장 시작 스킬을 이름으로 하나씩 설치할 수 있다.
+프로젝트를 열기 전에 `oah skills install tdd --target codex --global --dry-run`을 실행하면 설치 위치와
+출처 커밋이 나온다. 설치하려면 `--dry-run`을 빼고 묻는 말에 답하거나, 스크립트에서 `--yes`로 동의한다.
+`--user`도 사용자 폴더를 선택한다. 기본 대상은 `both`다. 설치 결과는 `oah skills list`에서 확인한다.
+
+내장 스킬은 `diagnosing-bugs`, `tdd`, `code-review`, `writing-for-agents`다. Git 작업 트리의
+프로젝트 설치, 전체 `mattpocock-skills` 묶음, 다른 툴킷 항목에는 소스 CLI를 사용한다. 데스크톱 CLI는
+기존 설치를 포함해 대상 경로가 이미 사용 중이면 거절한다. 소스 CLI는 재설치 시 자신이 설치한
+사용자 사본을 교체할 수 있다. 데스크톱에서의 교체는 별도 검토가 필요하다.
+
 `find`, `review`, `plan`이 설계와 워커가 받는 스킬 본문을 어떻게 잇는지는 [스킬과 능력](skills-and-capabilities.md)에서
 설명한다.
 

@@ -43,6 +43,130 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn bundled_install_refuses_out_of_scope_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, code, diagnostic) in [
+        (&["tdd", "--project"][..], 1, "OAH_SKILLS_SOURCE_REQUIRED"),
+        (&["tdd"][..], 1, "OAH_SKILLS_SOURCE_REQUIRED"),
+        (
+            &["mattpocock-skills", "--global"][..],
+            1,
+            "OAH_SKILLS_NOT_BUNDLED",
+        ),
+        (&["../tdd", "--global"][..], 1, "OAH_SKILLS_NOT_BUNDLED"),
+        (&["--global"][..], 2, "<NAME>"),
+        (&["--global", "--all"][..], 2, "--all"),
+        (&["tdd", "code-review", "--global"][..], 2, "code-review"),
+        (&["tdd", "--global", "--project"][..], 2, "--project"),
+        (
+            &["tdd", "--global", "--target", "gemini"][..],
+            2,
+            "possible values: claude, codex, both",
+        ),
+    ] {
+        let mut command = vec!["skills", "install"];
+        command.extend_from_slice(args);
+        let out = oah(dir.path(), &command);
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        assert!(
+            text(&out.stderr).contains(diagnostic),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn bundled_install_runs_without_tools_or_project_and_preserves_existing_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let home = base.join("user");
+    let cwd = base.join("work");
+    let empty_path = base.join("empty-path");
+    for path in [&home, &cwd, &empty_path] {
+        fs::create_dir(path).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut command = vec!["skills", "install", "tdd"];
+        command.extend_from_slice(args);
+        oah_command(&home, &cwd, &command)
+            .env("PATH", &empty_path)
+            .output()
+            .unwrap()
+    };
+    let planned = run(&["--user", "--dry-run"]);
+    let claude = home.join(".claude/skills/tdd");
+    let codex = home.join(".agents/skills/tdd");
+    assert_eq!(planned.status.code(), Some(0), "{}", text(&planned.stderr));
+    let stdout = text(&planned.stdout);
+    assert!(stdout.contains(&format!("{} [claude, user]", claude.display())));
+    assert!(stdout.contains(&format!("{} [codex, user]", codex.display())));
+    assert!(stdout.ends_with("OAH_SKILLS_DRY_RUN nothing was written\n"));
+    let refused = run(&["--global", "--target", "codex"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).starts_with("OAH_SKILLS_CONSENT_REQUIRED:"));
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+
+    let installed = run(&["--global", "--target", "codex", "--yes"]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "{}",
+        text(&installed.stderr)
+    );
+    assert!(
+        text(&installed.stdout).ends_with(&format!("OAH_SKILL_INSTALLED {}\n", codex.display()))
+    );
+    for (path, content) in [
+        (
+            "SKILL.md",
+            include_bytes!("../../../skills/mattpocock-skills/engineering/tdd/SKILL.md").as_slice(),
+        ),
+        (
+            "tests.md",
+            include_bytes!("../../../skills/mattpocock-skills/engineering/tdd/tests.md").as_slice(),
+        ),
+        (
+            "mocking.md",
+            include_bytes!("../../../skills/mattpocock-skills/engineering/tdd/mocking.md")
+                .as_slice(),
+        ),
+        (
+            "agents/openai.yaml",
+            include_bytes!("../../../skills/mattpocock-skills/engineering/tdd/agents/openai.yaml")
+                .as_slice(),
+        ),
+        (
+            "LICENSE",
+            include_bytes!("../../../skills/mattpocock-skills/LICENSE").as_slice(),
+        ),
+    ] {
+        assert_eq!(fs::read(codex.join(path)).unwrap(), content);
+    }
+    let list = oah_from(&home, &cwd, &["skills", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
+    let inventory: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(inventory[0]["name"], "tdd");
+    assert_eq!(inventory[0]["scope"], "user");
+    assert_eq!(inventory[0]["engine"], "codex");
+
+    let skill = codex.join("SKILL.md");
+    fs::write(&skill, "Keep my changes\n").unwrap();
+    for flags in [&["--global", "--dry-run"][..], &["--global", "--yes"][..]] {
+        let conflict = run(flags);
+        assert_eq!(conflict.status.code(), Some(1));
+        assert!(text(&conflict.stderr).starts_with("OAH_SKILL_DESTINATION_OCCUPIED:"));
+        assert_eq!(fs::read(&skill).unwrap(), b"Keep my changes\n");
+        assert!(!claude.exists());
+    }
+    assert_eq!(fs::read_dir(&cwd).unwrap().count(), 0);
+    assert!(!home.join("oah").exists());
+}
+
+#[test]
 fn a_missing_option_or_subcommand_is_a_usage_error() {
     let home = tempfile::tempdir().expect("home");
     let executable = Path::new(OAH_BIN)

@@ -241,6 +241,25 @@ impl Drop for Private {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_user_skill_directory(
+    file: &std::fs::File,
+    path: &Path,
+) -> Result<(), FsxError> {
+    let stat =
+        rx::fstat(file).map_err(|error| io_error(path, "cannot stat the folder", error.into()))?;
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    location_rule(
+        is_folder(&stat),
+        stat.st_uid,
+        rustix::process::geteuid().as_raw(),
+        mode.intersects(Mode::WGRP | Mode::WOTH),
+        false,
+    )
+    .map_err(|why| refuse(path, why))?;
+    acl::require_no_grants(file, path)
+}
+
 fn verify_location(fd: &OwnedFd, path: &Path, user: u32) -> Result<(), FsxError> {
     let stat = fstat(fd, path)?;
     let mode = Mode::from_raw_mode(stat.st_mode);

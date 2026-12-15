@@ -75,7 +75,8 @@ pub use skill_apply::{
 };
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 pub use starter_skills::{
-    InstallStarterSkillsReq, StarterSkillGroup, install_starter_skills, starter_skills_status,
+    BUNDLED_SKILL_SOURCE, BundledSkill, BundledSkillPlan, InstallStarterSkillsReq,
+    StarterSkillGroup, install_starter_skills, starter_skills_status,
 };
 pub use trending::github_trending;
 

@@ -1,8 +1,9 @@
 use super::Ctx;
 use crate::error::{Error, UserSkillError};
-use crate::fsx::skill_publish::{Engine, SkillLeaf, StarterSkillStatus, UserRoot};
+use crate::fsx::skill_publish::{BundledPreview, Engine, SkillLeaf, StarterSkillStatus, UserRoot};
 use crate::paths;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 macro_rules! bundled_file {
     ($path:literal) => {
@@ -20,6 +21,8 @@ struct StarterSkill {
 }
 
 const LICENSE: &[u8] = bundled_file!("LICENSE");
+pub const BUNDLED_SKILL_SOURCE: &str =
+    "https://github.com/mattpocock/skills @ b2fb44151ea2afdfc7a15b5928eff495285e2dc4 (MIT)";
 const STARTER_SKILLS: &[StarterSkill] = &[
     StarterSkill {
         name: "diagnosing-bugs",
@@ -109,6 +112,90 @@ fn user_root(ctx: &Ctx<'_>) -> Result<UserRoot, UserSkillError> {
     Ok(UserRoot::open(&home)?)
 }
 
+pub struct BundledSkill(&'static StarterSkill);
+
+impl BundledSkill {
+    pub fn named(name: &str) -> Option<Self> {
+        STARTER_SKILLS
+            .iter()
+            .find(|skill| skill.name == name)
+            .map(Self)
+    }
+
+    pub fn plan(&self, ctx: &Ctx<'_>, engines: &[Engine]) -> Result<BundledSkillPlan, Error> {
+        ctx.cancel.check()?;
+        let home = paths::user_home(ctx.env).map_err(|_| UserSkillError::HomeUnverified)?;
+        let root = UserRoot::open(&home).map_err(UserSkillError::from)?;
+        let leaf = SkillLeaf::new(self.0.name).map_err(UserSkillError::from)?;
+        let preview = root
+            .preview_bundled(engines, &leaf)
+            .map_err(UserSkillError::from)?;
+        let destinations = engines
+            .iter()
+            .map(|&engine| {
+                (
+                    engine,
+                    home.join(engine.skill_folder())
+                        .join("skills")
+                        .join(self.0.name),
+                )
+            })
+            .collect();
+        Ok(BundledSkillPlan {
+            skill: self.0,
+            root,
+            leaf,
+            preview,
+            destinations,
+        })
+    }
+}
+
+pub struct BundledSkillPlan {
+    skill: &'static StarterSkill,
+    root: UserRoot,
+    leaf: SkillLeaf,
+    preview: BundledPreview,
+    destinations: Vec<(Engine, PathBuf)>,
+}
+
+impl BundledSkillPlan {
+    pub fn destinations(&self) -> &[(Engine, PathBuf)] {
+        &self.destinations
+    }
+
+    pub fn apply(
+        self,
+        ctx: &Ctx<'_>,
+        mut installed: impl FnMut(&std::path::Path),
+    ) -> Result<(), Error> {
+        ctx.cancel.check()?;
+        let engines: Vec<_> = self
+            .destinations
+            .iter()
+            .map(|(engine, _)| *engine)
+            .collect();
+        self.root
+            .install_bundled(
+                &engines,
+                &self.leaf,
+                &self.preview,
+                self.skill.files,
+                |engine| {
+                    if let Some((_, path)) = self
+                        .destinations
+                        .iter()
+                        .find(|(target, _)| *target == engine)
+                    {
+                        installed(path);
+                    }
+                },
+            )
+            .map_err(UserSkillError::from)?;
+        Ok(())
+    }
+}
+
 fn group(root: &UserRoot, engine: Engine) -> Result<StarterSkillGroup, UserSkillError> {
     let mut skills = Vec::with_capacity(STARTER_SKILLS.len());
     for skill in STARTER_SKILLS {
@@ -149,7 +236,104 @@ mod tests {
     use crate::app::Session;
     use crate::paths::Env;
     use crate::tasks::{CancelToken, NoProgress};
+    use sha1::{Digest, Sha1};
     use std::fs;
+
+    #[test]
+    fn starter_payload_matches_the_catalog_pin() {
+        let toolkit: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../src/oah/templates/toolkit/upstreams.json"
+        ))
+        .unwrap();
+        let pack = toolkit["bundled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "mattpocock-skills")
+            .unwrap();
+        let upstream: serde_json::Value =
+            serde_json::from_slice(bundled_file!("UPSTREAM.json")).unwrap();
+        for key in ["commit", "repository", "spdx", "subpath"] {
+            assert_eq!(pack[key], upstream[key], "{key}");
+        }
+        assert_ne!(pack["default"], false);
+        assert_eq!(pack["spdx"], "MIT");
+        assert_eq!(
+            BUNDLED_SKILL_SOURCE,
+            format!(
+                "{} @ {} ({})",
+                pack["repository"].as_str().unwrap(),
+                pack["commit"].as_str().unwrap(),
+                pack["spdx"].as_str().unwrap(),
+            )
+        );
+        for skill in STARTER_SKILLS {
+            let folder = pack["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .find(|path| path.rsplit('/').next() == Some(skill.name))
+                .unwrap();
+            assert!(pack["support"][folder].is_null());
+            assert!(upstream["notice_files"].as_array().unwrap().is_empty());
+            let prefix = format!("{folder}/");
+            let files = upstream["files"].as_object().unwrap();
+            assert_eq!(
+                skill.files.len(),
+                1 + files.keys().filter(|key| key.starts_with(&prefix)).count()
+            );
+            for (path, bytes) in skill.files {
+                let source = if *path == "LICENSE" {
+                    upstream["license_file"].as_str().unwrap().to_owned()
+                } else {
+                    format!("{prefix}{path}")
+                };
+                assert!(
+                    !upstream["executables"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item == &source)
+                );
+                let mut blob = Sha1::new();
+                blob.update(format!("blob {}\0", bytes.len()));
+                blob.update(bytes);
+                let oid: String = blob
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(files[&source], oid, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_plan_rejects_cancellation_and_a_changed_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let mut env = Env::new(home.clone()).unwrap();
+        env.set("HOME", &home);
+        env.set("USERPROFILE", &home);
+        let session = Session::new(env);
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let skill = BundledSkill::named("tdd").unwrap();
+        let plan = skill.plan(&ctx, &[Engine::Codex]).unwrap();
+        cancel.cancel();
+        assert!(plan.apply(&ctx, |_| panic!("published")).is_err());
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let plan = skill.plan(&ctx, &[Engine::Codex]).unwrap();
+        fs::create_dir(home.join(".agents")).unwrap();
+        let error = plan.apply(&ctx, |_| panic!("published")).unwrap_err();
+        assert_eq!(error.to_dto(ctx.env).code, "OAH_SKILL_ACQUISITION_CHANGED");
+        assert!(!home.join(".oah").exists());
+        assert!(!home.join(".agents/skills").exists());
+    }
 
     #[test]
     fn starter_install_is_engine_scoped_and_preserves_existing_skill_folders() {

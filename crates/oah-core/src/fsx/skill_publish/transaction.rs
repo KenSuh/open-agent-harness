@@ -1,8 +1,8 @@
 use super::inventory::{Payload, validate};
 use super::native::{Dir, FileAccess};
 use super::{
-    Acquisition, Engine, Fingerprint, LocalSkill, ObjectId, PublishError, PublishStatus,
-    ReviewBinding, SkillLeaf, StarterSkillStatus, os,
+    Acquisition, BundledPreview, Engine, Fingerprint, LocalSkill, ObjectId, PublishError,
+    PublishStatus, ReviewBinding, SkillLeaf, StarterSkillStatus, os,
 };
 use crate::review::identity::portable_component_key;
 use decision::Decision;
@@ -24,10 +24,7 @@ pub(super) const USER_STATE: [&str; 2] = [".oah", "user-skills-v1"];
 
 /// The folder under a root that holds an engine's native `skills` folder.
 fn engine_folder(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Claude => ".claude",
-        Engine::Codex => ".agents",
-    }
+    engine.skill_folder()
 }
 
 fn below(dir: &Dir, parts: &[&str], create: bool) -> Result<Option<Dir>> {
@@ -673,28 +670,116 @@ pub(super) fn install_starter(
         }
         let live =
             below(root, &[engine_folder(engine), "skills"], true)?.ok_or(PublishError::Changed)?;
-        state.check()?;
-        let temp = tempfile::tempdir_in(state.path())?;
-        let name = temp
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(PublishError::UnsafePath)?;
-        let staging = state.child(name)?;
-        for (path, bytes) in files {
-            let mut parts = path.split('/').collect::<Vec<_>>();
-            let file = parts.pop().ok_or(PublishError::InvalidPayload)?;
-            let dir = below(&staging, &parts, true)?.ok_or(PublishError::Changed)?;
-            dir.write_new(file, bytes)?;
-        }
-        staging.sync()?;
-        let id = staging.id().clone();
-        drop(staging);
-        match state.move_new(name, &live, &leaf.0, &id) {
+        match publish_bundled(&state, &live, leaf, files) {
             Ok(()) | Err(PublishError::Occupied) => Ok(()),
             Err(error) => Err(error),
         }
     })
+}
+
+fn verified_prefix(root: &Dir, parts: &[&str], create: bool) -> Result<(Dir, usize)> {
+    let mut dir = root.clone();
+    for (depth, part) in parts.iter().enumerate() {
+        dir.check()?;
+        os::verify_user_skill_directory(&dir)?;
+        let Some(child) = dir.directory(part, create)? else {
+            return Ok((dir, depth));
+        };
+        dir = child;
+    }
+    dir.check()?;
+    os::verify_user_skill_directory(&dir)?;
+    Ok((dir, parts.len()))
+}
+
+pub(super) fn preview_bundled(
+    root: &Dir,
+    engines: &[Engine],
+    leaf: &SkillLeaf,
+) -> Result<BundledPreview> {
+    verified_prefix(root, &USER_STATE, false)?;
+    bundled_stamps(&bundled_destinations(root, engines, leaf)?)
+}
+
+fn bundled_destinations(
+    root: &Dir,
+    engines: &[Engine],
+    leaf: &SkillLeaf,
+) -> Result<Vec<(Dir, usize)>> {
+    engines
+        .iter()
+        .map(|&engine| {
+            let parts = [engine_folder(engine), "skills"];
+            let (parent, depth) = verified_prefix(root, &parts, false)?;
+            if depth == parts.len() && parent.contains(&leaf.0)? {
+                return Err(PublishError::Occupied);
+            }
+            Ok((parent, depth))
+        })
+        .collect()
+}
+
+fn bundled_stamps(destinations: &[(Dir, usize)]) -> Result<BundledPreview> {
+    destinations
+        .iter()
+        .map(|(parent, _)| parent.stamp())
+        .collect()
+}
+
+pub(super) fn install_bundled(
+    root: &Dir,
+    engines: &[Engine],
+    leaf: &SkillLeaf,
+    preview: &BundledPreview,
+    files: &[(&str, &[u8])],
+    mut installed: impl FnMut(Engine),
+) -> Result<()> {
+    if &preview_bundled(root, engines, leaf)? != preview {
+        return Err(PublishError::Changed);
+    }
+    let (state, _) = verified_prefix(root, &USER_STATE, true)?;
+    state.with_lock(|| {
+        let destinations = bundled_destinations(root, engines, leaf)?;
+        if &bundled_stamps(&destinations)? != preview {
+            return Err(PublishError::Changed);
+        }
+        for (&engine, (mut live, depth)) in engines.iter().zip(destinations) {
+            let parts = [engine_folder(engine), "skills"];
+            for part in &parts[depth..] {
+                live = live.create_dir(part)?;
+                os::verify_user_skill_directory(&live)?;
+            }
+            publish_bundled(&state, &live, leaf, files)?;
+            installed(engine);
+        }
+        Ok(())
+    })
+}
+
+fn publish_bundled(
+    state: &Dir,
+    live: &Dir,
+    leaf: &SkillLeaf,
+    files: &[(&str, &[u8])],
+) -> Result<()> {
+    state.check()?;
+    let temp = tempfile::tempdir_in(state.path())?;
+    let name = temp
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(PublishError::UnsafePath)?;
+    let staging = state.child(name)?;
+    for (path, bytes) in files {
+        let mut parts = path.split('/').collect::<Vec<_>>();
+        let file = parts.pop().ok_or(PublishError::InvalidPayload)?;
+        let dir = below(&staging, &parts, true)?.ok_or(PublishError::Changed)?;
+        dir.write_new(file, bytes)?;
+    }
+    staging.sync()?;
+    let id = staging.id().clone();
+    drop(staging);
+    state.move_new(name, live, &leaf.0, &id)
 }
 
 fn private_state_ignored(state: &Dir) -> Result<bool> {

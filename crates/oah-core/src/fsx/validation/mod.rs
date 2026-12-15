@@ -55,10 +55,14 @@ mod windows_rules;
 
 #[cfg(unix)]
 use unix as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;
 #[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
+#[cfg(windows)]
+pub(crate) use windows::verify_user_skill_directory;
 
 /// How many fresh names are tried when a private folder name is already taken.
 const NAME_ATTEMPTS: usize = 16;
