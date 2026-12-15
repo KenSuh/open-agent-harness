@@ -1,0 +1,306 @@
+mod destination;
+mod identity;
+mod policy;
+mod record;
+
+use self::destination::{Binding, Settings};
+use self::identity::Project;
+use self::policy::{POLICIES, Policy, ascii_json_digest, by_name};
+use self::record::Record;
+use super::{jev_auto, jev_device_keys::has_device_key, runner::RunnerError};
+use crate::Error;
+use crate::app::Ctx;
+use crate::dto::{
+    JevApprovalScope as Scope, JevConsent, JevDestination, JevDestinationKind, JevInput, JevResult,
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use subtle::ConstantTimeEq;
+
+pub(crate) fn device_available(ctx: &Ctx<'_>) -> bool {
+    has_device_key(ctx.env, ctx.cancel)
+}
+
+pub(crate) struct Action {
+    reply: JevResult,
+    write: Option<(PathBuf, Project, Value)>,
+}
+
+impl From<JevResult> for Action {
+    fn from(reply: JevResult) -> Self {
+        Self { reply, write: None }
+    }
+}
+
+impl Action {
+    pub(crate) fn finish(self) -> JevResult {
+        if let Some((folder, project, fields)) = self.write
+            && record::write(&folder, &project.identity, fields).is_err()
+        {
+            return JevResult::new(false, "device-state");
+        }
+        self.reply
+    }
+}
+
+pub(crate) fn run(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    input: &JevInput,
+    device_available: impl FnOnce() -> bool,
+) -> Result<Action, Error> {
+    ctx.cancel.check()?;
+    let preview;
+    let verified;
+    let selected = match input {
+        JevInput::Status => {
+            let Some(consent) = checked_consent(ctx, root)? else {
+                return Ok(refusal("internal"));
+            };
+            return Ok(consent.reply(ctx, device_available)?.into());
+        }
+        JevInput::Prepare { scopes } => {
+            let scopes = scopes.as_deref().unwrap_or(&[Scope::Impact]);
+            if scopes.is_empty()
+                || scopes.len() > POLICIES.len()
+                || scopes
+                    .iter()
+                    .enumerate()
+                    .any(|(index, scope)| scopes[..index].contains(scope))
+            {
+                return Err(RunnerError::Request.into());
+            }
+            preview = scopes
+                .iter()
+                .map(|scope| {
+                    POLICIES
+                        .iter()
+                        .find(|policy| &policy.scope == scope)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            Some(preview.as_slice())
+        }
+        JevInput::Enable { token } => {
+            if !JevInput::valid_token_handoff(token) {
+                return Err(RunnerError::Request.into());
+            }
+            let Some(scopes) = token_scopes(token) else {
+                return Ok(refusal("preview-changed"));
+            };
+            verified = scopes;
+            Some(verified.as_slice())
+        }
+        JevInput::Disable => None,
+        _ => return Err(RunnerError::Request.into()),
+    };
+    let project = Project::find(ctx.env, ctx.cancel, root);
+    ctx.cancel.check()?;
+    let Some(project) = project else {
+        return Ok(refusal("internal"));
+    };
+    let Ok(Some(folder)) = project.device_folder(ctx.env) else {
+        return Ok(refusal("device-state"));
+    };
+    let Some(scopes) = selected else {
+        return Ok(Action {
+            reply: JevResult::new(true, "disabled"),
+            write: Some((folder, project, json!({"state": "disabled"}))),
+        });
+    };
+    let settings = match Settings::read(&project.root) {
+        Ok(current) if current.official => current,
+        Ok(_) => return Ok(refusal("destination")),
+        Err(problem) => return Ok(refusal(problem)),
+    };
+    let current = token(&project, &settings.binding, scopes);
+    if let JevInput::Enable { token: handoff } = input {
+        if !bool::from(handoff.as_bytes().ct_eq(current.as_bytes())) {
+            return Ok(refusal("preview-changed"));
+        }
+        let digests = scopes
+            .iter()
+            .map(|scope| (scope.name.to_owned(), json!(scope.digest())))
+            .collect::<serde_json::Map<_, _>>();
+        Ok(Action {
+            reply: JevResult {
+                scopes: Some(scopes.iter().map(|scope| scope.status(true)).collect()),
+                ..JevResult::new(true, "enabled")
+            },
+            write: Some((
+                folder,
+                project,
+                json!({"state": "enabled", "destination": settings.binding, "scopes": digests}),
+            )),
+        })
+    } else {
+        Ok(JevResult {
+            token: Some(current),
+            destination: Some(settings.reply()),
+            scopes: Some(scopes.iter().map(|scope| scope.preview()).collect()),
+            ..JevResult::new(true, "ready")
+        }
+        .into())
+    }
+}
+
+fn refusal(status: &'static str) -> Action {
+    JevResult::new(false, status).into()
+}
+
+pub(crate) struct CheckedConsent {
+    settings: Result<Settings, &'static str>,
+    consent: JevConsent,
+    scopes: Vec<(&'static Policy, bool)>,
+    device_folder: Option<PathBuf>,
+}
+
+pub(crate) fn checked_consent(ctx: &Ctx<'_>, root: &Path) -> Result<Option<CheckedConsent>, Error> {
+    ctx.cancel.check()?;
+    let project = Project::find(ctx.env, ctx.cancel, root);
+    ctx.cancel.check()?;
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let settings = Settings::read(&project.root);
+    let device = project.device_folder(ctx.env);
+    let mut scopes = Vec::new();
+    let record = match &device {
+        Ok(Some(folder)) => record::read(folder, &project.identity),
+        Ok(None) => Ok(Record::Absent),
+        Err(()) => Err(()),
+    };
+    let consent = match record {
+        Ok(Record::Absent) => JevConsent::None,
+        Ok(Record::Disabled) => JevConsent::Disabled,
+        Err(()) => JevConsent::DeviceState,
+        Ok(Record::Enabled {
+            binding,
+            scopes: approved,
+        }) => {
+            let same = settings
+                .as_ref()
+                .is_ok_and(|target| target.binding == binding);
+            for (policy, saved) in approved {
+                scopes.push((policy, same && saved == policy.digest()));
+            }
+            if scopes.iter().all(|&(_, granted)| granted) {
+                JevConsent::Enabled
+            } else {
+                JevConsent::ConsentStale
+            }
+        }
+    };
+    Ok(Some(CheckedConsent {
+        settings,
+        consent,
+        scopes,
+        device_folder: device.ok().flatten(),
+    }))
+}
+
+impl CheckedConsent {
+    pub(crate) fn official_scope_granted(&self, scope: Scope) -> bool {
+        self.settings
+            .as_ref()
+            .is_ok_and(|settings| settings.official)
+            && self
+                .scopes
+                .iter()
+                .any(|(policy, granted)| policy.scope == scope && *granted)
+    }
+
+    fn reply(
+        self,
+        ctx: &Ctx<'_>,
+        device_available: impl FnOnce() -> bool,
+    ) -> Result<JevResult, Error> {
+        let status = self.settings.as_ref().err().copied().unwrap_or("ok");
+        let mut result = JevResult {
+            destination: Some(self.settings.as_ref().map_or_else(
+                |_| JevDestination {
+                    kind: JevDestinationKind::Refused,
+                    url: String::new(),
+                    model: String::new(),
+                },
+                Settings::reply,
+            )),
+            scopes: Some(
+                self.scopes
+                    .iter()
+                    .map(|(policy, granted)| policy.status(*granted))
+                    .collect(),
+            ),
+            ..JevResult::new(status == "ok", status)
+        };
+        if let Ok(settings) = &self.settings {
+            let enabled = jev_auto::device_folder(ctx.env)
+                .as_deref()
+                .and_then(jev_auto::read_auto)
+                == Some(true);
+            let mut active = Vec::new();
+            if enabled
+                && settings.allows_auto
+                && settings.official
+                && self.device_folder.as_deref().and_then(jev_auto::read_auto) == Some(true)
+                && self.scopes.iter().any(|&(_, granted)| granted)
+            {
+                ctx.cancel.check()?;
+                if device_available() {
+                    active.extend(POLICIES.iter().filter_map(|policy| {
+                        (self.official_scope_granted(policy.scope)
+                            && (policy.scope != Scope::Impact || settings.allows_auto_impact))
+                            .then_some(policy.scope)
+                    }));
+                }
+            }
+            result.auto_enabled = Some(enabled);
+            result.active_scopes = Some(active);
+        }
+        result.consent = Some(self.consent);
+        Ok(result)
+    }
+}
+
+fn token_scopes(token: &str) -> Option<Vec<&'static Policy>> {
+    let (names, digest) = token.strip_prefix("v1:")?.split_once(':')?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let mut scopes: Vec<&Policy> = Vec::new();
+    for name in names.split(',') {
+        let scope = by_name(name)?;
+        if scopes.iter().any(|selected| selected.scope == scope.scope) {
+            return None;
+        }
+        scopes.push(scope);
+    }
+    Some(scopes)
+}
+
+fn token(project: &Project, binding: &Binding, scopes: &[&Policy]) -> String {
+    let mut scopes = scopes.to_vec();
+    scopes.sort_unstable_by_key(|scope| scope.name);
+    let digests: Vec<_> = scopes
+        .iter()
+        .map(|scope| (scope.name, scope.digest()))
+        .collect();
+    let names = scopes
+        .iter()
+        .map(|scope| scope.name)
+        .collect::<Vec<_>>()
+        .join(",");
+    let digest = ascii_json_digest(&json!([
+        record::SCHEMA,
+        project.identity.id,
+        binding.url,
+        binding.key_name,
+        binding.model,
+        digests,
+    ]));
+    format!("v1:{names}:{digest}")
+}

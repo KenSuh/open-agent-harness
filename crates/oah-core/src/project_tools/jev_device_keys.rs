@@ -48,6 +48,10 @@ pub(super) fn read_probe_key(env: &Env, cancel: &CancelToken) -> Result<Option<T
         .map(|secret| Token::new(secret.0.as_str()))
 }
 
+pub(super) fn has_device_key(env: &Env, cancel: &CancelToken) -> bool {
+    system_store(env, cancel).read().is_ok()
+}
+
 struct Secret(Zeroizing<String>);
 
 impl Secret {

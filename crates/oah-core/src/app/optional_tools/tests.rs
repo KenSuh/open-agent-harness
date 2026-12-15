@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::Session;
 use crate::dto::JevResult;
-use crate::project_tools::runner::{RunnerError, SIDECAR_NAME};
+use crate::project_tools::runner::RunnerError;
 use crate::tasks::NoProgress;
 use serde_json::{json, to_value};
 use std::fs;
@@ -231,7 +231,6 @@ fn auto_preference_preserves_file_access_and_replaces_atomically() {
 #[test]
 fn the_project_and_device_request_guards_keep_their_existing_boundaries() {
     let folder = tempfile::tempdir().unwrap();
-    let missing_runner = folder.path().join(SIDECAR_NAME);
     let session = Session::new(Env::new(folder.path()).unwrap());
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
@@ -248,7 +247,6 @@ fn the_project_and_device_request_guards_keep_their_existing_boundaries() {
             project_id: "fixture-project".into(),
             input: JevInput::KeyState,
         },
-        missing_runner,
     );
     assert!(matches!(
         project,
