@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use super::FsxErrorKind;
 use super::{FsxError, validation};
 use crate::paths::Env;
@@ -23,13 +22,56 @@ const OPERATIONS: &[&str] = &["Desktop Wiki connection probe"];
 #[cfg(all(unix, not(target_os = "macos")))]
 const OPERATIONS: &[&str] = &[];
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) struct ScratchDirectory(tempfile::TempDir);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl ScratchDirectory {
     pub(crate) fn environment_path(&self) -> &Path {
         self.0.path()
+    }
+}
+
+#[cfg(unix)]
+fn private_temp(base: &Path, prefix: &str) -> Result<ScratchDirectory, FsxError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = validation::prepare_unix_scratch(base)?;
+    let dir = tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(&base)
+        .map_err(|error| {
+            FsxError::io(
+                FsxErrorKind::Io,
+                &base,
+                "cannot create scratch directory",
+                error,
+            )
+        })?;
+    validation::check_unix_scratch(dir.path())?;
+    Ok(ScratchDirectory(dir))
+}
+
+pub(crate) fn create_eval(env: &Env) -> Result<ScratchDirectory, FsxError> {
+    #[cfg(unix)]
+    {
+        private_temp(&selected_base(env)?, "oah-eval-prereg-")
+    }
+    #[cfg(windows)]
+    {
+        let local = env
+            .var("LOCALAPPDATA")
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                FsxError::new(
+                    FsxErrorKind::NotOwned,
+                    Path::new(r"%LOCALAPPDATA%\oah\scratch"),
+                    "LOCALAPPDATA is not set to an absolute folder",
+                )
+            })?;
+        ScratchDirectory::create_in(&local.join("oah").join("scratch"), true, "oah-eval-prereg")
     }
 }
 
@@ -48,15 +90,7 @@ pub(crate) fn create_scoped(
     }
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let base = validation::prepare_unix_scratch(&base).ok()?;
-        let dir = tempfile::Builder::new()
-            .prefix("wiki-index-version-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(base)
-            .ok()?;
-        validation::check_unix_scratch(dir.path()).ok()?;
-        Some(ScratchDirectory(dir))
+        private_temp(&base, "wiki-index-version-").ok()
     }
 }
 

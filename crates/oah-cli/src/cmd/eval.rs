@@ -6,8 +6,19 @@ use std::{
     process::ExitCode,
 };
 
+mod prereg;
+
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
+        [eval, command, rest @ ..] if eval == "eval" && command == "prereg" => {
+            Some(prereg::run(rest))
+        }
+        [sep, eval, command, rest @ ..] if sep == "--" && eval == "eval" && command == "prereg" => {
+            Some(prereg::run(rest))
+        }
+        [help, eval, command] if help == "help" && eval == "eval" && command == "prereg" => {
+            Some(prereg::run(&["--help".into()]))
+        }
         [eval, report, rest @ ..] if eval == "eval" && report == "report" => Some(run(rest)),
         [eval, help] if eval == "eval" && matches!(help.to_str(), Some("-h" | "--help")) => {
             print_platform(format!("{}\n", eval_help()));

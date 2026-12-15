@@ -48,7 +48,19 @@ pub(crate) struct ScratchDirectory {
 
 impl ScratchDirectory {
     pub(crate) fn create(selected: Option<&OsStr>) -> Result<Self, FsxError> {
-        let base = open_base(&selected_base(selected)?, selected.is_none())?;
+        Self::create_in(
+            &selected_base(selected)?,
+            selected.is_none(),
+            "oah-project-tools",
+        )
+    }
+
+    pub(in crate::fsx) fn create_in(
+        path: &Path,
+        create_missing: bool,
+        prefix: &str,
+    ) -> Result<Self, FsxError> {
+        let base = open_base(path, create_missing)?;
         let token_owner = TokenOwner::current().map_err(|error| {
             io_error(
                 base.path(),
@@ -56,7 +68,7 @@ impl ScratchDirectory {
                 error,
             )
         })?;
-        let private = Private::create_named(base, "oah-project-tools")?;
+        let private = Private::create_named(base, prefix)?;
         let environment_path = verified_environment_path(&private)?;
         Ok(Self {
             private,

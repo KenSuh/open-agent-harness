@@ -33,6 +33,7 @@ pub mod design_records;
 pub mod design_sources;
 pub mod dto;
 pub mod error;
+pub mod eval;
 pub mod fsx;
 pub mod gates;
 pub mod graph;

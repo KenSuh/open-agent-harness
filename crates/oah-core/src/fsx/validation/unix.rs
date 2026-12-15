@@ -137,7 +137,6 @@ pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
     scratch_path(path, false)
 }
 
-#[cfg(target_os = "macos")]
 pub(in crate::fsx) fn prepare_scratch(path: &Path) -> Result<PathBuf, FsxError> {
     scratch_path(path, true)
 }

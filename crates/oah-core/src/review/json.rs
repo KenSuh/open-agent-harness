@@ -21,8 +21,12 @@ pub(crate) fn canonical(value: &Value) -> String {
 
 /// The stored form of an immutable record: one-space indent, sorted keys, final newline.
 pub(crate) fn record_bytes(value: &Value) -> String {
+    pretty_bytes(value, 1)
+}
+
+pub(crate) fn pretty_bytes(value: &Value, indent: usize) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, Some(1), 0);
+    write_value(&mut out, value, Some(indent), 0);
     out.push('\n');
     out
 }
