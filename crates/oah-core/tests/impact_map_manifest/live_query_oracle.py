@@ -51,4 +51,4 @@ with TemporaryDirectory() as directory:
         "3767276888bb29a5688fd023d0045cc12153e76b87c742b5429acf66102684cc"
     )
     sys.path.insert(0, str(source))
-    print(json.dumps([observe(case) for case in json.load(sys.stdin)]))
+    print(json.dumps([observe(case) for case in json.load(sys.stdin.buffer)]))
