@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::config::{SourceValue, Value};
 
 mod select;
-pub use select::{SelectedSkill, Selection, Unavailable, select};
 pub(crate) use select::settings_for;
+pub use select::{SelectedSkill, Selection, Unavailable, select};
 
 /// Returns sorted unique file kinds and the original folder entries in input order.
 /// If suffixes collide after lowercasing, the last table entry wins.
