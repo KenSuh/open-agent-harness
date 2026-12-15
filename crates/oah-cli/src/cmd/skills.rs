@@ -1,4 +1,6 @@
 // oah skills review: 데스크톱 start_review 와 같은 핵심 검토 작업으로 GitHub 스킬 폴더 하나를 검토해 같은 결과 DTO 를 JSON 이나 글로 보인다.
+mod public;
+
 use super::{ENVIRONMENT, REFUSED, USAGE, error_dto_text, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::app::{self, Session, SkillUpdateStatus};
@@ -16,6 +18,8 @@ use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::{Error, ErrorDto};
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
+
+pub use public::dispatch as dispatch_public;
 
 const SOURCE_CLI_HELP: &str =
     "Use the full source CLI for project toolkit installs, complete packs, and toolkit updates:
@@ -37,8 +41,14 @@ pub fn command() -> Command {
         .arg_required_else_help(true)
         .subcommand(
             Command::new("list")
-                .about("List installed skills in the current project and user skill folders")
+                .about("Show bundled, cached, linked and installed skills")
                 .after_help(SOURCE_CLI_HELP)
+                .arg(
+                    Arg::new("installed")
+                        .long("installed")
+                        .action(ArgAction::SetTrue)
+                        .help("List the Desktop inventory in project and user skill folders"),
+                )
                 .arg(
                     Arg::new("global")
                         .long("global")
@@ -131,7 +141,7 @@ pub fn command() -> Command {
                     Arg::new("location")
                         .value_name("LOCATION")
                         .required(true)
-                        .help("The exact project or user skill location shown by oah skills list"),
+                        .help("The exact project or user skill location shown by oah skills list --installed"),
                 )
                 .arg(
                     Arg::new("json")
@@ -202,7 +212,7 @@ pub fn command() -> Command {
                         .long("installed-review-id")
                         .value_name("ID")
                         .required(true)
-                        .help("The installed managed review ID shown by oah skills list --json"),
+                        .help("The installed managed review ID shown by oah skills list --installed --json"),
                 )
                 .arg(
                     Arg::new("review-id")

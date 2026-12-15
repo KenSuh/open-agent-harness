@@ -58,6 +58,34 @@ Native probes use the [bounded process runner](crates/oah-core/src/app/doctor/to
 Injected child exits and launch failures are covered. Real launch boundaries,
 Windows execution and Desktop UI verification remain open.
 
+### Public skills inventory
+
+`oah skills list [--json]` uses the built-in 1.7.14 toolkit catalog and reads the
+bundled receipts, Git common-directory cache and four project/user skill folders.
+It needs Git on PATH for the project root and shared state directory. Help and
+listing use the native binary, with no Python, agent CLI or project-tools helper.
+Desktop keeps its separate installed inventory. CLI consumers of that inventory
+can use `oah skills list --installed [--json]` or the user-only `--global` / `--user`.
+
+To show local bundled locations, package the release's `skills/` (including each
+`UPSTREAM.json`) alongside the binary or as a sibling of its `bin/` directory.
+`OAH_KIT_DIR` points to a kit root containing `skills/` and takes precedence
+even if the directory is missing. A binary distributed without those assets
+still shows the embedded catalog, including linked installers and MCP pins.
+
+Replay the release comparison offline from a checkout containing the pinned
+commit `a02ace8a61a86562eced2d32a093739584f47150`. On Windows, use Git for Windows
+and Python 3.11+ for the oracle, with the built native executable.
+
+```powershell
+cargo test --locked --offline -j 1 -p oah-cli --test skills list_
+py -3 -B crates/oah-cli/tests/skills_list_oracle.py target/debug/oah.exe
+```
+
+On macOS, use the same Cargo command and run the oracle with `python3 -B` and
+`target/debug/oah`. It runs both CLIs in disposable fixtures and compares exit
+status, stdout and stderr. Windows execution is tracked separately.
+
 ## Coverage and routing
 
 The [source parser](src/oah/cli.py) discovers 35 commands from 28 `*_cli.py` modules.

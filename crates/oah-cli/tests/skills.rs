@@ -160,10 +160,14 @@ fn bundled_install_runs_without_tools_or_project_and_preserves_existing_content(
     let project = base.join("project");
     fs::create_dir(&project).unwrap();
     fs::create_dir(project.join(".git")).unwrap();
-    let project_list = oah_command(&home, &project, &["skills", "list", "--json"])
-        .env("PATH", &empty_path)
-        .output()
-        .unwrap();
+    let project_list = oah_command(
+        &home,
+        &project,
+        &["skills", "list", "--installed", "--json"],
+    )
+    .env("PATH", &empty_path)
+    .output()
+    .unwrap();
     assert_eq!(project_list.status.code(), Some(69));
     assert!(text(&project_list.stdout).contains("OAH_GIT_MISSING"));
 
@@ -291,7 +295,7 @@ fn check_update_refuses_a_local_copy_without_creating_state() {
     fs::create_dir_all(folder).unwrap();
     fs::write(&skill, "Local skill\n").unwrap();
 
-    let list = oah(home.path(), &["skills", "list", "--json"]);
+    let list = oah(home.path(), &["skills", "list", "--installed", "--json"]);
     assert_eq!(list.status.code(), Some(0));
     let inventory: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     let location = inventory[0]["location"].as_str().unwrap();
@@ -372,11 +376,76 @@ fn help_names_the_review_options() {
 }
 
 #[test]
+fn public_list_and_help_bypass_source_compatibility() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("project");
+    fs::create_dir(&cwd).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&cwd)
+        .env("HOME", root.path())
+        .env("USERPROFILE", root.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.path().join("no-gitconfig"))
+        .env("GIT_TEMPLATE_DIR", root.path().join("no-templates"))
+        .output()
+        .unwrap();
+    assert!(git.status.success(), "{}", text(&git.stderr));
+    let out = oah_command(root.path(), &cwd, &["skills", "list", "--json"])
+        .env(
+            "OPEN_AGENT_HARNESS_PYTHON",
+            root.path().join("missing-python"),
+        )
+        .env("OAH_KIT_DIR", root.path().join("missing-kit"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = json["skills"].as_array().unwrap();
+    for status in ["bundled", "linked", "mcp template (pinned)"] {
+        assert!(rows.iter().any(|row| row["status"] == status));
+    }
+    assert!(!cwd.join(".git/oah").exists());
+    for flag in ["--installed", "--user"] {
+        let out = oah_command(root.path(), &cwd, &["skills", "list", flag, "--json"])
+            .env(
+                "OPEN_AGENT_HARNESS_PYTHON",
+                root.path().join("missing-python"),
+            )
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout).trim(), "[]");
+    }
+    for (args, expected) in [
+        (
+            &["skills", "--help"][..],
+            "usage: oah skills [-h] <subcommand>",
+        ),
+        (
+            &["skills", "list", "--help"][..],
+            "usage: oah skills list [-h] [--json]",
+        ),
+    ] {
+        let out = oah_command(root.path(), root.path(), args)
+            .env("PATH", root.path())
+            .env(
+                "OPEN_AGENT_HARNESS_PYTHON",
+                root.path().join("missing-python"),
+            )
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(text(&out.stdout).starts_with(expected));
+    }
+}
+
+#[test]
 fn list_reports_project_and_user_copies_from_a_plain_working_folder() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let cwd = home.join("project");
-    let args = ["skills", "list", "--json"];
+    let args = ["skills", "list", "--installed", "--json"];
     let catalog = cwd.join("skills/catalog-only");
     fs::create_dir_all(&catalog).unwrap();
     fs::write(catalog.join("SKILL.md"), b"catalog entry").unwrap();
@@ -410,7 +479,7 @@ fn list_reports_project_and_user_copies_from_a_plain_working_folder() {
             {"name": "gravity", "engine": "antigravity", "scope": "user", "location": path(&["~", ".gemini", "config", "skills", "gravity"])}
         ])
     );
-    let out = oah_from(&home, &cwd, &["skills", "list"]);
+    let out = oah_from(&home, &cwd, &["skills", "list", "--installed"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let summary = text(&out.stdout);
     assert_eq!(summary.lines().count(), 5);
@@ -440,7 +509,11 @@ fn list_reports_a_blocked_skill_root_as_an_error() {
         fs::create_dir_all(blocked.parent().unwrap()).unwrap();
         fs::write(blocked, b"not a directory").unwrap();
 
-        let out = oah_from(home.path(), &cwd, &["skills", "list", "--json"]);
+        let out = oah_from(
+            home.path(),
+            &cwd,
+            &["skills", "list", "--installed", "--json"],
+        );
 
         assert_eq!(out.status.code(), Some(69), "{file}: {}", text(&out.stdout));
         let actual: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -472,7 +545,11 @@ fn list_keeps_valid_skills_when_an_optional_path_is_a_file() {
         fs::create_dir_all(blocked.parent().unwrap()).unwrap();
         fs::write(blocked, b"regular file").unwrap();
 
-        let out = oah_from(home.path(), &cwd, &["skills", "list", "--json"]);
+        let out = oah_from(
+            home.path(),
+            &cwd,
+            &["skills", "list", "--installed", "--json"],
+        );
         assert_eq!(out.status.code(), Some(0), "{file}: {}", text(&out.stdout));
         let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
         let names: Vec<_> = rows.iter().map(|row| row["name"].as_str()).collect();
@@ -496,7 +573,11 @@ fn list_uses_only_user_scope_when_the_working_folder_resolves_to_home() {
     SystemLinker.link(&home, &alias, &home).unwrap();
 
     for configured_home in [&home, &alias] {
-        let out = oah_from(configured_home, &home, &["skills", "list", "--json"]);
+        let out = oah_from(
+            configured_home,
+            &home,
+            &["skills", "list", "--installed", "--json"],
+        );
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         let actual: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let path = |engine| Path::new("~").join(engine).join("skills").join("tidy");
@@ -733,7 +814,10 @@ mod install_reviewed {
                 assert!(!fixture.project.join(".agents").exists());
             }
             let inventory = shown(
-                fixture.run(&fixture.project, &["skills", "list", "--json"]),
+                fixture.run(
+                    &fixture.project,
+                    &["skills", "list", "--installed", "--json"],
+                ),
                 0,
             );
             let row = inventory
@@ -1166,7 +1250,10 @@ mod install_reviewed {
                 assert!(!fixture.home.join(".agents").exists());
             }
             let inventory = shown(
-                fixture.run(&fixture.project, &["skills", "list", "--json"]),
+                fixture.run(
+                    &fixture.project,
+                    &["skills", "list", "--installed", "--json"],
+                ),
                 0,
             );
             let row = inventory
