@@ -1,7 +1,6 @@
 //! Read the selected Desktop worktree's saved index. Only the session supplies
 //! paths. Neither the project configuration nor its shared Git state selects a root.
 
-#[cfg(target_os = "macos")]
 use std::fs::File;
 use std::path::{Component, Path};
 
@@ -63,13 +62,28 @@ pub(super) fn read_for_status(session: &Session, project_id: &str) -> Result<Sta
 }
 
 fn read_selected(session: &Session, project_id: &str, describe: bool) -> Result<State, Error> {
+    with_selected_state(session, project_id, |_, state, index_id| {
+        let acquire = if describe {
+            acquire_for_status
+        } else {
+            acquire_from_owned_state
+        };
+        acquire(state, index_id)?.handoff()
+    })
+}
+
+pub(super) fn with_selected_state<T, E: From<Error>>(
+    session: &Session,
+    project_id: &str,
+    run: impl FnOnce(&Path, &File, &str) -> Result<T, E>,
+) -> Result<T, E> {
     let held = session.project_pin().ok_or(Error::Refused)?;
     if held.project_id != project_id {
-        return Err(Error::Changed);
+        return Err(Error::Changed.into());
     }
     let opened = session.project().ok_or(Error::Changed)?;
     if !matches!(opened.project.kind, ProjectKind::Git { .. }) {
-        return Err(Error::Refused);
+        return Err(Error::Refused.into());
     }
     let pin = held.pin.map_err(|_| Error::Refused)?;
     let folder = pin.folder().map_err(|_| Error::Changed)?;
@@ -83,7 +97,7 @@ fn read_selected(session: &Session, project_id: &str, describe: bool) -> Result<
     let canonical = paths::canonical_folder(&held.root).map_err(|_| Error::Changed)?;
     let selected_id = paths::folder_id(&canonical);
     if selected_id != held.project_id {
-        return Err(Error::Changed);
+        return Err(Error::Changed.into());
     }
     #[cfg(windows)]
     let selected_id = released_id(&held.root, &canonical);
@@ -97,20 +111,15 @@ fn read_selected(session: &Session, project_id: &str, describe: bool) -> Result<
                     Some(Component::Prefix(_) | Component::RootDir)
                 )))
     {
-        return Err(Error::Refused);
+        return Err(Error::Refused.into());
     }
     let root = paths::user_state_dir(session.env()).map_err(|_| Error::Refused)?;
     if !root.is_absolute() || root.components().any(|c| c == Component::ParentDir) {
-        return Err(Error::Refused);
+        return Err(Error::Refused.into());
     }
-    let result = open_state(&root).and_then(|state| {
-        let acquire = if describe {
-            acquire_for_status
-        } else {
-            acquire_from_owned_state
-        };
-        acquire(&state, &selected_id)?.handoff()
-    });
+    let result = open_state(&root)
+        .map_err(E::from)
+        .and_then(|state| run(&root, &state, &selected_id));
     check_selection()?;
     result
 }

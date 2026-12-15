@@ -497,13 +497,13 @@ fn mock_tool(folder: &Path) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn private_base(path: &Path) {
+pub(super) fn private_base(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(windows)]
-fn private_base(path: &Path) {
+pub(super) fn private_base(path: &Path) {
     let who = Command::new("whoami.exe")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
@@ -527,7 +527,7 @@ fn private_base(path: &Path) {
 }
 
 #[derive(Clone, Copy)]
-enum Serve {
+pub(super) enum Serve {
     NoneExpected,
     Redirect,
     MissingModel,
@@ -548,14 +548,14 @@ impl Serve {
     }
 }
 
-struct OllamaFixture {
-    port: u16,
+pub(super) struct OllamaFixture {
+    pub(super) port: u16,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Vec<String>>>,
 }
 
 impl OllamaFixture {
-    fn start(mode: Serve, requested: &str, resolved: &str) -> Self {
+    pub(super) fn start(mode: Serve, requested: &str, resolved: &str) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -587,7 +587,7 @@ impl OllamaFixture {
         }
     }
 
-    fn finish(mut self) -> Vec<String> {
+    pub(super) fn finish(mut self) -> Vec<String> {
         self.stop.store(true, Ordering::SeqCst);
         self.worker.take().unwrap().join().unwrap()
     }

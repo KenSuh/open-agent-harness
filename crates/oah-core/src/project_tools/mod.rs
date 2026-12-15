@@ -20,12 +20,16 @@ mod wiki_build_plan;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_probe;
 #[cfg(any(target_os = "macos", windows))]
+pub(crate) mod wiki_index_search;
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_status;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_lexical_search;
 pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_result_projection;
+#[cfg(any(target_os = "macos", windows))]
 mod wiki_semantic_passage;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_source_rules;
@@ -42,7 +46,6 @@ mod wiki_state_acquisition;
 mod wiki_state_decode;
 
 #[cfg(any(target_os = "macos", windows))]
-#[allow(dead_code, reason = "Native result routing is a later step")]
 mod wiki_gbrain_results;
 #[cfg(any(target_os = "macos", windows))]
 #[allow(dead_code, reason = "Native Build routing is a later step")]
@@ -50,8 +53,6 @@ mod wiki_generation_mirror;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_manifest;
 #[cfg(any(target_os = "macos", windows))]
-#[allow(dead_code, reason = "Native result routing is a later step")]
 mod wiki_mirror_content;
 #[cfg(any(target_os = "macos", windows))]
-#[allow(dead_code, reason = "Native result routing is a later step")]
 mod wiki_mirror_reader;

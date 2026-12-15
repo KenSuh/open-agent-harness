@@ -140,7 +140,7 @@ pub fn project_wiki_index(
     #[cfg(any(target_os = "macos", windows))]
     if matches!(
         request.input,
-        WikiIndexInput::Status | WikiIndexInput::Probe
+        WikiIndexInput::Status | WikiIndexInput::Probe | WikiIndexInput::Search { .. }
     ) {
         return wiki_index_native(ctx, &request.project_id, &request.input);
     }
@@ -169,7 +169,7 @@ fn wiki_index_native(
     project_id: &str,
     action: &WikiIndexInput,
 ) -> Result<WikiIndexReply, Error> {
-    use crate::project_tools::{wiki_index_probe, wiki_index_status};
+    use crate::project_tools::{wiki_index_probe, wiki_index_search, wiki_index_status};
     use crate::tasks::Progress;
 
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
@@ -208,7 +208,19 @@ fn wiki_index_native(
         WikiIndexInput::Probe => {
             wiki_index_probe::run(ctx, project_id, &held.root, plan.tools(), device, &check)
         }
-        WikiIndexInput::Build | WikiIndexInput::Search { .. } => unreachable!(),
+        WikiIndexInput::Search { query } => wiki_index_search::run(
+            ctx,
+            wiki_index_search::Request {
+                project_id,
+                root: &held.root,
+                pin: &pin,
+                query,
+            },
+            plan.tools(),
+            device,
+            &check,
+        ),
+        WikiIndexInput::Build => unreachable!(),
     };
     progress(2);
     check()?;

@@ -107,30 +107,16 @@ pub(crate) fn read(
             .is_some_and(|saved| saved.generation.is_some())
     });
     let model = records.active.and_then(|active| active.get("model"));
-    let requested = tools.as_ref().map(|_| {
-        let model = match managed.embedding_model.value.as_str() {
-            "" if model.and_then(|model| model["resolved"].as_str()) == Some(LEGACY_MODEL) => {
-                LEGACY_MODEL
-            }
-            "" => DEFAULT_MODEL,
-            name => name,
-        };
-        ModelSelection {
-            name: model,
-            dimensions: None,
-        }
-    });
-    let freshness = freshness(
+    let requested = tools
+        .as_ref()
+        .map(|_| model_name(&managed.embedding_model.value, model));
+    let state = index_state(
         records.active,
         records.pending.is_some(),
-        snapshot.as_ref().ok().map(|snapshot| SourceSelection {
-            wiki_dir: &snapshot.wiki_dir,
-            digest: &snapshot.digest,
-            exclude: &snapshot.exclude,
-        }),
+        snapshot.as_ref().ok(),
         requested,
     );
-    let mut reply = result(true, freshness.state());
+    let mut reply = result(true, state);
     match snapshot {
         Ok(snapshot) => {
             reply.source = Some(WikiIndexSource {
@@ -145,6 +131,38 @@ pub(crate) fn read(
     }
     reply.model = model.map(model_view).transpose()?;
     Ok(reply)
+}
+
+pub(super) fn model_name<'a>(configured: &'a str, saved: Option<&Value>) -> &'a str {
+    match configured {
+        "" if saved.and_then(|model| model["resolved"].as_str()) == Some(LEGACY_MODEL) => {
+            LEGACY_MODEL
+        }
+        "" => DEFAULT_MODEL,
+        name => name,
+    }
+}
+
+pub(super) fn index_state(
+    active: Option<&Record>,
+    pending: bool,
+    snapshot: Option<&source::Snapshot>,
+    model: Option<&str>,
+) -> WikiIndexState {
+    freshness(
+        active,
+        pending,
+        snapshot.map(|snapshot| SourceSelection {
+            wiki_dir: &snapshot.wiki_dir,
+            digest: &snapshot.digest,
+            exclude: &snapshot.exclude,
+        }),
+        model.map(|name| ModelSelection {
+            name,
+            dimensions: None,
+        }),
+    )
+    .state()
 }
 
 pub(super) fn gbrain_on_path(env: &Env) -> Option<PathBuf> {
@@ -271,11 +289,24 @@ fn model_view(model: &Value) -> Result<WikiIndexModel, RunnerError> {
         Value::Object(values) if values.is_empty() => &model["resolved"],
         value => value,
     };
-    let name = name
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(128)
+    let name = printable(name.as_str().unwrap_or_default(), 128);
+    let dimensions = &model["dimensions"];
+    let dimensions = match dimensions {
+        Value::Bool(_) => return Err(ReplyProblem::Malformed.into()),
+        Value::Number(number) if !number.is_f64() => Some(
+            dimensions
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(ReplyProblem::Malformed)?,
+        ),
+        _ => None,
+    };
+    Ok(WikiIndexModel { name, dimensions })
+}
+
+pub(super) fn printable(text: &str, limit: usize) -> String {
+    text.chars()
+        .take(limit)
         .filter(|&ch| {
             use GeneralCategory::*;
             ch == ' '
@@ -290,19 +321,7 @@ fn model_view(model: &Value) -> Result<WikiIndexModel, RunnerError> {
                         | ParagraphSeparator
                 )
         })
-        .collect();
-    let dimensions = &model["dimensions"];
-    let dimensions = match dimensions {
-        Value::Bool(_) => return Err(ReplyProblem::Malformed.into()),
-        Value::Number(number) if !number.is_f64() => Some(
-            dimensions
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or(ReplyProblem::Malformed)?,
-        ),
-        _ => None,
-    };
-    Ok(WikiIndexModel { name, dimensions })
+        .collect()
 }
 
 fn source_problem(err: source::Error) -> Problem {
@@ -328,7 +347,7 @@ fn source_problem(err: source::Error) -> Problem {
     }
 }
 
-fn apply_problem(reply: &mut WikiIndexResult, (code, message): Problem) {
+pub(super) fn apply_problem(reply: &mut WikiIndexResult, (code, message): Problem) {
     reply.code = Some(code.to_owned());
     reply.message = Some(message.to_owned());
 }

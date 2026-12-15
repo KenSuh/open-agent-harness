@@ -16,6 +16,9 @@ use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 mod probe;
+mod search;
+mod search_fixture;
+mod search_ipc;
 
 const ORACLE_CHECKOUT: &str = "OAH_WIKI_STATUS_ORACLE";
 #[cfg(target_os = "macos")]

@@ -127,7 +127,7 @@ pub(super) fn open_dir(dir: &Dir, name: &OsStr) -> Result<File> {
     pin_directory(&dir.path().join(name))
 }
 
-pub(super) fn open_staging_dir(dir: &Dir) -> Result<File> {
+pub(super) fn open_dir_for_security_check(dir: &Dir) -> Result<File> {
     // Keep the delete-sharing pin while permitting ACL queries and handle-relative opens.
     open_directory(
         dir.path(),

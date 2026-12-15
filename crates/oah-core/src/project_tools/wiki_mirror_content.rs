@@ -24,6 +24,7 @@ pub(super) enum VerifyError<E> {
 
 /// Released Python fixture semantics only. An I/O error supplies empty bytes,
 /// and later aliases of a path reuse the first hit unconditionally.
+#[allow(dead_code, reason = "Used by the release conformance fixtures")]
 pub(super) fn verify_notes<'row>(
     resolved: &'row ResolvedResults<'_, '_>,
     mut read_bytes: impl FnMut(&str) -> io::Result<Vec<u8>>,

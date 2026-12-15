@@ -12,7 +12,7 @@ use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
 use crate::review::identity::portable_paths;
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 mod working_tree;
 
 type Result<T> = std::result::Result<T, PublishError>;
@@ -152,7 +152,7 @@ impl Folder {
         leaf(name)?;
         let dir = self.dir.create_dir(name)?;
         #[cfg(windows)]
-        let dir = dir.bind_file(super::os::open_staging_dir(&dir)?)?;
+        let dir = dir.bind_file(super::os::open_dir_for_security_check(&dir)?)?;
         Ok(Self { dir })
     }
 
@@ -275,6 +275,17 @@ impl Folder {
         Ok(Folder {
             dir: self.dir.child(name)?,
         })
+    }
+
+    pub(crate) fn folder_for_security_check(&self, name: &str) -> Result<Self> {
+        let folder = self.folder(name)?;
+        #[cfg(windows)]
+        let folder = Self {
+            dir: folder
+                .dir
+                .bind_file(super::os::open_dir_for_security_check(&folder.dir)?)?,
+        };
+        Ok(folder)
     }
 
     /// Makes the child folder `name`. `Occupied` when the name is taken.

@@ -40,6 +40,11 @@ fn dev_cli(env: &Env) -> Option<PathBuf> {
 /// install has no runner the path beside the executable is still returned, and
 /// `oah_core::project_tools::runner::ProjectTools` reports the tools as unavailable without starting anything.
 pub fn project_tools_source() -> PathBuf {
+    #[cfg(test)]
+    assert!(
+        std::env::var_os("OAH_WIKI_SEARCH_FORBID_RUNNER").is_none(),
+        "native Wiki Search resolved the bundled project-tools runner"
+    );
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|folder| folder.join(runner::SIDECAR_NAME)));

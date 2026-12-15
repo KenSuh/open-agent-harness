@@ -44,8 +44,8 @@ pub enum Error {
 
 #[derive(Debug)]
 pub struct Selection {
-    dir: String,
-    exclude: Exclusions,
+    pub(super) dir: String,
+    pub(super) exclude: Exclusions,
 }
 
 impl Selection {
@@ -97,10 +97,16 @@ const RELEASED_LIMITS: Limits = Limits {
     files: 2000,
     file_bytes: 1_048_576,
     total_bytes: 67_108_864,
-    results: 20,
+    results: RESULT_LIMIT,
     snippet_chars: 240,
     query_chars: 512,
 };
+
+pub(super) const RESULT_LIMIT: usize = 20;
+
+pub(super) fn query_text(query: &str) -> Result<String, Error> {
+    clean_query(query, RELEASED_LIMITS.query_chars)
+}
 
 struct WorkingWiki {
     folder: Folder,
@@ -204,6 +210,20 @@ fn descend(root: &Folder, path: &str) -> Option<Folder> {
         .try_fold(root.clone(), |folder, name| {
             folder.working_folder(name).ok()
         })
+}
+
+pub(super) fn same_working_line(root: &Folder, path: &str, index: usize, line: &str) -> bool {
+    let Some((parent, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let Some(folder) = descend(root, parent) else {
+        return false;
+    };
+    let Ok(Content::Bytes(bytes)) = folder.read_working_file(name, RELEASED_LIMITS.file_bytes)
+    else {
+        return false;
+    };
+    note_lines(&String::from_utf8_lossy(&bytes)).get(index) == Some(&line)
 }
 
 fn working_notes(

@@ -29,6 +29,8 @@
 //! possible. Nothing is remembered here, so the next status asks the tool again and reports what is there.
 
 mod extensions;
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use extensions::is_relative_note;
 pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 
 use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};
