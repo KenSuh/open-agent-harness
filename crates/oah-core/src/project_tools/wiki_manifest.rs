@@ -27,7 +27,7 @@ use super::{
     wiki_active_generation::SelectedRecords,
     wiki_gbrain_results::CheckedManifest,
     wiki_source_rules::{
-        MAX_EXCLUDES, RULE, SourceDigest, git_format, lower_hex, note_skip, valid_glob,
+        MAX_EXCLUDES, RULE, SourceDigest, git_format, lower_hex, mirror_id, note_skip, valid_glob,
         valid_wiki_dir,
     },
 };
@@ -155,8 +155,7 @@ pub(super) fn validate_manifest<'a>(
         if !ids.insert(id) {
             return Err(ManifestError::DuplicateId);
         }
-        let name = Fingerprint::of(format!("{salt}\0{path}").as_bytes()).to_hex();
-        if id.strip_prefix('w') != Some(&name[..24]) {
+        if id != mirror_id(salt, path) {
             return Err(ManifestError::MirrorId);
         }
         hash.push(oid, path);

@@ -36,6 +36,11 @@ pub(super) fn check_root(root: &File, state_policy: StatePolicy) -> Result<()> {
     })
 }
 
+pub(super) fn check_generation_child(directory: &File) -> Result<()> {
+    Stamp::read(directory, true)?;
+    private(directory, Policy::Generation)
+}
+
 pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
     match open::child(parent, name, false) {
         Err(Error::Missing) => Ok(()),

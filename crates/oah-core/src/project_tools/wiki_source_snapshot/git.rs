@@ -8,7 +8,7 @@ use crate::fsx::skill_publish::{Folder, ProjectRoot};
 use crate::paths::{Env, canonical_folder, find_git, native_git_path, user_home};
 use crate::proc::{
     Output,
-    tree::{TreeError, TreeRun, run_tree},
+    tree::{TreeError, TreeRun, run_tree_input},
 };
 use crate::tasks::CancelToken;
 
@@ -18,6 +18,12 @@ use super::{Error, git_format, lower_hex};
 const META_LIMIT: usize = 16 << 10;
 pub(super) const TREE_LIMIT: usize = 16 << 20;
 const STDERR_LIMIT: usize = 16 << 10;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Store {
+    pub(super) common: PathBuf,
+    stamp: String,
+}
 
 pub(super) struct Git<'a> {
     program: PathBuf,
@@ -70,6 +76,26 @@ impl<'a> Git<'a> {
             return Err(Error::Worktree);
         }
         Ok(())
+    }
+
+    pub(super) fn store(&self) -> Result<Store, Error> {
+        Ok(Store {
+            common: self.common.clone(),
+            stamp: self.pin.stamp().map_err(|_| Error::Worktree)?,
+        })
+    }
+
+    pub(super) fn format(&self) -> Result<Vec<u8>, Error> {
+        self.required(&["rev-parse", "--show-object-format"])
+    }
+
+    pub(super) fn blobs(&self, input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+        let output = self.run_input(&["cat-file", "--batch"], limit, input)?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(Error::GitFailed)
+        }
     }
 
     pub(super) fn head(&self) -> Result<String, Error> {
@@ -168,6 +194,10 @@ impl<'a> Git<'a> {
     }
 
     fn run(&self, args: &[&str], stdout_limit: usize) -> Result<Output, Error> {
+        self.run_input(args, stdout_limit, &[])
+    }
+
+    fn run_input(&self, args: &[&str], stdout_limit: usize, input: &[u8]) -> Result<Output, Error> {
         self.pin.check().map_err(|_| Error::Worktree)?;
         let deadline = super::remaining(self.cancel, self.deadline)?;
         let mut argv = vec![
@@ -185,7 +215,7 @@ impl<'a> Git<'a> {
             self.root.as_os_str(),
         ];
         argv.extend(args.iter().map(OsStr::new));
-        let output = run_tree(
+        let output = run_git(
             &TreeRun {
                 program: &self.program,
                 args: &argv,
@@ -197,14 +227,8 @@ impl<'a> Git<'a> {
                 grace: Duration::ZERO,
             },
             self.cancel,
-        )
-        .map_err(|error| match error {
-            TreeError::Cancelled => Error::Cancelled,
-            TreeError::Timeout => Error::TimedOut,
-            TreeError::TooLarge => Error::GitOutputLimit,
-            TreeError::NotAbsolute | TreeError::Spawn(_) => Error::GitUnavailable,
-            TreeError::Wait(_) => Error::GitFailed,
-        })?;
+            input,
+        )?;
         super::remaining(self.cancel, self.deadline)?;
         self.pin.check().map_err(|_| Error::Worktree)?;
         if output.stderr.is_empty() {
@@ -213,6 +237,20 @@ impl<'a> Git<'a> {
             Err(Error::GitFailed)
         }
     }
+}
+
+pub(in crate::project_tools) fn run_git(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: &[u8],
+) -> Result<Output, Error> {
+    run_tree_input(run, cancel, input).map_err(|error| match error {
+        TreeError::Cancelled => Error::Cancelled,
+        TreeError::Timeout => Error::TimedOut,
+        TreeError::TooLarge => Error::GitOutputLimit,
+        TreeError::NotAbsolute | TreeError::Spawn(_) => Error::GitUnavailable,
+        TreeError::Wait(_) => Error::GitFailed,
+    })
 }
 
 fn quiet_exit_one(output: &Output) -> bool {
@@ -286,7 +324,7 @@ fn worktree_git_dir(root: &Path, common: &Path) -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
-fn git_env(env: &Env) -> Vec<(OsString, OsString)> {
+pub(in crate::project_tools) fn git_env(env: &Env) -> Vec<(OsString, OsString)> {
     let keep = [
         "PATH",
         "SYSTEMROOT",

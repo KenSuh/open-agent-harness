@@ -1,7 +1,5 @@
-//! Windows fixtures use `ProjectRoot::folder` on fixed local NTFS. Its protected
-//! home-metadata policy excludes the session home's `.oah/state`. Authenticated
-//! generation lookup must supply a pinned folder from a read-only trusted-state
-//! API with the appropriate ownership and ACL checks before production use.
+//! Authenticated generation lookup supplies a pinned folder on fixed local NTFS
+//! with the appropriate ownership and ACL checks.
 //!
 //! `Folder::read` holds the ancestor chain and checks the opened leaf, including
 //! its volume and link count. The canonical lowercase name uses native case
@@ -10,12 +8,11 @@
 
 use std::io::ErrorKind;
 
-pub(super) use oah_core::fsx::skill_publish::Folder as Directory;
 use oah_core::fsx::skill_publish::{Content, PublishError};
 
-use super::{ReadError, check_id, read_limit};
+use super::{Directory, ReadError, check_id, read_limit};
 
-pub(super) fn read_note(
+pub(crate) fn read_note(
     directory: &Directory,
     id: &str,
     max_file_bytes: u64,

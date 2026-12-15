@@ -89,6 +89,29 @@ mod tests {
         assert_eq!(inventory(&f.state), before);
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn an_unpublished_generation_reacquires_its_manifest_without_a_pointer() {
+        use super::wiki_state_acquisition::{
+            check_generation_child, open_private_generation, read_generation_manifest,
+        };
+
+        let f = Fixture::empty();
+        let generations = f.index.join("generations");
+        let stage = generations.join("g-Stage");
+        for path in [f.index.parent().unwrap(), &f.index, &generations, &stage] {
+            private(path);
+        }
+        let parent = directory(&generations);
+        let held = open_private_generation(&parent, "g-Stage").unwrap();
+        check_generation_child(&held).unwrap();
+        assert_eq!(read_generation_manifest(&held), Err(Error::Missing));
+        write(&stage.join("manifest.json"), b"staged manifest");
+        assert_eq!(read_generation_manifest(&held).unwrap(), b"staged manifest");
+        let state = f.inspect().unwrap();
+        assert!(state.current.is_none() && state.pending.is_none() && state.generation.is_none());
+    }
+
     #[test]
     fn a_second_root_keeps_current_and_pending_separate_for_the_same_worktree() {
         let legacy = Fixture::populated();

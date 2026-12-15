@@ -30,3 +30,18 @@ pub mod wiki_state;
 mod wiki_state_acquisition;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_state_decode;
+
+#[cfg(any(target_os = "macos", windows))]
+#[allow(dead_code, reason = "Native result routing is a later step")]
+mod wiki_gbrain_results;
+#[cfg(any(target_os = "macos", windows))]
+#[allow(dead_code, reason = "Native Build routing is a later step")]
+mod wiki_generation_mirror;
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_manifest;
+#[cfg(any(target_os = "macos", windows))]
+#[allow(dead_code, reason = "Native result routing is a later step")]
+mod wiki_mirror_content;
+#[cfg(any(target_os = "macos", windows))]
+#[allow(dead_code, reason = "Native result routing is a later step")]
+mod wiki_mirror_reader;

@@ -1,9 +1,9 @@
 //! Strict reads require a held mirror directory. The caller must authenticate
 //! the manifest and bind it and the supplied limits to that same generation.
 //! A read failure aborts the projection even for an expected empty blob.
-//! Byte limits bound input, not wall time. No production generation lookup.
+//! Byte limits bound input, not wall time. The caller owns generation lookup.
 
-#![cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 use std::io;
 #[cfg(unix)]
@@ -21,12 +21,14 @@ use super::{
 };
 
 #[cfg(unix)]
-type Directory = File;
+pub(super) type Directory = File;
 #[cfg(windows)]
 #[path = "wiki_mirror_reader/windows.rs"]
 mod windows;
 #[cfg(windows)]
-use windows::{Directory, read_note};
+pub(super) type Directory = oah_core::fsx::skill_publish::Folder;
+#[cfg(windows)]
+pub(super) use windows::read_note;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReadError {
@@ -92,7 +94,7 @@ fn open_note(directory: &File, id: &str) -> Result<File, ReadError> {
 }
 
 #[cfg(unix)]
-fn read_note(
+pub(super) fn read_note(
     directory: &File,
     id: &str,
     max_file_bytes: u64,

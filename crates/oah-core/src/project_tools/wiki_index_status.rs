@@ -12,7 +12,7 @@ use super::runner::{ReplyProblem, RunnerError, path_outside};
 use super::wiki_active_generation::{select_records, stored_exclude};
 use super::wiki_ollama_metadata::model_names;
 use super::wiki_source_rules::{RULE, unsafe_name};
-use super::wiki_source_snapshot::{self as source, Snapshot};
+use super::wiki_source_snapshot as source;
 use super::wiki_state::{self, Error as StateError};
 
 const DEFAULT_MODEL: &str = "bge-m3:latest";
@@ -122,7 +122,11 @@ pub(crate) fn read(
     let freshness = freshness(
         records.active,
         records.pending.is_some(),
-        snapshot.as_ref().ok(),
+        snapshot.as_ref().ok().map(|snapshot| SourceSelection {
+            wiki_dir: &snapshot.wiki_dir,
+            digest: &snapshot.digest,
+            exclude: &snapshot.exclude,
+        }),
         requested,
     );
     let mut reply = result(true, freshness.state());
@@ -168,6 +172,12 @@ struct ModelSelection<'a> {
     dimensions: Option<u32>,
 }
 
+struct SourceSelection<'a> {
+    wiki_dir: &'a str,
+    digest: &'a str,
+    exclude: &'a [String],
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Reason {
     SourceUnavailable,
@@ -197,7 +207,7 @@ impl Freshness {
 fn freshness(
     active: Option<&Record>,
     has_pending: bool,
-    source: Option<&Snapshot>,
+    source: Option<SourceSelection<'_>>,
     requested: Option<ModelSelection<'_>>,
 ) -> Freshness {
     let Some(active) = active else {
@@ -210,13 +220,11 @@ fn freshness(
     let mut reasons = Vec::new();
     match source {
         None => reasons.push(Reason::SourceUnavailable),
-        Some(source)
-            if active.get("wiki_dir").and_then(Value::as_str) != Some(&source.wiki_dir) =>
-        {
+        Some(source) if active.get("wiki_dir").and_then(Value::as_str) != Some(source.wiki_dir) => {
             reasons.push(Reason::SelectionChanged)
         }
         Some(source)
-            if active.get("manifest_digest").and_then(Value::as_str) != Some(&source.digest)
+            if active.get("manifest_digest").and_then(Value::as_str) != Some(source.digest)
                 || !number_equals(active.get("rule"), RULE as u32) =>
         {
             reasons.push(
@@ -351,24 +359,16 @@ mod tests {
 
     #[test]
     fn released_freshness_orders_source_model_and_dimensions() {
-        let mut snapshot = Snapshot {
-            worktree: PathBuf::new(),
-            head: String::new(),
-            commit: String::new(),
-            tree: String::new(),
-            wiki_dir: "docs/wiki".into(),
-            object_format: "sha1",
-            entries: Vec::new(),
-            digest: "saved".into(),
-            total_bytes: 0,
-            skipped: Default::default(),
-            exclude: vec![],
-        };
         let mut active = json!({
             "rule": 1, "wiki_dir": "docs/wiki", "manifest_digest": "saved",
             "model": { "resolved": "bge-m3:latest", "dimensions": 1024 }
         });
-        let changed = |active: &Value, source: Option<&Snapshot>| {
+        let source = |exclude| SourceSelection {
+            wiki_dir: "docs/wiki",
+            digest: "saved",
+            exclude,
+        };
+        let changed = |active: &Value, source: Option<SourceSelection<'_>>| {
             let Freshness::Indexed(reasons) = freshness(
                 active.as_object(),
                 false,
@@ -388,22 +388,22 @@ mod tests {
             [SourceUnavailable, ModelChanged, DimensionsChanged]
         );
         assert_eq!(
-            changed(&active, Some(&snapshot)),
+            changed(&active, Some(source(&[]))),
             [ModelChanged, DimensionsChanged]
         );
         active["rule"] = Value::Null;
         assert_eq!(
-            changed(&active, Some(&snapshot)),
+            changed(&active, Some(source(&[]))),
             [ContentChanged, ModelChanged, DimensionsChanged]
         );
-        snapshot.exclude.push("private/**".into());
+        let exclude = ["private/**".into()];
         assert_eq!(
-            changed(&active, Some(&snapshot)),
+            changed(&active, Some(source(&exclude))),
             [SelectionChanged, ModelChanged, DimensionsChanged]
         );
         active["rule"] = Value::Bool(true);
         assert_eq!(
-            changed(&active, Some(&snapshot)),
+            changed(&active, Some(source(&exclude))),
             [ModelChanged, DimensionsChanged]
         );
     }

@@ -42,6 +42,29 @@ mod native {
 
     use super::platform::{Pin, check_absent, check_root};
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn open_private_generation(parent: &File, name: &str) -> Result<File> {
+        if !super::super::wiki_active_generation::valid_generation_name(name) {
+            return Err(Error::Refused);
+        }
+        Pin::directory(parent, name).map(|pin| pin.file)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn check_generation_child(directory: &File) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        return check_root(directory, StatePolicy::Private);
+        #[cfg(windows)]
+        return super::platform::check_generation_child(directory);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn read_generation_manifest(directory: &File) -> Result<Vec<u8>> {
+        let manifest = Record::read(directory, "manifest.json", MANIFEST_LIMIT)?;
+        manifest.pin.check(directory, "manifest.json")?;
+        Ok(manifest.bytes)
+    }
+
     pub(crate) const RECORD_LIMIT: usize = 1024 * 1024;
     pub(crate) const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
 

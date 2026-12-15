@@ -63,6 +63,8 @@ pub(crate) use unix::open_state_directory;
 pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(all(test, windows))]
+pub(crate) use windows::create_test_private_directory;
 #[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
 #[cfg(windows)]

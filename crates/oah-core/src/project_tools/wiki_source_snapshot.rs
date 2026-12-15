@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-#[cfg(test)]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -13,13 +12,15 @@ pub(crate) use super::wiki_source_rules::Limits;
 use super::wiki_source_rules::{SourceDigest, git_format, lower_hex, note_skip};
 use super::wiki_source_selection::{Exclusions, wiki_dir};
 
+mod blobs;
 mod git;
 #[cfg(test)]
 mod tests;
 
 use git::{Git, TREE_LIMIT};
+pub(super) use git::{git_env, run_git};
 
-const DEADLINE: Duration = Duration::from_secs(120);
+pub(super) const DEADLINE: Duration = Duration::from_secs(120);
 const WIKI_DIR_LIMIT: usize = 4096;
 const MAX_INPUT_PATTERNS: usize = 4096;
 const RECORD_LIMIT: usize = 16 << 10;
@@ -73,21 +74,19 @@ pub(crate) struct Entry {
 
 #[derive(Debug)]
 pub(crate) struct Snapshot {
-    #[cfg(test)]
     pub(crate) worktree: PathBuf,
     #[cfg(test)]
     pub(crate) head: String,
     pub(crate) commit: String,
-    #[cfg(test)]
     pub(crate) tree: String,
     pub(crate) wiki_dir: String,
-    #[cfg(test)]
     pub(crate) object_format: &'static str,
     pub(crate) entries: Vec<Entry>,
     pub(crate) digest: String,
     pub(crate) total_bytes: u64,
     pub(crate) skipped: BTreeMap<&'static str, usize>,
     pub(crate) exclude: Vec<String>,
+    store: git::Store,
 }
 
 pub(crate) fn read(
@@ -124,7 +123,6 @@ pub(crate) fn read(
     let git = Git::open(ctx.env, &root, &common_dir, ctx.cancel, deadline)?;
     let result = snapshot(
         &git,
-        #[cfg(test)]
         root.clone(),
         selection,
         commit,
@@ -142,7 +140,7 @@ pub(crate) fn read(
 
 fn snapshot(
     git: &Git<'_>,
-    #[cfg(test)] worktree: PathBuf,
+    worktree: PathBuf,
     selection: &Selection,
     requested: Option<&str>,
     limits: Limits,
@@ -154,23 +152,21 @@ fn snapshot(
     let tree = git.tree(&commit)?;
     let prefix = format!("{}/", selection.wiki_dir);
     let bytes = git.list(&tree, &prefix, TREE_LIMIT)?;
-    let _object_format = git_format(&commit).ok_or(Error::GitOutput)?;
+    let object_format = git_format(&commit).ok_or(Error::GitOutput)?;
     let mut snapshot = Snapshot {
-        #[cfg(test)]
         worktree,
         #[cfg(test)]
         head,
-        #[cfg(test)]
         tree,
         wiki_dir: selection.wiki_dir.clone(),
-        #[cfg(test)]
-        object_format: _object_format,
+        object_format,
         entries: Vec::new(),
         digest: String::new(),
         total_bytes: 0,
         skipped: BTreeMap::new(),
         exclude: selection.exclude.globs.clone(),
         commit,
+        store: git.store()?,
     };
     let records = if bytes.is_empty() {
         return Err(Error::NoNotes);
@@ -305,7 +301,7 @@ fn entry(
     }))
 }
 
-fn remaining(cancel: &CancelToken, deadline: Instant) -> Result<Duration, Error> {
+pub(super) fn remaining(cancel: &CancelToken, deadline: Instant) -> Result<Duration, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }

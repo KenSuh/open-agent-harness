@@ -12,6 +12,9 @@ use crate::tasks::NoProgress;
 
 use super::*;
 
+#[path = "mirror_tests.rs"]
+mod mirror_tests;
+
 const WIKI: &str = "docs/wiki";
 const RETRY: &str = "docs/wiki/retry-policy.md";
 const POSTGRES: &str = "docs/wiki/decisions/0001-use-postgres.md";
@@ -27,6 +30,12 @@ struct Repo {
 
 impl Repo {
     fn new(format: &str) -> Option<Self> {
+        #[cfg(unix)]
+        let temp = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        #[cfg(windows)]
         let temp = tempfile::tempdir().unwrap();
         let scratch = canonical_folder(temp.path()).unwrap();
         let root = scratch.join("worktree");

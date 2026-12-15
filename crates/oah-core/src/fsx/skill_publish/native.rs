@@ -181,6 +181,14 @@ impl Dir {
         &self.0.id
     }
 
+    pub(super) fn bind_file(&self, held: File) -> Result<Self> {
+        let bound = Self::pin(self.0.parent.clone(), self.0.path.clone(), held)?;
+        if bound.id() != self.id() {
+            return Err(PublishError::Changed);
+        }
+        Ok(bound)
+    }
+
     pub(super) fn lineage(&self, root: &Self) -> Result<Vec<ObjectId>> {
         let mut ids = Vec::new();
         for dir in self.ancestors() {
@@ -413,7 +421,7 @@ impl Dir {
     /// Writes a complete new file under `name` and never replaces one: the bytes go to a staged sibling that is
     /// flushed and then given the name without replacement, the way [`BoundFolder::publish_new`] does it.
     /// `Occupied` when the name is taken.
-    pub(super) fn publish_new(&self, name: &str, data: &[u8]) -> Result<()> {
+    pub(super) fn publish_new(&self, name: &str, data: &[u8], private: bool) -> Result<()> {
         use std::collections::hash_map::RandomState;
         use std::hash::BuildHasher;
 
@@ -423,12 +431,18 @@ impl Dir {
             ".oah-{:016x}.tmp",
             RandomState::new().hash_one(std::process::id())
         );
-        let mut file = os::stage(self, &staged, false)?;
-        let landed = file
-            .write_all(data)
-            .and_then(|()| file.sync_all())
-            .map_err(PublishError::from)
-            .and_then(|()| install_shared(self, &staged, &file, name));
+        let mut file = os::stage(self, &staged, private)?;
+        let landed = (|| {
+            #[cfg(target_os = "macos")]
+            if private {
+                use std::os::unix::fs::PermissionsExt;
+
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(data)?;
+            file.sync_all()?;
+            install_shared(self, &staged, &file, name)
+        })();
         if let Err(err) = landed {
             let _ = os::remove_file(self, &staged, &file);
             return Err(err);
