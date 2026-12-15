@@ -1,0 +1,961 @@
+{
+  "cases": {
+    "all-present": {
+      "files": {
+        "project/.agents/skills/unlazy/package.json": "{\"version\":\"2.1.0\"}\n",
+        "project/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n",
+        "project/.claude/skills/unlazy/package.json": "{\"version\":\"2.0.0\"}\n",
+        "project/.claude/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n",
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"1.0.0\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n",
+        "user/.claude/skills/unlazy/package.json": "{\"version\":\"0.9.0\"}\n",
+        "user/.claude/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      },
+      "project": true
+    },
+    "all-present-win": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"2.1.0\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      },
+      "platform": "win32"
+    },
+    "corrupt-version": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "not-json",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "empty-version": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "flags": {
+      "tools": {
+        "claude": {
+          "resolve": {
+            "argv": [
+              "fake/bin/claude"
+            ],
+            "kind": "native",
+            "source": "fake/bin/claude"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "2.1.309 (Claude Code)\n"
+            },
+            "auth status": {
+              "returncode": 0,
+              "stdout": "{\"loggedIn\":1}"
+            }
+          }
+        },
+        "codex": {
+          "resolve": {
+            "argv": [
+              "fake/bin/codex"
+            ],
+            "kind": "native",
+            "source": "fake/bin/codex"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "codex-cli 0.163.0\n"
+            },
+            "login status": {
+              "returncode": 0,
+              "stdout": "{\"account\":\"private-fixture-account\"}"
+            }
+          }
+        }
+      }
+    },
+    "gates-false": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\nenabled = false\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-invalid": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\nenabled = true\nbroken =\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-preferences": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\ncommit_ledgers = true\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-scalar": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\ngates = true\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-table": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-true": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\nenabled = true\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-unreadable": {
+      "files": {
+        "project/.oah/config.toml/child": "directory"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "gates-zero": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\ngates = {enabled = 0}\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "home-order": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"1.4.0\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n",
+        "user/.claude/skills/unlazy/package.json": "{\"version\":\"0.9.0\"}\n",
+        "user/.claude/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "ledger": {
+      "files": {
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "ledger-beats-disabled": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[gates]\nenabled = false\n",
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "ledger-beats-invalid": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\nnot toml\n",
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "ledger-directory": {
+      "files": {
+        "project/.oah/tasks/demo/GATES.md/child": "directory",
+        "project/.oah/tasks/nested/task/GATES.md": "too deep"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "login-errors": {
+      "tools": {
+        "claude": {
+          "resolve": {
+            "argv": [
+              "fake/bin/claude"
+            ],
+            "kind": "native",
+            "source": "fake/bin/claude"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "2.1.309 (Claude Code)\n"
+            },
+            "auth status": {
+              "stderr": "private-fixture-account",
+              "timed_out": true
+            }
+          }
+        },
+        "codex": {
+          "resolve": {
+            "argv": [
+              "fake/bin/codex"
+            ],
+            "kind": "native",
+            "source": "fake/bin/codex"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "codex-cli 0.163.0\n"
+            },
+            "login status": {
+              "oserror": "permission denied"
+            }
+          }
+        }
+      }
+    },
+    "no-config": {
+      "files": {},
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "no-gates": {
+      "files": {
+        "project/.oah/config.toml": "# fixture\n[stages]\ninitial = \"claude\"\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "no-project": {
+      "files": {
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "tools": {
+        "node": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "node-first-triple": {
+      "files": {
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": {
+            "argv": [
+              "fake/bin/node"
+            ],
+            "kind": "native",
+            "source": "fake/bin/node"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "v15.99.0 then v22.0.0\n"
+            }
+          }
+        }
+      }
+    },
+    "node-old": {
+      "tools": {
+        "node": {
+          "resolve": {
+            "argv": [
+              "fake/bin/node"
+            ],
+            "kind": "native",
+            "source": "fake/bin/node"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "v14.21.3\n"
+            }
+          }
+        }
+      }
+    },
+    "node-unicode": {
+      "files": {
+        "project/.oah/tasks/demo/GATES.md": "# No checks\n"
+      },
+      "project": true,
+      "tools": {
+        "node": {
+          "resolve": {
+            "argv": [
+              "fake/bin/node"
+            ],
+            "kind": "native",
+            "source": "fake/bin/node"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "node v\uff11\uff16.\uff10.\uff10"
+            }
+          }
+        }
+      }
+    },
+    "node-unparsed": {
+      "tools": {
+        "node": {
+          "resolve": {
+            "argv": [
+              "fake/bin/node"
+            ],
+            "kind": "native",
+            "source": "fake/bin/node"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "node (unknown build)\n"
+            }
+          }
+        }
+      }
+    },
+    "non-string-version": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "{\"version\":42}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "npm-shim": {
+      "platform": "win32",
+      "tools": {
+        "codex": {
+          "resolve": {
+            "argv": [
+              "C:/npm/node.exe",
+              "C:/npm/node_modules/@openai/codex/bin/codex.js"
+            ],
+            "kind": "npm-shim",
+            "source": "C:/npm/codex.cmd"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "codex-cli 0.163.0\n"
+            },
+            "login status": {
+              "returncode": 0,
+              "stderr": "private-fixture-account",
+              "stdout": "Logged in using ChatGPT\nprivate-fixture-account"
+            }
+          }
+        }
+      }
+    },
+    "optional-missing": {
+      "tools": {
+        "aside": {
+          "resolve": null,
+          "runs": {}
+        },
+        "orca": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "override": {
+      "files": {
+        "portable/package.json": "{\"version\":\"2.4.0\"}\n",
+        "portable/scripts/gate-check.mjs": "inert fixture\n",
+        "project/.agents/skills/unlazy/package.json": "{\"version\":\"2.1.0\"}\n",
+        "project/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      },
+      "override": "portable",
+      "project": true
+    },
+    "override-only": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"2.1.0\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      },
+      "override": "missing"
+    },
+    "python-old": {
+      "python": [
+        3,
+        10,
+        12
+      ]
+    },
+    "required-missing": {
+      "platform": "win32",
+      "tools": {
+        "codex": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "required-missing-mac": {
+      "tools": {
+        "codex": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "required-only": {
+      "tools": {
+        "aside": {
+          "resolve": null,
+          "runs": {}
+        },
+        "gh": {
+          "resolve": null,
+          "runs": {}
+        },
+        "gitleaks": {
+          "resolve": null,
+          "runs": {}
+        },
+        "graphify": {
+          "resolve": null,
+          "runs": {}
+        },
+        "jq": {
+          "resolve": null,
+          "runs": {}
+        },
+        "node": {
+          "resolve": null,
+          "runs": {}
+        },
+        "orca": {
+          "resolve": null,
+          "runs": {}
+        },
+        "rg": {
+          "resolve": null,
+          "runs": {}
+        },
+        "uv": {
+          "resolve": null,
+          "runs": {}
+        }
+      }
+    },
+    "second-project": {
+      "files": {
+        "project/.claude/skills/unlazy/package.json": "{\"version\":\"2.0.0\"}\n",
+        "project/.claude/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n",
+        "user/.agents/skills/unlazy/package.json": "{\"version\":\"1.0.0\"}\n",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      },
+      "project": true
+    },
+    "signed-out": {
+      "tools": {
+        "claude": {
+          "resolve": {
+            "argv": [
+              "fake/bin/claude"
+            ],
+            "kind": "native",
+            "source": "fake/bin/claude"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "2.1.309 (Claude Code)\n"
+            },
+            "auth status": {
+              "returncode": 0,
+              "stdout": "{\"loggedIn\":false,\"account\":\"private-fixture-account\",\"token\":\"synthetic-status-only\"}"
+            }
+          }
+        },
+        "codex": {
+          "resolve": {
+            "argv": [
+              "fake/bin/codex"
+            ],
+            "kind": "native",
+            "source": "fake/bin/codex"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stdout": "codex-cli 0.163.0\n"
+            },
+            "login status": {
+              "returncode": 1,
+              "stdout": "{\"loggedIn\":true,\"account\":\"private-fixture-account\",\"token\":\"synthetic-status-only\"}"
+            }
+          }
+        }
+      }
+    },
+    "unknown-version": {
+      "files": {
+        "user/.claude/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "unlazy-directory": {
+      "files": {
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs/child": "directory"
+      }
+    },
+    "unreadable-version": {
+      "files": {
+        "user/.agents/skills/unlazy/package.json/child": "directory",
+        "user/.agents/skills/unlazy/scripts/gate-check.mjs": "inert fixture\n"
+      }
+    },
+    "unsupported-shim": {
+      "platform": "win32",
+      "tools": {
+        "codex": {
+          "resolve": {
+            "unsupported_shim": {
+              "path": "C:/npm/codex.cmd",
+              "reason": "no installed npm package declares this command"
+            }
+          },
+          "runs": {}
+        }
+      }
+    },
+    "version-errors": {
+      "timeout_ms": 250,
+      "tools": {
+        "claude": {
+          "resolve": {
+            "argv": [
+              "fake/bin/claude"
+            ],
+            "kind": "native",
+            "source": "fake/bin/claude"
+          },
+          "runs": {
+            "--version": {
+              "stdout": "not a version",
+              "timed_out": true
+            },
+            "auth status": {
+              "returncode": 0,
+              "stderr": "private-fixture-account",
+              "stdout": "{\"loggedIn\":true,\"account\":\"private-fixture-account\",\"token\":\"synthetic-status-only\"}\n"
+            }
+          }
+        },
+        "codex": {
+          "resolve": {
+            "argv": [
+              "fake/bin/codex"
+            ],
+            "kind": "native",
+            "source": "fake/bin/codex"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 7,
+              "stderr": "failure\r\n",
+              "stdout": ""
+            },
+            "login status": {
+              "returncode": 0,
+              "stderr": "private-fixture-account",
+              "stdout": "Logged in using ChatGPT\nprivate-fixture-account"
+            }
+          }
+        },
+        "git": {
+          "resolve": {
+            "argv": [
+              "fake/bin/git"
+            ],
+            "kind": "native",
+            "source": "fake/bin/git"
+          },
+          "runs": {
+            "--version": {
+              "oserror": "exec format error"
+            }
+          }
+        },
+        "jq": {
+          "resolve": {
+            "argv": [
+              "fake/bin/jq"
+            ],
+            "kind": "native",
+            "source": "fake/bin/jq"
+          },
+          "runs": {
+            "--version": {
+              "returncode": null,
+              "stderr": "",
+              "stdout": ""
+            }
+          }
+        }
+      }
+    },
+    "versions": {
+      "tools": {
+        "gh": {
+          "resolve": {
+            "argv": [
+              "fake/bin/gh"
+            ],
+            "kind": "native",
+            "source": "fake/bin/gh"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "  \u001b[32mgh version 2.91.0\u001b[0m\nnext",
+              "stdout": "\u001b[0m \r\n"
+            }
+          }
+        },
+        "git": {
+          "resolve": {
+            "argv": [
+              "fake/bin/git"
+            ],
+            "kind": "native",
+            "source": "fake/bin/git"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "other",
+              "stdout": "\n \r\n \u001b[32mgit version 2.50.1\u001b[0m  \r\nextra"
+            }
+          }
+        },
+        "jq": {
+          "resolve": {
+            "argv": [
+              "fake/bin/jq"
+            ],
+            "kind": "native",
+            "source": "fake/bin/jq"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "\n",
+              "stdout": " \t"
+            }
+          }
+        },
+        "node": {
+          "resolve": {
+            "argv": [
+              "fake/bin/node"
+            ],
+            "kind": "native",
+            "source": "fake/bin/node"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "node v16.0.0 (release)\n"
+            }
+          }
+        },
+        "rg": {
+          "resolve": {
+            "argv": [
+              "fake/bin/rg"
+            ],
+            "kind": "native",
+            "source": "fake/bin/rg"
+          },
+          "runs": {
+            "--version": {
+              "returncode": 0,
+              "stderr": "",
+              "stdout": "ripgrep \ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud83c\udf4ez\n"
+            }
+          }
+        }
+      }
+    }
+  },
+  "executable": "fake/runtime/python3",
+  "platform": "darwin",
+  "python": [
+    3,
+    11,
+    15
+  ],
+  "timeout_ms": 10000,
+  "tools": {
+    "aside": {
+      "resolve": {
+        "argv": [
+          "fake/bin/aside"
+        ],
+        "kind": "native",
+        "source": "fake/bin/aside"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "1.26.1010.1739\n"
+        }
+      }
+    },
+    "claude": {
+      "resolve": {
+        "argv": [
+          "fake/bin/claude"
+        ],
+        "kind": "native",
+        "source": "fake/bin/claude"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "2.1.309 (Claude Code)\n"
+        },
+        "auth status": {
+          "returncode": 0,
+          "stderr": "private-fixture-account",
+          "stdout": "{\"loggedIn\":true,\"account\":\"private-fixture-account\",\"token\":\"synthetic-status-only\"}\n"
+        }
+      }
+    },
+    "codex": {
+      "resolve": {
+        "argv": [
+          "fake/bin/codex"
+        ],
+        "kind": "native",
+        "source": "fake/bin/codex"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "codex-cli 0.163.0\n"
+        },
+        "login status": {
+          "returncode": 0,
+          "stderr": "private-fixture-account",
+          "stdout": "Logged in using ChatGPT\nprivate-fixture-account"
+        }
+      }
+    },
+    "gh": {
+      "resolve": {
+        "argv": [
+          "fake/bin/gh"
+        ],
+        "kind": "native",
+        "source": "fake/bin/gh"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "gh version 2.91.0 (2026-04-22)\n"
+        }
+      }
+    },
+    "git": {
+      "resolve": {
+        "argv": [
+          "fake/bin/git"
+        ],
+        "kind": "native",
+        "source": "fake/bin/git"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "git version 2.50.1\n"
+        }
+      }
+    },
+    "gitleaks": {
+      "resolve": {
+        "argv": [
+          "fake/bin/gitleaks"
+        ],
+        "kind": "native",
+        "source": "fake/bin/gitleaks"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "gitleaks version 8.30.1\n"
+        }
+      }
+    },
+    "graphify": {
+      "resolve": {
+        "argv": [
+          "fake/bin/graphify"
+        ],
+        "kind": "native",
+        "source": "fake/bin/graphify"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "graphify 0.9.93\n"
+        }
+      }
+    },
+    "jq": {
+      "resolve": {
+        "argv": [
+          "fake/bin/jq"
+        ],
+        "kind": "native",
+        "source": "fake/bin/jq"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "jq-1.8.1\n"
+        }
+      }
+    },
+    "node": {
+      "resolve": {
+        "argv": [
+          "fake/bin/node"
+        ],
+        "kind": "native",
+        "source": "fake/bin/node"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "v24.6.0\n"
+        }
+      }
+    },
+    "orca": {
+      "resolve": {
+        "argv": [
+          "fake/bin/orca"
+        ],
+        "kind": "native",
+        "source": "fake/bin/orca"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "1.4.237\n"
+        }
+      }
+    },
+    "rg": {
+      "resolve": {
+        "argv": [
+          "fake/bin/rg"
+        ],
+        "kind": "native",
+        "source": "fake/bin/rg"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "ripgrep 14.1.1\n"
+        }
+      }
+    },
+    "uv": {
+      "resolve": {
+        "argv": [
+          "fake/bin/uv"
+        ],
+        "kind": "native",
+        "source": "fake/bin/uv"
+      },
+      "runs": {
+        "--version": {
+          "returncode": 0,
+          "stdout": "uv 0.12.17\n"
+        }
+      }
+    }
+  }
+}

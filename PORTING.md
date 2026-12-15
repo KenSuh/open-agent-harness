@@ -31,9 +31,26 @@ fixed CLI observations byte for byte with zero native fallback or skips. The
 checks, its held-out cases and both raw and decoded recording scans. Mutations
 compare successful values, stable error codes and exception categories.
 
-Doctor is the next source CLI consumer. Check both the source tool report and the
-existing native agent report before changing routing. Include the inherited TOML
-reader depth boundary in the routing checks.
+Public `oah doctor` and `oah doctor --json` use the native 1.7.14 tool report.
+Exit 1 means a required tool is unusable. Node becomes required when the project
+uses Gates. The native report omits the Python interpreter row. Compare parsed
+JSON objects because Rust and Python differ in key order, escaping and formatting.
+`doctor --agents` gives the Desktop roster and stage-based exit status, including
+the existing JSON array when requested. `--use-project-commands` and
+`--opencode-details` also select that agent report. The explicit scratch options
+check the selected folder or a candidate path. The tool report counts leftovers
+without creating the folder.
+
+The [Doctor oracle](crates/oah-cli/tests/doctor_oracle.py) compares the built
+binary with a clean 1.7.14 source export at `a02ace8a61a86562eced2d32a093739584f47150`,
+using temporary homes and tool stubs. The native report reads saved MCP, update,
+and unpooled-model notices, plus Bridge state. Its text includes the reviewer
+digest and Jev breaker. The [model advisories](crates/oah-core/src/app/doctor/report/advisories.rs)
+report when native model selection is unavailable. Stored model choices and the
+edited or stale classification for generated tier files still need that backend.
+Native probes use the [bounded process runner](crates/oah-core/src/app/doctor/tools.rs).
+Injected child exits and launch failures are covered. Real launch boundaries,
+Windows execution and Desktop UI verification remain open.
 
 ## Coverage and routing
 

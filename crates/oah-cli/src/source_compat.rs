@@ -11,6 +11,7 @@ pub fn dispatch() -> Option<ExitCode> {
     let mut args = env::args_os().skip(1);
     if let Some(command) = args.next()
         && (command == "bridge"
+            || command == "doctor"
             || command == "intent"
             || command == "log"
             || command == "sections"
@@ -18,14 +19,11 @@ pub fn dispatch() -> Option<ExitCode> {
             || command == "release"
             || command == "renew"
             || command == "status"
-            || (command == "help" && args.next().is_some_and(|arg| arg == "status"))
-            || (command == "packet" && args.next().is_some_and(|action| action == "check"))
-            || (command == "doctor"
-                && args.take_while(|arg| arg != "--").any(|arg| {
-                    arg == "--scratch-only"
-                        || arg == "--scratch-path"
-                        || arg.as_encoded_bytes().starts_with(b"--scratch-path=")
-                })))
+            || (command == "help"
+                && args
+                    .next()
+                    .is_some_and(|arg| arg == "status" || arg == "doctor"))
+            || (command == "packet" && args.next().is_some_and(|action| action == "check")))
     {
         return None;
     }

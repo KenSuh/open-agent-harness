@@ -124,7 +124,7 @@ pub struct CapabilitiesDto {
     pub pack_update: CapabilityState,
 }
 
-/// One agent as the roster and `oah doctor --json` show it.
+/// One agent as the roster and `oah doctor --agents --json` show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentStatusDto {
     pub id: AgentIdDto,

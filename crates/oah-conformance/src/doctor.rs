@@ -17,11 +17,7 @@ use std::time::Duration;
 /// What v0.4.0's fixture recorded as `sys.executable` (the case note says so).
 const PYTHON_EXECUTABLE: &str = "<python-executable>";
 
-pub(crate) fn run_case(
-    function: &str,
-    input: &Map<String, Json>,
-    expect: &Json,
-) -> Result<(), String> {
+pub fn run_case(function: &str, input: &Map<String, Json>, expect: &Json) -> Result<(), String> {
     let wanted = expect
         .get("ok")
         .ok_or("the case expects an error; the doctor functions return values")?;
@@ -95,15 +91,13 @@ fn check_tool_row(spec: &Map<String, Json>) -> Result<Json, String> {
         .get("gates")
         .and_then(Json::as_bool)
         .ok_or("gates is not a boolean")?;
-    let probe = FixtureProbe::new(name, spec)?;
+    let env = Env::new(std::env::temp_dir()).map_err(|error| format!("{error:?}"))?;
+    let probe = FixtureProbe::new(
+        env,
+        Map::from_iter([(name.into(), Json::Object(spec.clone()))]),
+    )?;
     let status = check_tool(&tool, &probe, Duration::from_secs_f64(timeout), gates);
-    let unexpected = probe
-        .unexpected
-        .into_inner()
-        .unwrap_or_else(|poison| poison.into_inner());
-    if !unexpected.is_empty() {
-        return Err(format!("unexpected probe use: {unexpected:?}"));
-    }
+    probe.finish()?;
     serde_json::to_value(status).map_err(|error| error.to_string())
 }
 
@@ -133,30 +127,48 @@ fn rendered(input: &Map<String, Json>) -> Result<Json, String> {
         .map_err(|error| format!("render_json printed invalid JSON: {error}"))
 }
 
-/// A probe that answers one `_check_tool` row as v0.4.0's extractor did: `resolve` for the tool's own name, and
-/// `runs` keyed by the arguments after the resolved program, joined with spaces. Anything else is recorded and
-/// fails the row.
-struct FixtureProbe {
+pub struct FixtureProbe {
     env: Env,
-    command: String,
-    resolve: Json,
-    runs: Map<String, Json>,
+    tools: Map<String, Json>,
+    trace: Mutex<Vec<Json>>,
     unexpected: Mutex<Vec<String>>,
 }
 
 impl FixtureProbe {
-    fn new(command: &str, spec: &Map<String, Json>) -> Result<FixtureProbe, String> {
+    pub fn new(env: Env, tools: Map<String, Json>) -> Result<FixtureProbe, String> {
+        for spec in tools.values() {
+            let resolve = spec.get("resolve").ok_or("resolve is missing")?;
+            if !resolve.is_null()
+                && resolve.get("unsupported_shim").is_none()
+                && Self::resolved(resolve).is_none()
+            {
+                return Err("invalid resolution".into());
+            }
+            if !spec["runs"].is_object() {
+                return Err("runs is not an object".into());
+            }
+        }
         Ok(FixtureProbe {
-            env: Env::new(std::env::temp_dir()).map_err(|error| format!("{error:?}"))?,
-            command: command.to_string(),
-            resolve: spec.get("resolve").cloned().ok_or("resolve is missing")?,
-            runs: spec
-                .get("runs")
-                .and_then(Json::as_object)
-                .cloned()
-                .ok_or("runs is not an object")?,
+            env,
+            tools,
+            trace: Mutex::default(),
             unexpected: Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn finish(self) -> Result<Vec<Json>, String> {
+        let unexpected = self.unexpected.into_inner().map_err(|_| "probe poisoned")?;
+        if !unexpected.is_empty() {
+            return Err(format!("unexpected probe use: {unexpected:?}"));
+        }
+        self.trace.into_inner().map_err(|_| "trace poisoned".into())
+    }
+
+    fn record(&self, event: Json) {
+        self.trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(event);
     }
 
     fn note(&self, what: String) {
@@ -167,14 +179,14 @@ impl FixtureProbe {
     }
 
     /// The resolved program the row gives (`kind` is not read: v0.4.0's `_check_tool` never read it either).
-    fn resolved(&self) -> Option<Resolved> {
-        let argv = self.resolve.get("argv")?.as_array()?;
+    fn resolved(resolve: &Json) -> Option<Resolved> {
+        let argv = resolve.get("argv")?.as_array()?;
         Some(Resolved {
             argv: argv
                 .iter()
-                .map(|part| OsString::from(part.as_str().unwrap_or_default()))
-                .collect(),
-            source: PathBuf::from(self.resolve.get("source")?.as_str()?),
+                .map(|part| part.as_str().map(OsString::from))
+                .collect::<Option<_>>()?,
+            source: PathBuf::from(resolve.get("source")?.as_str()?),
         })
     }
 }
@@ -194,13 +206,16 @@ impl Probe for FixtureProbe {
     }
 
     fn resolve(&self, command: &str) -> Resolution {
-        if command != self.command {
+        self.record(json!(["resolve", command]));
+        let Some(tool) = self.tools.get(command) else {
             self.note(format!("resolve {command}"));
-        }
-        if self.resolve.is_null() {
+            return Resolution::Missing;
+        };
+        let resolve = &tool["resolve"];
+        if resolve.is_null() {
             return Resolution::Missing;
         }
-        if let Some(shim) = self.resolve.get("unsupported_shim") {
+        if let Some(shim) = resolve.get("unsupported_shim") {
             let field = |key: &str| {
                 shim.get(key)
                     .and_then(Json::as_str)
@@ -212,23 +227,31 @@ impl Probe for FixtureProbe {
                 reason: field("reason"),
             };
         }
-        self.resolved()
-            .map_or(Resolution::Missing, Resolution::Found)
+        Self::resolved(resolve).map_or(Resolution::Missing, Resolution::Found)
     }
 
     fn run(
         &self,
         program: &Resolved,
         args: &[&str],
-        _deadline: Duration,
+        deadline: Duration,
     ) -> Result<RunOutput, RunError> {
         let line = args.join(" ");
-        let answer = self.runs.get(&line);
-        if Some(program) != self.resolved().as_ref() || answer.is_none() {
+        let argv: Vec<_> = program
+            .argv
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        self.record(json!(["run", argv, args, deadline.as_millis()]));
+        let Some(answer) = self
+            .tools
+            .values()
+            .find(|tool| Self::resolved(&tool["resolve"]).as_ref() == Some(program))
+            .and_then(|tool| tool["runs"].get(&line))
+        else {
             self.note(format!("run {:?} {line}", program.argv));
             return Err(RunError::Launch(String::from("not in the fixture")));
-        }
-        let answer = answer.cloned().unwrap_or_default();
+        };
         if let Some(reason) = answer.get("oserror").and_then(Json::as_str) {
             return Err(RunError::Launch(reason.to_string()));
         }
