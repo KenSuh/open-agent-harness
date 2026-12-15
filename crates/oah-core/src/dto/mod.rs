@@ -230,5 +230,7 @@ mod optional_tools;
 pub use optional_tools::{
     JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
 };
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use optional_tools::{WikiIndexModel, WikiIndexSource, WikiIndexState};
 mod desktop_activity;
 pub use desktop_activity::{ActivityInput, ActivityReply, ActivityReport};

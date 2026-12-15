@@ -158,6 +158,45 @@ impl Desktop {
         wiki_state::read(&self.session, &self.id)
     }
 
+    #[cfg(windows)]
+    pub(super) fn index_status(&self) -> serde_json::Value {
+        use oah_core::app::project_wiki_index;
+        use oah_core::dto::{WikiIndexInput, WorkflowProjectReq};
+
+        let cancel = CancelToken::new();
+        let ctx = self.session.ctx(&cancel, &NoProgress);
+        let reply = project_wiki_index(
+            &ctx,
+            WorkflowProjectReq {
+                project_id: self.id.clone(),
+                input: WikiIndexInput::Status,
+            },
+            || panic!("status must not locate a runner"),
+        )
+        .unwrap();
+        serde_json::to_value(reply).unwrap()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn commit_wiki(&self) -> String {
+        let wiki = self.project.join("docs/wiki");
+        fs::create_dir_all(&wiki).unwrap();
+        fs::write(wiki.join("one.md"), "# One\n").unwrap();
+        git(
+            self.session.env(),
+            &self.project,
+            &["-c", "core.autocrlf=false", "add", "docs/wiki/one.md"],
+        );
+        git(self.session.env(), &self.project, &["commit", "-qm", "one"]);
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&self.project)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
     pub(super) fn unchanged(&self, read: impl FnOnce()) {
         let snapshot = || {
             let tree = inventory(&self.home);
@@ -253,6 +292,25 @@ fn missing_home_state_and_index_are_observations_only() {
         private(next);
     }
     f.unchanged(|| assert!(f.read().unwrap().current.is_none()));
+}
+
+#[test]
+fn status_confirms_an_absent_manifest_again_before_returning_saved_state() {
+    let f = Desktop::new(None);
+    f.populate();
+    let manifest = f.index.join(GENERATION).join("manifest.json");
+    fs::remove_file(&manifest).unwrap();
+    let root = platform::directory(&f.state);
+    let observe = || crate::wiki_state_acquisition::acquire_for_status(&root, &f.id).unwrap();
+    f.unchanged(|| {
+        let state = observe().handoff().unwrap();
+        assert!(state.generation.is_none());
+        assert_eq!(state.current.as_deref(), Some(CURRENT));
+        assert_eq!(state.pending.as_deref(), Some(PENDING));
+    });
+    let held = observe();
+    write(&manifest, b"new manifest");
+    assert_eq!(held.handoff().err(), Some(super::Error::Changed));
 }
 
 #[test]

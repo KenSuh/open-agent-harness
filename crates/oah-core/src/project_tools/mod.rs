@@ -7,11 +7,13 @@ pub mod wiki;
 pub mod wiki_actions;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_active_generation;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) mod wiki_index_status;
 pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 mod wiki_source_rules;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_source_snapshot;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "wiki_state_acquisition/root.rs"]

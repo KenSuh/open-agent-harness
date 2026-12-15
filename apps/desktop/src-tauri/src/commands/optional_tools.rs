@@ -88,10 +88,13 @@ pub fn start_wiki_index(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 app::run_task(&session, handle, |ctx| {
-                    app::project_wiki_index(ctx, req, bundled::project_tools_source())
+                    app::project_wiki_index(ctx, req, bundled::project_tools_source)
                 });
             });
             Ok(id)
         }
     }
 }
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests;

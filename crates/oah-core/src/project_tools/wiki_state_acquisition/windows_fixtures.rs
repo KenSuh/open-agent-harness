@@ -280,7 +280,12 @@ fn root_owner_pair(user: &str, dacl: &str) {
         if owner == "BA" {
             assert_eq!(walked.err(), Some(Error::Refused));
             assert_eq!(result.err(), Some(Error::Refused));
-            f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::Refused)));
+            f.unchanged(|| {
+                assert_eq!(f.read().err(), Some(ReadError::Refused));
+                let status = f.index_status();
+                assert_eq!(status["state"], "unavailable");
+                assert_eq!(status["code"], "OAH_WIKI_INDEX_STATE");
+            });
         } else {
             assert_directory(&walked.unwrap(), &f.state);
             assert_eq!(
@@ -319,6 +324,24 @@ fn inherited_user_state_observes_absence_and_reads_a_private_legacy_cache() {
         let held = crate::wiki_state_acquisition::acquire_from_owned_state(&root, &f.id).unwrap();
         assert!(fs::rename(f.index.parent().unwrap(), f.scratch.join("moved")).is_err());
         assert_eq!(held.handoff().unwrap().current.as_deref(), Some(CURRENT));
+    });
+
+    let head = f.commit_wiki();
+    let current = serde_json::json!({
+        "schema": 1, "rule": 1, "generation": "g-A_1", "wiki_dir": "docs/wiki",
+        "manifest_digest": "df2d8397808bbc20a8894430ae2bcfa9ffec246c346115c77fa6a234dc75709e",
+        "model": {"name": "bge-m3", "resolved": "bge-m3:latest", "dimensions": 1024}
+    });
+    write(
+        &f.index.join("current.json"),
+        current.to_string().as_bytes(),
+    );
+    f.unchanged(|| {
+        let found = f.index_status();
+        assert_eq!(found, serde_json::json!({
+            "ok": true, "project_id": f.id, "action": "status", "state": "ready",
+            "source": {"commit": head, "notes": 1}, "model": {"name": "bge-m3", "dimensions": 1024}
+        }));
     });
 }
 

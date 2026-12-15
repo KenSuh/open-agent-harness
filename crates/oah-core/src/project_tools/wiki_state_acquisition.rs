@@ -38,7 +38,7 @@ mod native {
     use std::io::{self, Read};
 
     use super::super::wiki_active_generation::select_records;
-    use super::super::wiki_state_decode::decode_state_record;
+    use super::super::wiki_state_decode::{DecodeError, decode_state_record};
 
     use super::platform::{Pin, check_absent, check_root};
 
@@ -66,6 +66,14 @@ mod native {
         pub generation: Option<Generation>,
     }
 
+    pub(crate) fn decode_for_status(bytes: &[u8]) -> Result<Option<serde_json::Value>> {
+        match decode_state_record(bytes, RECORD_LIMIT) {
+            Ok(value) => Ok(Some(value)),
+            Err(DecodeError::MalformedJson | DecodeError::InvalidUtf8) => Ok(None),
+            Err(_) => Err(Error::Refused),
+        }
+    }
+
     /// The selected directory is still open. Its manifest has not been authenticated.
     pub struct Generation {
         pub directory: File,
@@ -87,7 +95,13 @@ mod native {
         index: Pin,
         current: Option<Record>,
         pending: Option<Record>,
-        generation: Option<Selected>,
+        generation: GenerationRead,
+    }
+
+    enum GenerationRead {
+        Absent,
+        Missing(String),
+        Present(Box<Selected>),
     }
 
     struct Selected {
@@ -102,7 +116,7 @@ mod native {
         trusted_state: &'a File,
         index_id: &'a str,
     ) -> Result<Acquisition<'a>> {
-        acquire_with_policy(trusted_state, index_id, StatePolicy::Private)
+        acquire_with_policy(trusted_state, index_id, StatePolicy::Private, false)
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -110,13 +124,22 @@ mod native {
         state: &'a File,
         index_id: &'a str,
     ) -> Result<Acquisition<'a>> {
-        acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor)
+        acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor, false)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn acquire_for_status<'a>(
+        state: &'a File,
+        index_id: &'a str,
+    ) -> Result<Acquisition<'a>> {
+        acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor, true)
     }
 
     fn acquire_with_policy<'a>(
         trusted_state: &'a File,
         index_id: &'a str,
         state_policy: StatePolicy,
+        describe: bool,
     ) -> Result<Acquisition<'a>> {
         if index_id.len() != 16
             || !index_id
@@ -130,10 +153,13 @@ mod native {
         let index = Pin::directory(&indexes.file, index_id)?;
         let current = Record::optional(&index.file, "current.json")?;
         let pending = Record::optional(&index.file, "pending.json")?;
-        let generation = current
-            .as_ref()
-            .map(|record| Selected::open(&index.file, &record.bytes))
-            .transpose()?;
+        let generation = match current.as_ref() {
+            Some(record) if describe => GenerationRead::describe(&index.file, &record.bytes)?,
+            Some(record) => {
+                GenerationRead::Present(Box::new(Selected::open(&index.file, &record.bytes)?))
+            }
+            None => GenerationRead::Absent,
+        };
         Ok(Acquisition {
             root: trusted_state,
             state_policy,
@@ -144,6 +170,34 @@ mod native {
             pending,
             generation,
         })
+    }
+
+    impl GenerationRead {
+        fn describe(index: &File, bytes: &[u8]) -> Result<Self> {
+            let current = decode_for_status(bytes)?;
+            let mut result = Ok(Self::Absent);
+            select_records(current.as_ref(), None, |name| {
+                result = match Selected::read(index, name) {
+                    Ok(selected) => Ok(Self::Present(Box::new(selected))),
+                    Err(Error::Missing) => Ok(Self::Missing(name.to_owned())),
+                    Err(err) => Err(err),
+                };
+                matches!(result, Ok(Self::Present(_)))
+            });
+            result
+        }
+
+        fn handoff(self, index: &File) -> Result<Option<Generation>> {
+            match self {
+                Self::Absent => Ok(None),
+                Self::Present(selected) => selected.handoff(index).map(Some),
+                Self::Missing(name) => match Selected::read(index, &name) {
+                    Err(Error::Missing) => Ok(None),
+                    Ok(_) => Err(Error::Changed),
+                    Err(err) => Err(err),
+                },
+            }
+        }
     }
 
     impl Selected {
@@ -188,10 +242,7 @@ mod native {
             check_root(self.root, self.state_policy)?;
             self.indexes.check(self.root, "wiki-index")?;
             self.index.check(&self.indexes.file, self.index_id)?;
-            let generation = self
-                .generation
-                .map(|selected| selected.handoff(&self.index.file))
-                .transpose()?;
+            let generation = self.generation.handoff(&self.index.file)?;
             let pending = Record::handoff(self.pending, &self.index.file, "pending.json")?;
             let current = Record::handoff(self.current, &self.index.file, "current.json")?;
             Ok(State {
