@@ -485,7 +485,7 @@ pub(crate) fn push_python_repr(repr: &mut String, text: &str, quote: char) {
     }
 }
 
-fn python_printable(c: char) -> bool {
+pub(crate) fn python_printable(c: char) -> bool {
     use GeneralCategory::*;
     c == ' '
         || !matches!(

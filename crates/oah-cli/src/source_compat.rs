@@ -1,6 +1,7 @@
 //! Only a trusted terminal environment opts in. Never read the interpreter from the project or PATH.
 use crate::cmd;
 use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -13,6 +14,11 @@ pub fn dispatch() -> Option<ExitCode> {
         && (command == "bridge"
             || command == "intent"
             || command == "log"
+            || (command == "gates" && !args.next().is_some_and(|action| action == "check"))
+            || (command == "help"
+                && env::args_os()
+                    .nth(2)
+                    .is_some_and(|action| action == "gates"))
             || command == "sections"
             || command == "project-tools"
             || command == "release"
@@ -30,13 +36,21 @@ pub fn dispatch() -> Option<ExitCode> {
         return None;
     }
 
+    Some(transfer_to_source(python))
+}
+
+pub(super) fn dispatch_requested() -> Option<ExitCode> {
+    env::var_os("OPEN_AGENT_HARNESS_PYTHON").map(transfer_to_source)
+}
+
+fn transfer_to_source(python: OsString) -> ExitCode {
     let python = Path::new(&python);
     if env::var_os("_OAH_PYTHON_HANDOFF").is_some() || !valid_target(python).unwrap_or(false) {
         diagnostic(format_args!(
             "OAH_SOURCE_PYTHON_INVALID: set OPEN_AGENT_HARNESS_PYTHON to an absolute console Python executable with oah {}",
             oah_core::VERSION
         ));
-        return Some(ExitCode::from(cmd::ENVIRONMENT));
+        return ExitCode::from(cmd::ENVIRONMENT);
     }
 
     // Keep the invocation path: resolving a venv symlink would select the base installation.
@@ -64,7 +78,7 @@ pub fn dispatch() -> Option<ExitCode> {
     // Safe path keeps cwd out of imports while Python still honors its runtime environment.
     // Older interpreters ignore the setting and reach the shim's version refusal.
     command.env("PYTHONSAFEPATH", "1");
-    Some(transfer(&mut command))
+    transfer(&mut command)
 }
 
 fn valid_target(python: &Path) -> io::Result<bool> {
