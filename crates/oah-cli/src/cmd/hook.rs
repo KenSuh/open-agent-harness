@@ -1,6 +1,7 @@
 mod stop;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
+use oah_core::hook_pre_push::{self, Decision as PushDecision};
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
 use std::ffi::OsString;
@@ -34,11 +35,13 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
 
     let mut args = args.iter().map(|arg| arg.to_string_lossy());
     let mut extras = Vec::new();
+    let mut separator_before_name = false;
     let name = loop {
         let Some(arg) = args.next() else {
             break None;
         };
         if arg == "--" {
+            separator_before_name = true;
             break args.next();
         }
         let (flag, value) = arg
@@ -90,8 +93,15 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         Some("session-start") => return Some(run_session_start()),
         Some("pre-commit") => return Some(run_pre_commit()),
+        Some("pre-push") => {
+            let mut remote = args.next();
+            if !separator_before_name && remote.as_deref() == Some("--") {
+                remote = args.next();
+            }
+            return Some(run_pre_push(remote.as_deref().unwrap_or("origin")));
+        }
         Some("stop") => return Some(stop::run()),
-        Some("post-commit" | "post-merge" | "pre-push") => return None,
+        Some("post-commit" | "post-merge") => return None,
         Some(name) => emit(
             io::stderr(),
             format_args!(
@@ -101,6 +111,33 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
     }
     Some(ExitCode::from(super::USAGE))
+}
+
+fn run_pre_push(remote: &str) -> ExitCode {
+    let mut input = Vec::new();
+    if let Err(error) = io::stdin().lock().read_to_end(&mut input) {
+        emit(
+            io::stderr(),
+            format_args!("OAH_PUSH_REFUSED: cannot read hook input: {error}\n"),
+        );
+        return ExitCode::FAILURE;
+    }
+    let decision = match Env::from_process() {
+        Ok(env) => hook_pre_push::check(&env, remote, &String::from_utf8_lossy(&input)),
+        Err(error) => PushDecision::Refuse(error.to_string()),
+    };
+    match decision {
+        PushDecision::Allow => ExitCode::SUCCESS,
+        PushDecision::Warn(message) => {
+            emit(io::stderr(), format_args!("{message}"));
+            ExitCode::SUCCESS
+        }
+        PushDecision::Refuse(message) => {
+            let ending = if message.ends_with('\n') { "" } else { "\n" };
+            emit(io::stderr(), format_args!("{message}{ending}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_pre_commit() -> ExitCode {

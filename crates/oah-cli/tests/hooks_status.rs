@@ -121,9 +121,20 @@ fn hooks_status_classifies_local_shared_and_git_hooks_without_writes() {
     assert!(pre_commit.status.success(), "{pre_commit:?}");
     assert!(pre_commit.stdout.is_empty() && pre_commit.stderr.is_empty());
 
-    let unavailable_runtime = fixture.run(repo, &["hook", "pre-push", "--help"]);
-    assert_eq!(unavailable_runtime.status.code(), Some(69));
-    assert!(text(&unavailable_runtime.stderr).starts_with("OAH_SOURCE_PYTHON_INVALID:"));
+    let installed = fixture.run(repo, &["hooks", "install", "pre-push"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let installed_hook = custom_hooks.join("pre-push");
+    assert!(text(&fs::read(&installed_hook).unwrap()).contains("exec oah hook pre-push \"$@\""));
+    let status = fixture.run(repo, &["hooks", "status"]);
+    assert!(status.status.success(), "{status:?}");
+    assert!(text(&status.stdout).contains("pre-push       installed custom hooks/pre-push"));
+    let removed = fixture.run(repo, &["hooks", "uninstall", "pre-push"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(!installed_hook.exists());
+    assert_eq!(
+        fs::read(default_hooks.join("pre-push")).unwrap(),
+        b"foreign hook\n"
+    );
 
     let hook_help = fixture.run(repo, &["hook", "--help"]);
     assert!(hook_help.status.success(), "{hook_help:?}");

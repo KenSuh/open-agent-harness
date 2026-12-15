@@ -264,21 +264,9 @@ fn a_core_error_is_one_coded_value_on_stdout_with_json_and_one_line_on_stderr_wi
 }
 
 #[test]
-fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
+fn invalid_hook_names_exit_with_usage_and_run_nothing() {
     let machine = Machine::new(0);
     let before = tree(&machine.root);
-    let out = machine.oah(&[
-        "hook",
-        "pre-push",
-        "origin",
-        "https://example.invalid/r.git",
-    ]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(out.stdout.is_empty());
-    assert_eq!(
-        out.stderr,
-        b"oah: the 0.4 hook \"pre-push\" did not run; OAH 1.0 does not run 0.4 hooks\n"
-    );
     let unknown = machine.oah(&["hook", "a\nb"]);
     assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
@@ -304,6 +292,19 @@ fn native_hooks_report_missing_git_without_writing() {
     assert_eq!(
         pre_commit.stderr,
         b"OAH_GIT_MISSING: git was not found on PATH\n"
+    );
+
+    let pre_push = machine.oah(&[
+        "hook",
+        "pre-push",
+        "origin",
+        "https://example.invalid/r.git",
+    ]);
+    assert_eq!(pre_push.status.code(), Some(1));
+    assert!(pre_push.stdout.is_empty());
+    assert_eq!(
+        pre_push.stderr,
+        b"OAH_GIT_MISSING: git was not found on PATH; install Git or add it to PATH\n"
     );
 
     let stop = machine.oah(&["hook", "stop"]);

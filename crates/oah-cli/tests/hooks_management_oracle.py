@@ -19,6 +19,7 @@ SHARED = "project/.claude/settings.json"
 POST = "project/.git/hooks/post-commit"
 MERGE = "project/.git/hooks/post-merge"
 PRE = "project/.git/hooks/pre-commit"
+PUSH = "project/.git/hooks/pre-push"
 BACKUP = ".oah.bak"
 FOREIGN = b"#!/bin/sh\r\n# user's hook, without a final newline"
 POST_AVAILABLE = sys.platform in {"darwin", "win32"}
@@ -154,16 +155,19 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "post-commit"), code=69, without_git=True),
             Step(("uninstall", "--dr", "--sh", "--", "post-commit")))
 
-    kinds = ["pre-push"]
-    if not POST_AVAILABLE:
-        kinds.extend(("post-commit", "post-merge"))
+    kinds = () if POST_AVAILABLE else ("post-commit", "post-merge")
     compare("runtime availability",
             *(Step(("install", "--dry-run", kind), unavailable=kind) for kind in kinds),
             Step(("install", "--dry-run", "impact-hint"), code=1),
             Step(("install", "impact-hint"), code=1),
-            Step(("install", "--shared", "stop"), changed=(SHARED,)),
-            Step(("install", "--force", "pre-push"), changed=("project/.git/hooks/pre-push",),
-                 unavailable="pre-push"))
+            Step(("install", "--shared", "stop"), changed=(SHARED,)))
+
+    compare("pre-push lifecycle",
+            Step(("status",)), Step(("install", "--dry-run", "pre-push")), Step(("status",)),
+            Step(("install", "pre-push"), changed=(PUSH,), executable=(PUSH,)), Step(("status",)),
+            Step(("install", "pre-push")), Step(("uninstall", "pre-push", "--dry-run")),
+            Step(("uninstall", "pre-push"), changed=(PUSH,)), Step(("uninstall", "pre-push")),
+            Step(("status",)))
 
     compare("pre-commit opt-in, dry runs and idempotence",
             Step(("status",)), Step(("install", "--dry-run", "pre-commit")), Step(("status",)),
@@ -243,11 +247,14 @@ def run(root: Path, git: str, native: Path) -> None:
                     Step(("install", "post-merge"), changed=(name,), executable=(name,)),
                     Step(("uninstall", "post-merge"), changed=(name,)), hooks_path=config)
 
-    pre_push = "project/.git/hooks/pre-push"
-    compare("uninstall works for a hook whose runtime is unavailable",
+    compare("pre-push foreign hook refusal, force and restoration",
+            Step(("install", "pre-push"), code=1),
+            Step(("install", "--force", "--dry-run", "pre-push")),
+            Step(("install", "--force", "pre-push"), changed=(PUSH, PUSH + BACKUP),
+                 executable=(PUSH, PUSH + BACKUP)),
             Step(("uninstall", "pre-push", "--dry-run")),
-            Step(("uninstall", "pre-push"), changed=(pre_push, pre_push + BACKUP), executable=(pre_push,)),
-            files={pre_push: managed("pre-push"), pre_push + BACKUP: FOREIGN})
+            Step(("uninstall", "pre-push"), changed=(PUSH, PUSH + BACKUP), executable=(PUSH,)),
+            files={PUSH: FOREIGN})
     compare("modified managed hook is foreign even with its original backup",
             Step(("uninstall", "post-commit")), files={POST: managed("post-commit") + b"# changed", POST + BACKUP: FOREIGN})
     compare("invalid UTF-8 Git hook", Step(("uninstall", "post-commit"), code=1), files={POST: b"\xe2"})
