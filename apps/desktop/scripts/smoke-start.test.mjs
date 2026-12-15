@@ -135,6 +135,8 @@ test("a separate 1.7.14 app seeds the CLI before the candidate replaces it", mac
   const root = tempDir(t);
   const previous = fixture(root, "Old", previousVersion, { previous: true, legacy: true });
   const candidate = fixture(root, "Candidate", candidateVersion, { upgrade: true });
+  mkdirSync(join(previous.bundle, "Contents", "Resources"));
+  writeFileSync(join(previous.bundle, "Contents", "Resources", "libpython3.11.dylib"), "legacy runtime");
   const summary = await runNative(candidate.app, { previousApp: previous.bundle, previousVersion });
   assertCandidate(summary);
   assert.equal(summary.previous.app, previous.app);
@@ -174,6 +176,18 @@ test("the candidate cannot pass while the previous CLI remains installed", mac, 
   assert.match(summary.error, /candidate Desktop did not install.*previous CLI \(oah 1\.7\.14\) remained/);
   assert.equal(readFileSync(candidate.launches, "utf8"), "started\n");
   assert.equal(existsSync(summary.cli_path), false);
+});
+
+test("native smoke refuses Python in the candidate resources before launching Desktop", mac, async (t) => {
+  const candidate = fixture(tempDir(t), "With Python", candidateVersion);
+  const resources = join(candidate.bundle, "Contents", "Resources");
+  mkdirSync(resources);
+  writeFileSync(join(resources, "libpython3.11.dylib"), "legacy runtime");
+  const summary = await runNative(candidate.bundle);
+  assert.equal(summary.ok, false);
+  assert.match(summary.error, /package contains bundled Python/);
+  assert.equal(summary.cli_path, undefined);
+  assert.equal(existsSync(candidate.launches), false);
 });
 
 test("native mode validates the canonical Windows and macOS executable layouts", (t) => {

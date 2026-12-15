@@ -17,7 +17,7 @@ local build, use the locked tools below, leave Apple signing and notary credenti
 Check the DMG checksum and verify the mounted application's ad hoc code signature. On a test Mac,
 download the DMG and verify the checksum. Copy OAH into Applications and try to open it. If Gatekeeper
 blocks the first launch, choose **Open Anyway** in **System Settings → Privacy & Security** and confirm.
-Verify that the copied app and its bundled project-tools runner start. [Apple's instructions](https://support.apple.com/en-us/102445)
+Verify that the copied app starts and can build an Impact Map. [Apple's instructions](https://support.apple.com/en-us/102445)
 
 Publish the DMG, its SHA256SUMS and the source commit as a GitHub prerelease for manual download.
 Include the first-launch steps in the release notes and on the download page. Keep the preview's
@@ -30,8 +30,7 @@ Build on an Apple Silicon Mac.
 Install the **Developer ID Application** certificate and its private key in the publisher's keychain.
 Set `APPLE_SIGNING_IDENTITY` to the full certificate name, starting with `Developer ID Application: `.
 Set `APPLE_API_ISSUER`, `APPLE_API_KEY` and `APPLE_API_KEY_PATH` for the Apple notary service, with the
-`.p8` file stored outside the source tree. Use the pinned builder per the installer workflow, including
-Python 3.11 with the locked PyInstaller requirements.
+`.p8` file stored outside the source tree. Use the locked build tools from the installer workflow.
 
 ```sh
 npm ci --prefix apps/desktop
@@ -45,10 +44,9 @@ xcrun stapler staple "$dmg"
 ```
 
 Replace `VERSION` with the version in `apps/desktop/package.json`. Tauri signs and notarizes the app
-before packaging it. PyInstaller uses the same identity for the project-tools executable and its embedded
-libraries. After Apple accepts the DMG and its ticket is attached, download that DMG on a clean Mac and
-open the app from Finder with the default Gatekeeper settings. Confirm that the bundled project-tools
-runner can also start and build an Impact Map.
+before packaging it. After Apple accepts the DMG and its ticket is attached, download that DMG on a
+clean Mac and open the app from Finder with the default Gatekeeper settings. Confirm that the app
+can build an Impact Map.
 
 ## Windows Authenticode signing
 
@@ -82,9 +80,10 @@ try {
 ```
 
 On a clean Windows 11 machine, download that exact EXE, open it via Explorer, and check the displayed
-publisher and installed app. Run the following check on the EXE and the directory it installed into.
-It requires trusted, timestamped signatures from the expected publisher on the installer, app, CLI
-and project-tools executable. Carry `windows-signing.json` with the EXE to the publisher Mac.
+publisher and installed app. With Node.js 24 on PATH, run the following check on the EXE and its install directory.
+It checks the installed app for a legacy runner or bundled Python and requires trusted, timestamped
+signatures from the expected publisher on the installer, app and CLI. Carry `windows-signing.json`
+with the EXE to the publisher Mac.
 
 ```powershell
 .\apps\desktop\scripts\verify-windows-release.ps1 -Installer $setup -InstalledFolder $installed -CertificateThumbprint $env:OAH_WINDOWS_CERTIFICATE_THUMBPRINT -Source (git rev-parse HEAD)
@@ -124,9 +123,23 @@ The helper checks the rehearsal files against CI, the signed EXE against the Win
 record, and the DMG signature and attached ticket. It runs macOS's distribution check on the app both
 inside the DMG and after extracting the updater archive.
 
+In both locations, the app and CLI must be arm64 and the app must be free of the legacy runner
+and bundled Python. The Windows installer is tied to the native layout verified by CI or by the
+Windows signing check.
+
 In either mode, the helper verifies the exact macOS archive and Windows installer bytes against the
 app's pinned updater public key. It checks that both signatures bind the release version before
 writing `latest.json` or moving the completed release into place.
+
+On an idle Apple Silicon Mac or Windows x64 test machine, run the startup smoke against a
+separately installed 1.7.14 build and the candidate. Pass the macOS app bundle paths or the paths
+to the Windows `oah-desktop.exe` files. The smoke checks replacement of the CLI in a disposable
+OAH home, the candidate version, and a restart that leaves the CLI intact.
+
+```sh
+node apps/desktop/scripts/smoke-start.mjs --native-release --app "$candidate" \
+  --previous-app "$previous" --previous-version 1.7.14
+```
 
 Upload the verified installers, `*.app.tar.gz` and `latest.json` to the GitHub release draft. Include
 those files and the other public assets in the published `SHA256SUMS`. Verify all assets and the source
