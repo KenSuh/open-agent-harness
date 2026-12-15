@@ -75,6 +75,8 @@ pub(crate) struct Entry {
 #[derive(Debug)]
 pub(crate) struct Snapshot {
     pub(crate) worktree: PathBuf,
+    #[cfg(windows)]
+    input_root: PathBuf,
     #[cfg(test)]
     pub(crate) head: String,
     pub(crate) commit: String,
@@ -89,6 +91,16 @@ pub(crate) struct Snapshot {
     store: git::Store,
 }
 
+impl Snapshot {
+    pub(super) fn matches_index(&self, id: &str) -> bool {
+        #[cfg(windows)]
+        if super::wiki_state_acquisition::released_id(&self.input_root, &self.worktree) == id {
+            return true;
+        }
+        folder_id(&self.worktree) == id
+    }
+}
+
 pub(crate) fn read(
     ctx: &Ctx<'_>,
     project_id: &str,
@@ -96,7 +108,25 @@ pub(crate) fn read(
     commit: Option<&str>,
     limits: Limits,
 ) -> Result<Snapshot, Error> {
-    let deadline = Instant::now() + DEADLINE;
+    read_before(
+        ctx,
+        project_id,
+        selection,
+        commit,
+        limits,
+        Instant::now() + DEADLINE,
+    )
+}
+
+pub(super) fn read_before(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    selection: &Selection,
+    commit: Option<&str>,
+    limits: Limits,
+    deadline: Instant,
+) -> Result<Snapshot, Error> {
+    let deadline = deadline.min(Instant::now() + DEADLINE);
     remaining(ctx.cancel, deadline)?;
     let held = ctx.session.project_pin().ok_or(Error::Worktree)?;
     let opened = ctx.session.project().ok_or(Error::Worktree)?;
@@ -130,6 +160,11 @@ pub(crate) fn read(
         ctx.cancel,
         deadline,
     );
+    #[cfg(windows)]
+    let result = result.map(|mut snapshot| {
+        snapshot.input_root = held.root.clone();
+        snapshot
+    });
     verify_selection()?;
     if result.is_ok() || matches!(result, Err(Error::NoSnapshot | Error::NoNotes)) {
         git.verify()?;
@@ -155,6 +190,8 @@ fn snapshot(
     let object_format = git_format(&commit).ok_or(Error::GitOutput)?;
     let mut snapshot = Snapshot {
         worktree,
+        #[cfg(windows)]
+        input_root: PathBuf::new(),
         #[cfg(test)]
         head,
         tree,

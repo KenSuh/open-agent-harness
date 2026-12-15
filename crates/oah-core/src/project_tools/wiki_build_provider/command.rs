@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::Ctx;
 use crate::config::WikiIndexDevice;
@@ -12,8 +12,10 @@ use crate::proc::tree::{TreeError, TreeRun, run_tree};
 
 use super::super::wiki_generation_mirror::Prepared;
 use super::super::wiki_index_probe::{
-    ToolDirectories, child_env, external_path, inside, program, qualify_command, trusted_git,
+    REJECTED, ToolDirectories, child_env, external_path, inside, program, qualify_command,
+    trusted_git,
 };
+use super::super::wiki_index_status::GIT;
 use super::super::wiki_ollama_metadata::CheckedModel;
 use super::super::wiki_state_acquisition::check_generation_child;
 use super::super::wiki_state_decode::decode_state_record;
@@ -23,30 +25,24 @@ const CONFIG_LIMIT: usize = 1024 * 1024;
 const STDOUT_LIMIT: usize = 8 * 1024 * 1024;
 const STDERR_LIMIT: usize = 1024 * 1024;
 
-pub(super) struct Command<'a> {
-    ctx: Ctx<'a>,
-    prepared: &'a Prepared,
-    path: PathBuf,
+pub(super) struct QualifiedCommand {
     root: PathBuf,
     common: PathBuf,
+    index_path: PathBuf,
     program: PathBuf,
     executable: PathBuf,
     entry: Option<PathBuf>,
     git: PathBuf,
-    base_url: String,
+    invocation: Vec<String>,
 }
 
-impl<'a> Command<'a> {
+impl QualifiedCommand {
     pub(super) fn select(
-        ctx: &Ctx<'a>,
-        prepared: &'a Prepared,
+        ctx: &Ctx<'_>,
+        index_path: &Path,
         device: &WikiIndexDevice,
         worktree: &Path,
-        endpoint: SocketAddr,
     ) -> Result<Self, Reason> {
-        if ctx.cancel.is_cancelled() {
-            return Err(Reason::Cancelled);
-        }
         let project = ctx.session.project().ok_or(Reason::Generation)?.project;
         let ProjectKind::Git { common_dir: common } = project.kind else {
             return Err(Reason::Generation);
@@ -55,31 +51,79 @@ impl<'a> Command<'a> {
         if root != worktree {
             return Err(Reason::Generation);
         }
-        let path = prepared.path().to_owned();
-        #[cfg(windows)]
-        let path = paths::simplify_verbatim(path);
         let in_repo = |candidate: &Path| inside(candidate, &root) || inside(candidate, &common);
-        if in_repo(&path) {
+        if in_repo(index_path) {
             return Err(Reason::Generation);
         }
-        let forbidden = |candidate: &Path| in_repo(candidate) || inside(candidate, &path);
+        let forbidden = |candidate: &Path| in_repo(candidate) || inside(candidate, index_path);
         let env = external_path(ctx.env, &root, &common);
-        let git = trusted_git(&env, &forbidden).ok_or(Reason::Setup("OAH_WIKI_INDEX_GIT"))?;
-        let program = program(&env, device).map_err(|(code, _)| Reason::Setup(code))?;
+        let git = trusted_git(&env, &forbidden).ok_or(Reason::Setup(GIT))?;
+        let program = program(&env, device).map_err(Reason::Setup)?;
         let entry = (!device.bun_entry.is_empty()).then(|| Path::new(&device.bun_entry));
-        let (executable, entry) = qualify_command(&program, entry, &forbidden)
-            .map_err(|(code, _)| Reason::Setup(code))?;
-        let command = Self {
-            ctx: *ctx,
-            prepared,
-            path,
+        let (executable, entry) =
+            qualify_command(&program, entry, &forbidden).map_err(Reason::Setup)?;
+        let text = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or(Reason::Setup(REJECTED))
+        };
+        let mut invocation = vec![text(&executable)?];
+        if let Some(entry) = entry.as_deref() {
+            invocation.extend(["run".into(), text(entry)?]);
+        }
+        Ok(Self {
             root,
             common,
+            index_path: index_path.to_owned(),
             program,
             executable,
             entry,
             git,
+            invocation,
+        })
+    }
+
+    pub(super) fn invocation(&self) -> &[String] {
+        &self.invocation
+    }
+
+    fn forbidden(&self, path: &Path) -> bool {
+        inside(path, &self.root) || inside(path, &self.common) || inside(path, &self.index_path)
+    }
+}
+
+pub(super) struct Command<'a> {
+    ctx: Ctx<'a>,
+    prepared: &'a Prepared,
+    qualified: &'a QualifiedCommand,
+    path: PathBuf,
+    base_url: String,
+    deadline: Instant,
+}
+
+impl<'a> Command<'a> {
+    pub(super) fn bind(
+        ctx: &Ctx<'a>,
+        prepared: &'a Prepared,
+        qualified: &'a QualifiedCommand,
+        worktree: &Path,
+        endpoint: SocketAddr,
+        deadline: Instant,
+    ) -> Result<Self, Reason> {
+        let generations = qualified.index_path.join("generations");
+        if prepared.path().parent() != Some(generations.as_path()) || worktree != qualified.root {
+            return Err(Reason::Generation);
+        }
+        let path = prepared.path().to_owned();
+        #[cfg(windows)]
+        let path = paths::simplify_verbatim(path);
+        let command = Self {
+            ctx: *ctx,
+            prepared,
+            qualified,
+            path,
             base_url: format!("http://{endpoint}/v1"),
+            deadline,
         };
         command.check_layout()?;
         Ok(command)
@@ -91,11 +135,16 @@ impl<'a> Command<'a> {
 
     pub(super) fn reset_home(&self) -> Result<(), Reason> {
         self.check_layout()?;
-        drop(self.private_folder("home")?);
-        std::fs::remove_dir_all(self.path.join("home")).map_err(|_| Reason::Generation)?;
-        let home = self
-            .prepared
-            .directory()
+        let directory = self.prepared.directory();
+        if directory
+            .entry_kind("home")
+            .map_err(|_| Reason::Generation)?
+            .is_some()
+        {
+            drop(self.private_folder("home")?);
+            std::fs::remove_dir_all(self.path.join("home")).map_err(|_| Reason::Generation)?;
+        }
+        let home = directory
             .create_staging_folder("home")
             .map_err(|_| Reason::Generation)?;
         private(&home)
@@ -177,13 +226,13 @@ impl<'a> Command<'a> {
             .folder_for_security_check(name)
             .map_err(|_| error(Reason::Generation))?;
         private(&scratch_pin).map_err(error)?;
-        let forbidden = |path: &Path| {
-            inside(path, &self.root) || inside(path, &self.common) || inside(path, &self.path)
-        };
-        let (executable, entry) = qualify_command(&self.program, self.entry.as_deref(), &forbidden)
-            .map_err(|(code, _)| error(Reason::Setup(code)))?;
-        if executable != self.executable || entry != self.entry {
-            return Err(error(Reason::Setup("OAH_WIKI_INDEX_TOOL_REJECTED")));
+        let qualified = self.qualified;
+        let forbidden = |path: &Path| qualified.forbidden(path);
+        let (executable, entry) =
+            qualify_command(&qualified.program, qualified.entry.as_deref(), &forbidden)
+                .map_err(|problem| error(Reason::Setup(problem)))?;
+        if executable != qualified.executable || entry != qualified.entry {
+            return Err(error(Reason::Setup(REJECTED)));
         }
         let env = child_env(
             self.ctx.env,
@@ -193,7 +242,7 @@ impl<'a> Command<'a> {
                 tmp: scratch.path(),
                 git_config: Some(&self.path.join("gitconfig")),
             },
-            [&self.program, &self.executable, &self.git],
+            [&qualified.program, &qualified.executable, &qualified.git],
             &self.base_url,
             &forbidden,
         )
@@ -209,7 +258,9 @@ impl<'a> Command<'a> {
                 args: &argv,
                 env: &env,
                 cwd: &self.path.join("work"),
-                deadline: timeout,
+                deadline: super::remaining(self.ctx.cancel, self.deadline)
+                    .map_err(error)?
+                    .min(timeout),
                 stdout_limit: STDOUT_LIMIT,
                 stderr_limit: STDERR_LIMIT,
                 grace: Duration::ZERO,
@@ -228,9 +279,7 @@ impl<'a> Command<'a> {
     }
 
     fn check_layout(&self) -> Result<(), Reason> {
-        if self.ctx.cancel.is_cancelled() {
-            return Err(Reason::Cancelled);
-        }
+        super::remaining(self.ctx.cancel, self.deadline)?;
         private(self.prepared.directory())?;
         private(self.prepared.mirror())?;
         self.prepared

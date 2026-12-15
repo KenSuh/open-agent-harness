@@ -24,7 +24,7 @@ pub(in crate::project_tools) struct GenerationEvidence {
 }
 
 impl GenerationEvidence {
-    pub(super) fn read(plan: &Plan<'_>) -> Result<Self> {
+    pub(super) fn read(plan: &Plan<'_>, prepared_manifest: Option<&Value>) -> Result<Self> {
         let manifest = observe_manifest(plan)?;
         let expected = provenance(plan)?;
         let selected = SelectedRecords {
@@ -32,6 +32,9 @@ impl GenerationEvidence {
             pending: None,
         };
         let value = check_manifest(&selected, manifest.bytes(), plan.source, worktree(plan)?)?;
+        if prepared_manifest.is_some_and(|prepared| prepared != &value) {
+            return Err(Error::Changed);
+        }
         Ok(Self {
             directory_stamp: plan.folder.stamp()?,
             manifest,
@@ -60,7 +63,7 @@ fn observe_manifest(plan: &Plan<'_>) -> Result<FileRevision> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(in crate::project_tools) enum Phase {
+pub(crate) enum Phase {
     Mirror,
     Brain,
     Sync,
@@ -69,7 +72,7 @@ pub(in crate::project_tools) enum Phase {
 }
 
 impl Phase {
-    fn done(self) -> &'static [&'static str] {
+    pub(in crate::project_tools) fn done(self) -> &'static [&'static str] {
         match self {
             Self::Mirror => &[],
             Self::Brain => &["mirror"],

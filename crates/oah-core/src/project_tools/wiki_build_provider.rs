@@ -11,20 +11,23 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::Ctx;
 use crate::config::WikiIndexDevice;
+use crate::tasks::CancelToken;
 
 use super::wiki_generation_mirror::Prepared;
-use super::wiki_index_probe::{FAILED, MISSING};
+use super::wiki_index_probe::{FAILED, MISSING, ollama_problem};
+use super::wiki_index_status::{Problem, STATE};
 use super::wiki_ollama_http::{Ollama, ProbeError, Timeouts as OllamaTimeouts};
 use super::wiki_ollama_metadata::CheckedModel;
+use super::wiki_source_snapshot as source;
 
 mod command;
 mod reply;
 
-use command::Command;
+use command::{Command, QualifiedCommand};
 pub(super) use reply::Verified;
 
 const SOURCE: &str = "oah-wiki";
@@ -95,9 +98,10 @@ pub(super) struct Refusal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reason {
-    Setup(&'static str),
+    Setup(Problem),
     Ollama(ProbeError),
     Cancelled,
+    Deadline,
     Generation,
     LocalConfig,
     MissingTool,
@@ -116,75 +120,152 @@ pub(super) enum Reason {
 
 impl Refusal {
     pub(super) fn code(self) -> &'static str {
+        self.problem().0
+    }
+
+    pub(super) fn problem(self) -> Problem {
         match self.reason {
-            Reason::Setup(code) => code,
-            Reason::Ollama(error) => error.code(),
-            Reason::Cancelled => "OAH_PROJECT_TOOLS_CANCELLED",
-            Reason::Generation => "OAH_WIKI_INDEX_STATE",
-            Reason::LocalConfig => "OAH_WIKI_INDEX_NOT_LOCAL",
-            Reason::MissingTool => MISSING.0,
+            Reason::Setup(problem) => problem,
+            Reason::Ollama(error) => ollama_problem(error.code()),
+            Reason::Cancelled => (
+                "OAH_PROJECT_TOOLS_CANCELLED",
+                "The wiki index build was cancelled.",
+            ),
+            Reason::Deadline => (
+                "OAH_PROJECT_TOOLS_TIMEOUT",
+                "The wiki index build ran out of time.",
+            ),
+            Reason::Generation => STATE,
+            Reason::LocalConfig => (
+                "OAH_WIKI_INDEX_NOT_LOCAL",
+                "gbrain did not provide a verifiably local index. Check the local tools and try again.",
+            ),
+            Reason::MissingTool => MISSING,
             Reason::SyncCommit
             | Reason::EmbedFailures(_)
             | Reason::EmbedRounds
             | Reason::Counts
             | Reason::EmptyIndex
-            | Reason::PartialIndex { .. } => "OAH_WIKI_INDEX_INCOMPLETE",
+            | Reason::PartialIndex { .. } => INCOMPLETE,
             Reason::Process
             | Reason::Timeout
             | Reason::OutputLimit
             | Reason::ToolExit(_)
             | Reason::Json => match self.phase {
-                Phase::Sync | Phase::Embed | Phase::Verify => "OAH_WIKI_INDEX_INCOMPLETE",
-                Phase::Setup | Phase::Brain | Phase::Version => FAILED.0,
+                Phase::Sync | Phase::Embed | Phase::Verify => INCOMPLETE,
+                Phase::Setup | Phase::Brain | Phase::Version => FAILED,
             },
         }
     }
 }
 
+const INCOMPLETE: Problem = (
+    "OAH_WIKI_INDEX_INCOMPLETE",
+    "Build again to continue the incomplete local index.",
+);
+
+pub(super) struct Qualification<'a> {
+    command: QualifiedCommand,
+    pub(super) model: CheckedModel<'a>,
+    pub(super) endpoint: SocketAddr,
+    timeouts: Timeouts,
+    pub(super) deadline: Instant,
+}
+
+impl<'a> Qualification<'a> {
+    pub(super) fn check(
+        ctx: &Ctx<'_>,
+        index_path: &Path,
+        worktree: &Path,
+        setup: LocalSetup<'a>,
+        deadline: Instant,
+    ) -> Result<Self, Refusal> {
+        let refusal = |reason| Refusal {
+            phase: Phase::Setup,
+            reason,
+        };
+        remaining(ctx.cancel, deadline).map_err(refusal)?;
+        let command =
+            QualifiedCommand::select(ctx, index_path, setup.device, worktree).map_err(refusal)?;
+        let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, setup.device.ollama_port));
+        let timeouts = setup.timeouts.bounded();
+        let model = Ollama::new(endpoint).and_then(|ollama| {
+            ollama.checked_model_with_budget(
+                setup.model,
+                setup.dimensions,
+                timeouts.ollama,
+                |max| {
+                    remaining(ctx.cancel, deadline)
+                        .map(|left| left.min(max))
+                        .map_err(|_| ProbeError::Timeout)
+                },
+            )
+        });
+        remaining(ctx.cancel, deadline).map_err(refusal)?;
+        let model = model.map_err(|error| refusal(Reason::Ollama(error)))?;
+        Ok(Self {
+            command,
+            model,
+            endpoint,
+            timeouts,
+            deadline,
+        })
+    }
+
+    pub(super) fn invocation(&self) -> &[String] {
+        self.command.invocation()
+    }
+}
+
+fn remaining(cancel: &CancelToken, deadline: Instant) -> Result<Duration, Reason> {
+    source::remaining(cancel, deadline).map_err(|error| match error {
+        source::Error::Cancelled => Reason::Cancelled,
+        _ => Reason::Deadline,
+    })
+}
+
 pub(super) struct Provider<'a> {
     command: Command<'a>,
-    model: CheckedModel<'a>,
+    model: &'a CheckedModel<'a>,
     manifest: reply::Manifest<'a>,
     timeouts: Timeouts,
 }
 
 impl<'a> Provider<'a> {
-    pub(super) fn open(
+    pub(super) fn bind(
         ctx: &Ctx<'a>,
         generation: &'a Prepared,
-        setup: LocalSetup<'a>,
+        qualification: &'a Qualification<'a>,
     ) -> Result<Self, Refusal> {
         let setup_error = |reason| Refusal {
             phase: Phase::Setup,
             reason,
         };
         let manifest = reply::manifest(generation.manifest()).map_err(setup_error)?;
-        let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, setup.device.ollama_port));
-        let command = Command::select(
+        let command = Command::bind(
             ctx,
             generation,
-            setup.device,
+            &qualification.command,
             Path::new(manifest.worktree),
-            endpoint,
+            qualification.endpoint,
+            qualification.deadline,
         )
         .map_err(setup_error)?;
-        let timeouts = setup.timeouts.bounded();
-        let model = Ollama::new(endpoint)
-            .and_then(|ollama| ollama.checked_model(setup.model, setup.dimensions, timeouts.ollama))
-            .map_err(|error| setup_error(Reason::Ollama(error)))?;
-        if ctx.cancel.is_cancelled() {
-            return Err(setup_error(Reason::Cancelled));
-        }
         Ok(Self {
             command,
-            model,
+            model: &qualification.model,
             manifest,
-            timeouts,
+            timeouts: qualification.timeouts,
         })
     }
 
+    #[cfg(test)]
     pub(super) fn model(&self) -> &CheckedModel<'_> {
-        &self.model
+        self.model
+    }
+
+    pub(super) fn mirror_commit(&self) -> &str {
+        self.manifest.mirror_commit
     }
 
     /// Start (or restart) the incomplete brain phase. Once this phase succeeds
@@ -247,7 +328,10 @@ impl<'a> Provider<'a> {
         Ok(self.manifest.mirror_commit)
     }
 
-    pub(super) fn embed(&self, mut round_finished: impl FnMut()) -> Result<(), Refusal> {
+    pub(super) fn embed<E: From<Refusal>>(
+        &self,
+        mut round_finished: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
         let phase = Phase::Embed;
         for _ in 0..MAX_EMBED_ROUNDS {
             let data = self.json(
@@ -255,7 +339,7 @@ impl<'a> Provider<'a> {
                 &["embed", "--stale", "--source", SOURCE, "--json"],
                 self.timeouts.embed,
             )?;
-            round_finished();
+            round_finished()?;
             let embedded =
                 reply::embedding_round(&data).map_err(|reason| Refusal { phase, reason })?;
             if embedded == 0 {
@@ -265,7 +349,8 @@ impl<'a> Provider<'a> {
         Err(Refusal {
             phase,
             reason: Reason::EmbedRounds,
-        })
+        }
+        .into())
     }
 
     pub(super) fn verify(&self) -> Result<Verified<'a>, Refusal> {
@@ -282,7 +367,7 @@ impl<'a> Provider<'a> {
             Err(error)
                 if matches!(
                     error.reason,
-                    Reason::Cancelled | Reason::Generation | Reason::LocalConfig
+                    Reason::Cancelled | Reason::Deadline | Reason::Generation | Reason::LocalConfig
                 ) =>
             {
                 return Err(error);
@@ -320,7 +405,7 @@ impl<'a> Provider<'a> {
         timeout: Duration,
     ) -> Result<Vec<u8>, Refusal> {
         self.command
-            .check_config(&self.model)
+            .check_config(self.model)
             .map_err(|reason| Refusal { phase, reason })?;
         self.command.run(phase, args, timeout)
     }

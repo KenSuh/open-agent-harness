@@ -8,6 +8,7 @@ use crate::tasks::{CancelToken, NoProgress};
 
 use super::*;
 
+mod engine;
 mod fixture;
 use fixture::{Fixture, Server, files, json_file};
 
@@ -39,10 +40,11 @@ fn native(fixture: &Fixture, server: &Server) -> (Value, Duration) {
     } else {
         Duration::from_secs(8)
     };
-    let open = || {
-        Provider::open(
+    let qualify = || {
+        Qualification::check(
             &ctx,
-            &fixture.prepared,
+            &fixture.index,
+            &fixture.root,
             LocalSetup {
                 device: &device,
                 model: "bge-m3",
@@ -52,10 +54,12 @@ fn native(fixture: &Fixture, server: &Server) -> (Value, Duration) {
                     ..Timeouts::default()
                 },
             },
+            Instant::now() + SCENARIO_LIMIT,
         )
         .unwrap()
     };
-    let provider = open();
+    let qualification = qualify();
+    let provider = Provider::bind(&ctx, &fixture.prepared, &qualification).unwrap();
     let started = Instant::now();
     if let Err(refusal) = provider.initialize() {
         assert_eq!(
@@ -87,7 +91,12 @@ fn native(fixture: &Fixture, server: &Server) -> (Value, Duration) {
         }
     };
     let mut stopped_rounds = 0;
-    let refusal = provider.embed(|| stopped_rounds += 1).unwrap_err();
+    let refusal = provider
+        .embed(|| {
+            stopped_rounds += 1;
+            Ok::<(), Refusal>(())
+        })
+        .unwrap_err();
     assert_eq!(
         refusal,
         Refusal {
@@ -98,10 +107,16 @@ fn native(fixture: &Fixture, server: &Server) -> (Value, Duration) {
     let partial = json_file(&fixture.generation.join("home/.gbrain/state.json"));
     assert_eq!(partial["embedded"], json!(["# First paragraph"]));
     assert_eq!(partial["stale"], json!(["Second paragraph."]));
-    let resumed = open();
+    let retry = qualify();
+    let resumed = Provider::bind(&ctx, &fixture.prepared, &retry).unwrap();
     assert_eq!(provider.model(), resumed.model());
     let mut resumed_rounds = 0;
-    resumed.embed(|| resumed_rounds += 1).unwrap();
+    resumed
+        .embed(|| {
+            resumed_rounds += 1;
+            Ok::<(), Refusal>(())
+        })
+        .unwrap();
     let verified = resumed.verify().unwrap();
     let model = resumed.model();
     (
@@ -171,17 +186,20 @@ fn cancellation_after_an_embedding_round_preserves_progress() {
         bun_entry: String::new(),
         ollama_port: server.port,
     };
-    let provider = Provider::open(
+    let qualification = Qualification::check(
         &ctx,
-        &fixture.prepared,
+        &fixture.index,
+        &fixture.root,
         LocalSetup {
             device: &device,
             model: "bge-m3",
             dimensions: Some(3),
             timeouts: Timeouts::default(),
         },
+        Instant::now() + SCENARIO_LIMIT,
     )
     .unwrap();
+    let provider = Provider::bind(&ctx, &fixture.prepared, &qualification).unwrap();
     provider.initialize().unwrap();
     provider.sync().unwrap();
     let mut rounds = 0;
@@ -189,6 +207,7 @@ fn cancellation_after_an_embedding_round_preserves_progress() {
         .embed(|| {
             rounds += 1;
             cancel.cancel();
+            Ok::<(), Refusal>(())
         })
         .unwrap_err();
 

@@ -111,10 +111,25 @@ impl Ollama {
         configured: Option<usize>,
         timeouts: Timeouts,
     ) -> Result<CheckedModel<'a>, ProbeError> {
+        self.checked_model_with_budget(name, configured, timeouts, Ok)
+    }
+
+    pub(super) fn checked_model_with_budget<'a>(
+        &self,
+        name: &'a str,
+        configured: Option<usize>,
+        timeouts: Timeouts,
+        budget: impl Fn(Duration) -> Result<Duration, ProbeError>,
+    ) -> Result<CheckedModel<'a>, ProbeError> {
         let agent = agent(timeouts.http);
         let base = format!("http://{}", self.0);
         let get = |path: &str| {
-            let response = agent.get(format!("{base}{path}")).call()?;
+            let response = agent
+                .get(format!("{base}{path}"))
+                .config()
+                .timeout_global(Some(budget(timeouts.http.min(Timeouts::default().http))?))
+                .build()
+                .call()?;
             body(response, ProbeError::HttpStatus)
         };
 
@@ -127,9 +142,9 @@ impl Ollama {
             .post(format!("{base}/api/embed"))
             .header("Content-Type", "application/json")
             .config()
-            .timeout_global(Some(
+            .timeout_global(Some(budget(
                 timeouts.probe_embed.min(Timeouts::default().probe_embed),
-            ))
+            )?))
             .build()
             .send(payload.to_string())?;
         let dimensions = metadata::measure(&body(response, ProbeError::EmbedStatus)?, configured)?;

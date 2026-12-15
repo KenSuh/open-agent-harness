@@ -6,9 +6,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::fsx::skill_publish::{FileRevision, Folder, PublishError};
-use crate::tasks::CancelToken;
 
 use super::{Decision, Error as PlanError, Plan, StateError};
+use crate::project_tools::wiki_generation_mirror::Prepared;
 use crate::project_tools::wiki_state_acquisition::{BuildPointers, ObservedRecord, RECORD_LIMIT};
 use crate::project_tools::wiki_state_decode::decode_state_record;
 
@@ -28,6 +28,8 @@ pub(in crate::project_tools) enum Error {
     Incomplete,
     RecordTooLarge,
     Cancelled,
+    Deadline,
+    SelectionChanged,
     CurrentUnconfirmed(PublishError),
 }
 
@@ -99,8 +101,17 @@ impl<'a> Writer<'a> {
         self.attempt.resume_at
     }
 
+    #[cfg(test)]
     pub(in crate::project_tools) fn checked_path(&self) -> Result<&Path> {
         Ok(self.plan.checked_path()?)
+    }
+
+    pub(in crate::project_tools) fn checked_directory(&self) -> Result<(&Path, Folder)> {
+        Ok((&self.plan.path, self.plan.checked_directory()?))
+    }
+
+    pub(in crate::project_tools) fn generation_name(&self) -> Result<&str> {
+        Ok(self.plan.name()?)
     }
 
     pub(in crate::project_tools) fn note(&mut self, phase: Phase, now: SystemTime) -> Result<()> {
@@ -120,7 +131,9 @@ impl<'a> Writer<'a> {
         failure: Failure<'_>,
         now: SystemTime,
     ) -> Result<()> {
-        let phase = self.phase.ok_or(Error::InvalidProgress)?;
+        let Some(phase) = self.phase else {
+            return Ok(());
+        };
         self.save_progress(phase, now, Some(failure))
     }
 
@@ -142,13 +155,13 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Capture the checked manifest and directory of the actual provider run before verification.
     pub(in crate::project_tools) fn generation(
         &self,
-        provider_directory: &Folder,
+        prepared: &Prepared,
     ) -> Result<GenerationEvidence> {
+        let provider_directory = prepared.directory();
         provider_directory.check()?;
-        let evidence = GenerationEvidence::read(&self.plan)?;
+        let evidence = GenerationEvidence::read(&self.plan, Some(prepared.manifest()))?;
         if provider_directory.stamp()? != evidence.directory_stamp {
             return Err(Error::Changed);
         }
@@ -156,12 +169,12 @@ impl<'a> Writer<'a> {
     }
 
     pub(in crate::project_tools) fn publish(
-        mut self,
+        &mut self,
         generation: &GenerationEvidence,
         completion: Completion<'_>,
-        cancel: &CancelToken,
+        check: impl FnOnce() -> Result<()>,
     ) -> Result<PendingCleanup> {
-        self.publish_current(generation, completion, cancel)?;
+        self.publish_current(generation, completion, check)?;
         Ok(cleanup(&self.plan, generation))
     }
 
@@ -169,7 +182,7 @@ impl<'a> Writer<'a> {
         &mut self,
         generation: &GenerationEvidence,
         completion: Completion<'_>,
-        cancel: &CancelToken,
+        check: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if self.phase != Some(Phase::Verify) || completion.mirror_commit != generation.mirror_commit
         {
@@ -186,10 +199,7 @@ impl<'a> Writer<'a> {
                 |file| {
                     generation.check(&self.plan)?;
                     check_write(&self.plan, file)?;
-                    if cancel.is_cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    Ok(())
+                    check()
                 },
             )
             .map_err(|error| match error {
@@ -227,7 +237,7 @@ pub(in crate::project_tools) fn cleanup_reused(plan: &Plan<'_>) -> Result<Pendin
     if pending["generation"] != plan.name()? || pending["fingerprint"] != plan.fingerprint {
         return Ok(PendingCleanup::NoMatch);
     }
-    Ok(cleanup(plan, &GenerationEvidence::read(plan)?))
+    Ok(cleanup(plan, &GenerationEvidence::read(plan, None)?))
 }
 
 fn cleanup(plan: &Plan<'_>, generation: &GenerationEvidence) -> PendingCleanup {
@@ -251,4 +261,4 @@ fn cleanup(plan: &Plan<'_>, generation: &GenerationEvidence) -> PendingCleanup {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::project_tools) mod tests;
