@@ -92,7 +92,7 @@ impl ProjectRecord {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Current {
     pub digest: String,
     pub manifest: String,
@@ -100,7 +100,7 @@ pub struct Current {
     pub revision: BigUint,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Accepted {
     pub digest: String,
     pub record: String,
@@ -110,7 +110,7 @@ pub struct Accepted {
     pub sequence: BigUint,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Pointer {
     pub accepted: Option<Accepted>,
     pub created_at: String,

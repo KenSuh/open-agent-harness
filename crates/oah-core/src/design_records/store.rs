@@ -73,7 +73,7 @@ impl DesignRecord<'_> {
     }
 }
 
-fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
+pub(super) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     if !valid_id(id, 40) {
         return Err(DesignError::new(
             DesignErrorKind::InvalidId,
@@ -88,9 +88,17 @@ fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     Ok(())
 }
 
+pub(super) fn project_record_path(project: &str) -> String {
+    format!(".oah/designs/{project}/project.json")
+}
+
+pub(super) fn pointer_path(project: &str, design: &str) -> String {
+    format!(".oah/designs/{project}/{design}/design.json")
+}
+
 pub fn load_project<S: RecordSource>(source: &S, project: &str) -> Result<ProjectRecord, S::Error> {
     check_id(project, "project")?;
-    let path = format!(".oah/designs/{project}/project.json");
+    let path = project_record_path(project);
     let data = source.read(&path)?.ok_or_else(|| {
         DesignError::new(
             DesignErrorKind::NotFound,
@@ -113,7 +121,7 @@ pub fn load_design<'a, S: RecordSource>(
     check_id(pid, "project")?;
     check_id(design, "design")?;
     let root = format!(".oah/designs/{pid}/{design}");
-    let path = format!("{root}/design.json");
+    let path = pointer_path(pid, design);
     let mut reads = Reads {
         source,
         bytes_left: MAX_HISTORY_BYTES,

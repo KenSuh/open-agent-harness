@@ -20,7 +20,7 @@ impl Git {
         reference: &str,
     ) -> Result<Self, AuthorityError> {
         let program = registry::host_git(env)
-            .ok_or_else(|| unavailable(reference, "git was not found on PATH"))?;
+            .ok_or_else(|| unavailable(reference, "OAH_GIT_MISSING: git was not found on PATH"))?;
         Ok(Self {
             program,
             root: env.cwd().join(repository),

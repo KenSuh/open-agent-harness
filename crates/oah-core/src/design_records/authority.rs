@@ -1,14 +1,19 @@
 mod git;
+mod refs;
 
 use super::wire::valid_branch;
 use super::{DesignError, MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, RecordSource};
+use super::{DesignErrorKind, FRESHNESS_UNKNOWN_CODE};
+use crate::Coded;
 use crate::paths::Env;
 use git::Git;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-const REGISTRY: &str = ".oah/designs";
+pub(super) use refs::{head_ref, local_branches};
+
+pub(super) const REGISTRY: &str = ".oah/designs";
 const METADATA_LIMIT: usize = 4096;
 const LISTING_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -27,8 +32,42 @@ impl From<DesignError> for AuthorityError {
 impl fmt::Display for AuthorityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RefUnavailable { reference, problem } => write!(f, "{reference}: {problem}"),
-            Self::Design(error) => error.fmt(f),
+            Self::RefUnavailable { reference, problem } if problem.starts_with(".oah/designs/") => {
+                write!(f, "{reference}:{problem}")
+            }
+            Self::RefUnavailable { problem, .. } => f.write_str(problem),
+            Self::Design(_) => write!(f, "{}: {}", self.code(), self.message()),
+        }
+    }
+}
+
+impl Coded for AuthorityError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::RefUnavailable { .. } => FRESHNESS_UNKNOWN_CODE,
+            Self::Design(error) => error.code(),
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::RefUnavailable { .. } => self.to_string(),
+            Self::Design(error)
+                if error.kind == DesignErrorKind::Limit
+                    && error.path.starts_with("refs/heads/") =>
+            {
+                format!("{} {}", error.path, error.problem)
+            }
+            Self::Design(error) => error.message(),
+        }
+    }
+}
+
+impl AuthorityError {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::RefUnavailable { .. } => 69,
+            Self::Design(error) => error.exit_code(),
         }
     }
 }
@@ -54,23 +93,50 @@ impl fmt::Debug for GitRefReader {
 
 impl GitRefReader {
     pub fn open(env: &Env, repository: &Path, reference: &str) -> Result<Self, AuthorityError> {
+        Self::open_ref(env, repository, reference, REGISTRY)
+    }
+
+    pub(super) fn open_project(
+        env: &Env,
+        repository: &Path,
+        reference: &str,
+        project: &str,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_ref(env, repository, reference, &format!("{REGISTRY}/{project}"))
+    }
+
+    fn open_ref(
+        env: &Env,
+        repository: &Path,
+        reference: &str,
+        prefix: &str,
+    ) -> Result<Self, AuthorityError> {
         if !valid_branch(reference) {
-            return Err(unavailable(reference, "expected an exact full branch ref"));
+            return Err(unavailable(
+                reference,
+                format!("{reference} is not an exact full branch ref"),
+            ));
         }
         let git = Git::new(env, repository, reference)?;
-        let resolved = git.run(
-            &["show-ref", "--verify", "--hash", reference],
-            METADATA_LIMIT,
-            None,
-        )?;
-        let commit = object_id(resolved.trim_ascii())
-            .ok_or_else(|| git.unavailable("the ref did not resolve to an object ID"))?;
+        let missing_commit = || git.unavailable(format!("{reference} does not name a commit here"));
+        let resolved = git
+            .run(
+                &["show-ref", "--verify", "--hash", reference],
+                METADATA_LIMIT,
+                None,
+            )
+            .map_err(|_| missing_commit())?;
+        let commit = object_id(resolved.trim_ascii()).ok_or_else(missing_commit)?;
+        Self::open_commit(git, commit, prefix)
+    }
+
+    fn open_commit(git: Git, commit: &str, prefix: &str) -> Result<Self, AuthorityError> {
         let kind = git.run(&["cat-file", "-t", commit], METADATA_LIMIT, None)?;
         if kind.trim_ascii() != b"commit" {
-            return Err(git.unavailable("the ref does not point to a commit"));
+            return Err(git.unavailable(format!("{} does not name a commit here", git.reference)));
         }
         let listing = git.run(
-            &["ls-tree", "-r", "-z", "--full-tree", commit, "--", REGISTRY],
+            &["ls-tree", "-r", "-z", "--full-tree", commit, "--", prefix],
             LISTING_LIMIT,
             None,
         )?;
