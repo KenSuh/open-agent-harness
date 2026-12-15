@@ -176,17 +176,20 @@ pub(crate) fn leftovers(env: &Env) -> Leftovers {
 fn leftovers_base(env: &Env) -> Result<PathBuf, super::FsxError> {
     #[cfg(windows)]
     {
-        use std::ffi::OsStr;
-
         if let Some(path) = env.var(OVERRIDE) {
             return validation::windows_scratch::selected_base(Some(path));
         }
-        if let Some(path) = env.var(OsStr::new("LOCALAPPDATA")) {
-            if path.is_empty() {
-                return validation::windows_scratch::selected_base(None);
-            }
-            return validation::windows_scratch::selected_base(Some(path));
+        let local = env.var("LOCALAPPDATA").unwrap_or_default();
+        let path = Path::new(local);
+        let base = Path::new(r"%LOCALAPPDATA%\oah\scratch");
+        if local.is_empty() || !path.is_absolute() {
+            return Err(FsxError::new(
+                super::FsxErrorKind::NotOwned,
+                base,
+                "LOCALAPPDATA is not set to an absolute folder",
+            ));
         }
+        return Ok(path.join("oah").join("scratch"));
     }
     selected_base(env)
 }

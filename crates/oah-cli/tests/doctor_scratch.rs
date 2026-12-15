@@ -108,9 +108,17 @@ mod windows {
     use super::*;
     use std::fs;
 
-    fn doctor(local: Option<&std::path::Path>, override_path: Option<&std::path::Path>) -> Output {
+    fn doctor(
+        cwd: &std::path::Path,
+        local: Option<&std::ffi::OsStr>,
+        override_path: Option<&std::path::Path>,
+    ) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
-        command.env_clear().env("USERPROFILE", "C:\\Users\\fixture");
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("USERPROFILE", cwd.join("home"))
+            .current_dir(cwd);
         if let Some(local) = local {
             command.env("LOCALAPPDATA", local);
         }
@@ -130,52 +138,96 @@ mod windows {
             .join("AppData")
             .join("Local");
         let expected = local.join("oah").join("scratch");
-        let output = doctor(Some(&local), None);
-        let report = report(&output, 0);
+        let output = doctor(fixture.path(), Some(local.as_os_str()), None);
+        let report = report(&output, 1);
         assert_eq!(report["scratch"]["base"], expected.display().to_string());
-        assert_eq!(report["scratch"]["exists"], false);
-        assert_eq!(report["scratch"]["count"], 0);
-        assert_eq!(report["scratch"]["bytes"], 0);
-        assert_eq!(report["scratch"]["unreadable"], 0);
+        assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
+        assert_eq!(
+            report["scratch"]["reason"],
+            "the folder does not exist, so its private permissions cannot be checked"
+        );
+        assert_eq!(report["scratch"]["unreadable"], 1);
+        assert_eq!(report["tools"].as_array().unwrap().len(), 13);
+        assert!(output.stderr.is_empty());
+        assert!(!output.stdout.is_empty());
+        assert!(output.stdout.starts_with(b"{"));
         assert!(!local.exists());
     }
 
     #[test]
-    fn ordinary_report_counts_existing_files_and_unset_local_app_data_uses_known_folder() {
+    fn ordinary_report_counts_existing_files_and_unset_local_app_data_is_unavailable() {
         let fixture = tempfile::tempdir().unwrap();
         let local = fixture.path().join("Local");
         let scratch = local.join("oah").join("scratch");
         fs::create_dir_all(&scratch).unwrap();
         fs::write(scratch.join("leftover"), b"data").unwrap();
-        let existing = report(&doctor(Some(&local), None), 0);
+        let output = doctor(fixture.path(), Some(local.as_os_str()), None);
+        let existing = report(&output, 1);
+        assert_eq!(existing["scratch"]["base"], scratch.display().to_string());
+        assert_eq!(existing["scratch"]["exists"], true);
         assert_eq!(existing["scratch"]["count"], 1);
         assert_eq!(existing["scratch"]["bytes"], 4);
 
-        let unset = doctor(None, None);
-        assert_eq!(unset.status.code(), Some(1));
-        let stderr = String::from_utf8(unset.stderr).unwrap();
-        assert!(stderr.contains("FOLDERID_LocalAppData"), "{stderr}");
+        let unset = report(&doctor(fixture.path(), None, None), 1);
+        assert_eq!(unset["scratch"]["base"], "%LOCALAPPDATA%\\oah\\scratch");
+        assert_eq!(unset["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
+        assert_eq!(
+            unset["scratch"]["reason"],
+            "LOCALAPPDATA is not set to an absolute folder"
+        );
+        assert_eq!(unset["scratch"]["unreadable"], 1);
     }
 
     #[test]
     fn ordinary_report_keeps_explicit_override_refusal() {
-        let fixture = tempfile::tempdir().unwrap();
         let relative = std::path::Path::new("relative");
-        let output = doctor(None, Some(relative));
-        let report = report(&output, 0);
+        let fixture = tempfile::tempdir().unwrap();
+        let output = doctor(fixture.path(), None, Some(relative));
+        let report = report(&output, 1);
         assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
         assert_eq!(report["scratch"]["unreadable"], 1);
     }
 
     #[test]
-    fn ordinary_report_uses_known_folder_when_local_app_data_is_unset() {
-        let output = doctor(None, None);
-        let report = report(&output, 0);
+    fn ordinary_report_preserves_absolute_explicit_override() {
+        let fixture = tempfile::tempdir().unwrap();
+        let local = fixture.path().join("Local");
+        let selected = fixture.path().join("selected");
+        fs::create_dir_all(&selected).unwrap();
+        fs::write(selected.join("leftover"), b"x").unwrap();
+        let output = doctor(fixture.path(), Some(local.as_os_str()), Some(&selected));
+        let report = report(&output, 1);
+        assert_eq!(report["scratch"]["base"], selected.display().to_string());
+        assert_eq!(report["scratch"]["exists"], true);
+        assert_eq!(report["scratch"]["count"], 1);
+        assert_eq!(report["scratch"]["bytes"], 1);
+    }
+
+    #[test]
+    fn ordinary_report_returns_placeholder_for_empty_local_app_data() {
+        let fixture = tempfile::tempdir().unwrap();
+        let output = doctor(fixture.path(), Some(std::ffi::OsStr::new("")), None);
+        let report = report(&output, 1);
+        assert_eq!(report["scratch"]["base"], "%LOCALAPPDATA%\\oah\\scratch");
+        assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
         assert_eq!(
-            report["scratch"]["base"],
-            "C:\\Users\\fixture\\oah\\scratch"
+            report["scratch"]["reason"],
+            "LOCALAPPDATA is not set to an absolute folder"
         );
-        assert_eq!(report["scratch"]["exists"], false);
-        assert_eq!(report["scratch"]["count"], 0);
+        assert_eq!(report["scratch"]["unreadable"], 1);
+    }
+
+    #[test]
+    fn ordinary_report_refuses_relative_local_app_data() {
+        let fixture = tempfile::tempdir().unwrap();
+        let output = doctor(fixture.path(), Some(std::ffi::OsStr::new("relative")), None);
+        let report = report(&output, 1);
+        assert_eq!(report["scratch"]["base"], "%LOCALAPPDATA%\\oah\\scratch");
+        assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
+        assert_eq!(
+            report["scratch"]["reason"],
+            "LOCALAPPDATA is not set to an absolute folder"
+        );
+        assert_eq!(report["scratch"]["unreadable"], 1);
     }
 }
