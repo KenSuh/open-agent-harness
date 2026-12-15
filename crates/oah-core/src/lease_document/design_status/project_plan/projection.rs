@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{DesignProjectEdit, DesignProjectPlan, PlanResult, Records, refused};
+use super::{DesignProjectEdit, DesignProjectPlan, DesignProjectPlanError, PlanResult, refused};
 use crate::design_records::{
     HistoryBudget, MAX_RECORD_BYTES, ProjectRecord, RecordSource, check_id, load_design,
     load_project, pages, pointer_path, project_record_path, read_texts,
@@ -17,15 +17,18 @@ struct Head {
     row: String,
 }
 
-pub(super) fn plan(
+pub(super) fn plan<S: RecordSource>(
     plan: &mut DesignProjectPlan,
-    source: &Records<'_>,
+    source: &S,
     project: &ProjectRecord,
+    current_page: Option<&[u8]>,
     index_path: String,
     index: &[u8],
     limit: usize,
-) -> PlanResult<()> {
-    let current_page = source.0.get(&plan.page).map(Vec::as_slice);
+) -> PlanResult<()>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
     let (old_rows, tail, eol) = match current_page {
         None => ("", b"".as_slice(), "\n"),
         Some(data) => {
@@ -97,7 +100,12 @@ pub(super) fn plan(
     Ok(())
 }
 
-fn edit(edits: &mut Vec<DesignProjectEdit>, path: String, before: Option<&[u8]>, after: Vec<u8>) {
+pub(super) fn edit(
+    edits: &mut Vec<DesignProjectEdit>,
+    path: String,
+    before: Option<&[u8]>,
+    after: Vec<u8>,
+) {
     if before != Some(&after) {
         edits.push(DesignProjectEdit {
             path,
@@ -107,17 +115,28 @@ fn edit(edits: &mut Vec<DesignProjectEdit>, path: String, before: Option<&[u8]>,
     }
 }
 
-fn heads(
-    source: &Records<'_>,
+pub(super) fn design_names<S: RecordSource>(source: &S, project: &str) -> PlanResult<Vec<String>>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    let mut names = source.list_dir(&format!(".oah/designs/{project}"))?;
+    names.retain(|name| {
+        check_id(name, "design").is_ok()
+            && !matches!(source.read(&pointer_path(project, name)), Ok(None))
+    });
+    Ok(names)
+}
+
+fn heads<S: RecordSource>(
+    source: &S,
     project: &ProjectRecord,
-) -> PlanResult<BTreeMap<String, Option<Head>>> {
-    let names = source.list_dir(&format!(".oah/designs/{}", project.id))?;
+) -> PlanResult<BTreeMap<String, Option<Head>>>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    let names = design_names(source, &project.id)?;
     Ok(names
         .into_iter()
-        .filter(|name| {
-            check_id(name, "design").is_ok()
-                && source.0.contains_key(&pointer_path(&project.id, name))
-        })
         .map(|name| {
             let head = (|| {
                 let record = load_design(source, project, &name).ok()?;
@@ -191,14 +210,17 @@ fn link_line(prefix: &str, target: &str, title: &str, limit: usize) -> PlanResul
     ))
 }
 
-fn build_index(
+fn build_index<S: RecordSource>(
     bytes: &[u8],
     limit: usize,
-    source: &Records<'_>,
+    source: &S,
     project: &ProjectRecord,
     current_heads: &BTreeMap<String, Option<Head>>,
     diagnostics: &mut Vec<DesignDiagnostic>,
-) -> PlanResult<Vec<u8>> {
+) -> PlanResult<Vec<u8>>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
     let invalid = |message| refused("OAH_WIKI_INDEX_INVALID", message);
     let text = std::str::from_utf8(bytes).map_err(|error| {
         invalid(format!(
@@ -257,7 +279,8 @@ fn build_index(
 
     let mut projects = source.list_dir(".oah/designs")?;
     projects.retain(|name| {
-        check_id(name, "project").is_ok() && source.0.contains_key(&project_record_path(name))
+        check_id(name, "project").is_ok()
+            && !matches!(source.read(&project_record_path(name)), Ok(None))
     });
     if let Err(index) = projects.binary_search(&project.id) {
         projects.insert(index, project.id.clone());

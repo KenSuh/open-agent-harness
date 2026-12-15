@@ -8,8 +8,8 @@ use crate::Coded;
 use crate::config::{DEFAULT_WIKI_DIR, Portable, SourceConfig, portable_problem};
 use crate::design_records::pages::{normal, part_order, render_design_header, render_design_parts};
 use crate::design_records::{
-    DesignReadError, DesignSource, MAX_DIGITS, RecordSource, ResolvedDesign, ResolvedProject,
-    RevisionInfo, WorktreeReader, checked_part, resolve_project,
+    DesignReadError, DesignRecord, DesignSource, MAX_DIGITS, RecordSource, ResolvedDesign,
+    ResolvedProject, RevisionInfo, WorktreeReader, checked_part, resolve_project,
 };
 use crate::paths::Env;
 use crate::wiki::notes::{Field, parse_frontmatter};
@@ -204,16 +204,32 @@ pub(super) fn verify_page(
 ) -> Result<Page, DesignReadError> {
     let current = resolved.record.current();
     let (project, design) = (&current.project, &current.design);
+    let path = format!("{wiki}/designs/{project}/{project}--{design}.md");
+    let bytes = reader.read_page(&path)?;
+    classify_page(
+        path,
+        bytes.as_deref(),
+        resolved.local_record(),
+        |info, name| part_text(DesignSource::Worktree(reader), info, name),
+    )
+}
+
+pub(super) fn classify_page<E>(
+    path: String,
+    bytes: Option<&[u8]>,
+    local: Option<&DesignRecord<'_>>,
+    mut text_for: impl FnMut(&RevisionInfo, &str) -> Result<String, E>,
+) -> Result<Page, E> {
     let mut page = Page {
-        path: format!("{wiki}/designs/{project}/{project}--{design}.md"),
+        path,
         state: "missing",
         revision: None,
     };
-    let Some(bytes) = reader.read_page(&page.path)? else {
+    let Some(bytes) = bytes else {
         return Ok(page);
     };
     page.state = "foreign";
-    let Some(text) = normal(&bytes) else {
+    let Some(text) = normal(bytes) else {
         return Ok(page);
     };
     if !parse_frontmatter(&text).is_some_and(|meta| {
@@ -243,7 +259,6 @@ pub(super) fn verify_page(
     if markers.next().is_some() {
         return Ok(page);
     }
-    let local = resolved.local_record();
     let info = local.and_then(|record| record.revision(&revision));
     page.revision = Some(revision);
     let (Some(local), Some(info)) = (local, info.filter(|info| info.digest == digest)) else {
@@ -256,9 +271,7 @@ pub(super) fn verify_page(
     {
         let mut expected = render_design_header(project, title, info);
         if text.starts_with(&expected) {
-            render_design_parts(&mut expected, info, |name| {
-                part_text(DesignSource::Worktree(reader), info, name)
-            })?;
+            render_design_parts(&mut expected, info, |name| text_for(info, name))?;
             if expected == text {
                 page.state = if position == 0 && info.revision == local.current().revision {
                     "clean"
