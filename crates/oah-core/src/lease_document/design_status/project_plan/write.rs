@@ -1,7 +1,9 @@
 mod reconcile;
 mod recovery;
+mod revision;
 pub use reconcile::reconcile_design;
 pub use recovery::recover_design;
+pub use revision::{DesignRevisionCommand, DesignRevisionRequest, write_design_revision};
 
 use std::fs;
 use std::io::{self, Read};
@@ -19,7 +21,8 @@ use super::{
 };
 use crate::design_records::{
     DesignJournal, HistoryBudget, JournalError, JournalKind, PointerState, ProjectRecord,
-    WorktreeError, WorktreeReader, load_design, pages, project_record_path, read_texts,
+    RecordSource, WorktreeError, WorktreeReader, checked_part, load_design, pages,
+    project_record_path, read_texts,
 };
 use crate::fsx;
 use crate::intent::python_repr;
@@ -58,17 +61,6 @@ pub fn write_design_project(
     validate_input(project, title, event)?;
     let wiki = Wiki::open(env)?;
     let root = &repository.root;
-    let path_text = |path: &Path| {
-        path.to_str().map(str::to_owned).ok_or_else(|| {
-            environment(
-                "OAH_DESIGN_PATH_INVALID",
-                format!(
-                    "{} cannot be recorded in a UTF-8 design journal",
-                    path.display()
-                ),
-            )
-        })
-    };
     let root_text = path_text(root)?;
     let common_text = path_text(common_dir)?;
     let wiki_dir = wiki.relative_dir();
@@ -285,10 +277,7 @@ impl ProjectWrite<'_> {
             let path = self.reader.write_path(README, false)?;
             wiki::publish_new(&path, README_BYTES.replace("\r\n", "\n").as_bytes())?;
         }
-        let mut written = 0;
-        for edit in edits {
-            written += usize::from(self.apply_projection_edit(edit, diagnostics)?);
-        }
+        let written = self.apply_edits(edits, diagnostics)?;
         if let Some(log) = log {
             self.session.verify_lock()?;
             if !replace(
@@ -301,6 +290,18 @@ impl ProjectWrite<'_> {
                     "log.md changed during the design write; run `oah design recover`",
                 ));
             }
+        }
+        Ok(written)
+    }
+
+    fn apply_edits(
+        &self,
+        edits: &[DesignProjectEdit],
+        diagnostics: &mut Vec<DesignDiagnostic>,
+    ) -> PlanResult<usize> {
+        let mut written = 0;
+        for edit in edits {
+            written += usize::from(self.apply_projection_edit(edit, diagnostics)?);
         }
         Ok(written)
     }
@@ -334,8 +335,22 @@ impl ProjectWrite<'_> {
         force: Option<fsx::Fingerprint>,
         edits: &mut Vec<DesignProjectEdit>,
     ) -> PlanResult<Option<DesignDiagnostic>> {
-        let record = load_design(self.reader, project, design)?;
-        let texts = verified_texts(self.reader, &record)?;
+        self.design_page_from(self.reader, project, design, force, edits)
+    }
+
+    fn design_page_from<S: RecordSource>(
+        &self,
+        source: &S,
+        project: &ProjectRecord,
+        design: &str,
+        force: Option<fsx::Fingerprint>,
+        edits: &mut Vec<DesignProjectEdit>,
+    ) -> PlanResult<Option<DesignDiagnostic>>
+    where
+        DesignProjectPlanError: From<S::Error>,
+    {
+        let record = load_design(source, project, design)?;
+        let texts = verified_texts(source, &record)?;
         let pid = &project.id;
         let path = wiki_path(self.wiki_dir, &format!("designs/{pid}/{pid}--{design}.md"));
         self.reader.write_path(&path, true)?;
@@ -344,17 +359,8 @@ impl ProjectWrite<'_> {
             path.clone(),
             before.as_deref(),
             Some(&record),
-            |info, name| {
-                design_context::part_text(
-                    crate::design_records::DesignSource::Worktree(self.reader),
-                    info,
-                    name,
-                )
-            },
-        )
-        .map_err(|error| {
-            DesignProjectPlanError::new(error.code(), error.message(), error.exit_code())
-        })?;
+            |info, name| part_text(source, info, name),
+        )?;
         let forced = page.state == "edited"
             && force.is_some()
             && before.as_deref().map(fsx::Fingerprint::of) == force;
@@ -370,10 +376,13 @@ impl ProjectWrite<'_> {
     }
 }
 
-fn verified_texts(
-    reader: &WorktreeReader,
+fn verified_texts<S: RecordSource>(
+    reader: &S,
     record: &crate::design_records::DesignRecord<'_>,
-) -> PlanResult<std::collections::BTreeMap<String, String>> {
+) -> PlanResult<std::collections::BTreeMap<String, String>>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
     let mut budget = HistoryBudget::new();
     if let Some(info) = record
         .accepted()
@@ -383,6 +392,33 @@ fn verified_texts(
         read_texts(reader, info, &mut budget)?;
     }
     Ok(read_texts(reader, record.current(), &mut budget)?)
+}
+
+fn part_text<S: RecordSource>(
+    reader: &S,
+    info: &crate::design_records::RevisionInfo,
+    name: &str,
+) -> PlanResult<String>
+where
+    DesignProjectPlanError: From<S::Error>,
+{
+    let path = format!(
+        ".oah/designs/{}/{}/revisions/r{}/{name}.md",
+        info.project, info.design, info.revision
+    );
+    Ok(checked_part(&path, reader.read(&path)?, &info.parts[name])?)
+}
+
+fn path_text(path: &Path) -> PlanResult<String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        environment(
+            "OAH_DESIGN_PATH_INVALID",
+            format!(
+                "{} cannot be recorded in a UTF-8 design journal",
+                path.display()
+            ),
+        )
+    })
 }
 
 fn read_file(path: &Path) -> PlanResult<Option<Vec<u8>>> {
