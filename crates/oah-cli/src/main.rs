@@ -22,6 +22,7 @@ fn cli() -> Command {
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
         .subcommand(cmd::packet::command())
         .subcommand(cmd::sections::command())
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
     match matches.subcommand() {
         Some(("check", matches)) => cmd::check::run(matches),
         Some(("doctor", matches)) => cmd::doctor::run(matches),
+        Some(("intent", matches)) => cmd::intent::run(matches),
         Some(("log", matches)) => cmd::log::run(matches),
         Some(("packet", matches)) => cmd::packet::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),

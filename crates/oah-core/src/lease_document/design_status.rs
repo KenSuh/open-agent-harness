@@ -32,6 +32,83 @@ fn required(detail: &str) -> Judgment {
     )
 }
 
+pub(crate) fn intent_design_line(
+    env: &Env,
+    common_dir: &Path,
+    state: &Path,
+    document: &LeaseDocumentV1<'_>,
+    task: &str,
+    entry: Option<&LeaseStatusEntry<'_, '_>>,
+) -> Option<String> {
+    let Some(entry) = entry else {
+        let (verdict, reason) = match design_events::read(state, task.as_bytes()) {
+            Err(kind) => unknown(format!(
+                "whether this task follows a design is unknown: the event log cannot be read ({kind})"
+            )),
+            Ok(history) if history.has_record() => {
+                return Some(
+                    "design=unknown (closed design records are outside the native profile)".into(),
+                );
+            }
+            Ok(history) => match history.problem {
+                Some(problem) => required(&problem),
+                None if !history.origins.is_empty() => required(&format!(
+                    "its events record a design ({})",
+                    history.origins.join(", ")
+                )),
+                None => return None,
+            },
+        };
+        return design_line(verdict, &reason, "no design binding");
+    };
+    let (verdict, reason) = entry.design_judgment(env, common_dir, state, document);
+    let named = match &entry.record.design {
+        DesignField::Valid { span } => document
+            .raw
+            .and_then(|raw| raw.get(span.clone()))
+            .and_then(|raw| serde_json::from_slice::<Task>(raw).ok())
+            .map(|task| {
+                let b = task.binding;
+                format!(
+                    "DESIGN {}/{}@r{} {}",
+                    b.project, b.design, b.revision, b.digest
+                )
+            }),
+        _ => None,
+    };
+    let named = if reason.starts_with("whether this task follows a design is unknown:")
+        || reason.contains("but has no design binding")
+    {
+        None
+    } else {
+        named
+    };
+    design_line(
+        verdict,
+        &reason,
+        named.as_deref().unwrap_or("no design binding"),
+    )
+}
+
+fn design_line(verdict: &str, reason: &str, named: &str) -> Option<String> {
+    match verdict {
+        "unbound" => None,
+        "unknown" => {
+            let code = if reason.starts_with("whether this task follows a design is unknown:") {
+                "OAH_DESIGN_ORIGIN_UNKNOWN"
+            } else if reason.starts_with("an interrupted design write is pending") {
+                "OAH_DESIGN_RECOVERY_PENDING"
+            } else {
+                "OAH_DESIGN_FRESHNESS_UNKNOWN"
+            };
+            Some(format!(
+                "design=unknown {named} code={code}: {reason}; next: make the authority branch and the state folder readable (or run oah design recover when a write is pending), then retry"
+            ))
+        }
+        _ => Some(format!("design={verdict} {named}")),
+    }
+}
+
 impl LeaseStatusEntry<'_, '_> {
     /// Use the invocation's checked Git common directory and the state and document
     /// captured by the status adapter.

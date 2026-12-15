@@ -68,7 +68,7 @@ impl LeaseSnapshotError {
         &self.path
     }
 
-    pub(super) fn status_diagnostic(mut self, state_override: Option<&Path>) -> String {
+    pub(crate) fn status_diagnostic(mut self, state_override: Option<&Path>) -> String {
         if let Some(dir) = state_override {
             let normalized: PathBuf = dir
                 .components()

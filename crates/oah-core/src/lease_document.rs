@@ -1,6 +1,7 @@
 //! Bounded, byte-preserving reads and note publication for version-1 lease documents.
 
 mod design_status;
+pub(crate) use design_status::intent_design_line;
 mod journal;
 mod json;
 mod log;

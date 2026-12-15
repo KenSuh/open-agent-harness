@@ -11,6 +11,7 @@ pub fn dispatch() -> Option<ExitCode> {
     let mut args = env::args_os().skip(1);
     if let Some(command) = args.next()
         && (command == "bridge"
+            || command == "intent"
             || command == "log"
             || command == "sections"
             || command == "project-tools"
