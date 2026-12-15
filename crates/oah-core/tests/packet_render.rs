@@ -191,7 +191,7 @@ fn packet_stage_plans_match_the_pinned_python_bytes_and_warnings() {
     for row in rows {
         let name = row["name"].as_str().unwrap();
         let repo = base.join(name);
-        let state = repo.join(".git/oah");
+        let state = repo.join(".git").join("oah");
         let env = Env::new(&repo)
             .unwrap()
             .with("HOME", &home)
