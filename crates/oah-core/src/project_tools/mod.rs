@@ -14,6 +14,7 @@ pub mod impact_map_store;
     reason = "Default-branch and projection consumers are not routed yet"
 )]
 mod impact_map_validate;
+pub mod impact_sql;
 pub(crate) mod jev_auto;
 pub mod jev_device_keys;
 pub mod jev_probe;

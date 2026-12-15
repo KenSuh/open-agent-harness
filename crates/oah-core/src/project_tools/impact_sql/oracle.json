@@ -1,0 +1,257 @@
+{
+  "release": "a02ace8a61a86562eced2d32a093739584f47150",
+  "source_blob": "9de632d98684f4132b2cbf4e66c50d115a55e31e",
+  "cases": [
+    {
+      "name": "empty",
+      "dialect": "standard",
+      "files": {
+      },
+      "graph": {
+        "entities": {
+        },
+        "links": [
+        ],
+        "unparsed": [
+        ]
+      }
+    },
+    {
+      "name": "standard-schema-and-source-order",
+      "dialect": "standard",
+      "files": {
+        "z-final.sql": "DROP VIEW IF EXISTS app.pending_view, app.missing_view;\r\nDROP TABLE IF EXISTS app.orders, app.links;\r\nCREATE INDEX idx_z ON app.customers (id);\r\nALTER TABLE only app.orders ADD COLUMN x int REFERENCES future (id);\r\nALTER MATERIALIZED VIEW pending_view RENAME TO current_view;",
+        "a-start.sql": "-- ignored comment with CREATE TABLE hidden (id int);\n/* outer /* nested */ end */\nCREATE TABLE IF NOT EXISTS app.\"Customers\" (id int); CREATE TABLE app.orders (id int REFERENCES app.\"Customers\" (id));\nCREATE TABLE app.links (id int);\nCREATE VIEW app.pending_view AS SELECT * FROM app.future JOIN app.orders ON true JOIN missing ON true;\nCREATE TABLE app.future (id int);\nCREATE INDEX CONCURRENTLY IF NOT EXISTS \"idx A\" ON ONLY app.customers (id); CREATE INDEX ON app.customers (id);\nCREATE TABLE \"A\"\"B.C\" (id int);\nDROP TABLE \"one table\", \"second table\";\nALTER TABLE app.orders RENAME TO app.purchases;\nALTER TABLE app.purchases ADD FOREIGN KEY (id) REFERENCES app.customers (id);\nCREATE VIEW app.self_view AS SELECT * FROM app.self_view;\nGRANT manager TO analyst;\nSELECT 'CREATE TABLE ignored (id int);', \"GRANT FOO\"; COMMIT;"
+      },
+      "graph": {
+        "entities": {
+          "db_table:a\"b.c": {"kind":"table","name":"a\"b.c","events":[["a-start.sql",8,"create"]],"indexes":[]},
+          "db_table:current_view": {"kind":"view","name":"current_view","events":[["z-final.sql",5,"rename-from:pending_view"]],"indexes":[]},
+          "db_table:customers": {"kind":"table","name":"customers","events":[["a-start.sql",3,"create"]],"indexes":[["(unnamed)","a-start.sql",7],["idx a","a-start.sql",7],["idx_z","z-final.sql",3]]},
+          "db_table:future": {"kind":"table","name":"future","events":[["a-start.sql",6,"create"]],"indexes":[]},
+          "db_table:links": {"kind":"table","name":"links","events":[["a-start.sql",4,"create"],["z-final.sql",2,"drop"]],"indexes":[]},
+          "db_table:missing_view": {"kind":"view","name":"missing_view","events":[["z-final.sql",1,"drop"]],"indexes":[]},
+          "db_table:one table": {"kind":"table","name":"one table","events":[["a-start.sql",9,"drop"]],"indexes":[]},
+          "db_table:orders": {"kind":"table","name":"orders","events":[["a-start.sql",3,"create"],["a-start.sql",10,"rename-to:purchases"],["z-final.sql",2,"drop"],["z-final.sql",4,"alter"]],"indexes":[]},
+          "db_table:pending_view": {"kind":"view","name":"pending_view","events":[["a-start.sql",5,"create"],["z-final.sql",1,"drop"],["z-final.sql",5,"rename-to:current_view"]],"indexes":[]},
+          "db_table:purchases": {"kind":"table","name":"purchases","events":[["a-start.sql",10,"rename-from:orders"],["a-start.sql",11,"alter"]],"indexes":[]},
+          "db_table:second table": {"kind":"table","name":"second table","events":[["a-start.sql",9,"drop"]],"indexes":[]},
+          "db_table:self_view": {"kind":"view","name":"self_view","events":[["a-start.sql",12,"create"]],"indexes":[]}
+        },
+        "links": [
+          ["db_table:orders","db_table:customers","foreign-key","a-start.sql",3],
+          ["db_table:orders","db_table:future","foreign-key","z-final.sql",4],
+          ["db_table:pending_view","db_table:future","view-source","a-start.sql",5],
+          ["db_table:pending_view","db_table:orders","view-source","a-start.sql",5],
+          ["db_table:purchases","db_table:customers","foreign-key","a-start.sql",11]
+        ],
+        "unparsed": [
+          {"file":"a-start.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":4,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":5,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":6,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":7,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":7,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":8,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":9,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":10,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":11,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":12,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":13,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":14,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"a-start.sql","line":14,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"z-final.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"z-final.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"z-final.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"z-final.sql","line":4,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"z-final.sql","line":5,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"}
+        ]
+      }
+    },
+    {
+      "name": "postgres-routines-and-grants",
+      "dialect": "postgres",
+      "files": {
+        "pg.sql": "CREATE TABLE app.orders (id int);\nCREATE TABLE audit.audit_log (id int);\nCREATE OR REPLACE FUNCTION app.capture() RETURNS trigger AS $outer$\nBEGIN\n  PERFORM $text$SELECT * FROM hidden$text$;\n  INSERT INTO audit.audit_log SELECT id FROM app.orders;\n  UPDATE app.orders SET id = 2;\n  UPDATE app.orders SET id = 3; UPDATE app.orders SET id = 4;\n  CREATE TABLE app.created (id int REFERENCES app.orders (id));\n  RETURN NEW;\nEND;\n$outer$ LANGUAGE plpgsql;\nCREATE TRIGGER capture_trigger BEFORE UPDATE ON app.orders\n  FOR EACH ROW EXECUTE FUNCTION app.capture();\nCREATE FUNCTION app.plain() RETURNS integer AS '\n  SELECT id FROM app.orders WHERE label = ''ordinary; text'';\n' LANGUAGE sql;\nCREATE FUNCTION app.escaped() RETURNS integer AS E'SELECT 1;\\nSELECT id FROM \"app\".\"audit_log\";' LANGUAGE sql;\nCREATE FUNCTION app.physical() RETURNS integer AS E'\n  SELECT 1;\\nSELECT id FROM app.orders;\n  SELECT id FROM app.audit_log;\n' LANGUAGE sql;\nCREATE FUNCTION app.mixed() RETURNS integer AS '\n  CREATE FUNCTION app.inner() RETURNS integer AS $inner$\n    SELECT id FROM app.audit_log;\n  $inner$ LANGUAGE sql;\n  DROP TABLE app.created;\n' LANGUAGE sql;\nGRANT SELECT (\"odd name\"), UPDATE(id) ON TABLE app.orders, app.audit_log TO \"Reader\", 'Analyst' WITH GRANT OPTION;\nREVOKE GRANT OPTION FOR UPDATE (id) ON TABLE app.orders FROM \"Reader\";\nGRANT EXECUTE ON FUNCTION app.capture(), app.plain() TO team;\nGRANT SELECT ON ALL TABLES IN SCHEMA app, audit TO team;\nGRANT USAGE ON SCHEMA audit TO team;\nGRANT CONNECT ON DATABASE demo TO team;\nGRANT USAGE ON SEQUENCE serials TO team;\nGRANT SELECT ON TABLE app.orders TO team; GRANT SELECT ON TABLE app.orders TO team;\n"
+      },
+      "graph": {
+        "entities": {
+          "db_grant:analyst": {"kind":"grant","name":"analyst","events":[["pg.sql",29,"grant"]],"indexes":[]},
+          "db_grant:reader": {"kind":"grant","name":"reader","events":[["pg.sql",29,"grant"],["pg.sql",30,"revoke"]],"indexes":[]},
+          "db_grant:team": {"kind":"grant","name":"team","events":[["pg.sql",31,"grant"],["pg.sql",32,"grant"],["pg.sql",33,"grant"],["pg.sql",34,"grant"],["pg.sql",35,"grant"],["pg.sql",36,"grant"],["pg.sql",36,"grant"]],"indexes":[]},
+          "db_routine:capture": {"kind":"function","name":"capture","events":[["pg.sql",3,"create"]],"indexes":[]},
+          "db_routine:capture_trigger": {"kind":"trigger","name":"capture_trigger","events":[["pg.sql",13,"create"]],"indexes":[]},
+          "db_routine:escaped": {"kind":"function","name":"escaped","events":[["pg.sql",18,"create"]],"indexes":[]},
+          "db_routine:inner": {"kind":"function","name":"inner","events":[["pg.sql",24,"create"]],"indexes":[]},
+          "db_routine:mixed": {"kind":"function","name":"mixed","events":[["pg.sql",23,"create"]],"indexes":[]},
+          "db_routine:physical": {"kind":"function","name":"physical","events":[["pg.sql",19,"create"]],"indexes":[]},
+          "db_routine:plain": {"kind":"function","name":"plain","events":[["pg.sql",15,"create"]],"indexes":[]},
+          "db_table:audit_log": {"kind":"table","name":"audit_log","events":[["pg.sql",2,"create"]],"indexes":[]},
+          "db_table:created": {"kind":"table","name":"created","events":[["pg.sql",9,"create"],["pg.sql",27,"drop"]],"indexes":[]},
+          "db_table:orders": {"kind":"table","name":"orders","events":[["pg.sql",1,"create"]],"indexes":[]}
+        },
+        "links": [
+          ["db_grant:analyst","db_table:audit_log","grant:SELECT (\"ODD NAME\"),UPDATE(ID)","pg.sql",29],
+          ["db_grant:analyst","db_table:orders","grant:SELECT (\"ODD NAME\"),UPDATE(ID)","pg.sql",29],
+          ["db_grant:reader","db_table:audit_log","grant:SELECT (\"ODD NAME\"),UPDATE(ID)","pg.sql",29],
+          ["db_grant:reader","db_table:orders","grant:SELECT (\"ODD NAME\"),UPDATE(ID)","pg.sql",29],
+          ["db_grant:reader","db_table:orders","revoke:UPDATE (ID)","pg.sql",30],
+          ["db_grant:team","db_routine:capture","grant:EXECUTE","pg.sql",31],
+          ["db_grant:team","db_routine:plain","grant:EXECUTE","pg.sql",31],
+          ["db_grant:team","db_schema:app","grant:SELECT","pg.sql",32],
+          ["db_grant:team","db_schema:audit","grant:SELECT","pg.sql",32],
+          ["db_grant:team","db_schema:audit","grant:USAGE","pg.sql",33],
+          ["db_grant:team","db_schema:demo","grant:CONNECT","pg.sql",34],
+          ["db_grant:team","db_table:orders","grant:SELECT","pg.sql",36],
+          ["db_grant:team","db_table:serials","grant:USAGE","pg.sql",35],
+          ["db_routine:capture","db_table:audit_log","uses","pg.sql",6],
+          ["db_routine:capture","db_table:orders","uses","pg.sql",6],
+          ["db_routine:capture","db_table:orders","uses","pg.sql",7],
+          ["db_routine:capture","db_table:orders","uses","pg.sql",8],
+          ["db_routine:capture_trigger","db_routine:capture","calls","pg.sql",14],
+          ["db_routine:capture_trigger","db_table:orders","trigger-on","pg.sql",13],
+          ["db_routine:escaped","db_table:audit_log","uses","pg.sql",18],
+          ["db_routine:inner","db_table:audit_log","uses","pg.sql",25],
+          ["db_routine:mixed","db_table:audit_log","uses","pg.sql",25],
+          ["db_routine:physical","db_table:audit_log","uses","pg.sql",21],
+          ["db_routine:physical","db_table:orders","uses","pg.sql",20],
+          ["db_routine:plain","db_table:orders","uses","pg.sql",16],
+          ["db_table:created","db_table:orders","foreign-key","pg.sql",9]
+        ],
+        "unparsed": [
+          {"file":"pg.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":13,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":15,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":18,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":19,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":23,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":29,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":30,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":31,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":32,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":33,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":34,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":35,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":36,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"pg.sql","line":36,"reason":"dependency scan only; SQL grammar is not fully parsed"}
+        ]
+      }
+    },
+    {
+      "name": "mysql-delimiters-and-renames",
+      "dialect": "mysql",
+      "files": {
+        "my.sql": "# CREATE TABLE ignored (id int);\nCREATE TABLE `item` (id int); CREATE TABLE `journal` (id int);\n/*!50000 CREATE TABLE opaque (id int); */;\n  delimiter //\nCREATE DEFINER=`demo`@`host` PROCEDURE `write_log`()\nBEGIN\n  IF 1 THEN INSERT INTO `journal` SELECT id FROM `item`; END IF;\n  UPDATE `item` SET id = CASE WHEN id = 1 THEN 2 ELSE 3 END;\nEND//\nDELIMITER $$\nCREATE TRIGGER `journal_after` AFTER INSERT ON `journal` FOR EACH ROW\nBEGIN UPDATE `item` SET id = 9; END$$\nDELıMıTER ;\nRENAME TABLE `item` TO `new-item`, `journal` TO `new-journal`;\nGRANT ALL PRIVILEGES ON demo.* TO 'Case Reader'@'localhost', `second`;\nGRANT SELECT ON *.* TO `whole instance`;\nCREATE TABLE `back\\`tick` (id int);\nSELECT \"double\\\"string; text\", 'a\\'b; c';"
+      },
+      "graph": {
+        "entities": {
+          "db_grant:case reader": {"kind":"grant","name":"case reader","events":[["my.sql",15,"grant"]],"indexes":[]},
+          "db_grant:second": {"kind":"grant","name":"second","events":[["my.sql",15,"grant"]],"indexes":[]},
+          "db_grant:whole instance": {"kind":"grant","name":"whole instance","events":[["my.sql",16,"grant"]],"indexes":[]},
+          "db_routine:journal_after": {"kind":"trigger","name":"journal_after","events":[["my.sql",11,"create"]],"indexes":[]},
+          "db_routine:write_log": {"kind":"procedure","name":"write_log","events":[["my.sql",5,"create"]],"indexes":[]},
+          "db_table:back`tick": {"kind":"table","name":"back`tick","events":[["my.sql",17,"create"]],"indexes":[]},
+          "db_table:item": {"kind":"table","name":"item","events":[["my.sql",2,"create"],["my.sql",14,"rename-to:new-item"]],"indexes":[]},
+          "db_table:journal": {"kind":"table","name":"journal","events":[["my.sql",2,"create"],["my.sql",14,"rename-to:new-journal"]],"indexes":[]},
+          "db_table:new-item": {"kind":"table","name":"new-item","events":[["my.sql",14,"rename-from:item"]],"indexes":[]},
+          "db_table:new-journal": {"kind":"table","name":"new-journal","events":[["my.sql",14,"rename-from:journal"]],"indexes":[]}
+        },
+        "links": [
+          ["db_grant:case reader","db_schema:demo","grant:ALL PRIVILEGES","my.sql",15],
+          ["db_grant:second","db_schema:demo","grant:ALL PRIVILEGES","my.sql",15],
+          ["db_grant:whole instance","db_schema:*","grant:SELECT","my.sql",16],
+          ["db_routine:journal_after","db_table:item","uses","my.sql",12],
+          ["db_routine:journal_after","db_table:journal","trigger-on","my.sql",11],
+          ["db_routine:write_log","db_table:item","uses","my.sql",7],
+          ["db_routine:write_log","db_table:item","uses","my.sql",8],
+          ["db_routine:write_log","db_table:journal","uses","my.sql",7]
+        ],
+        "unparsed": [
+          {"file":"my.sql","line":3,"reason":"MySQL executable comment; review its SQL dependencies"},
+          {"file":"my.sql","line":4,"reason":"DELIMITER directive"},
+          {"file":"my.sql","line":10,"reason":"DELIMITER directive"},
+          {"file":"my.sql","line":13,"reason":"DELIMITER directive"},
+          {"file":"my.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":5,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":11,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":14,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":15,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":16,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":17,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"my.sql","line":18,"reason":"dependency scan only; SQL grammar is not fully parsed"}
+        ]
+      }
+    },
+    {
+      "name": "sqlite-brackets-and-compound-triggers",
+      "dialect": "sqlite",
+      "files": {
+        "sqlite.sql": "CREATE TABLE [Order Ledger] (id int);\nCREATE TABLE [Trail]]Log] (id int REFERENCES [Order Ledger] (id));\nCREATE TEMP TRIGGER IF NOT EXISTS [On Order] AFTER INSERT ON [Order Ledger] BEGIN\n  INSERT INTO [Trail]]Log] (id) VALUES (new.id);\n  SELECT CASE new.id WHEN 1 THEN 'one' ELSE 'other' END;\nEND;\nCREATE VIEW [Recent] AS SELECT * FROM [Trail]]Log] JOIN [Order Ledger] ON true;\nPRAGMA table_info([Recent]);\nDROP VIEW IF EXISTS [Recent];"
+      },
+      "graph": {
+        "entities": {
+          "db_routine:on order": {"kind":"trigger","name":"on order","events":[["sqlite.sql",3,"create"]],"indexes":[]},
+          "db_table:order ledger": {"kind":"table","name":"order ledger","events":[["sqlite.sql",1,"create"]],"indexes":[]},
+          "db_table:recent": {"kind":"view","name":"recent","events":[["sqlite.sql",7,"create"],["sqlite.sql",9,"drop"]],"indexes":[]},
+          "db_table:trail]log": {"kind":"table","name":"trail]log","events":[["sqlite.sql",2,"create"]],"indexes":[]}
+        },
+        "links": [
+          ["db_routine:on order","db_table:order ledger","trigger-on","sqlite.sql",3],
+          ["db_routine:on order","db_table:trail]log","uses","sqlite.sql",4],
+          ["db_table:recent","db_table:order ledger","view-source","sqlite.sql",7],
+          ["db_table:recent","db_table:trail]log","view-source","sqlite.sql",7],
+          ["db_table:trail]log","db_table:order ledger","foreign-key","sqlite.sql",2]
+        ],
+        "unparsed": [
+          {"file":"sqlite.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"sqlite.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"sqlite.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"sqlite.sql","line":7,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"sqlite.sql","line":8,"reason":"dependency scan only; SQL grammar is not fully parsed"},
+          {"file":"sqlite.sql","line":9,"reason":"dependency scan only; SQL grammar is not fully parsed"}
+        ]
+      }
+    },
+    {
+      "name": "malformed-regions-and-unicode",
+      "dialect": "standard",
+      "files": {
+        "1.sql": "\n/* unfinished ordinary comment",
+        "2.sql": "\nSELECT 'unfinished literal",
+        "3.sql": "\nCREATE FUNCTION incomplete() RETURNS integer AS $body$\n SELECT 1;\n",
+        "4.sql": "CREATE TABLE Ölçüm (id int); CREATE TABLE \"ΟΣ\" (id int);\nCREATE TABLE 測定١² (id int);\u001cCREATE VıEW special AS SELECT * FROM Ölçüm;\nCREATE TABLE x (id int);",
+        "5.sql": "CREATE TABLE normal (id int);\n-- only a comment\n",
+        "6.sql": "-- only a comment"
+      },
+      "graph": {
+        "entities": {
+          "db_routine:incomplete": {"kind":"function","name":"incomplete","events":[["3.sql",2,"create"]],"indexes":[]},
+          "db_routine:special": {"kind":"vıew","name":"special","events":[["4.sql",2,"create"]],"indexes":[]},
+          "db_table:normal": {"kind":"table","name":"normal","events":[["5.sql",1,"create"]],"indexes":[]},
+          "db_table:x": {"kind":"table","name":"x","events":[["4.sql",3,"create"]],"indexes":[]},
+          "db_table:ölçüm": {"kind":"table","name":"ölçüm","events":[["4.sql",1,"create"]],"indexes":[]},
+          "db_table:ος": {"kind":"table","name":"ος","events":[["4.sql",1,"create"]],"indexes":[]},
+          "db_table:測定١²": {"kind":"table","name":"測定١²","events":[["4.sql",2,"create"]],"indexes":[]}
+        },
+        "links": [
+          ["db_routine:special","db_table:ölçüm","uses","4.sql",2]
+        ],
+        "unparsed": [
+          {"file":"1.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"2.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"3.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"4.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"4.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"4.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"4.sql","line":2,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"4.sql","line":3,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"},
+          {"file":"5.sql","line":1,"reason":"dependency scan only; SQL grammar is not fully parsed; for MySQL SQL, set [impact] sql_dialect = \"mysql\" in .oah/config.toml and run oah impact refresh"}
+        ]
+      }
+    }
+  ]
+}
