@@ -6,11 +6,10 @@ use crate::dto::{
     WikiIndexReply, WorkflowProjectReq,
 };
 use crate::paths::Env;
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::project_tools::runner::ProjectTools;
 use crate::project_tools::{
-    jev_auto,
-    jev_device_keys::device_key_action,
-    jev_probe, jev_project,
-    runner::{ProjectTools, RunnerError},
+    jev_auto, jev_device_keys::device_key_action, jev_probe, jev_project, runner::RunnerError,
 };
 use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
@@ -22,7 +21,7 @@ mod activity;
 pub fn project_activity(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<ActivityInput>,
-    runner: impl FnOnce() -> PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
 ) -> Result<ActivityReply, Error> {
     ctx.cancel.check()?;
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
@@ -31,11 +30,10 @@ pub fn project_activity(
     }
     let pin = held.pin.as_ref().map_err(Clone::clone)?;
     pin.verify_selection()?;
-    let report = match &request.input {
-        #[cfg(any(target_os = "macos", windows))]
-        ActivityInput::Snapshot => activity::snapshot(ctx, &held, pin)?,
-        input => ProjectTools::new(runner()).activity(ctx, &held.root, input)?,
-    };
+    #[cfg(any(target_os = "macos", windows))]
+    let report = activity::run(ctx, &held, pin, &request.input)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let report = ProjectTools::new(_runner()).activity(ctx, &held.root, &request.input)?;
     ctx.cancel.check()?;
     pin.verify_selection()?;
     if !ctx

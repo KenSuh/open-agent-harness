@@ -13,7 +13,36 @@ use crate::fsx::skill_publish::{Content, Folder};
 use crate::intent::python_printable;
 
 mod query;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use query::activity_report;
 pub(crate) use query::query;
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn activity_git_env(
+    env: &crate::paths::Env,
+    root: &std::path::Path,
+    common: &std::path::Path,
+) -> Result<crate::paths::Env, Error> {
+    let git = super::git::Executable::find(env, root, common)?;
+    let mut clean = env.clone().with("PATH", git.path);
+    for (key, _) in env.vars() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("GIT_")
+            && !matches!(
+                name.as_str(),
+                "GIT_CONFIG_NOSYSTEM" | "GIT_CONFIG_GLOBAL" | "GIT_ATTR_NOSYSTEM"
+            )
+        {
+            clean.remove(key);
+        }
+    }
+    Ok(clean
+        .with("GIT_CONFIG_COUNT", "2")
+        .with("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .with("GIT_CONFIG_VALUE_0", "false")
+        .with("GIT_CONFIG_KEY_1", "submodule.recurse")
+        .with("GIT_CONFIG_VALUE_1", "false"))
+}
 
 const GENERATOR: Generator = Generator::Oah1_7_14;
 const DATA_LIMIT: usize = 4 << 20;

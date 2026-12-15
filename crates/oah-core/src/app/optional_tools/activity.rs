@@ -1,7 +1,7 @@
 use super::{Ctx, WorkflowError};
 use crate::app::ProjectPin;
 use crate::dto::{
-    ActivityGate, ActivityGateState as State, ActivityReport, ActivitySession,
+    ActivityGate, ActivityGateState as State, ActivityInput, ActivityReport, ActivitySession,
     ActivitySessionState, SnapshotState, rfc3339_utc,
 };
 use crate::fsx::skill_publish::{EntryKind, EntryType, Folder, ProjectRoot, PublishError};
@@ -20,6 +20,7 @@ use std::time::SystemTime;
 use unicode_general_category::{GeneralCategory as Category, get_general_category};
 
 mod git;
+mod impact;
 mod observation;
 #[cfg(test)]
 mod tests;
@@ -35,11 +36,21 @@ const RESULT_BYTES: usize = 180 * 1024;
 const UNREADABLE: &str = "activity-unreadable";
 const UNSAFE_STORE: &str = "OAH_PROJECT_TOOLS_UNSAFE_STORE";
 
-pub(super) fn snapshot(
+pub(super) fn run(
     ctx: &Ctx<'_>,
     held: &ProjectPin,
     pin: &ProjectRoot,
+    input: &ActivityInput,
 ) -> Result<ActivityReport, Error> {
+    if let ActivityInput::Impact { session_id, .. } = input
+        && !valid_id(session_id)
+    {
+        return Err(crate::project_tools::runner::RunnerError::Request.into());
+    }
+    let unavailable = |reason| match input {
+        ActivityInput::Snapshot => unavailable(reason),
+        ActivityInput::Impact { session_id, .. } => impact::unavailable(session_id, reason),
+    };
     let opened = ctx.session.project().ok_or(WorkflowError::ProjectChanged)?;
     if opened.id != held.project_id || opened.project.root != held.root {
         return Err(WorkflowError::ProjectChanged.into());
@@ -48,18 +59,65 @@ pub(super) fn snapshot(
     if matches!(root.entry_kind(".git"), Ok(None)) {
         return Ok(unavailable("not-a-repository"));
     }
-    let ProjectKind::Git { common_dir } = opened.project.kind else {
+    let ProjectKind::Git { common_dir } = &opened.project.kind else {
         return Ok(unavailable(git::GIT_LAYOUT));
     };
-    let Some(worktrees) = git::Worktrees::read(&common_dir, ctx.cancel) else {
+    let Some(worktrees) = git::Worktrees::read(common_dir, ctx.cancel) else {
         ctx.cancel.check()?;
         return Ok(unavailable(git::GIT_LAYOUT));
     };
     if !worktrees.accepts(&held.root, &root) {
         return Ok(unavailable(git::GIT_LAYOUT));
     }
-    let result = match state_folder(ctx, &common_dir, &worktrees.common) {
+    let result = match state_folder(ctx, common_dir, &worktrees.common) {
         Ok((state_path, state)) => {
+            let state = state.as_ref();
+            let result = match input {
+                ActivityInput::Snapshot => {
+                    match lease_entries(&state_path, state, collect_sessions) {
+                        Ok((leases, truncated)) => {
+                            ctx.cancel.check()?;
+                            project(ctx, &held.root, &root, &worktrees, state, leases, truncated)?
+                        }
+                        Err(reason) => unavailable(reason),
+                    }
+                }
+                ActivityInput::Impact {
+                    session_id,
+                    secondary,
+                } => {
+                    match lease_entries(&state_path, state, |entries| {
+                        impact::find(entries, session_id)
+                    }) {
+                        Ok(Ok(lease)) => {
+                            impact::report(ctx, &opened, &worktrees, session_id, lease, *secondary)?
+                        }
+                        Ok(Err(reason)) | Err(reason) => unavailable(reason),
+                    }
+                }
+            };
+            if state.is_some_and(|folder| folder.check().is_err()) {
+                unavailable(UNREADABLE)
+            } else {
+                result
+            }
+        }
+        Err(reason) => unavailable(reason),
+    };
+    if !worktrees.accepts(&held.root, &root) {
+        return Ok(unavailable(git::GIT_LAYOUT));
+    }
+    Ok(result)
+}
+
+fn lease_entries<T>(
+    state_path: &Path,
+    state: Option<&Folder>,
+    project: impl FnOnce(&[LeaseStatusEntry<'_, '_>]) -> Result<T, serde_json::Error>,
+) -> Result<T, &'static str> {
+    with_desktop_lease_entries(
+        state_path,
+        || {
             let now = SystemTime::now();
             let mut stamp = rfc3339_utc(now);
             let micros = now
@@ -70,49 +128,16 @@ pub(super) fn snapshot(
                 stamp.pop();
                 stamp.push_str(&format!(".{micros:06}Z"));
             }
-            let leases = with_desktop_lease_entries(
-                &state_path,
-                || stamp,
-                |name, limit| {
-                    state
-                        .as_ref()
-                        .map_or(Ok(None), |dir| read_regular(dir, name, limit))
-                },
-                collect_sessions,
-            );
-            ctx.cancel.check()?;
-            match leases {
-                Ok(Ok((leases, truncated))) => {
-                    let result = project(
-                        ctx,
-                        &held.root,
-                        &root,
-                        &worktrees,
-                        state.as_ref(),
-                        leases,
-                        truncated,
-                    )?;
-                    if state.as_ref().is_some_and(|folder| folder.check().is_err()) {
-                        unavailable(UNREADABLE)
-                    } else {
-                        result
-                    }
-                }
-                Ok(Err(_)) => unavailable("OAH_STATE_CORRUPT"),
-                Err(error) => unavailable(match error {
-                    LeaseStatusSnapshotError::Storage(error) if error.code() != "OAH_STATE_IO" => {
-                        error.code()
-                    }
-                    _ => UNREADABLE,
-                }),
-            }
-        }
-        Err(reason) => unavailable(reason),
-    };
-    if !worktrees.accepts(&held.root, &root) {
-        return Ok(unavailable(git::GIT_LAYOUT));
-    }
-    Ok(result)
+            stamp
+        },
+        |name, limit| state.map_or(Ok(None), |dir| read_regular(dir, name, limit)),
+        project,
+    )
+    .map_err(|error| match error {
+        LeaseStatusSnapshotError::Storage(error) if error.code() != "OAH_STATE_IO" => error.code(),
+        _ => UNREADABLE,
+    })?
+    .map_err(|_| "OAH_STATE_CORRUPT")
 }
 
 fn state_folder(
