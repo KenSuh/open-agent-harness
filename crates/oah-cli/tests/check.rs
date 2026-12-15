@@ -73,7 +73,12 @@ fn paths_and_literals_preserve_success_lines_and_do_not_write() {
         1,
         "missing, also missing",
     );
-    failure(root, &["exists", "docs/notes file.txt/../.."], 1, "missing");
+    let through_file = ["exists", "docs/notes file.txt/../.."];
+    if cfg!(windows) {
+        success(root, &through_file, "exists 1 path(s)");
+    } else {
+        failure(root, &through_file, 1, "missing");
+    }
     failure(root, &["absent", "docs"], 1, "exists");
     failure(
         root,
@@ -558,8 +563,15 @@ fn json_parses_compares_and_reports_deep_containers() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
     for (open, close) in [("[", "]"), (r#"{"x":"#, "}")] {
-        let open = open.repeat(4096);
-        let close = close.repeat(4096);
+        let deep_file = format!("{}[NaN,2]{}", open.repeat(4096), close.repeat(4096));
+        fs::write(root.join("data"), &deep_file).unwrap();
+        success(root, &["json", "data"], "json data");
+        fs::write(root.join("data"), &deep_file[..deep_file.len() - 1]).unwrap();
+        failure(root, &["json", "data"], 1, "Expecting ',' delimiter");
+
+        let argv_depth = if cfg!(windows) { 2048 } else { 4096 };
+        let open = open.repeat(argv_depth);
+        let close = close.repeat(argv_depth);
         let input = format!("{open}[NaN,2]{close}");
         fs::write(root.join("data"), &input).unwrap();
         success(root, &["json", "data", "--equals", &input], "json data");
