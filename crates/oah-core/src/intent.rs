@@ -27,9 +27,11 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 mod binding;
 #[doc(hidden)]
 pub mod read;
+mod returned;
 mod source;
 
-pub(crate) use binding::{Binding, explain_binding};
+pub(crate) use binding::{Binding, explain_binding, source_path};
+pub(crate) use returned::{RETURN_INVALID, check_return};
 pub(crate) use source::io_description;
 pub(crate) use source::read_source;
 

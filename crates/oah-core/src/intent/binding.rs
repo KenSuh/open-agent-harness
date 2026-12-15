@@ -11,6 +11,15 @@ pub(crate) struct Binding<'a> {
     pub acs: &'a [String],
 }
 
+impl Binding<'_> {
+    pub(crate) fn line(&self) -> String {
+        format!(
+            "INTENT {}@r{} {}",
+            self.id, self.revision_decimal, self.digest
+        )
+    }
+}
+
 pub(crate) fn explain_binding(
     binding: Option<Binding<'_>>,
     worktree: &Path,
@@ -84,7 +93,7 @@ pub(crate) fn explain_binding(
     })
 }
 
-pub(super) fn source_path(source: &Path, worktree: &Path) -> Option<PathBuf> {
+pub(crate) fn source_path(source: &Path, worktree: &Path) -> Option<PathBuf> {
     if !supported(source) || (!source.is_absolute() && !supported(worktree)) {
         return None;
     }
