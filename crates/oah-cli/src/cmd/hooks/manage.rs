@@ -176,7 +176,9 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
         };
         let plan = |inspect_settings_backup| match (event, options.install) {
             (Some(event), true) => settings::install(&path, kind, event),
-            (Some(event), false) => settings::uninstall(&path, kind, event, inspect_settings_backup),
+            (Some(event), false) => {
+                settings::uninstall(&path, kind, event, inspect_settings_backup)
+            }
             (None, _) => git_change(&path, kind, &options),
         };
         let mut change = plan(!options.dry_run)?;

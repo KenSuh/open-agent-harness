@@ -480,12 +480,7 @@ pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<fs::File>> {
     };
 
     let mut pins = Vec::new();
-    for parent in path
-        .ancestors()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
+    for parent in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let folder = fs::OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)

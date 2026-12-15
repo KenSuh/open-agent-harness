@@ -177,7 +177,11 @@ impl Document {
         self.equal(ROOT, other)
     }
 
-    pub(in crate::cmd) fn append_entry(&mut self, path: &[&str], entry: &str) -> Result<(), String> {
+    pub(in crate::cmd) fn append_entry(
+        &mut self,
+        path: &[&str],
+        entry: &str,
+    ) -> Result<(), String> {
         let member = Parser {
             input: entry,
             offset: 0,
@@ -193,7 +197,10 @@ impl Document {
             let position = fields.len();
             index = fields
                 .entry(key)
-                .or_insert(Member { position, node: child })
+                .or_insert(Member {
+                    position,
+                    node: child,
+                })
                 .node;
             if index == child {
                 let value = if offset + 1 == path.len() {
