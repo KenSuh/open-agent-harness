@@ -90,7 +90,7 @@ impl Selection {
 }
 
 impl Dir {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let dir = Self::walk(path)?;
         #[cfg(windows)]
         let dir = {

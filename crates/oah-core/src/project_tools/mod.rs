@@ -2,6 +2,8 @@
 //! The local operations behind the Team Workflow project tools.
 
 pub(crate) mod graph;
+#[cfg(any(target_os = "macos", windows))]
+pub mod impact_map_store;
 pub mod jev_device_keys;
 pub mod runner;
 pub mod wiki;
