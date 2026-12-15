@@ -192,9 +192,23 @@ pub(super) fn invalid_toml(
             "Unescaped '\\' in a string"
         }
         Some("invalid string")
-            if rest.starts_with('@') && line.trim_end().ends_with('=') => "Invalid value",
+            if rest
+                .chars()
+                .next()
+                .is_some_and(|start| !is_toml_value_start(start))
+                && line.trim_end().ends_with('=') =>
+        {
+            "Invalid value"
+        }
         Some("invalid string") | None if end && line.ends_with('=') => "Invalid value",
         _ => return fallback(),
     };
     syntax(where_, text, offset, reason)
+}
+
+fn is_toml_value_start(start: char) -> bool {
+    matches!(
+        start,
+        '"' | '\'' | '[' | '{' | '+' | '-' | '0'..='9' | 't' | 'f' | 'i' | 'n'
+    )
 }
