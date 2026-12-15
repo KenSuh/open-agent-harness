@@ -3,12 +3,18 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn oah(root: &Path, args: &[&str], compat: bool) -> Output {
+    oah_with_unlazy_dir(root, args, compat, &root.join("unused-unlazy"))
+}
+
+fn oah_with_unlazy_dir(root: &Path, args: &[&str], compat: bool, unlazy_dir: &Path) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
     command
         .current_dir(root)
+        .env("HOME", root)
+        .env("USERPROFILE", root)
         .env_remove("OPEN_AGENT_HARNESS_PYTHON")
         .env_remove("_OAH_PYTHON_HANDOFF")
-        .env("OAH_UNLAZY_DIR", root.join("unused-unlazy"))
+        .env("OAH_UNLAZY_DIR", unlazy_dir)
         .env("OAH_STATE_DIR", root.join("unused state"))
         .args(args);
     if compat {
@@ -100,6 +106,43 @@ fn native_creation_and_structural_commands_work_without_source_or_node() {
         String::from_utf8_lossy(&malformed.stdout).contains("ERROR line 2: ABANDON G1 ci-check:")
     );
     assert!(!root.join("unused state").exists());
+}
+
+#[test]
+fn missing_unlazy_check_prints_platform_native_install_path_and_exit_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::create_dir_all(root.join(".oah/tasks/task")).unwrap();
+    fs::write(
+        root.join(".oah/tasks/task/GATES.md"),
+        "- [ ] G1: diagnostic fixture\n",
+    )
+    .unwrap();
+
+    let check = oah_with_unlazy_dir(root, &["gates", "check", "task"], false, Path::new(""));
+
+    assert_eq!(check.status.code(), Some(69));
+    let stderr = String::from_utf8(check.stderr).unwrap();
+    let expected_folder = root
+        .join(".agents")
+        .join("skills")
+        .join("unlazy")
+        .display()
+        .to_string();
+    assert_eq!(
+        stderr,
+        format!(
+            "OAH_UNLAZY_MISSING: unlazy not found; install the pinned copy: git clone https://github.com/Leonxlnx/unlazy.git \"{expected_folder}\", then git -C \"{expected_folder}\" checkout --detach 16671491f6679ad9378f52604d3bc2415b4120c7. oah gates status still gives a structural report\n"
+        )
+    );
 }
 
 #[test]
