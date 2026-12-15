@@ -80,9 +80,9 @@ type Snapshot = BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)>;
 fn snapshot(path: &Path) -> Snapshot {
     fn visit(root: &Path, dir: &Path, entries: &mut Snapshot) {
         for child in fs::read_dir(dir).unwrap() {
-            let child = child.unwrap();
-            let path = child.path();
-            let meta = child.metadata().unwrap();
+            let path = child.unwrap().path();
+            // On Windows, directory enumeration can report transient mtimes after Git setup.
+            let meta = fs::symlink_metadata(&path).unwrap();
             let bytes = meta.is_file().then(|| fs::read(&path).unwrap());
             entries.insert(
                 path.strip_prefix(root).unwrap().into(),
@@ -94,11 +94,37 @@ fn snapshot(path: &Path) -> Snapshot {
         }
     }
     let mut entries = Snapshot::from([(
-        PathBuf::new(),
+        PathBuf::from("."),
         (fs::metadata(path).unwrap().modified().unwrap(), None),
     )]);
     visit(path, path, &mut entries);
     entries
+}
+
+#[track_caller]
+fn assert_unchanged(path: &Path, before: &Snapshot) {
+    let after = snapshot(path);
+    let mut changes = Vec::new();
+    for (path, (mtime, bytes)) in before {
+        if let Some((new_mtime, new_bytes)) = after.get(path) {
+            if mtime != new_mtime {
+                changes.push(format!("{path:?}: mtime {mtime:?} -> {new_mtime:?}"));
+            }
+            if bytes != new_bytes {
+                changes.push(format!("{path:?}: file bytes changed"));
+            }
+        } else {
+            changes.push(format!("{path:?}: removed"));
+        }
+    }
+    for path in after.keys().filter(|path| !before.contains_key(*path)) {
+        changes.push(format!("{path:?}: added"));
+    }
+    assert!(
+        changes.is_empty(),
+        "fixture changed:\n{}",
+        changes.join("\n")
+    );
 }
 
 #[test]
@@ -162,7 +188,7 @@ fn binary_reads_are_pinned_and_do_not_write_to_the_repository() {
     assert_eq!(link.code(), "OAH_DESIGN_PATH_INVALID");
     assert_eq!(link.problem, "is not a regular file");
     assert!(reader.list_dir(LINK).unwrap().is_empty());
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 
     repo.point(AUTHORITY, &moved);
     let after_update = snapshot(repo.path());
@@ -171,7 +197,7 @@ fn binary_reads_are_pinned_and_do_not_write_to_the_repository() {
     let current = repo.reader(AUTHORITY);
     assert_eq!(current.commit(), moved);
     assert_eq!(current.read(BINARY).unwrap().as_deref(), Some(NEW_BYTES));
-    assert_eq!(snapshot(repo.path()), after_update);
+    assert_unchanged(repo.path(), &after_update);
 }
 
 fn history_error(repo: &Repo, reference: &str) -> AuthorityError {
