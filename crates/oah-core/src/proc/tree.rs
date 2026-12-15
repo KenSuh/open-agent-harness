@@ -91,7 +91,7 @@ pub(crate) fn run_tree(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output
 }
 
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::null)
+    run_with_stdio(run, cancel, &[], Stdio::null, None)
 }
 
 pub(crate) fn run_tree_input(
@@ -99,7 +99,15 @@ pub(crate) fn run_tree_input(
     cancel: &CancelToken,
     input: &[u8],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, input, Stdio::piped)
+    run_with_stdio(run, cancel, input, Stdio::piped, None)
+}
+
+pub(crate) fn run_tree_with_timeout_output(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(run, cancel, &[], Stdio::piped, Some(output))
 }
 
 fn run_with_stdio(
@@ -107,6 +115,7 @@ fn run_with_stdio(
     cancel: &CancelToken,
     input: &[u8],
     output: fn() -> Stdio,
+    timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
     if !run.program.is_absolute() {
         return Err(TreeError::NotAbsolute);
@@ -132,7 +141,15 @@ fn run_with_stdio(
         let writer = tree
             .take_stdin()
             .map(|mut pipe| scope.spawn(move || pipe.write_all(input)));
-        let output = finish_run(tree, run, &mut stdout, &mut stderr, deadline, cancel)?;
+        let output = finish_run(
+            tree,
+            run,
+            &mut stdout,
+            &mut stderr,
+            deadline,
+            cancel,
+            timeout_output,
+        )?;
         if let Some(writer) = writer {
             match writer.join() {
                 Ok(Ok(())) => {}
@@ -157,8 +174,16 @@ fn finish_run(
     stderr: &mut Pipe<impl Source>,
     deadline: Instant,
     cancel: &CancelToken,
+    timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
-    match watch(&mut tree, stdout, stderr, deadline, cancel) {
+    match watch(
+        &mut tree,
+        stdout,
+        stderr,
+        deadline,
+        cancel,
+        timeout_output.is_some(),
+    ) {
         Ok(()) => {
             let status = tree.finish().map_err(TreeError::Wait)?;
             Ok(Output {
@@ -178,6 +203,15 @@ fn finish_run(
             }
             // Dropping the tree kills what is left of it and waits for the program.
             drop(tree);
+            if let (TreeError::Timeout, Some(output)) = (&error, timeout_output) {
+                let until = Instant::now() + TICK;
+                let _ = stdout.pump(Some(until));
+                let _ = stderr.pump(Some(until));
+                *output = [
+                    std::mem::take(&mut stdout.bytes),
+                    std::mem::take(&mut stderr.bytes),
+                ];
+            }
             Err(error)
         }
     }
@@ -190,12 +224,14 @@ fn watch(
     stderr: &mut Pipe<impl Source>,
     deadline: Instant,
     cancel: &CancelToken,
+    bound_drain: bool,
 ) -> Result<(), TreeError> {
     loop {
         // Asked before the streams are read: what the program wrote before it ended is then already waiting.
         let exited = tree.exited().map_err(TreeError::Wait)?;
-        stdout.pump()?;
-        stderr.pump()?;
+        let drain_deadline = bound_drain.then_some(deadline);
+        stdout.pump(drain_deadline)?;
+        stderr.pump(drain_deadline)?;
         if exited {
             return Ok(());
         }
@@ -226,9 +262,12 @@ impl<S: Source> Pipe<S> {
     }
 
     /// Moves everything that is waiting into `bytes` without blocking; `TooLarge` once that passes the limit.
-    fn pump(&mut self) -> Result<(), TreeError> {
+    fn pump(&mut self, deadline: Option<Instant>) -> Result<(), TreeError> {
         let mut chunk = [0u8; 8192];
         while let Some(source) = self.source.as_mut() {
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                return Err(TreeError::Timeout);
+            }
             match source.read_ready(&mut chunk).map_err(TreeError::Wait)? {
                 Ready::Data(count) if self.bytes.len() + count > self.limit => {
                     return Err(TreeError::TooLarge);
