@@ -215,6 +215,24 @@ fn held_names_deny_rename_and_record_writes_until_drop() {
 }
 
 #[test]
+fn handoff_rejects_readonly_change_to_a_held_record() {
+    let f = Fixture::populated();
+    assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
+    let current = f.index.join("current.json");
+    let original = fs::metadata(&current).unwrap().permissions();
+    assert!(!original.readonly());
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+
+    let held = acquire(&f.root, &f.index_id).unwrap();
+    fs::set_permissions(&current, readonly).expect("set the held record read-only");
+    let handoff_error = held.handoff().err();
+    fs::set_permissions(&current, original).expect("restore the fixture record permissions");
+
+    assert_eq!(handoff_error, Some(Error::Changed));
+}
+
+#[test]
 fn exclusive_optional_record_is_an_io_error_not_absence() {
     let f = Fixture::populated();
     let lock = File::options()
