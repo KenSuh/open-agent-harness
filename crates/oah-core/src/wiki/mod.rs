@@ -1,5 +1,6 @@
 mod lint;
 mod log;
+mod maintain;
 pub(crate) mod markdown;
 pub(crate) mod notes;
 mod recovery;
@@ -8,6 +9,9 @@ mod rollover;
 pub use lint::{Kind, Problem, Report};
 pub(crate) use log::parse_log;
 pub use log::{LogDate, LogEntry, parse_date};
+pub use maintain::{
+    MaintenanceCheck, MaintenanceStep, maintenance_output_paths, verify_maintenance,
+};
 pub use rollover::RolloverResult;
 
 use std::ffi::OsStr;
@@ -437,6 +441,11 @@ impl WikiSession<'_> {
     }
 
     pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
+        self.require_task_pages()?;
+        Ok(self.summaries(now)?.finish)
+    }
+
+    fn require_task_pages(&self) -> Result<(), WikiError> {
         for name in ["log.md", "index.md"] {
             let path = self.wiki.dir.join(name);
             if !path.is_file() {
@@ -449,7 +458,7 @@ impl WikiSession<'_> {
                 ));
             }
         }
-        Ok(self.summaries(now)?.finish)
+        Ok(())
     }
 
     fn summaries(&self, now: SystemTime) -> Result<Summaries, WikiError> {
