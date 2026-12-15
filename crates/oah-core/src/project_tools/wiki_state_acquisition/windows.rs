@@ -22,7 +22,10 @@ use security::{Policy, private};
 pub(super) fn check_root(root: &File) -> Result<()> {
     Stamp::read(root, true)?;
     open::fixed_ntfs(root)?;
-    private(root, Policy::Root)
+    private(root, Policy::Root).map_err(|err| match err {
+        Error::OwnedByAdministrators => Error::Refused,
+        other => other,
+    })
 }
 
 pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {

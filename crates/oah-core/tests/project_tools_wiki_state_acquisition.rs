@@ -81,6 +81,32 @@ mod tests {
     }
 
     #[test]
+    fn a_second_root_keeps_current_and_pending_separate_for_the_same_worktree() {
+        let legacy = Fixture::populated();
+        let before = inventory(&legacy.state);
+        let state = legacy.dir.path().join("rebuilt-state");
+        let indexes = state.join("wiki-index");
+        let index = indexes.join(&legacy.index_id);
+        private(&state);
+        private(&indexes);
+        private(&index);
+        private(&index.join("generations"));
+        private(&index.join(GENERATION));
+        write(&index.join(MANIFEST), b"rebuilt manifest");
+        write(&index.join("current.json"), CURRENT);
+
+        let root = directory(&state);
+        let rebuilt = acquire(&root, &legacy.index_id).unwrap().handoff().unwrap();
+        assert_eq!(rebuilt.generation.unwrap().manifest, b"rebuilt manifest");
+        assert!(rebuilt.pending.is_none());
+        let original = legacy.inspect().unwrap();
+        assert_eq!(original.current.as_deref(), Some(CURRENT));
+        assert_eq!(original.pending.as_deref(), Some(PENDING));
+        assert_eq!(original.generation.unwrap().manifest, b"manifest bytes");
+        assert_eq!(inventory(&legacy.state), before);
+    }
+
+    #[test]
     fn malformed_index_ids_are_refused_before_index_lookup() {
         let f = Fixture::empty();
         for id in [

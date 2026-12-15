@@ -47,42 +47,46 @@ pub(super) fn private(file: &File, policy: Policy) -> Result<()> {
     }
     let (mut control, mut revision) = (0, 0);
     // SAFETY: all three pointers belong to this live GetSecurityInfo descriptor.
-    let verified = unsafe {
-        GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) != 0
-            && control & SE_DACL_PRESENT != 0
+    let result = unsafe {
+        if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
+            Err(Error::Refused)
+        } else if let Err(reason) = check_owner(owner) {
+            Err(reason)
+        } else if control & SE_DACL_PRESENT != 0
             && (!matches!(policy, Policy::Root) || control & SE_DACL_PROTECTED != 0)
-            && !owner.is_null()
-            && owner.cast::<u32>().is_aligned()
-            && IsValidSid(owner) != 0
-            && owned_by_process_user(owner)
             && !dacl.is_null()
             && dacl.cast::<u16>().is_aligned()
             && IsValidAcl(dacl) != 0
             && private_acl(dacl, owner, policy)
+        {
+            Ok(())
+        } else {
+            Err(Error::Refused)
+        }
     };
     // SAFETY: GetSecurityInfo transferred this allocation and no references escape.
     unsafe { LocalFree(descriptor) };
-    if verified {
-        Ok(())
-    } else {
-        Err(Error::Refused)
-    }
+    result
 }
 
-unsafe fn owned_by_process_user(owner: PSID) -> bool {
+unsafe fn check_owner(owner: PSID) -> Result<()> {
+    // SAFETY: the caller keeps the backing storage for a non-null SID live.
+    if owner.is_null() || !owner.cast::<u32>().is_aligned() || unsafe { IsValidSid(owner) } == 0 {
+        return Err(Error::Refused);
+    }
     let mut raw = null_mut();
     // SAFETY: pseudo-handles are current and raw is writable. Refuse any thread impersonation.
     unsafe {
         if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw) != 0 {
             drop(OwnedHandle::from_raw_handle(raw));
-            return false;
+            return Err(Error::Refused);
         }
         if GetLastError() != ERROR_NO_TOKEN
             || OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0
             || raw.is_null()
             || raw == INVALID_HANDLE_VALUE
         {
-            return false;
+            return Err(Error::Refused);
         }
     }
     // SAFETY: a successful OpenProcessToken transfers one token handle.
@@ -101,16 +105,27 @@ unsafe fn owned_by_process_user(owner: PSID) -> bool {
     };
     let end = returned as usize;
     if ok == 0 || !(size_of::<TOKEN_USER>()..=size_of_val(&buffer)).contains(&end) {
-        return false;
+        return Err(Error::Refused);
     }
     let base = buffer.as_ptr();
     // SAFETY: the returned data includes the complete aligned TOKEN_USER header.
     let sid = unsafe { (*base.cast::<TOKEN_USER>()).User.Sid };
-    if sid.addr() < base.addr() + size_of::<TOKEN_USER>() {
-        return false;
+    // SAFETY: checked_sid bounds the SID to the returned part of the token buffer.
+    if sid.addr() < base.addr() + size_of::<TOKEN_USER>()
+        || !unsafe { checked_sid(sid, base.addr() + end) }
+    {
+        return Err(Error::Refused);
     }
-    // SAFETY: checked_sid bounds this SID to buffer. The caller validated owner.
-    unsafe { checked_sid(sid, base.addr() + end) && EqualSid(owner, sid) != 0 }
+    // SAFETY: both SIDs are valid and live. Only a proven mismatch can be diagnosed.
+    unsafe {
+        if EqualSid(owner, sid) != 0 {
+            Ok(())
+        } else if IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 {
+            Err(Error::OwnedByAdministrators)
+        } else {
+            Err(Error::Refused)
+        }
+    }
 }
 
 unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
@@ -168,4 +183,27 @@ unsafe fn checked_sid(sid: PSID, end: usize) -> bool {
     // SAFETY: the eight-byte SID header fits and the sub-authority count bounds the tail.
     let count = unsafe { *sid.cast::<u8>().add(1) };
     count <= 15 && 8 + usize::from(count) * 4 <= available && unsafe { IsValidSid(sid) } != 0
+}
+
+#[test]
+fn only_the_builtin_administrators_sid_gets_a_distinct_owner_refusal() {
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, SECURITY_MAX_SID_SIZE, WinBuiltinUsersSid,
+    };
+
+    // SAFETY: check_owner rejects a missing SID before dereferencing it.
+    assert_eq!(unsafe { check_owner(null_mut()) }, Err(Error::Refused));
+    for (kind, expected) in [
+        (WinBuiltinAdministratorsSid, Error::OwnedByAdministrators),
+        (WinBuiltinUsersSid, Error::Refused),
+    ] {
+        let mut storage = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+        let mut len = size_of_val(&storage) as u32;
+        let owner = storage.as_mut_ptr().cast();
+        // SAFETY: the aligned buffer holds a maximum-size SID and outlives both calls.
+        unsafe {
+            assert_ne!(CreateWellKnownSid(kind, null_mut(), owner, &mut len), 0);
+            assert_eq!(check_owner(owner), Err(expected));
+        }
+    }
 }

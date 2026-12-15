@@ -57,14 +57,7 @@ impl Fixture {
 
     pub(super) fn populated() -> Self {
         let fixture = Self::empty();
-        let index = &fixture.index;
-        private(index.parent().unwrap());
-        private(index);
-        private(&index.join("generations"));
-        private(&index.join(GENERATION));
-        write(&index.join("current.json"), CURRENT);
-        write(&index.join("pending.json"), PENDING);
-        write(&index.join(MANIFEST), b"manifest bytes");
+        populate_index(&fixture.index);
         fixture
     }
 
@@ -90,6 +83,16 @@ impl Fixture {
         );
         paths
     }
+}
+
+pub(super) fn populate_index(index: &Path) {
+    private(index.parent().unwrap());
+    private(index);
+    private(&index.join("generations"));
+    private(&index.join(GENERATION));
+    write(&index.join("current.json"), CURRENT);
+    write(&index.join("pending.json"), PENDING);
+    write(&index.join(MANIFEST), b"manifest bytes");
 }
 
 pub(super) fn inventory(root: &Path) -> Vec<(PathBuf, u64, u32, Vec<u8>)> {

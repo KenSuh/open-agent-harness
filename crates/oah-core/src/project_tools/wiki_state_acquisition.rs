@@ -46,6 +46,9 @@ mod native {
     pub(crate) enum Error {
         Missing,
         Refused,
+        /// A proven group-owner mismatch says nothing about the writer or DACL safety.
+        #[cfg(windows)]
+        OwnedByAdministrators,
         TooLarge,
         Changed,
         Io(io::ErrorKind),
