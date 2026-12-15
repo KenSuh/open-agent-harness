@@ -11,7 +11,8 @@ from pathlib import Path
 
 REFERENCE = "a02ace8a61a86562eced2d32a093739584f47150"
 ARCHIVE = tempfile.TemporaryDirectory(prefix="oah-coverage-")
-archive = subprocess.run(["git", "archive", "--format=tar", REFERENCE, "src/oah"],
+archive = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                          "archive", "--format=tar", REFERENCE, "src/oah"],
                          cwd=Path(__file__).resolve().parents[3], check=True, stdout=subprocess.PIPE).stdout
 with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as files:
     files.extractall(ARCHIVE.name, filter="data")
