@@ -17,6 +17,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha1 = { version = "=0.11.0", default-features = false }
 sha2 = "0.11.1"
+subtle = "2.6.1"
 tempfile = "3.27.0"
 toml_edit = { version = "=0.22.27", default-features = false, features = ["parse", "display"] }
 toml_parser = "=1.1.5"
@@ -24,6 +25,7 @@ unicode-general-category = "=0.5.1"
 unicode-normalization = "=0.1.21"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2.5.8"
+zeroize = "1.9.2"
 
 [build-dependencies]
 cc = "=1.11.2"
@@ -44,6 +46,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",

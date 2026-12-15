@@ -2,6 +2,7 @@
 //! The local operations behind the Team Workflow project tools.
 
 pub(crate) mod graph;
+pub mod jev_device_keys;
 pub mod runner;
 pub mod wiki;
 pub mod wiki_actions;
