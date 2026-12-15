@@ -36,6 +36,7 @@ pub mod gates;
 pub mod graph;
 pub mod impact_calls;
 mod impact_rows;
+pub mod impact_scope;
 pub mod intent;
 pub mod lease_document;
 pub mod models_records;
