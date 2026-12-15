@@ -4,6 +4,7 @@
 mod authority;
 mod budget;
 mod model;
+pub(crate) mod pages;
 mod resolution;
 mod store;
 mod wire;

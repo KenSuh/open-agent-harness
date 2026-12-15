@@ -1,6 +1,6 @@
 mod lint;
-mod markdown;
-mod notes;
+pub(crate) mod markdown;
+pub(crate) mod notes;
 
 pub use lint::{Kind, Problem, Report};
 
@@ -67,6 +67,16 @@ impl fmt::Display for WikiError {
 
 impl std::error::Error for WikiError {}
 
+impl crate::Coded for WikiError {
+    fn code(&self) -> &'static str {
+        self.code
+    }
+
+    fn message(&self) -> String {
+        self.message.clone()
+    }
+}
+
 #[derive(Serialize)]
 struct LintConfig {
     dir: String,
@@ -92,6 +102,10 @@ impl LintConfig {
                 ));
             }
         };
+        Self::parse(&path, data)
+    }
+
+    fn parse(path: &Path, data: Vec<u8>) -> Result<Self, WikiError> {
         let mut defaults = SourceTable::new();
         for (name, value) in [
             ("dir", Value::from("docs/wiki")),
@@ -104,7 +118,7 @@ impl LintConfig {
         ] {
             defaults.insert(name, value.into());
         }
-        let values = SourceConfig::parse(data, Some(&path), None)
+        let values = SourceConfig::parse(data, Some(path), None)
             .and_then(|config| config.section("wiki", &defaults))
             .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))?;
         let field = |key| match values
@@ -172,6 +186,30 @@ impl LintConfig {
     }
 }
 
+pub(crate) fn configured_dir(root: &Path, raw: Vec<u8>) -> Result<String, WikiError> {
+    let settings = LintConfig::parse(&root.join(".oah/config.toml"), raw)?;
+    relative_configured_dir(root, &settings.dir)
+}
+
+pub(crate) fn relative_configured_dir(root: &Path, requested: &str) -> Result<String, WikiError> {
+    let root = paths::canonical_folder(root)
+        .map_err(|error| WikiError::environment(error.code(), error.message()))?;
+    resolve_dir(&root, requested).map(|(_, relative)| relative)
+}
+
+fn resolve_dir(root: &Path, requested: &str) -> Result<(PathBuf, String), WikiError> {
+    let requested = root.join(requested);
+    let dir =
+        resolve_with_missing(&requested).map_err(|error| WikiError::storage(&requested, error))?;
+    let relative = dir.strip_prefix(root).map_err(|_| WikiError::environment("OAH_WIKI_MISSING", "[wiki] dir is outside this repository. Set [wiki] dir in .oah/config.toml to a folder inside the repository, then retry."))?;
+    let relative = if relative.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        posix(relative)
+    };
+    Ok((dir, relative))
+}
+
 pub struct Wiki {
     env: Env,
     root: PathBuf,
@@ -209,15 +247,8 @@ impl Wiki {
         let mut settings = LintConfig::load(&root)?;
         let root = paths::canonical_folder(&root)
             .map_err(|error| WikiError::environment(error.code(), error.message()))?;
-        let requested = root.join(&settings.dir);
-        let dir = resolve_with_missing(&requested)
-            .map_err(|error| WikiError::storage(&requested, error))?;
-        let relative = dir.strip_prefix(&root).map_err(|_| WikiError::environment("OAH_WIKI_MISSING", "[wiki] dir is outside this repository. Set [wiki] dir in .oah/config.toml to a folder inside the repository, then retry."))?;
-        settings.dir = if relative.as_os_str().is_empty() {
-            ".".into()
-        } else {
-            posix(relative)
-        };
+        let (dir, relative) = resolve_dir(&root, &settings.dir)?;
+        settings.dir = relative;
         let state = env
             .var("OAH_STATE_DIR")
             .filter(|value| !value.is_empty())

@@ -1,6 +1,9 @@
 //! Bounded, byte-preserving reads and guarded mutations for version-1 lease documents.
 
 mod design_status;
+pub use design_status::{
+    DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
+};
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod finish_changes;
 mod finish_intent;

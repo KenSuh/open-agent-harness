@@ -1,10 +1,14 @@
 //! Read-only Design judgment for a captured, open lease (including an expired one).
 mod design_context;
 mod design_events;
+mod outputs;
 mod start;
 #[cfg(test)]
 mod tests;
 
+pub use outputs::{
+    DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
+};
 pub(super) use start::{
     StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,
 };
@@ -350,7 +354,7 @@ struct Identity {
     task_instance_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Binding {
     project: String,
     uid: String,
