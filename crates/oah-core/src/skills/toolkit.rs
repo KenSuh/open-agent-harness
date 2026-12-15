@@ -1,17 +1,22 @@
 mod frontmatter;
 
+use crate::error::Coded;
 use crate::fsx::skill_publish::Engine;
 use crate::intent::python_repr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use super::inventory::{path_spelling, real_path, same_path};
 
 pub(super) const SHIPPED_CATALOG: &str =
     include_str!("../../../../src/oah/templates/toolkit/upstreams.json");
 const UPSTREAM: &str = "UPSTREAM.json";
 const MARKER: &str = ".oah-skill.json";
+const KIT_MARK: &str = "open-agent-harness";
 
 pub(super) fn cache_dir(state: &Path) -> PathBuf {
     state.join("toolkit").join("cache")
@@ -35,22 +40,38 @@ struct Bundled {
     repository: String,
     commit: String,
     spdx: String,
+    skills: Vec<String>,
+    #[serde(default = "default_item")]
+    default: bool,
 }
 
-#[derive(Deserialize)]
-struct Linked {
-    name: String,
-    source: String,
-    version: String,
-    license: String,
-    steps: Vec<Step>,
+fn default_item() -> bool {
+    true
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct Linked {
+    pub name: String,
+    pub source: String,
+    pub version: String,
+    pub license: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-enum Step {
+pub enum Step {
     Run { run: Vec<String> },
     Manual { manual: String },
+}
+
+impl Step {
+    fn describe(&self) -> String {
+        match self {
+            Self::Run { run } => run.join(" "),
+            Self::Manual { manual } => format!("(type in the tool) {manual}"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -61,6 +82,364 @@ struct Mcp {
     templates: Vec<String>,
     source: String,
     license: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallTarget {
+    Claude,
+    Codex,
+    #[default]
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallLevel {
+    #[default]
+    Project,
+    User,
+}
+
+pub struct InstallRequest<'a> {
+    pub names: &'a [&'a str],
+    pub all: bool,
+    /// Local source roots in precedence order (normally cache, then kit).
+    pub source_dirs: &'a [&'a Path],
+    pub target: InstallTarget,
+    pub level: InstallLevel,
+    pub project_root: &'a Path,
+    pub home: &'a Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyAction {
+    Install,
+    Keep,
+    Replace,
+    Conflict,
+}
+
+#[derive(Debug)]
+pub struct SkillCopy {
+    pub item: String,
+    pub skill: String,
+    pub name: String,
+    pub engine: Engine,
+    pub dest: PathBuf,
+    pub action: CopyAction,
+    pub outside_project: bool,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct InstallPlan {
+    pub copies: Vec<SkillCopy>,
+    pub linked: Vec<Linked>,
+    /// In selection order. A missing local source means the upstream pin would be fetched.
+    pub sources: Vec<(String, Option<PathBuf>)>,
+    pub publication_home: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallConsent {
+    Unconfirmed,
+    Granted,
+    Declined,
+}
+
+#[derive(Debug)]
+pub struct InstallError(&'static str, String);
+
+impl Coded for InstallError {
+    fn code(&self) -> &'static str {
+        self.0
+    }
+
+    fn message(&self) -> String {
+        self.1.clone()
+    }
+}
+
+impl fmt::Display for InstallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for InstallError {}
+
+impl InstallPlan {
+    pub fn conflicts(&self) -> impl Iterator<Item = &SkillCopy> {
+        self.copies
+            .iter()
+            .filter(|copy| copy.action == CopyAction::Conflict)
+    }
+
+    pub fn needs_consent(&self) -> bool {
+        self.copies.iter().any(|copy| copy.outside_project)
+            || self
+                .linked
+                .iter()
+                .flat_map(|entry| &entry.steps)
+                .any(|step| matches!(step, Step::Run { .. }))
+    }
+
+    pub fn check_refusals(
+        &self,
+        dry_run: bool,
+        consent: InstallConsent,
+    ) -> Result<(), InstallError> {
+        if self.conflicts().next().is_some() {
+            return Err(InstallError(
+                "OAH_SKILLS_INSTALL_CONFLICT",
+                "nothing was written; resolve the conflicts above".into(),
+            ));
+        }
+        if dry_run || !self.needs_consent() {
+            return Ok(());
+        }
+        match consent {
+            InstallConsent::Granted => Ok(()),
+            InstallConsent::Declined => Err(InstallError(
+                "OAH_SKILLS_DECLINED",
+                "nothing was written".into(),
+            )),
+            InstallConsent::Unconfirmed => Err(InstallError(
+                "OAH_SKILLS_CONSENT_REQUIRED",
+                "This writes outside the project (user-level skill folders or a linked installer). Run the same command with --yes to agree.".into(),
+            )),
+        }
+    }
+
+    pub fn describe(&self) -> Vec<String> {
+        let copies = self.copies.iter().map(|copy| {
+            let action = match copy.action {
+                CopyAction::Install => "install",
+                CopyAction::Keep => "keep",
+                CopyAction::Replace => "replace",
+                CopyAction::Conflict => "conflict",
+            };
+            let where_ = if copy.outside_project {
+                "outside the project"
+            } else {
+                "in the project"
+            };
+            let note = if copy.reason.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", copy.reason)
+            };
+            let engine = match copy.engine {
+                Engine::Claude => "claude",
+                Engine::Codex => "codex",
+            };
+            format!(
+                "{action:8} {}/{} -> {} [{engine}, {where_}]{note}",
+                copy.item,
+                copy.name,
+                copy.dest.display()
+            )
+        });
+        let sources = self.sources.iter().map(|(name, source)| {
+            let location = source.as_ref().map_or_else(
+                || "fetched from its upstream at the pinned commit".into(),
+                |path| path.display().to_string(),
+            );
+            format!("source   {name}: {location}")
+        });
+        let linked = self.linked.iter().flat_map(|entry| {
+            entry.steps.iter().map(|step| {
+                let kind = if matches!(step, Step::Run { .. }) {
+                    "run"
+                } else {
+                    "manual"
+                };
+                format!("{kind:8} {}: {}", entry.name, step.describe())
+            })
+        });
+        copies.chain(sources).chain(linked).collect()
+    }
+}
+
+/// Inspect local sources and destinations and describe the install without applying it.
+pub fn plan_install(request: InstallRequest<'_>) -> Result<InstallPlan, InstallError> {
+    let catalog: Catalog = serde_json::from_str(SHIPPED_CATALOG)
+        .map_err(|error| InstallError("OAH_TOOLKIT_CATALOG_INVALID", error.to_string()))?;
+    catalog.plan_install(request)
+}
+
+impl Catalog {
+    fn plan_install(&self, request: InstallRequest<'_>) -> Result<InstallPlan, InstallError> {
+        let names: Vec<&str> = if request.all {
+            if !request.names.is_empty() {
+                return Err(InstallError(
+                    "OAH_SKILLS_USAGE",
+                    "give names or --all, not both".into(),
+                ));
+            }
+            self.bundled
+                .iter()
+                .filter(|item| item.default)
+                .map(|item| item.name.as_str())
+                .collect()
+        } else {
+            request.names.to_vec()
+        };
+        if names.is_empty() {
+            return Err(InstallError(
+                "OAH_SKILLS_USAGE",
+                "name a skill to install, or use --all; oah skills list shows them".into(),
+            ));
+        }
+        let mut plan = InstallPlan {
+            copies: Vec::new(),
+            linked: Vec::new(),
+            sources: Vec::new(),
+            publication_home: path_spelling(request.home),
+        };
+        let engines: &[Engine] = match request.target {
+            InstallTarget::Claude => &[Engine::Claude],
+            InstallTarget::Codex => &[Engine::Codex],
+            InstallTarget::Both => &[Engine::Claude, Engine::Codex],
+        };
+        let project = request.level == InstallLevel::Project;
+        let base = if project {
+            request.project_root
+        } else {
+            request.home
+        };
+        let mut targets = None;
+        for name in names {
+            let Some(entry) = self.bundled.iter().find(|item| item.name == name) else {
+                if let Some(linked) = self.linked.iter().find(|item| item.name == name) {
+                    plan.linked.push(linked.clone());
+                    continue;
+                }
+                let mut known: Vec<_> = self
+                    .bundled
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .chain(self.linked.iter().map(|item| item.name.as_str()))
+                    .collect();
+                known.sort_unstable();
+                return Err(InstallError(
+                    "OAH_SKILLS_UNKNOWN",
+                    format!(
+                        "{name} is not in the kit's toolkit; run oah skills list (known: {})",
+                        known.join(", ")
+                    ),
+                ));
+            };
+            let source = request
+                .source_dirs
+                .iter()
+                .find_map(|root| published_item(root, name))
+                .map(|path| path_spelling(&path));
+            let commit = match &source {
+                Some(path) => upstream_commit(&path.join(UPSTREAM))
+                    .map_err(|error| InstallError("OAH_TOOLKIT_CATALOG_INVALID", error))?,
+                None => entry.commit.clone(),
+            };
+            let targets = targets.get_or_insert_with(|| {
+                let repo = real_path(request.project_root);
+                engines
+                    .iter()
+                    .map(|&engine| {
+                        let folder =
+                            path_spelling(&base.join(engine.skill_folder()).join("skills"));
+                        let outside = !real_path(&folder)
+                            .ancestors()
+                            .any(|ancestor| same_path(ancestor, &repo));
+                        (engine, folder, outside)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (engine, folder, outside_project) in targets {
+                for skill in &entry.skills {
+                    let installed = if skill == "." {
+                        name
+                    } else {
+                        skill.rsplit('/').next().unwrap_or(skill)
+                    };
+                    let dest = folder.join(installed);
+                    let (action, reason) = match plan
+                        .copies
+                        .iter()
+                        .rev()
+                        .find(|copy| same_path(&copy.dest, &dest))
+                    {
+                        Some(previous) => (
+                            CopyAction::Conflict,
+                            format!("{} also installs a skill named {installed}", previous.item),
+                        ),
+                        None => classify(&dest, name, project, &commit),
+                    };
+                    plan.copies.push(SkillCopy {
+                        item: name.into(),
+                        skill: skill.clone(),
+                        name: installed.into(),
+                        engine: *engine,
+                        dest,
+                        action,
+                        outside_project: *outside_project,
+                        reason,
+                    });
+                }
+            }
+            if let Some((_, earlier)) = plan.sources.iter_mut().find(|(item, _)| item == name) {
+                *earlier = source;
+            } else {
+                plan.sources.push((name.into(), source));
+            }
+        }
+        Ok(plan)
+    }
+}
+
+fn classify(dest: &Path, item: &str, project: bool, commit: &str) -> (CopyAction, String) {
+    use CopyAction::*;
+
+    if !dest.exists() {
+        return (Install, String::new());
+    }
+    let path = dest.join(MARKER);
+    let marker = if path.is_file() {
+        json_file(&path).ok()
+    } else {
+        None
+    };
+    let Some(marker) = marker.filter(|marker| marker["kit"].as_str() == Some(KIT_MARK)) else {
+        return (
+            Conflict,
+            "a folder oah did not install is already there; rename or remove it first".into(),
+        );
+    };
+    if marker["item"].as_str() != Some(item) {
+        let owner = match &marker["item"] {
+            Value::String(text) => text.clone(),
+            Value::Null => "None".into(),
+            Value::Bool(true) => "True".into(),
+            Value::Bool(false) => "False".into(),
+            other => other.to_string(),
+        };
+        return (
+            Conflict,
+            format!("oah installed it from {owner}; uninstall that first"),
+        );
+    }
+    if !project {
+        return (Replace, String::new());
+    }
+    if marker["commit"].as_str() != Some(commit) {
+        return (
+            Conflict,
+            "project copies are pins; run oah skills update --project to change this version"
+                .into(),
+        );
+    }
+    (
+        Keep,
+        "existing project pin is preserved; use oah skills update --project to update it".into(),
+    )
 }
 
 #[derive(Serialize)]
@@ -93,10 +472,7 @@ pub fn list_rows(
         }
     }
     rows.extend(catalog.linked.into_iter().map(|entry| {
-        let steps = entry.steps.into_iter().map(|step| match step {
-            Step::Run { run } => run.join(" "),
-            Step::Manual { manual } => format!("(type in the tool) {manual}"),
-        });
+        let steps = entry.steps.iter().map(Step::describe);
         Row {
             name: entry.name,
             status: "linked".into(),
@@ -346,7 +722,7 @@ fn installed_metadata(folder: &Path) -> Result<(frontmatter::Metadata, &'static 
         .as_ref()
         .and_then(|marker| marker.get("kit"))
         .and_then(Value::as_str)
-        == Some("open-agent-harness");
+        == Some(KIT_MARK);
     if record.is_none() {
         for ancestor in folder.ancestors().take(5) {
             record = metadata_at(&ancestor.join(UPSTREAM))?;
