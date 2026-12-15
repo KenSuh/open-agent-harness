@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod gates;
 pub mod graph;
 pub mod hook;
+pub mod impact;
 pub mod intent;
 pub mod log;
 pub mod models;

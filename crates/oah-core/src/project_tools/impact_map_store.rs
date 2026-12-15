@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 mod refresh;
 #[cfg(any(target_os = "macos", windows))]
 pub(super) use refresh::refresh_worktree;
-pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh};
+pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh, refresh_map};
 
 pub const MAP_LIMIT: usize = 64 << 20;
 const POINTER_LIMIT: u64 = 4096;

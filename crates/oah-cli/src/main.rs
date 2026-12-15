@@ -22,6 +22,7 @@ fn cli() -> Command {
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::impact::command())
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
         .subcommand(cmd::models::command())
@@ -68,6 +69,9 @@ fn main() -> ExitCode {
     }
     if let Some(status) = cmd::graph::dispatch(&args[1..]) {
         std::process::exit(status);
+    }
+    if let Some(status) = cmd::impact::dispatch(&args[1..]) {
+        return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;

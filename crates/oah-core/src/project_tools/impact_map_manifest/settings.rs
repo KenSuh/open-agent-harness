@@ -1,8 +1,9 @@
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::config::{SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
+use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
 
 use super::super::canonical_json::{canonical, sha256_hex};
 use super::{Error, Generator};
@@ -88,20 +89,34 @@ fn json_value(value: &ConfigValue) -> Result<Value, Error> {
     }
 }
 
-fn strings(value: &ConfigValue) -> Result<Vec<String>, Error> {
+fn invalid(key: &str, expected: &str) -> Error {
+    Error::ConfigValue(ConfigError::invalid(format!(
+        "[impact] {key} must be {expected}; fix .oah/config.toml or remove the key to use the default"
+    )))
+}
+
+fn strings(value: &ConfigValue, key: &str) -> Result<Vec<String>, Error> {
     value
         .as_array()
-        .ok_or(Error::Config)?
+        .ok_or_else(|| invalid(key, "an array of strings"))?
         .iter()
-        .map(|item| item.as_str().map(str::to_owned).ok_or(Error::Config))
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(key, "an array of strings"))
+        })
         .collect()
 }
 
-pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Error> {
-    let source = SourceConfig::parse(bytes, None, None).map_err(|_| Error::Config)?;
+pub(super) fn read(
+    bytes: Vec<u8>,
+    generator: Generator,
+    path: Option<&Path>,
+) -> Result<Settings, Error> {
+    let source = SourceConfig::parse(bytes, path, None).map_err(Error::ConfigValue)?;
     let data = source
         .impact_section(&defaults())
-        .map_err(|_| Error::Config)?;
+        .map_err(Error::ConfigValue)?;
     let get = |key| match data.get(key) {
         Some(SourceValue::Value(leaf)) => Ok(leaf.value()),
         _ => Err(Error::Config),
@@ -109,7 +124,16 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
     let integer = |key| -> Result<usize, Error> {
         let minimum = i64::from(key != "limit");
         let value = get(key)?.as_integer().filter(|n| *n >= minimum);
-        let n = value.ok_or(Error::Config)?;
+        let n = value.ok_or_else(|| {
+            invalid(
+                key,
+                if key == "limit" {
+                    "zero or a positive integer"
+                } else {
+                    "a positive integer"
+                },
+            )
+        })?;
         Ok(usize::try_from(n).unwrap_or(usize::MAX))
     };
     for key in [
@@ -123,37 +147,46 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         integer(key)?;
     }
     let seconds = |key| {
+        let invalid = || invalid(key, "a positive number of seconds");
         let value = get(key)?;
         let n = match value {
             ConfigValue::Integer(n) => *n as f64,
             ConfigValue::Float(n) => *n,
-            _ => return Err(Error::Config),
+            _ => return Err(invalid()),
         };
         if n.is_nan() || n <= 0.0 {
-            return Err(Error::Config);
+            return Err(invalid());
         }
         Ok(n)
     };
     let timeout = Duration::from_secs_f64(seconds("git_timeout")?.min(900.0));
     seconds("lock_timeout")?;
-    strings(get("fallback_checks")?)?;
-    let ledger_globs = strings(get("ledger_globs")?)?;
+    let wiki_dirs = strings(get("wiki_dirs")?, "wiki_dirs")?;
+    let db_globs = strings(get("db_globs")?, "db_globs")?;
+    let ledger_globs = strings(get("ledger_globs")?, "ledger_globs")?;
+    strings(get("fallback_checks")?, "fallback_checks")?;
     let sql_dialect = get("sql_dialect")?
         .as_str()
         .filter(|dialect| matches!(*dialect, "standard" | "postgres" | "mysql" | "sqlite"))
-        .ok_or(Error::Config)?
+        .ok_or_else(|| {
+            invalid(
+                "sql_dialect",
+                r#"one of "standard", "postgres", "mysql", "sqlite""#,
+            )
+        })?
         .to_owned();
+    let invalid_kinds = || invalid("kinds", r#"an array of ["kind", ["glob", ...]] pairs"#);
     let kinds = get("kinds")?
         .as_array()
-        .ok_or(Error::Config)?
+        .ok_or_else(invalid_kinds)?
         .iter()
         .map(|pair| {
             let Some([kind, patterns]) = pair.as_array() else {
-                return Err(Error::Config);
+                return Err(invalid_kinds());
             };
             Ok((
-                kind.as_str().ok_or(Error::Config)?.to_owned(),
-                strings(patterns)?,
+                kind.as_str().ok_or_else(invalid_kinds)?.to_owned(),
+                strings(patterns, "kinds").map_err(|_| invalid_kinds())?,
             ))
         })
         .collect::<Result<_, _>>()?;
@@ -182,7 +215,7 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         max_ambiguity: integer("max_ambiguity")?,
         cochange_commits: integer("cochange_commits")?,
         cochange_max_files: integer("cochange_max_files")?,
-        wiki_dirs: strings(get("wiki_dirs")?)?,
-        db_globs: strings(get("db_globs")?)?,
+        wiki_dirs,
+        db_globs,
     })
 }

@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::fsx::skill_publish::{FileRevision, Folder, PublishError};
@@ -89,6 +90,7 @@ pub(super) struct Lock<'a> {
 impl<'a> Lock<'a> {
     pub(super) fn acquire<E>(
         folder: &'a Folder,
+        path: &Path,
         wait: Duration,
         check: impl Fn() -> Result<(), RefreshError<E>>,
     ) -> Result<Self, RefreshError<E>> {
@@ -107,7 +109,10 @@ impl<'a> Lock<'a> {
             }
             let left = wait.saturating_sub(start.elapsed());
             if left.is_zero() {
-                return Err(RefreshError::LockTimeout);
+                return Err(RefreshError::LockTimeout {
+                    path: path.join(LOCK),
+                    wait,
+                });
             }
             std::thread::sleep(POLL.min(left));
         }

@@ -183,7 +183,7 @@ fn lock_contention_is_bounded_and_preserves_the_map() {
         panic!("builder ran under contention")
     });
     assert!(
-        matches!(result, Err(RefreshError::LockTimeout)),
+        matches!(result, Err(RefreshError::LockTimeout { ref path, wait }) if path == &lock_path && wait == Duration::from_millis(20)),
         "{result:?}"
     );
     assert!(started.elapsed() >= Duration::from_millis(20));
@@ -392,7 +392,7 @@ with StateLock(Path(sys.argv[2])):
     });
     assert!(python.wait().unwrap().success());
     assert!(
-        matches!(result, Err(RefreshError::LockTimeout)),
+        matches!(result, Err(RefreshError::LockTimeout { .. })),
         "{result:?}"
     );
 }
