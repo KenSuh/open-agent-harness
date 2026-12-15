@@ -213,7 +213,7 @@ pub(in crate::lease_document) fn lexical_path(path: &Path) -> PathBuf {
     result
 }
 
-pub(in crate::lease_document) fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
     let path = &std::path::absolute(path)?;
     walk(PathBuf::new(), path, 0)

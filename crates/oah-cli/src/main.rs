@@ -36,6 +36,7 @@ fn cli() -> Command {
         .subcommand(cmd::skills::command())
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
+        .subcommand(cmd::wiki::command())
         .subcommand(cmd::hook::command())
 }
 
@@ -46,6 +47,9 @@ fn main() -> ExitCode {
     }
     if args.iter().skip(1).eq(["help", "recommend"]) {
         return cmd::recommend::run(&["--help".into()]);
+    }
+    if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
+        return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
