@@ -646,8 +646,7 @@ fn folder_selection_limits_replay() {
     fs::write(repo.join("bound/z-later/late.rs"), b"").unwrap();
     fs::write(repo.join("bound/a-first/a-tsx/Early.TSX"), b"").unwrap();
     for index in 0..9_999 {
-        fs::File::create(repo.join(format!("bound/a-first/z-unknown/{index:04}.unknown")))
-            .unwrap();
+        fs::File::create(repo.join(format!("bound/a-first/z-unknown/{index:04}.unknown"))).unwrap();
     }
     for path in [
         "visible/one.x",
