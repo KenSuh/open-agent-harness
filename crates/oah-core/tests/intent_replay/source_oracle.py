@@ -69,6 +69,8 @@ def pinned_source(destination):
 def capture(sandbox, fixtures):
     profile = (sys.implementation.name, sys.version_info[:2], unicodedata.unidata_version, sys.get_int_max_str_digits())
     assert profile == ("cpython", (3, 14), "16.0.0", 4300), profile
+    if os.name == "nt":
+        assert sys.version_info[:3] == (3, 14, 4), sys.version
     source = pinned_source(sandbox / "release")
     sys.path.insert(0, str(source))
     from oah import intent
@@ -122,7 +124,16 @@ def capture(sandbox, fixtures):
     files["missing.md"] = recorded / "missing.md"
     files["empty.md/child"] = recorded / "empty.md/child"
     files["name-too-long"] = recorded / ("n" * 300)
-    if os.name != "nt":
+    windows_names = {}
+    if os.name == "nt":
+        windows_names = {
+            "component-255": "n" * 255,
+            "component-256": "n" * 256,
+            "overlong-parent": ("n" * 300) + "/child",
+            "invalid-name": "bad<char",
+        }
+        files.update((name, recorded / spelling) for name, spelling in windows_names.items())
+    else:
         files["link.md"] = recorded / "link.md"
         files["link.md"].symlink_to(path)
         files["dangling.md"] = recorded / "dangling.md"
@@ -149,6 +160,8 @@ def capture(sandbox, fixtures):
                            expires_at="2099-01-01T00:00:00Z", intent=binding))
 
     lease("unbound")
+    lease("embedded-line-endings")
+    leases[-1]["scope"] = ["src\nchild", "docs\r\nchild\rtail"]
     for name, bound_source in (
         ("recorded-not-in-invocation", "notes/PACKET.md"),
         ("absolute", str(path)),
@@ -176,7 +189,9 @@ def capture(sandbox, fixtures):
         lease("fifo", "fifo.md")
         lease("ancestor-link", "parent-link/PACKET.md")
         lease("inspect-loop", "parent'loop/child")
-        lease("inspect-name-too-long", files["name-too-long"].name)
+    lease("inspect-name-too-long", files["name-too-long"].name)
+    for name, spelling in windows_names.items():
+        lease(f"inspect-{name}", spelling)
 
     state = recorded / ".git/oah"
     state.mkdir()

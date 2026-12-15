@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use oah_core::lease_document::{
-    LeaseStatusSnapshotError, lease_status_state_dir, with_lease_status_entries,
+    LeaseStatusSnapshotError, empty_lease_status_text, lease_status_state_dir,
+    with_lease_status_entries,
 };
 use oah_core::paths::Env;
 use serde::{Deserialize, Serialize};
@@ -52,11 +53,21 @@ fn native_status_stays_unregistered() {
 }
 
 #[test]
-fn stored_text_and_json_keep_worktree_paths_and_escaped_surrogates() {
+fn empty_text_uses_platform_line_ending() {
+    let expected = if cfg!(windows) {
+        "no leases\r\n"
+    } else {
+        "no leases\n"
+    };
+    assert_eq!(empty_lease_status_text(), expected);
+}
+
+#[test]
+fn stored_text_translates_newlines_and_keeps_escaped_surrogates() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("leases.json");
     let raw = br#"{"version":1,"leases":[{"id":"entry","task":"t","agent":"codex",
-        "scope":["p\udc80","q"],"note":"\udc81","worktree":"/a space/\ud800",
+        "scope":["p\udc80","q\nchild\r\nother\rtail"],"note":"\udc81","worktree":"/a space/\ud800",
         "created_at":"2000-01-01T00:00:00Z","expires_at":"2001-01-01T00:00:00Z",
         "gates":null,"intent":null,"design":null,"unknown":"keep on disk"}]}"#;
     fs::write(&path, raw).unwrap();
@@ -68,17 +79,23 @@ fn stored_text_and_json_keep_worktree_paths_and_escaped_surrogates() {
                 panic!("expected one lease")
             };
             assert_eq!(entry.worktree().as_ref(), b"/a space/\xed\xa0\x80");
+            let (scope, eol) = if cfg!(windows) {
+                ("p\\udc80,q\r\nchild\r\r\nother\rtail", "\r\n")
+            } else {
+                ("p\\udc80,q\nchild\r\nother\rtail", "\n")
+            };
             assert_eq!(
                 entry.text("unbound", "invalid"),
-                concat!(
-                    "STALE   task=t agent=codex scope=p\\udc80,q expires=2001-01-01T00:00:00Z",
-                    "  intent=unbound  design=invalid  worktree=/a space/\\ud800\n",
+                format!(
+                    "STALE   task=t agent=codex scope={scope} expires=2001-01-01T00:00:00Z  \
+                     intent=unbound  design=invalid  worktree=/a space/\\ud800{eol}"
                 )
             );
             let json = serde_json::to_string(
                 &entry.json(("unbound", "no intent"), ("invalid", "invalid value")),
             )
             .unwrap();
+            assert!(json.contains(r#""scope":["p\udc80","q\nchild\r\nother\rtail"]"#));
             assert!(json.contains(r#""worktree":"/a space/\ud800""#));
             assert!(json.contains(r#""note":"\udc81""#));
             assert!(json.contains(r#""branch":null,"head_at_start":null"#));
@@ -174,7 +191,7 @@ fn compare_pinned_status_projection() {
                 let mut text = String::new();
                 let mut status = Status { leases: Vec::new() };
                 if entries.is_empty() {
-                    text.push_str("no leases\n");
+                    text = empty_lease_status_text();
                 }
                 for (entry, judged) in entries.iter().zip(&judgments) {
                     text.push_str(&entry.text(&judged.intent_state, &judged.design_state));

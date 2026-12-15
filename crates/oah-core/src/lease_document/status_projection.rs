@@ -46,6 +46,10 @@ pub fn project_lease_status<'document, 'raw>(
         .collect()
 }
 
+pub fn empty_lease_status_text() -> String {
+    status_stdout_line(String::from("no leases"))
+}
+
 impl<'raw> LeaseStatusEntry<'_, 'raw> {
     pub fn core_field(&self, name: &str) -> Option<&'raw str> {
         let member = self
@@ -118,8 +122,7 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
         }
         line.push_str("  worktree=");
         push_text(&mut line, &self.worktree());
-        line.push('\n');
-        line
+        status_stdout_line(line)
     }
 
     pub fn json<'a>(
@@ -194,6 +197,15 @@ struct LeaseStatusJson<'a> {
 
 fn raw_value(raw: &str) -> &RawValue {
     serde_json::from_str(raw).expect("validated lease JSON span")
+}
+
+fn status_stdout_line(mut text: String) -> String {
+    text.push('\n');
+    if cfg!(windows) {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
 }
 
 fn push_text(output: &mut String, mut text: &[u8]) {

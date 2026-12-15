@@ -1,7 +1,6 @@
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::source::{io_description, missing_entry, read_source};
+use super::source::{io_description, missing_entry, read_source, source_metadata};
 use super::{MAX_REVISION_DIGITS, Status, parse};
 
 pub(crate) struct Binding<'a> {
@@ -24,7 +23,7 @@ pub(crate) fn explain_binding(
     }
     let source = binding.source;
     let path = source_path(Path::new(source), worktree)?;
-    match fs::symlink_metadata(&path) {
+    match source_metadata(&path) {
         Ok(_) => {}
         Err(error) if missing_entry(&error) => {
             return Some((
