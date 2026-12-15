@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::fsx::{RegularOpenError, open_regular};
+use crate::fsx::{RegularOpenError, open_regular_file, regular_file_metadata};
 
 use super::{Problem, python_repr};
 
@@ -11,6 +11,12 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const INVALID: &str = "OAH_INTENT_SOURCE_INVALID";
 const MISSING: &str = "OAH_INTENT_SOURCE_MISSING";
 const UNREADABLE: &str = "OAH_INTENT_SOURCE_UNREADABLE";
+
+enum ReadStage {
+    Inspect,
+    Open,
+    Handle,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
@@ -34,12 +40,12 @@ impl Stamp {
 }
 
 pub(crate) fn read_source(path: &Path) -> Result<String, Problem> {
-    read_source_with(path, open_regular)
+    read_source_with(path, open_regular_file)
 }
 
 fn read_source_with(
     path: &Path,
-    open: impl FnOnce(&Path) -> Result<(File, Metadata), RegularOpenError>,
+    open: impl FnOnce(&Path) -> Result<File, RegularOpenError>,
 ) -> Result<String, Problem> {
     let shown = path.display();
     let changed = || {
@@ -49,17 +55,20 @@ fn read_source_with(
         )
     };
     let invalid = |reason: &str| Problem::new(INVALID, format!("{shown} {reason}"));
-    let unreadable = |error: &io::Error, filename| {
+    let unreadable = |error: &io::Error, stage| {
         Problem::new(
             UNREADABLE,
-            format!("cannot read {shown}: {}", io_description(error, filename)),
+            format!(
+                "cannot read {shown}: {}",
+                read_description(error, path, stage)
+            ),
         )
     };
     let before = match inspect(path) {
         Err(error) if missing_entry(&error) => {
             return Err(Problem::new(MISSING, format!("{shown} does not exist")));
         }
-        Err(error) => return Err(unreadable(&error, Some(path))),
+        Err(error) => return Err(unreadable(&error, ReadStage::Inspect)),
         Ok(Entry::Link) => return Err(invalid("is a symbolic link; point oah at the real file")),
         Ok(Entry::Other) => return Err(invalid("is not a regular file")),
         Ok(Entry::Regular(stamp)) => stamp,
@@ -70,9 +79,8 @@ fn read_source_with(
             before.size
         )));
     }
-    let (mut file, opened) = open(path).map_err(|error| {
-        let (RegularOpenError::Inspect(error) | RegularOpenError::Open(error)) = error;
-        // open_regular folds a final-link refusal into its nonregular-entry error.
+    let acquisition_error = |error: io::Error, stage| {
+        // fsx folds a final-link refusal into its nonregular-entry error.
         let refused_type =
             error.kind() == io::ErrorKind::InvalidData && error.raw_os_error().is_none();
         if is_link_loop(&error)
@@ -82,10 +90,17 @@ fn read_source_with(
         } else if refused_type || error.kind() == io::ErrorKind::NotFound {
             changed()
         } else {
-            unreadable(&error, Some(path))
+            unreadable(&error, stage)
         }
+    };
+    let mut file = open(path).map_err(|error| match error {
+        RegularOpenError::Inspect(error) => acquisition_error(error, ReadStage::Inspect),
+        RegularOpenError::Open(error) => acquisition_error(error, ReadStage::Open),
     })?;
-    if !before.matches(observe_file(&file, &opened).map_err(|error| unreadable(&error, None))?) {
+    let opened = regular_file_metadata(&file)
+        .map_err(|error| acquisition_error(error, ReadStage::Handle))?;
+    let handle_unreadable = |error| unreadable(&error, ReadStage::Handle);
+    if !before.matches(observe_file(&file, &opened).map_err(handle_unreadable)?) {
         return Err(changed());
     }
 
@@ -93,11 +108,11 @@ fn read_source_with(
     (&mut file)
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| unreadable(&error, None))?;
+        .map_err(handle_unreadable)?;
     let after = file
         .metadata()
         .and_then(|meta| observe_file(&file, &meta))
-        .map_err(|error| unreadable(&error, None))?;
+        .map_err(handle_unreadable)?;
     // Keep the opened file alive through the last observation of its name.
     let named = inspect(path).map_err(|_| changed())?;
     if bytes.len() as u64 != before.size || !before.matches(after) || !before.matches(named) {
@@ -132,6 +147,27 @@ fn is_link_loop(_error: &io::Error) -> bool {
     return _error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
     #[cfg(not(unix))]
     false
+}
+
+fn read_description(error: &io::Error, path: &Path, stage: ReadStage) -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        if matches!(stage, ReadStage::Open)
+            && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+        {
+            // CPython's CRT open reports a Windows sharing refusal as EACCES.
+            return format!(
+                "[Errno 13] Permission denied: {}",
+                python_repr(&path.to_string_lossy())
+            );
+        }
+    }
+    let filename = match stage {
+        ReadStage::Inspect | ReadStage::Open => Some(path),
+        ReadStage::Handle => None,
+    };
+    io_description(error, filename)
 }
 
 pub(super) fn io_description(error: &io::Error, filename: Option<&Path>) -> String {
