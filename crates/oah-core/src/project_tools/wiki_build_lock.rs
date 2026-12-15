@@ -18,7 +18,12 @@ pub(super) struct Guard<'a> {
 
 impl Guard<'_> {
     pub(super) fn check(&self) -> Result<(), Error> {
-        self.index.check(&self.file).map_err(Error::State)
+        self.checked_index().map(|_| ()).map_err(Error::State)
+    }
+
+    pub(super) fn checked_index(&self) -> Result<&BuildIndex<'_>, StateError> {
+        self.index.check(&self.file)?;
+        Ok(&self.index)
     }
 }
 

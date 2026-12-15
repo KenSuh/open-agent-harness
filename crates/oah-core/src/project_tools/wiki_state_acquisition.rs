@@ -154,6 +154,23 @@ mod native {
             super::platform::open_lock(&self.index.file, Self::LOCK_NAME)
         }
 
+        pub(crate) fn directory(&self) -> (&str, &File) {
+            (self.index_id, &self.index.file)
+        }
+
+        pub(crate) fn generations(&self) -> Result<File> {
+            Pin::build_directory(&self.index.file, "generations").map(|pin| pin.file)
+        }
+
+        pub(crate) fn records(&self) -> Result<BuildRecords<'_>> {
+            let index = &self.index.file;
+            Ok(BuildRecords {
+                index,
+                current: Record::optional(index, "current.json")?,
+                pending: Record::optional(index, "pending.json")?,
+            })
+        }
+
         pub(crate) fn check(&self, lock: &File) -> Result<()> {
             check_root(self.root, StatePolicy::OwnedAncestor)?;
             self.indexes
@@ -161,6 +178,40 @@ mod native {
             self.index
                 .check_directory_identity(&self.indexes.file, self.index_id)?;
             super::platform::check_lock(&self.index.file, Self::LOCK_NAME, lock)
+        }
+    }
+
+    /// Keep both pointer pins (including observed absence) until the Build
+    /// decision is complete. Creating a sibling must not invalidate them.
+    #[cfg(any(target_os = "macos", windows))]
+    #[allow(dead_code, reason = "Native Build routing is a later step")]
+    pub(crate) struct BuildRecords<'a> {
+        index: &'a File,
+        current: Option<Record>,
+        pending: Option<Record>,
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[allow(dead_code, reason = "Native Build routing is a later step")]
+    impl BuildRecords<'_> {
+        pub(crate) fn current(&self) -> Result<Option<(serde_json::Value, Generation)>> {
+            let Some(record) = &self.current else {
+                return Ok(None);
+            };
+            let current =
+                decode_state_record(&record.bytes, RECORD_LIMIT).map_err(|_| Error::Refused)?;
+            let selected = Selected::from_record(self.index, &current)?;
+            Ok(Some((current, selected.handoff(self.index)?)))
+        }
+
+        pub(crate) fn pending(&self) -> Option<&[u8]> {
+            self.pending.as_ref().map(|record| record.bytes.as_slice())
+        }
+
+        pub(crate) fn check(self) -> Result<()> {
+            Record::handoff(self.pending, self.index, "pending.json")?;
+            Record::handoff(self.current, self.index, "current.json")?;
+            Ok(())
         }
     }
 
@@ -279,9 +330,13 @@ mod native {
     impl Selected {
         fn open(index: &File, bytes: &[u8]) -> Result<Self> {
             let current = decode_state_record(bytes, RECORD_LIMIT).map_err(|_| Error::Refused)?;
+            Self::from_record(index, &current)
+        }
+
+        fn from_record(index: &File, current: &serde_json::Value) -> Result<Self> {
             let mut selected = Err(Error::Refused);
             // The existing selector calls this predicate only for a valid current generation.
-            select_records(Some(&current), None, |name| {
+            select_records(Some(current), None, |name| {
                 selected = Self::read(index, name);
                 selected.is_ok()
             });
