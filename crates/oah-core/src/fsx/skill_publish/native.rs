@@ -587,6 +587,18 @@ impl BoundFolder {
         })
     }
 
+    pub(crate) fn subfolder(&self, name: &str) -> Result<Self> {
+        leaf(name)?;
+        let root = self.dir.as_ref().ok_or(PublishError::Changed)?.clone();
+        let dir = root.directory(name, false)?;
+        Ok(Self {
+            root,
+            name: name.to_owned(),
+            dir,
+            created: None,
+        })
+    }
+
     /// The identity of the pinned root folder on its volume: the same text for the same folder as long as it
     /// exists, and another text for any other folder, also one later put at the same path.
     pub fn root_identity(&self) -> String {
