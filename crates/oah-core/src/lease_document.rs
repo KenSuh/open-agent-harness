@@ -6,6 +6,7 @@ pub use design_status::{
     VerifiedDesignOutput, check_finish_design, lease_design_outputs,
 };
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
+mod finish;
 mod finish_changes;
 mod finish_intent;
 mod journal;
@@ -31,6 +32,7 @@ pub(crate) use timestamp::benchmark_time;
 pub(crate) use transaction::StateLock;
 mod validation;
 
+pub use finish::{CheckedLeaseFinish, FinishWikiReport, FinishedLease, LeaseFinish, finish_lease};
 pub use finish_changes::{lease_changed_files, lease_path_existed_at_start};
 pub use finish_intent::{FinishIntentReport, check_finish_intent};
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
