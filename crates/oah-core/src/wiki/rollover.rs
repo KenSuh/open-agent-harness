@@ -31,7 +31,7 @@ fn date_at(now: DateTime<Utc>, local: &impl TimeZone, windows_tz: Option<&OsStr>
 }
 
 impl Wiki {
-    fn today(&self) -> LogDate {
+    pub(super) fn today(&self) -> LogDate {
         // Python's Windows CRT honors TZ=UTC. Chrono's Windows Local uses the OS time zone.
         let windows_tz = if cfg!(windows) {
             self.env.var("TZ")

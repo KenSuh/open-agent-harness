@@ -4,8 +4,10 @@ use std::process::{Command, Output};
 use std::time::{Duration, UNIX_EPOCH};
 
 use oah_core::paths::Env;
-use oah_core::wiki::Wiki;
-use serde_json::Value;
+use oah_core::wiki::{
+    MaintenanceStep, Wiki, maintenance_output_paths, parse_date, verify_maintenance,
+};
+use serde_json::{Value, json};
 
 struct Fixture {
     _fixture: tempfile::TempDir,
@@ -96,14 +98,12 @@ fn implemented_actions_and_help_bypass_source_compat() {
     let hygiene = f.cli(&["wiki", "hygiene"]);
     assert!(hygiene.status.success(), "{}", text(&hygiene.stderr));
     assert!(state.join("hygiene.json").is_file());
-    for action in ["new", "maintain"] {
-        let result = f.cli(&["wiki", action]);
-        assert_eq!(result.status.code(), Some(69), "{action}");
-        assert!(
-            text(&result.stderr).contains("OAH_SOURCE_PYTHON_INVALID"),
-            "{action}"
-        );
-    }
+    let result = f.cli(&["wiki", "new"]);
+    assert_eq!(result.status.code(), Some(69));
+    assert!(text(&result.stderr).contains("OAH_SOURCE_PYTHON_INVALID"));
+    let maintain = f.cli(&["wiki", "maintain"]);
+    assert_eq!(maintain.status.code(), Some(2));
+    assert!(text(&maintain.stderr).contains("the following arguments are required: --task"));
 }
 
 #[test]
@@ -183,6 +183,149 @@ fn finish_scan_reads_baseline_and_never_publishes_lint_state() {
         before,
         (fs::read(baseline).unwrap(), fs::read(candidates).unwrap())
     );
+}
+
+#[test]
+fn maintenance_check_reports_missing_stale_and_malformed_records_without_writing() {
+    let f = Fixture::new();
+    let folder = "notes/Team Wiki";
+    let log = format!("{folder}/log.md");
+    let index = format!("{folder}/index.md");
+    let archive = format!("{folder}/log_archive_099.md");
+    let header = "# Log\r\n\r\n<!-- OAH:LOG_INSERT_BELOW -->\r\n\r\n";
+    let marked = format!("{header}## 2026-01-01 Done\r\n\r\n<!-- oah-task: t-1 -->\r\n\r\n");
+    let state = f.state.join("wiki");
+    let record = state.join("maintenance.jsonl");
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let verify = || verify_maintenance(&f.env, "t-1", Some(now)).unwrap();
+
+    f.write(".oah/config.toml", format!("[wiki]\ndir = \"{folder}\"\n"));
+    f.write(&log, header);
+    f.write(&index, "Tasks:\r\n");
+    let check = verify();
+    assert!(!check.ok && check.record.is_none());
+    assert_eq!(check.wiki_dir, folder);
+    assert_eq!(check.lint.as_deref(), Some("OAH_WIKI_LINT_CLEAN notes=0"));
+    assert!(check.hygiene.unwrap().contains("banners=0(n/a)"));
+    assert_eq!(check.problems.len(), 3);
+    assert!(check.problems[0].contains("0 log entries carry <!-- oah-task: t-1 -->"));
+    assert!(check.problems[1].contains("index.md has 0 '- task t-1:'"));
+    assert!(check.problems[2].contains("no maintenance record for task t-1 in this worktree"));
+
+    let first = f.cli(&["wiki", "maintain", "--task=t-1"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let first_bytes = fs::read(&record).unwrap();
+    let check = verify();
+    assert!(check.ok, "{:?}", check.problems);
+    assert_eq!(check.task_pages, ["log.md"]);
+    assert_eq!(check.record.as_ref().unwrap()["version"], 1);
+    let pairs = check.outputs().unwrap();
+    assert_eq!(
+        pairs.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        [index.as_str(), log.as_str()]
+    );
+    assert_eq!(fs::read(&record).unwrap(), first_bytes);
+
+    f.write(&log, header);
+    f.write(&archive, &marked);
+    let check = verify();
+    assert!(!check.ok);
+    assert!(check.problems[0].contains(&format!("{archive} has no recorded digest")));
+    assert!(check.problems[1].contains(&format!("{log} changed since the last maintenance")));
+    let retried = f.cli(&["wiki", "maintain", "--ta=t-1", "--ti=ignored"]);
+    assert!(retried.status.success(), "{}", text(&retried.stderr));
+    assert!(text(&retried.stdout).contains("log=present index=present"));
+    let check = verify();
+    assert!(check.ok, "{:?}", check.problems);
+    assert_eq!(check.task_pages, ["log_archive_099.md"]);
+    let fixed = maintenance_output_paths(
+        folder,
+        [
+            "log_archive_00.md",
+            "log_archive_099.md",
+            "log_archive_100.md",
+        ],
+        [],
+    );
+    assert_eq!(
+        fixed.into_iter().collect::<Vec<_>>(),
+        [
+            index.clone(),
+            log.clone(),
+            format!("{folder}/log_archive_100.md")
+        ]
+    );
+    assert!(check.outputs().unwrap().iter().any(|(p, _)| *p == archive));
+
+    let history = fs::read(&record).unwrap();
+    assert!(history.starts_with(&first_bytes));
+    assert_eq!(history.iter().filter(|&&byte| byte == b'\n').count(), 2);
+    let replace_record = |replacement: &Value| {
+        let mut extended = history.clone();
+        extended.extend_from_slice(replacement.to_string().as_bytes());
+        extended.push(b'\n');
+        fs::write(&record, &extended).unwrap();
+        extended
+    };
+    let latest = check.record.unwrap();
+    let mut foreign = latest.clone();
+    foreign["worktree"] = json!("separate worktree");
+    foreign["outputs"] = json!({"malformed": "foreign"});
+    replace_record(&foreign);
+    assert!(verify().ok);
+
+    for (path, digest) in [
+        (format!("{folder}/unrelated.md"), "a".repeat(64)),
+        (format!("{folder}/../log.md"), "a".repeat(64)),
+        (format!("{folder}/log_archive_100.md"), "A".repeat(64)),
+    ] {
+        let mut malformed = latest.clone();
+        malformed["outputs"] = json!({path: digest});
+        let bytes = replace_record(&malformed);
+        let check = verify();
+        assert!(!check.ok && check.outputs().is_none());
+        assert_eq!(check.record, Some(malformed));
+        assert!(check.problems[0].contains("has malformed outputs"));
+        assert_eq!(fs::read(&record).unwrap(), bytes);
+    }
+
+    fs::write(&record, &history).unwrap();
+    f.write(&log, &marked);
+    f.write(
+        &index,
+        "Tasks:\r\n- task t-1: first\r\n- task t-1: duplicate\r\n",
+    );
+    let check = verify();
+    assert!(check.problems[0].contains("2 log entries carry"));
+    assert!(check.problems[1].contains("index.md has 2"));
+    assert!(!state.join("hygiene.json").exists());
+    assert!(!state.join("index-candidates.json").exists());
+
+    fs::write(&record, b"{\"torn\": true}").unwrap();
+    let check = verify();
+    assert!(!check.ok && check.lint.is_none() && check.hygiene.is_none());
+    assert!(check.problems[0].contains("incomplete final event line (missing newline)"));
+    fs::write(
+        state.join("rollover-journal.json"),
+        b"{\"phase\":\"staged\"}\n",
+    )
+    .unwrap();
+    assert!(verify().problems[0].starts_with("OAH_WIKI_RECOVERY_PENDING:"));
+    assert!(verify_maintenance(&f.env, "../invalid", Some(now)).is_err());
+    assert_eq!(fs::read(&record).unwrap(), b"{\"torn\": true}");
+
+    fs::remove_file(state.join("rollover-journal.json")).unwrap();
+    fs::write(&record, &history).unwrap();
+    let index_before = fs::read(f.root.join(&index)).unwrap();
+    let wiki = Wiki::open(&f.env).unwrap();
+    let date = parse_date("2026-01-01");
+    let lines = wiki
+        .maintain_task("partial", None, "", date, &[MaintenanceStep::Log])
+        .unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("log=added index=skipped rollover=skipped"));
+    assert!(text(&fs::read(f.root.join(&log)).unwrap()).contains("## 2026-01-01 Task partial"));
+    assert_eq!(fs::read(f.root.join(&index)).unwrap(), index_before);
 }
 
 #[cfg(unix)]

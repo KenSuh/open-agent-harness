@@ -253,7 +253,8 @@ def replay_log(folder, git, native, reference, base_env, base_reference_env):
         return re.sub(STAMP.pattern.encode(), b"TIME", value)
 
     def normalized_state(entries):
-        return {normalize(str(path).encode()): normalize(content) if path.name == "recovery-resolutions.jsonl" else content
+        return {normalize(str(path).encode()): normalize(content) if path.name in
+                {"recovery-resolutions.jsonl", "maintenance.jsonl"} else content
                 for path, content in entries.items()}
 
     def compare(name, args, code, *, cwd=repo, affected=None, changes=(), state_changes=()):
@@ -299,14 +300,22 @@ def replay_log(folder, git, native, reference, base_env, base_reference_env):
     def release(*, cwd=repo):
         checked([*reference, "release", "--task", "rollover-fixture", "--agent", "codex", "--reason", "fixture reset"], cwd, reference_env)
 
-    for action in ("log", "rollover", "recover"):
+    for action in ("log", "rollover", "recover", "maintain"):
         compare(f"{action} help", [action, "--help"], 0)
+    compare("maintain help exits before a later ambiguous option", ["maintain", "--help", "--t=x"], 0)
     for name, args in [
         ("log missing title", ["log"]), ("log bad day", ["log", "title", "--date=2025-02-29"]),
         ("log missing body argument", ["log", "title", "--body", "--date=2026-01-01"]),
         ("log unknown arguments", ["log", "title", "--missing"]),
         ("rollover does not accept flag values", ["rollover", "--apply=true"]),
         ("recover does not accept a positional", ["recover", "unexpected"]),
+        ("maintain requires a task even with unknown arguments", ["maintain", "--unknown"]),
+        ("maintain task value is required", ["maintain", "--task", "--title=x"]),
+        ("maintain title value is required", ["maintain", "--task=x", "--ti"]),
+        ("maintain does not accept a date", ["maintain", "--task=x", "--date=2026-01-01"]),
+        ("maintain rejects an ambiguous option before help", ["maintain", "--t=x", "--help"]),
+        ("maintain rejects a positional after option termination", ["maintain", "--task=x", "--", "extra"]),
+        ("maintain rejects an explicit help value", ["maintain", "--help=x"]),
     ]:
         compare(name, args, 2)
     assert not state.exists()
@@ -314,6 +323,58 @@ def replay_log(folder, git, native, reference, base_env, base_reference_env):
     compare("log missing wiki", ["log", "title"], 69)
     wiki.mkdir(parents=True)
     compare("rollover missing log", ["rollover"], 69)
+    compare("maintain rejects an invalid task", ["maintain", "--task=../x"], 1)
+    compare("maintain accepts a negative decimal during parsing", ["maintain", "--task", "-１２"], 1)
+    compare("maintain rejects a malformed title", ["maintain", "--task=x", "--title=one\ntwo"], 1)
+    compare("maintain requires log and index", ["maintain", "--task=x"], 69)
+    index_rel = "docs/wiki/index.md"
+    record_rel = "wiki/maintenance.jsonl"
+    record_path = state / record_rel
+    task = ["maintain", "--task=first.1"]
+    task_marker = b"<!-- oah-task: first.1 -->"
+    ignored = b"## 2026-01-01 Fenced sample\r\n\r\n~~~md\r\n" + task_marker + b"\r\n~~~\r\n"
+    index = b"~~~md\r\nTasks:\r\n- task first.1: Fenced sample\r\n~~~\r\n\r\nTasks:  \r\n  * existing\r\nOther:"
+    write(wiki, "log.md", header + ignored)
+    write(wiki, "index.md", index)
+    write(repo, config, "[wiki]\nindex_line_limit=12\n")
+    compare("maintain refuses an index limit before writing the log", task, 1)
+    write(repo, config, "[wiki]\nindex_line_limit=28\n")
+    compare("maintain refuses conflicting log structure", task + ["--body=## 2026-01-01 Duplicate heading"], 1)
+    compare("maintain adds a CRLF entry and index line with code fences excluded", [
+        "maintain", "--task=unused", "--ta=first.1", "--ti=[[한글 | título]] longer than the index limit", "--bo=Body\nnext",
+    ], 0, changes=[log_rel, index_rel], state_changes=[record_rel])
+    first = record_path.read_bytes()
+    row = json.loads(first)
+    assert STAMP.fullmatch(row["at"]) and row["worktree"] == str(repo.resolve())
+    assert row["steps"] == {"index": "added", "log": "added", "rollover": "noop"}
+    assert set(row["outputs"]) == {log_rel, index_rel}
+    compare("maintain repeats with a fresh record and preserves log and index", task + ["--title=Ignored"], 0,
+            state_changes=[record_rel])
+    assert record_path.read_bytes().startswith(first)
+    assert log_path.read_bytes().count(task_marker) == 2
+
+    old_log = log_path.read_bytes()
+    write(wiki, "log.md", header + b"## 2026-01-02 Newer\r\n\r\n" + b"x" * 200 + b"\r\n\r\n"
+          + old_log.removeprefix(header))
+    write(wiki, "log_archive_99.md", archive_older)
+    settings(target=50)
+    assert b"rollover=log_archive_100.md" in compare("maintain rolls over without a lease and records the archive", task, 0,
+            changes=[log_rel, "docs/wiki/log_archive_100.md"], state_changes=[record_rel])
+    rollover_row = json.loads(record_path.read_bytes().splitlines()[-1])
+    assert set(rollover_row["outputs"]) == {log_rel, index_rel, "docs/wiki/log_archive_100.md"}
+    assert task_marker in (wiki / "log_archive_100.md").read_bytes()
+    compare("maintain finds a task in an archive and records its refreshed digest", task, 0, state_changes=[record_rel])
+    write(wiki, "log_archive_099.md", archive_older)
+    compare("maintain refuses duplicate archive numbers", task, 1)
+    (wiki / "log_archive_099.md").unlink()
+    write(state, record_rel, b"{\"torn\": true}")
+    compare("maintain refuses a torn JSONL record without rewriting history", task, 69)
+    (wiki / "log_archive_100.md").unlink()
+    (wiki / "log_archive_99.md").unlink()
+    (repo / index_rel).unlink()
+    (repo / config).unlink()
+    record_path.unlink()
+
     write(wiki, "log.md", marker)
     compare("log missing terminal newline and ISO week date", ["log", "  Unicode café  ", "--d=2026-W02", "--bo=alpha\r\nbeta\rgamma"], 0,
             changes=[log_rel])
@@ -395,6 +456,7 @@ def replay_log(folder, git, native, reference, base_env, base_reference_env):
     for point in ("journal-written", "validated", "archive-published", "phase-recorded", "log-replaced"):
         fields = interrupted(point)
         compare(f"pending journal at {point} blocks dry run", ["rollover"], 69)
+        compare(f"pending journal at {point} blocks task maintenance", ["maintain", "--task=blocked"], 69)
         changes = ([] if point == "log-replaced" else [log_rel]) + (["docs/wiki/log_archive_01.md"] if point in ("journal-written", "validated") else [])
         compare(f"replay rollover interrupted at {point}", ["recover"], 0, changes=changes, state_changes=journal_changes)
         assert log_path.read_bytes() == base64.b64decode(fields["replacement_log"])

@@ -461,7 +461,7 @@ impl WikiSession<'_> {
         content
             .serialize(&mut serde_json::Serializer::with_formatter(
                 &mut history_bytes,
-                ResolutionLine,
+                JsonLine,
             ))
             .expect("resolution contains JSON values");
         history_bytes.push(b'\n');
@@ -519,9 +519,9 @@ impl WikiSession<'_> {
     }
 }
 
-struct ResolutionLine;
+pub(super) struct JsonLine;
 
-impl serde_json::ser::Formatter for ResolutionLine {
+impl serde_json::ser::Formatter for JsonLine {
     fn begin_array_value<W: Write + ?Sized>(
         &mut self,
         writer: &mut W,
