@@ -54,7 +54,7 @@ pub(super) struct AdminStamp {
 }
 
 pub(super) struct Executable {
-    program: PathBuf,
+    pub(super) program: PathBuf,
     #[cfg(any(target_os = "macos", windows))]
     pub(super) path: OsString,
     project_dirs: [PathBuf; 2],
@@ -340,6 +340,25 @@ impl<'a> Git<'a> {
             timeout,
             env,
         )
+    }
+
+    pub(super) fn local_config(&self) -> Result<Vec<u8>, Error> {
+        let config = read(&self.gate.worktree.common, "config", CONFIG_LIMIT)?.unwrap_or_default();
+        self.parse_config(&config)
+    }
+
+    pub(super) fn symbolic_branch(&self) -> Result<Option<String>, Error> {
+        let admin = self.gate.worktree.admin()?;
+        let head = read(&admin, "HEAD", META_LIMIT)?.ok_or(Error::GitFailed)?;
+        Ok(line(&head)?
+            .strip_prefix("ref: refs/heads/")
+            .map(str::to_owned))
+    }
+
+    pub(super) fn worktree_head(&self, width: usize) -> Result<String, Error> {
+        let admin = self.gate.worktree.admin()?;
+        let record = read(&admin, "HEAD", META_LIMIT)?.ok_or(Error::GitFailed)?;
+        head(&self.gate.worktree.common, &record, width)
     }
 
     fn parse_config(&self, config: &[u8]) -> Result<Vec<u8>, Error> {

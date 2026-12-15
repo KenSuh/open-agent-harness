@@ -9,7 +9,7 @@ use super::super::wiki_mirror_content::git_blob_oid;
 use super::build_data::{Data, history};
 use super::{
     Budget, CONTENT_LIMIT, Ctx, DEADLINE, Error, Gate, Generator, MAX_PATH_BYTES, MAX_RECORDS,
-    check_path, git, lower_hex, read_settings, records, selected,
+    check_path, git, lower_hex, read_settings, records, selected, settings::Settings,
 };
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -68,20 +68,31 @@ pub fn snapshot(
     let (settings, _) = read_settings(&gate, generator, &mut budget)?;
     let git = git::Git::open(&gate, ctx.session.env())?;
     let reader = git::Committed::open(&git, rev)?;
+    build_snapshot(&gate, &reader, rev, &settings, budget, None)
+}
+
+pub(super) fn build_snapshot(
+    gate: &Gate<'_>,
+    reader: &git::Committed<'_>,
+    rev: &str,
+    settings: &Settings,
+    mut budget: Budget<'_>,
+    inputs: Option<&mut BTreeMap<String, String>>,
+) -> Result<RevisionMap, Error> {
     let head = reader.resolve(rev)?;
-    let raw_history = reader.history(&head, &settings)?;
-    let history = history(&raw_history, &head, &gate)?;
-    let tree = reader.tree(&head, &settings)?;
-    let (files, excluded_paths) = tree_files(&tree, head.len(), &gate)?;
+    let raw_history = reader.history(&head, settings)?;
+    let history = history(&raw_history, &head, gate)?;
+    let tree = reader.tree(&head, settings)?;
+    let (files, excluded_paths) = tree_files(&tree, head.len(), gate)?;
     let mut request = String::with_capacity(files.len() * (head.len() + 1));
     for oid in files.values() {
         gate.remaining()?;
         request.push_str(oid);
         request.push('\n');
     }
-    let blobs = reader.blobs(request.as_bytes(), &settings)?;
+    let blobs = reader.blobs(request.as_bytes(), settings)?;
     let mut batch = blobs.as_slice();
-    let mut data = Data::new(&settings)?;
+    let mut data = Data::new(settings)?;
     let format = if head.len() == 40 { "sha1" } else { "sha256" };
     for (&path, &oid) in &files {
         budget.visit(1)?;
@@ -104,17 +115,23 @@ pub fn snapshot(
     }
     drop(blobs);
     let data =
-        Value::Object(data.finish(&gate, &excluded_paths, history, None, &BTreeSet::new())?);
+        Value::Object(data.finish(gate, &excluded_paths, history, None, &BTreeSet::new())?);
     let sql_unparsed = data["db"]["unparsed"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     let warnings = warnings(&excluded_paths, &sql_unparsed);
+    if let Some(inputs) = inputs {
+        for (&path, &oid) in &files {
+            gate.remaining()?;
+            inputs.insert(path.to_owned(), format!("blob:{oid}"));
+        }
+    }
     let info = RevisionMapInfo {
         manifest: digest(&json!({ "head": head, "tool": settings.tool }))?,
         result: digest(&data)?,
         commit: head,
-        tool: settings.tool,
+        tool: settings.tool.clone(),
         action: "ephemeral",
         changed: files.len(),
         reason: "",

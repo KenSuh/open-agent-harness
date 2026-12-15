@@ -20,6 +20,7 @@ use super::wiki_source_rules::lower_hex;
 
 mod build_data;
 pub use build_data::build_data;
+pub mod default_branch;
 pub(crate) mod desktop;
 mod git;
 mod ledger;
