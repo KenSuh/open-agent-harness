@@ -29,6 +29,7 @@ pub mod bridge;
 pub mod ci;
 pub mod config;
 pub mod design_records;
+pub mod design_sources;
 pub mod dto;
 pub mod error;
 pub mod fsx;

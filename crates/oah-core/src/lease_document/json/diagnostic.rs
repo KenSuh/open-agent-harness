@@ -82,6 +82,21 @@ enum Expect {
 }
 
 pub(crate) fn core_decode_reason(text: &str) -> Option<String> {
+    decode_reason(text, false)
+}
+
+pub(crate) fn source_decode_reason(text: &str) -> Option<String> {
+    if text.starts_with('\u{feff}') {
+        return Some(located(
+            text,
+            0,
+            "Unexpected UTF-8 BOM (decode using utf-8-sig)",
+        ));
+    }
+    decode_reason(text, true)
+}
+
+fn decode_reason(text: &str, source: bool) -> Option<String> {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?").unwrap()
     });
@@ -135,6 +150,13 @@ pub(crate) fn core_decode_reason(text: &str) -> Option<String> {
                     }
                     _ => {
                         let tail = &text[at..];
+                        if source
+                            && let Some(literal) = ["NaN", "Infinity", "-Infinity"]
+                                .into_iter()
+                                .find(|lit| tail.starts_with(lit))
+                        {
+                            return Some(format!("{literal} is not a finite number"));
+                        }
                         if let Some(literal) = ["true", "false", "null"]
                             .into_iter()
                             .find(|lit| tail.starts_with(lit))
@@ -143,7 +165,15 @@ pub(crate) fn core_decode_reason(text: &str) -> Option<String> {
                         } else if let Some(number) = NUMBER.find(tail) {
                             let value = number.as_str();
                             let digits = value.trim_start_matches('-').len();
-                            if digits > 4300 && !value.contains(['.', 'e', 'E']) {
+                            if source {
+                                if !value.contains(['.', 'e', 'E']) {
+                                    if digits > 20 {
+                                        return Some("an integer is too long".into());
+                                    }
+                                } else if value.parse::<f64>().is_ok_and(|num| !num.is_finite()) {
+                                    return Some("a number is not finite".into());
+                                }
+                            } else if digits > 4300 && !value.contains(['.', 'e', 'E']) {
                                 return Some(format!(
                                     "Exceeds the limit (4300 digits) for integer string conversion: value has {digits} digits; use sys.set_int_max_str_digits() to increase the limit"
                                 ));
@@ -166,7 +196,11 @@ pub(crate) fn core_decode_reason(text: &str) -> Option<String> {
                     closers.pop();
                     if is_object && let Some(key) = objects.pop().expect("object closed").duplicate
                     {
-                        return Some(duplicate_key(&key));
+                        return Some(if source {
+                            "a key appears twice".into()
+                        } else {
+                            duplicate_key(&key)
+                        });
                     }
                     continue;
                 }

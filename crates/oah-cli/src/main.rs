@@ -39,6 +39,7 @@ fn cli() -> Command {
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
         .subcommand(cmd::skills::command())
+        .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
         .subcommand(cmd::wiki::command())
@@ -70,6 +71,9 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
+        return status;
+    }
+    if let Some(status) = cmd::sources::dispatch(&args[1..]) {
         return status;
     }
     if let Some(status) = cmd::graph::dispatch(&args[1..]) {

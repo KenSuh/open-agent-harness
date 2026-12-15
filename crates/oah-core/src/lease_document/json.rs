@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 mod diagnostic;
-pub(crate) use diagnostic::core_decode_reason;
+pub(crate) use diagnostic::{core_decode_reason, source_decode_reason};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Unreadable {

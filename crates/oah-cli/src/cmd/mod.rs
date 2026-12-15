@@ -20,6 +20,7 @@ pub mod renew;
 pub mod rules;
 pub mod sections;
 pub mod skills;
+pub mod sources;
 pub mod start;
 pub mod status;
 pub mod wiki;
