@@ -5,6 +5,7 @@ mod finish;
 #[cfg(test)]
 mod finish_tests;
 mod outputs;
+mod packet;
 mod public_read;
 mod public_status;
 mod start;
@@ -15,6 +16,7 @@ pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
 };
+pub use packet::{PacketDesignUpdate, rewrite_packet_design};
 pub use public_read::{DesignContext, DesignDiagnostic, read_design_context, read_design_revision};
 pub use public_status::read_design_status;
 pub(super) use start::{

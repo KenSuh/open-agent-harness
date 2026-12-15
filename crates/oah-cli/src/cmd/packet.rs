@@ -1,7 +1,10 @@
+use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use num_bigint::BigInt;
 use oah_core::Coded;
 use oah_core::design_records::{DesignReadError, WorktreeReader, resolve_project};
 use oah_core::intent::Status;
+use oah_core::lease_document::{PacketDesignUpdate, rewrite_packet_design};
 use oah_core::packet_check::{check_file, packet_path, task_of};
 use oah_core::packet_design::PacketDesign;
 use oah_core::paths::{Env, PathsErrorKind, canonical_folder, git_worktree_root};
@@ -11,9 +14,33 @@ use std::process::ExitCode;
 
 const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
+const GROUP_HELP: &str = "usage: oah packet [-h] <action> ...
+
+positional arguments:
+  <action>
+    new       scaffold a draft packet for a task, with its plan scored by
+              rules
+    check     check a packet's intent, sections, scope and gate ledger
+    design    rewrite a packet's ## Design section to a newer revision of its
+              design (the accepted one by default)
+
+options:
+  -h, --help  show this help message and exit
+";
+
+pub fn group_help(args: &[OsString]) -> Option<ExitCode> {
+    match args {
+        [packet, flag] if packet == "packet" && (flag == "--help" || flag == "-h") => (),
+        [help, packet] if help == "help" && packet == "packet" => (),
+        _ => return None,
+    }
+    print!("{}", GROUP_HELP.replace('\n', EOL));
+    Some(ExitCode::SUCCESS)
+}
+
 pub fn command() -> Command {
     Command::new("packet")
-        .about("Check a task packet (.oah/tasks/<task>/PACKET.md)")
+        .about("Create or check a task packet (.oah/tasks/<task>/PACKET.md)")
         .disable_help_subcommand(true)
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -46,10 +73,31 @@ pub fn command() -> Command {
                         .required(true),
                 ),
         )
+        .subcommand(
+            Command::new("design")
+                .about("Rewrite a packet's Design section to a newer revision of its design")
+                .infer_long_args(true)
+                .args_override_self(true)
+                .arg(Arg::new("task").value_name("task").required(true))
+                .arg(
+                    Arg::new("design")
+                        .long("design")
+                        .value_name("PROJECT/DESIGN")
+                        .help("Link a packet that has no ## Design section yet"),
+                )
+                .arg(
+                    Arg::new("revision")
+                        .long("revision")
+                        .value_name("N")
+                        .allow_negative_numbers(true)
+                        .value_parser(ValueParser::new(super::design::parse_revision))
+                        .help("The revision to name (default: the accepted one)"),
+                ),
+        )
 }
 
 pub fn run(matches: &ArgMatches) -> ExitCode {
-    let Some(("check", args)) = matches.subcommand() else {
+    let Some((action, args)) = matches.subcommand() else {
         return ExitCode::from(super::USAGE);
     };
     let env = match Env::from_process() {
@@ -59,6 +107,61 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             return ExitCode::from(super::ENVIRONMENT);
         }
     };
+    if action == "design" {
+        return design(&env, args);
+    }
+    check(&env, args)
+}
+
+fn design(env: &Env, args: &ArgMatches) -> ExitCode {
+    let task = args.get_one::<String>("task").expect("required task");
+    let result = rewrite_packet_design(
+        env,
+        task,
+        args.get_one::<String>("design").map(String::as_str),
+        args.get_one::<BigInt>("revision"),
+    );
+    match result {
+        Ok(PacketDesignUpdate::Unchanged(found)) => {
+            print!(
+                "OAH_DESIGN_UNCHANGED {}: the packet already names it{EOL}",
+                found.line()
+            );
+        }
+        Ok(PacketDesignUpdate::Rewritten {
+            source,
+            previous,
+            found,
+            accepted,
+        }) => {
+            let before = previous.map_or_else(|| "no design".to_owned(), |design| design.line());
+            let line = found.line();
+            let note = if accepted {
+                "accepted".to_owned()
+            } else {
+                format!(
+                    "draft: oah start waits until revision {} is accepted",
+                    found.revision
+                )
+            };
+            print!("OAH_DESIGN_PACKET_REWRITTEN {source}: {before} -> {line}{EOL}");
+            print!("OAH_DESIGN_LINKED {line} ({note}){EOL}");
+            print!(
+                "Next: if the requirements changed, update the intent, raise its Revision and accept it; commit; then run \
+                 oah start --task {task} --agent <you> --packet {source} (a rebind: earlier reviews and gate \
+                 evidence stop counting). If nothing in the task changes, a carry keeps that evidence instead: restore \
+                 the packet with git checkout -- {source} and run oah design carry {task}.{EOL}"
+            );
+        }
+        Err(error) => {
+            eprint!("{error}{EOL}");
+            return ExitCode::from(error.exit_code());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn check(env: &Env, args: &ArgMatches) -> ExitCode {
     let mut task = args.get_one::<String>("task").map(String::as_str);
     let file = args
         .get_one::<OsString>("file")
@@ -69,7 +172,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         .and_then(Path::parent)
         .filter(|parent| parent.is_dir())
         .unwrap_or_else(|| env.cwd());
-    let root = match git_worktree_root(&env, folder) {
+    let root = match git_worktree_root(env, folder) {
         Ok(root) => root,
         Err(error) if error.kind() == PathsErrorKind::GitMissing && file.is_some() => None,
         Err(error) => {
@@ -114,7 +217,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         print!("{} {problem}{EOL}", problem.level);
     }
     if let (Some(binding), Some(root)) = (&result.design, root.as_deref()) {
-        print_design(&env, root, binding);
+        print_design(env, root, binding);
     }
     let shown = display_path(&path, root.as_deref());
     let errors = result.problems.iter().filter(|p| p.level == "error");

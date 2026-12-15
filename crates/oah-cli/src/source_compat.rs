@@ -43,7 +43,10 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                         || arg == "check"
                         || arg == "preflight"
                 }))
-            || (command == "packet" && args.next().is_some_and(|action| action == "check")))
+            || (command == "packet"
+                && args
+                    .next()
+                    .is_some_and(|action| action == "check" || action == "design")))
     {
         return None;
     }

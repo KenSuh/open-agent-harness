@@ -60,7 +60,7 @@ fn native_help_and_usage() {
 }
 
 #[test]
-fn only_check_bypasses_the_configured_source_cli() {
+fn check_design_and_group_help_bypass_the_configured_source_cli() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let native = oah(root, &["packet", "check", "--file", "absent.md"], true);
@@ -70,11 +70,26 @@ fn only_check_bypasses_the_configured_source_cli() {
     assert!(stdout.contains("error OAH_INTENT_SOURCE_MISSING:"));
     assert!(stdout.contains("OAH_PACKET_INVALID"));
 
-    for action in ["new", "design"] {
-        let delegated = oah(root, &["packet", action, "--help"], true);
-        assert_eq!(delegated.status.code(), Some(69));
-        assert!(delegated.stdout.is_empty());
-        assert!(delegated.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    for args in [
+        &["packet", "--help"][..],
+        &["packet", "-h"],
+        &["help", "packet"],
+    ] {
+        let native = oah(root, args, true);
+        assert!(native.status.success(), "{args:?}");
+        assert!(native.stderr.is_empty());
+        let stdout = String::from_utf8(native.stdout).unwrap();
+        for action in ["new", "check", "design"] {
+            assert!(stdout.contains(action), "{stdout}");
+        }
     }
+    let native = oah(root, &["packet", "design", "--help"], true);
+    assert!(native.status.success());
+    assert!(native.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&native.stdout).contains("--design <PROJECT/DESIGN>"));
+    let delegated = oah(root, &["packet", "new", "--help"], true);
+    assert_eq!(delegated.status.code(), Some(69));
+    assert!(delegated.stdout.is_empty());
+    assert!(delegated.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
     assert!(!root.join("unused state").exists());
 }

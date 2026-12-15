@@ -34,6 +34,21 @@ fn prepare_note(
     agent: &str,
     message: &str,
 ) -> Result<transaction::Publication, LeaseLogError> {
+    let state = unchanged_state(document)?;
+    let transaction_id = mutation::transaction_id()?;
+    let event = Map::from_iter([
+        ("ts".into(), mutation::timestamp(SystemTime::now())?.into()),
+        ("event".into(), "note".into()),
+        ("task".into(), task.into()),
+        ("agent".into(), agent.into()),
+        ("lease_id".into(), Value::Null),
+        ("message".into(), message.into()),
+        ("transaction_id".into(), transaction_id.into()),
+    ]);
+    Ok(transaction::Publication { state, event })
+}
+
+pub(super) fn unchanged_state(document: LeaseDocumentV1<'_>) -> Result<Vec<u8>, LeaseLogError> {
     mutation::check_design_preservation(&document)?;
     let raw = document.raw.unwrap_or_default();
     let mut state = b"{\n  \"leases\": [".to_vec();
@@ -46,15 +61,5 @@ fn prepare_note(
     }
     state.extend_from_slice(b"],\n  \"version\": 1\n}\n");
     mutation::check_state_size(state.len())?;
-    let transaction_id = mutation::transaction_id()?;
-    let event = Map::from_iter([
-        ("ts".into(), mutation::timestamp(SystemTime::now())?.into()),
-        ("event".into(), "note".into()),
-        ("task".into(), task.into()),
-        ("agent".into(), agent.into()),
-        ("lease_id".into(), Value::Null),
-        ("message".into(), message.into()),
-        ("transaction_id".into(), transaction_id.into()),
-    ]);
-    Ok(transaction::Publication { state, event })
+    Ok(state)
 }

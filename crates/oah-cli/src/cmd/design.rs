@@ -130,7 +130,7 @@ pub fn command() -> Command {
         )
 }
 
-fn parse_revision(value: &str) -> Result<BigInt, String> {
+pub(super) fn parse_revision(value: &str) -> Result<BigInt, String> {
     static INTEGER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[+-]?\d(?:_?\d)*$").expect("integer argument"));
     let digits = value.trim();
