@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 mod build_data;
 #[path = "impact_map_manifest/compatibility.rs"]
 mod compatibility;
+#[path = "impact_map_manifest/revision.rs"]
+mod revision;
 
 const LEGACY: Generator = Generator::Oah1_7_14;
 const PIN: &str = "a02ace8a61a86562eced2d32a093739584f47150";

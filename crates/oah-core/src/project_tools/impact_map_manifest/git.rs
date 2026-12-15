@@ -15,6 +15,8 @@ use crate::proc::{
 use super::super::runner::path_outside;
 use super::{Error, Gate, input_error, lower_hex, names, records};
 
+mod committed;
+pub(super) use committed::Committed;
 mod objects;
 mod system;
 mod user;
@@ -184,22 +186,13 @@ impl<'a> Git<'a> {
 
         // Only fixed settings and held input bytes enter the private admin dir.
         // A live repository config could add a clean/process filter after probing it.
-        let temp = tempfile::Builder::new()
-            .prefix("git-")
-            .tempdir_in(&self.scratch)
-            .map_err(|_| Error::Io)?;
+        let temp = self.private_repo(
+            profile.width,
+            format!("{head}\n").as_bytes(),
+            shallow.as_deref(),
+        )?;
         let dir = temp.path();
-        fs::create_dir(dir.join("objects")).map_err(|_| Error::Io)?;
-        fs::create_dir(dir.join("refs")).map_err(|_| Error::Io)?;
         fs::create_dir(dir.join("info")).map_err(|_| Error::Io)?;
-        put(dir, "HEAD", Some(format!("{head}\n").as_bytes()))?;
-        let config_text = if profile.width == 40 {
-            format!("{CONFIG}0\n")
-        } else {
-            format!("{CONFIG}1\n[extensions]\nobjectFormat=sha256\n")
-        };
-        put(dir, "config", Some(config_text.as_bytes()))?;
-        put(dir, "shallow", shallow.as_deref())?;
         if let Some((bytes, modified)) = &index {
             let path = dir.join("index");
             fs::write(&path, bytes).map_err(|_| Error::Io)?;
@@ -215,16 +208,14 @@ impl<'a> Git<'a> {
         put(dir, "user-ignore", profile.ignore.as_deref())?;
         let objects = common.folder("objects").map_err(input_error)?;
         self.check_objects(&objects)?;
-        let object_env = [(
-            "GIT_OBJECT_DIRECTORY".into(),
-            self.gate
-                .worktree
-                .common_path
-                .join("objects")
-                .into_os_string(),
-        )];
+        let object_env = self.object_env();
         self.verify_commit(&head, dir, timeout, &object_env)?;
-        let prefix = self.prefix(dir, &profile);
+        let prefix = self.prefix(
+            dir,
+            &self.gate.worktree.root,
+            &profile.flags,
+            profile.ignore.is_some(),
+        );
         let listing = self.repo_command(&prefix, &["ls-files", "-s", "-z"], timeout, &[])?;
         self.check_objects(&objects)?;
         let status = self.repo_command(
@@ -242,21 +233,7 @@ impl<'a> Git<'a> {
         )?;
         self.check_objects(&objects)?;
         let history = if let Some(limit) = history_limit {
-            let output = self.repo_command(
-                &prefix,
-                &[
-                    "log",
-                    "--no-renames",
-                    "--name-only",
-                    "-z",
-                    "--format=%x00%H",
-                    &format!("-n{limit}"),
-                    &head,
-                    "--",
-                ],
-                timeout,
-                &object_env,
-            )?;
+            let output = self.history(&prefix, &head, limit, timeout, &object_env)?;
             self.check_objects(&objects)?;
             output
         } else {
@@ -300,6 +277,69 @@ impl<'a> Git<'a> {
                 index_modified: index.map(|(_, modified)| modified),
             },
         })
+    }
+
+    fn private_repo(
+        &self,
+        width: usize,
+        head: &[u8],
+        shallow: Option<&[u8]>,
+    ) -> Result<tempfile::TempDir, Error> {
+        let temp = tempfile::Builder::new()
+            .prefix("git-")
+            .tempdir_in(&self.scratch)
+            .map_err(|_| Error::Io)?;
+        let dir = temp.path();
+        fs::create_dir(dir.join("objects")).map_err(|_| Error::Io)?;
+        fs::create_dir(dir.join("refs")).map_err(|_| Error::Io)?;
+        let config = if width == 40 {
+            format!("{CONFIG}0\n")
+        } else {
+            format!("{CONFIG}1\n[extensions]\nobjectFormat=sha256\n")
+        };
+        put(dir, "HEAD", Some(head))?;
+        put(dir, "config", Some(config.as_bytes()))?;
+        put(dir, "shallow", shallow)?;
+        Ok(temp)
+    }
+
+    fn object_env(&self) -> [(OsString, OsString); 1] {
+        [(
+            "GIT_OBJECT_DIRECTORY".into(),
+            self.gate
+                .worktree
+                .common_path
+                .join("objects")
+                .into_os_string(),
+        )]
+    }
+
+    fn history(
+        &self,
+        prefix: &[OsString],
+        head: &str,
+        limit: usize,
+        timeout: Duration,
+        env: &[(OsString, OsString)],
+    ) -> Result<Vec<u8>, Error> {
+        if limit > MAX_HISTORY {
+            return Err(Error::Limit);
+        }
+        self.repo_command(
+            prefix,
+            &[
+                "log",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                "--format=%x00%H",
+                &format!("-n{limit}"),
+                head,
+                "--",
+            ],
+            timeout,
+            env,
+        )
     }
 
     fn parse_config(&self, config: &[u8]) -> Result<Vec<u8>, Error> {
@@ -370,7 +410,7 @@ impl<'a> Git<'a> {
         Ok(())
     }
 
-    fn prefix(&self, dir: &Path, profile: &Profile) -> Vec<OsString> {
+    fn prefix(&self, dir: &Path, worktree: &Path, flags: &[String], ignore: bool) -> Vec<OsString> {
         let mut args = ["--no-pager", "--no-optional-locks", "--literal-pathspecs"]
             .map(OsString::from)
             .to_vec();
@@ -386,11 +426,11 @@ impl<'a> Git<'a> {
             "submodule.recurse=false",
         ]
         .into_iter()
-        .chain(profile.flags.iter().map(String::as_str))
+        .chain(flags.iter().map(String::as_str))
         {
             args.extend(["-c".into(), flag.into()]);
         }
-        if profile.ignore.is_some() {
+        if ignore {
             let mut flag = OsString::from("core.excludesFile=");
             flag.push(dir.join("user-ignore"));
             args.extend(["-c".into(), flag]);
@@ -399,7 +439,7 @@ impl<'a> Git<'a> {
             "--git-dir".into(),
             dir.as_os_str().to_owned(),
             "--work-tree".into(),
-            self.gate.worktree.root.as_os_str().to_owned(),
+            worktree.as_os_str().to_owned(),
         ]);
         args
     }
@@ -451,6 +491,22 @@ impl<'a> Git<'a> {
         timeout: Duration,
         stdout_limit: usize,
     ) -> Result<Vec<u8>, Error> {
+        let output = self.run_output(args, extra_env, stdin, timeout, stdout_limit)?;
+        if output.status.success() && output.stderr.is_empty() {
+            Ok(output.stdout)
+        } else {
+            Err(Error::GitFailed)
+        }
+    }
+
+    fn run_output(
+        &self,
+        args: &[OsString],
+        extra_env: &[(OsString, OsString)],
+        stdin: &[u8],
+        timeout: Duration,
+        stdout_limit: usize,
+    ) -> Result<Output, Error> {
         self.gate.check()?;
         let env = self
             .env
@@ -459,11 +515,7 @@ impl<'a> Git<'a> {
             .cloned()
             .collect::<Vec<_>>();
         let args = args.iter().map(OsString::as_os_str).collect::<Vec<_>>();
-        let Output {
-            status,
-            stdout,
-            stderr,
-        } = run_tree_input(
+        let output = run_tree_input(
             &TreeRun {
                 program: &self.program,
                 args: &args,
@@ -485,11 +537,7 @@ impl<'a> Git<'a> {
             TreeError::Cancelled => Error::Cancelled,
         })?;
         self.gate.check()?;
-        if status.success() && stderr.is_empty() {
-            Ok(stdout)
-        } else {
-            Err(Error::GitFailed)
-        }
+        Ok(output)
     }
 }
 
