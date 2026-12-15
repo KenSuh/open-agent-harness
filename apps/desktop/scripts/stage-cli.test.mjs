@@ -1,50 +1,16 @@
-// stage-cli 테스트: 실제로 빌드된 oah CLI 와 프로젝트 도구 실행기를 임시 폴더에 놓아 보고, 잘못된 후보나 고정되지 않은 빌더는 남지 않는지 본다.
-//
-// Run: OAH_STAGE_TEST_CLI=<built oah binary> [OAH_STAGE_TEST_PROJECT_TOOLS=<built oah-project-tools binary>]
-//      node --test apps/desktop/scripts/
-// The staging tests need an oah CLI that was really built from this workspace; without OAH_STAGE_TEST_CLI they
-// are reported as skipped, never as passed. The same holds for the project-tools runner and
-// OAH_STAGE_TEST_PROJECT_TOOLS, and for the pinned builder: its test runs only where findPython() finds Python 3.11
-// with the pinned PyInstaller (OAH_PROJECT_TOOLS_PYTHON or the usual interpreter names).
-
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import {
-  DESKTOP_DIR,
-  PROJECT_TOOLS,
-  PROJECT_TOOLS_PYTHON,
-  StageError,
-  buildProjectTools,
-  checkBuilder,
-  findPython,
-  hostTriple,
-  parseArgs,
-  pinnedPyInstaller,
-  projectToolsName,
-  sidecarName,
-  stage,
-  workspaceVersion,
-} from "./stage-cli.mjs";
+import { DESKTOP_DIR, StageError, hostTriple, parseArgs, sidecarName, stage, workspaceVersion } from "./stage-cli.mjs";
 
-const REAL_CLI = process.env.OAH_STAGE_TEST_CLI;
-const NO_CLI = "OAH_STAGE_TEST_CLI is not set to a built oah binary";
-const REAL_TOOLS = process.env.OAH_STAGE_TEST_PROJECT_TOOLS;
-const NO_TOOLS = "OAH_STAGE_TEST_PROJECT_TOOLS is not set to a built oah-project-tools binary";
-const NO_BUILDER = "no Python 3.11 with the pinned PyInstaller is installed here";
-
-function pinnedBuilder() {
-  try {
-    return findPython();
-  } catch (error) {
-    if (error instanceof StageError) return null;
-    throw error;
-  }
-}
-const BUILDER = pinnedBuilder();
+const stageCommand = fileURLToPath(new URL("./stage-cli.mjs", import.meta.url));
+const cli = process.env.OAH_STAGE_TEST_CLI;
+const realCli = { skip: !cli && "OAH_STAGE_TEST_CLI is not set to a built oah binary" };
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "oah-stage-test-"));
@@ -52,38 +18,26 @@ function tempDir(t) {
   return dir;
 }
 
-test("sidecar names follow Tauri's externalBin rule", () => {
+test("sidecar names follow Tauri's target naming rule", () => {
   assert.equal(sidecarName("aarch64-apple-darwin"), "oah-aarch64-apple-darwin");
   assert.equal(sidecarName("x86_64-unknown-linux-gnu"), "oah-x86_64-unknown-linux-gnu");
   assert.equal(sidecarName("x86_64-pc-windows-msvc"), "oah-x86_64-pc-windows-msvc.exe");
-  assert.equal(sidecarName("aarch64-apple-darwin", PROJECT_TOOLS), "oah-project-tools-aarch64-apple-darwin");
-  assert.equal(sidecarName("x86_64-pc-windows-msvc", PROJECT_TOOLS), "oah-project-tools-x86_64-pc-windows-msvc.exe");
 });
 
-test("the runner is an externalBin everywhere but on macOS, where the bundle places one fixed file", () => {
-  assert.equal(projectToolsName("x86_64-pc-windows-msvc"), "oah-project-tools-x86_64-pc-windows-msvc.exe");
-  assert.equal(projectToolsName("x86_64-unknown-linux-gnu"), "oah-project-tools-x86_64-unknown-linux-gnu");
-  assert.equal(projectToolsName("aarch64-apple-darwin"), "oah-project-tools-macos");
-  assert.equal(projectToolsName("x86_64-apple-darwin"), "oah-project-tools-macos");
-  const read = (name) => JSON.parse(readFileSync(join(DESKTOP_DIR, "src-tauri", name), "utf8")).bundle;
-  assert.deepEqual(read("tauri.conf.json").externalBin, ["binaries/oah", `binaries/${PROJECT_TOOLS}`]);
-  const mac = read("tauri.macos.conf.json");
-  assert.deepEqual(mac.externalBin, ["binaries/oah"], "the bundler would sign it with the hardened runtime");
-  assert.deepEqual(mac.macOS.files, { [`MacOS/${PROJECT_TOOLS}`]: `binaries/${projectToolsName("aarch64-apple-darwin")}` });
+test("Tauri packages only the native CLI sidecar", () => {
+  const tauri = join(DESKTOP_DIR, "src-tauri");
+  const config = JSON.parse(readFileSync(join(tauri, "tauri.conf.json"), "utf8"));
+  assert.deepEqual(config.bundle.externalBin, ["binaries/oah"]);
+  assert.equal(config.bundle.resources, undefined);
+  assert.equal(existsSync(join(tauri, "tauri.macos.conf.json")), false);
+  assert.equal(existsSync(join(tauri, "tauri.windows.conf.json")), false);
 });
 
-test("options are parsed strictly", () => {
-  assert.deepEqual(parseArgs(["--cli", "a", "--target", "t", "--out", "o"]), {
-    cli: "a",
-    projectTools: null,
-    python: null,
-    target: "t",
-    out: "o",
-  });
-  const tools = parseArgs(["--project-tools", "p", "--python", "y"]);
-  assert.deepEqual([tools.projectTools, tools.python, tools.cli], ["p", "y", null]);
-  assert.throws(() => parseArgs(["--project-tools"]), StageError);
-  assert.throws(() => parseArgs(["--bogus"]), StageError);
+test("options are parsed strictly and the former builder options are rejected", () => {
+  assert.deepEqual(parseArgs(["--cli", "a", "--target", "t", "--out", "o"]), { cli: "a", target: "t", out: "o" });
+  for (const name of ["--python", "--project-tools", "--bogus"]) {
+    assert.throws(() => parseArgs([name, "value"]), /unknown option/);
+  }
   assert.throws(() => parseArgs(["--cli"]), StageError);
   assert.throws(() => parseArgs(["--cli", "--out", "o"]), StageError);
 });
@@ -97,36 +51,58 @@ test("the workspace version is read from the root manifest", (t) => {
   assert.throws(() => workspaceVersion(manifest), StageError);
 });
 
-test("the real CLI is staged under the host sidecar name and prints the workspace version", { skip: !REAL_CLI && NO_CLI }, (t) => {
+test("the native staging command only needs rustc and the built CLI", realCli, (t) => {
   const out = tempDir(t);
-  const host = hostTriple();
-  const result = stage({ source: REAL_CLI, triple: host, host, out, expectedVersion: workspaceVersion() });
-  assert.equal(result.path, join(out, sidecarName(host)));
-  assert.equal(result.version, `oah ${workspaceVersion()}`);
-  if (process.platform !== "win32") {
-    assert.equal(statSync(result.path).mode & 0o777, 0o755);
+  const sysroot = execFileSync("rustc", ["--print", "sysroot"], { encoding: "utf8" }).trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^path$/i.test(name)));
+  env.PATH = join(sysroot, "bin");
+  env.OAH_PROJECT_TOOLS_PYTHON = join(out, "missing-python");
+  env.OAH_PROJECT_TOOLS_BIN = join(out, "missing-runner");
+  delete env.TAURI_ENV_TARGET_TRIPLE;
+  for (const python of ["python", "python3", "python3.11"]) {
+    assert.equal(spawnSync(python, ["--version"], { env, cwd: out }).error?.code, "ENOENT");
   }
-  assert.deepEqual(readdirSync(out), [sidecarName(host)], "no temporary file is left");
-});
-
-test("staging the real CLI again replaces the file and still checks it", { skip: !REAL_CLI && NO_CLI }, (t) => {
-  const out = tempDir(t);
   const host = hostTriple();
-  const args = { source: REAL_CLI, triple: host, host, out, expectedVersion: workspaceVersion() };
-  stage(args);
-  const again = stage(args);
-  assert.equal(again.version, `oah ${workspaceVersion()}`);
+  const dest = join(out, sidecarName(host));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const stdout = execFileSync(process.execPath, [stageCommand, "--cli", cli, "--out", out], { env, encoding: "utf8" });
+    assert.ok(stdout.includes(`(checked: oah ${workspaceVersion()})`));
+  }
   assert.deepEqual(readdirSync(out), [sidecarName(host)]);
+  assert.deepEqual(readFileSync(dest), readFileSync(cli));
+  if (process.platform !== "win32") assert.equal(statSync(dest).mode & 0o777, 0o755);
+  assert.throws(
+    () => stage({ source: cli, triple: host, host, out, expectedVersion: "999.0.0" }),
+    /did not print "oah 999\.0\.0"/,
+  );
+  assert.deepEqual(readdirSync(out), [sidecarName(host)]);
+  assert.deepEqual(readFileSync(dest), readFileSync(cli), "a refused candidate leaves the existing CLI in place");
 });
 
-test("a CLI that prints another version is refused and nothing is staged", { skip: !REAL_CLI && NO_CLI }, (t) => {
-  const out = tempDir(t);
+test("a wrong version and a wrong executable name are refused", { skip: process.platform === "win32" }, (t) => {
+  const root = tempDir(t);
+  const source = join(root, "candidate");
+  const out = join(root, "stage");
   const host = hostTriple();
-  assert.throws(
-    () => stage({ source: REAL_CLI, triple: host, host, out, expectedVersion: "999.0.0" }),
-    (error) => error instanceof StageError && /did not print "oah 999\.0\.0"/.test(error.message),
-  );
-  assert.deepEqual(readdirSync(out), []);
+  for (const report of ["oah 999.0.0", `wrong-app ${workspaceVersion()}`]) {
+    writeFileSync(source, `#!/bin/sh\nprintf '%s\\n' '${report}'\n`);
+    assert.throws(() => stage({ source, triple: host, host, out, expectedVersion: workspaceVersion() }),
+      (error) => error instanceof StageError && error.message.includes(`printed "${report}"`));
+    assert.deepEqual(readdirSync(out), []);
+  }
+});
+
+test("the command refuses stale runners before staging any CLI", (t) => {
+  const out = tempDir(t);
+  for (const name of ["oah-project-tools-macos", "OAH-Project-Tools-x86_64-pc-windows-msvc.exe"]) {
+    const stale = join(out, name);
+    writeFileSync(stale, "old file");
+    const result = spawnSync(process.execPath, [stageCommand, "--cli", join(out, "absent"), "--out", out], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /package contains the legacy packaged runner/);
+    assert.deepEqual(readdirSync(out), [name]);
+    rmSync(stale);
+  }
 });
 
 test("a missing built CLI is refused and nothing is staged", (t) => {
@@ -134,86 +110,19 @@ test("a missing built CLI is refused and nothing is staged", (t) => {
   const host = hostTriple();
   assert.throws(
     () => stage({ source: join(out, "absent"), triple: host, host, out, expectedVersion: "0.0.0" }),
-    (error) => error instanceof StageError && /does not exist/.test(error.message),
-  );
-  assert.equal(existsSync(join(out, sidecarName(host))), false);
-});
-
-test("a cross target is staged without running it", { skip: !REAL_CLI && NO_CLI }, (t) => {
-  const out = tempDir(t);
-  const host = hostTriple();
-  const other = host.includes("windows") ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
-  const result = stage({ source: REAL_CLI, triple: other, host, out, expectedVersion: "999.0.0" });
-  assert.equal(result.version, null);
-  assert.deepEqual(readdirSync(out), [sidecarName(other)]);
-});
-
-test("the PyInstaller pin is read from the hash-locked requirements", (t) => {
-  assert.match(pinnedPyInstaller(), /^\d+\.\d+(\.\d+)*$/);
-  const file = join(tempDir(t), "requirements.txt");
-  const hash = "    --hash=sha256:0000000000000000000000000000000000000000000000000000000000000000\n";
-  writeFileSync(
-    file,
-    `altgraph==0.17.5 \\\n${hash}pyinstaller-hooks-contrib==2026.1 \\\n${hash}pyinstaller==6.1.2 \\\n${hash}`,
-  );
-  assert.equal(pinnedPyInstaller(file), "6.1.2");
-  writeFileSync(file, "pyinstaller-hooks-contrib==2026.1\npyinstaller>=6\n");
-  assert.throws(() => pinnedPyInstaller(file), StageError);
-});
-
-test("an interpreter that is not the pinned builder is refused", (t) => {
-  const absent = join(tempDir(t), "no-python");
-  assert.throws(() => checkBuilder(absent), StageError);
-  assert.throws(() => checkBuilder(process.execPath), StageError, "node is not Python with PyInstaller");
-  assert.throws(() => findPython(absent), StageError);
-});
-
-test("the pinned builder is accepted and any other pin is refused", { skip: !BUILDER && NO_BUILDER }, () => {
-  const pinned = `${PROJECT_TOOLS_PYTHON} ${pinnedPyInstaller()}`;
-  assert.equal(checkBuilder(BUILDER, pinned), BUILDER);
-  for (const other of [`${PROJECT_TOOLS_PYTHON} 0.0.0`, `3.10 ${pinnedPyInstaller()}`]) {
-    assert.throws(
-      () => checkBuilder(BUILDER, other),
-      (error) => error instanceof StageError && error.message.includes(`(${pinned})`),
-    );
-    assert.throws(() => findPython(BUILDER, other), StageError);
-  }
-});
-
-test("the project-tools runner is not built for another platform", () => {
-  const host = hostTriple();
-  const other = host.includes("windows") ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
-  assert.throws(
-    () => buildProjectTools({ python: join("absent", "python"), triple: other, host }),
-    (error) => error instanceof StageError && /--project-tools/.test(error.message),
-  );
-});
-
-test("the CLI is refused under the project-tools name and nothing is staged", { skip: !REAL_CLI && NO_CLI }, (t) => {
-  const out = tempDir(t);
-  const host = hostTriple();
-  const expectedVersion = workspaceVersion();
-  assert.throws(
-    () => stage({ source: REAL_CLI, triple: host, host, out, expectedVersion, name: PROJECT_TOOLS }),
-    (error) => error instanceof StageError && error.message.includes(`did not print "${PROJECT_TOOLS} ${expectedVersion}"`),
+    /does not exist/,
   );
   assert.deepEqual(readdirSync(out), []);
 });
 
-test("the real runner is staged under its sidecar name and prints the workspace version", { skip: !REAL_TOOLS && NO_TOOLS }, (t) => {
-  const out = tempDir(t);
+test("a cross target is staged without running it", (t) => {
+  const root = tempDir(t);
+  const source = join(root, "foreign");
+  const out = join(root, "stage");
   const host = hostTriple();
-  const fileName = projectToolsName(host);
-  const args = { source: REAL_TOOLS, triple: host, host, out, expectedVersion: workspaceVersion(), name: PROJECT_TOOLS, fileName };
-  const result = stage(args);
-  assert.equal(result.path, join(out, fileName));
-  assert.equal(result.version, `${PROJECT_TOOLS} ${workspaceVersion()}`);
-  assert.equal(stage(args).version, result.version, "staging again replaces the file and still checks it");
-  assert.deepEqual(readdirSync(out), [fileName], "no temporary file is left");
-  assert.throws(
-    () => stage({ ...args, expectedVersion: "999.0.0" }),
-    (error) => error instanceof StageError && /did not print "oah-project-tools 999\.0\.0"/.test(error.message),
-  );
-  assert.throws(() => stage({ ...args, name: "oah" }), StageError, "the runner is refused under the CLI's name");
-  assert.deepEqual(readdirSync(out), [fileName], "a refused candidate replaces nothing");
+  const other = host.includes("windows") ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
+  writeFileSync(source, "foreign architecture");
+  const result = stage({ source, triple: other, host, out, expectedVersion: "999.0.0" });
+  assert.equal(result.version, null);
+  assert.deepEqual(readdirSync(out), [sidecarName(other)]);
 });

@@ -23,7 +23,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { PROJECT_TOOLS, workspaceVersion } from "./stage-cli.mjs";
+import { assertNativeAppPackage, nativeAppLayout } from "./native-package.mjs";
+import { workspaceVersion } from "./stage-cli.mjs";
+
+export { nativeAppLayout } from "./native-package.mjs";
 
 const SECOND_START_SETTLE_MS = 10_000;
 
@@ -134,34 +137,6 @@ export async function smoke({ app, timeout }) {
   } finally {
     rmSync(oahHome, { recursive: true, force: true });
   }
-}
-
-function isMacExecutable(file) {
-  const macos = dirname(file);
-  const contents = dirname(macos);
-  return basename(file) === "oah-desktop" && basename(macos) === "MacOS"
-    && basename(contents) === "Contents" && basename(dirname(contents)).endsWith(".app");
-}
-
-export function nativeAppLayout(input, platform) {
-  let app = resolve(input);
-  if (platform === "darwin" && basename(app).endsWith(".app")) {
-    app = join(app, "Contents", "MacOS", "oah-desktop");
-  }
-  const windows = platform === "win32";
-  const valid = windows ? (file) => basename(file) === "oah-desktop.exe" : isMacExecutable;
-  const expected = windows ? "oah-desktop.exe" : "<app>.app/Contents/MacOS/oah-desktop";
-  if (!valid(app) || !lstatSync(app, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`expected a regular Desktop executable at ${expected}: ${app}`);
-  }
-  app = realpathSync(app);
-  if (!valid(app)) throw new Error(`Desktop executable resolves outside the ${expected} layout: ${app}`);
-  const suffix = windows ? ".exe" : "";
-  return {
-    app,
-    bundled_cli: join(dirname(app), `oah${suffix}`),
-    legacy_runner: join(dirname(app), `${PROJECT_TOOLS}${suffix}`),
-  };
 }
 
 function fileSnapshot(file) {
@@ -290,6 +265,7 @@ export async function nativeReleaseSmoke(
     if (summary.candidate.legacy_runner_present) {
       throw new Error(`candidate contains the legacy packaged runner: ${summary.candidate.legacy_runner}`);
     }
+    assertNativeAppPackage(summary.candidate, process.platform);
     const previous = previousApp ? releaseApp(previousApp) : null;
     if (previous) {
       summary.previous = previous;

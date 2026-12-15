@@ -14,8 +14,14 @@ if ((Split-Path -Leaf $Installer) -cnotmatch $expectedName) {
     throw 'Expected an OAH x64 NSIS installer.'
 }
 
+$app = Join-Path $InstalledFolder 'oah-desktop.exe'
+node (Join-Path $PSScriptRoot 'native-package.mjs') $app
+if ($LASTEXITCODE -ne 0) {
+    throw 'The installed app failed the native package check.'
+}
+
 $files = @($Installer)
-foreach ($name in @('oah-desktop.exe', 'oah.exe', 'oah-project-tools.exe')) {
+foreach ($name in @('oah-desktop.exe', 'oah.exe')) {
     $files += Join-Path $InstalledFolder $name
 }
 foreach ($file in $files) {
@@ -35,6 +41,7 @@ $receipt = [ordered]@{
     installer = Split-Path -Leaf $Installer
     sha256 = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
     certificate_thumbprint = $CertificateThumbprint
+    native_only = $true
     verified = @($files | ForEach-Object { Split-Path -Leaf $_ })
 }
 $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path (Split-Path -Parent $Installer) 'windows-signing.json') -Encoding UTF8
