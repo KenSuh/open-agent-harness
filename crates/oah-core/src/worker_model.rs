@@ -10,6 +10,10 @@ use std::{
 
 const OLD_CLAUDE_ORDER: [&str; 3] = ["opus", "sonnet", "haiku"];
 
+pub(crate) fn old_order(engine: &str, order: &[&str]) -> bool {
+    engine == "claude" && order == OLD_CLAUDE_ORDER
+}
+
 pub struct CatalogModel<'a> {
     pub name: &'a str,
     pub listed: bool,
@@ -201,7 +205,7 @@ pub fn select_explicit<'a>(
             .map(Some);
     }
 
-    if engine == "claude" && quality_order == OLD_CLAUDE_ORDER {
+    if old_order(engine, quality_order) {
         return Ok(None);
     }
     let mut order = quality_order.iter().copied().filter(usable).peekable();

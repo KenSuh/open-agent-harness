@@ -48,6 +48,24 @@ pub(super) fn read_probe_key(env: &Env, cancel: &CancelToken) -> Result<Option<T
         .map(|secret| Token::new(secret.0.as_str()))
 }
 
+pub(crate) fn read_benchmark_key(env: &Env) -> Option<Zeroizing<String>> {
+    use crate::net::model_benchmarks::KEY_NAME;
+    if let Some(value) = env.var(KEY_NAME).filter(|value| !value.is_empty()) {
+        return Some(Zeroizing::new(value.to_string_lossy().into_owned()));
+    }
+    #[cfg(target_os = "macos")]
+    let secret = macos::MacKeychain::system(env, &CancelToken::default())
+        .read_named(KEY_NAME)
+        .ok();
+    #[cfg(windows)]
+    let secret = windows::WindowsCredentials::system()
+        .read_named(KEY_NAME)
+        .ok();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let secret: Option<Secret> = None;
+    secret.map(|secret| secret.0)
+}
+
 pub(super) fn has_device_key(env: &Env, cancel: &CancelToken) -> bool {
     system_store(env, cancel).read().is_ok()
 }

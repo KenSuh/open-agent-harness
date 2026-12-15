@@ -20,6 +20,7 @@ mod timestamp;
 pub(crate) use timestamp::utc_date;
 mod transaction;
 pub(crate) use renew::paths::resolve as resolve_with_missing;
+pub(crate) use timestamp::benchmark_time;
 pub(crate) use transaction::StateLock;
 mod validation;
 

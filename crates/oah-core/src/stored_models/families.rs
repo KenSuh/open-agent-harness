@@ -52,6 +52,7 @@ pub(super) fn offline_claude() -> &'static Entry {
             .keys()
             .map(|name| Model {
                 name: name.clone(),
+                default: false,
                 listed: true,
                 efforts: Vec::new(),
             })
@@ -151,16 +152,32 @@ fn listed<'a>(
 }
 
 pub(super) fn covers(engine: Engine, entry: &Entry, data: &Benchmark) -> bool {
+    missing(engine, entry, data).is_empty()
+}
+
+pub(super) fn known_family(engine: Engine, family: &str) -> bool {
+    match engine {
+        Engine::Claude => FAMILIES.engines.claude.aliases.contains_key(family),
+        Engine::Codex => FAMILIES.engines.codex.families.contains_key(family),
+    }
+}
+
+pub(super) fn missing<'a>(engine: Engine, entry: &'a Entry, data: &'a Benchmark) -> Vec<&'a str> {
     let mut newest = BTreeMap::new();
     for item in listed(engine, entry, data) {
         let best = newest
             .entry(item.family)
-            .or_insert((item.generation, item.tasks));
+            .or_insert((item.generation, item.tasks, item.model));
         if item.generation > best.0 {
-            *best = (item.generation, item.tasks);
+            *best = (item.generation, item.tasks, item.model);
         }
     }
-    newest.values().all(|(_, tasks)| tasks.is_some())
+    let mut missing: Vec<_> = newest
+        .into_values()
+        .filter_map(|(_, tasks, model)| tasks.is_none().then_some(model))
+        .collect();
+    missing.sort_unstable();
+    missing
 }
 
 pub(super) fn in_data(engine: Engine, data: &Benchmark) -> impl Iterator<Item = Candidate<'_>> {

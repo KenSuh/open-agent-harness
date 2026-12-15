@@ -4,24 +4,29 @@ use crate::{
     intent::io_description,
     lease_document::core_decode_reason,
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     io::{self, Read as _},
     path::Path,
 };
 
-#[derive(Clone, Default)]
+pub(super) const JSON_LIMIT: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Default, Serialize)]
 pub(super) struct Entry {
     pub cli_version: Option<String>,
     pub checked_at: Option<String>,
+    pub source: String,
     pub models: Vec<Model>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub(super) struct Model {
     pub name: String,
-    pub listed: bool,
     pub efforts: Vec<String>,
+    pub default: bool,
+    pub listed: bool,
 }
 
 impl Entry {
@@ -31,27 +36,31 @@ impl Entry {
 }
 
 pub(super) fn read_catalog(dir: &Path) -> Result<[Result<Option<Entry>, ()>; 2], String> {
-    let path = dir.join("catalog.json");
+    let data = read_json(&dir.join("catalog.json"))?;
+    Ok(Engine::ALL.map(|engine| decode_entry(&data[engine.as_str()])))
+}
+
+pub(super) fn read_json(path: &Path) -> Result<Value, String> {
     let corrupt = |detail: &dyn std::fmt::Display| {
         format!(
             "OAH_STATE_CORRUPT: {} is not valid UTF-8 JSON ({detail}). oah never resets it; repair or remove the file by hand.",
             path.display()
         )
     };
-    let bytes = match read_bounded(&path, 2 * 1024 * 1024) {
-        Ok(None) => return Ok([Ok(None), Ok(None)]),
+    let bytes = match read_bounded(path, JSON_LIMIT) {
+        Ok(None) => return Ok(Value::Null),
         Ok(Some(bytes)) => bytes,
         Err(ReadError::TooLarge) => return Err(corrupt(&"over the 2 MB limit")),
         Err(ReadError::Io(error)) => {
             #[cfg(unix)]
             let error = if error.kind() == io::ErrorKind::InvalidData
-                && std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+                && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
             {
                 io::Error::from_raw_os_error(rustix::io::Errno::ISDIR.raw_os_error())
             } else {
                 error
             };
-            let detail = io_description(&error, Some(&path));
+            let detail = io_description(&error, Some(path));
             return Err(format!(
                 "OAH_STATE_IO: cannot access {}: {detail}. Check permissions and free disk space, then retry.",
                 path.display()
@@ -59,10 +68,9 @@ pub(super) fn read_catalog(dir: &Path) -> Result<[Result<Option<Entry>, ()>; 2],
         }
     };
     let text = std::str::from_utf8(&bytes).map_err(|error| corrupt(&error))?;
-    let data = serde_json::from_str::<Value>(text).map_err(|error| {
+    serde_json::from_str(text).map_err(|error| {
         core_decode_reason(text).map_or_else(|| corrupt(&error), |reason| corrupt(&reason))
-    })?;
-    Ok(Engine::ALL.map(|engine| decode_entry(&data[engine.as_str()])))
+    })
 }
 
 fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
@@ -90,6 +98,7 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
         };
         models.push(Model {
             name: name.to_owned(),
+            default: row["default"].as_bool() == Some(true),
             listed,
             efforts,
         });
@@ -97,6 +106,7 @@ fn decode_entry(value: &Value) -> Result<Option<Entry>, ()> {
     Ok(Some(Entry {
         cli_version: value["cli_version"].as_str().map(str::to_owned),
         checked_at: value["checked_at"].as_str().map(str::to_owned),
+        source: value["source"].as_str().unwrap_or("").to_owned(),
         models,
     }))
 }

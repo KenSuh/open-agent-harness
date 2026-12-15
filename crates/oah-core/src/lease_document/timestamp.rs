@@ -45,6 +45,22 @@ pub(crate) fn utc_date(text: &str) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
+pub(crate) fn benchmark_time(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    parse(bytes, ParseMode::Compare).or_else(|| {
+        let end = date_end(bytes)?;
+        let tail = text.get(end..)?;
+        if tail.is_empty() {
+            return Some(i64::from(date_index(bytes, false)?) * MICROS_PER_DAY);
+        }
+        let time = tail.get(tail.chars().next()?.len_utf8()..)?;
+        if time.contains(['+', '-', 'Z']) {
+            return None;
+        }
+        parse(format!("{text}+00:00").as_bytes(), ParseMode::Compare)
+    })
+}
+
 fn calendar_date(index: u32) -> Option<(u32, u32, u32)> {
     if index >= days_before(10_000) {
         return None;

@@ -17,11 +17,11 @@ use crate::{Coded, worker_admission};
 use std::collections::BTreeMap;
 
 pub(super) struct Prepared<'a> {
-    engine: Engine,
+    pub(super) engine: Engine,
     pub(super) entry: &'a Entry,
-    data: &'a Benchmark,
-    config: &'a EngineSettings,
-    profile: Profile,
+    pub(super) data: &'a Benchmark,
+    pub(super) config: &'a EngineSettings,
+    pub(super) profile: Profile,
     pub(super) scores: ScorePreparation<'a>,
 }
 
@@ -86,13 +86,7 @@ impl<'a> Prepared<'a> {
         let names = |names: &'a [String]| names.iter().map(String::as_str).collect::<Vec<_>>();
         let order = names(&self.config.order);
         let allowed = names(&self.config.allowed);
-        let scores = ScoreSet {
-            engine: self.engine.as_str(),
-            source: &self.data.source,
-            models: &self.scores.models,
-            failure: &self.scores.failure,
-            scale: self.scores.scale,
-        };
+        let scores = self.score_set();
         let selection = map_tier(
             ModelInput {
                 explicit: ExplicitModelInput {
@@ -126,7 +120,22 @@ impl<'a> Prepared<'a> {
         Ok((model.to_owned(), source))
     }
 
-    fn effort(&self, tier: Tier, floor: Tier, model: &str) -> Result<String, &'static str> {
+    pub(super) fn score_set(&self) -> ScoreSet<'_> {
+        ScoreSet {
+            engine: self.engine.as_str(),
+            source: &self.data.source,
+            models: &self.scores.models,
+            failure: &self.scores.failure,
+            scale: self.scores.scale,
+        }
+    }
+
+    pub(super) fn effort(
+        &self,
+        tier: Tier,
+        floor: Tier,
+        model: &str,
+    ) -> Result<String, &'static str> {
         let levels: Vec<_> = self
             .entry
             .model(model)
@@ -142,8 +151,13 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    fn cap(&self, model: &str) -> Option<&str> {
-        self.config.caps.get(model).and_then(Option::as_deref)
+    pub(super) fn cap(&self, model: &str) -> Option<&str> {
+        self.config
+            .caps
+            .iter()
+            .find(|(name, _)| name == model)?
+            .1
+            .as_deref()
     }
 
     pub(super) fn preview(&self, tier: Tier, floor: Tier) -> TierPreview {
@@ -157,7 +171,7 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         tier: Tier,
         floor: Tier,
@@ -253,19 +267,7 @@ impl<'a> Prepared<'a> {
         })
         .map_err(|error| error.to_string())?;
         let mut warnings = warnings;
-        if self.cap(&model).is_some()
-            && let Runnable::Launch { launch, .. } = runnable(
-                &levels,
-                &self.config.tiers[tier as usize].effort,
-                floor_effort,
-                None,
-            )
-            && launch != effort
-        {
-            let engine = self.engine;
-            let model = worker_admission::shown(&model);
-            warnings.push(format!("OAH_EFFORT_CAPPED: {model} effort {launch} is capped to {effort}; raise or remove its [engines.{engine}.effort_caps] entry in .oah/config.toml to permit a higher effort"));
-        }
+        warnings.extend(self.cap_warning(tier, floor, &model, &effort, worker_admission::shown));
         warnings.extend(admitted.warnings);
         Ok(super::ModelPreview {
             engine: self.engine,
@@ -285,7 +287,44 @@ impl<'a> Prepared<'a> {
         })
     }
 
-    pub(super) fn choices(&self, notices: Vec<String>) -> ModelChoices {
+    pub(super) fn cap_warning(
+        &self,
+        tier: Tier,
+        floor: Tier,
+        model: &str,
+        effort: &str,
+        label: fn(&str) -> &str,
+    ) -> Option<String> {
+        self.cap(model)?;
+        let levels: Vec<_> = self
+            .entry
+            .model(model)
+            .into_iter()
+            .flat_map(|row| row.efforts.iter().map(String::as_str))
+            .collect();
+        if let Runnable::Launch { launch, .. } = runnable(
+            &levels,
+            &self.config.tiers[tier as usize].effort,
+            &self.config.tiers[floor as usize].effort,
+            None,
+        ) && launch != effort
+        {
+            let engine = self.engine;
+            let model = label(model);
+            return Some(format!(
+                "OAH_EFFORT_CAPPED: {model} effort {launch} is capped to {effort}; raise or remove its [engines.{engine}.effort_caps] entry in .oah/config.toml to permit a higher effort"
+            ));
+        }
+        None
+    }
+
+    pub(super) fn score_report(
+        &self,
+    ) -> (
+        &'static str,
+        Option<ReportedScores>,
+        BTreeMap<String, String>,
+    ) {
         let mut left_out: BTreeMap<_, _> = self
             .scores
             .left_out
@@ -333,6 +372,11 @@ impl<'a> Prepared<'a> {
             Profile::Balanced => "balanced",
             Profile::Efficient => "efficient",
         };
+        (profile, scores, left_out)
+    }
+
+    pub(super) fn choices(&self, notices: Vec<String>) -> ModelChoices {
+        let (profile, scores, left_out) = self.score_report();
         ModelChoices {
             engine: self.engine,
             profile,

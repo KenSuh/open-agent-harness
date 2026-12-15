@@ -1,26 +1,23 @@
-use super::catalog::{ReadError, read_bounded};
+use super::{
+    Engine,
+    catalog::{Entry, ReadError, read_bounded},
+    families,
+};
+use crate::net::model_benchmarks as endpoints;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
-const EPOCH_URL: &str = "https://epoch.ai/benchmarks/use-this-data";
-const AA_URL: &str = "https://artificialanalysis.ai/";
-const AA_CREDIT: &str = "Artificial Analysis, https://artificialanalysis.ai/";
-const EPOCH_TASKS: &[&str] = &[
-    "FrontierMath-Tiers-1-3-v2-Private",
-    "FrontierMath-Tier-4-v2-Private",
-    "Mystery Game Puzzles",
-    "Furniture Assembly",
-    "Chess Puzzles",
-    "EBR-bench",
-    "OTIS Mock AIME 2024-2025",
-];
-const AA_TASKS: &[&str] = &["Coding Index", "Intelligence Index"];
+pub(super) const EPOCH_URL: &str = "https://epoch.ai/benchmarks/use-this-data";
+pub(super) const AA_URL: &str = "https://artificialanalysis.ai/";
+pub(super) const AA_CREDIT: &str = "Artificial Analysis, https://artificialanalysis.ai/";
+const EPOCH_TASKS: &[&str] = &super::epoch::TASKS;
+pub(super) const AA_TASKS: [&str; 2] = ["Coding Index", "Intelligence Index"];
 
 pub(super) type Tasks = BTreeMap<String, f64>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Benchmark {
     pub source: String,
     pub date: String,
@@ -29,6 +26,17 @@ pub(super) struct Benchmark {
     #[serde(default = "min_tasks")]
     pub min_tasks: usize,
     pub fetched_at: Option<String>,
+}
+
+impl Benchmark {
+    pub(super) fn provenance(&self) -> (&str, &str, Option<&str>, &str) {
+        (
+            &self.source,
+            &self.date,
+            self.fetched_at.as_deref(),
+            &self.credit,
+        )
+    }
 }
 
 fn min_tasks() -> usize {
@@ -42,7 +50,7 @@ pub(super) static PACKAGED: LazyLock<Benchmark> = LazyLock::new(|| {
     .expect("packaged release benchmark data")
 });
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct StoredBenchmarks {
     pub aa: Option<Benchmark>,
     pub epoch: Option<Benchmark>,
@@ -71,29 +79,47 @@ impl StoredBenchmarks {
             notices,
         }
     }
+
+    pub(super) fn select<'a>(
+        &'a self,
+        engine: Engine,
+        entry: &'a Entry,
+    ) -> (&'a Benchmark, Vec<&'a str>) {
+        let mut missing = Vec::new();
+        if let Some(aa) = &self.aa {
+            missing = families::missing(engine, entry, aa);
+            if missing.is_empty() {
+                return (aa, missing);
+            }
+        }
+        (self.epoch.as_ref().unwrap_or(&PACKAGED), missing)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
+pub(super) enum Source {
     Aa,
     Epoch,
 }
 
 impl Source {
-    fn filename(self) -> &'static str {
+    pub(super) fn filename(self) -> &'static str {
         match self {
             Self::Aa => "benchmarks-aa.json",
             Self::Epoch => "benchmarks-epoch.json",
         }
     }
 
+    pub(super) fn limit(self) -> u64 {
+        match self {
+            Self::Aa => 8 * 1024 * 1024,
+            Self::Epoch => 32 * 1024 * 1024,
+        }
+    }
+
     fn read(self, path: &Path) -> Result<Option<Benchmark>, String> {
-        let mib = match self {
-            Self::Aa => 8,
-            Self::Epoch => 32,
-        };
-        let Some(raw) = read_bounded(path, mib * 1024 * 1024).map_err(|error| match error {
-            ReadError::TooLarge => format!("has more than {mib} MB"),
+        let Some(raw) = read_bounded(path, self.limit()).map_err(|error| match error {
+            ReadError::TooLarge => format!("has more than {} MB", self.limit() / (1024 * 1024)),
             ReadError::Io(_) => "cannot be read".to_owned(),
         })?
         else {
@@ -106,7 +132,7 @@ impl Source {
             .map_err(|_| "is not valid JSON".to_owned())
     }
 
-    fn validate(self, value: &Value) -> Result<(), String> {
+    pub(super) fn validate(self, value: &Value) -> Result<(), String> {
         let fixed = match self {
             Self::Aa => [
                 ("schema", json!(1)),
@@ -114,17 +140,14 @@ impl Source {
                 ("url", json!(AA_URL)),
                 ("credit", json!(AA_CREDIT)),
                 ("min_tasks", json!(1)),
-                (
-                    "source_url",
-                    json!("https://artificialanalysis.ai/api/v2/data/llms/models"),
-                ),
+                ("source_url", json!(endpoints::AA_URL)),
             ],
             Self::Epoch => [
                 ("schema", json!(1)),
                 ("source", json!("Epoch AI")),
                 ("license", json!("CC BY 4.0")),
                 ("url", json!(EPOCH_URL)),
-                ("source_url", json!("https://epoch.ai/data/benchmarks.csv")),
+                ("source_url", json!(endpoints::EPOCH_URL)),
                 ("credit", Value::Null),
             ],
         };
@@ -165,7 +188,7 @@ impl Source {
 
     fn validate_scores(self, scores: &Value) -> Result<(), &'static str> {
         let (names, allowed) = match self {
-            Self::Aa => (&*AA_ID, AA_TASKS),
+            Self::Aa => (&*AA_ID, AA_TASKS.as_slice()),
             Self::Epoch => (&*EPOCH_ID, EPOCH_TASKS),
         };
         let scores = scores
@@ -224,7 +247,7 @@ static AA_ID: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Artificial Analysis model regex")
 });
 
-fn epoch_credit(date: &str) -> String {
+pub(super) fn epoch_credit(date: &str) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

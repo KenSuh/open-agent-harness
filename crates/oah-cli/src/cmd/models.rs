@@ -1,7 +1,9 @@
 use oah_core::{
     intent::python_repr,
     models_records::{self, OutputFormat},
+    net::HttpsTransport,
     paths::Env,
+    stored_models::model_catalog,
 };
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -29,6 +31,7 @@ const ACTION_HELP: &str = "\noptions:\n  -h, --help  show this help message and 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    Catalog,
     Report,
     Export,
 }
@@ -36,6 +39,7 @@ pub enum Action {
 impl Action {
     fn name(self) -> &'static str {
         match self {
+            Self::Catalog => "catalog",
             Self::Report => "report",
             Self::Export => "export",
         }
@@ -50,15 +54,23 @@ pub fn route(args: &[OsString]) -> Option<(Action, usize)> {
     let mut after_separator = false;
     for (index, arg) in args.iter().enumerate() {
         if after_separator || !arg.to_string_lossy().starts_with('-') || arg == "-" {
-            return match arg.to_str()? {
-                "report" => Some((Action::Report, index)),
-                "export" => Some((Action::Export, index)),
-                _ => None,
-            };
+            return Some((
+                match arg.to_str() {
+                    Some("report") => Action::Report,
+                    Some("export") => Action::Export,
+                    _ => Action::Catalog,
+                },
+                index,
+            ));
         }
         after_separator = arg == "--";
     }
-    None
+    Some((Action::Catalog, args.len()))
+}
+
+pub fn command() -> clap::Command {
+    clap::Command::new("models")
+        .about("show (and refresh) the model each tier uses for each engine")
 }
 
 pub fn run(action: Action, placement: usize, args: &[OsString]) -> ExitCode {
@@ -67,12 +79,21 @@ pub fn run(action: Action, placement: usize, args: &[OsString]) -> ExitCode {
     let mut unknown = Vec::new();
     for (index, arg) in args.iter().enumerate() {
         if index == placement {
+            if action == Action::Catalog {
+                return stderr(
+                    &format!(
+                        "{MODELS_USAGE}\noah models: error: argument {{report,export}}: invalid choice: {} (choose from report, export)\n",
+                        python_repr(&arg.to_string_lossy()),
+                    ),
+                    super::USAGE,
+                );
+            }
             continue;
         }
         let parent = index < placement;
         let raw = arg.to_string_lossy();
         if raw == "--" {
-            if parent {
+            if parent && action != Action::Catalog {
                 continue;
             }
             unknown.extend(args[index..].iter().map(|arg| arg.to_string_lossy()));
@@ -134,7 +155,7 @@ pub fn run(action: Action, placement: usize, args: &[OsString]) -> ExitCode {
                 return stdout(&format!("{usage}\n{help}{json_option}"));
             }
             "--refresh" => refresh = true,
-            "--json" if !parent => json = true,
+            "--json" if !parent || action == Action::Catalog => json = true,
             _ => {}
         }
     }
@@ -146,6 +167,23 @@ pub fn run(action: Action, placement: usize, args: &[OsString]) -> ExitCode {
             ),
             super::USAGE,
         );
+    }
+    if action == Action::Catalog {
+        let report = Env::from_process()
+            .map_err(|error| error.to_string())
+            .and_then(|env| model_catalog(&env, refresh, &HttpsTransport::new()));
+        return match report {
+            Ok(report) => {
+                for warning in report.warnings() {
+                    let _ = stderr(&format!("{warning}\n"), 0);
+                }
+                stdout_with_label(
+                    &if json { report.json() } else { report.text() },
+                    "models catalog",
+                )
+            }
+            Err(error) => stderr(&format!("{error}\n"), super::ENVIRONMENT),
+        };
     }
     if refresh {
         return stderr(
@@ -160,6 +198,7 @@ pub fn run(action: Action, placement: usize, args: &[OsString]) -> ExitCode {
         (Action::Report, false) => OutputFormat::Text,
         (Action::Report, true) => OutputFormat::Json,
         (Action::Export, _) => OutputFormat::JsonLines,
+        (Action::Catalog, _) => unreachable!(),
     };
     let output = Env::from_process()
         .map_err(|error| error.to_string())
@@ -199,6 +238,10 @@ fn stderr(text: &str, code: u8) -> ExitCode {
 }
 
 fn stdout(text: &str) -> ExitCode {
+    stdout_with_label(text, "models records")
+}
+
+fn stdout_with_label(text: &str, label: &str) -> ExitCode {
     let mut output = io::stdout().lock();
     match output
         .write_all(platform_text(text).as_bytes())
@@ -206,7 +249,7 @@ fn stdout(text: &str) -> ExitCode {
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => stderr(
-            &format!("OAH_OUTPUT_IO: cannot write models records: {error}\n"),
+            &format!("OAH_OUTPUT_IO: cannot write {label}: {error}\n"),
             super::ENVIRONMENT,
         ),
     }

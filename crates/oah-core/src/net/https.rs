@@ -7,6 +7,7 @@
 
 use super::{
     NetError, Offline, Request, Response, Transport, check, check_content_encoding, jev_probe,
+    model_benchmarks,
 };
 use std::io;
 use ureq::RequestBuilder;
@@ -52,7 +53,14 @@ impl Default for HttpsTransport {
 
 impl Transport for HttpsTransport {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        if jev_probe::is_jev_row(request.row) || request.body().is_some() {
+        if jev_probe::is_jev_row(request.row)
+            || model_benchmarks::policy(request.row).is_some()
+            || request.body().is_some()
+            || request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
+        {
             check(request)?;
         }
         let answer = if let Some(body) = request.body() {

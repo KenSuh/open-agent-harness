@@ -33,6 +33,9 @@ static ALIAS: LazyLock<Regex> =
 pub(super) struct CurrentCatalog {
     pub entry: Entry,
     pub fresh: bool,
+    pub refreshed: Option<String>,
+    pub previous: Option<Entry>,
+    pub version: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -43,6 +46,7 @@ impl StoredModels {
         config: &EngineSettings,
         env: &Env,
         ttl_hours: f64,
+        refresh: bool,
     ) -> Result<CurrentCatalog, String> {
         let base = command(engine, config, env)?;
         let entries = self.entries.as_ref().map_err(Clone::clone)?;
@@ -69,19 +73,31 @@ impl StoredModels {
             warnings.push(format!("OAH_MODELS_VERSION_UNKNOWN: `{engine} --version` gave no version, so the catalog cannot tell whether the CLI changed; run `oah doctor` to check the installation"));
         }
         let now = SystemTime::now();
-        if let Some(stored) = stored
-            && stored.cli_version == version
-            && stored
-                .checked_at
-                .as_deref()
-                .is_some_and(|checked| within_ttl(checked, now, ttl_hours))
-        {
-            return Ok(CurrentCatalog {
-                entry: stored.clone(),
-                fresh: !stored.models.is_empty(),
-                warnings,
-            });
-        }
+        let refreshed = match stored {
+            _ if refresh => "refresh requested".to_owned(),
+            None => "no catalog yet".to_owned(),
+            Some(stored) if stored.cli_version != version => format!(
+                "CLI version changed {} -> {}",
+                shown_optional(&stored.cli_version),
+                shown_optional(&version)
+            ),
+            Some(stored)
+                if stored
+                    .checked_at
+                    .as_deref()
+                    .is_some_and(|checked| within_ttl(checked, now, ttl_hours)) =>
+            {
+                return Ok(CurrentCatalog {
+                    entry: stored.clone(),
+                    fresh: !stored.models.is_empty(),
+                    refreshed: None,
+                    previous: None,
+                    version,
+                    warnings,
+                });
+            }
+            Some(_) => format!("catalog older than {} h", general_number(ttl_hours)),
+        };
         let (models, source) = match engine {
             Engine::Codex => (codex_models(env), "models_cache.json in CODEX_HOME"),
             Engine::Claude => current_claude_models(
@@ -102,36 +118,81 @@ impl StoredModels {
             );
             warnings.push(format!("OAH_MODELS_REFRESH_FAILED: {engine} reported no models ({source}); {kept}. Run the {engine} CLI once so it refreshes its model list, then `oah models --refresh`"));
             return Ok(CurrentCatalog {
-                entry: stored.cloned().unwrap_or_default(),
+                entry: stored.cloned().unwrap_or_else(|| Entry {
+                    cli_version: version.clone(),
+                    source: source.to_owned(),
+                    ..Entry::default()
+                }),
                 fresh: false,
+                refreshed: None,
+                previous: None,
+                version,
                 warnings,
             });
         }
         Ok(CurrentCatalog {
             entry: Entry {
-                cli_version: version,
-                checked_at: Some(rfc3339_utc(now)),
+                cli_version: version.clone(),
+                checked_at: Some(timestamp(now)),
+                source: source.to_owned(),
                 models,
             },
             fresh: true,
+            refreshed: Some(refreshed),
+            previous: stored.cloned(),
+            version,
             warnings,
         })
     }
 }
 
-fn within_ttl(checked: &str, now: SystemTime, ttl_hours: f64) -> bool {
+pub(super) fn shown_optional(value: &Option<String>) -> &str {
+    value.as_deref().unwrap_or("None")
+}
+
+fn general_number(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string().to_lowercase();
+    }
+    let scientific = format!("{value:.5e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific format");
+    let exponent: i32 = exponent.parse().expect("scientific exponent");
+    if (-4..6).contains(&exponent) {
+        let places = (5 - exponent) as usize;
+        let fixed = format!("{value:.places$}");
+        if places == 0 {
+            fixed
+        } else {
+            fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    } else {
+        format!(
+            "{}e{exponent:+03}",
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        )
+    }
+}
+
+pub(super) fn timestamp(time: SystemTime) -> String {
+    let seconds = rfc3339_utc(time);
+    let micros = time
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |age| age.subsec_micros());
+    if micros == 0 {
+        seconds
+    } else {
+        format!("{}.{micros:06}Z", seconds.trim_end_matches('Z'))
+    }
+}
+
+pub(super) fn within_ttl(checked: &str, now: SystemTime, ttl_hours: f64) -> bool {
     let cutoff = Duration::try_from_secs_f64(ttl_hours * 3600.0)
         .ok()
         .and_then(|age| now.checked_sub(age));
     let Some(cutoff) = cutoff.filter(|cutoff| *cutoff >= UNIX_EPOCH) else {
         return lease_expired(checked.as_bytes(), checked.as_bytes()).is_ok();
     };
-    let seconds = rfc3339_utc(cutoff);
-    let micros = cutoff
-        .duration_since(UNIX_EPOCH)
-        .expect("after Unix epoch")
-        .subsec_micros();
-    let cutoff = format!("{}.{micros:06}Z", seconds.trim_end_matches('Z'));
+    let cutoff = timestamp(cutoff);
     lease_expired(checked.as_bytes(), cutoff.as_bytes()) == Ok(false)
 }
 
@@ -227,6 +288,8 @@ fn codex_models(env: &Env) -> Vec<Model> {
             );
             Some(Model {
                 name: name.into(),
+                default: row["is_default"].as_bool() == Some(true)
+                    || row["default"].as_bool() == Some(true),
                 listed,
                 efforts,
             })
@@ -270,6 +333,7 @@ fn claude_models(text: &str) -> Vec<Model> {
             let name = row.get(1)?.as_str();
             seen.insert(name.to_owned()).then(|| Model {
                 name: name.to_owned(),
+                default: false,
                 listed: true,
                 efforts: efforts.clone(),
             })
@@ -299,6 +363,7 @@ fn current_claude_models(env: &Env, base: &[OsString], bare: bool) -> (Vec<Model
     if let Some(efforts) = models.first().map(|row| row.efforts.clone()) {
         models.extend(confirmed.into_iter().map(|name| Model {
             name: name.to_owned(),
+            default: false,
             listed: true,
             efforts: efforts.clone(),
         }));

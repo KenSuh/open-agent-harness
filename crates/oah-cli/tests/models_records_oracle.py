@@ -246,9 +246,6 @@ def fixtures(root, source, native):
     expected = hashlib.sha256(odd_pair["effort"].encode("utf-8", "surrogatepass")).hexdigest()
     assert last["model_choice"]["requested"]["effort"] == f"sha256:{expected}", last
 
-    for other in (("models",), ("models", "--refresh"), ("models", "--json"), ("models", "--help"), ("help", "models")):
-        code, out, err = capture([native, *other], outside, native_env)
-        assert (code, out) == (69, b"") and b"OAH_SOURCE_PYTHON_INVALID" in err, (other, code, out, err)
     assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
     assert checked([native, "models", "report"], repo, env).startswith(b"oah models report")
     assert json.loads(checked([native, "models", "export"], repo, env))["run_id"].endswith("00000001")
@@ -272,7 +269,7 @@ def main():
         outcomes = fixtures(root, source, native)
     if args.output:
         args.output.write_text(json.dumps(dict(release=RELEASE, source_tree=SOURCE_TREE, outcomes=outcomes), indent=2), encoding="utf-8")
-    print(f"{len(outcomes)} exact outcomes against {RELEASE}, plus 8 native routing checks")
+    print(f"{len(outcomes)} exact outcomes against {RELEASE}, plus 3 native routing checks")
 
 
 if __name__ == "__main__":

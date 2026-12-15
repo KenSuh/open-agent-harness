@@ -13,6 +13,7 @@ pub(super) struct ScorePreparation<'a> {
     pub families: BTreeMap<&'a str, &'a str>,
     pub retired: Vec<ModelScore<'a>>,
     pub left_out: BTreeMap<&'a str, &'static str>,
+    pub stays: BTreeMap<&'a str, &'a str>,
     pub scale: Option<(f64, f64)>,
     pub failure: String,
 }
@@ -33,6 +34,7 @@ pub(super) fn prepare<'a>(
         families: BTreeMap::new(),
         retired: Vec::new(),
         left_out: BTreeMap::new(),
+        stays: BTreeMap::new(),
         scale: None,
         failure: none_listed,
     };
@@ -99,6 +101,7 @@ pub(super) fn prepare<'a>(
             }
             Some(best) if item.generation > candidates[best].generation => {
                 result.left_out.insert(item.model, "unscored");
+                result.stays.insert(item.model, candidates[best].model);
             }
             Some(best) if index != best => {
                 result.left_out.insert(item.model, "superseded");

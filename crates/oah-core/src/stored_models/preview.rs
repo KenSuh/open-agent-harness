@@ -88,6 +88,7 @@ pub fn recommend_model(
         &settings.engines[engine as usize],
         env,
         settings.ttl_hours,
+        false,
     )?;
     let mut preview = catalog
         .prepare_entry(engine, &current.entry, &settings)
@@ -122,12 +123,13 @@ pub(super) fn config_warnings(
         .map(|model| model.name.as_str())
         .collect();
     let mut warnings = Vec::new();
-    let unknown: Vec<_> = config
+    let mut unknown: Vec<_> = config
         .caps
-        .keys()
-        .map(String::as_str)
+        .iter()
+        .map(|(name, _)| name.as_str())
         .filter(|name| !listed.contains(name))
         .collect();
+    unknown.sort_unstable();
     if !unknown.is_empty() && fresh && unknown.len() == config.caps.len() {
         return Err(format!(
             "OAH_CONFIG_INVALID: [engines.{engine}.effort_caps] names {}, but the {engine} CLI lists none of them; run `oah models` to see the listed models, then fix or remove those entries in .oah/config.toml",

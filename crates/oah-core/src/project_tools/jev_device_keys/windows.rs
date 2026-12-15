@@ -23,11 +23,19 @@ impl WindowsCredentials<'_> {
     }
 
     fn target(&self) -> Vec<u16> {
-        wide(&format!("{}:{KEY_NAME}", self.service))
+        self.target_named(KEY_NAME)
+    }
+
+    fn target_named(&self, name: &str) -> Vec<u16> {
+        wide(&format!("{}:{name}", self.service))
     }
 
     fn read_record(&self) -> Result<Credential, SlotError> {
-        let target = self.target();
+        self.read_record_named(KEY_NAME)
+    }
+
+    fn read_record_named(&self, name: &str) -> Result<Credential, SlotError> {
+        let target = self.target_named(name);
         let mut entry = ptr::null_mut();
         // SAFETY: target is a live NUL-terminated string and entry is a valid out-pointer.
         if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) } == 0 {
@@ -37,12 +45,16 @@ impl WindowsCredentials<'_> {
             .map(Credential)
             .ok_or(SlotError::Device(JevDeviceKey::Error))
     }
+
+    pub(super) fn read_named(&self, name: &str) -> Result<Secret, SlotError> {
+        let entry = self.read_record_named(name)?;
+        decode_blob(entry.blob()?)
+    }
 }
 
 impl DeviceStore for WindowsCredentials<'_> {
     fn read(&self) -> Result<Secret, SlotError> {
-        let entry = self.read_record()?;
-        decode_blob(entry.blob()?)
+        self.read_named(KEY_NAME)
     }
 
     fn write(&self, key: &str) -> Result<Written, SlotError> {
