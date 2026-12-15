@@ -41,6 +41,7 @@ pub mod net;
 pub mod packet_check;
 pub mod packet_design;
 pub mod packet_gates;
+pub mod packet_render;
 pub mod packet_structure;
 pub mod paths;
 pub mod plan;
