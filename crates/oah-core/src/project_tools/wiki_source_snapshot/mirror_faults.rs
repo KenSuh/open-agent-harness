@@ -60,9 +60,30 @@ fn rejects_a_corrupt_source_object_that_git_returns_with_the_expected_header() {
     let target = loose(&note.oid);
     #[cfg(windows)]
     {
-        let mut permissions = fs::metadata(&target).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(&target, permissions).unwrap();
+        use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, SetFileAttributesW,
+        };
+
+        let attributes = fs::metadata(&target).unwrap().file_attributes();
+        if attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            let remaining = attributes & !FILE_ATTRIBUTE_READONLY;
+            let attributes = if remaining == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                remaining
+            };
+            let path = target.canonicalize().unwrap();
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: wide is a NUL-terminated path to the fixture's loose object.
+            let updated = unsafe { SetFileAttributesW(wide.as_ptr(), attributes) };
+            assert_ne!(
+                updated,
+                0,
+                "failed to clear the fixture's read-only attribute: {}",
+                std::io::Error::last_os_error()
+            );
+        }
     }
     fs::remove_file(&target).unwrap();
     fs::copy(loose(&replacement_oid), &target).unwrap();
