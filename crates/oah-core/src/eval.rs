@@ -170,7 +170,7 @@ fn exists(out: &Path) -> Failure {
     )
 }
 
-fn local_path_display(path: &Path) -> String {
+pub(super) fn local_path_display(path: &Path) -> String {
     let path = path.to_string_lossy();
     if cfg!(windows) {
         path.replace('/', "\\")
