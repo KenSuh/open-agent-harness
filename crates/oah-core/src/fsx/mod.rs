@@ -27,7 +27,7 @@ mod staging;
 mod validation;
 #[cfg(windows)]
 pub(crate) mod windows_handle;
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(crate) mod windows_path;
 
 pub use atomic::{
