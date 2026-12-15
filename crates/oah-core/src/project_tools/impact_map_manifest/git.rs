@@ -32,6 +32,7 @@ pub(super) struct Git<'a> {
     user: user::User,
     _scratch: tempfile::TempDir,
     scratch: PathBuf,
+    canonical_project_dirs: [PathBuf; 2],
 }
 
 pub(super) struct Observed {
@@ -64,8 +65,8 @@ impl<'a> Git<'a> {
         let program = fs::canonicalize(program).map_err(|_| Error::GitUnavailable)?;
         let real_main = fs::canonicalize(main).map_err(|_| Error::GitUnavailable)?;
         let real_root = fs::canonicalize(&selection.root).map_err(|_| Error::GitUnavailable)?;
-        if program.starts_with(real_main)
-            || program.starts_with(real_root)
+        if program.starts_with(&real_main)
+            || program.starts_with(&real_root)
             || (cfg!(windows)
                 && !program
                     .extension()
@@ -74,13 +75,14 @@ impl<'a> Git<'a> {
         {
             return Err(Error::GitUnavailable);
         }
+        let canonical_project_dirs = [real_root, real_main];
         let user = user::User::new(env, &program)?;
         let scratch = tempfile::Builder::new()
             .prefix("oah-impact-read-")
             .tempdir()
             .map_err(|_| Error::Io)?;
         let dir = canonical_folder(scratch.path()).map_err(|_| Error::Io)?;
-        if dir.starts_with(&selection.root) || dir.starts_with(main) {
+        if project_contains(&dir, &canonical_project_dirs).map_err(|_| Error::Io)? {
             return Err(Error::UnsafePath);
         }
         let vars = ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"]
@@ -114,6 +116,7 @@ impl<'a> Git<'a> {
             env: vars,
             _scratch: scratch,
             scratch: dir,
+            canonical_project_dirs,
         };
         let version = git.run(&["--version".into()], &[], &[], PROBE_TIMEOUT, META_LIMIT)?;
         let version = std::str::from_utf8(&version)
@@ -428,6 +431,44 @@ impl<'a> Git<'a> {
             Err(Error::GitFailed)
         }
     }
+}
+
+fn project_contains(path: &Path, canonical_project_dirs: &[PathBuf; 2]) -> std::io::Result<bool> {
+    let canonical = fs::canonicalize(path)?;
+    Ok(canonical_project_dirs
+        .iter()
+        .any(|dir| canonical.starts_with(dir)))
+}
+
+#[cfg(test)]
+#[test]
+fn project_containment_uses_the_same_canonical_representation() {
+    #[cfg(windows)]
+    let fixture = tempfile::tempdir_in(std::env::var_os("USERPROFILE").unwrap()).unwrap();
+    #[cfg(not(windows))]
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("worktree");
+    let child = root.join("child");
+    let main = fixture.path().join("main");
+    let sibling = fixture.path().join("worktree sibling");
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir(&main).unwrap();
+    fs::create_dir(&sibling).unwrap();
+
+    let canonical_project_dirs = [
+        fs::canonicalize(&root).unwrap(),
+        fs::canonicalize(&main).unwrap(),
+    ];
+    for dir in [&root, &child, &main] {
+        let canonical = fs::canonicalize(dir).unwrap();
+        let for_git = canonical_folder(dir).unwrap();
+        #[cfg(windows)]
+        assert_ne!(for_git, canonical);
+        assert!(project_contains(&for_git, &canonical_project_dirs).unwrap());
+        assert!(project_contains(&canonical, &canonical_project_dirs).unwrap());
+    }
+    assert!(!project_contains(&sibling, &canonical_project_dirs).unwrap());
+    assert!(project_contains(&child.join("missing"), &canonical_project_dirs).is_err());
 }
 
 struct Profile {

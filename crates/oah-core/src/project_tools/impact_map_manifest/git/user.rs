@@ -1,6 +1,8 @@
-use super::{CONFIG_LIMIT, Env, Error, Folder, Git, NULL, Path, PathBuf, Profile, git_false, read};
+use super::{
+    CONFIG_LIMIT, Env, Error, Folder, Git, NULL, Path, PathBuf, Profile, git_false,
+    project_contains, read,
+};
 use crate::fsx::skill_publish::PublishError;
-use crate::paths::canonical_folder;
 use std::io::ErrorKind;
 
 pub(super) fn null(value: &str) -> bool {
@@ -164,10 +166,9 @@ impl Git<'_> {
             Err(PublishError::Io(err)) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(Error::UnsafeGitConfig),
         };
-        let real = canonical_folder(parent).map_err(|_| Error::UnsafeGitConfig)?;
-        let tree = self.gate.worktree;
-        let main = tree.common_path.parent().ok_or(Error::UnsafeGitConfig)?;
-        if real.starts_with(&tree.root) || real.starts_with(main) {
+        if project_contains(parent, &self.canonical_project_dirs)
+            .map_err(|_| Error::UnsafeGitConfig)?
+        {
             return Err(Error::UnsafeGitConfig);
         }
         if presence_only {
