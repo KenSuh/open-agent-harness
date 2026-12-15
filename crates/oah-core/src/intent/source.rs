@@ -1,0 +1,190 @@
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::Path;
+use std::time::SystemTime;
+
+use crate::fsx::{RegularOpenError, open_regular};
+
+use super::{Problem, python_repr};
+
+const MAX_BYTES: u64 = 1024 * 1024;
+const INVALID: &str = "OAH_INTENT_SOURCE_INVALID";
+const MISSING: &str = "OAH_INTENT_SOURCE_MISSING";
+const UNREADABLE: &str = "OAH_INTENT_SOURCE_UNREADABLE";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Link,
+    Other,
+    Regular(Stamp),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: SystemTime,
+    volume: u64,
+    index: u128,
+}
+
+impl Stamp {
+    fn matches(self, entry: Entry) -> bool {
+        self.index != 0 && entry == Entry::Regular(self)
+    }
+}
+
+pub(crate) fn read_source(path: &Path) -> Result<String, Problem> {
+    read_source_with(path, open_regular)
+}
+
+fn read_source_with(
+    path: &Path,
+    open: impl FnOnce(&Path) -> Result<(File, Metadata), RegularOpenError>,
+) -> Result<String, Problem> {
+    let shown = path.display();
+    let changed = || {
+        Problem::new(
+            INVALID,
+            format!("{shown} changed while it was read; run the command again"),
+        )
+    };
+    let invalid = |reason: &str| Problem::new(INVALID, format!("{shown} {reason}"));
+    let unreadable = |error: &io::Error, filename| {
+        Problem::new(
+            UNREADABLE,
+            format!("cannot read {shown}: {}", io_description(error, filename)),
+        )
+    };
+    let before = match inspect(path) {
+        Err(error) if missing_entry(&error) => {
+            return Err(Problem::new(MISSING, format!("{shown} does not exist")));
+        }
+        Err(error) => return Err(unreadable(&error, Some(path))),
+        Ok(Entry::Link) => return Err(invalid("is a symbolic link; point oah at the real file")),
+        Ok(Entry::Other) => return Err(invalid("is not a regular file")),
+        Ok(Entry::Regular(stamp)) => stamp,
+    };
+    if before.size >= MAX_BYTES {
+        return Err(invalid(&format!(
+            "is {} bytes; a packet must be under {MAX_BYTES} bytes (1 MiB)",
+            before.size
+        )));
+    }
+    let (mut file, opened) = open(path).map_err(|error| {
+        let (RegularOpenError::Inspect(error) | RegularOpenError::Open(error)) = error;
+        // open_regular folds a final-link refusal into its nonregular-entry error.
+        let refused_type =
+            error.kind() == io::ErrorKind::InvalidData && error.raw_os_error().is_none();
+        if is_link_loop(&error)
+            || (refused_type && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()))
+        {
+            invalid("became a symbolic link")
+        } else if refused_type || error.kind() == io::ErrorKind::NotFound {
+            changed()
+        } else {
+            unreadable(&error, Some(path))
+        }
+    })?;
+    if !before.matches(observe_file(&file, &opened).map_err(|error| unreadable(&error, None))?) {
+        return Err(changed());
+    }
+
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(&error, None))?;
+    let after = file
+        .metadata()
+        .and_then(|meta| observe_file(&file, &meta))
+        .map_err(|error| unreadable(&error, None))?;
+    // Keep the opened file alive through the last observation of its name.
+    let named = inspect(path).map_err(|_| changed())?;
+    if bytes.len() as u64 != before.size || !before.matches(after) || !before.matches(named) {
+        return Err(changed());
+    }
+    drop(file);
+
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| invalid("is not UTF-8 text; save it as UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok(text)
+}
+
+pub(super) fn missing_entry(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+fn is_link_loop(_error: &io::Error) -> bool {
+    #[cfg(unix)]
+    return _error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
+    #[cfg(not(unix))]
+    false
+}
+
+pub(super) fn io_description(error: &io::Error, filename: Option<&Path>) -> String {
+    let text = error.to_string();
+    let Some(number) = error.raw_os_error() else {
+        return text;
+    };
+    let message = text
+        .strip_suffix(&format!(" (os error {number})"))
+        .unwrap_or(&text);
+    let family = if cfg!(windows) { "WinError" } else { "Errno" };
+    let mut detail = format!("[{family} {number}] {message}");
+    if let Some(filename) = filename {
+        detail.push_str(": ");
+        detail.push_str(&python_repr(&filename.to_string_lossy()));
+    }
+    detail
+}
+
+#[cfg(unix)]
+fn inspect(path: &Path) -> io::Result<Entry> {
+    observe_metadata(&fs::symlink_metadata(path)?)
+}
+
+#[cfg(unix)]
+fn observe_file(_file: &File, metadata: &Metadata) -> io::Result<Entry> {
+    observe_metadata(metadata)
+}
+
+#[cfg(unix)]
+fn observe_metadata(metadata: &Metadata) -> io::Result<Entry> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(if metadata.is_symlink() {
+        Entry::Link
+    } else if metadata.is_file() {
+        Entry::Regular(Stamp {
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            volume: metadata.dev(),
+            index: u128::from(metadata.ino()),
+        })
+    } else {
+        Entry::Other
+    })
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{inspect, observe_file};
+
+#[cfg(not(any(unix, windows)))]
+fn inspect(_path: &Path) -> io::Result<Entry> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn observe_file(_file: &File, _metadata: &Metadata) -> io::Result<Entry> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests;

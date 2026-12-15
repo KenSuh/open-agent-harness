@@ -24,6 +24,12 @@ use std::{
 };
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+mod binding;
+mod source;
+
+pub(crate) use binding::{Binding, explain_binding};
+pub(crate) use source::read_source;
+
 pub const BEGIN: &str = "<!-- OAH_INTENT:BEGIN -->";
 pub const END: &str = "<!-- OAH_INTENT:END -->";
 
@@ -77,7 +83,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -434,11 +440,11 @@ fn parse_conditions(lines: &[&str], problems: &mut Vec<Problem>) -> Vec<(String,
     conditions
 }
 
-fn python_space(c: char) -> bool {
+pub(crate) fn python_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\x1c'..='\x1f')
 }
 
-fn python_repr(text: &str) -> String {
+pub(crate) fn python_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
