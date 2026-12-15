@@ -30,22 +30,8 @@ pub fn apply_install(
             released_scope: None,
         });
     }
-    if let Some((item, _)) = plan.sources.iter().find(|(item, source)| {
-        source.is_none()
-            && plan
-                .copies
-                .iter()
-                .any(|copy| copy.item == *item && copy.action != super::CopyAction::Keep)
-    }) {
-        return Err(InstallError(
-            "OAH_SKILLS_FETCH_UNAVAILABLE",
-            format!(
-                "{item} has no local source for its pinned commit; install the release's bundled skills directory or restore the kit cache, then retry"
-            ),
-        ));
-    }
     #[cfg(any(target_os = "macos", windows))]
-    return publication::apply(env, project, plan);
+    return publication::apply(env, project, plan, &super::shipped_catalog()?);
 
     #[cfg(not(any(target_os = "macos", windows)))]
     {

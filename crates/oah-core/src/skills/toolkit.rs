@@ -1,6 +1,8 @@
 pub mod fetch;
 mod frontmatter;
 mod install;
+#[cfg(any(target_os = "macos", windows))]
+mod stage;
 pub use install::{Installed, apply_install, post_install_notice, run_linked};
 
 use crate::error::Coded;
@@ -42,6 +44,9 @@ struct Catalog {
 struct Bundled {
     name: String,
     repository: String,
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    #[serde(flatten)]
+    pin: PinSource,
     commit: String,
     spdx: String,
     skills: Vec<String>,
@@ -49,6 +54,19 @@ struct Bundled {
     default: bool,
     #[serde(default)]
     support: BTreeMap<String, Vec<String>>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[derive(Deserialize)]
+struct PinSource {
+    subpath: String,
+    #[serde(rename = "ref")]
+    reference: String,
+    license_path: String,
+    #[serde(default)]
+    notice_paths: Vec<String>,
+    #[serde(default)]
+    include: Vec<String>,
 }
 
 fn default_item() -> bool {
@@ -163,7 +181,8 @@ impl InstallError {
             "OAH_SKILLS_IO"
             | "OAH_TOOLKIT_CATALOG_INVALID"
             | "OAH_SKILLS_TOOL_MISSING"
-            | "OAH_SKILLS_FETCH_UNAVAILABLE"
+            | "OAH_SKILLS_FETCH_FAILED"
+            | "OAH_SCRATCH_UNSAFE"
             | "OAH_GIT_MISSING"
             | "OAH_NOT_A_REPO" => 69,
             code if code.starts_with("OAH_STATE_") => 69,
