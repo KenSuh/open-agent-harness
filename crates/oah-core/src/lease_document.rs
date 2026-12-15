@@ -12,6 +12,7 @@ mod finish_intent;
 mod journal;
 mod json;
 pub(crate) use json::core_decode_reason;
+pub(crate) use json::source_decode_reason;
 pub(crate) use json::{ordered_wtf8_members, string as source_string};
 mod log;
 mod mutation;

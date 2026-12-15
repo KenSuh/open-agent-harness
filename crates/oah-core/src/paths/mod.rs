@@ -288,6 +288,13 @@ pub fn git_worktree_root(env: &Env, folder: &Path) -> Result<Option<PathBuf>, Pa
     }
 }
 
+pub(crate) fn git_worktree_paths(env: &Env) -> Result<Option<(PathBuf, PathBuf)>, PathsError> {
+    match probe_git(env, env.cwd())? {
+        GitProbe::WorkTree { root, common_dir } => Ok(Some((root, common_dir))),
+        GitProbe::NotARepository => Ok(None),
+    }
+}
+
 pub(crate) fn git_run_state(env: &Env) -> Result<Option<PathBuf>, PathsError> {
     match probe_git(env, env.cwd())? {
         GitProbe::NotARepository => Ok(None),
