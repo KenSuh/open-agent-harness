@@ -50,8 +50,8 @@ fn inventory(root: &Path) -> Vec<(PathBuf, SystemTime, Option<Fingerprint>)> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(root).unwrap() {
         let entry = entry.unwrap();
-        let metadata = entry.metadata().unwrap();
         let path = entry.path();
+        let metadata = fs::metadata(&path).unwrap();
         let hash = if metadata.is_dir() {
             entries.extend(inventory(&path));
             None
