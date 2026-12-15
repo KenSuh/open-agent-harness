@@ -97,6 +97,9 @@ fn main() -> ExitCode {
     if let Some(status) = cmd::skills::dispatch_public(&args[1..]) {
         return status;
     }
+    if let Some(status) = cmd::packet::group_help(&args[1..]) {
+        return status;
+    }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
     }

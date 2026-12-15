@@ -6,13 +6,22 @@ const HEADING: &str = "## Design";
 const MARKER: &str = "<!-- The product design this task implements; oah packet design <task> rewrites this section. -->";
 const KEYS: [&str; 4] = ["design", "project uid", "revision", "digest"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PacketDesign {
     pub project: String,
     pub uid: String,
     pub design: String,
     pub revision: u32,
     pub digest: String,
+}
+
+impl PacketDesign {
+    pub fn line(&self) -> String {
+        format!(
+            "DESIGN {}/{}@r{} {}",
+            self.project, self.design, self.revision, self.digest
+        )
+    }
 }
 
 pub fn parse_section(text: &str) -> Result<Option<PacketDesign>, Problem> {
