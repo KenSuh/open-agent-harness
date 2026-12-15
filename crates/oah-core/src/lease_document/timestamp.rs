@@ -38,6 +38,11 @@ pub fn lease_expired(expires_at: &[u8], comparison_time: &[u8]) -> Result<bool, 
     Ok(expiry <= now)
 }
 
+/// Microseconds since 0001-01-01 UTC for an aware source-format timestamp.
+pub(crate) fn aware_timestamp(text: &str) -> Option<i64> {
+    parse(text.as_bytes(), ParseMode::Compare)
+}
+
 pub(crate) fn utc_date(text: &str) -> Option<String> {
     let instant = parse(text.as_bytes(), ParseMode::Compare)?;
     let utc_day = instant.div_euclid(MICROS_PER_DAY);
