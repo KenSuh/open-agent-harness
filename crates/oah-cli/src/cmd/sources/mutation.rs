@@ -22,6 +22,16 @@ const REMOVE_HELP: &str = "
 options:
   -h, --help  show this help message and exit
 ";
+const DISMISS: &str = "usage: oah sources dismiss [-h] --reason REASON key";
+const DISMISS_FLAGS: &[&str] = &["--help", "--reason"];
+const DISMISS_HELP: &str = "
+positional arguments:
+  key
+
+options:
+  -h, --help       show this help message and exit
+  --reason REASON
+";
 const REGISTER_HELP: &str = "
 options:
   -h, --help            show this help message and exit
@@ -231,4 +241,78 @@ fn token_is_option(word: &str, flags: &[&str]) -> bool {
     name.starts_with("-h")
         || (name.starts_with("--") && flags.iter().any(|option| option.starts_with(name)))
         || (!word.contains(' ') && !NEGATIVE.is_match(word).unwrap_or(false))
+}
+
+pub(super) fn help_dismiss() -> ExitCode {
+    emit(io::stdout(), &format!("{DISMISS}\n{DISMISS_HELP}"));
+    ExitCode::SUCCESS
+}
+
+pub(super) fn dismiss<'a>(args: &'a [Cow<'_, str>], mut unknown: Vec<&'a str>) -> ExitCode {
+    let bad = |message: &str| usage(DISMISS, " sources dismiss", message);
+    if let Some(word) = args
+        .iter()
+        .map(AsRef::<str>::as_ref)
+        .take_while(|word| *word != "--")
+        .find(|word| word.starts_with("--="))
+    {
+        return bad(&format!(
+            "ambiguous option: {word} could match --help, --reason"
+        ));
+    }
+    let mut key = None;
+    let mut reason = None;
+    let mut separated = false;
+    let mut args = args.iter().map(|word| word.as_ref()).peekable();
+    while let Some(word) = args.next() {
+        if !separated {
+            if let Some(help) = flag(word, false) {
+                return help.map_or_else(|error| bad(&error), |_| help_dismiss());
+            }
+            let (name, inline) = word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)));
+            if name.starts_with("--r") && "--reason".starts_with(name) {
+                reason = inline.or_else(|| {
+                    args.next_if(|word| *word != "--" && !token_is_option(word, DISMISS_FLAGS))
+                });
+                if reason.is_none() {
+                    return bad("argument --reason: expected one argument");
+                }
+                continue;
+            }
+            if word == "--" {
+                separated = true;
+                if key.is_some() {
+                    unknown.push(word);
+                }
+                continue;
+            }
+        }
+        if key.is_none() && (separated || !token_is_option(word, DISMISS_FLAGS)) {
+            key = Some(word);
+            separated |= !separated && args.next_if_eq(&"--").is_some();
+        } else {
+            unknown.push(word);
+        }
+    }
+    let (Some(key), Some(reason)) = (key, reason) else {
+        let missing = match (key, reason) {
+            (None, None) => "key, --reason",
+            (None, _) => "key",
+            _ => "--reason",
+        };
+        return bad(&format!("the following arguments are required: {missing}"));
+    };
+    if !unknown.is_empty() {
+        return usage(
+            ROOT,
+            "",
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
+    }
+    run_read(|reader| {
+        reader.dismiss(key, reason)?;
+        Ok((format!("OAH_SOURCES_DISMISSED {key}\n"), ExitCode::SUCCESS))
+    })
 }

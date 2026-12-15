@@ -1,16 +1,23 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use chrono::{SecondsFormat, Utc};
 use serde::Serialize;
-use serde_json::{Map, Value, value::RawValue};
+use serde_json::{
+    Map, Value, json,
+    value::{RawValue, to_raw_value},
+};
 
 use super::{ReadError, RegistrationInput, SourceReader, SourceSpec, state, version_one};
-use crate::intent::python_repr;
-use crate::lease_document::{StateLock, ordered_wtf8_members};
+use crate::intent::{python_repr, python_space};
+use crate::lease_document::{StateLock, ordered_wtf8_members, write_python_json_float};
 use crate::paths::Env;
 
 const FILE: &str = "registry.json";
 const KIND: &str = "oah-sources-registry";
+const DISMISSALS: &str = "dismissals.json";
+const DISMISSALS_LIMIT: usize = 1 << 20;
+const MAX_DISMISSALS: usize = 10_000;
 
 #[derive(Serialize)]
 pub struct Registration {
@@ -141,6 +148,47 @@ impl SourceReader {
         Ok(true)
     }
 
+    pub fn dismiss(&self, key: &str, reason: &str) -> Result<(), ReadError> {
+        let reason = reason
+            .split(python_space)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if reason.is_empty() || reason.chars().count() > 200 {
+            return Err(ReadError::refuse(
+                "OAH_SOURCES_USAGE: give --reason as one line of up to 200 characters",
+            ));
+        }
+        let lock = self.state.lock()?;
+        let bytes = self.state.read(DISMISSALS, DISMISSALS_LIMIT)?;
+        let mut dismissed = dismissal_entries(bytes.as_deref())?;
+        if dismissed.len() >= MAX_DISMISSALS && !dismissed.contains_key(key) {
+            return Err(ReadError::refuse(format!(
+                "OAH_SOURCES_LIMIT: at most {MAX_DISMISSALS} dismissals are kept"
+            )));
+        }
+        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+        let note =
+            to_raw_value(&json!({"at": at, "reason": reason})).expect("serializable dismissal");
+        dismissed.insert(key.into(), &note);
+        #[derive(Serialize)]
+        struct Document<'a> {
+            dismissed: BTreeMap<String, DismissalValue<'a>>,
+            version: u8,
+        }
+        let dismissed = dismissed
+            .into_iter()
+            .map(|(key, raw)| (key, DismissalValue::read(raw)))
+            .collect();
+        let mut bytes = serde_json::to_vec_pretty(&Document {
+            dismissed,
+            version: 1,
+        })
+        .expect("serializable dismissals");
+        bytes.push(b'\n');
+        Ok(self.state.write(&lock, DISMISSALS, &bytes)?)
+    }
+
     fn editable_registry(&self) -> Result<Vec<Entry>, ReadError> {
         let Some(bytes) = self.state.read(FILE, 1 << 20)? else {
             return Ok(Vec::new());
@@ -209,6 +257,66 @@ impl SourceReader {
         })
         .expect("serializable sources registry");
         bytes.push(b'\n');
-        Ok(self.state.write_registry(lock, &bytes)?)
+        Ok(self.state.write(lock, FILE, &bytes)?)
+    }
+}
+
+fn dismissal_entries(bytes: Option<&[u8]>) -> Result<BTreeMap<String, &RawValue>, ReadError> {
+    let Some(bytes) = bytes else {
+        return Ok(BTreeMap::new());
+    };
+    let value = state::decode(bytes, DISMISSALS)?;
+    if value.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let members: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).unwrap_or_default();
+    let version_one = members
+        .get("version")
+        .is_some_and(|raw| raw.get() == "true" || raw.get().parse::<f64>() == Ok(1.0));
+    if version_one
+        && let Some(raw) = members.get("dismissed")
+        && value["dismissed"].is_object()
+    {
+        return Ok(serde_json::from_str(raw.get()).expect("validated dismissal object"));
+    }
+    Err(state::StateError::bad(DISMISSALS, "is not a version-1 dismissal list").into())
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DismissalValue<'a> {
+    Object(BTreeMap<String, Self>),
+    Array(Vec<Self>),
+    Text(String),
+    Literal(Cow<'a, RawValue>),
+}
+
+impl<'a> DismissalValue<'a> {
+    fn read(raw: &'a RawValue) -> Self {
+        let text = raw.get();
+        match text.as_bytes()[0] {
+            b'{' => {
+                let entries: BTreeMap<String, &RawValue> = serde_json::from_str(text).unwrap();
+                Self::Object(
+                    entries
+                        .into_iter()
+                        .map(|(key, raw)| (key, Self::read(raw)))
+                        .collect(),
+                )
+            }
+            b'[' => {
+                let entries: Vec<&RawValue> = serde_json::from_str(text).unwrap();
+                Self::Array(entries.into_iter().map(Self::read).collect())
+            }
+            b'"' => Self::Text(serde_json::from_str(text).unwrap()),
+            b'-' if text == "-0" => Self::Literal(Cow::Owned(to_raw_value(&0).unwrap())),
+            b'-' | b'0'..=b'9' if text.contains(['.', 'e', 'E']) => {
+                let mut bytes = Vec::new();
+                write_python_json_float(&mut bytes, text.parse().unwrap()).unwrap();
+                let normalized = RawValue::from_string(String::from_utf8(bytes).unwrap()).unwrap();
+                Self::Literal(Cow::Owned(normalized))
+            }
+            _ => Self::Literal(Cow::Borrowed(raw)),
+        }
     }
 }

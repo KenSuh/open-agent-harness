@@ -128,8 +128,7 @@ impl State {
         })
     }
 
-    pub(super) fn write_registry(&self, lock: &StateLock, data: &[u8]) -> Result<(), StateError> {
-        let rel = "registry.json";
+    pub(super) fn write(&self, lock: &StateLock, rel: &str, data: &[u8]) -> Result<(), StateError> {
         let path = self.path(rel)?;
         lock.verify_named(&self.cwd.join(&self.root), OsStr::new(LOCK))
             .map_err(|error| io_error(&error, Some(&path)))?;
