@@ -1,7 +1,12 @@
 //! Read-only wiki index acquisition. The caller must already have authenticated
-//! the local per-user state directory and its ancestry, and verified the Git
-//! worktree root. Neither is discovered here. The root handle is the authority,
-//! even if its original path is renamed.
+//! the local per-user state directory and its ancestry. The root handle is
+//! authoritative even if its original path is renamed.
+//!
+//! Pass the index ID derived from the caller's existing verified canonical Git
+//! worktree snapshot. The released ID is the first 16 lowercase hexadecimal
+//! digits of SHA-256 over the canonical path's native bytes (POSIX bytes or
+//! little-endian UTF-16 on Windows), as implemented by `paths::folder_id`.
+//! Acquisition validates the ID's format and uses it directly for selection.
 //!
 //! Only handoff exposes bytes. This is an observation, not a lock. The manifest
 //! still needs validation against the current record and the held generation.
@@ -9,7 +14,7 @@
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(super) fn acquire(
     _trusted_state: &std::fs::File,
-    _worktree: &std::path::Path,
+    _index_id: &str,
 ) -> Result<std::convert::Infallible, std::io::ErrorKind> {
     // The project-folder API excludes user state. No path-based Windows fallback.
     Err(std::io::ErrorKind::Unsupported)
@@ -22,7 +27,6 @@ pub(super) use native::*;
 mod native {
     use std::fs::File;
     use std::io::{self, Read};
-    use std::path::Path;
 
     use rustix::fs::{self as fs, AtFlags, FileType, Mode, OFlags, Stat};
     use rustix::io::Errno;
@@ -30,7 +34,6 @@ mod native {
 
     use super::super::wiki_active_generation::select_records;
     use super::super::wiki_state_decode::decode_state_record;
-    use crate::paths::folder_id;
 
     pub(crate) const RECORD_LIMIT: usize = 1024 * 1024;
     pub(crate) const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
@@ -60,7 +63,7 @@ mod native {
     pub(crate) struct Acquisition<'a> {
         root: &'a File,
         indexes: Pin,
-        id: String,
+        index_id: &'a str,
         index: Pin,
         current: Option<Record>,
         pending: Option<Record>,
@@ -74,18 +77,21 @@ mod native {
         manifest: Record,
     }
 
-    pub(crate) fn acquire<'a>(trusted_state: &'a File, worktree: &Path) -> Result<Acquisition<'a>> {
-        if !worktree.is_absolute() || getuid() != geteuid() {
+    pub(crate) fn acquire<'a>(
+        trusted_state: &'a File,
+        index_id: &'a str,
+    ) -> Result<Acquisition<'a>> {
+        if index_id.len() != 16
+            || !index_id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || getuid() != geteuid()
+        {
             return Err(Error::Refused);
         }
-        let canonical = worktree.canonicalize().map_err(io_error)?;
-        if !canonical.metadata().map_err(io_error)?.is_dir() {
-            return Err(Error::Refused);
-        }
-        let id = folder_id(&canonical);
         check_root(trusted_state)?;
         let indexes = Pin::directory(trusted_state, "wiki-index")?;
-        let index = Pin::directory(&indexes.file, &id)?;
+        let index = Pin::directory(&indexes.file, index_id)?;
         let current = Record::optional(&index.file, "current.json")?;
         let pending = Record::optional(&index.file, "pending.json")?;
         let generation = current
@@ -95,7 +101,7 @@ mod native {
         Ok(Acquisition {
             root: trusted_state,
             indexes,
-            id,
+            index_id,
             index,
             current,
             pending,
@@ -144,7 +150,7 @@ mod native {
         pub(crate) fn handoff(self) -> Result<State> {
             check_root(self.root)?;
             self.indexes.check(self.root, "wiki-index")?;
-            self.index.check(&self.indexes.file, &self.id)?;
+            self.index.check(&self.indexes.file, self.index_id)?;
             let generation = self
                 .generation
                 .map(|selected| selected.handoff(&self.index.file))

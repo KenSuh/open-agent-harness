@@ -6,7 +6,7 @@ mod wiki_state_acquisition;
 fn unverified_platform_is_unavailable() {
     let file = tempfile::tempfile().unwrap();
     assert_eq!(
-        wiki_state_acquisition::acquire(&file, std::path::Path::new("unused")),
+        wiki_state_acquisition::acquire(&file, "0123456789abcdef"),
         Err(std::io::ErrorKind::Unsupported)
     );
 }
@@ -23,7 +23,6 @@ mod wiki_state_decode;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests {
     use std::fs::{self, File, Permissions};
-    use std::io;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::os::unix::net::UnixListener;
@@ -55,7 +54,7 @@ mod tests {
         dir: TempDir,
         state: PathBuf,
         root: File,
-        worktree: PathBuf,
+        index_id: String,
         index: PathBuf,
     }
 
@@ -70,7 +69,8 @@ mod tests {
             #[cfg(target_os = "macos")]
             let worktree = dir.path().join("tree-프로젝트");
             private(&worktree);
-            let canonical = fs::canonicalize(&worktree).unwrap();
+            let canonical = worktree.canonicalize().unwrap();
+            let index_id = super::paths::folder_id(&canonical);
             let digest = Sha256::digest(canonical.as_os_str().as_bytes());
             let id = u64::from_be_bytes(digest[..8].try_into().unwrap());
             let index = state.join("wiki-index").join(format!("{id:016x}"));
@@ -78,7 +78,7 @@ mod tests {
                 dir,
                 state,
                 root,
-                worktree,
+                index_id,
                 index,
             }
         }
@@ -97,7 +97,7 @@ mod tests {
         }
 
         fn inspect(&self) -> Result<State, Error> {
-            acquire(&self.root, &self.worktree)?.handoff()
+            acquire(&self.root, &self.index_id)?.handoff()
         }
 
         fn paths(&self) -> Vec<PathBuf> {
@@ -140,29 +140,53 @@ mod tests {
     }
 
     #[test]
-    fn one_native_worktree_and_only_the_current_generation_are_read() {
+    fn precomputed_native_ids_select_distinct_indexes_and_only_the_current_generation() {
         let f = Fixture::populated();
         let other = f.dir.path().join("other");
         private(&other);
-        let alias = f.dir.path().join("alias");
-        symlink(&f.worktree, &alias).unwrap();
+        let other_id = super::paths::folder_id(&other.canonicalize().unwrap());
+        let other_index = f.state.join("wiki-index").join(&other_id);
+        private(&other_index);
+        let other_pending = br#"{"schema":1,"generation":"g-Other","fingerprint":"other"}"#;
+        write(&other_index.join("pending.json"), other_pending);
         symlink(&other, f.index.join("generations/g-B")).unwrap();
         let before = inventory(&f.state);
-        assert_eq!(acquire(&f.root, &other).err(), Some(Error::Missing));
-        let state = acquire(&f.root, &alias).unwrap().handoff().unwrap();
+        let other_state = acquire(&f.root, &other_id).unwrap().handoff().unwrap();
+        assert_eq!(
+            other_state.pending.as_deref(),
+            Some(other_pending.as_slice())
+        );
+        assert!(other_state.current.is_none() && other_state.generation.is_none());
+        let state = f.inspect().unwrap();
         assert_eq!(state.current.as_deref(), Some(CURRENT));
         assert_eq!(state.pending.as_deref(), Some(PENDING));
         let active = decode_state_record(state.current.as_ref().unwrap(), RECORD_LIMIT).unwrap();
         let pending = decode_state_record(state.pending.as_ref().unwrap(), RECORD_LIMIT).unwrap();
-        let generation = state.generation.unwrap();
         let records = select_records(Some(&active), Some(&pending), |name| name == "g-A_1");
         assert_eq!(records.active_view().unwrap()["manifest_digest"], "d");
         assert_eq!(records.pending_view().unwrap()["generation"], "g-B");
+        let generation = state.generation.unwrap();
         assert_eq!(generation.manifest, b"manifest bytes");
         let held = generation.directory.metadata().unwrap();
         let named = fs::metadata(f.index.join(GENERATION)).unwrap();
         assert_eq!((held.dev(), held.ino()), (named.dev(), named.ino()));
         assert_eq!(inventory(&f.state), before);
+    }
+
+    #[test]
+    fn malformed_index_ids_are_refused_before_index_lookup() {
+        let f = Fixture::empty();
+        for id in [
+            "",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789abcdeF",
+            "0123456789abcdeg",
+            "0123456789abcde-",
+            "0123456789abcdé",
+        ] {
+            assert_eq!(acquire(&f.root, id).err(), Some(Error::Refused), "{id:?}");
+        }
     }
 
     #[test]
@@ -307,6 +331,32 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_a_directory_with_a_default_acl_and_private_mode() {
+        use rustix::fs::{XattrFlags, fsetxattr};
+
+        let f = Fixture::populated();
+        assert!(f.inspect().is_ok());
+        let directory = File::open(&f.index).unwrap();
+        // Linux POSIX ACL xattr v2 with owner rwx, group none and other none.
+        let acl = [
+            2, 0, 0, 0, // version
+            1, 0, 7, 0, 255, 255, 255, 255, // ACL_USER_OBJ
+            4, 0, 0, 0, 255, 255, 255, 255, // ACL_GROUP_OBJ
+            32, 0, 0, 0, 255, 255, 255, 255, // ACL_OTHER
+        ];
+        fsetxattr(
+            &directory,
+            "system.posix_acl_default",
+            &acl,
+            XattrFlags::CREATE,
+        )
+        .unwrap();
+        assert_eq!(directory.metadata().unwrap().mode() & 0o7777, 0o700);
+        assert_eq!(f.inspect().err(), Some(Error::Refused));
+    }
+
     #[test]
     fn all_named_components_refuse_links_even_to_an_otherwise_valid_target() {
         let f = Fixture::populated();
@@ -348,7 +398,7 @@ mod tests {
         assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
         assert_eq!(fs::read_dir(&f.state).unwrap().count(), 0);
         assert_eq!(
-            acquire(&File::open(&f.state).unwrap(), &f.worktree).err(),
+            acquire(&File::open(&f.state).unwrap(), &f.index_id).err(),
             Some(Error::Missing)
         );
     }
@@ -358,7 +408,7 @@ mod tests {
         let f = Fixture::populated();
         let moved = f.dir.path().join("moved");
         for path in f.paths().into_iter().skip(1) {
-            let held = acquire(&f.root, &f.worktree).unwrap();
+            let held = acquire(&f.root, &f.index_id).unwrap();
             fs::rename(&path, &moved).unwrap();
             if moved.is_dir() {
                 private(&path);
@@ -378,10 +428,10 @@ mod tests {
     #[test]
     fn manifest_contents_and_directory_permissions_are_checked_at_handoff() {
         let f = Fixture::populated();
-        let held = acquire(&f.root, &f.worktree).unwrap();
+        let held = acquire(&f.root, &f.index_id).unwrap();
         write(&f.index.join(MANIFEST), b"updated manifest");
         assert_eq!(held.handoff().err(), Some(Error::Changed));
-        let held = acquire(&f.root, &f.worktree).unwrap();
+        let held = acquire(&f.root, &f.index_id).unwrap();
         fs::set_permissions(f.index.join(GENERATION), Permissions::from_mode(0o755)).unwrap();
         assert_eq!(held.handoff().err(), Some(Error::Changed));
     }
@@ -390,30 +440,22 @@ mod tests {
     fn same_inode_update_removal_and_new_record_invalidate_handoff() {
         let f = Fixture::populated();
         let current = f.index.join("current.json");
-        let held = acquire(&f.root, &f.worktree).unwrap();
+        let held = acquire(&f.root, &f.index_id).unwrap();
         write(&current, b"{}");
         assert_eq!(held.handoff().err(), Some(Error::Changed));
         write(&current, CURRENT);
-        let held = acquire(&f.root, &f.worktree).unwrap();
+        let held = acquire(&f.root, &f.index_id).unwrap();
         fs::remove_file(&current).unwrap();
         assert_eq!(held.handoff().err(), Some(Error::Changed));
-        let held = acquire(&f.root, &f.worktree).unwrap();
+        let held = acquire(&f.root, &f.index_id).unwrap();
         write(&current, CURRENT);
         assert_eq!(held.handoff().err(), Some(Error::Changed));
     }
 
     #[test]
-    fn preserves_io_errors_and_rejects_invalid_roots() {
+    fn rejects_a_non_directory_state_handle() {
         let f = Fixture::populated();
         let invalid = File::open(f.index.join("current.json")).unwrap();
-        assert_eq!(acquire(&invalid, &f.worktree).err(), Some(Error::Refused));
-        assert_eq!(
-            acquire(&f.root, Path::new("relative")).err(),
-            Some(Error::Refused)
-        );
-        assert_eq!(
-            acquire(&f.root, &f.dir.path().join("gone")).err(),
-            Some(Error::Io(io::ErrorKind::NotFound))
-        );
+        assert_eq!(acquire(&invalid, &f.index_id).err(), Some(Error::Refused));
     }
 }
