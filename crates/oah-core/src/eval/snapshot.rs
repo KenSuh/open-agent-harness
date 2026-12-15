@@ -18,7 +18,7 @@ const MAX_TREE: usize = 256 << 20;
 
 pub(super) enum Entry {
     Directory,
-    File(Vec<u8>),
+    File(Vec<u8>, bool),
     Link(String),
 }
 
@@ -96,7 +96,7 @@ impl Builder {
     }
 
     fn insert(&mut self, case: &Case, name: String, entry: Entry) -> Result<(), Failure> {
-        if let Entry::File(bytes) = &entry {
+        if let Entry::File(bytes, _) = &entry {
             self.total += bytes.len();
             if self.total > MAX_TREE {
                 return Err(super::channels::refusal("git-blob", true));
@@ -216,10 +216,19 @@ fn tar(case: &Case) -> Result<Tree, Failure> {
         let name =
             std::str::from_utf8(&path).map_err(|_| super::channels::refusal("git-blob", true))?;
         let name = member(case, name)?;
+        let executable = item
+            .header()
+            .mode()
+            .map_err(|error| archive_error(case, error))?
+            & 0o111
+            != 0;
         let entry = if kind.is_dir() {
             Entry::Directory
         } else if kind.is_file() {
-            Entry::File(read_bounded(item).map_err(|_| super::channels::refusal("git-blob", true))?)
+            Entry::File(
+                read_bounded(item).map_err(|_| super::channels::refusal("git-blob", true))?,
+                executable,
+            )
         } else {
             return Err(special(case));
         };
@@ -248,10 +257,14 @@ fn zip(case: &Case) -> Result<Tree, Failure> {
         ) {
             return Err(special(case));
         }
+        let executable = item.unix_mode().unwrap_or_default() & 0o111 != 0;
         let entry = if item.is_dir() {
             Entry::Directory
         } else {
-            Entry::File(read_bounded(item).map_err(|_| super::channels::refusal("git-blob", true))?)
+            Entry::File(
+                read_bounded(item).map_err(|_| super::channels::refusal("git-blob", true))?,
+                executable,
+            )
         };
         result.insert(case, name, entry)?;
     }
@@ -374,9 +387,10 @@ fn bundle(case: &Case, env: &Env, scratch: &Path) -> Result<Tree, Failure> {
         let name = member(case, name)?;
         let entry = match mode {
             "040000" | "160000" => Entry::Directory,
-            "100644" | "100755" => {
-                Entry::File(checked(&repo, &["cat-file", "blob", id], MAX_FILE)?)
-            }
+            "100644" | "100755" => Entry::File(
+                checked(&repo, &["cat-file", "blob", id], MAX_FILE)?,
+                mode == "100755",
+            ),
             "120000" => Entry::Link(
                 String::from_utf8(checked(&repo, &["cat-file", "blob", id], 1 << 20)?)
                     .map_err(|_| super::channels::refusal("git-blob", true))?,

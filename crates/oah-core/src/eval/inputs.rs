@@ -40,6 +40,20 @@ pub(super) struct Oracle {
     pub path: PathBuf,
     pub case: String,
     pub bytes: Vec<u8>,
+    pub defects: Vec<Defect>,
+    pub tests: Vec<TestRule>,
+}
+
+pub(super) struct Defect {
+    pub id: String,
+    pub files: Vec<String>,
+    pub keywords: Vec<String>,
+}
+
+pub(super) struct TestRule {
+    pub id: String,
+    pub command: Vec<String>,
+    pub timeout: Option<f64>,
 }
 
 const PLAN: &str = "OAH_EVAL_PLAN_INVALID";
@@ -55,7 +69,7 @@ pub(super) fn utf8(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
     std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
-fn document(
+pub(super) fn document(
     path: &Path,
     code: &'static str,
     what: &str,
@@ -132,7 +146,7 @@ fn unknown<'a>(table: &'a dyn TableLike, allowed: &[&str]) -> Option<&'a str> {
         .min()
 }
 
-fn tables(item: Option<&Item>) -> Option<Vec<&dyn TableLike>> {
+pub(super) fn tables(item: Option<&Item>) -> Option<Vec<&dyn TableLike>> {
     if let Some(array) = item.and_then(Item::as_array_of_tables) {
         return Some(array.iter().map(|table| table as &dyn TableLike).collect());
     }
@@ -532,6 +546,8 @@ pub(super) fn load_oracle(path: PathBuf) -> Result<Oracle, Failure> {
         .filter(|case| !case.is_empty())
         .ok_or_else(|| err("add case = \"<case id>\" naming the case this oracle grades".into()))?;
     let mut ids = BTreeSet::new();
+    let mut defects = Vec::new();
+    let mut tests = Vec::new();
     for kind in ["defect", "test"] {
         let Some(array) = data.get(kind) else {
             continue;
@@ -549,23 +565,39 @@ pub(super) fn load_oracle(path: PathBuf) -> Result<Oracle, Failure> {
                     item.get(key)
                         .map_or(Some(Vec::new()), |item| strings(Some(item)))
                 };
-                if !matches!((values("files"), values("keywords")), (Some(files), Some(keywords)) if !files.is_empty() || !keywords.is_empty())
-                {
-                    return Err(err(format!(
-                        "defect {id} needs files and/or keywords, each a list of strings, so a finding can be matched by evidence"
-                    )));
-                }
+                let (files, keywords) = match (values("files"), values("keywords")) {
+                    (Some(files), Some(keywords)) if !files.is_empty() || !keywords.is_empty() => {
+                        (files, keywords)
+                    }
+                    _ => {
+                        return Err(err(format!(
+                            "defect {id} needs files and/or keywords, each a list of strings, so a finding can be matched by evidence"
+                        )));
+                    }
+                };
+                defects.push(Defect {
+                    id: id.into(),
+                    files,
+                    keywords,
+                });
             } else {
-                if strings(item.get("command")).is_none_or(|values| values.is_empty()) {
-                    return Err(err(format!(
-                        "test {id}: command must be a non-empty list of strings"
-                    )));
-                }
-                timeout(item.get("timeout_seconds")).map_err(|()| {
+                let command = strings(item.get("command"))
+                    .filter(|values| !values.is_empty())
+                    .ok_or_else(|| {
+                        err(format!(
+                            "test {id}: command must be a non-empty list of strings"
+                        ))
+                    })?;
+                let timeout = timeout(item.get("timeout_seconds")).map_err(|()| {
                     err(format!(
                         "test {id}: timeout_seconds must be a positive number"
                     ))
                 })?;
+                tests.push(TestRule {
+                    id: id.into(),
+                    command,
+                    timeout,
+                });
             }
         }
     }
@@ -576,6 +608,8 @@ pub(super) fn load_oracle(path: PathBuf) -> Result<Oracle, Failure> {
         path,
         case: case.into(),
         bytes,
+        defects,
+        tests,
     })
 }
 

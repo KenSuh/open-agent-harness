@@ -1,6 +1,9 @@
 mod channels;
+mod grade;
 mod inputs;
 mod snapshot;
+
+pub use grade::grade_run;
 
 use crate::{
     fsx,
@@ -197,6 +200,18 @@ fn output_error(path: &Path, error: impl fmt::Display) -> Failure {
     ))
 }
 
+fn scratch(env: &Env, prefix: &str) -> Result<fsx::scratch::ScratchDirectory, Failure> {
+    fsx::scratch::create_eval(env, prefix).map_err(|error| {
+        let hint = if cfg!(windows) {
+            "make sure only your account, SYSTEM and Administrators can change that folder and the folders above it and that only your account can use the scratch folder itself, or point LOCALAPPDATA at your own AppData\\Local folder, then retry"
+        } else {
+            "make that folder and the folders above it belong to your account (or root) with no write access for other accounts, and the scratch folder itself owner-only (chmod 700), then retry"
+        };
+        Failure::new("OAH_SCRATCH_UNSAFE", format!("cannot use the private scratch folder {}: {}; {hint}",
+            error.path().display(), error.detail())).with_exit(69)
+    })
+}
+
 fn holdout(case: &Case) -> Failure {
     Failure::new(
         "OAH_EVAL_HOLDOUT_USED",
@@ -288,15 +303,7 @@ pub fn preregister(
     for folder in folders.values() {
         grader.separate(folder)?;
     }
-    let scratch = fsx::scratch::create_eval(env).map_err(|error| {
-        let hint = if cfg!(windows) {
-            "make sure only your account, SYSTEM and Administrators can change that folder and the folders above it and that only your account can use the scratch folder itself, or point LOCALAPPDATA at your own AppData\\Local folder, then retry"
-        } else {
-            "make that folder and the folders above it belong to your account (or root) with no write access for other accounts, and the scratch folder itself owner-only (chmod 700), then retry"
-        };
-        Failure::new("OAH_SCRATCH_UNSAFE", format!("cannot use the private scratch folder {}: {}; {hint}",
-            error.path().display(), error.detail())).with_exit(69)
-    })?;
+    let scratch = scratch(env, "oah-eval-prereg-")?;
     let scratch_path = resolved(scratch.environment_path());
     let folder = plan.path.parent().expect("plan has an absolute path");
     let python = plan

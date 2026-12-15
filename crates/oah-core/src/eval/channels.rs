@@ -433,7 +433,7 @@ impl CaseChannels {
         };
         channels.inputs.insert(
             channels.requirement.clone(),
-            Entry::File(file(&case.requirement)?),
+            Entry::File(file(&case.requirement)?, false),
         );
         channels.inputs.insert("inputs".into(), Entry::Directory);
         channels.inputs.insert("output".into(), Entry::Directory);
@@ -464,7 +464,7 @@ impl CaseChannels {
                     if *total > 256 << 20 {
                         return Err(io::Error::other("inputs exceed the scan limit"));
                     }
-                    out.insert(name, Entry::File(bytes));
+                    out.insert(name, Entry::File(bytes, false));
                 } else {
                     return Err(io::Error::other("input is not a regular file"));
                 }
@@ -524,7 +524,7 @@ impl CaseChannels {
         for (relative, entry) in &self.snapshot {
             name(&format!("repo/{relative}"), relative, &mut problems);
             if relative.rsplit('/').next() == Some(".gitattributes")
-                && let Entry::File(bytes) = entry
+                && let Entry::File(bytes, _) = entry
                 && inputs::utf8(bytes).map_or(true, |text| {
                     text.lines()
                         .filter(|line| !line.trim_start().starts_with('#'))
@@ -576,7 +576,7 @@ impl CaseChannels {
                 if git_metadata(relative.rsplit('/').next().unwrap_or(relative)) || bare {
                     problems.push(format!("embedded Git repository metadata at {shown}"));
                 }
-                if let Entry::File(bytes) = entry {
+                if let Entry::File(bytes, _) = entry {
                     content(&shown, bytes, &mut problems);
                     if history(bytes) {
                         problems.push(format!("a Git history container at {shown}"));
@@ -720,7 +720,7 @@ impl<'a> Scan<'a> {
         let mut key = key.to_owned();
         for _ in 0..40 {
             match tree.get(&key) {
-                Some(Entry::File(bytes)) => return Source::Virtual(bytes),
+                Some(Entry::File(bytes, _)) => return Source::Virtual(bytes),
                 Some(Entry::Directory) => {
                     return Source::Directory(!tree.keys().any(|entry| {
                         entry
@@ -1088,7 +1088,7 @@ pub(super) fn check(
     for entry in channels.snapshot.values() {
         let bytes = match entry {
             Entry::Directory => continue,
-            Entry::File(bytes) => bytes,
+            Entry::File(bytes, _) => bytes,
             Entry::Link(target) => target.as_bytes(),
         };
         if history(bytes) {
@@ -1112,7 +1112,7 @@ pub(super) fn check(
             )?;
             match entry {
                 Entry::Directory => {}
-                Entry::File(bytes) => grader.scan("working-file", bytes)?,
+                Entry::File(bytes, _) => grader.scan("working-file", bytes)?,
                 Entry::Link(target) => grader.scan("working-file", path_text(target).as_bytes())?,
             }
         }
