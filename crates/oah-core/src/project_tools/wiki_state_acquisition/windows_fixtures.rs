@@ -3,22 +3,34 @@ use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::FromRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use winapi_util::file::information;
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_TRAVERSE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
+    FILE_TRAVERSE,
 };
 
+use super::state_fixtures::populate_index;
 use super::{CURRENT, Error, Fixture, GENERATION, MANIFEST, PENDING, acquire};
 use crate::windows_context::ProcessContext;
+
+const OWNER_PROBE_INDEX_ID: &str = "0123456789abcdef";
+const LEGACY_CASES: [(&str, &str); 4] = [
+    ("current", "current.json"),
+    ("pending", "pending.json"),
+    ("generation", GENERATION),
+    ("manifest", MANIFEST),
+];
 
 fn user_sddl(dacl: &str) -> String {
     // OWNER RIGHTS grants access to the owner but does not select one. The token's
@@ -206,22 +218,50 @@ fn a_root_handle_without_read_control_cannot_prove_ownership() {
 
 #[test]
 #[ignore = "requires a Windows token allowed to assign BUILTIN\\Administrators ownership"]
+fn administrators_owned_trusted_root_is_refused_generically() {
+    let scratch = tempfile::tempdir().unwrap();
+    let user = ProcessContext::read().unwrap().user_sid;
+    let dacl = format!("D:P(A;OICI;FA;;;{user})");
+    for (name, owner) in [("user", user.as_str()), ("administrators", "BA")] {
+        let state = scratch.path().join(name);
+        create_directory(&state, &format!("O:{owner}{dacl}"));
+        populate_index(&state.join("wiki-index").join(OWNER_PROBE_INDEX_ID));
+        let root = directory(&state);
+        let result = acquire(&root, OWNER_PROBE_INDEX_ID);
+        if owner == "BA" {
+            assert_eq!(result.err(), Some(Error::Refused));
+        } else {
+            assert_eq!(
+                result.unwrap().handoff().unwrap().current.as_deref(),
+                Some(CURRENT)
+            );
+        }
+    }
+}
+
+fn create_legacy_entry(index: &Path, name: &str) {
+    let path = index.join(name);
+    match name {
+        GENERATION => {
+            create_directory(&path, "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
+            write(&index.join(MANIFEST), b"manifest bytes");
+        }
+        "current.json" => write_with_owner(&path, CURRENT, "O:BA"),
+        "pending.json" => write_with_owner(&path, PENDING, "O:BAD:P(A;;FA;;;BA)(A;;FR;;;WD)"),
+        MANIFEST => write_with_owner(&path, b"manifest bytes", "O:BAD:P(A;;FA;;;BA)"),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+#[ignore = "requires a Windows token allowed to assign BUILTIN\\Administrators ownership"]
 fn administrators_owned_legacy_state_is_refused_at_acquisition() {
-    for name in ["current.json", "pending.json", GENERATION, MANIFEST] {
+    for (_, name) in LEGACY_CASES {
         let f = Fixture::populated();
         assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
         let path = f.index.join(name);
         fs::rename(&path, f.dir.path().join("saved")).unwrap();
-        match name {
-            GENERATION => {
-                create_directory(&path, "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
-                write(&f.index.join(MANIFEST), b"manifest bytes");
-            }
-            "current.json" => write_with_owner(&path, CURRENT, "O:BA"),
-            "pending.json" => write_with_owner(&path, PENDING, "O:BAD:P(A;;FA;;;BA)(A;;FR;;;WD)"),
-            MANIFEST => write_with_owner(&path, b"manifest bytes", "O:BAD:P(A;;FA;;;BA)"),
-            _ => unreachable!(),
-        }
+        create_legacy_entry(&f.index, name);
         assert_eq!(
             acquire(&f.root, &f.index_id).err(),
             Some(Error::OwnedByAdministrators),
@@ -239,6 +279,100 @@ fn administrators_owned_legacy_state_is_refused_at_acquisition() {
                 Some(Error::OwnedByAdministrators)
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "opt-in elevated setup for the separate medium-integrity probe"]
+fn prepare_medium_integrity_legacy_owner_probe() {
+    assert_eq!(std::env::var("OAH_WIKI_OWNER_PREPARE").as_deref(), Ok("1"));
+    let context = ProcessContext::read().unwrap();
+    assert_eq!(context.elevated, 1);
+    println!(
+        "setup integrity={} elevated={}",
+        context.integrity, context.elevated
+    );
+
+    let scratch = tempfile::Builder::new()
+        .prefix("oah-wiki-owner-")
+        .tempdir()
+        .unwrap();
+    let index_path = Path::new("wiki-index").join(OWNER_PROBE_INDEX_ID);
+    let control = scratch.path().join("control");
+    private(&control);
+    populate_index(&control.join(&index_path));
+    for (case, name) in LEGACY_CASES {
+        let state = scratch.path().join(case);
+        private(&state);
+        let index = state.join(&index_path);
+        populate_index(&index);
+        fs::rename(
+            index.join(name),
+            scratch.path().join(format!("saved-{case}")),
+        )
+        .unwrap();
+        create_legacy_entry(&index, name);
+        assert_eq!(
+            acquire(&directory(&state), OWNER_PROBE_INDEX_ID).err(),
+            Some(Error::OwnedByAdministrators),
+            "{case}"
+        );
+    }
+    println!("OAH_WIKI_OWNER_PROBE_DIR={}", scratch.keep().display());
+}
+
+#[test]
+#[ignore = "requires the staged fixtures and a normal medium-integrity Windows process"]
+fn medium_integrity_distinguishes_denied_open_from_proved_owner() {
+    let context = ProcessContext::read().unwrap();
+    context.require_medium(context.redirection_guard).unwrap();
+    println!(
+        "reader integrity={} elevated={}",
+        context.integrity, context.elevated
+    );
+
+    let scratch = PathBuf::from(
+        std::env::var_os("OAH_WIKI_OWNER_PROBE_DIR")
+            .expect("set the path printed by elevated setup"),
+    );
+    let root = directory(&scratch.join("control"));
+    assert_eq!(
+        acquire(&root, OWNER_PROBE_INDEX_ID)
+            .unwrap()
+            .handoff()
+            .unwrap()
+            .current
+            .as_deref(),
+        Some(CURRENT)
+    );
+    let index_path = Path::new("wiki-index").join(OWNER_PROBE_INDEX_ID);
+    for (case, name) in LEGACY_CASES {
+        let state = scratch.join(case);
+        let access = if name == GENERATION {
+            FILE_GENERIC_READ | FILE_TRAVERSE
+        } else {
+            FILE_GENERIC_READ
+        };
+        let opened = File::options()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(state.join(&index_path).join(name));
+        let (open_status, expected) = if name == "pending.json" {
+            drop(opened.unwrap());
+            ("readable", Error::OwnedByAdministrators)
+        } else {
+            assert_eq!(
+                opened.unwrap_err().raw_os_error(),
+                Some(ERROR_ACCESS_DENIED as i32),
+                "{case}"
+            );
+            ("access denied", Error::Refused)
+        };
+        let outcome = acquire(&directory(&state), OWNER_PROBE_INDEX_ID)
+            .err()
+            .expect("fixture unexpectedly acquired");
+        assert_eq!(outcome, expected, "{case}");
+        println!("{case} open={open_status}, outcome={outcome:?}");
     }
 }
 
