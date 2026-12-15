@@ -31,15 +31,7 @@ impl Settings {
             .section("rerank", &defaults().into())
             .map_err(invalid)?;
         let settings = &config.file().values();
-        let Some(SourceValue::Table(target)) = merged.get("typesafe") else {
-            unreachable!()
-        };
-        let binding = Binding {
-            url: text(target, "url", URL),
-            key_name: text(target, "key_name", KEY_NAME),
-            model: text(target, "model", "jev-latest"),
-        };
-        let official = check_destination(&binding).ok_or("destination")?;
+        let (binding, official) = destination(&merged)?;
         let permits = |section, key| match settings.get(section) {
             None => true,
             Some(Value::Table(table)) => table
@@ -74,7 +66,20 @@ impl Settings {
     }
 }
 
-fn text(table: &SourceTable, key: &str, default: &str) -> String {
+pub(super) fn destination(merged: &SourceTable) -> Result<(Binding, bool), &'static str> {
+    let Some(SourceValue::Table(target)) = merged.get("typesafe") else {
+        unreachable!()
+    };
+    let binding = Binding {
+        url: text(target, "url", URL),
+        key_name: text(target, "key_name", KEY_NAME),
+        model: text(target, "model", "jev-latest"),
+    };
+    let official = check_destination(&binding).ok_or("destination")?;
+    Ok((binding, official))
+}
+
+pub(super) fn text(table: &SourceTable, key: &str, default: &str) -> String {
     match table.get(key) {
         Some(SourceValue::Value(value)) => match value.value() {
             Value::String(text) if !text.is_empty() => text.clone(),
@@ -84,7 +89,7 @@ fn text(table: &SourceTable, key: &str, default: &str) -> String {
     }
 }
 
-fn defaults() -> Table {
+pub(super) fn defaults() -> Table {
     fn table(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Table {
         let mut result = Table::new();
         for (key, value) in entries {

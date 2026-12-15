@@ -1,14 +1,18 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::Command;
 use fancy_regex::Regex;
+use oah_core::app::Session;
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
+use oah_core::recommend_request::{self as request, Jev};
 use oah_core::stored_models::{Engine, ModelPreview, recommend_model};
+use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::worker_tier::{
     Axes, INTENSITY_SCORES, KIND_SCORES, REASONING_SCORES, RISK_SCORES, Recommendation, Tier,
     recommend,
@@ -38,8 +42,6 @@ const OPTIONS: &[&str] = &[
     "--json",
 ];
 
-const UNSUPPORTED: &str = "--request-file requires a native adapter that is not available yet";
-
 fn help() -> String {
     format!("{USAGE}
 
@@ -67,14 +69,12 @@ options:
                         the stage to apply, with its floor; alone, it names
                         its engine
   --json                print machine-readable JSON
-
-{UNSUPPORTED}.
 ")
 }
 
 pub fn command() -> Command {
     Command::new("recommend")
-        .about("Pick a tier from four difficulty axes")
+        .about("Pick a tier from four difficulty axes or a design or packet request")
         .override_help(platform_text(&help()))
 }
 
@@ -118,12 +118,7 @@ impl<'a> Options<'a> {
                 "--request-file needs --task <task>, the task to record the judgement under: {example}"
             ));
         };
-        if task.len() > 64
-            || !task.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !task
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        {
+        if !request::valid_task(task) {
             return Some(format!(
                 "--task {} is not a task name; use letters, digits, '.', '_' and '-' (at most 64), as in {example}",
                 python_repr(task)
@@ -285,21 +280,13 @@ struct Report<'a> {
 struct Judgement<'a> {
     rule_tier: Tier,
     tier_source: &'a str,
-    jev: Jev<'a>,
+    jev: Jev,
     #[serde(rename = "reason", serialize_with = "serialize_reasons")]
-    reasons: &'a [&'a str],
+    reasons: Vec<String>,
     task: Option<&'a str>,
 }
 
-#[derive(Serialize)]
-struct Jev<'a> {
-    status: &'a str,
-    tier: Option<Tier>,
-    confidence: Option<f64>,
-    truncated: bool,
-}
-
-fn serialize_reasons<S: Serializer>(reasons: &[&str], serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_reasons<S: Serializer>(reasons: &[String], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&reasons.join("; "))
 }
 
@@ -320,12 +307,12 @@ impl<'a> Report<'a> {
                 rule_tier: rule.tier,
                 tier_source: "rules",
                 jev: Jev {
-                    status: "unused(no-request)",
+                    status: "unused(no-request)".into(),
                     tier: None,
                     confidence: None,
                     truncated: false,
                 },
-                reasons: &["design unjudged: unused(no-request)"],
+                reasons: vec!["design unjudged: unused(no-request)".into()],
                 task: None,
             });
         }
@@ -349,7 +336,7 @@ impl fmt::Display for Report<'_> {
             writeln!(f, "  {reason}")?;
         }
         if let Some(judgement) = &self.judgement {
-            for reason in judgement.reasons {
+            for reason in &judgement.reasons {
                 writeln!(f, "  {reason}")?;
             }
         }
@@ -397,18 +384,61 @@ pub fn run(args: &[OsString]) -> ExitCode {
     if let Some(problem) = options.usage_problem() {
         return diagnostic(&format!("OAH_RECOMMEND_USAGE: {problem}"), super::USAGE);
     }
-    if options.request_file.is_some() {
-        return diagnostic(
-            "OAH_RECOMMEND_UNSUPPORTED: native support for --request-file is unavailable; use the four axes without this option",
-            super::REFUSED,
-        );
+    match report(&options) {
+        Ok(report) if options.json => match serde_json::to_string_pretty(&report) {
+            Ok(json) => stdout(&format!("{json}\n")),
+            Err(error) => diagnostic(&format!("OAH_OUTPUT_IO: {error}"), super::ENVIRONMENT),
+        },
+        Ok(report) => stdout(&report.to_string()),
+        Err(error) => diagnostic(&error, super::REFUSED),
     }
-    let axes = options
-        .axes()
-        .expect("four axes were validated for a plain recommendation");
-    let mut report = match recommend(axes) {
-        Ok(rule) => Report::from_rules(axes, rule),
-        Err(error) => return diagnostic(&error.to_string(), super::REFUSED),
+}
+
+fn report<'a>(options: &Options<'a>) -> Result<Report<'a>, String> {
+    let env =
+        if options.request_file.is_some() || options.engine.is_some() || options.stage.is_some() {
+            Some(Env::from_process().map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+    let (mut report, warning) = if let Some(file) = options.request_file {
+        let session = Session::new(env.as_ref().expect("request needs environment").clone());
+        let task = options.task.expect("validated request task");
+        let judged = request::judge(
+            &session.ctx(&CancelToken::new(), &NoProgress),
+            request::Request {
+                file: Path::new(file),
+                kind: options.kind.expect("validated request kind"),
+                task,
+                scope: &options.scope,
+                intensity: options.intensity,
+                reasoning: options.reasoning,
+                risk: options.risk,
+            },
+            stderr,
+        )?;
+        (
+            Report {
+                tier: judged.tier,
+                score: judged.rule.score,
+                base: judged.rule.base,
+                reasons: judged.rule.reasons,
+                axes: judged.axes,
+                model: None,
+                judgement: Some(Judgement {
+                    rule_tier: judged.rule.tier,
+                    tier_source: if judged.used { "jev" } else { "rules" },
+                    jev: judged.jev,
+                    reasons: judged.reasons,
+                    task: Some(task),
+                }),
+            },
+            judged.warning,
+        )
+    } else {
+        let axes = options.axes().expect("validated plain recommendation");
+        let rule = recommend(axes).map_err(|error| error.to_string())?;
+        (Report::from_rules(axes, rule), None)
     };
     if options.engine.is_some() || options.stage.is_some() {
         let engine = options.engine.map(|name| match name {
@@ -416,33 +446,32 @@ pub fn run(args: &[OsString]) -> ExitCode {
             "codex" => Engine::Codex,
             _ => unreachable!("engine is validated by the parser"),
         });
-        let preview = Env::from_process()
-            .map_err(|error| error.to_string())
-            .and_then(|env| recommend_model(&env, engine, options.stage, report.tier, axes.kind));
-        match preview {
-            Ok(model) => {
-                for warning in &model.warnings {
-                    let _ =
-                        io::stderr().write_all(platform_text(&format!("{warning}\n")).as_bytes());
-                }
-                report.model = Some(model);
-            }
-            Err(error) => return diagnostic(&error, super::REFUSED),
+        report.model = Some(recommend_model(
+            env.as_ref().expect("preview needs environment"),
+            engine,
+            options.stage,
+            report.tier,
+            report.axes.kind,
+        )?);
+    }
+    if let Some(warning) = warning {
+        stderr(&warning);
+    }
+    if let Some(model) = &report.model {
+        for warning in &model.warnings {
+            stderr(warning);
         }
     }
-    if options.json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(json) => stdout(&format!("{json}\n")),
-            Err(error) => diagnostic(&format!("OAH_OUTPUT_IO: {error}"), super::ENVIRONMENT),
-        }
-    } else {
-        stdout(&report.to_string())
-    }
+    Ok(report)
 }
 
 fn diagnostic(message: &str, code: u8) -> ExitCode {
-    let _ = io::stderr().write_all(platform_text(&format!("{message}\n")).as_bytes());
+    stderr(message);
     ExitCode::from(code)
+}
+
+fn stderr(message: &str) {
+    let _ = io::stderr().write_all(platform_text(&format!("{message}\n")).as_bytes());
 }
 
 fn stdout(message: &str) -> ExitCode {

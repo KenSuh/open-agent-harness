@@ -8,6 +8,8 @@ const RELEASED: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 #[cfg(unix)]
 #[path = "recommend/preview.rs"]
 mod preview;
+#[path = "recommend/request.rs"]
+mod request;
 const DESIGN: &[&str] = &[
     "recommend",
     "--kind",
@@ -105,7 +107,7 @@ fn shows_design_rule_and_effective_tier_without_python_or_state() {
         let stdout = String::from_utf8(help.stdout).unwrap();
         assert!(stdout.contains("usage: oah recommend"), "{stdout}");
         assert!(
-            stdout.contains("--request-file requires a native adapter"),
+            stdout.contains("the user's request in this UTF-8 file"),
             "{stdout}"
         );
     }
@@ -153,9 +155,7 @@ fn refuses_the_request_file_before_using_other_options() {
         assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
-            stderr.starts_with(
-                "OAH_RECOMMEND_UNSUPPORTED: native support for --request-file is unavailable"
-            ),
+            stderr.starts_with("OAH_RECOMMEND_REQUEST_UNREADABLE:"),
             "{stderr}"
         );
     }
@@ -172,7 +172,7 @@ fn refuses_the_request_file_before_using_other_options() {
     assert!(
         bare_request
             .stderr
-            .starts_with(b"OAH_RECOMMEND_UNSUPPORTED: native support for --request-file")
+            .starts_with(b"OAH_RECOMMEND_REQUEST_UNREADABLE:")
     );
     fixture.assert_untouched();
 }

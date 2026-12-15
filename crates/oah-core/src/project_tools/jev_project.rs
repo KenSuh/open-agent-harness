@@ -7,13 +7,15 @@ use self::destination::{Binding, Settings};
 use self::identity::Project;
 use self::policy::{POLICIES, Policy, ascii_json_digest, by_name};
 use self::record::Record;
-use super::jev_device_keys::{has_device_key, read_probe_key};
+use super::jev_device_keys::{SlotError, has_device_key, read_probe_key};
 use super::jev_probe::{answer_fields, noul_probability};
 use super::{jev_auto, runner::RunnerError};
 use crate::Error;
 use crate::app::Ctx;
+use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
 use crate::dto::{
-    JevApprovalScope as Scope, JevConsent, JevDestination, JevDestinationKind, JevInput, JevResult,
+    JevApprovalScope as Scope, JevConsent, JevDestination, JevDestinationKind, JevDeviceKey,
+    JevInput, JevResult,
 };
 use crate::net::jev_probe::{self as wire, WikiJevBatch};
 use crate::net::{Client, Token};
@@ -146,6 +148,115 @@ fn wiki_support(body: &[u8], count: usize) -> Option<Vec<bool>> {
 
 pub(crate) fn device_available(ctx: &Ctx<'_>) -> bool {
     has_device_key(ctx.env, ctx.cancel)
+}
+
+pub(crate) fn rerank_settings(config: &SourceConfig) -> Result<SourceTable, ConfigError> {
+    config.section("rerank", &destination::defaults().into())
+}
+
+pub(crate) struct DifficultyAdmission {
+    pub model: String,
+    automatic: bool,
+}
+
+pub(crate) fn admit_difficulty(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    config: &SourceConfig,
+    settings: &SourceTable,
+) -> Result<DifficultyAdmission, &'static str> {
+    let enabled = matches!(settings.get("enabled"),
+        Some(SourceValue::Value(value)) if matches!(value.value(), ConfigValue::Boolean(true)));
+    let configured_provider = destination::text(settings, "provider", "");
+    let provider = configured_provider.trim();
+    let automatic = !(enabled && configured_provider == "typesafe")
+        && matches!(configured_provider.as_str(), "" | "typesafe")
+        && config
+            .file()
+            .values()
+            .get("rerank")
+            .and_then(ConfigValue::as_table)
+            .and_then(|table| table.get("enabled"))
+            .is_none_or(|value| matches!(value, ConfigValue::Boolean(true)))
+        && jev_auto::device_folder(ctx.env)
+            .as_deref()
+            .and_then(jev_auto::read_auto)
+            == Some(true);
+    if !enabled && !automatic {
+        return Err("not-enabled");
+    }
+    if provider.is_empty() && !automatic {
+        return Err("not-configured");
+    }
+    if !matches!(provider, "" | "typesafe") {
+        return Err("unknown-provider");
+    }
+    let (binding, official) = destination::destination(settings)?;
+    if !official {
+        return Err("destination");
+    }
+    let consent = checked_consent(ctx, root)
+        .ok()
+        .flatten()
+        .ok_or("device-state")?;
+    if !consent
+        .settings
+        .as_ref()
+        .is_ok_and(|settings| settings.binding == binding)
+    {
+        return Err("consent-stale");
+    }
+    if automatic
+        && !consent
+            .settings
+            .as_ref()
+            .is_ok_and(|settings| settings.allows_auto)
+    {
+        return Err(if enabled {
+            "not-configured"
+        } else {
+            "not-enabled"
+        });
+    }
+    if !consent.official_scope_granted(Scope::Difficulty) {
+        return Err(match consent.consent {
+            JevConsent::Disabled => "consent-revoked",
+            JevConsent::DeviceState => "device-state",
+            JevConsent::ConsentStale
+                if consent
+                    .scopes
+                    .iter()
+                    .any(|(policy, _)| policy.scope == Scope::Difficulty) =>
+            {
+                "consent-stale"
+            }
+            _ => "no-consent",
+        });
+    }
+    Ok(DifficultyAdmission {
+        model: binding.model,
+        automatic,
+    })
+}
+
+impl DifficultyAdmission {
+    pub(crate) fn key(&self, ctx: &Ctx<'_>) -> Result<Token, &'static str> {
+        if !self.automatic
+            && let Some(value) = ctx.env.non_empty(super::jev_device_keys::KEY_NAME)
+        {
+            return value
+                .to_str()
+                .and_then(Token::new)
+                .ok_or("error:invalid-header");
+        }
+        match read_probe_key(ctx.env, ctx.cancel) {
+            Ok(Some(key)) => Ok(key),
+            Ok(None) | Err(SlotError::Device(JevDeviceKey::Missing)) => Err("no key"),
+            Err(SlotError::Device(JevDeviceKey::Locked)) => Err("key-locked"),
+            Err(SlotError::Device(JevDeviceKey::Denied)) => Err("key-denied"),
+            Err(_) => Err("key-store-unavailable"),
+        }
+    }
 }
 
 pub(crate) struct Action {

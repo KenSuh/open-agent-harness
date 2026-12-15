@@ -1,7 +1,6 @@
-use super::{Request, Row, Token};
+use super::{Request, Row, Token, jev_difficulty};
 use serde::Serialize;
 use serde_json::json;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -31,15 +30,26 @@ const HEADERS: [(&str, &str); 5] = [
 ];
 
 pub(crate) fn request(token: &Token) -> Request {
-    official_post(token, PostBody(Cow::Borrowed(PAYLOAD.as_bytes())))
+    official_post(token, ROW, PostBody(Body::Probe), DEADLINE)
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct PostBody(Cow<'static, [u8]>);
+pub(super) struct PostBody(Body);
+
+#[derive(Clone, PartialEq, Eq)]
+enum Body {
+    Probe,
+    Wiki(Vec<u8>),
+    Difficulty(jev_difficulty::DifficultyBody),
+}
 
 impl PostBody {
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.0
+        match &self.0 {
+            Body::Probe => PAYLOAD.as_bytes(),
+            Body::Wiki(bytes) => bytes,
+            Body::Difficulty(body) => body.bytes(),
+        }
     }
 }
 
@@ -83,31 +93,55 @@ pub(crate) fn wiki_request(token: &Token, model: &str, batch: &WikiJevBatch<'_>)
     let payload = json!({"model": model, "state": {"documents": batch.0}, "questions": questions});
     official_post(
         token,
-        PostBody(Cow::Owned(payload.to_string().into_bytes())),
+        ROW,
+        PostBody(Body::Wiki(payload.to_string().into_bytes())),
+        DEADLINE,
     )
 }
 
-fn official_post(token: &Token, body: PostBody) -> Request {
+pub(super) fn difficulty_request(
+    token: &Token,
+    body: jev_difficulty::DifficultyBody,
+    deadline: Duration,
+) -> Request {
+    official_post(
+        token,
+        jev_difficulty::ROW,
+        PostBody(Body::Difficulty(body)),
+        deadline,
+    )
+}
+
+fn official_post(token: &Token, row: Row, body: PostBody, deadline: Duration) -> Request {
     Request {
-        row: ROW,
+        row,
         url: URL.into(),
         headers: HEADERS
             .iter()
             .map(|&(name, value)| (name.into(), value.into()))
             .collect(),
         limit: LIMIT,
-        deadline: DEADLINE,
+        deadline,
         body: Some(body),
     }
     .bearer(token)
 }
 
+pub(super) fn is_jev_row(row: Row) -> bool {
+    matches!(row, ROW | jev_difficulty::ROW)
+}
+
 pub(super) fn is_jev_request(request: &Request) -> bool {
-    request.row == ROW
+    let valid_body = match (request.row, request.body.as_ref().map(|body| &body.0)) {
+        (ROW, Some(Body::Probe | Body::Wiki(_))) => request.deadline == DEADLINE,
+        (jev_difficulty::ROW, Some(Body::Difficulty(_))) => {
+            !request.deadline.is_zero() && request.deadline <= DEADLINE
+        }
+        _ => false,
+    };
+    valid_body
         && request.url == URL
         && request.limit == LIMIT
-        && request.deadline == DEADLINE
-        && request.body.is_some()
         && request.headers.len() == HEADERS.len() + 1
         && HEADERS
             .iter()

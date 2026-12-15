@@ -1,5 +1,5 @@
 use oah_core::{Coded, intent::python_repr};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub const KIND_SCORES: &[(&str, u8)] = &[
@@ -27,7 +27,7 @@ pub const REASONING_SCORES: &[(&str, u8)] = &[
 ];
 pub const RISK_SCORES: &[(&str, u8)] = &[("low", 0), ("normal", 0), ("high", 2), ("critical", 4)];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Low,

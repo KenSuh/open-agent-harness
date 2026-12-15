@@ -46,6 +46,7 @@ pub mod plan;
 mod proc;
 pub mod project;
 pub mod project_tools;
+pub mod recommend_request;
 pub mod registry;
 pub mod review;
 pub mod rules;

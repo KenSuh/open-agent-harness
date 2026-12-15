@@ -15,6 +15,7 @@
 //! nothing here logs.
 
 mod https;
+pub(crate) mod jev_difficulty;
 pub(crate) mod jev_probe;
 pub(crate) mod plugin_catalogs;
 mod recording;
@@ -66,7 +67,7 @@ const GITHUB_TRENDING: Row = Row {
 };
 
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 7] = [
+pub const ROWS: [Row; 8] = [
     GITHUB_API,
     GITHUB_RAW,
     CLAUDE_RELEASES,
@@ -74,6 +75,7 @@ pub const ROWS: [Row; 7] = [
     plugin_catalogs::GEMINI,
     plugin_catalogs::ANTIGRAVITY,
     jev_probe::ROW,
+    jev_difficulty::ROW,
 ];
 
 pub(crate) fn claude_release_channel(stable: bool) -> Request {
@@ -425,7 +427,7 @@ impl<'a> Client<'a> {
         if !(200..300).contains(&response.status) {
             response.body.clear();
             // Jev gives HTTP 403 its own result even if the server supplies rate headers.
-            if request.row != jev_probe::ROW
+            if !jev_probe::is_jev_row(request.row)
                 && let Some(limited) = rate_limit(host, &response)
             {
                 return Err(limited);
@@ -542,10 +544,11 @@ pub fn check(request: &Request) -> Result<(), NetError> {
             format!("row {} never carries a token", row.number),
         ));
     }
-    if (row == jev_probe::ROW || request.body.is_some()) && !jev_probe::is_jev_request(request) {
+    if (jev_probe::is_jev_row(row) || request.body.is_some()) && !jev_probe::is_jev_request(request)
+    {
         return Err(refused(
             "attempt-failed",
-            "only Jev connection checks and wiki judgments are allowed for POST",
+            "only Jev connection checks, Wiki judgments, and difficulty advice are allowed for POST",
         ));
     }
     if row == CLAUDE_RELEASES
