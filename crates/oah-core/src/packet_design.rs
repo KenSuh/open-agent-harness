@@ -49,7 +49,11 @@ pub fn parse_section(text: &str) -> Result<Option<PacketDesign>, Problem> {
     let mut fields = [None; KEYS.len()];
     for (offset, raw) in body.iter().enumerate() {
         let line = raw.trim_matches(python_space);
-        if line.is_empty() || (line.starts_with("<!--") && line.ends_with("-->")) {
+        if line.is_empty()
+            || line
+                .strip_prefix("<!--")
+                .is_some_and(|body| body.ends_with("-->"))
+        {
             continue;
         }
         if let Some((key, value)) = field(line) {

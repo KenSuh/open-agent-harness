@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, fs, path::Path, sync::LazyLock};
 
 use regex::RegexSet;
 
@@ -79,6 +79,33 @@ pub struct PacketCheck {
     pub scope: Vec<String>,
     pub problems: Vec<Problem>,
     pub design: Option<PacketDesign>,
+}
+
+pub fn check_file(path: &Path, task: Option<&str>, require_accepted: bool) -> PacketCheck {
+    let text = match intent::read_source(path) {
+        Ok(text) => text,
+        Err(problem) => {
+            return PacketCheck {
+                intent: None,
+                scope: Vec::new(),
+                problems: vec![problem],
+                design: None,
+            };
+        }
+    };
+    let gate_path = path.with_file_name("GATES.md");
+    let gates = fs::symlink_metadata(&gate_path)
+        .is_ok()
+        .then(|| intent::read_source(&gate_path))
+        .transpose();
+    let gates_text = gates.as_ref().ok().and_then(Option::as_deref);
+    let mut result = check_text(&text, task, require_accepted, gates_text);
+    if let Err(problem) = gates {
+        result
+            .problems
+            .push(Problem::new("OAH_GATES_INVALID", problem.to_string()));
+    }
+    result
 }
 
 pub fn check_text(

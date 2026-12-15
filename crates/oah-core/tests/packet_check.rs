@@ -54,6 +54,18 @@ fn diagnoses_marked_failures_in_public_order_without_confusing_unmarked_prose() 
 }
 
 #[test]
+fn design_comment_delimiters_cannot_overlap() {
+    let body = design_body("project-one/my-design", "7");
+    let packet = |comment| format!("## Design\n{MARKER}\n{comment}\n{body}");
+    assert!(parse_section(&packet("<!---->")).unwrap().is_some());
+    for invalid in ["<!-->", "<!--->"] {
+        let problem = parse_section(&packet(invalid)).unwrap_err();
+        assert_eq!(problem.code, "OAH_DESIGN_SECTION_INVALID");
+        assert!(problem.message.contains("line 3 is not one of the bullets"));
+    }
+}
+
+#[test]
 fn packet_diagnostics_keep_the_released_order_across_parsers() {
     let text = format!(
         "<!-- OAH_INTENT:BEGIN -->\n## Intent\nIntent-ID: old-task\nRevision: 1\nStatus: draft\n\n\
@@ -111,6 +123,9 @@ cases = [
     ("last legacy value", normal + "## Design\n- revision: unknown\n" + body, None, True, None),
     ("ignored intent section", normal.replace("### Problem\n", "### Problem\n" + design), None, True, None),
     ("number boundary", normal + design.replace("- revision: 7", "- revision: 999999999"), None, True, None),
+    ("overlapping comment", normal + design.replace("- revision: 7", "- revision: 7\n<!-->"), None, True, None),
+    ("partially overlapping comment", normal + design.replace("- revision: 7", "- revision: 7\n<!--->"), None, True, None),
+    ("non-overlapping empty comment", normal + design.replace("- revision: 7", "- revision: 7\n<!---->"), None, True, None),
 ]
 for condition in (
     "Take a lease.", "The lease was held.", "Commit the change.", "It gets merged.",
@@ -119,6 +134,7 @@ for condition in (
     "It is reviewed.", "R9.", "The return carries proof.", "Return format is checked.",
     "Use `oah finish`.", "outline take a lease and R2", "éTake a lease",
     "\u0345Take a lease", "Take\x1fa lease", "Rev\u0131ew rounds", "ſmall logical commits",
+    "Rev\u0130ew rounds", "Ta\u212ae a lease",
     "open a pull\u00a0request", "open a pull request", "R1é", "R1\u0345", "r1",
 ):
     cases.append((condition, accepted(acs=("- AC1: " + condition,)), None, True, None))
@@ -159,7 +175,7 @@ fn packet_text_matches_the_released_python_oracle() {
         String::from_utf8_lossy(&output.stderr)
     );
     let cases: Vec<Value> = serde_json::from_slice(&output.stdout).expect("oracle fixtures");
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 43);
     for case in &cases {
         let actual = check_text(
             case["text"].as_str().unwrap(),

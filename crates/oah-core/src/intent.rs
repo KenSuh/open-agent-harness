@@ -28,6 +28,7 @@ mod binding;
 mod source;
 
 pub(crate) use binding::{Binding, explain_binding};
+pub(crate) use source::read_source;
 
 pub const BEGIN: &str = "<!-- OAH_INTENT:BEGIN -->";
 pub const END: &str = "<!-- OAH_INTENT:END -->";

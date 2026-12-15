@@ -33,7 +33,7 @@ impl Stamp {
     }
 }
 
-pub(super) fn read_source(path: &Path) -> Result<String, Problem> {
+pub(crate) fn read_source(path: &Path) -> Result<String, Problem> {
     read_source_with(path, open_regular)
 }
 
