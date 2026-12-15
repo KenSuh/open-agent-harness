@@ -25,6 +25,7 @@ fn cli() -> Command {
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
         .subcommand(cmd::packet::command())
+        .subcommand(cmd::recommend::command())
         .subcommand(cmd::release::command())
         .subcommand(cmd::renew::command())
         .subcommand(cmd::sections::command())
@@ -37,10 +38,16 @@ fn cli() -> Command {
 }
 
 fn main() -> ExitCode {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "recommend") {
+        return cmd::recommend::run(&args[2..]);
+    }
+    if args.iter().skip(1).eq(["help", "recommend"]) {
+        return cmd::recommend::run(&["--help".into()]);
+    }
     if let Some(status) = source_compat::dispatch() {
         return status;
     }
-    let mut args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|arg| arg == "release") {
         return cmd::release::run(&args[2..]);
     }

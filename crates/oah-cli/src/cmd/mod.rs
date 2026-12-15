@@ -6,6 +6,8 @@ pub mod hook;
 pub mod intent;
 pub mod log;
 pub mod packet;
+pub mod recommend;
+
 pub mod project_tools;
 pub mod release;
 pub mod renew;
