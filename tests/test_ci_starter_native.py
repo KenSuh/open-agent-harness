@@ -56,8 +56,11 @@ class NativeCiParity(unittest.TestCase):
             setup(root)
         return root, env
 
-    def normalize(self, data, root):
-        return data.replace(os.fsencode(root), b"<fixture>").replace(root.as_posix().encode(), b"<fixture>")
+    def normalize(self, data: bytes, root: Path) -> bytes:
+        escaped_root = repr(str(root))[1:-1].encode()
+        return (data.replace(escaped_root, b"<fixture>")
+                .replace(os.fsencode(root), b"<fixture>")
+                .replace(root.as_posix().encode(), b"<fixture>"))
 
     def snapshot(self, root):
         result = {}
@@ -174,8 +177,24 @@ class NativeCiParity(unittest.TestCase):
         self.compare_init(GO | {WORKFLOW: modified}, (*flags, *DRY))
 
     def test_invalid_targets(self):
-        for files in ({f"{WORKFLOW}/file": b""}, {WORKFLOW: b"name: \xff\n"}, {".github": b"x"}):
+        for files in ({f"{WORKFLOW}/file": b""}, {WORKFLOW: b"name: \xff\n"}):
             self.assertEqual(self.compare_init(GO | files, FORCE)[3], {})
+
+    def test_regular_file_blocking_workflow_parent(self) -> None:
+        for parent in (".github", ".github/workflows"):
+            for flags, answers, windows_code in ((DRY, "", 0), ((), "\nn\n", 1), (FORCE, "", 69)):
+                with self.subTest(parent=parent, flags=flags):
+                    code, out, err, delta = self.compare_init(GO | {parent: b"keep me\n"}, flags, answers=answers)
+                    self.assertEqual((code, delta), (windows_code if os.name == "nt" else 69, {}))
+                    preview = f"----- {WORKFLOW} (new file) -----".encode()
+                    self.assertEqual(preview in out, os.name == "nt")
+                    if os.name != "nt":
+                        self.assertIn(b"OAH_CI_TARGET_INVALID:", err)
+                    elif flags == FORCE:
+                        self.assertIn(b"OAH_STATE_IO:", err)
+                        self.assertIn(b"[WinError 183]", err)
+                        blocked_path = str(Path("<fixture>") / parent)
+                        self.assertIn(repr(blocked_path)[1:-1].encode(), err)
 
     def test_link_targets(self):
         for location in (".github", ".github/workflows", WORKFLOW):
