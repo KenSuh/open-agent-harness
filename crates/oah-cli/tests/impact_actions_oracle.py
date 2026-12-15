@@ -52,6 +52,17 @@ def payload(path):
     return stored
 
 
+def pinned_reference(root, source_repo, git, env):
+    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], source_repo, env).decode().strip() == TREE
+    archive = checked([git, "archive", RELEASE, "src/oah"], source_repo, env)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(root / "release", filter="data")
+    reference = [sys.executable, "-B", "-m", "oah"]
+    ref_env = dict(env, PYTHONPATH=str(root / "release" / "src"))
+    assert checked([*reference, "--version"], root, ref_env).strip() == b"oah 1.7.14"
+    return reference, ref_env
+
+
 def replay(root, source_repo, native):
     executable = shutil.which("git")
     assert executable
@@ -64,13 +75,7 @@ def replay(root, source_repo, native):
                GIT_CEILING_DIRECTORIES=str(source_repo),
                PYTHONUTF8="1", PYTHONIOENCODING="utf-8", COLUMNS="80",
                GIT_AUTHOR_DATE="2020-01-02T01:00:00+00:00", GIT_COMMITTER_DATE="2020-01-02T01:00:00+00:00")
-    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], source_repo, env).decode().strip() == TREE
-    archive = checked([git, "archive", RELEASE, "src/oah"], source_repo, env)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(root / "release", filter="data")
-    reference = [sys.executable, "-B", "-m", "oah"]
-    ref_env = dict(env, PYTHONPATH=str(root / "release/src"))
-    assert checked([*reference, "--version"], root, ref_env).strip() == b"oah 1.7.14"
+    reference, ref_env = pinned_reference(root, source_repo, git, env)
     bin_dir = root / "git-only"
     bin_dir.mkdir()
     if os.name == "nt":
@@ -89,12 +94,12 @@ def replay(root, source_repo, native):
     native_state = root / "native state"
     ref_env["OAH_STATE_DIR"] = str(ref_state)
     native_env["OAH_STATE_DIR"] = str(native_state)
-    index = repo / ".git/index"
+    index = repo / ".git" / "index"
     cases = []
 
     def compare(name, args, code=0, *, cwd=repo, read_only=True, default_state=False,
                 poisoned_python=False):
-        state = repo / ".git/oah" if default_state else native_state
+        state = repo / ".git" / "oah" if default_state else native_state
         ref_dir = state if default_state else ref_state
         before = [inventory(ref_dir), inventory(state), inventory(index)] if read_only else None
         python_vars, native_vars = ref_env.copy(), native_env.copy()
@@ -133,12 +138,14 @@ def replay(root, source_repo, native):
     print(f"PASS {cases[-1]}", flush=True)
     compare("unborn status", ["status"], 69)
     compare("unborn build leaves no map or lock", ["build"], 69)
-    for args in (["src/app.py"], ["status", "--call-sites", "fixture"], ["build", "status"]):
+    for args in (["src/app.py"], ["build", "status"]):
         forwarded = run([native, "impact", *args], repo, dict(
             native_env, OPEN_AGENT_HARNESS_PYTHON=str(root / "absent-python")))
         assert forwarded[0] == 69 and forwarded[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), forwarded
-    cases.append("regular queries and call-sites still reach compatibility routing")
+    cases.append("regular queries still reach compatibility routing")
     print(f"PASS {cases[-1]}", flush=True)
+    compare("call-sites takes precedence over status without Python",
+            ["status", "--call-sites", "fixture"], 1, poisoned_python=True)
 
     config = (b"[wiki]\ndir = 'notes'\n[impact]\nhistory_limit = 2\nlock_timeout = 0.02\n"
               b"sql_dialect = 'mysql'\ndb_globs = ['schema/*.ddl']\nmin_needle = 4\n")
@@ -152,7 +159,7 @@ def replay(root, source_repo, native):
     checked([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
              "-c", "commit.gpgsign=false", "commit", "-qm", "initial"], repo, env)
     if os.name != "nt":
-        (repo / "café-link").symlink_to(Path("src/app.py"))
+        (repo / "café-link").symlink_to(Path("src", "app.py"))
 
     subdir = app.parent
     compare("missing map text from a subdirectory", ["status"], cwd=subdir)
@@ -164,8 +171,8 @@ def replay(root, source_repo, native):
     assert sum("executable comment" in region["reason"] for region in initial["sql_unparsed"]) == 2
     if os.name != "nt":
         assert initial["excluded_paths"] == ["café-link"]
-    [released] = (ref_state / "impact/maps").glob("*.json")
-    [candidate] = (native_state / "impact/maps").glob("*.json")
+    [released] = (ref_state / "impact" / "maps").glob("*.json")
+    [candidate] = (native_state / "impact" / "maps").glob("*.json")
     assert candidate.name == released.name and payload(candidate) == payload(released)
     compare("fresh map text and aggregated SQL coverage", ["status", "--ref=-9", "--no-refresh"])
     compare("fresh map JSON and individual SQL coverage", ["status", "--json"])
@@ -227,14 +234,14 @@ def replay(root, source_repo, native):
     ref_default = {key: value for key, value in ref_env.items() if key != "OAH_STATE_DIR"}
     native_default = {key: value for key, value in native_env.items() if key != "OAH_STATE_DIR"}
     built = checked([*reference, "impact", "build"], linked_subdir, ref_default)
-    [linked_map] = (repo / ".git/oah/impact/maps").glob("*.json")
+    [linked_map] = (repo / ".git" / "oah" / "impact" / "maps").glob("*.json")
     assert linked_map.name != candidate.name
     compare("native status reads a released linked-worktree map", ["status", "--json"],
             cwd=linked_subdir, default_state=True)
     compare("native refresh reuses the released linked-worktree map", ["refresh"],
             cwd=linked_subdir, default_state=True)
     lock_path = linked_map.parent.parent / ".lock"
-    linked_default_state = repo / ".git/oah"
+    linked_default_state = repo / ".git" / "oah"
     for name, args, code in [
         ("status stays read-only under writer contention", ["status"], 0),
         ("configured writer timeout under contention", ["refresh", "--json"], 69),

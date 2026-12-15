@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use fancy_regex::Regex;
 use oah_core::app::{self, Session};
 use oah_core::dto::ProjectKindDto;
 use oah_core::error::Coded;
+use oah_core::impact_calls::{self, Request};
 use oah_core::intent::python_repr;
 use oah_core::paths::{Env, PathsErrorKind};
 use oah_core::project_tools::impact_map_manifest::{self as manifest, Decision, Generator};
@@ -88,21 +89,34 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     if command != "impact" {
         return None;
     }
-    let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
-    let mut args = args.iter().map(|arg| arg.as_ref()).peekable();
+    let decoded: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let mut args = args
+        .iter()
+        .zip(&decoded)
+        .map(|(raw, decoded)| (raw.as_os_str(), decoded.as_ref()))
+        .peekable();
     let mut targets = Vec::new();
     let mut extras = Vec::new();
     let mut targets_closed = false;
     let mut json = false;
-    let mut call_sites = false;
-    let mut call_options = false;
-    while let Some(arg) = args.next() {
+    let mut call_sites = None;
+    let mut revision = None;
+    let mut typescript = None;
+    let mut top = None;
+    let mut changed_since = None;
+    let mut strong_only = false;
+    let mut no_refresh = false;
+    let mut offline = false;
+    let mut no_rerank = false;
+    let mut task = None;
+    let mut kinds = Vec::new();
+    while let Some((raw, arg)) = args.next() {
         if arg == "--" {
             if targets_closed {
                 extras.push(arg);
-                extras.extend(args);
+                extras.extend(args.map(|(_, arg)| arg));
             } else {
-                targets.extend(args);
+                targets.extend(args.map(|(raw, _)| raw));
             }
             break;
         }
@@ -110,7 +124,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             if targets_closed {
                 extras.push(arg);
             } else {
-                targets.push(arg);
+                targets.push(raw);
             }
             continue;
         }
@@ -145,18 +159,34 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             continue;
         };
         if takes_value {
-            let value = attached.or_else(|| args.next_if(|next| !looks_like_option(next)));
-            let Some(value) = value else {
+            let value = attached
+                .map(|value| {
+                    let bytes = &raw.as_encoded_bytes()[name.len() + 1..];
+                    // SAFETY: A recognized ASCII option followed by '=' ends at an encoding boundary.
+                    (unsafe { OsStr::from_encoded_bytes_unchecked(bytes) }, value)
+                })
+                .or_else(|| args.next_if(|(_, next)| !looks_like_option(next)));
+            let Some((raw_value, value)) = value else {
                 return Some(usage(&format!("argument {label}: expected one argument")));
             };
-            if flag == "--top" && !is_integer(value) {
-                return Some(usage(&format!(
-                    "argument --top: invalid int value: {}",
-                    python_repr(value)
-                )));
+            match flag {
+                "--call-sites" => call_sites = Some(value),
+                "--ref" => revision = Some(value),
+                "--typescript" => typescript = Some(Path::new(raw_value)),
+                "--top" => {
+                    let Some(count) = parse_top(value) else {
+                        return Some(usage(&format!(
+                            "argument --top: invalid int value: {}",
+                            python_repr(value)
+                        )));
+                    };
+                    top = Some(count);
+                }
+                "--changed-since" => changed_since = Some(value),
+                "--task" => task = Some(value),
+                "--kind" => kinds.push(value),
+                _ => unreachable!("unexpected impact option taking a value"),
             }
-            call_sites |= flag == "--call-sites";
-            call_options |= matches!(flag, "--typescript" | "--top");
         } else {
             if let Some(value) = attached.filter(|_| !short_help || name == "-h") {
                 return Some(usage(&format!(
@@ -167,7 +197,14 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             if flag == "--help" {
                 return Some(help());
             }
-            json |= flag == "--json";
+            match flag {
+                "--json" => json = true,
+                "--strong-only" => strong_only = true,
+                "--no-refresh" => no_refresh = true,
+                "--offline" => offline = true,
+                "--no-rerank" => no_rerank = true,
+                _ => unreachable!("unexpected impact flag"),
+            }
         }
     }
     if !extras.is_empty() {
@@ -180,22 +217,50 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         );
         return Some(ExitCode::from(super::USAGE));
     }
-    if call_sites {
-        return None;
+    if let Some(name) = call_sites {
+        let request = Request {
+            targets: &targets,
+            name,
+            revision,
+            typescript,
+            top,
+            changed_since,
+            strong_only,
+            no_refresh,
+            offline,
+            no_rerank,
+            task,
+            kinds: &kinds,
+        };
+        let env = match Env::from_process() {
+            Ok(env) => env,
+            Err(error) => {
+                emit(
+                    io::stderr(),
+                    format_args!("{}: {}\n", error.code(), error.message()),
+                );
+                return Some(ExitCode::from(super::ENVIRONMENT));
+            }
+        };
+        let output = impact_calls::run(&env, &request, json);
+        emit(io::stdout(), format_args!("{}", output.stdout));
+        emit(io::stderr(), format_args!("{}", output.stderr));
+        return Some(ExitCode::from(output.exit_code));
     }
-    if call_options {
+    if typescript.is_some() || top.is_some() {
         emit(
             io::stderr(),
             format_args!("OAH_IMPACT_CALL_USAGE: --typescript and --top require --call-sites\n"),
         );
         return Some(ExitCode::from(super::REFUSED));
     }
-    match targets.as_slice() {
-        [action @ ("status" | "build" | "refresh")] if cfg!(any(target_os = "macos", windows)) => {
-            Some(run(action, json))
-        }
-        _ => None,
+    if cfg!(any(target_os = "macos", windows))
+        && let [action] = targets.as_slice()
+        && let Some(action @ ("status" | "build" | "refresh")) = action.to_str()
+    {
+        return Some(run(action, json));
     }
+    None
 }
 
 fn looks_like_option(arg: &str) -> bool {
@@ -211,10 +276,45 @@ fn looks_like_option(arg: &str) -> bool {
     !arg.contains(' ') && !NEGATIVE.is_match(arg).unwrap_or(false)
 }
 
-fn is_integer(value: &str) -> bool {
+fn parse_top(value: &str) -> Option<i64> {
+    const PYTHON_DEFAULT_INT_DIGITS: usize = 4_300;
     static INTEGER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[+-]?\d(?:_?\d)*$").expect("integer argument"));
-    INTEGER.is_match(value.trim()).unwrap_or(false)
+    let value = value.trim();
+    if !INTEGER.is_match(value).unwrap_or(false) {
+        return None;
+    }
+    let digits = value.trim_start_matches(['+', '-']).replace('_', "");
+    if digits.chars().count() > PYTHON_DEFAULT_INT_DIGITS {
+        return None;
+    }
+    // A count beyond i64::MAX still displays every call in the bounded snapshot.
+    let count = digits.chars().fold(0i64, |count, ch| {
+        count.saturating_mul(10).saturating_add(decimal_digit(ch))
+    });
+    Some(if value.starts_with('-') {
+        -count
+    } else {
+        count
+    })
+}
+
+fn decimal_digit(ch: char) -> i64 {
+    if let Some(digit) = ch.to_digit(10) {
+        return digit.into();
+    }
+    static DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d$").expect("decimal digit"));
+    // Unicode decimal digits are ordered in runs of ten, including adjacent sets.
+    let n = u32::from(ch);
+    let mut zero = n;
+    while char::from_u32(zero - 1).is_some_and(|prev| {
+        DIGIT
+            .is_match(prev.encode_utf8(&mut [0; 4]))
+            .unwrap_or(false)
+    }) {
+        zero -= 1;
+    }
+    i64::from((n - zero) % 10)
 }
 
 fn help() -> ExitCode {
