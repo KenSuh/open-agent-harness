@@ -272,6 +272,38 @@ pub struct WantedQuery {
     pub tech: std::collections::BTreeMap<&'static str, String>,
 }
 
+type Templates = &'static [(&'static str, &'static str)];
+
+// Catalog order is also the query order for an unbound task.
+#[rustfmt::skip]
+pub(crate) const QUERY_TEMPLATES: &[(&str, &str, Templates)] = &[
+    ("purpose", "terms", &[("", "domain modeling")]),
+    ("behavior", "failure-flow", &[("", "error handling patterns")]),
+    ("data", "entities", &[("database", "schema design")]),
+    ("data", "integrity", &[("database", "migrations constraints")]),
+    ("data", "lifetime", &[("database", "backup recovery")]),
+    ("access", "rules", &[("auth", "authorization patterns"), ("platform", "row level security")]),
+    ("server", "api-contract", &[("", "api design principles")]),
+    ("server", "secrets", &[("", "secrets management")]),
+    ("server", "external-effects", &[("durable-workflow", "workflow orchestration")]),
+    ("payment", "state-transitions", &[("payment-provider", "webhooks")]),
+    ("payment", "failure-refund-cancel", &[("payment-provider", "refunds")]),
+    ("quality", "accessibility", &[("ui", "accessibility audit")]),
+    ("quality", "observability", &[("hosting", "observability")]),
+    ("quality", "recovery-scenario", &[("", "incident runbook")]),
+    ("materials", "stack-options", &[("runtime", "project structure")]),
+    ("materials", "module-boundaries", &[("", "codebase design modules")]),
+];
+
+pub(crate) fn query_templates(stage: &str, check: Option<&str>) -> Templates {
+    QUERY_TEMPLATES
+        .iter()
+        .find_map(|&(id, name, templates)| {
+            (id == stage && Some(name) == check).then_some(templates)
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn wanted(
     record: &Value,
     row: &Value,
@@ -285,29 +317,7 @@ pub(super) fn wanted(
         if check["status"] == "not-applicable" || !check_required(record, id) {
             continue;
         }
-        let templates: &[(&str, &str)] = match (stage.id, id) {
-            ("purpose", "terms") => &[("", "domain modeling")],
-            ("behavior", "failure-flow") => &[("", "error handling patterns")],
-            ("data", "entities") => &[("database", "schema design")],
-            ("data", "integrity") => &[("database", "migrations constraints")],
-            ("data", "lifetime") => &[("database", "backup recovery")],
-            ("access", "rules") => &[
-                ("auth", "authorization patterns"),
-                ("platform", "row level security"),
-            ],
-            ("server", "api-contract") => &[("", "api design principles")],
-            ("server", "secrets") => &[("", "secrets management")],
-            ("server", "external-effects") => &[("durable-workflow", "workflow orchestration")],
-            ("payment", "state-transitions") => &[("payment-provider", "webhooks")],
-            ("payment", "failure-refund-cancel") => &[("payment-provider", "refunds")],
-            ("quality", "accessibility") => &[("ui", "accessibility audit")],
-            ("quality", "observability") => &[("hosting", "observability")],
-            ("quality", "recovery-scenario") => &[("", "incident runbook")],
-            ("materials", "stack-options") => &[("runtime", "project structure")],
-            ("materials", "module-boundaries") => &[("", "codebase design modules")],
-            _ => &[],
-        };
-        for &(label, phrase) in templates {
+        for &(label, phrase) in query_templates(stage.id, Some(id)) {
             let mut query = WantedQuery {
                 design_stage: stage.id,
                 check: id,
