@@ -121,6 +121,8 @@ impl Repo {
         success(self.command(
             &self.root,
             &[
+                OsStr::new("-c"),
+                OsStr::new("core.protectNTFS=false"),
                 OsStr::new("update-index"),
                 OsStr::new("--add"),
                 OsStr::new("--cacheinfo"),
@@ -586,6 +588,41 @@ fn source_globs_follow_case_sensitive_folder_prefixes() {
 }
 
 #[test]
+fn only_the_selected_gitlink_is_allowed_outside_the_prefix() {
+    let exclude = Exclusions::new(&[]).unwrap();
+    let oid = "1".repeat(40);
+    let parse = |header: &str, path: &str| {
+        entry(
+            format!("{header}\t{path}").as_bytes(),
+            "docs/wiki/",
+            &exclude,
+            oid.len(),
+            RELEASED_LIMITS,
+        )
+    };
+    let gitlink = format!("160000 commit {oid} -");
+    assert_eq!(parse(&gitlink, "docs/wiki"), Ok(Err("other")));
+    assert_eq!(parse(&gitlink, "docs/wiki/vendor"), Ok(Err("submodule")));
+    for path in ["docs", "docs/wikix", "docs/elsewhere", "docs/Wiki"] {
+        assert_eq!(parse(&gitlink, path), Err(Error::GitOutput), "{path:?}");
+    }
+    for header in [
+        format!("100644 blob {oid} 1"),
+        format!("120000 blob {oid} 1"),
+        format!("040000 tree {oid} -"),
+        format!("160000 blob {oid} -"),
+        format!("160000 commit {oid} 0"),
+        gitlink.replace(&oid, "invalid"),
+    ] {
+        assert_eq!(
+            parse(&header, "docs/wiki"),
+            Err(Error::GitOutput),
+            "{header:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_selection_and_exclusion_inputs_fail_closed() {
     for dir in [
         "../outside",
@@ -595,6 +632,7 @@ fn invalid_selection_and_exclusion_inputs_fail_closed() {
         r"C:\wiki",
         "-rf",
         "",
+        " ",
         ".wiki",
         "docs/.private",
         "docs/wiki/RAW",
@@ -764,9 +802,12 @@ fn real_git_snapshots_match_the_published_runner() {
             "docs/wiki/linked.md",
         );
         repo.stage("160000", &older, "docs/wiki/vendored");
+        let note = repo.blob(b"# Whitespace\n");
+        repo.stage("100644", &note, " /root.md");
+        repo.stage("100644", &note, "docs/ /nested/ /note.md");
         #[cfg(unix)]
         raw_names(&repo);
-        let head = repo.commit(&repo.root, "excluded modes and raw names");
+        let head = repo.commit(&repo.root, "excluded modes and unusual paths");
         compare_oracle(
             &repo,
             &checkout,
@@ -798,6 +839,14 @@ fn real_git_snapshots_match_the_published_runner() {
                 ("docs/absent", &[], None, RELEASED_LIMITS),
                 ("docs/empty", &[], None, RELEASED_LIMITS),
                 ("docs/wiki/RAW", &[], None, RELEASED_LIMITS),
+                ("docs/wiki/vendored", &[], None, RELEASED_LIMITS),
+                (" ", &[], None, RELEASED_LIMITS),
+                (" /", &[], None, RELEASED_LIMITS),
+                (r" \", &[], None, RELEASED_LIMITS),
+                ("  /", &[], None, RELEASED_LIMITS),
+                ("docs/ ", &[], None, RELEASED_LIMITS),
+                ("docs/ /nested", &[], None, RELEASED_LIMITS),
+                ("docs/ /nested/ ", &[], None, RELEASED_LIMITS),
                 (
                     WIKI,
                     &[],
@@ -847,6 +896,7 @@ fn real_git_snapshots_match_the_published_runner() {
                 ),
             ],
         );
+        eprintln!("{format}: release 1.7.14 matched the gitlink and whitespace selections");
     }
 }
 

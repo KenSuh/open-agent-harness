@@ -42,8 +42,7 @@ fn folder_reason(part: &str) -> Option<&'static str> {
 }
 
 pub(super) fn valid_wiki_dir(dir: &str) -> bool {
-    !dir.trim().is_empty()
-        && !dir.starts_with(['-', ':'])
+    !dir.starts_with(['-', ':'])
         && !matches!(dir.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', ..])
         && dir.split('/').all(|part| {
             !part.is_empty()

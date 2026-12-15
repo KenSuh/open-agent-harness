@@ -54,7 +54,10 @@ pub(crate) struct Selection {
 
 impl Selection {
     pub(crate) fn new(wiki_dir: &str, exclude: &[String]) -> Result<Self, Error> {
-        if wiki_dir.len() > WIKI_DIR_LIMIT || wiki_dir.starts_with(['/', '\\']) {
+        if wiki_dir.len() > WIKI_DIR_LIMIT
+            || wiki_dir.trim().is_empty()
+            || wiki_dir.starts_with(['/', '\\'])
+        {
             return Err(Error::Selection);
         }
         let wiki_dir = wiki_dir.replace('\\', "/");
@@ -253,7 +256,15 @@ fn entry(
     }
     let name = &record[tab + 1..];
     if !name.starts_with(prefix.as_bytes()) {
-        return Err(Error::GitOutput);
+        return if mode == "160000"
+            && kind == "commit"
+            && size == "-"
+            && prefix.strip_suffix('/').map(str::as_bytes) == Some(name)
+        {
+            Ok(Err("other"))
+        } else {
+            Err(Error::GitOutput)
+        };
     }
     let Ok(path) = std::str::from_utf8(name) else {
         return Ok(Err("unsafe_name"));

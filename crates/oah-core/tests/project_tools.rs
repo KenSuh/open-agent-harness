@@ -582,6 +582,8 @@ fn a_configured_wiki_folder_is_used_as_set_and_its_problems_are_told_apart() {
         )
     );
     assert_eq!(state(set("\"../outside\""), &[]).0, "invalid");
+    assert_eq!(state(set("\" \""), &[]).0, "invalid");
+    assert_eq!(state(set("\" /\""), &[]).0, "invalid");
     assert_eq!(state(set("7"), &[]).0, "invalid");
     assert_eq!(state(String::from("wiki = 1\n"), &[]).0, "invalid");
     assert_eq!(

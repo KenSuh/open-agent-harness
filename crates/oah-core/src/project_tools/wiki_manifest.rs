@@ -78,6 +78,7 @@ pub(super) fn validate_manifest<'a>(
     let mirror_source_format = mirror_source["commit"].as_str().and_then(git_format);
     if worktree.is_empty()
         || worktree.contains('\0')
+        || wiki_dir.trim().is_empty()
         || !valid_wiki_dir(wiki_dir)
         || active.get("worktree").and_then(Value::as_str) != Some(worktree)
         || active.get("wiki_dir").and_then(Value::as_str) != Some(wiki_dir)
