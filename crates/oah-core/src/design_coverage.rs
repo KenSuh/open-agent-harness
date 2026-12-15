@@ -14,10 +14,12 @@ use crate::lease_document::{json_tokens, source_decode_reason};
 use crate::models_records::ascii_json;
 
 mod catalog;
+mod edit;
 mod evaluate;
 mod semantic;
 
 pub use catalog::WantedQuery;
+pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
 pub use evaluate::{
     Confirmation, CoverageReport, ReportedNeed, SeedView, SkillView, StageAdvice, StageAdvisor,
     StageChoice, StageView, choose_stage, evaluate, required_checks,
@@ -1423,86 +1425,4 @@ pub fn read(texts: &BTreeMap<String, String>, lang: &str) -> Result<CoverageReco
         Some(text) => parse(text),
         None => empty(lang),
     }
-}
-
-pub fn check_envelope(value: &Value) -> Result<(), CoverageError> {
-    let envelope = keys(value, &["version", "expected", "ops"], "the coverage edit")?;
-    if !version_one(&envelope["version"]) {
-        return Err(invalid("the coverage edit is version 1"));
-    }
-    let expected = keys(
-        &envelope["expected"],
-        &["project", "design", "revision", "digest"],
-        "the coverage edit's expected design",
-    )?;
-    ident(&expected["project"], usize::MAX, "expected project")?;
-    ident(&expected["design"], usize::MAX, "expected design")?;
-    if !expected["revision"]
-        .as_u64()
-        .is_some_and(|revision| revision > 0)
-    {
-        return Err(invalid("expected revision is a positive number"));
-    }
-    hash(&expected["digest"], "expected digest")?;
-    let ops = list(&envelope["ops"], 256, "ops")?;
-    let mut confirmed = HashSet::new();
-    let mut clear = Vec::new();
-    for (index, op) in ops.iter().enumerate() {
-        let name = op["op"].as_str().unwrap_or_default();
-        let fields: &[&str] = match name {
-            "set-applicability" => &["op", "stage", "value", "reason"],
-            "set-check" => &[
-                "op",
-                "stage",
-                "check",
-                "status",
-                "impact",
-                "note",
-                "decision",
-                "reason",
-                "resolve_by",
-                "answer_refs",
-            ],
-            "defer-stage" => &["op", "stage", "deferral"],
-            "confirm-stage" => &["op", "stage", "user_confirmation"],
-            "set-tech" => &["op", "label", "value", "decision", "note"],
-            "link-skill" => &["op", "stage", "need", "link"],
-            "unlink-skill" => &["op", "stage", "need_id", "skill", "reason"],
-            "add-gap" => &[
-                "op",
-                "stage",
-                "need_id",
-                "check",
-                "handled_by",
-                "note",
-                "source_refs",
-                "decision_ref",
-            ],
-            "clear-recheck" => &["op", "stage"],
-            _ => {
-                return Err(invalid(format!(
-                    "op {}: unknown coverage operation",
-                    index + 1
-                )));
-            }
-        };
-        keys(op, fields, &format!("op {} ({name})", index + 1))?;
-        if fields.contains(&"stage") {
-            let stage = stage_of(&op["stage"], &format!("op {} stage", index + 1))?.id;
-            if name == "confirm-stage" {
-                confirmed.insert(stage);
-            }
-            if name == "clear-recheck" {
-                clear.push(stage);
-            }
-        }
-    }
-    for stage in clear {
-        if !confirmed.contains(stage) {
-            return Err(invalid(format!(
-                "clear-recheck {stage} is valid only with confirm-stage {stage} in the same edit; it never repairs a mismatch by itself"
-            )));
-        }
-    }
-    Ok(())
 }

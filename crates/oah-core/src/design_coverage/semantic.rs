@@ -71,22 +71,26 @@ pub(super) fn effective(need: &Value, links: &[Value], gaps: &[Value]) -> &'stat
     }
 }
 
+pub(super) fn review_pin(review: &ReviewedSkillV1) -> Value {
+    let source = &review.source;
+    json!({"locator": source.locator, "commit": source.commit, "path": source.path,
+           "sha256": source.skill_sha256, "lf_sha256": source.skill_lf_sha256})
+}
+
+pub(super) fn review_license(review: &ReviewedSkillV1) -> Value {
+    let license = &review.license;
+    json!({"expression": license.expression, "eligibility": license.eligibility})
+}
+
 fn review_problem(link: &Value, review: Option<&ReviewedSkillV1>) -> Option<&'static str> {
     let Some(review) = review else {
         return Some("review-missing: the reviewed record is not in this state folder");
     };
-    let source = &review.source;
-    if !link["pin"].is_null()
-        && link["pin"]
-            != json!({"locator": source.locator, "commit": source.commit, "path": source.path,
-                                "sha256": source.skill_sha256, "lf_sha256": source.skill_lf_sha256})
-    {
+    if !link["pin"].is_null() && link["pin"] != review_pin(review) {
         return Some("tampered: the link's pin differs from its review");
     }
-    let license = &review.license;
-    if license.eligibility != EligibilityStatus::Eligible
-        || link["license"]
-            != json!({"expression": license.expression, "eligibility": license.eligibility})
+    if review.license.eligibility != EligibilityStatus::Eligible
+        || link["license"] != review_license(review)
     {
         return Some("license: the link's license differs from its review or is not eligible");
     }
@@ -100,7 +104,7 @@ pub(super) fn link_views(record: &Value, row: &Value, evidence: &Evidence) -> Ve
             let (holds, why) = condition(record, string(&link["condition"]));
             let changed = match holds {
                 Some(false) => Some(("omitted", format!("condition-false: {why}"))),
-                None if link["required"] == true => {
+                None if link["required"] == true || link["required"].as_f64() == Some(1.0) => {
                     Some(("unavailable", format!("condition-unknown: {why}")))
                 }
                 _ if link["status"] == "linked" => {
