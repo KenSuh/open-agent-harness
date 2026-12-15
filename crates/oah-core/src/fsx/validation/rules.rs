@@ -62,6 +62,8 @@ pub(super) enum Who {
     /// SYSTEM or the Administrators group, both outside the guarantee.
     Trusted,
     #[cfg(windows)]
+    TokenOwner,
+    #[cfg(windows)]
     Installer,
     #[cfg(windows)]
     OwnerRights,
@@ -126,7 +128,7 @@ pub(super) fn trusted_location_rule(security: &Security) -> Result<(), &'static 
 }
 
 #[cfg(any(windows, test))]
-fn allows_only(
+pub(super) fn allows_only(
     security: &Security,
     allowed: &[Who],
     skip_inherit_only: bool,

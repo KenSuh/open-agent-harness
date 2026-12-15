@@ -1,26 +1,30 @@
+mod cleanup;
+
 use super::super::windows_rules::{MAX_WIDE_UNITS, windows_drive_root_units};
 use super::super::{io_error, refuse};
+use super::ffi::TokenOwner;
 use super::handle::{folder_id, require_fixed_drive};
 use super::{
     Descriptor, FsxError, Location, Private, User, acl, final_path_by_handle, open_folder,
-    verified_dir,
 };
 use crate::fsx::validation::rules::{ALLOW_ACE_TYPE, Who};
 use crate::fsx::windows_handle::{self, ChildOpenError};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::{Component, Path, PathBuf};
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, STATUS_NO_SUCH_FILE,
-    STATUS_OBJECT_NAME_NOT_FOUND,
+    ERROR_ALREADY_EXISTS, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, INVALID_HANDLE_VALUE,
+    MAX_PATH, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_DELETE_CHILD,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+    CreateFileW, DELETE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING,
+    READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
 };
 
 pub(in crate::fsx) fn selected_base(path: Option<&OsStr>) -> Result<PathBuf, FsxError> {
@@ -33,45 +37,86 @@ pub(in crate::fsx) fn selected_base(path: Option<&OsStr>) -> Result<PathBuf, Fsx
 }
 
 pub(in crate::fsx) fn check(path: &Path) -> Result<PathBuf, FsxError> {
-    open_base(path, false).map(|base| dos_path(&base.path))
+    dos_path(&open_base(path, false)?.path)
 }
 
-pub(crate) struct ScratchDirectory(Private);
+pub(crate) struct ScratchDirectory {
+    private: Private,
+    environment_path: PathBuf,
+    token_owner: TokenOwner,
+}
 
 impl ScratchDirectory {
     pub(crate) fn create(selected: Option<&OsStr>) -> Result<Self, FsxError> {
         let base = open_base(&selected_base(selected)?, selected.is_none())?;
-        Ok(Self(Private::create_named(base, "oah-project-tools")?))
+        let token_owner = TokenOwner::current().map_err(|error| {
+            io_error(
+                base.path(),
+                "cannot query the default scratch file owner",
+                error,
+            )
+        })?;
+        let private = Private::create_named(base, "oah-project-tools")?;
+        let environment_path = verified_environment_path(&private)?;
+        Ok(Self {
+            private,
+            environment_path,
+            token_owner,
+        })
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        &self.0.path
+    pub(crate) fn environment_path(&self) -> &Path {
+        &self.environment_path
     }
 }
 
 impl Drop for ScratchDirectory {
     fn drop(&mut self) {
-        let private = &self.0;
-        let Some(folder) = &private.folder else {
-            return;
-        };
-        if !verified_dir(folder, &private.path, private.dir_id, &private.base.user) {
-            return;
-        }
-        // The process tree has stopped and the held directory cannot be replaced.
-        if let Ok(entries) = fs::read_dir(&private.path) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if let Ok(meta) = fs::symlink_metadata(&path) {
-                    if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                        let _ = fs::remove_dir_all(path);
-                    } else {
-                        let _ = fs::remove_file(path);
-                    }
-                }
-            }
+        if let Some(folder) = self.private.folder.take() {
+            cleanup::remove(&self.private, &folder, &self.token_owner);
         }
     }
+}
+
+fn verified_environment_path(private: &Private) -> Result<PathBuf, FsxError> {
+    let path = dos_path(&private.path)?;
+    let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
+    if wide.len() >= MAX_PATH as usize {
+        return Err(refuse(
+            &path,
+            "the scratch path is too long for TEMP and TMP",
+        ));
+    }
+    wide.push(0);
+    // std::fs can add an extended-path prefix, so use the Win32 parser on the exact exported spelling.
+    // SAFETY: wide is a NUL-terminated DOS path and the optional pointers are null.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io_error(
+            &path,
+            "cannot open the ordinary scratch path for TEMP and TMP",
+            io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: the successful open transferred ownership of the handle.
+    let folder = unsafe { File::from_raw_handle(raw) };
+    if folder_id(&folder, &path)? != private.dir_id {
+        return Err(refuse(
+            &path,
+            "the ordinary scratch path names a different directory",
+        ));
+    }
+    Ok(path)
 }
 
 fn open_base(path: &Path, create_default: bool) -> Result<Location, FsxError> {
@@ -86,7 +131,7 @@ fn open_base(path: &Path, create_default: bool) -> Result<Location, FsxError> {
         ));
     }
     let mut resolved = final_path_by_handle(&handle, &checked)?;
-    if !dos_path(&resolved)
+    if !dos_path(&resolved)?
         .as_os_str()
         .eq_ignore_ascii_case(checked.as_os_str())
     {
@@ -104,11 +149,6 @@ fn open_base(path: &Path, create_default: bool) -> Result<Location, FsxError> {
         let leaf = index == last;
         let may_create = create_default && index >= last.saturating_sub(1);
         let access = READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
-        let access = if leaf {
-            access | FILE_ADD_SUBDIRECTORY
-        } else {
-            access
-        };
         let child = open_entry(&handle, name, access, &checked)?;
         let child = match child {
             Some(child) => child,
@@ -149,6 +189,24 @@ fn open_base(path: &Path, create_default: bool) -> Result<Location, FsxError> {
             &user,
             if leaf { Role::Base } else { Role::Ancestor },
         )?;
+        if leaf {
+            let writable = windows_handle::open_child(
+                &handle,
+                name,
+                FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+            )
+            .map_err(|error| {
+                io_error(
+                    &checked,
+                    "this user cannot create a subfolder in the dedicated scratch folder",
+                    error.into_io(),
+                )
+            })?;
+            if folder_id(&writable, &checked)? != id {
+                return Err(refuse(&checked, "the scratch folder's identity changed"));
+            }
+        }
         ancestors.push(handle);
         handle = child;
         resolved = final_path;
@@ -229,10 +287,26 @@ fn disk_path(path: &Path) -> Result<(PathBuf, Vec<&OsStr>), FsxError> {
     Ok((PathBuf::from(OsString::from_wide(&root[..3])), names))
 }
 
-fn dos_path(path: &Path) -> PathBuf {
-    PathBuf::from(OsString::from_wide(
-        &path.as_os_str().encode_wide().skip(4).collect::<Vec<_>>(),
-    ))
+fn dos_path(path: &Path) -> Result<PathBuf, FsxError> {
+    let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+    let ordinary = wide
+        .strip_prefix(&br"\\?\".map(u16::from))
+        .filter(|units| {
+            units.get(2) == Some(&u16::from(b'\\')) && windows_drive_root_units(units).is_some()
+        })
+        .ok_or_else(|| refuse(path, "the scratch handle does not have a local drive path"))?;
+    Ok(PathBuf::from(OsString::from_wide(ordinary)))
+}
+
+pub(in crate::fsx) fn is_refused_ancestor(base: &Path, failed: &Path) -> bool {
+    let Ok((mut checked, names)) = disk_path(base) else {
+        return false;
+    };
+    names.into_iter().any(|name| {
+        let matches = checked.as_os_str().eq_ignore_ascii_case(failed.as_os_str());
+        checked.push(name);
+        matches
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -343,4 +417,94 @@ fn volume_root_accepts_the_standard_create_grant_but_refuses_foreign_delete_righ
         FILE_DELETE_CHILD,
         Role::VolumeRoot
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+    fn fixture() -> tempfile::TempDir {
+        tempfile::tempdir_in(std::env::var_os("USERPROFILE").unwrap()).unwrap()
+    }
+
+    fn owned_base(path: PathBuf) -> PathBuf {
+        Descriptor::for_directory(&User::current().unwrap())
+            .unwrap()
+            .create_directory(&path)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn scratch_cleanup_retries_busy_files_and_removes_readonly_files() {
+        let fixture = fixture();
+        let base = owned_base(fixture.path().join("Owned Scratch"));
+        let sibling = base.join("keep.txt");
+        fs::write(&sibling, b"keep").unwrap();
+        let scratch = ScratchDirectory::create(Some(base.as_os_str())).unwrap();
+        let run = scratch.environment_path().to_owned();
+        let nested = run.join("nested");
+        fs::create_dir(&nested).unwrap();
+        for number in 0..128 {
+            fs::write(
+                nested.join(format!("fixture-payload-entry-{number:03}.tmp")),
+                b"scratch",
+            )
+            .unwrap();
+        }
+        let readonly = nested.join("readonly");
+        fs::write(&readonly, b"scratch").unwrap();
+        let mut permissions = fs::metadata(&readonly).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&readonly, permissions).unwrap();
+
+        let busy = nested.join("busy");
+        fs::write(&busy, b"scratch").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&busy)
+            .unwrap();
+        let error = fs::remove_file(&busy).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        drop(scratch);
+        release.join().unwrap();
+
+        assert!(!run.exists(), "scratch residue at {}", run.display());
+        assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn scratch_cleanup_preserves_a_file_also_linked_outside_the_run() {
+        let fixture = fixture();
+        let base = owned_base(fixture.path().join("Owned Scratch"));
+        let sibling = base.join("keep.txt");
+        fs::write(&sibling, b"keep").unwrap();
+        let scratch = ScratchDirectory::create(Some(base.as_os_str())).unwrap();
+        let link = scratch.environment_path().join("linked");
+        fs::hard_link(&sibling, &link).unwrap();
+
+        drop(scratch);
+
+        assert_eq!(fs::read(&link).unwrap(), b"keep");
+        assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn scratch_refuses_a_child_path_beyond_the_dos_limit_without_leaving_a_run() {
+        let fixture = fixture();
+        let name = "x".repeat(234 - fixture.path().as_os_str().encode_wide().count() - 1);
+        let base = owned_base(fixture.path().join(name));
+        assert!(ScratchDirectory::create(Some(base.as_os_str())).is_err());
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+    }
 }

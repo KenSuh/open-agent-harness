@@ -750,7 +750,10 @@ fn run_bundled(
         let mut env = run.env.to_vec();
         env.retain(|(name, _)| name != OVERRIDE && name != "TEMP" && name != "TMP");
         for name in ["TEMP", "TMP"] {
-            env.push((OsString::from(name), scratch.path().as_os_str().to_owned()));
+            env.push((
+                OsString::from(name),
+                scratch.environment_path().as_os_str().to_owned(),
+            ));
         }
         execute(&TreeRun { env: &env, ..*run })
     }

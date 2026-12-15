@@ -132,6 +132,12 @@ pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
             "the scratch base must be an absolute, non-root path",
         ));
     }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(refuse(
+            path,
+            "the scratch base must not contain a parent component",
+        ));
+    }
     let location = walk_location(path, |fd, checked, user| {
         #[cfg(target_os = "macos")]
         {

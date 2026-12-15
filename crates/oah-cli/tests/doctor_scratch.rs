@@ -84,4 +84,21 @@ mod unix {
         );
         assert!(!candidate.exists());
     }
+
+    #[test]
+    fn scratch_path_refuses_a_parent_component_even_after_a_missing_directory() {
+        let fixture = tempfile::tempdir().unwrap();
+        let missing = fixture.path().canonicalize().unwrap().join("missing");
+        let candidate = missing.join("..");
+        let output = Command::new(env!("CARGO_BIN_EXE_oah"))
+            .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+            .args(["doctor", "--json", "--scratch-path"])
+            .arg(&candidate)
+            .output()
+            .unwrap();
+        let report = report(&output, 1);
+        assert_eq!(report["status"], "unsafe");
+        assert_eq!(report["failed_path"], candidate.display().to_string());
+        assert!(!missing.exists());
+    }
 }

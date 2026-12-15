@@ -131,11 +131,7 @@ fn selected_base(env: &Env) -> Result<PathBuf, FsxError> {
 
 #[cfg(windows)]
 fn hint(base: &Path, failed: &Path) -> &'static str {
-    if base
-        .ancestors()
-        .skip(1)
-        .any(|path| path.as_os_str().eq_ignore_ascii_case(failed.as_os_str()))
-    {
+    if validation::windows_scratch::is_refused_ancestor(base, failed) {
         "Choose a dedicated directory outside the refused ancestor, then verify it with oah doctor --scratch-path."
     } else {
         "Verify a dedicated, owner-only directory with oah doctor --scratch-path before selecting it with OAH_SCRATCH_DIR."
