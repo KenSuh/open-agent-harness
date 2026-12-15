@@ -17,7 +17,9 @@ pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
 };
-pub use packet::{PacketDesignUpdate, rewrite_packet_design};
+pub use packet::{
+    PacketDesignUpdate, choose_packet_design, publish_packet_link, rewrite_packet_design,
+};
 pub use project_plan::{
     DesignProjectAction, DesignProjectEdit, DesignProjectOperation, DesignProjectPlan,
     DesignProjectPlanError, DesignProjectRequest, plan_design_project, write_design_project,

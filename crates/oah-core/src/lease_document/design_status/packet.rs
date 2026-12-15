@@ -97,15 +97,21 @@ pub fn rewrite_packet_design(
         ));
     }
     let replacement = replace_section(text.clone(), &found);
-    publish_link(env, &project, state, task, &source, &found, || {
-        let (original, _) = open_regular(&path).map_err(|error| match error {
-            RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error.to_string(),
+    publish_packet_link(env, &project, task, &found, || {
+        let (original, _) = open_regular(&path).map_err(|error| {
+            packet_state_io(
+                match error {
+                    RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => {
+                        error.to_string()
+                    }
+                },
+                state,
+            )
         })?;
         write_atomic_preserving_access(&path, replacement.as_bytes(), (text.as_bytes(), original))
             .map(|_| ())
-            .map_err(|error| error.to_string())
-    })
-    .map_err(|error| state_error(error, Some(state)))?;
+            .map_err(|error| packet_state_io(error.to_string(), state))
+    })?;
     Ok(PacketDesignUpdate::Rewritten {
         source,
         previous,
@@ -116,6 +122,17 @@ pub fn rewrite_packet_design(
 
 fn mismatch(message: String) -> DesignReadError {
     DesignReadError::refusal("OAH_DESIGN_SOURCE_MISMATCH", message)
+}
+
+pub fn choose_packet_design(
+    env: &Env,
+    project: &Project,
+    spec: &str,
+    revision: Option<&BigInt>,
+) -> Result<(PacketDesign, bool), DesignReadError> {
+    let state =
+        transaction::lease_root(project).map_err(|error| state_error(error.into(), None))?;
+    choose_design(env, &project.root, state, spec, revision)
 }
 
 fn choose_design(
@@ -196,17 +213,19 @@ fn choose_design(
     })?
 }
 
-fn publish_link(
+pub fn publish_packet_link(
     env: &Env,
     project: &Project,
-    state: &Path,
     task: &str,
-    source: &str,
     design: &PacketDesign,
-    write: impl FnOnce() -> Result<(), String>,
-) -> Result<(), LeaseWriteError> {
-    transaction::check_pending(state)?;
-    let mut operation = mutation::transaction_id()?;
+    write: impl FnOnce() -> Result<(), DesignReadError>,
+) -> Result<(), DesignReadError> {
+    let state =
+        transaction::lease_root(project).map_err(|error| state_error(error.into(), None))?;
+    let map_state = |error: LeaseWriteError| state_error(error, Some(state));
+    transaction::check_pending(state).map_err(|error| map_state(error.into()))?;
+    let source = format!(".oah/tasks/{task}/PACKET.md");
+    let mut operation = mutation::transaction_id().map_err(map_state)?;
     operation.truncate(16);
     let mut write = Some(write);
     let mut task_identity = None;
@@ -244,7 +263,7 @@ fn publish_link(
                     "origin": {
                         "status": status, "packet_source": source, "packet_design": design,
                         "operation_id": operation,
-                        "problem_code": write_error.as_ref().map(|_| "OAH_STATE_IO"),
+                        "problem_code": write_error.as_ref().map(Coded::code),
                     },
                 }),
             };
@@ -255,11 +274,16 @@ fn publish_link(
             }
         },
         |_| Ok(()),
-    )?;
+    )
+    .map_err(map_state)?;
     match write_error {
-        Some(message) => Err(LeaseWriteError::new("OAH_STATE_IO", message)),
+        Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+fn packet_state_io(message: String, state: &Path) -> DesignReadError {
+    state_error(LeaseWriteError::new("OAH_STATE_IO", message), Some(state))
 }
 
 fn link_identity(
