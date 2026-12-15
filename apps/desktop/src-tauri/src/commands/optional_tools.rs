@@ -56,7 +56,7 @@ pub async fn device_jev_action(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source()))
+        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source))
     })
     .await
     .map_err(|_| ErrorDto {

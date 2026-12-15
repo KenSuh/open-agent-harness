@@ -5,8 +5,10 @@ use crate::dto::{
     ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
     WikiIndexReply, WorkflowProjectReq,
 };
-use crate::project_tools::runner::ProjectTools;
-use crate::tasks::TaskKey;
+use crate::paths::Env;
+use crate::project_tools::jev_device_keys::device_key_action;
+use crate::project_tools::runner::{ProjectTools, RunnerError};
+use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
 
@@ -56,7 +58,7 @@ pub fn project_jev_action(
 ) -> Result<JevReply, Error> {
     ctx.cancel.check()?;
     if request.input.device_only() {
-        return Err(crate::project_tools::runner::RunnerError::Request.into());
+        return Err(RunnerError::Request.into());
     }
     let folder = root(ctx, &request.project_id)?;
     let runner = ProjectTools::new(runner);
@@ -71,14 +73,43 @@ pub fn project_jev_action(
 pub fn device_jev_action(
     ctx: &Ctx<'_>,
     input: &JevInput,
-    runner: PathBuf,
+    runner: impl FnOnce() -> PathBuf,
+) -> Result<JevDeviceReply, Error> {
+    device_jev_action_with(ctx, input, runner, device_key_action)
+}
+
+fn device_jev_action_with(
+    ctx: &Ctx<'_>,
+    input: &JevInput,
+    runner: impl FnOnce() -> PathBuf,
+    key_action: impl FnOnce(&Env, &CancelToken, &JevInput) -> Result<JevDeviceReply, Error>,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
-    let result = ProjectTools::new(runner).jev_device(ctx, input)?;
-    Ok(JevDeviceReply {
-        action: input.action(),
-        result,
-    })
+    match input {
+        JevInput::KeyState | JevInput::StoreKey { .. } | JevInput::DeleteKey => {
+            let mut reply = key_action(ctx.env, ctx.cancel, input)?;
+            // Desktop reports the device slot only, as it did through the packaged runner.
+            if let Some(state) = &mut reply.result.key_state {
+                state.environment = false;
+            }
+            Ok(reply)
+        }
+        JevInput::AutoStatus
+        | JevInput::AutoEnable
+        | JevInput::AutoDisable
+        | JevInput::PrepareTest
+        | JevInput::Test { .. } => {
+            let result = ProjectTools::new(runner()).jev_device(ctx, input)?;
+            Ok(JevDeviceReply {
+                action: input.action(),
+                result,
+            })
+        }
+        JevInput::Status
+        | JevInput::Prepare { .. }
+        | JevInput::Enable { .. }
+        | JevInput::Disable => Err(RunnerError::Request.into()),
+    }
 }
 
 pub fn wiki_index_key(
@@ -116,3 +147,6 @@ pub fn project_wiki_index(
         result,
     })
 }
+
+#[cfg(test)]
+mod tests;
