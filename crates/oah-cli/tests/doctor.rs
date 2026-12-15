@@ -267,25 +267,18 @@ fn a_core_error_is_one_coded_value_on_stdout_with_json_and_one_line_on_stderr_wi
 fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
     let machine = Machine::new(0);
     let before = tree(&machine.root);
-    for args in [
-        &["hook", "stop"][..],
-        &[
-            "hook",
-            "pre-push",
-            "origin",
-            "https://example.invalid/r.git",
-        ],
-    ] {
-        let out = machine.oah(args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert!(
-            stderr.contains("0.4") && stderr.contains("did not run"),
-            "{stderr}"
-        );
-    }
+    let out = machine.oah(&[
+        "hook",
+        "pre-push",
+        "origin",
+        "https://example.invalid/r.git",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        b"oah: the 0.4 hook \"pre-push\" did not run; OAH 1.0 does not run 0.4 hooks\n"
+    );
     let unknown = machine.oah(&["hook", "a\nb"]);
     assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
@@ -296,6 +289,30 @@ fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
         machine.oah(&["hook"]).status.code(),
         Some(2),
         "the kind is required"
+    );
+    assert_eq!(tree(&machine.root), before);
+}
+
+#[test]
+fn native_hooks_report_missing_git_without_writing() {
+    let machine = Machine::new(0);
+    let before = tree(&machine.root);
+
+    let pre_commit = machine.oah(&["hook", "pre-commit"]);
+    assert_eq!(pre_commit.status.code(), Some(69));
+    assert!(pre_commit.stdout.is_empty());
+    assert_eq!(
+        pre_commit.stderr,
+        b"OAH_GIT_MISSING: git was not found on PATH\n"
+    );
+
+    let stop = machine.oah(&["hook", "stop"]);
+    assert_eq!(stop.status.code(), Some(0));
+    assert!(stop.stderr.is_empty());
+    let response: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(
+        response,
+        serde_json::json!({"systemMessage": "oah: the Stop hook could not check the gates (GitMissing: OAH_GIT_MISSING: git was not found on PATH); not blocking. Run oah gates status to see why."})
     );
     assert_eq!(tree(&machine.root), before);
 }

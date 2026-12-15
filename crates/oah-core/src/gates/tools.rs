@@ -1,9 +1,11 @@
 use crate::fsx::{Fingerprint, open_regular, validate_private_copy};
 use crate::paths::{Env, canonical_folder, find_git, git_worktree_root, oah_home, user_home};
+use crate::proc::tree::{TreeError, TreeRun, run_tree_input};
 use crate::proc::{
     self,
     resolve::{self, Resolution, Rule},
 };
+use crate::tasks::CancelToken;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -172,7 +174,7 @@ impl Unlazy {
                 OsStr::new("--"),
                 ledger.as_os_str(),
             ],
-            false,
+            ToolMode::Check,
             STATUS_TIMEOUT,
             env.cwd(),
         )
@@ -205,7 +207,7 @@ impl Unlazy {
             env,
             "scripts/gate-check.mjs",
             &args,
-            false,
+            ToolMode::Check,
             REVERIFY_TIMEOUT,
             root,
         )
@@ -221,9 +223,25 @@ impl Unlazy {
             env,
             "scripts/gate-lint.mjs",
             &args,
-            true,
+            ToolMode::Lint,
             STATUS_TIMEOUT,
             env.cwd(),
+        )
+    }
+
+    pub(super) fn stop(
+        &self,
+        env: &Env,
+        root: &Path,
+        payload: &[u8],
+    ) -> Result<ToolResult, ToolError> {
+        self.run(
+            env,
+            "scripts/stop-hook.mjs",
+            &[],
+            ToolMode::Stop(payload),
+            STATUS_TIMEOUT,
+            root,
         )
     }
 
@@ -232,7 +250,7 @@ impl Unlazy {
         env: &Env,
         script: &str,
         args: &[&OsStr],
-        lint: bool,
+        mode: ToolMode<'_>,
         timeout: Duration,
         cwd: &Path,
     ) -> Result<ToolResult, ToolError> {
@@ -282,15 +300,11 @@ impl Unlazy {
                     .chain([entry.as_os_str()])
                     .chain(args.iter().copied())
                     .collect();
-                let result = proc::run_args_in(
-                    env,
-                    Path::new(program),
-                    &argv,
-                    timeout,
-                    LIMIT,
-                    Some(cwd),
-                    None,
-                );
+                let program = Path::new(program);
+                let result = match mode {
+                    ToolMode::Stop(payload) => run_stop(env, program, &argv, cwd, timeout, payload),
+                    _ => proc::run_args_in(env, program, &argv, timeout, LIMIT, Some(cwd), None),
+                };
                 let (code, stdout, stderr) = match result {
                     Ok(result) => (
                         result.status.code(),
@@ -300,15 +314,17 @@ impl Unlazy {
                     Err(proc::ProcError::Spawn(error)) => {
                         return Err(ToolError::new(
                             "OAH_NODE_MISSING",
-                            format!(
-                                "cannot start {}: {error}; {NODE_HINT}",
-                                Path::new(program).display()
-                            ),
+                            format!("cannot start {}: {error}; {NODE_HINT}", program.display()),
                         ));
                     }
                     Err(error) => (None, String::new(), error.to_string()),
                 };
-                let verdict = parse_verdict(code, &stdout, lint);
+                let verdict = match mode {
+                    ToolMode::Check => parse_verdict(code, &stdout, false),
+                    ToolMode::Lint => parse_verdict(code, &stdout, true),
+                    ToolMode::Stop(_) if code == Some(0) => ToolVerdict::Met,
+                    ToolMode::Stop(_) => ToolVerdict::Error,
+                };
                 Ok(ToolResult {
                     code,
                     stdout,
@@ -319,6 +335,48 @@ impl Unlazy {
         )
         .map_err(|error| snapshot_error(&error))?
     }
+}
+
+#[derive(Clone, Copy)]
+enum ToolMode<'a> {
+    Check,
+    Lint,
+    Stop(&'a [u8]),
+}
+
+fn run_stop(
+    env: &Env,
+    program: &Path,
+    args: &[&OsStr],
+    cwd: &Path,
+    deadline: Duration,
+    payload: &[u8],
+) -> Result<proc::Output, proc::ProcError> {
+    let vars: Vec<_> = env
+        .vars()
+        .map(|(name, value)| (name.to_os_string(), value.to_os_string()))
+        .collect();
+    run_tree_input(
+        &TreeRun {
+            program,
+            args,
+            env: &vars,
+            cwd,
+            deadline,
+            stdout_limit: LIMIT,
+            stderr_limit: LIMIT,
+            grace: Duration::ZERO,
+        },
+        &CancelToken::new(),
+        payload,
+    )
+    .map_err(|error| match error {
+        TreeError::Spawn(error) => proc::ProcError::Spawn(error),
+        TreeError::Wait(error) => proc::ProcError::Wait(error),
+        TreeError::Timeout | TreeError::Cancelled => proc::ProcError::Timeout,
+        TreeError::TooLarge => proc::ProcError::TooLarge,
+        TreeError::NotAbsolute => proc::ProcError::NotAbsolute,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

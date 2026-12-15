@@ -328,7 +328,7 @@ class Product(unittest.TestCase):
                 targets[ext] = batch
 
         def refused(target):
-            result = invoke(dispatcher, "hook", "stop", cwd=self.work, env=dict(self.env, **{ROUTE: str(target)}))
+            result = invoke(dispatcher, "hook", "pre-push", cwd=self.work, env=dict(self.env, **{ROUTE: str(target)}))
             self.assertTrue(result[:2] == (69, b""), "invalid interpreter changed status or stdout")
             self.assertTrue(result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID"))
             self.assertEqual(len(result[2].splitlines()), 1, "invalid interpreter printed extra diagnostics")

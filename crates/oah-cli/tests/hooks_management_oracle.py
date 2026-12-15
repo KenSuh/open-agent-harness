@@ -154,14 +154,14 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "post-commit"), code=69, without_git=True),
             Step(("uninstall", "--dr", "--sh", "--", "post-commit")))
 
-    kinds = ["stop", "pre-push"]
+    kinds = ["pre-push"]
     if not POST_AVAILABLE:
         kinds.extend(("post-commit", "post-merge"))
     compare("runtime availability",
             *(Step(("install", "--dry-run", kind), unavailable=kind) for kind in kinds),
             Step(("install", "--dry-run", "impact-hint"), code=1),
             Step(("install", "impact-hint"), code=1),
-            Step(("install", "--shared", "stop"), changed=(SHARED,), unavailable="stop"),
+            Step(("install", "--shared", "stop"), changed=(SHARED,)),
             Step(("install", "--force", "pre-push"), changed=("project/.git/hooks/pre-push",),
                  unavailable="pre-push"))
 
@@ -179,6 +179,19 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("uninstall", "pre-commit"),
                  changed=("project/custom hooks/pre-commit", "project/custom hooks/pre-commit" + BACKUP)),
             files={"project/custom hooks/pre-commit": FOREIGN}, hooks_path="custom hooks")
+
+    compare("stop opt-in, dry run, idempotence and removal",
+            Step(("status",)), Step(("install", "--dry-run", "stop")),
+            Step(("install", "stop"), changed=(LOCAL,)), Step(("status",)),
+            Step(("install", "stop")), Step(("uninstall", "--dry-run", "stop")),
+            Step(("uninstall", "stop"), changed=(LOCAL,)), Step(("uninstall", "stop")),
+            Step(("status",)))
+    compare("stop shared settings and backup",
+            Step(("install", "--shared", "--dry-run", "stop")),
+            Step(("install", "--shared", "stop"), changed=(SHARED, SHARED + BACKUP)),
+            Step(("status", "--shared")),
+            Step(("uninstall", "--shared", "stop"), changed=(SHARED, SHARED + BACKUP)),
+            files={SHARED: b'{"theme":"dark"}\r\n', LOCAL: b"{ untouched"})
 
     compare("session-start opt-in, local settings and idempotence",
             Step(("status",)), Step(("install", "--dry-run", "session-start")),
