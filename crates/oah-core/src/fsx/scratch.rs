@@ -109,7 +109,7 @@ pub(crate) enum Leftovers {
 }
 
 pub(crate) fn leftovers(env: &Env) -> Leftovers {
-    let base = match selected_base(env) {
+    let base = match leftovers_base(env) {
         Ok(base) if base.is_absolute() => base,
         Ok(base) => {
             return Leftovers::Unavailable {
@@ -170,6 +170,30 @@ pub(crate) fn leftovers(env: &Env) -> Leftovers {
         count,
         bytes,
         unreadable,
+    }
+}
+
+fn leftovers_base(env: &Env) -> Result<PathBuf, super::FsxError> {
+    #[cfg(windows)]
+    {
+        if let Some(path) = env.var(OVERRIDE) {
+            return validation::windows_scratch::selected_base(Some(path));
+        }
+        let local = env.var("LOCALAPPDATA").unwrap_or_default();
+        let path = Path::new(local);
+        let base = Path::new(r"%LOCALAPPDATA%\oah\scratch");
+        if local.is_empty() || !path.is_absolute() {
+            return Err(FsxError::new(
+                super::FsxErrorKind::NotOwned,
+                base,
+                "LOCALAPPDATA is not set to an absolute folder",
+            ));
+        }
+        return Ok(path.join("oah").join("scratch"));
+    }
+    #[cfg(not(windows))]
+    {
+        selected_base(env)
     }
 }
 
