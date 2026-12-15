@@ -254,7 +254,10 @@ pub(crate) fn session_log_lines(root: &Path, config: &SourceConfig) -> Option<Ve
         .join("/");
     let mut lines = vec![format!("Newest wiki log entries ({prefix}{label}):")];
     lines.extend(
-        log.entries.iter().take(2).map(|entry| format!("- {} {}", entry.date, entry.title)),
+        log.entries
+            .iter()
+            .take(2)
+            .map(|entry| format!("- {} {}", entry.date, entry.title)),
     );
     Some(lines)
 }
