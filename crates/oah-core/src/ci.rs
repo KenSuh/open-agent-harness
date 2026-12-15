@@ -1,5 +1,5 @@
 mod detect;
-mod diff;
+pub(crate) mod diff;
 mod target;
 
 pub use detect::{Detection, detect};

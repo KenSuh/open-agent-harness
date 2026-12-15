@@ -110,7 +110,8 @@ def replay(root, source_repo, native):
                PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                COLUMNS="80")
     assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], source_repo, env).decode().strip() == TREE
-    archive = checked([git, "archive", RELEASE, "src/oah"], source_repo, env)
+    archive = checked([git, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", RELEASE, "src/oah"],
+                      source_repo, env)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(root / "release", filter="data")
     reference_env = dict(env, PYTHONPATH=str(root / "release/src"))

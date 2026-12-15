@@ -41,6 +41,18 @@ fn sources_reads_run_with_an_unavailable_python_and_preserve_state() {
     let state = dir.join(".git/oah");
     let help = native(&["sources", "--help"]);
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("list "));
+    let diff_help = native(&["sources", "diff", "--help"]);
+    assert!(diff_help.status.success());
+    assert!(String::from_utf8_lossy(&diff_help.stdout).contains("--from SNAPSHOT --to SNAPSHOT"));
+    let absent = format!("sha256:{}", "0".repeat(64));
+    let diff = native(&[
+        "sources", "diff", "absent", "--from", &absent, "--to", &absent, "--json",
+    ]);
+    assert_eq!(diff.status.code(), Some(1));
+    assert!(diff.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(report["completeness"], "unavailable");
+    assert_eq!(report["from"]["snapshot"], absent);
     let list = native(&["sources", "list", "--json"]);
     assert!(list.status.success());
     assert_eq!(

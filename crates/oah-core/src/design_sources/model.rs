@@ -65,6 +65,10 @@ pub struct SourceSpec {
 }
 
 impl SourceSpec {
+    pub(super) fn provider(&self) -> &str {
+        &self.verification.provider
+    }
+
     pub fn locator(&self) -> &str {
         &self.verification.locator
     }
@@ -386,7 +390,7 @@ fn sequence(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-fn hex(value: &str, length: usize) -> bool {
+pub(super) fn hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
             .bytes()

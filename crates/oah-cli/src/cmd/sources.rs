@@ -2,8 +2,10 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
-use oah_core::design_sources::SourceReader;
+use fancy_regex::Regex;
+use oah_core::design_sources::{ReadError, SourceReader, escape_diff_text};
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
 use serde::Serialize;
@@ -13,6 +15,18 @@ const ROOT: &str = "usage: oah [-h] [--version] <command> ...";
 const SOURCES: &str = "usage: oah sources [-h] <sources command> ...";
 const LIST: &str = "usage: oah sources list [-h] [--json]";
 const SHOW: &str = "usage: oah sources show [-h] [--json] source_id";
+const DIFF: &str = "usage: oah sources diff [-h] --from SNAPSHOT --to SNAPSHOT [--json] source_id";
+const DIFF_FLAGS: [&str; 4] = ["--help", "--from", "--to", "--json"];
+const DIFF_HELP: &str = "
+positional arguments:
+  source_id
+
+options:
+  -h, --help       show this help message and exit
+  --from SNAPSHOT
+  --to SNAPSHOT
+  --json
+";
 const ACTIONS: &str =
     "register, remove, list, show, check, diff, proposals, dismiss, materials, schedule";
 
@@ -51,16 +65,19 @@ pub fn command() -> clap::Command {
         .subcommand_required(true)
         .subcommand(clap::Command::new("list"))
         .subcommand(clap::Command::new("show"))
+        .subcommand(clap::Command::new("diff"))
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
         [help, sources] if help == "help" && sources == "sources" => return Some(help_sources()),
         [help, sources, action] if help == "help" && sources == "sources" => {
-            return action
-                .to_str()
-                .filter(|word| matches!(*word, "list" | "show"))
-                .map(|word| help_read(word == "show"));
+            return match action.to_str() {
+                Some("list") => Some(help_read(false)),
+                Some("show") => Some(help_read(true)),
+                Some("diff") => Some(help_diff()),
+                _ => None,
+            };
         }
         _ => {}
     }
@@ -91,7 +108,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         return match word.as_ref() {
             "list" | "show" => Some(read(word == "show", &args[index + 1..], unknown)),
-            "register" | "remove" | "check" | "diff" | "proposals" | "dismiss" | "materials"
+            "diff" => Some(diff(&args[index + 1..], unknown)),
+            "register" | "remove" | "check" | "proposals" | "dismiss" | "materials"
             | "schedule" => None,
             _ => Some(usage(
                 SOURCES,
@@ -198,14 +216,7 @@ fn read<'a>(
             &format!("unrecognized arguments: {}", unknown.join(" ")),
         );
     }
-    let env = match Env::from_process() {
-        Ok(env) => env,
-        Err(error) => {
-            emit(io::stderr(), &format!("{error}\n"));
-            return ExitCode::from(super::ENVIRONMENT);
-        }
-    };
-    let output = SourceReader::open(&env).and_then(|registry| {
+    run_read(|registry| {
         if let Some(id) = id {
             registry.show(id).map(|detail| {
                 if json {
@@ -282,16 +293,173 @@ fn read<'a>(
                 output
             })
         }
-    });
-    match output {
-        Ok(output) => {
-            emit(io::stdout(), &output);
+        .map(|output| (output, ExitCode::SUCCESS))
+    })
+}
+
+fn diff<'a>(args: &'a [std::borrow::Cow<'_, str>], mut unknown: Vec<&'a str>) -> ExitCode {
+    let diff_usage = |message: &str| usage(DIFF, " sources diff", message);
+    let (mut id, mut from, mut to) = (None, None, None);
+    let mut json = false;
+    let mut separated = false;
+    let mut args = args.iter().map(|word| word.as_ref()).peekable();
+    while let Some(word) = args.next() {
+        if !separated {
+            match flag(word, true) {
+                Some(Ok(Flag::Help)) => return help_diff(),
+                Some(Ok(Flag::Json)) => {
+                    json = true;
+                    continue;
+                }
+                Some(Err(message)) => return diff_usage(&message),
+                None => {}
+            }
+            let (name, inline) = word
+                .split_once('=')
+                .map_or((word, None), |(k, v)| (k, Some(v)));
+            if name == "--" && inline.is_some() {
+                return diff_usage(&format!(
+                    "ambiguous option: {word} could match {}",
+                    DIFF_FLAGS.join(", ")
+                ));
+            }
+            if name.starts_with("--")
+                && name.len() > 2
+                && let Some((option, slot)) = [("--from", &mut from), ("--to", &mut to)]
+                    .into_iter()
+                    .find(|(option, _)| option.starts_with(name))
+            {
+                *slot = inline.or_else(|| args.next_if(|word| *word != "--" && !diff_option(word)));
+                if slot.is_none() {
+                    return diff_usage(&format!("argument {option}: expected one argument"));
+                }
+                continue;
+            }
+            if word == "--" {
+                separated = true;
+                if id.is_some() {
+                    unknown.push(word);
+                }
+                continue;
+            }
+        }
+        if id.is_none() && (separated || !diff_option(word)) {
+            id = Some(word);
+        } else {
+            unknown.push(word);
+        }
+    }
+    let (Some(id), Some(from), Some(to)) = (id, from, to) else {
+        let missing: Vec<_> = [(id, "source_id"), (from, "--from"), (to, "--to")]
+            .into_iter()
+            .filter_map(|(value, name)| value.is_none().then_some(name))
+            .collect();
+        return diff_usage(&format!(
+            "the following arguments are required: {}",
+            missing.join(", ")
+        ));
+    };
+    if !unknown.is_empty() {
+        return usage(
+            ROOT,
+            "",
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
+    }
+    run_read(|registry| {
+        let report = registry.diff(id, from, to)?;
+        let status = if report["completeness"] == "complete" {
             ExitCode::SUCCESS
+        } else {
+            ExitCode::from(super::REFUSED)
+        };
+        let output = if json {
+            json_text(&report)
+        } else {
+            human_diff(id, from, to, &report)
+        };
+        Ok((output, status))
+    })
+}
+
+fn diff_option(word: &str) -> bool {
+    static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-\.?\d").unwrap());
+    let name = word.split_once('=').map_or(word, |(name, _)| name);
+    word.starts_with('-')
+        && word.len() > 1
+        && (word.starts_with("-h")
+            || (name.starts_with("--") && DIFF_FLAGS.iter().any(|option| option.starts_with(name)))
+            || (!word.contains(' ') && !NEGATIVE.is_match(word).unwrap_or(false)))
+}
+
+fn human_diff(id: &str, from: &str, to: &str, report: &Value) -> String {
+    let mut output = format!("{id}: {} {from} -> {to}\n", text(&report["completeness"]));
+    let paths = &report["paths"];
+    if let Some(counts) = paths["counts"].as_object() {
+        writeln!(
+            output,
+            "  paths: added {}, removed {}, changed {}, unchanged {}",
+            counts["added"], counts["removed"], counts["changed"], counts["unchanged"]
+        )
+        .unwrap();
+    }
+    let limit = paths["display_limit"].as_u64().unwrap_or(0) as usize;
+    for entry in array(&paths["entries"]).iter().take(limit) {
+        writeln!(
+            output,
+            "  {:8} {}",
+            text(&entry["change"]),
+            escape_diff_text(entry["path"].as_str().unwrap())
+        )
+        .unwrap();
+    }
+    let beyond = array(&paths["beyond_display_limit"]).len();
+    if beyond != 0 {
+        writeln!(
+            output,
+            "  ... {beyond} more (display limit {limit}; --json lists all)"
+        )
+        .unwrap();
+    }
+    for item in array(&report["text_diffs"]) {
+        writeln!(
+            output,
+            "  --- {} ({}; external data)",
+            escape_diff_text(text(&item["item"])),
+            text(&item["status"])
+        )
+        .unwrap();
+        for line in array(&item["lines"]) {
+            writeln!(output, "  | {}", text(line)).unwrap();
+        }
+    }
+    for problem in array(&report["problems"]) {
+        writeln!(output, "  problem: {}", text(problem)).unwrap();
+    }
+    output
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn run_read(read: impl FnOnce(SourceReader) -> Result<(String, ExitCode), ReadError>) -> ExitCode {
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => {
+            emit(io::stderr(), &format!("{error}\n"));
+            return ExitCode::from(super::ENVIRONMENT);
+        }
+    };
+    match SourceReader::open(&env).and_then(read) {
+        Ok((output, status)) => {
+            emit(io::stdout(), &output);
+            status
         }
         Err(error) => {
             let message = redact_error(&env, error.to_string());
             emit(io::stderr(), &format!("{message}\n"));
-            ExitCode::from(if error.is_missing() {
+            ExitCode::from(if error.is_refusal() {
                 super::REFUSED
             } else {
                 super::ENVIRONMENT
@@ -355,6 +523,11 @@ fn help_read(show: bool) -> ExitCode {
         format!("{LIST}\n{READ_OPTIONS}")
     };
     emit(io::stdout(), &output);
+    ExitCode::SUCCESS
+}
+
+fn help_diff() -> ExitCode {
+    emit(io::stdout(), &format!("{DIFF}\n{DIFF_HELP}"));
     ExitCode::SUCCESS
 }
 
