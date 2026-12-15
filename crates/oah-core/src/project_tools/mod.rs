@@ -10,6 +10,8 @@ pub mod wiki_actions;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_active_generation;
 #[cfg(any(target_os = "macos", windows))]
+pub(crate) mod wiki_index_probe;
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_status;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 pub(crate) mod wiki_lexical_search;

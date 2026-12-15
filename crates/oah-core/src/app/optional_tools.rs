@@ -138,8 +138,11 @@ pub fn project_wiki_index(
 ) -> Result<WikiIndexReply, Error> {
     ctx.cancel.check()?;
     #[cfg(any(target_os = "macos", windows))]
-    if matches!(request.input, WikiIndexInput::Status) {
-        return wiki_index_status(ctx, &request.project_id);
+    if matches!(
+        request.input,
+        WikiIndexInput::Status | WikiIndexInput::Probe
+    ) {
+        return wiki_index_native(ctx, &request.project_id, &request.input);
     }
     let folder = root(ctx, &request.project_id)?;
     let binding = ToolsBinding::new(request.project_id.clone(), folder.clone());
@@ -161,8 +164,12 @@ pub fn project_wiki_index(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn wiki_index_status(ctx: &Ctx<'_>, project_id: &str) -> Result<WikiIndexReply, Error> {
-    use crate::project_tools::wiki_index_status;
+fn wiki_index_native(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    action: &WikiIndexInput,
+) -> Result<WikiIndexReply, Error> {
+    use crate::project_tools::{wiki_index_probe, wiki_index_status};
     use crate::tasks::Progress;
 
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
@@ -192,18 +199,22 @@ fn wiki_index_status(ctx: &Ctx<'_>, project_id: &str) -> Result<WikiIndexReply, 
     let machine = UserSettings::read(&crate::paths::settings_file(ctx.env)?)?;
     progress(1);
     check()?;
-    let result = wiki_index_status::read(
-        ctx,
-        project_id,
-        &held.root,
-        plan.tools(),
-        &machine.values().wiki_index,
-    );
+    let device = &machine.values().wiki_index;
+    let result = match action {
+        WikiIndexInput::Status => {
+            wiki_index_status::read(ctx, project_id, &held.root, plan.tools(), device)
+                .map_err(Error::from)
+        }
+        WikiIndexInput::Probe => {
+            wiki_index_probe::run(ctx, project_id, &held.root, plan.tools(), device, &check)
+        }
+        WikiIndexInput::Build | WikiIndexInput::Search { .. } => unreachable!(),
+    };
     progress(2);
     check()?;
     Ok(WikiIndexReply {
         project_id: project_id.to_owned(),
-        action: "status",
+        action: action.action(),
         result: result?,
     })
 }

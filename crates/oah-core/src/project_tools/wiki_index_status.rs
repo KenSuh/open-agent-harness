@@ -15,19 +15,23 @@ use super::wiki_source_rules::{RULE, unsafe_name};
 use super::wiki_source_snapshot as source;
 use super::wiki_state::{self, Error as StateError};
 
-const DEFAULT_MODEL: &str = "bge-m3:latest";
-const LEGACY_MODEL: &str = "qwen3-embedding:0.6b";
+pub(super) const DEFAULT_MODEL: &str = "bge-m3:latest";
+pub(super) const LEGACY_MODEL: &str = "qwen3-embedding:0.6b";
 
-const GIT: Problem = (
+pub(super) const GIT: Problem = (
     "OAH_WIKI_INDEX_GIT",
     "Install Git or add it to your device's PATH, then try again.",
 );
-const STATE: Problem = (
+pub(super) const STATE: Problem = (
     "OAH_WIKI_INDEX_STATE",
     "Check that your OAH state folder is accessible.",
 );
 
-type Problem = (&'static str, &'static str);
+pub(super) const NOT_A_REPO: Problem = (
+    "OAH_WIKI_INDEX_NOT_A_REPO",
+    "Open a Git project to build an index. You can still search the wiki files directly.",
+);
+pub(super) type Problem = (&'static str, &'static str);
 type Record = Map<String, Value>;
 
 pub(crate) fn read(
@@ -51,10 +55,7 @@ pub(crate) fn read(
         .project()
         .is_some_and(|open| matches!(open.project.kind, ProjectKind::Git { .. }))
     {
-        return Ok(unavailable((
-            "OAH_WIKI_INDEX_NOT_A_REPO",
-            "Open a Git project to build an index. You can still search the wiki files directly.",
-        )));
+        return Ok(unavailable(NOT_A_REPO));
     }
 
     let managed = &settings.managed.wiki_index;
@@ -146,7 +147,7 @@ pub(crate) fn read(
     Ok(reply)
 }
 
-fn gbrain_on_path(env: &Env) -> Option<PathBuf> {
+pub(super) fn gbrain_on_path(env: &Env) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::split_paths(env.var("PATH")?)
@@ -163,7 +164,7 @@ fn gbrain_on_path(env: &Env) -> Option<PathBuf> {
     }
 }
 
-fn valid_argument(value: &str) -> bool {
+pub(super) fn valid_argument(value: &str) -> bool {
     value.chars().count() <= 1024 && !unsafe_name(&value.replace('\\', "/"))
 }
 
@@ -332,13 +333,13 @@ fn apply_problem(reply: &mut WikiIndexResult, (code, message): Problem) {
     reply.message = Some(message.to_owned());
 }
 
-fn unavailable(problem: Problem) -> WikiIndexResult {
+pub(super) fn unavailable(problem: Problem) -> WikiIndexResult {
     let mut reply = result(false, WikiIndexState::Unavailable);
     apply_problem(&mut reply, problem);
     reply
 }
 
-fn result(ok: bool, state: WikiIndexState) -> WikiIndexResult {
+pub(super) fn result(ok: bool, state: WikiIndexState) -> WikiIndexResult {
     WikiIndexResult {
         ok,
         state,

@@ -69,7 +69,7 @@ fn open_location(raw: &Path) -> Result<Location, FsxError> {
     }
     let canonical = std::fs::canonicalize(raw)
         .map_err(|error| io_error(raw, "cannot resolve the private check location", error))?;
-    walk_location(&canonical, verify_location)
+    walk_location(&canonical, false, verify_location)
 }
 
 /// Unlike the OS temporary location, an environment-selected path may not resolve
@@ -80,7 +80,7 @@ pub(crate) fn open_state_directory(path: &Path) -> Result<File, FsxError> {
     if !path.is_absolute() || rustix::process::getuid() != rustix::process::geteuid() {
         return Err(refuse(path, "unverified user state location"));
     }
-    let location = walk_location(path, |fd, path, user| {
+    let location = walk_location(path, false, |fd, path, user| {
         let volume = rx::fstatfs(fd)
             .map_err(|err| io_error(path, "cannot inspect the state volume", err.into()))?;
         if volume.f_fstypename.get(..5) != Some(&b"apfs\0".map(u8::cast_signed))
@@ -99,6 +99,7 @@ pub(crate) fn open_state_directory(path: &Path) -> Result<File, FsxError> {
 
 fn walk_location(
     path: &Path,
+    create_missing: bool,
     verify: impl Fn(&OwnedFd, &Path, u32) -> Result<(), FsxError>,
 ) -> Result<Location, FsxError> {
     let user = rustix::process::geteuid().as_raw();
@@ -111,8 +112,15 @@ fn walk_location(
             Component::RootDir => {}
             Component::Normal(name) => {
                 walked.push(name);
-                base = rx::openat(&base, name, DIRECTORY, Mode::empty())
-                    .map_err(|err| open_error(&walked, err))?;
+                let mut next = rx::openat(&base, name, DIRECTORY, Mode::empty());
+                if create_missing && matches!(next, Err(Errno::NOENT)) {
+                    match rx::mkdirat(&base, name, Mode::RWXU) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(err) => return Err(open_error(&walked, err)),
+                    }
+                    next = rx::openat(&base, name, DIRECTORY, Mode::empty());
+                }
+                base = next.map_err(|err| open_error(&walked, err))?;
                 verify(&base, &walked, user)?;
             }
             _ => return Err(refuse(path, "the location is not a canonical path")),
@@ -126,6 +134,15 @@ fn walk_location(
 }
 
 pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
+    scratch_path(path, false)
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::fsx) fn prepare_scratch(path: &Path) -> Result<PathBuf, FsxError> {
+    scratch_path(path, true)
+}
+
+fn scratch_path(path: &Path, create_missing: bool) -> Result<PathBuf, FsxError> {
     if !path.is_absolute() || path.parent().is_none() {
         return Err(refuse(
             path,
@@ -138,7 +155,7 @@ pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
             "the scratch base must not contain a parent component",
         ));
     }
-    let location = walk_location(path, |fd, checked, user| {
+    let location = walk_location(path, create_missing, |fd, checked, user| {
         #[cfg(target_os = "macos")]
         {
             let volume = rx::fstatfs(fd).map_err(|err| {
