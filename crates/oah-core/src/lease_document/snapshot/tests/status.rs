@@ -6,7 +6,7 @@ use std::{fs, io};
 
 use serde_json::{Value, json};
 
-use super::super::read_status_snapshot_with;
+use super::super::{read_status_snapshot_with, read_status_with};
 use super::{
     BAD_JSON, CORRUPT, DOCUMENT, DOCUMENT_LIMIT, FixtureFile, IO, JOURNAL, JOURNAL_LIMIT, LEASES,
     LeaseSnapshotError, PENDING, SnapshotErrorKind, TRANSACTION, contents,
@@ -116,6 +116,21 @@ fn journal_errors_stop_at_either_check() {
             }
         }
     }
+}
+
+#[test]
+fn a_late_pending_journal_prevents_the_report() {
+    let mut reads = [None, Some(MIXED), Some(TRANSACTION)].into_iter();
+    let result: Result<(_, ()), _> = read_status_with(
+        Path::new(STATE),
+        || NOW,
+        |_, _| Ok(reads.next().unwrap().map(<[u8]>::to_vec)),
+        |_, _| panic!("must not report a pending snapshot"),
+    );
+    let LeaseStatusSnapshotError::Storage(error) = result.unwrap_err() else {
+        panic!("late journal must refuse status");
+    };
+    assert_eq!(error.code(), PENDING);
 }
 
 #[test]

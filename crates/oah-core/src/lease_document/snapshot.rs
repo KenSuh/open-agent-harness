@@ -9,7 +9,8 @@ use crate::Coded;
 
 use super::{
     DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseDocumentV1, LeaseExpiryError,
-    LeaseJournalError, project_lease_status, read_lease_document, read_lease_journal,
+    LeaseJournalError, LeaseStatusEntry, project_lease_status, read_lease_document,
+    read_lease_journal,
 };
 
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -187,11 +188,38 @@ pub fn read_lease_status_snapshot<T: AsRef<[u8]>>(
     read_status_snapshot_with(state_dir, now, read_bounded)
 }
 
+#[doc(hidden)]
+pub fn with_lease_status_entries<T: AsRef<[u8]>, R>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+    project: impl FnOnce(&LeaseDocumentV1<'_>, &[LeaseStatusEntry<'_, '_>]) -> R,
+) -> Result<R, LeaseStatusSnapshotError> {
+    read_status_with(state_dir, now, read_bounded, project).map(|(_, projected)| projected)
+}
+
 fn read_status_snapshot_with<T: AsRef<[u8]>>(
     state_dir: &Path,
     now: impl FnOnce() -> T,
-    mut read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
+    read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
 ) -> Result<LeaseStatusSnapshot, LeaseStatusSnapshotError> {
+    let (raw, entries) = read_status_with(state_dir, now, read, |_, entries| {
+        entries
+            .iter()
+            .map(|entry| LeaseStatusSnapshotEntry {
+                record_span: entry.record.span.clone(),
+                stale: entry.stale,
+            })
+            .collect()
+    })?;
+    Ok(LeaseStatusSnapshot { raw, entries })
+}
+
+fn read_status_with<T: AsRef<[u8]>, R>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+    mut read: impl FnMut(&Path, usize) -> Result<Option<Vec<u8>>, LeaseSnapshotError>,
+    project: impl FnOnce(&LeaseDocumentV1<'_>, &[LeaseStatusEntry<'_, '_>]) -> R,
+) -> Result<(Option<Vec<u8>>, R), LeaseStatusSnapshotError> {
     use LeaseStatusSnapshotError::{Comparison, Storage};
 
     let journal = state_dir.join("transaction.json");
@@ -202,17 +230,11 @@ fn read_status_snapshot_with<T: AsRef<[u8]>>(
     let leases = state_dir.join("leases.json");
     let raw = read(&leases, DOCUMENT_LIMIT).map_err(Storage)?;
     let document = validate_document(&leases, raw.as_deref()).map_err(Storage)?;
-    let entries = project_lease_status(&document, comparison_time)
-        .map_err(Comparison)?
-        .into_iter()
-        .map(|entry| LeaseStatusSnapshotEntry {
-            record_span: entry.record.span.clone(),
-            stale: entry.stale,
-        })
-        .collect();
+    let entries = project_lease_status(&document, comparison_time).map_err(Comparison)?;
 
     check_journal(&journal, &mut read).map_err(Storage)?;
-    Ok(LeaseStatusSnapshot { raw, entries })
+    let projected = project(&document, &entries);
+    Ok((raw, projected))
 }
 
 fn validate_document<'a>(
