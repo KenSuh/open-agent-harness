@@ -22,6 +22,7 @@ fn cli() -> Command {
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::ci::command())
+        .subcommand(cmd::design::command())
         .subcommand(cmd::doctor::command())
         .subcommand(cmd::impact::command())
         .subcommand(cmd::intent::command())
@@ -86,6 +87,9 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = cmd::rules::dispatch(&args[1..]) {
+        return status;
+    }
+    if let Some(status) = cmd::design::dispatch(&args[1..]) {
         return status;
     }
     if let Some((action, placement)) = cmd::models::route(&args[1..]) {

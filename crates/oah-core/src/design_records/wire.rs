@@ -7,11 +7,11 @@ use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
-pub(super) const MAX_DIGITS: usize = 4300;
+pub(crate) const MAX_DIGITS: usize = 4300;
 const MAX_DEPTH: usize = 32_768;
 const MAX_SEPARATORS: usize = 131_072;
 
-pub(super) fn decimal<S: Serializer>(n: &BigUint, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn decimal<S: Serializer>(n: &BigUint, serializer: S) -> Result<S::Ok, S::Error> {
     let raw = RawValue::from_string(n.to_string()).map_err(serde::ser::Error::custom)?;
     raw.serialize(serializer)
 }
@@ -22,7 +22,7 @@ pub(super) fn digest(path: &str, value: &impl Serialize) -> Result<String, Desig
     Ok(format!("sha256:{}", Fingerprint::of(&bytes).to_hex()))
 }
 
-pub(super) fn valid_digest(value: &str) -> bool {
+pub(crate) fn valid_digest(value: &str) -> bool {
     value
         .strip_prefix("sha256:")
         .and_then(Fingerprint::from_hex)

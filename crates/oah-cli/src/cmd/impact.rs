@@ -299,7 +299,7 @@ fn parse_top(value: &str) -> Option<i64> {
     })
 }
 
-fn decimal_digit(ch: char) -> i64 {
+pub(super) fn decimal_digit(ch: char) -> i64 {
     if let Some(digit) = ch.to_digit(10) {
         return digit.into();
     }

@@ -6,7 +6,7 @@ pub struct HistoryBudget {
 }
 
 impl HistoryBudget {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bytes_left: MAX_HISTORY_BYTES,
             reads_left: MAX_HISTORY_READS,

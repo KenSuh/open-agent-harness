@@ -2,6 +2,7 @@
 pub mod bridge;
 pub mod check;
 pub mod ci;
+pub mod design;
 pub mod doctor;
 pub mod gates;
 pub mod graph;
