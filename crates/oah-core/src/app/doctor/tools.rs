@@ -42,7 +42,8 @@ impl Probe for ToolProbe<'_> {
             .ok_or_else(|| RunError::Launch("missing program".into()))?;
         let exe = Path::new(exe);
         #[cfg(unix)]
-        check_executable(exe)?;
+        crate::proc::resolve::check_executable_format(exe)
+            .map_err(|error| launch_error(error, exe))?;
         let args: Vec<_> = fixed
             .iter()
             .map(OsString::as_os_str)
@@ -152,36 +153,4 @@ fn quoted_filename(path: &Path) -> String {
     }
     text.push(quote);
     text
-}
-
-#[cfg(unix)]
-fn check_executable(path: &Path) -> Result<(), RunError> {
-    use std::io::Read;
-    // execvp can pass an unrecognized executable to /bin/sh. Python reports ENOEXEC instead.
-    let mut header = [0; 4];
-    let complete = match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header))
-    {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
-        Err(error) => return Err(launch_error(error, path)),
-    };
-    let valid = complete
-        && (header.starts_with(b"#!")
-            || header == *b"\x7fELF"
-            || matches!(
-                u32::from_be_bytes(header),
-                0xfeedface
-                    | 0xfeedfacf
-                    | 0xcefaedfe
-                    | 0xcffaedfe
-                    | 0xcafebabe
-                    | 0xcafebabf
-                    | 0xbebafeca
-                    | 0xbfbafeca
-            ));
-    if !valid {
-        return Err(launch_error(rustix::io::Errno::NOEXEC.into(), path));
-    }
-    Ok(())
 }
