@@ -78,7 +78,8 @@ def tool(args):
         path.write_text(json.dumps(data), encoding="utf-8")
 
     action = args[0]
-    mode = (gen / "mode").read_text(encoding="utf-8")
+    mode_file = gen / "mode"
+    mode = mode_file.read_text(encoding="utf-8") if mode_file.exists() else "retry"
     if action == "init":
         brain.mkdir()
         db = brain / "brain.pglite"

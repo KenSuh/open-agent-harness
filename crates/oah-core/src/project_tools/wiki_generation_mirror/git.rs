@@ -8,7 +8,7 @@ use crate::fsx::skill_publish::Folder;
 use crate::paths::find_git;
 use crate::proc::tree::TreeRun;
 
-use super::super::wiki_source_rules::lower_hex;
+use super::super::wiki_source_rules::git_format;
 use super::super::wiki_source_snapshot::{git_env, remaining, run_git};
 use super::manifest::Note;
 use super::{Cause, GitError};
@@ -166,13 +166,13 @@ impl<'a> MirrorGit<'a> {
         Ok(head)
     }
 
-    fn head(&self) -> Result<String, Cause> {
+    pub(super) fn head(&self) -> Result<String, Cause> {
         let output = self.run(&["rev-parse", "--verify", "HEAD^{commit}"])?;
         let head = std::str::from_utf8(&output)
             .ok()
             .and_then(|text| text.strip_suffix('\n'))
             .map(|text| text.strip_suffix('\r').unwrap_or(text))
-            .filter(|id| lower_hex(id, 40))
+            .filter(|id| git_format(id).is_some())
             .ok_or(Cause::Git(GitError::GitOutput))?;
         Ok(head.to_owned())
     }

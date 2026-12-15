@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::fsx::Fingerprint;
 use crate::fsx::skill_publish::{Folder, PublishError};
-use crate::paths::folder_id;
 
 use super::wiki_active_generation::{SelectedRecords, select_records};
 use super::wiki_build_lock::Guard;
@@ -87,6 +86,11 @@ impl Plan<'_> {
     }
 
     pub(super) fn checked_path(&self) -> Result<&Path, Error> {
+        self.checked_directory()?;
+        Ok(&self.path)
+    }
+
+    fn checked_directory(&self) -> Result<Folder, Error> {
         let index = self.guard.checked_index()?;
         let directory = open_private_generation(&index.generations()?, self.name()?)?;
         let named = Folder::open_bound(&self.path, directory)?;
@@ -95,7 +99,7 @@ impl Plan<'_> {
         }
         self.folder.check()?;
         check_generation_child(self.folder.handle())?;
-        Ok(&self.path)
+        Ok(named)
     }
 }
 
@@ -130,7 +134,7 @@ pub(super) fn prepare<'a>(
 ) -> Result<Plan<'a>, Error> {
     let index = guard.checked_index()?;
     let (id, held) = index.directory();
-    if folder_id(&source.worktree) != id {
+    if !source.matches_index(id) {
         return Err(Error::WrongIndex);
     }
     let worktree = source.worktree.to_str().ok_or(Error::UnverifiedInputs)?;
@@ -317,7 +321,11 @@ fn can_resume(
         _ => return Err(Error::InvalidPending),
     };
     let manifest = match read_generation_manifest(folder.handle()) {
-        Err(StateError::Missing) if done.is_empty() => return Ok(true),
+        Err(StateError::Missing) if done.is_empty() => {
+            confirm_missing_generation_manifest(folder.handle())?;
+            let contents = folder.list(1)?;
+            return Ok(contents.entries.is_empty() && !contents.truncated);
+        }
         Err(StateError::Missing) if rebuild => {
             folder.check()?;
             confirm_missing_generation_manifest(folder.handle())?;

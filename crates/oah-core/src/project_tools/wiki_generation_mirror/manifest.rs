@@ -43,15 +43,51 @@ pub(in crate::project_tools) fn verify_notes(
     snapshot: &Snapshot,
     notes: &[Note<'_>],
 ) -> Result<(), Cause> {
+    verify_entries(
+        cancel,
+        deadline,
+        mirror,
+        snapshot,
+        notes.iter().map(|note| (note.entry, note.id.as_str())),
+    )
+}
+
+pub(super) fn verify_reopened(
+    cancel: &CancelToken,
+    deadline: Instant,
+    mirror: &Folder,
+    snapshot: &Snapshot,
+    manifest: &Value,
+) -> Result<(), Cause> {
+    let records = manifest["entries"].as_array().ok_or(Cause::Manifest)?;
+    let mut notes = Vec::with_capacity(records.len());
+    for (entry, record) in snapshot.entries.iter().zip(records) {
+        if record["path"] != entry.path
+            || record["oid"] != entry.oid
+            || record["size"] != entry.size
+        {
+            return Err(Cause::Manifest);
+        }
+        notes.push((entry, record["id"].as_str().ok_or(Cause::Manifest)?));
+    }
+    verify_entries(cancel, deadline, mirror, snapshot, notes)
+}
+
+fn verify_entries<'a>(
+    cancel: &CancelToken,
+    deadline: Instant,
+    mirror: &Folder,
+    snapshot: &Snapshot,
+    notes: impl IntoIterator<Item = (&'a Entry, &'a str)>,
+) -> Result<(), Cause> {
     #[cfg(unix)]
     let mirror = mirror.handle();
     let mut budget = snapshot.total_bytes;
-    for note in notes {
+    for (entry, id) in notes {
         remaining(cancel, deadline)?;
-        let data =
-            read_note(mirror, &note.id, note.entry.size, &mut budget).map_err(Cause::Mirror)?;
-        if data.len() as u64 != note.entry.size
-            || git_blob_oid(&data, snapshot.object_format).as_deref() != Some(&note.entry.oid)
+        let data = read_note(mirror, id, entry.size, &mut budget).map_err(Cause::Mirror)?;
+        if data.len() as u64 != entry.size
+            || git_blob_oid(&data, snapshot.object_format).as_deref() != Some(&entry.oid)
         {
             return Err(Cause::ChangedNote);
         }
@@ -94,7 +130,12 @@ pub(super) fn write_and_check(
     if found != bytes {
         return Err(Cause::Manifest);
     }
-    let manifest = decode_state_record(&found, MANIFEST_LIMIT).map_err(|_| Cause::Manifest)?;
+    check_snapshot(snapshot, &found)
+}
+
+pub(super) fn check_snapshot(snapshot: &Snapshot, bytes: &[u8]) -> Result<Value, Cause> {
+    let manifest = decode_state_record(bytes, MANIFEST_LIMIT).map_err(|_| Cause::Manifest)?;
+    let worktree = snapshot.worktree.to_str().ok_or(Cause::Manifest)?;
     let expectation = json!({
         "schema": 1,
         "rule": RULE,

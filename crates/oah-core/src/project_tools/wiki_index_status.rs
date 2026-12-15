@@ -324,7 +324,7 @@ pub(super) fn printable(text: &str, limit: usize) -> String {
         .collect()
 }
 
-fn source_problem(err: source::Error) -> Problem {
+pub(super) fn source_problem(err: source::Error) -> Problem {
     use source::Error::*;
     match err {
         Selection => (

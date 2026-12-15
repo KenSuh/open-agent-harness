@@ -16,7 +16,7 @@ use crate::project_tools::{
     wiki_state::State,
     wiki_state_acquisition::acquire_from_owned_state,
 };
-use crate::tasks::NoProgress;
+use crate::tasks::{CancelToken, NoProgress};
 
 fn when(n: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(n)
@@ -156,7 +156,7 @@ fn interrupted_build(mut read_back: impl FnMut(&Fixture, &Snapshot)) {
         build.checked_path().unwrap().file_name().unwrap(),
         generation
     );
-    let evidence = build.generation(prepared.directory()).unwrap();
+    let evidence = build.generation(&prepared).unwrap();
     build.note(Phase::Embed, when(6)).unwrap();
     build.note(Phase::Verify, when(7)).unwrap();
     let (_, updated) = state(&f).record_views().unwrap();
@@ -175,7 +175,7 @@ fn interrupted_build(mut read_back: impl FnMut(&Fixture, &Snapshot)) {
         paths: &["docs/wiki/first.md"],
     });
     assert!(matches!(
-        build.publish(&evidence, finished, &CancelToken::new()),
+        build.publish(&evidence, finished, || Ok(())),
         Ok(PendingCleanup::Removed)
     ));
     let stored = state(&f);
@@ -258,13 +258,13 @@ fn explicit_rebuild_publishes_beside_incomplete_generations_then_reuses() {
     assert_eq!(fs::read(f.index.join(CURRENT)).unwrap(), old_current);
 
     let prepared = mirror(&f, &build, &source);
-    let evidence = build.generation(prepared.directory()).unwrap();
+    let evidence = build.generation(&prepared).unwrap();
     note_to_verify(&mut build);
     assert!(matches!(
         build.publish(
             &evidence,
             completion(&prepared, &model(), &command(&source)),
-            &CancelToken::new(),
+            || Ok(()),
         ),
         Ok(PendingCleanup::Removed)
     ));
@@ -329,21 +329,21 @@ fn incomplete_cancelled_or_changed_generation_cannot_publish() {
     let mut build = Writer::open(f.plan(&lock, &source, true), when(1)).unwrap();
     build.note(Phase::Mirror, when(1)).unwrap();
     let prepared = mirror(&f, &build, &source);
-    let evidence = build.generation(prepared.directory()).unwrap();
+    let evidence = build.generation(&prepared).unwrap();
     note_to_verify(&mut build);
     let pending = fs::read(f.index.join(PENDING)).unwrap();
     let model = model();
     let command = command(&source);
-    let cancel = CancelToken::new();
     let mut incomplete = completion(&prepared, &model, &command);
     incomplete.embedded -= 1;
     assert!(matches!(
-        build.publish_current(&evidence, incomplete, &cancel),
+        build.publish_current(&evidence, incomplete, || Ok(())),
         Err(Error::Incomplete)
     ));
-    cancel.cancel();
     assert!(matches!(
-        build.publish_current(&evidence, completion(&prepared, &model, &command), &cancel),
+        build.publish_current(&evidence, completion(&prepared, &model, &command), || Err(
+            Error::Cancelled
+        )),
         Err(Error::Cancelled)
     ));
     exchange_for_same_bytes(&build.checked_path().unwrap().join("manifest.json"));
@@ -351,7 +351,7 @@ fn incomplete_cancelled_or_changed_generation_cannot_publish() {
         build.publish_current(
             &evidence,
             completion(&prepared, &model, &command),
-            &CancelToken::new()
+            || Ok(())
         ),
         Err(Error::Changed)
     ));
@@ -367,13 +367,13 @@ fn retry_cleans_matching_pending_after_current_committed_without_removal() {
     let mut build = Writer::open(f.plan(&lock, &source, false), when(1)).unwrap();
     build.note(Phase::Mirror, when(1)).unwrap();
     let prepared = mirror(&f, &build, &source);
-    let evidence = build.generation(prepared.directory()).unwrap();
+    let evidence = build.generation(&prepared).unwrap();
     note_to_verify(&mut build);
     build
         .publish_current(
             &evidence,
             completion(&prepared, &model(), &command(&source)),
-            &CancelToken::new(),
+            || Ok(()),
         )
         .unwrap();
     let current = fs::read(f.index.join(CURRENT)).unwrap();
@@ -420,7 +420,7 @@ fn pinned_release_reads_native_pending_error_resume_and_ready() {
     });
 }
 
-const ORACLE: &str = r#"
+pub(in crate::project_tools) const ORACLE: &str = r#"
 import sys, json, hashlib, pathlib, subprocess, zipfile
 archive, worktree, state = sys.argv[1:]
 archive = pathlib.Path(archive).resolve()

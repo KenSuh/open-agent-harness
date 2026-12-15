@@ -15,9 +15,13 @@ use crate::app::Ctx;
 use crate::fsx::skill_publish::{Folder, PublishError};
 
 use super::wiki_source_snapshot::{DEADLINE, Error as GitError, Snapshot, remaining};
+#[cfg(test)]
 use super::wiki_state::open_state;
+#[cfg(test)]
+use super::wiki_state_acquisition::open_private_generation;
 use super::wiki_state_acquisition::{
-    Error as StateError, check_generation_child, open_private_generation,
+    Error as StateError, check_generation_child, confirm_missing_generation_manifest,
+    read_generation_manifest,
 };
 
 mod git;
@@ -99,7 +103,7 @@ impl Prepared {
     }
 }
 
-/// The production caller supplies a fresh random salt.
+#[cfg(test)]
 pub(super) fn prepare(
     ctx: &Ctx<'_>,
     snapshot: &Snapshot,
@@ -117,11 +121,6 @@ pub(super) fn prepare(
         let parent = open_state(parent)?;
         let held = open_private_generation(&parent, name)?;
         let directory = Folder::open_bound(generation, held)?;
-        let contents = directory.list(1)?;
-        if !contents.entries.is_empty() || contents.truncated {
-            return Err(Cause::Occupied);
-        }
-        remaining(ctx.cancel, deadline)?;
         Ok(directory)
     })()
     .map_err(|cause| Failure {
@@ -129,17 +128,106 @@ pub(super) fn prepare(
         incomplete: None,
     })?;
 
-    let (manifest, mirror) = materialize(ctx, snapshot, generation, &directory, deadline, salt)
-        .map_err(|cause| Failure {
+    prepare_reserved(ctx, snapshot, generation, directory, salt, deadline)
+}
+
+pub(super) fn prepare_reserved(
+    ctx: &Ctx<'_>,
+    snapshot: &Snapshot,
+    path: &Path,
+    directory: Folder,
+    salt: u64,
+    deadline: Instant,
+) -> Result<Prepared, Failure> {
+    let deadline = deadline.min(Instant::now() + DEADLINE);
+    (|| {
+        remaining(ctx.cancel, deadline)?;
+        directory.check()?;
+        check_generation_child(directory.handle())?;
+        let contents = directory.list(1)?;
+        if !contents.entries.is_empty() || contents.truncated {
+            return Err(Cause::Occupied);
+        }
+        Ok(())
+    })()
+    .map_err(|cause| Failure {
+        cause,
+        incomplete: None,
+    })?;
+    let (manifest, mirror) =
+        materialize(ctx, snapshot, path, &directory, deadline, salt).map_err(|cause| Failure {
             cause,
-            incomplete: Some(generation.to_owned()),
+            incomplete: Some(path.to_owned()),
         })?;
     Ok(Prepared {
-        path: generation.to_owned(),
+        path: path.to_owned(),
         directory,
         mirror,
         manifest,
     })
+}
+
+pub(super) fn reopen(
+    ctx: &Ctx<'_>,
+    snapshot: &Snapshot,
+    path: &Path,
+    directory: &Folder,
+    deadline: Instant,
+) -> Result<Option<Prepared>, Cause> {
+    let deadline = deadline.min(Instant::now() + DEADLINE);
+    remaining(ctx.cancel, deadline)?;
+    directory.check()?;
+    check_generation_child(directory.handle())?;
+    let bytes = match read_generation_manifest(directory.handle()) {
+        Ok(bytes) => bytes,
+        Err(StateError::Missing) => {
+            confirm_missing_generation_manifest(directory.handle())?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let manifest = manifest::check_snapshot(snapshot, &bytes)?;
+    let mirror = checked_child(directory, "mirror")?;
+    let tmp = checked_child(directory, "tmp")?;
+    let git_folder = mirror.git_folder()?;
+    let prepared = Prepared {
+        path: path.to_owned(),
+        directory: Folder::open_bound(
+            path,
+            directory.handle().try_clone().map_err(PublishError::from)?,
+        )?,
+        mirror,
+        manifest,
+    };
+    prepared.check_git_config()?;
+    manifest::verify_reopened(
+        ctx.cancel,
+        deadline,
+        &prepared.mirror,
+        snapshot,
+        &prepared.manifest,
+    )?;
+    #[cfg(windows)]
+    let native_path = crate::paths::simplify_verbatim(path.to_owned());
+    #[cfg(windows)]
+    let path = native_path.as_path();
+    if git::MirrorGit::new(ctx, path, &prepared.mirror, deadline)?.head()?
+        != prepared.manifest["mirror_commit"]
+    {
+        return Err(Cause::Manifest);
+    }
+    for folder in [&prepared.directory, &prepared.mirror, &tmp, &git_folder] {
+        folder.check()?;
+    }
+    remaining(ctx.cancel, deadline)?;
+    Ok(Some(prepared))
+}
+
+fn checked_child(directory: &Folder, name: &str) -> Result<Folder, Cause> {
+    let child = directory.folder_for_security_check(name)?;
+    child.check()?;
+    check_generation_child(child.handle())?;
+    Ok(child)
 }
 
 fn materialize(

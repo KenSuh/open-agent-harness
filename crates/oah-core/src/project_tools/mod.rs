@@ -22,6 +22,12 @@ pub mod wiki_actions;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_active_generation;
 #[cfg(any(target_os = "macos", windows))]
+#[allow(
+    dead_code,
+    reason = "Desktop Build routing will call the checked-state engine"
+)]
+pub(crate) mod wiki_build;
+#[cfg(any(target_os = "macos", windows))]
 #[allow(dead_code, reason = "Native Build routing is a later step")]
 mod wiki_build_lock;
 #[cfg(any(target_os = "macos", windows))]

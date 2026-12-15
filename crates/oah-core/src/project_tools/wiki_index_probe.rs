@@ -32,7 +32,7 @@ pub(super) const MISSING: Problem = (
     "OAH_WIKI_INDEX_TOOL_MISSING",
     "The gbrain executable was not found. Check your device's PATH.",
 );
-const REJECTED: Problem = (
+pub(super) const REJECTED: Problem = (
     "OAH_WIKI_INDEX_TOOL_REJECTED",
     "Use a gbrain executable installed outside this project.",
 );
