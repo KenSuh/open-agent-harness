@@ -179,8 +179,7 @@ fn check_layout(
 ) -> Result<(), Error> {
     if let Some(name) = linked {
         let admin = common
-            .folder("worktrees")
-            .and_then(|worktrees| worktrees.folder(name))
+            .git_worktree_admin(name)
             .map_err(|_| Error::GitLayout)?;
         let base = path.join("worktrees").join(name);
         let points_to = |name, expected: &Path| {

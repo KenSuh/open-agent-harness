@@ -65,13 +65,17 @@ impl Repo {
         };
         repo.git(["init", "-q", "-b", "main"]);
         repo.git(["commit", "-q", "--allow-empty", "-m", "fixture"]);
-        repo.git([
+        repo.add_linked(&repo.linked);
+        repo
+    }
+
+    fn add_linked(&self, path: &Path) {
+        self.git([
             OsStr::new("worktree"),
             OsStr::new("add"),
             OsStr::new("--detach"),
-            repo.linked.as_os_str(),
+            path.as_os_str(),
         ]);
-        repo
     }
 
     fn git(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) {
@@ -159,6 +163,66 @@ fn judge(acquired: &Acquired, manifest: &Map<String, Value>) -> impact_map_valid
 fn put(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn macos_linked_worktrees(repo: &Repo) -> Vec<PathBuf> {
+    [
+        "aux",
+        "con",
+        "nul",
+        "com1",
+        "lpt1.d",
+        "a|b",
+        "x<y",
+        "q\"r",
+        "zw\u{200d}j",
+        "Aux.backup",
+        "plain-name",
+    ]
+    .into_iter()
+    .map(|name| {
+        let path = repo.env.cwd().join(name);
+        repo.add_linked(&path);
+        assert!(repo.root.join(".git/worktrees").join(name).is_dir());
+        path
+    })
+    .collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_linked_worktrees_read_saved_maps() {
+    let repo = Repo::new();
+    for root in macos_linked_worktrees(&repo) {
+        let missing = repo
+            .acquire(&root, None)
+            .unwrap_or_else(|error| panic!("{root:?}: {error:?}"));
+        assert_eq!(missing.observation, Observation::Missing, "{root:?}");
+        let (bytes, manifest) = map_record(&missing.worktree_digest);
+        put(&missing.path, &bytes);
+        let saved = repo.acquire(&root, None).unwrap();
+        assert_eq!(saved.observation, Observation::Bytes(bytes), "{root:?}");
+        assert_eq!(judge(&saved, &manifest).decision(), &Decision::Fresh);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_linked_worktree_admin_symlinks_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::new();
+    let root = repo.env.cwd().join("a|b");
+    repo.add_linked(&root);
+    let (session, id) = repo.select(&root, None);
+    assert!(read(&session, &id).is_ok());
+
+    let admin = repo.root.join(".git/worktrees/a|b");
+    let moved = repo.env.cwd().join("moved admin");
+    fs::rename(&admin, &moved).unwrap();
+    symlink(&moved, &admin).unwrap();
+    assert_eq!(read(&session, &id).unwrap_err(), Error::GitLayout);
 }
 
 #[test]
@@ -422,6 +486,10 @@ fn path_state_and_summary_match_the_pinned_release() {
     assert!(head.status.success());
     assert_eq!(std::str::from_utf8(&head.stdout).unwrap().trim(), PIN);
     let repo = Repo::new();
+    #[cfg(target_os = "macos")]
+    let linked = macos_linked_worktrees(&repo);
+    #[cfg(windows)]
+    let linked: [PathBuf; 0] = [];
     let outside = repo.env.cwd().join("approved state");
     let bad = repo.env.cwd().join("bad-lock-state");
     let malformed = repo.env.cwd().join("invalid-json-state");
@@ -430,7 +498,10 @@ fn path_state_and_summary_match_the_pinned_release() {
         (&repo.root, None, true),
         (&repo.linked, Some(outside.as_path()), true),
         (&repo.linked, Some(malformed.as_path()), false),
-    ] {
+    ]
+    .into_iter()
+    .chain(linked.iter().map(|root| (root, None, true)))
+    {
         let location = repo.acquire(root, state).unwrap();
         let (bytes, _) = map_record(&location.worktree_digest);
         put(&location.path, if valid { &bytes } else { b"invalid JSON" });
@@ -444,7 +515,10 @@ fn path_state_and_summary_match_the_pinned_release() {
         (&repo.linked, Some(malformed.as_path())),
         (&repo.root, Some(bad.as_path())),
         (&repo.root, Some(Path::new("relative"))),
-    ] {
+    ]
+    .into_iter()
+    .chain(linked.iter().map(|root| (root, None)))
+    {
         let acquired = repo.acquire(root, state);
         let identity = acquired
             .as_ref()

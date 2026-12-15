@@ -1,7 +1,7 @@
 // 프로젝트 안 실제 폴더 핸들: 링크·정션을 따라가지 않고 나열·읽기·새 폴더·새 파일 게시만 한다.
 //! A real folder inside a selected project, held open.
 //!
-//! [`ProjectRoot::folder`] gives the project folder; [`Folder::folder`] steps into a child. Every name is one
+//! [`ProjectRoot::folder`] gives the project folder; [`Folder::folder`] steps into a child. Public methods take one
 //! portable component resolved against the open handle, so a symbolic link, a junction, another reparse point, a
 //! hard-linked file or a different volume is refused instead of followed.
 
@@ -188,6 +188,23 @@ impl Folder {
 
     pub(crate) fn read_git_pointer(&self, limit: u64) -> Result<Content> {
         self.read_regular(".git", limit)
+    }
+
+    pub(crate) fn git_worktree_admin(&self, name: &str) -> Result<Self> {
+        let worktrees = self.folder("worktrees")?;
+        #[cfg(target_os = "macos")]
+        {
+            if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
+                return Err(PublishError::UnsafePath);
+            }
+            Ok(Self {
+                dir: worktrees.dir.child(name)?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            worktrees.folder(name)
+        }
     }
 
     /// A digest of the identity of this folder and of every folder above it. It changes when any of them is
