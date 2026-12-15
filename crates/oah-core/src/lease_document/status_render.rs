@@ -17,7 +17,7 @@ pub(super) fn push_text(output: &mut String, text: &[u8]) {
     push_decoded(output, text, String::push_str);
 }
 
-fn push_decoded(output: &mut String, mut text: &[u8], push: fn(&mut String, &str)) {
+pub(super) fn push_decoded(output: &mut String, mut text: &[u8], push: impl Fn(&mut String, &str)) {
     while let Err(error) = std::str::from_utf8(text) {
         let (valid, remaining) = text.split_at(error.valid_up_to());
         push(output, std::str::from_utf8(valid).unwrap());

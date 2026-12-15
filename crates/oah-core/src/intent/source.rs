@@ -170,7 +170,7 @@ fn read_description(error: &io::Error, path: &Path, stage: ReadStage) -> String 
     io_description(error, filename)
 }
 
-pub(super) fn io_description(error: &io::Error, filename: Option<&Path>) -> String {
+pub(crate) fn io_description(error: &io::Error, filename: Option<&Path>) -> String {
     let text = error.to_string();
     let Some(number) = error.raw_os_error() else {
         return text;
