@@ -19,11 +19,18 @@ const MAP_KEYS: &[&str] = &[
     "ledger_globs",
 ];
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Settings {
     pub(super) ledger_globs: Vec<String>,
     pub(super) graph_file: String,
     pub(super) timeout: Duration,
     pub(super) tool: String,
+    pub(super) min_needle: usize,
+    pub(super) max_ambiguity: usize,
+    pub(super) cochange_commits: usize,
+    pub(super) cochange_max_files: usize,
+    pub(super) wiki_dirs: Vec<String>,
+    pub(super) db_globs: Vec<String>,
 }
 
 fn defaults() -> SourceTable {
@@ -96,6 +103,12 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         Some(SourceValue::Value(leaf)) => Ok(leaf.value()),
         _ => Err(Error::Config),
     };
+    let integer = |key| -> Result<usize, Error> {
+        let minimum = i64::from(key != "limit");
+        let value = get(key)?.as_integer().filter(|n| *n >= minimum);
+        let n = value.ok_or(Error::Config)?;
+        Ok(usize::try_from(n).unwrap_or(usize::MAX))
+    };
     for key in [
         "history_limit",
         "cochange_commits",
@@ -104,10 +117,7 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         "max_ambiguity",
         "limit",
     ] {
-        let minimum = i64::from(key != "limit");
-        if get(key)?.as_integer().is_none_or(|n| n < minimum) {
-            return Err(Error::Config);
-        }
+        integer(key)?;
     }
     let seconds = |key| {
         let value = get(key)?;
@@ -123,9 +133,7 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
     };
     let timeout = Duration::from_secs_f64(seconds("git_timeout")?.min(900.0));
     seconds("lock_timeout")?;
-    for key in ["wiki_dirs", "db_globs", "fallback_checks"] {
-        strings(get(key)?)?;
-    }
+    strings(get("fallback_checks")?)?;
     let ledger_globs = strings(get("ledger_globs")?)?;
     if !matches!(
         get("sql_dialect")?.as_str(),
@@ -158,5 +166,11 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         graph_file: get("graph_file")?.as_str().ok_or(Error::Config)?.to_owned(),
         timeout,
         tool: sha256_hex(canonical(&identity).as_bytes()),
+        min_needle: integer("min_needle")?,
+        max_ambiguity: integer("max_ambiguity")?,
+        cochange_commits: integer("cochange_commits")?,
+        cochange_max_files: integer("cochange_max_files")?,
+        wiki_dirs: strings(get("wiki_dirs")?)?,
+        db_globs: strings(get("db_globs")?)?,
     })
 }

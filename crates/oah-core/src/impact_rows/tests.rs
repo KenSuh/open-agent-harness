@@ -1,7 +1,4 @@
-#[path = "../src/impact_rows.rs"]
-mod impact_rows;
-
-use impact_rows::{FoundIn, RerunEntry, Row, cap, merge_maps, rank, rerun_plan};
+use super::{FoundIn, RerunEntry, Row, cap, merge_maps, rank, rerun_plan};
 use num_bigint::BigInt;
 use oah_core::project_tools::runner::QueryBinding::{self, Exec, Link, Mention, Pin};
 use oah_core::project_tools::runner::QueryLayer::{

@@ -8,9 +8,11 @@ use crate::dto::{
 use crate::paths::ProjectKind;
 #[cfg(any(target_os = "macos", windows))]
 use crate::project_tools::impact_map_manifest::{self as manifest, desktop};
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::project_tools::runner::QueryRequest;
 use crate::project_tools::runner::{
     GraphState, ImpactAction, ImpactReply, ImpactRequest, MapState, Performed, ProjectTools,
-    QUERY_TARGET_MAX, QueryRequest,
+    QUERY_TARGET_MAX,
 };
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
@@ -185,8 +187,9 @@ fn query_target(target: &str) -> bool {
 pub fn project_impact_query(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactQueryReq>,
-    runner: PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactQueryDto, Error> {
+    ctx.cancel.check()?;
     let refused = |code: &str| ImpactQueryDto {
         project_id: req.project_id.clone(),
         target: req.input.target.clone(),
@@ -200,10 +203,10 @@ pub fn project_impact_query(
     if held.project_id != req.project_id {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    let (root, pin) = {
+    let (_root, pin) = {
         let selected = lock(&ctx.session.project);
         let open = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
-        if open.opened.id != req.project_id {
+        if open.opened.id != req.project_id || open.stamp.selection != held.selection {
             return Err(WorkflowError::ProjectChanged.into());
         }
         if !matches!(open.opened.project.kind, ProjectKind::Git { .. }) {
@@ -215,20 +218,56 @@ pub fn project_impact_query(
         return Ok(refused("OAH_IMPACT_TARGET_INVALID"));
     }
     pin.verify_selection()?;
-    let answer = ProjectTools::new(runner).impact_query(
+    #[cfg(any(target_os = "macos", windows))]
+    let answer = {
+        use crate::project_tools::runner::{
+            ReplyProblem, RunnerError, is_commit_id, validate_query,
+        };
+        use crate::tasks::Progress;
+
+        let progress = |done| {
+            ctx.progress.progress(Progress {
+                phase: "impact-query",
+                done,
+                total: Some(2),
+            });
+        };
+        progress(0);
+        progress(1);
+        if !ctx.session.holds_selection(held.selection, &req.project_id) {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        let answer = desktop::query(ctx, &req.project_id, &req.input).map_err(read_error)?;
+        if let Some(query) = &answer.query {
+            validate_query(query, req.input.offset.unwrap_or(0), req.input.group)?;
+        }
+        if answer
+            .reply
+            .map
+            .as_ref()
+            .is_some_and(|map| !is_commit_id(&map.commit))
+        {
+            return Err(RunnerError::from(ReplyProblem::Value).into());
+        }
+        progress(2);
+        answer
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let answer = ProjectTools::new(_runner()).impact_query(
         ctx,
         &QueryRequest {
-            root: &root,
+            root: &_root,
             git: None,
             target: &req.input.target,
             offset: req.input.offset.unwrap_or(0),
             group: req.input.group,
         },
     )?;
-    // A project opened while the tool ran makes this answer another project's.
+    pin.verify_selection()?;
     if !ctx.session.holds_selection(held.selection, &req.project_id) {
         return Err(WorkflowError::ProjectChanged.into());
     }
+    ctx.cancel.check()?;
     Ok(ImpactQueryDto {
         project_id: req.project_id,
         target: req.input.target,

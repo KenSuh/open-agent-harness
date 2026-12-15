@@ -12,6 +12,9 @@ use super::{Ctx, Decision, Error, Generator, Located, compare_with, locate, stor
 use crate::fsx::skill_publish::{Content, Folder};
 use crate::intent::python_printable;
 
+mod query;
+pub(crate) use query::query;
+
 const GENERATOR: Generator = Generator::Oah1_7_14;
 const DATA_LIMIT: usize = 4 << 20;
 const TEXT_LIMIT: usize = 512;
@@ -39,17 +42,8 @@ pub(crate) fn status(ctx: &Ctx<'_>, project_id: &str) -> Result<ImpactReply, Err
                 _ => MapState::Missing,
             };
             let head = compared.current.manifest.head;
-            let graph = graph_attachment(root, name, &head);
-            let map = judgment.status_summary().map(|summary| MapSummary {
-                commit: summary.commit.to_owned(),
-                updated_at: summary.updated_at.map(str::to_owned),
-                files: summary.files.map(|count| count as u64),
-                dirty: summary.dirty as u64,
-                untracked: summary.untracked as u64,
-                includes_uncommitted: summary.includes_uncommitted,
-                excluded_total: summary.excluded_total as u64,
-                sql_unparsed: summary.sql_unparsed as u64,
-            });
+            let (graph, _) = graph_attachment(root, &name.graph_file, &head);
+            let map = map_summary(&judgment);
             ImpactReply {
                 head: Some(head),
                 map,
@@ -63,11 +57,29 @@ pub(crate) fn status(ctx: &Ctx<'_>, project_id: &str) -> Result<ImpactReply, Err
     }
 }
 
-fn graph_attachment(root: &Folder, name: &str, head: &str) -> GraphSummary {
-    let empty = |state| GraphSummary {
-        state,
-        nodes: 0,
-        edges: 0,
+fn map_summary(judgment: &super::Judgment) -> Option<MapSummary> {
+    judgment.status_summary().map(|summary| MapSummary {
+        commit: summary.commit.to_owned(),
+        updated_at: summary.updated_at.map(str::to_owned),
+        files: summary.files.map(|count| count as u64),
+        dirty: summary.dirty as u64,
+        untracked: summary.untracked as u64,
+        includes_uncommitted: summary.includes_uncommitted,
+        excluded_total: summary.excluded_total as u64,
+        sql_unparsed: summary.sql_unparsed as u64,
+    })
+}
+
+fn graph_attachment(root: &Folder, name: &str, head: &str) -> (GraphSummary, Option<Value>) {
+    let empty = |state| {
+        (
+            GraphSummary {
+                state,
+                nodes: 0,
+                edges: 0,
+            },
+            None,
+        )
     };
     if !relative(name) {
         return empty(AttachmentState::Unproven);
@@ -84,14 +96,20 @@ fn graph_attachment(root: &Folder, name: &str, head: &str) -> GraphSummary {
             else {
                 return empty(AttachmentState::Unproven);
             };
-            graph_summary(&bytes, head).unwrap_or_else(|| empty(AttachmentState::Unproven))
+            let checked = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|graph| {
+                    let summary = graph_summary(&graph, head)?;
+                    let available = summary.state == AttachmentState::Available;
+                    Some((summary, available.then_some(graph)))
+                });
+            checked.unwrap_or_else(|| empty(AttachmentState::Unproven))
         }
         _ => empty(AttachmentState::Unproven),
     }
 }
 
-fn graph_summary(bytes: &[u8], head: &str) -> Option<GraphSummary> {
-    let graph: Value = serde_json::from_slice(bytes).ok()?;
+fn graph_summary(graph: &Value, head: &str) -> Option<GraphSummary> {
     let nodes = graph.get("nodes")?.as_array()?;
     let edges = graph
         .get("links")
@@ -103,16 +121,13 @@ fn graph_summary(bytes: &[u8], head: &str) -> Option<GraphSummary> {
         if !declared.insert(node["id"].as_str()?) {
             return None;
         }
-        let mut file = None;
-        for key in ["source_file", "file", "path"] {
-            if let Some(value) = node.get(key) {
-                let value = value.as_str()?;
-                if file.is_none() && (!value.is_empty() || key == "path") {
-                    file = Some(value);
-                }
-            }
+        if ["source_file", "file", "path"]
+            .iter()
+            .any(|key| node.get(*key).is_some_and(|value| !value.is_string()))
+        {
+            return None;
         }
-        if file.is_some_and(|path| relative(&path.replace('\\', "/"))) {
+        if node_path(node).is_some() {
             files += 1;
         }
     }
@@ -125,14 +140,7 @@ fn graph_summary(bytes: &[u8], head: &str) -> Option<GraphSummary> {
     }
     let recorded = [&graph["commit"], &graph["graph"]["commit"]]
         .into_iter()
-        .find(|value| match value {
-            Value::Null => false,
-            Value::Bool(value) => *value,
-            Value::Number(value) => value.as_f64() != Some(0.0),
-            Value::String(value) => !value.is_empty(),
-            Value::Object(value) => !value.is_empty(),
-            Value::Array(value) => !value.is_empty(),
-        })
+        .find(|value| truthy(value))
         .unwrap_or(&graph["built_at_commit"]);
     let state = match recorded.as_str() {
         Some(commit)
@@ -152,6 +160,26 @@ fn graph_summary(bytes: &[u8], head: &str) -> Option<GraphSummary> {
         nodes: files,
         edges: edges.len() as u64,
     })
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
+        Value::Array(value) => !value.is_empty(),
+    }
+}
+
+fn node_path(node: &Value) -> Option<String> {
+    let path = ["source_file", "file", "path"]
+        .iter()
+        .filter_map(|key| node[*key].as_str())
+        .find(|file| !file.is_empty())?
+        .replace('\\', "/");
+    relative(&path).then_some(path)
 }
 
 fn relative(path: &str) -> bool {

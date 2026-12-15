@@ -1,10 +1,11 @@
 use super::*;
 use oah_core::app::{self, graph::GraphProject};
-use oah_core::dto::{ImpactMapAction, ImpactMapRunReq, WorkflowProjectReq};
+use oah_core::dto::{ImpactMapAction, ImpactMapRunReq, ImpactQueryReq, WorkflowProjectReq};
+use oah_core::error::Coded;
 use oah_core::fsx::Fingerprint;
 use oah_core::project_tools::impact_map_manifest::{Generator, capture};
 use oah_core::project_tools::impact_map_store;
-use oah_core::tasks::{CancelToken, NoProgress};
+use oah_core::tasks::{CancelToken, NoProgress, Progress, ProgressSink};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{
@@ -65,6 +66,16 @@ fn inventory(root: &Path) -> Vec<(PathBuf, SystemTime, Option<Fingerprint>)> {
 }
 
 fn public_reply(checkout: &Path, root: &Path, env: &Env, action: &str) -> Value {
+    public_reply_with(checkout, root, env, action, &[])
+}
+
+fn public_reply_with(
+    checkout: &Path,
+    root: &Path,
+    env: &Env,
+    action: &str,
+    args: &[&str],
+) -> Value {
     let python = std::env::var_os("OAH_IMPACT_PYTHON").unwrap_or_else(|| "python3.14".into());
     let launcher = r#"
 from hashlib import sha256
@@ -81,18 +92,20 @@ for name, expected in [
 sys.path.insert(0, str(src))
 runpy.run_module('oah.project_tools_runner', run_name='__main__')
 "#;
-    serde_json::from_slice(&output(
-        Command::new(python)
-            .env_clear()
-            .envs(env.vars())
-            .args(["-I", "-S", "-B", "-c", launcher])
-            .arg(checkout)
-            .args(["impact", action, "--root"])
-            .arg(root)
-            .output()
-            .unwrap(),
-    ))
-    .unwrap()
+    let run = Command::new(python)
+        .env_clear()
+        .envs(env.vars())
+        .args(["-I", "-S", "-B", "-c", launcher])
+        .arg(checkout)
+        .args(["impact", action, "--root"])
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    if action == "query" && run.status.code() == Some(69) {
+        return serde_json::from_slice(&run.stdout).unwrap();
+    }
+    serde_json::from_slice(&output(run)).unwrap()
 }
 
 fn digest(value: &Value) -> String {
@@ -108,21 +121,12 @@ fn write_map(path: &Path, manifest: &Value, inputs: &Value, data: &Value) -> Val
     map
 }
 
-#[test]
-fn impact_reads_use_native_desktop_ipc() {
-    let area = canonical_folder(&std::env::temp_dir()).unwrap();
-    let fixture = Fixture(area.join(format!("oah-impact-ipc-{}", std::process::id())));
-    let root = fixture.0.join("impact-project");
-    let home = fixture.0.join("home");
-    let other = fixture.0.join("other");
-    for dir in [&root, &home, &other] {
-        fs::create_dir_all(dir).unwrap();
-    }
-    let mut env = Env::new(&fixture.0)
+fn fixture_env(area: &Path, home: &Path) -> Env {
+    let mut env = Env::new(area)
         .unwrap()
-        .with("HOME", &home)
-        .with("USERPROFILE", &home)
-        .with("LOCALAPPDATA", &home)
+        .with("HOME", home)
+        .with("USERPROFILE", home)
+        .with("LOCALAPPDATA", home)
         .with("OAH_HOME", home.join(".oah"))
         .with(
             "GIT_CONFIG_GLOBAL",
@@ -130,7 +134,7 @@ fn impact_reads_use_native_desktop_ipc() {
         )
         .with("GIT_CONFIG_NOSYSTEM", "1")
         .with("GIT_ATTR_NOSYSTEM", "1")
-        .with("GIT_CEILING_DIRECTORIES", &fixture.0);
+        .with("GIT_CEILING_DIRECTORIES", area);
     for key in [
         "PATH",
         "SYSTEMROOT",
@@ -146,6 +150,20 @@ fn impact_reads_use_native_desktop_ipc() {
     }
     #[cfg(target_os = "macos")]
     env.set("PATH", "/usr/bin:/bin");
+    env
+}
+
+#[test]
+fn impact_reads_use_native_desktop_ipc() {
+    let area = canonical_folder(&std::env::temp_dir()).unwrap();
+    let fixture = Fixture(area.join(format!("oah-impact-ipc-{}", std::process::id())));
+    let root = fixture.0.join("impact-project");
+    let home = fixture.0.join("home");
+    let other = fixture.0.join("other");
+    for dir in [&root, &home, &other] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let env = fixture_env(&fixture.0, &home);
     git(
         &root,
         &env,
@@ -467,4 +485,306 @@ fn impact_reads_use_native_desktop_ipc() {
         .is_cancelled()
     );
     assert_eq!(inventory(&fixture.0), before);
+}
+
+struct QueryProgress<F>(F);
+
+impl<F: Fn(Progress) + Sync> ProgressSink for QueryProgress<F> {
+    fn progress(&self, progress: Progress) {
+        (self.0)(progress);
+    }
+}
+
+#[test]
+fn impact_queries_use_native_desktop_ipc() {
+    let area = canonical_folder(&std::env::temp_dir()).unwrap();
+    let fixture = Fixture(area.join(format!("oah-impact-query-ipc-{}", std::process::id())));
+    let root = fixture.0.join("project");
+    let home = fixture.0.join("home");
+    let folder = fixture.0.join("folder");
+    for dir in [&root, &home, &folder] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let env = fixture_env(&fixture.0, &home);
+    git(
+        &root,
+        &env,
+        &["init", "-q", "-b", "main", "--object-format=sha1"],
+    );
+    let session = Arc::new(Session::new(env.clone()));
+    let app = mock_builder()
+        .manage(Shell {
+            session: Arc::clone(&session),
+        })
+        .invoke_handler(guard(tauri::generate_handler![
+            commands::impact_map::project_impact_query
+        ]))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let select = |path: &Path| {
+        app.state::<Shell>()
+            .call(|ctx| project_open(ctx, path))
+            .unwrap()
+            .id
+    };
+    let id = select(&root);
+    let oracle = std::env::var_os("OAH_IMPACT_ORACLE").map(PathBuf::from);
+    let invoke_query = |id: &str, target: &str, offset, group: Option<&str>| {
+        invoke(
+            &main,
+            "project_impact_query",
+            json!({
+                "req": {"project_id": id, "input": {"target": target, "offset": offset, "group": group}}
+            }),
+        )
+    };
+    let query = |target: &str, offset: u64, group: Option<&str>| {
+        let before = inventory(&fixture.0);
+        let answer = invoke_query(&id, target, offset, group).unwrap();
+        if let Some(checkout) = &oracle {
+            let offset = offset.to_string();
+            let mut args = vec!["--target", target, "--offset", &offset];
+            if let Some(group) = group {
+                args.extend(["--group", group]);
+            }
+            let public = public_reply_with(checkout, &root, &env, "query", &args);
+            assert_eq!(
+                answer,
+                json!({"project_id": id, "target": target, "state": public["state"],
+                    "refusal": public["error"]["code"], "head": public["head"],
+                    "map_commit": public["map"]["commit"], "query": public["query"]}),
+                "pinned query differs for {target:?}, offset {offset}, group {group:?}"
+            );
+        }
+        assert_eq!(
+            inventory(&fixture.0),
+            before,
+            "query changed project or Git state"
+        );
+        answer
+    };
+    let target = "src/tool.py";
+    assert_eq!(query(target, 0, None)["state"], "no_commit");
+    let ledger = ".oah/tasks/example/GATES.md";
+    let graph = "graphify-out/graph.json";
+    let write = |path: &str, content: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    let gates = "# Gates: fixture\n\n- [ ] G1: pin\n  CHECK: shasum src/tool.py\n  EXPECT: pinned\n  EVIDENCE: pending\n\n- [ ] G2: exec\n  CHECK: python src/tool.py | grep out\n  EXPECT: out\n  EVIDENCE: pending\n";
+    write(".gitignore", "graphify-out/\n.oah/tasks/\n");
+    write(
+        ".oah/config.toml",
+        "[impact]\nmax_ambiguity = 1\ndb_globs = ['**/migrations/*.sql']\n",
+    );
+    write(ledger, gates);
+    let sql = "db/migrations/001.sql";
+    let wiki = "docs/wiki/reference.md";
+    let sibling = "src/data.py";
+    let mut files = serde_json::Map::new();
+    for (file, kind) in [
+        (target, "code"),
+        (sibling, "code"),
+        ("other/tool.py", "code"),
+        (wiki, "doc"),
+        (sql, "migration"),
+        ("queries/ad_hoc.sql", "migration"),
+        ("src/café.py", "code"),
+    ] {
+        write(file, "fixture\n");
+        files.insert(file.into(), json!(kind));
+    }
+    let mut hits = Vec::new();
+    for index in 0..55 {
+        let path = format!("docs/source_{index:02}.md");
+        write(&path, "See src/tool.py.\n");
+        hits.push(json!([path, 1, "mention"]));
+        files.insert(path, json!("doc"));
+    }
+    hits.extend([
+        json!([wiki, 2, "wikilink"]),
+        json!([wiki, 3, "mention"]),
+        json!([sibling, 4, "exec"]),
+    ]);
+    git(&root, &env, &["add", "."]);
+    git(&root, &env, &["commit", "-qm", "fixture"]);
+    let empty = query("db_table:Things", 0, None);
+    assert_eq!(empty["query"]["coverage"]["map_reason"], "missing");
+    assert_eq!(empty["query"]["kind"], "db-table");
+    let token = CancelToken::new();
+    let ctx = session.ctx(&token, &NoProgress);
+    let current = serde_json::to_value(capture(&ctx, &id, Generator::Oah1_7_14).unwrap()).unwrap();
+    let manifest = &current["manifest"];
+    let inputs = &current["inputs"];
+    let path = impact_map_store::read(&session, &id).unwrap().path;
+    let mut data = json!({
+        "files": files,
+        "hits": {(target): hits, "tool.py": [[sibling, 99, "pin"]], "tool": [[sibling, 99, "mention"]]},
+        "history": [[manifest["head"], [target, sibling, wiki]], ["old", [target, sibling]]],
+        "db_hits": {"things": [[target, 9], [target, 4], [sql, 2], ["queries/ad_hoc.sql", 5]]},
+        "db": {
+            "entities": {"db_table:things":{"name":"things","kind":"table","events":[[sql,1,"create"]],
+                "indexes":[["things_unique",sql,2]]}},
+            "links": [["db_table:other","db_table:things","foreign-key",sql,3],
+                ["db_table:things","db_table:parent","foreign-key",sql,4]],
+            "unparsed": []
+        }
+    });
+    let saved = write_map(&path, manifest, inputs, &data);
+    let graph_at = |commit: &Value, relation: &str| {
+        write(graph, &json!({"built_at_commit":commit,
+            "nodes":[{"id":"a","path":target},{"id":"b","source_file":"src\\data.py"}],
+            "links":[{"source":"a","target":"b","relation":relation},{"source":"b","target":"a","label":"calls"}]
+        }).to_string())
+    };
+    graph_at(&manifest["head"], "l'usage \"引用\"");
+    let first = query(target, 0, None);
+    let first = &first["query"];
+    assert_eq!(first["coverage"]["map"], "fresh");
+    assert_eq!(first["coverage"]["ambiguous_total"], 2);
+    assert_eq!(first["rows"][0]["binding"], "pin");
+    assert_eq!(first["rows"][0]["source"], format!("{ledger}#G1"));
+    assert_eq!(first["rows"][1]["binding"], "exec");
+    assert_eq!(first["rows"][1]["source"], format!("{ledger}#G2"));
+    assert_eq!(first["rows"].as_array().unwrap().len(), 50);
+    let next = query(target, 50, None);
+    assert_eq!(first["map_id"], next["query"]["map_id"]);
+    assert_ne!(first["rows"][0]["id"], next["query"]["rows"][0]["id"]);
+    for (offset, group) in [
+        (1, "confirmed"),
+        (50, "linked"),
+        (0, "possible"),
+        (1_000_000, "linked"),
+    ] {
+        assert_eq!(
+            query(target, offset, Some(group))["query"]["map_id"],
+            first["map_id"]
+        );
+    }
+    assert_eq!(
+        query(target, 1_000_001, None)["refusal"],
+        "OAH_IMPACT_TARGET_INVALID"
+    );
+    assert_eq!(
+        invoke_query(&id, "../outside", 0, None).unwrap()["refusal"],
+        "OAH_IMPACT_TARGET_INVALID"
+    );
+    assert_eq!(
+        query("src/cafe\u{301}.py", 0, None)["query"]["target"],
+        "src/café.py"
+    );
+    assert_eq!(query("src/missing.py", 0, None)["query"]["known"], false);
+    let entity = query("db_table: THINGS ", 0, None);
+    assert_eq!(entity["query"]["target"], "db_table:things");
+    assert!(
+        entity["query"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["entity"] == "db_table:other")
+    );
+    assert_eq!(
+        query("db_routine:unknown", 0, None)["query"]["refusal"],
+        "OAH_IMPACT_UNKNOWN_ENTITY"
+    );
+    assert!(
+        query(sql, 0, None)["query"]["layers"]["db"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
+
+    write(ledger, gates.split("\n- [ ] G2:").next().unwrap());
+    let changed_gate = query(target, 50, None);
+    assert_ne!(changed_gate["query"]["map_id"], first["map_id"]);
+    assert_eq!(changed_gate["query"]["coverage"]["gate_count"], 1);
+    write(ledger, gates);
+    graph_at(&manifest["head"], "imports");
+    assert_ne!(query(target, 50, None)["query"]["map_id"], first["map_id"]);
+    graph_at(&json!("ff".repeat(20)), "imports");
+    assert_eq!(
+        query(target, 0, None)["query"]["coverage"]["graph"],
+        "stale"
+    );
+    write(ledger, &format!("{gates}\n- [ ] G1: duplicate\n"));
+    let stale = query(target, 0, None);
+    assert_eq!(stale["query"]["coverage"]["map_reason"], "changed");
+    assert_eq!(stale["query"]["coverage"]["gates"], "invalid");
+    assert_eq!(stale["query"]["counts"]["pin"], 0);
+    write(ledger, gates);
+
+    let mut swapped = manifest.clone();
+    swapped["worktree"] = json!("a".repeat(64));
+    write_map(&path, &swapped, inputs, &data);
+    let swapped = query(target, 0, None);
+    assert_eq!(swapped["query"]["coverage"]["map_reason"], "other-worktree");
+    assert_eq!(swapped["query"]["known"], false);
+    assert!(swapped["map_commit"].is_null() && swapped["query"]["map_id"].is_null());
+    let mut corrupt = saved.clone();
+    corrupt["result"] = json!("0".repeat(64));
+    fs::write(&path, corrupt.to_string()).unwrap();
+    assert_eq!(
+        query(target, 0, None)["query"]["coverage"]["map_reason"],
+        "digest-mismatch"
+    );
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(
+        query(target, 0, None)["query"]["coverage"]["map_reason"],
+        "unreadable"
+    );
+    data["db"] = Value::Null;
+    write_map(&path, manifest, inputs, &data);
+    assert_eq!(
+        query("db_grant:unknown", 0, None)["query"]["refusal"],
+        "OAH_IMPACT_DB_UNAVAILABLE"
+    );
+    fs::write(&path, saved.to_string()).unwrap();
+    git(&root, &env, &["commit", "--allow-empty", "-qm", "next"]);
+    let stale = query(target, 0, None);
+    assert_ne!(stale["map_commit"], stale["head"]);
+    assert_eq!(stale["query"]["known"], true);
+
+    let make_req = || WorkflowProjectReq {
+        project_id: id.clone(),
+        input: ImpactQueryReq {
+            target: target.into(),
+            offset: None,
+            group: None,
+        },
+    };
+    let cancel = CancelToken::new();
+    let progress = QueryProgress(|progress: Progress| {
+        if progress.done == 1 {
+            cancel.cancel();
+        }
+    });
+    let ctx = session.ctx(&cancel, &progress);
+    assert!(
+        app::project_impact_query(&ctx, make_req(), || panic!("resolved runner"))
+            .unwrap_err()
+            .is_cancelled()
+    );
+    let progress = QueryProgress(|progress: Progress| {
+        if progress.done == 2 {
+            let reopened = project_open(&session.ctx(&token, &NoProgress), &root).unwrap();
+            assert_eq!(reopened.id, id);
+        }
+    });
+    let ctx = session.ctx(&token, &progress);
+    assert_eq!(
+        app::project_impact_query(&ctx, make_req(), || panic!("resolved runner"))
+            .unwrap_err()
+            .code(),
+        "OAH_PROJECT_CHANGED"
+    );
+    let folder_id = select(&folder);
+    assert_eq!(
+        invoke_query(&folder_id, target, 0, None).unwrap()["refusal"],
+        "OAH_PROJECT_TOOLS_GIT_LAYOUT"
+    );
+    assert!(invoke_query(&id, target, 0, None).is_err());
 }
