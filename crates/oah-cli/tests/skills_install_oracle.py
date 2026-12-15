@@ -28,7 +28,7 @@ def write(path, value):
 
 def capture(argv, cwd, env, answer=None):
     if answer is None:
-        result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        result = subprocess.run(argv, cwd=cwd, env=env, input=b"",
                                 capture_output=True, timeout=30)
     else:
         import pty
@@ -339,7 +339,11 @@ def main():
     assert git
     tree = run_checked([git, "rev-parse", f"{PIN}:src/oah"], workspace).decode().strip()
     assert tree == SOURCE_TREE
-    with tempfile.TemporaryDirectory(prefix="skills-install-", dir=binary.parent) as directory:
+    fixture_parent = binary.parent
+    if os.name == "nt":
+        private_temp = Path.home() / "AppData" / "Local" / "Temp"
+        fixture_parent = private_temp if private_temp.is_dir() else Path.home()
+    with tempfile.TemporaryDirectory(prefix="skills-install-", dir=fixture_parent) as directory:
         root = Path(directory).resolve()
         source = root / "source"
         archive = run_checked([git, "archive", PIN, "src/oah"], workspace)
