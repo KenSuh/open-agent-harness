@@ -366,3 +366,41 @@ fn doctor_keeps_update_off_and_invalid_state_notice_contract() {
             })
     );
 }
+
+#[test]
+fn doctor_state_notice_uses_native_path_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    let home = dir.path().join("home");
+    fs::create_dir_all(root.join(".oah")).unwrap();
+    fs::create_dir_all(home.join(".oah").join("updates")).unwrap();
+    fs::write(root.join(".oah/config.toml"), "[updates]\n").unwrap();
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(git.status.success());
+    let env = Env::new(&root)
+        .unwrap()
+        .with("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .with("HOME", &home)
+        .with("USERPROFILE", &home)
+        .with("GIT_CONFIG_GLOBAL", dir.path().join("gitconfig"));
+    let state_path = home.join(".oah").join("updates").join("state.json");
+    fs::write(&state_path, b"not json").unwrap();
+    let (report, _) = doctor_tool_report(&env, true);
+    let report: Value = serde_json::from_str(&report).unwrap();
+    let notice = report["update_notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|notice| notice["code"] == "OAH_UPDATE_STATE_UNAVAILABLE")
+        .unwrap();
+    let expected = format!(
+        "OAH_UPDATE_STATE_UNAVAILABLE: {} is not valid UTF-8 JSON; oah trusts none of it and checks every tool again; delete it and run oah update to write a fresh record",
+        state_path.display()
+    );
+    assert_eq!(notice["message"], expected);
+}
