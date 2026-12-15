@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         return status;
     }
     let mut args = std::env::args_os().collect();
-    cmd::check::normalize_json_equals(&mut args);
+    cmd::check::normalize_args(&mut args);
     let matches = match cli().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) => {

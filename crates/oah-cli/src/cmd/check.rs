@@ -13,29 +13,61 @@ use std::sync::LazyLock;
 
 const OK: &str = "OAH_CHECK_OK";
 
-pub fn normalize_json_equals(args: &mut Vec<OsString>) {
-    if args.get(1).is_none_or(|arg| arg != "check") || args.get(2).is_none_or(|arg| arg != "json") {
+pub fn normalize_args(args: &mut Vec<OsString>) {
+    let [_, check, verb, ..] = args.as_slice() else {
+        return;
+    };
+    if check != "check" {
         return;
     }
+    let (long_flags, value_options): (&[&str], &[&str]) = match verb.to_str() {
+        Some("exists") => (&["--help"], &[]),
+        Some("contains" | "absent") => (&["--help", "--regex"], &[]),
+        Some("json") => (&["--help"], &["--key", "--equals"]),
+        _ => return,
+    };
+    let is_value = |arg: &OsStr| {
+        static NEGATIVE_PREFIX: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^-\.?\p{Nd}").expect("decimal prefix"));
+        let arg = arg.to_string_lossy();
+        if arg == "-" || !arg.starts_with('-') {
+            return true;
+        }
+        let name = arg.split('=').next().expect("option name");
+        let matches_long_option = name.starts_with("--")
+            && long_flags
+                .iter()
+                .chain(value_options)
+                .any(|option| option.starts_with(name));
+        !arg.starts_with("-h")
+            && !matches_long_option
+            && (arg.contains(' ') || NEGATIVE_PREFIX.is_match(arg.as_ref()).unwrap_or(false))
+    };
 
-    let mut index = 3;
-    while let [option, value, ..] = &args[index..] {
-        if option == "--" {
+    let mut positionals = Vec::new();
+    let mut input = args.split_off(3).into_iter().peekable();
+    while let Some(mut arg) = input.next() {
+        if arg == "--" {
+            positionals.extend(input.by_ref());
             break;
         }
-        if let (Some(option), Some(value)) = (option.to_str(), value.to_str())
-            && option
-                .strip_prefix("--")
-                .is_some_and(|name| !name.is_empty() && "equals".starts_with(name))
-            && value.strip_prefix('-').is_some_and(|number| {
-                let number = number.strip_prefix('.').unwrap_or(number);
-                number.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            })
-        {
-            args[index] = format!("{option}={value}").into();
-            args.remove(index + 1);
+        if is_value(&arg) {
+            positionals.push(arg);
+        } else {
+            if arg.to_str().is_some_and(|name| {
+                name.starts_with("--")
+                    && value_options.iter().any(|option| option.starts_with(name))
+            }) && input.peek().is_some_and(|value| is_value(value))
+            {
+                arg.push("=");
+                arg.push(input.next().expect("peeked value"));
+            }
+            args.push(arg);
         }
-        index += 1;
+    }
+    if !positionals.is_empty() {
+        args.push("--".into());
+        args.extend(positionals);
     }
 }
 
@@ -49,7 +81,6 @@ pub fn command() -> Command {
         Command::new(kind)
             .infer_long_args(true)
             .args_override_self(true)
-            .allow_negative_numbers(true)
             .arg(path())
             .arg(Arg::new("text").required(kind == "contains"))
             .arg(
@@ -66,7 +97,7 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("exists")
                 .about("Every path exists")
-                .allow_negative_numbers(true)
+                .infer_long_args(true)
                 .arg(
                     Arg::new("paths")
                         .required(true)
@@ -81,7 +112,6 @@ pub fn command() -> Command {
                 .about("A file is valid JSON, optionally with a value at a key path")
                 .infer_long_args(true)
                 .args_override_self(true)
-                .allow_negative_numbers(true)
                 .arg(path())
                 .arg(
                     Arg::new("key")

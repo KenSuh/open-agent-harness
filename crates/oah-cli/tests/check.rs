@@ -402,6 +402,130 @@ fn json_paths_and_equality_follow_python_value_types() {
 }
 
 #[test]
+fn check_dash_leading_arguments_follow_released_argparse() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let text = "- [x] done\n-1 failed\n-.5\n--> arrow\n-x y\n-1e5\n-١x\n";
+    for path in ["f", "-1abc", "-v x", "-١path", "--unknown", "--"] {
+        fs::write(root.join(path), text).unwrap();
+    }
+    fs::write(
+        root.join("-1json"),
+        r#"{"-actual key":1,"-1":1,"--unknown key":-1000.0}"#,
+    )
+    .unwrap();
+
+    for pattern in ["- [x] done", "-1 failed", "-.5", "--> arrow", "-1e5", "-١x"] {
+        success(root, &["contains", "f", pattern], "contains f");
+    }
+    success(root, &["contains", "-1abc", "- [x]"], "contains -1abc");
+    success(
+        root,
+        &["contains", "--re", "f", "^-1", "--regex"],
+        "contains f",
+    );
+    success(
+        root,
+        &["absent", "f", "- [ ] todo"],
+        "absent '- [ ] todo' in f",
+    );
+    success(
+        root,
+        &["absent", "f", "- [ ] ", "--reg"],
+        "absent '- [ ] ' in f",
+    );
+    failure(root, &["absent", "f", "-x y"], 1, "still contains");
+    failure(root, &["contains", "f", "-- x"], 1, "does not contain");
+    success(root, &["absent", "-.5missing"], "absent -.5missing");
+    success(
+        root,
+        &["exists", "-1abc", "f", "-v x", "-١path"],
+        "exists 4 path(s)",
+    );
+    success(
+        root,
+        &["exists", "f", "--", "--unknown", "--"],
+        "exists 3 path(s)",
+    );
+    failure(
+        root,
+        &["contains", "f", "--", "--regex"],
+        1,
+        "does not contain",
+    );
+    for argv in [
+        ["exists", "f", "--unknown"],
+        ["absent", "f", "--unknown"],
+        ["contains", "f", "-x\ty"],
+        ["contains", "f", "--regex=OAH_CHECK_OK 1"],
+        ["contains", "f", "--unknown=OAH_CHECK_OK"],
+        ["json", "-1json", "--unknown"],
+    ] {
+        failure(root, &argv, 2, "error:");
+    }
+    let help = run(root, &["exists", "--h"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(help.stdout.starts_with(b"Every path exists\n"));
+    assert!(help.stderr.is_empty(), "{help:?}");
+    success(
+        root,
+        &["json", "-1json", "--key", "-actual key"],
+        "json -1json -actual key",
+    );
+    failure(
+        root,
+        &["json", "-1json", "--key", "-1 x"],
+        1,
+        "is not present",
+    );
+    failure(
+        root,
+        &["json", "-1json", "--key", "--unknown"],
+        2,
+        "--unknown",
+    );
+    failure(root, &["json", "-1json", "--key", "--", "-1"], 2, "--key");
+    success(
+        root,
+        &[
+            "json",
+            "--key=bad",
+            "--ke",
+            "--unknown key",
+            "--equals=0",
+            "--eq",
+            "-1E+3",
+            "--",
+            "-1json",
+        ],
+        "json -1json --unknown key",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn check_dash_leading_paths_preserve_non_utf8_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let tree = tempfile::tempdir().unwrap();
+    let path = OsStr::from_bytes(b"-1\xff");
+    fs::write(tree.path().join(path), "found").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oah"))
+        .args(["check", "contains"])
+        .arg(path)
+        .arg("found")
+        .current_dir(tree.path())
+        .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+        .env_remove("_OAH_PYTHON_HANDOFF")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, "OAH_CHECK_OK contains -1�\n".as_bytes());
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
 fn json_equals_accepts_split_negative_exponents_without_consuming_options() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
@@ -658,6 +782,14 @@ fn json_invalid_file_and_invalid_expectation_do_not_pass() {
     );
 }
 
+#[cfg(any(unix, windows))]
+fn generated_check_line() -> &'static str {
+    include_str!("../../../src/oah/templates/gates/GATES.md")
+        .lines()
+        .find_map(|line| line.strip_prefix("  CHECK: "))
+        .unwrap()
+}
+
 #[cfg(unix)]
 #[test]
 fn generated_check_runs_through_sh() {
@@ -666,7 +798,7 @@ fn generated_check_runs_through_sh() {
     fs::write(root.join("README.md"), "## Usage\r\n").unwrap();
     let path = Path::new(env!("CARGO_BIN_EXE_oah")).parent().unwrap();
     let out = Command::new("/bin/sh")
-        .args(["-c", r###"oah check contains README.md "## Usage""###])
+        .args(["-c", generated_check_line()])
         .current_dir(root)
         .env("PATH", path)
         .env_remove("OPEN_AGENT_HARNESS_PYTHON")
@@ -676,4 +808,32 @@ fn generated_check_runs_through_sh() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"OAH_CHECK_OK contains README.md\n");
     assert!(out.stderr.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn generated_check_runs_through_cmd() {
+    use std::os::windows::process::CommandExt;
+
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(root.join("README.md"), "## Usage\r\n- [x] done\r\n").unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_oah"), root.join("oah.exe")).unwrap();
+    let line = generated_check_line();
+    let dash_line = line.replace("## Usage", "- [x] done");
+    let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+    for check in [line, &dash_line] {
+        let out = Command::new(&shell)
+            .args(["/d", "/s", "/c"])
+            .raw_arg(format!("\"{check}\""))
+            .current_dir(root)
+            .env("PATH", "")
+            .env_remove("OPEN_AGENT_HARNESS_PYTHON")
+            .env_remove("_OAH_PYTHON_HANDOFF")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{check}: {out:?}");
+        assert_eq!(out.stdout, b"OAH_CHECK_OK contains README.md\n");
+        assert!(out.stderr.is_empty(), "{check}: {out:?}");
+    }
 }
