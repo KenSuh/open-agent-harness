@@ -114,7 +114,7 @@ fn crlf(data: &[u8]) -> Vec<u8> {
     result
 }
 
-fn agent_values(data: &[u8]) -> Option<(String, String)> {
+pub(super) fn agent_values(data: &[u8]) -> Option<(String, String)> {
     let text = std::str::from_utf8(data).ok()?.replace("\r\n", "\n");
     let mut lines = text.strip_prefix("---\n")?.split('\n');
     let mut model = None;

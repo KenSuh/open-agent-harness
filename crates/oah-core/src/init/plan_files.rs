@@ -459,16 +459,29 @@ fn read_regular(root: &Path, path: &str) -> io::Result<Vec<u8>> {
 #[cfg(windows)]
 fn read_regular(root: &Path, path: &str) -> io::Result<Vec<u8>> {
     use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    let target = std::path::absolute(root)?.join(path);
+    let _pins = pin_directories(target.parent().expect("init input has a parent"))?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(target)?;
+    read_file(file)
+}
+
+#[cfg(windows)]
+pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
         FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    let target = std::path::absolute(root)?.join(path);
     let mut pins = Vec::new();
-    for parent in target
+    for parent in path
         .ancestors()
-        .skip(1)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -484,12 +497,7 @@ fn read_regular(root: &Path, path: &str) -> io::Result<Vec<u8>> {
         }
         pins.push(folder);
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(target)?;
-    read_file(file)
+    Ok(pins)
 }
 
 #[cfg(not(any(unix, windows)))]

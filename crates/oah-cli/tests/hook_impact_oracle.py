@@ -83,14 +83,15 @@ def replay(root, source_repo, native):
     root_commands = {line.split()[0] for line in oracle.checked([native, "--help"], repo, env).splitlines()
                      if line.startswith(b"  ") and line.strip()}
     assert b"hooks" in root_commands and b"hook" not in root_commands
-    for name in ("pre-commit", "pre-push", "session-start", "stop"):
+    compare("native session-start routing", ["hook", "session-start", "--sentinel"])
+    for name in ("pre-commit", "pre-push", "stop"):
         args = [native, "hook", name, "--sentinel"]
         assert oracle.run(args, repo, env) == (
             0, b"", f'oah: the 0.4 hook "{name}" did not run; OAH 1.0 does not run 0.4 hooks\n'.encode(),
         )
         refusal = oracle.run(args, repo, native_env)
         assert refusal[0] == 69 and refusal[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:")
-    print("PASS root help and existing routing for the four other known hooks", flush=True)
+    print("PASS root help and existing routing for the three unavailable hooks", flush=True)
 
     config_bytes = b"[impact]\nsql_dialect = 'mysql'\ndb_globs = ['schema/*.ddl']\n"
     config = oracle.write(repo, ".oah/config.toml", config_bytes)

@@ -1,8 +1,10 @@
 // 옛 hook 답: v0.4 훅이 부르는 oah hook <kind> 에 아무것도 읽거나 쓰지 않고 0 으로 끝내며, 그 훅이 돌지 않았다고 표준 오류에 한 줄 쓴다.
 use clap::{Arg, ArgMatches, Command, value_parser};
 use oah_core::intent::python_repr;
+use oah_core::paths::Env;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, IsTerminal, Read};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use super::impact;
@@ -85,9 +87,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         Some(name @ ("post-commit" | "post-merge")) if cfg!(any(target_os = "macos", windows)) => {
             return Some(run_impact(name));
         }
-        Some(
-            "post-commit" | "post-merge" | "pre-commit" | "pre-push" | "session-start" | "stop",
-        ) => return None,
+        Some("session-start") => return Some(run_session_start()),
+        Some("post-commit" | "post-merge" | "pre-commit" | "pre-push" | "stop") => return None,
         Some(name) => emit(
             io::stderr(),
             format_args!(
@@ -97,6 +98,62 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
     }
     Some(ExitCode::from(super::USAGE))
+}
+
+fn run_session_start() -> ExitCode {
+    if std::env::var_os("OAH_WORKER").is_some_and(|value| value == "1") {
+        return ExitCode::SUCCESS;
+    }
+    if let Ok(env) = Env::from_process() {
+        let Ok(cwd) = payload_cwd().transpose() else {
+            return ExitCode::SUCCESS;
+        };
+        let lines = oah_core::init::session_start(&env, cwd.as_deref().unwrap_or(env.cwd()));
+        let mut stdout = io::stdout().lock();
+        for line in lines {
+            emit(&mut stdout, format_args!("{line}\n"));
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn payload_cwd() -> Option<Result<PathBuf, ()>> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    let mut payload = String::new();
+    stdin.lock().read_to_string(&mut payload).ok()?;
+    let data = super::check::json::parse(&payload).ok()?;
+    let cwd = data.root().get("cwd")?.string_units()?;
+    (!cwd.is_empty()).then(|| cwd_path(cwd))
+}
+
+#[cfg(windows)]
+fn cwd_path(cwd: &[u16]) -> Result<PathBuf, ()> {
+    use std::os::windows::ffi::OsStringExt;
+    Ok(OsString::from_wide(cwd).into())
+}
+
+#[cfg(unix)]
+fn cwd_path(cwd: &[u16]) -> Result<PathBuf, ()> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = Vec::new();
+    for unit in char::decode_utf16(cwd.iter().copied()) {
+        match unit {
+            Ok(ch) => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+            Err(error) => match error.unpaired_surrogate() {
+                byte @ 0xdc80..=0xdcff => bytes.push(byte as u8),
+                _ => return Err(()),
+            },
+        }
+    }
+    Ok(OsString::from_vec(bytes).into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn cwd_path(cwd: &[u16]) -> Result<PathBuf, ()> {
+    String::from_utf16(cwd).map(PathBuf::from).map_err(|_| ())
 }
 
 fn run_impact(name: &str) -> ExitCode {

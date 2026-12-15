@@ -64,6 +64,28 @@ fn is_ours(hook: Node<'_>, command: &str) -> bool {
             .is_some_and(|value| value.is_string(command))
 }
 
+pub(super) fn install(path: &Path, kind: &str, event: &str) -> Result<Change, StatusError> {
+    let (before, mut data) = match load(path)? {
+        Some((before, data)) => (Some(before), data),
+        None => (None, json::parse("{}").expect("empty settings object")),
+    };
+    if installed(&data, kind, event) {
+        return Ok(Change::unchanged());
+    }
+    let command = serde_json::to_string(&format!("oah hook {kind}")).expect("hook command string");
+    let group = format!(r#"{{"hooks":[{{"type":"command","command":{command}}}]}}"#);
+    data.append_entry(&["hooks", event], &group)
+        .expect("validated settings accept a command group");
+    let after = render(path, &data, &HashSet::new(), before.as_deref())?;
+    let backup = before.is_some().then(|| Backup::Save(backup_path(path)));
+    Ok(Change {
+        before,
+        after: Some(after),
+        action: "install",
+        backup,
+    })
+}
+
 pub(super) fn uninstall(
     path: &Path,
     kind: &str,
@@ -116,17 +138,7 @@ pub(super) fn uninstall(
     {
         None
     } else {
-        let rendered = data.pretty_omitting(&omitted).map_err(|error| {
-            StatusError::refused(format!(
-                "OAH_HOOKS_SETTINGS_INVALID: {}: {error}; oah left it untouched",
-                path.display()
-            ))
-        })?;
-        Some(if before.contains("\r\n") {
-            rendered.replace('\n', "\r\n")
-        } else {
-            rendered
-        })
+        Some(render(path, &data, &omitted, Some(&before))?)
     };
     let backup = backup_path(path);
     let previous = if inspect_backup {
@@ -147,6 +159,25 @@ pub(super) fn uninstall(
         after,
         action: "uninstall",
         backup: restored.then_some(Backup::Remove(backup)),
+    })
+}
+
+fn render(
+    path: &Path,
+    data: &Document,
+    omitted: &HashSet<usize>,
+    before: Option<&str>,
+) -> Result<String, StatusError> {
+    let rendered = data.pretty_omitting(omitted).map_err(|error| {
+        StatusError::refused(format!(
+            "OAH_HOOKS_SETTINGS_INVALID: {}: {error}; oah left it untouched",
+            path.display()
+        ))
+    })?;
+    Ok(if before.is_some_and(|text| text.contains("\r\n")) {
+        rendered.replace('\n', "\r\n")
+    } else {
+        rendered
     })
 }
 

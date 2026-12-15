@@ -174,9 +174,10 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
         } else {
             hook_path(&env, &root, kind)?
         };
-        let plan = |inspect_settings_backup| match event {
-            Some(event) => settings::uninstall(&path, kind, event, inspect_settings_backup),
-            None => git_change(&path, kind, &options),
+        let plan = |inspect_settings_backup| match (event, options.install) {
+            (Some(event), true) => settings::install(&path, kind, event),
+            (Some(event), false) => settings::uninstall(&path, kind, event, inspect_settings_backup),
+            (None, _) => git_change(&path, kind, &options),
         };
         let mut change = plan(!options.dry_run)?;
         let preview;
@@ -240,7 +241,8 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
 }
 
 fn runtime_available(kind: &str) -> bool {
-    cfg!(any(target_os = "macos", windows)) && matches!(kind, "post-commit" | "post-merge")
+    kind == "session-start"
+        || (cfg!(any(target_os = "macos", windows)) && matches!(kind, "post-commit" | "post-merge"))
 }
 
 fn git_change(path: &Path, kind: &str, options: &Options) -> Result<Change, StatusError> {
@@ -352,14 +354,16 @@ impl Change {
         }
         if let Some(Backup::Save(backup)) = &self.backup {
             let before = self.before.as_ref().expect("backup is for a replaced hook");
-            publish_new(backup, before.as_bytes()).map_err(|error| {
-                if error.kind() == FsxErrorKind::Exists {
-                    backup_exists(backup)
-                } else {
-                    fsx_error(error)
+            match publish_new(backup, before.as_bytes()) {
+                Ok(_) if git => executable(backup)?,
+                Ok(_) => {}
+                Err(error) if error.kind() == FsxErrorKind::Exists => {
+                    if git {
+                        return Err(backup_exists(backup));
+                    }
                 }
-            })?;
-            executable(backup)?;
+                Err(error) => return Err(fsx_error(error)),
+            }
         }
         if let Some(after) = &self.after {
             if git && self.before.is_none() {

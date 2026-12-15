@@ -133,7 +133,7 @@ impl LintConfig {
         Self::parse(&path, data)
     }
 
-    fn parse(path: &Path, data: Vec<u8>) -> Result<Self, WikiError> {
+    fn section(config: &SourceConfig) -> Result<SourceTable, WikiError> {
         let mut defaults = SourceTable::new();
         for (name, value) in [
             ("dir", Value::from("docs/wiki")),
@@ -146,9 +146,15 @@ impl LintConfig {
         ] {
             defaults.insert(name, value.into());
         }
-        let values = SourceConfig::parse(data, Some(path), None)
-            .and_then(|config| config.section("wiki", &defaults))
+        config
+            .section("wiki", &defaults)
+            .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))
+    }
+
+    fn parse(path: &Path, data: Vec<u8>) -> Result<Self, WikiError> {
+        let config = SourceConfig::parse(data, Some(path), None)
             .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))?;
+        let values = Self::section(&config)?;
         let field = |key| match values
             .get(key)
             .expect("validated wiki fields have defaults")
@@ -218,6 +224,38 @@ impl LintConfig {
             rollover_target_bytes: rollover_size("rollover_target_bytes"),
         })
     }
+}
+
+pub(crate) fn session_log_lines(root: &Path, config: &SourceConfig) -> Option<Vec<String>> {
+    let settings = LintConfig::section(config).ok()?;
+    let SourceValue::Value(dir) = settings.get("dir")? else {
+        return None;
+    };
+    let dir = dir.value().as_str()?;
+    let bytes = fs::read(root.join(dir).join("log.md")).ok()?;
+    let log = log::parse_log(&bytes, "log.md").ok()?;
+    if log.entries.is_empty() {
+        return None;
+    }
+    let dir = dir.replace('\\', "/");
+    let prefix = if dir.starts_with("//") && !dir.starts_with("///") {
+        "//"
+    } else if dir.starts_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let label = dir
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .chain(["log.md"])
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut lines = vec![format!("Newest wiki log entries ({prefix}{label}):")];
+    lines.extend(
+        log.entries.iter().take(2).map(|entry| format!("- {} {}", entry.date, entry.title)),
+    );
+    Some(lines)
 }
 
 pub(crate) fn configured_dir(root: &Path, raw: Vec<u8>) -> Result<String, WikiError> {

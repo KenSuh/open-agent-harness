@@ -4,10 +4,10 @@ use std::io;
 use platform::Protection;
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Access(Protection);
+pub(crate) struct Access(Protection);
 
 impl Access {
-    pub(super) fn read(file: &File) -> io::Result<Self> {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
         Protection::read(file).map(Self)
     }
 
@@ -20,7 +20,7 @@ impl Access {
         let _ = options;
     }
 
-    pub(super) fn prepare(&self, empty: &File) -> io::Result<()> {
+    pub(crate) fn prepare(&self, empty: &File) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.0.prepare(empty)?;
         if *self == Self::read(empty)? {
@@ -34,10 +34,10 @@ impl Access {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct FileIdentity(u64, u64);
+pub(crate) struct FileIdentity(u64, u64);
 
 #[cfg(unix)]
-pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata()?;
     Ok(FileIdentity(metadata.dev(), metadata.ino()))

@@ -153,7 +153,7 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "post-commit"), code=69, without_git=True),
             Step(("uninstall", "--dr", "--sh", "--", "post-commit")))
 
-    kinds = ["stop", "session-start", "pre-commit", "pre-push"]
+    kinds = ["stop", "pre-commit", "pre-push"]
     if not POST_AVAILABLE:
         kinds.extend(("post-commit", "post-merge"))
     compare("runtime availability",
@@ -163,6 +163,28 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "--shared", "stop"), changed=(SHARED,), unavailable="stop"),
             Step(("install", "--force", "pre-push"), changed=("project/.git/hooks/pre-push",),
                  unavailable="pre-push"))
+
+    compare("session-start opt-in, local settings and idempotence",
+            Step(("status",)), Step(("install", "--dry-run", "session-start")),
+            Step(("install", "session-start"), changed=(LOCAL,)), Step(("status",)),
+            Step(("install", "session-start")), Step(("uninstall", "--dry-run", "session-start")),
+            Step(("uninstall", "session-start"), changed=(LOCAL,)), Step(("uninstall", "session-start")),
+            Step(("status",)))
+    previous = ('{"z":"한글", "list":[123456789123456789123456789,NaN,1e-6],\r\n'
+                ' "hooks":{"SessionStart":[{"matcher":"user","hooks":[null,'
+                '{"type":"command","command":"echo fixture"}]}],"Stop":[]},"a":true}').encode()
+    compare("session-start shared CRLF settings, foreign handlers, local sibling and first backup",
+            Step(("install", "--shared", "session-start", "--dry-run")),
+            Step(("install", "--shared", "session-start"), changed=(SHARED, SHARED + BACKUP)),
+            Step(("status", "--shared")), Step(("install", "--shared", "session-start", "--force")),
+            Step(("uninstall", "--shared", "session-start", "--dry-run")),
+            Step(("uninstall", "--shared", "session-start"), changed=(SHARED, SHARED + BACKUP)),
+            files={SHARED: previous, LOCAL: b"{ untouched"})
+    compare("session-start keeps an existing backup when installing and uninstalling",
+            Step(("install", "session-start", "--dry-run")),
+            Step(("install", "session-start"), changed=(LOCAL,)),
+            Step(("uninstall", "session-start"), changed=(LOCAL,)),
+            files={LOCAL: b'{"hooks":{"Stop":[]}}', LOCAL + BACKUP: b"{ earlier backup"})
 
     if POST_AVAILABLE:
         compare("multi-kind, dry runs, install and remove idempotence",
@@ -225,7 +247,9 @@ def run(root: Path, git: str, native: Path) -> None:
             files={LOCAL: local, LOCAL + BACKUP: b"\xff"})
     for malformed in (b'{"hooks": [}', b'{"hooks":{"Stop":[42]}}', b'{"caf\xc3\xa9":1,}', b"\xff"):
         compare(f"malformed settings {malformed!r}", Step(("uninstall", "stop", "--dry-run"), code=1),
-                Step(("uninstall", "stop"), code=1), files={LOCAL: malformed})
+                Step(("uninstall", "stop"), code=1),
+                Step(("install", "session-start", "--dry-run"), code=1),
+                Step(("install", "session-start"), code=1), files={LOCAL: malformed})
 
     print(f"HOOKS_MANAGEMENT_ORACLE cases={cases} exact={exact} availability_differences={differences} "
           f"pinned={RELEASE} platform={sys.platform}")
