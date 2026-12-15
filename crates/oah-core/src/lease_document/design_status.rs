@@ -17,7 +17,7 @@ use super::{DOCUMENT_LIMIT, DesignField, LeaseDocumentV1, LeaseStatusEntry};
 use crate::design_records::{DesignFreshness, ResolvedDesign};
 use crate::fsx::{Fingerprint, links, open_regular};
 use crate::intent::python_space;
-use crate::paths::{Env, ProjectKind, canonical_folder, locate_project, verify_lease_worktree};
+use crate::paths::{Env, canonical_folder, verify_lease_worktree};
 
 type Judgment = (&'static str, String);
 
@@ -33,12 +33,13 @@ fn required(detail: &str) -> Judgment {
 }
 
 impl LeaseStatusEntry<'_, '_> {
-    /// Supply the same document and state directory as in with_lease_status_entries.
-    /// No lookup of the lease by task, and no second clock sample.
+    /// Use the invocation's checked Git common directory and the state and document
+    /// captured by the status adapter.
     #[doc(hidden)]
     pub fn design_judgment(
         &self,
         env: &Env,
+        common_dir: &Path,
         state: &Path,
         document: &LeaseDocumentV1<'_>,
     ) -> (&'static str, String) {
@@ -99,17 +100,13 @@ impl LeaseStatusEntry<'_, '_> {
         let Ok(root) = std::str::from_utf8(&worktree).map(Path::new) else {
             return unknown("the recorded worktree cannot be verified");
         };
-        let Ok(ProjectKind::Git { common_dir }) = locate_project(env, env.cwd()).map(|p| p.kind)
-        else {
-            return unknown("the repository of the open lease cannot be identified");
-        };
-        if !root.is_absolute() || verify_lease_worktree(env, root, &common_dir).is_err() {
+        if !root.is_absolute() || verify_lease_worktree(env, root, common_dir).is_err() {
             return unknown("the recorded worktree cannot be verified against this repository");
         }
         if task.task_identity.task_id.as_bytes() != self.record.task.as_ref() {
             return unknown("the design record names another task");
         }
-        if repo_identity(&common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
+        if repo_identity(common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
             return unknown("the design record cannot be verified against this repository");
         }
         let Ok(intent) =
