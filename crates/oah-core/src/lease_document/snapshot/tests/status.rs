@@ -218,11 +218,15 @@ fn windows_status_io_reports_crt_permission_by_stage() {
 
 #[test]
 fn comparison_errors_precede_a_late_transaction() {
-    let legacy = std::str::from_utf8(MIXED)
+    let valid_document_with_unsupported_expiry = std::str::from_utf8(MIXED)
         .unwrap()
-        .replace("09:59:59.999999Z", "09:59:59xZ");
+        .replace("09:59:59.999999Z", r"09:59:59.999999\uD800Z");
     for (raw, now, expected) in [
-        (legacy.as_bytes(), NOW, LeaseExpiryError::ExpiryTimestamp),
+        (
+            valid_document_with_unsupported_expiry.as_bytes(),
+            NOW,
+            LeaseExpiryError::ExpiryTimestamp,
+        ),
         (
             MIXED,
             "invalid-clock",

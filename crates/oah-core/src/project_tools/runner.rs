@@ -391,11 +391,13 @@ impl RunnerError {
     }
 
     fn from_run(error: BundledRunError, may_have_changed: bool) -> RunnerError {
+        #[cfg(windows)]
         let error = match error {
             BundledRunError::Process(error) => error,
-            #[cfg(windows)]
             BundledRunError::Scratch => return RunnerError::Scratch,
         };
+        #[cfg(not(windows))]
+        let BundledRunError::Process(error) = error;
         match error {
             TreeError::Cancelled => RunnerError::Cancelled { may_have_changed },
             TreeError::Timeout => RunnerError::TimedOut { may_have_changed },
