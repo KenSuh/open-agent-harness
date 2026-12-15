@@ -40,6 +40,22 @@ pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) fn provision_directory(dir: &Path, common_dir: &Path) -> io::Result<()> {
+    check_directory(dir)?;
+    fs::create_dir_all(dir)?;
+    // Sync up to the known Git directory, or to the root for an override outside it.
+    // Another writer can see an entry between mkdir and fsync, so sync existing parents too.
+    if cfg!(unix) {
+        for parent in dir.ancestors().skip(1) {
+            File::open(parent)?.sync_all()?;
+            if parent == common_dir {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse redirected state, including aliases of a file we might append to or lock.
 pub(super) fn regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]

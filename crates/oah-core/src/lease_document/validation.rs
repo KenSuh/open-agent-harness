@@ -222,11 +222,11 @@ fn design_revision(text: &str) -> bool {
         .is_ok_and(|revision| (1..=999_999_999).contains(&revision))
 }
 
-fn task_id(text: &[u8]) -> bool {
+pub(super) fn task_id(text: &[u8]) -> bool {
     text.first().is_some_and(u8::is_ascii_alphanumeric) && named(text, 64)
 }
 
-fn named(text: &[u8], limit: usize) -> bool {
+pub(super) fn named(text: &[u8], limit: usize) -> bool {
     !text.is_empty()
         && text.len() <= limit
         && text

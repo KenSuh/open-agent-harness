@@ -22,6 +22,7 @@ fn cli() -> Command {
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::log::command())
         .subcommand(cmd::sections::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
     }
     let mut args = std::env::args_os().collect();
     cmd::check::normalize_args(&mut args);
+    cmd::log::normalize_args(&mut args);
     let matches = match cli().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) => {
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
     match matches.subcommand() {
         Some(("check", matches)) => cmd::check::run(matches),
         Some(("doctor", matches)) => cmd::doctor::run(matches),
+        Some(("log", matches)) => cmd::log::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
