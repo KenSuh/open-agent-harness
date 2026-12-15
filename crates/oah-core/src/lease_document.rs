@@ -4,7 +4,7 @@ mod design_status;
 pub use design_status::{
     DesignContext, DesignDiagnostic, DesignOutputReport, FinishDesignCheck, FinishDesignReport,
     OrdinaryDesignOutput, VerifiedDesignOutput, check_finish_design, lease_design_outputs,
-    read_design_context, read_design_revision,
+    read_design_context, read_design_revision, read_design_status,
 };
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod finish;

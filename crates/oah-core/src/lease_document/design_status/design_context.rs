@@ -8,8 +8,8 @@ use crate::Coded;
 use crate::config::{DEFAULT_WIKI_DIR, Portable, SourceConfig, portable_problem};
 use crate::design_records::pages::{normal, part_order, render_design_header, render_design_parts};
 use crate::design_records::{
-    DesignReadError, DesignSource, MAX_DIGITS, RecordSource, ResolvedDesign, RevisionInfo,
-    WorktreeReader, checked_part, resolve_project,
+    DesignReadError, DesignSource, MAX_DIGITS, RecordSource, ResolvedDesign, ResolvedProject,
+    RevisionInfo, WorktreeReader, checked_part, resolve_project,
 };
 use crate::paths::Env;
 use crate::wiki::notes::{Field, parse_frontmatter};
@@ -45,7 +45,7 @@ pub(super) fn with_context<T>(
     read_consistently(
         env,
         root,
-        project_id,
+        (project_id, None),
         design,
         |resolved, reader, wiki| {
             for name in part_order(resolved.record.current()) {
@@ -87,17 +87,25 @@ pub(super) fn with_context<T>(
 pub(super) fn read_consistently<T, U>(
     env: &Env,
     root: &Path,
-    project_id: &str,
+    project: (&str, Option<&ResolvedProject<'_>>),
     design: &str,
     read: impl Fn(&ResolvedDesign<'_>, &WorktreeReader, &str) -> Result<T, DesignReadError>,
     finish: impl FnOnce(&ResolvedDesign<'_>, &WorktreeReader, &str, T) -> U,
 ) -> Result<U, DesignReadError> {
+    let (project_id, mut registration) = project;
     let wiki = wiki_dir(root).map_err(|()| {
         DesignReadError::unknown("the repository wiki settings cannot be verified".into())
     })?;
     let reader = WorktreeReader::new(root, Some(&wiki))?;
     for _ in 0..3 {
-        let project = resolve_project(env, &reader, project_id)?;
+        let fresh;
+        let project = match registration.take() {
+            Some(project) => project,
+            None => {
+                fresh = resolve_project(env, &reader, project_id)?;
+                &fresh
+            }
+        };
         let resolved = project.resolve_design(design)?;
         let contents = read(&resolved, &reader, &wiki);
         if resolved.local_unchanged()? {
@@ -137,7 +145,7 @@ fn pending(state: &Path, project: &str, design: &str) -> bool {
     }
 }
 
-fn wiki_dir(root: &Path) -> Result<String, ()> {
+pub(super) fn wiki_dir(root: &Path) -> Result<String, ()> {
     let raw = optional(root, ".oah/config.toml", DOCUMENT_LIMIT)?.unwrap_or_default();
     let config = SourceConfig::parse(raw, None, None).map_err(|_| ())?;
     let mut dir = DEFAULT_WIKI_DIR;

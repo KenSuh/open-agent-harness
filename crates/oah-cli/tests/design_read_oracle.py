@@ -32,6 +32,8 @@ r1 = store.new('sample', 'booking', title='예약 “r1”', event='new-booking'
                parts={'design': '첫 번째 🍎\\n', 'request': '요청\\n', 'appendix': '첨부\\n', 'notes': '초기 메모\\n'})
 store.accept('sample', 'booking', revision=1, digest=r1.digest, reason='승인', event='accept-one', today=today)
 store.new('sample', 'draft', title='초안', event='new-draft', today=today, parts={'design': 'draft\\n'})
+store.new('sample', 'agenda', title='First by ID', event='new-agenda', today=today, parts={'design': 'agenda\\n'})
+store.add_project('zeta', title='Empty project', event='register-zeta', today=today)
 """
 
 SECOND = """
@@ -44,6 +46,8 @@ old = store.context('sample', 'booking').current
 store.save('sample', 'booking', expect_revision=old.revision, expect_digest=old.digest, reason='개선',
            title='예약 “r2”', parts={'design': '두 번째 "예약" 🚀\\n\\n세부 내용\\n'}, drop=('notes',),
            event='save-two', today=today)
+store.add_project('alpha', title='Only registered on main', event='register-alpha', today=today)
+store.new('alpha', 'new', title='On main', event='new-alpha', today=today, parts={'design': 'new\\n'})
 """
 
 
@@ -98,26 +102,12 @@ def replay(root, source, native):
     oracle = [*python, "-m", "oah"]
     assert checked([*oracle, "--version"], cwd=home, env=oracle_env).strip() == "oah 1.7.14"
 
-    def git_run(*args):
+    def git_run(*args, cwd=repo):
         return checked([str(git), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
-                       cwd=repo, env=native_env)
+                       cwd=cwd, env=native_env)
 
     git_run("init", "-qb", "main")
     git_run("commit", "--allow-empty", "-qm", "Initial")
-    checked([*python, "-c", FIRST], cwd=repo, env=oracle_env)
-    git_run("add", ".")
-    git_run("commit", "-qm", "Revision one")
-    side = fixtures / "side checkout"
-    git_run("worktree", "add", "-qb", "side", str(side))
-    checked([*python, "-c", SECOND], cwd=repo, env=oracle_env)
-    git_run("add", ".")
-    git_run("commit", "-qm", "Revision two")
-    record = repo / ".oah/designs/sample/booking"
-    page = repo / "docs/wiki/designs/sample/sample--booking.md"
-    r1 = json.loads((record / "revisions/r1/revision.json").read_bytes())["digest"]
-    r2 = json.loads((record / "revisions/r2/revision.json").read_bytes())["digest"]
-    draft = json.loads((repo / ".oah/designs/sample/draft/revisions/r1/revision.json").read_bytes())["digest"]
-    bad = "sha256:" + "0" * 64
     cases = []
 
     def run(args, *, cwd=repo, env=native_env):
@@ -152,7 +142,29 @@ def replay(root, source, native):
     def check(label, revision, digest, *args, design="booking", **kwargs):
         return observe(label, "check", "sample", design, "--revision", revision, "--digest", digest, *args, **kwargs)
 
-    for action in (None, "show", "context", "check"):
+    def status(label, *args, **kwargs):
+        return observe(f"status-{label}", "status", *args, **kwargs)
+
+    status("empty-text", stdout="OAH_DESIGN_NONE")
+    empty = json.loads(status("empty-json", "--json")["stdout"])
+    assert empty == dict(version=1, projects=[], diagnostics=[])
+    status("unknown-project-empty", "absent", "--json", code=1, stderr="no local registration")
+    checked([*python, "-c", FIRST], cwd=repo, env=oracle_env)
+    git_run("add", ".")
+    git_run("commit", "-qm", "Revision one")
+    side = fixtures / "side checkout"
+    git_run("worktree", "add", "-qb", "side", str(side))
+    checked([*python, "-c", SECOND], cwd=repo, env=oracle_env)
+    git_run("add", ".")
+    git_run("commit", "-qm", "Revision two")
+    record = repo / ".oah/designs/sample/booking"
+    page = repo / "docs/wiki/designs/sample/sample--booking.md"
+    r1 = json.loads((record / "revisions/r1/revision.json").read_bytes())["digest"]
+    r2 = json.loads((record / "revisions/r2/revision.json").read_bytes())["digest"]
+    draft = json.loads((repo / ".oah/designs/sample/draft/revisions/r1/revision.json").read_bytes())["digest"]
+    bad = "sha256:" + "0" * 64
+
+    for action in (None, "show", "context", "check", "status"):
         suffix = [action] if action else []
         reference = observe(f"help-{action or 'group'}", *suffix, "--help", stdout="usage: oah design")
         before = inventory(fixtures)
@@ -164,6 +176,29 @@ def replay(root, source, native):
     observe("missing-positionals", "context", code=2, stderr="project, design")
     observe("missing-check-options", "check", "sample", "booking", code=2, stderr="--revision, --digest")
     observe("unknown-option", "context", "sample", "booking", "--wat", code=2, stderr="unrecognized arguments")
+    status("unknown-option", "--wat", code=2, stderr="unrecognized arguments")
+    status("json-flag-value", "--json=true", code=2, stderr="argument --json: ignored explicit argument 'true'")
+    status("help-flag-value", "--help=bad", code=2, stderr="argument -h/--help: ignored explicit argument 'bad'")
+    status("extra-positional", "sample", "booking", "extra", code=2, stderr="unrecognized arguments: extra")
+    status("invalid-project", "SAMPLE", "--json", code=1, stderr="OAH_DESIGN_ID_INVALID")
+    status("unknown-project", "absent", code=1, stderr="no local registration")
+    status("unknown-design", "sample", "absent", "--json", code=1, stderr="has no design absent")
+    status("all-text", stdout="3 designs", cwd=repo / "subfolder")
+    all_status = json.loads(status("all-json", "--json")["stdout"])
+    assert [project["id"] for project in all_status["projects"]] == ["alpha", "sample", "zeta"]
+    assert [design["design"] for design in all_status["projects"][1]["designs"]] == ["agenda", "booking", "draft"]
+    assert all_status["projects"][2]["designs"] == [] and all_status["diagnostics"] == []
+    status("filtered-text", "sample", stdout="nothing accepted")
+    filtered = json.loads(status("filtered-json", "sample", "--j")["stdout"])
+    assert filtered["projects"] == [all_status["projects"][1]]
+    status("zero-design-project", "zeta", stdout="0 designs")
+    status("one-design-project", "alpha", stdout="1 design")
+    history = status("history-text", "sample", "booking", stdout="acceptances:")["stdout"]
+    assert history.index("  r2 ") < history.index("  r1 ") < history.index("  a1 ")
+    json_history = json.loads(status("history-json", "sample", "--json", "booking")["stdout"])
+    assert [item["revision"] for item in json_history["revisions"]] == [2, 1]
+    assert json_history["current"]["revision"] == 2 and json_history["accepted"]["revision"] == 1
+    status("unaccepted-history", "sample", "draft", stdout="accepted none")
     show("non-integer-revision", "--revision", "two", code=2, stderr="invalid int value: 'two'")
     show("missing-revision-value", "--revision", code=2, stderr="argument --revision: expected one argument")
     show("out-of-range-revision", "--revision", "-1", code=1, stderr="revision -1: use a whole number from 1")
@@ -191,6 +226,13 @@ def replay(root, source, native):
     authority = json.loads(context("authority-context", cwd=side)["stdout"])
     assert authority["source"] == "authority" and authority["freshness"] == "behind"
     check("authority-check", "2", r2, cwd=side, stdout="OAH_DESIGN_CURRENT")
+    status("authority-history-text", "sample", "booking", cwd=side, stdout="source=authority freshness=behind")
+    assert json.loads(status("authority-history-json", "sample", "booking", "--json", cwd=side)["stdout"]) == authority
+    authority_list = json.loads(status("authority-list", "--json", cwd=side)["stdout"])
+    assert [project["id"] for project in authority_list["projects"]] == ["alpha", "sample", "zeta"]
+    assert authority_list["projects"][0]["designs"][0]["freshness"] == "behind"
+    status("authority-only-filter", "alpha", cwd=side, stdout="freshness behind")
+    status("authority-only-history", "alpha", "new", cwd=side, stdout="source=authority freshness=behind")
     local_registration = side / ".oah/designs/sample/project.json"
     registration_bytes = local_registration.read_bytes()
     registration = json.loads(registration_bytes)
@@ -198,34 +240,59 @@ def replay(root, source, native):
     local_registration.write_bytes(json.dumps(registration).encode("utf-8"))
     fallback = json.loads(context("authority-unavailable", cwd=side)["stdout"])
     assert fallback["source"] == "worktree" and fallback["freshness"] == "unknown"
+    status("unavailable-authority-history", "sample", "booking", cwd=side, stdout="OAH_DESIGN_FRESHNESS_UNKNOWN")
+    unknown = json.loads(status("unavailable-authority-list", "sample", "--json", cwd=side)["stdout"])
+    assert unknown["diagnostics"][1]["code"] == "OAH_DESIGN_FRESHNESS_UNKNOWN"
+    assert unknown["projects"][0]["designs"][1]["freshness"] == "unknown"
     check("unavailable-authority-blocks-check", "1", r1, cwd=side, code=69, stderr="OAH_DESIGN_FRESHNESS_UNKNOWN")
     local_registration.write_bytes(registration_bytes)
 
     page_bytes = page.read_bytes()
     page.write_bytes((side / page.relative_to(repo)).read_bytes())
     show("stale-page", stdout='두 번째 "예약" 🚀', stderr="OAH_DESIGN_PAGE_STALE")
+    status("stale-history", "sample", "booking", stdout="shows revision 1 or an older project title")
+    status("stale-list-text", "sample", stdout="OAH_DESIGN_PAGE_STALE")
+    stale = json.loads(status("stale-list-json", "--json")["stdout"])
+    assert stale["diagnostics"] == [dict(code="OAH_DESIGN_PAGE_STALE", message="docs/wiki/designs/sample/sample--booking.md is stale",
+                                       path="docs/wiki/designs/sample/sample--booking.md", level="warning")]
     check("stale-page-still-matches", "2", r2, stdout="OAH_DESIGN_CURRENT")
     page.write_bytes(page_bytes.replace("세부 내용".encode(), "편집 내용".encode()))
     context("edited-page")
+    status("edited-list", "sample", "--json", stdout="OAH_DESIGN_UNREGISTERED_EDIT")
     check("edited-page-blocks-check", "2", r2, code=1, stderr="OAH_DESIGN_UNREGISTERED_EDIT")
     page.write_bytes(b"# Foreign page\n")
     context("foreign-page")
+    status("foreign-list", "sample", stdout="OAH_DESIGN_PAGE_FOREIGN")
     check("foreign-page-blocks-check", "2", r2, code=1, stderr="OAH_DESIGN_UNREGISTERED_EDIT")
     page.unlink()
     show("missing-page", stdout="두 번째", stderr="OAH_DESIGN_PAGE_MISSING")
+    status("missing-page-list", "sample", "--json", stdout="OAH_DESIGN_PAGE_MISSING")
     page.write_bytes(page_bytes)
 
     journal = state / "wiki/design-journal.json"
     journal.write_text(json.dumps(dict(kind="save", project="sample", design="booking")), encoding="utf-8")
     pending = json.loads(context("pending-design-read")["stdout"])
     assert pending["recovery_pending"]["this_design"]
+    rollover = state / "wiki/rollover-journal.json"
+    rollover.write_bytes(b"{}\n")
+    recovery = json.loads(status("recovery-list", "--json")["stdout"])
+    assert [item["code"] for item in recovery["diagnostics"]] == ["OAH_DESIGN_RECOVERY_PENDING", "OAH_WIKI_RECOVERY_PENDING"]
+    status("recovery-history", "sample", "booking", stdout="this design")
+    rollover.unlink()
     journal.unlink()
     current_part = record / "revisions/r2/design.md"
     part_bytes = current_part.read_bytes()
     current_part.write_bytes(b"\xef\xbb\xbf" + part_bytes.replace(b"\n", b"\r\n"))
     show("normalized-bom-and-crlf", stdout='두 번째 "예약" 🚀')
+    status("normalized-bom-and-crlf", "sample", "booking", "--json", stdout="두 번째")
     current_part.write_bytes(b"Text under the wrong digest.\n")
     context("corrupt-part", code=69, stderr="does not match the digest")
+    status("corrupt-history", "sample", "booking", "--json", code=69, stderr="does not match the digest")
+    status("corrupt-list-text", "sample", stdout="sample/booking: corrupt")
+    corrupt = json.loads(status("corrupt-list-json", "sample", "--json")["stdout"])
+    damaged = corrupt["projects"][0]["designs"][1]
+    assert damaged["status"] == "corrupt" and damaged["current"] is None and damaged["page_state"] is None
+    assert corrupt["diagnostics"][0]["code"] == "OAH_DESIGN_CORRUPT"
     check("corrupt-part-check", "2", r2, code=69, stderr="does not match the digest")
     show("historical-ignores-current-part", "--revision", "1", stdout="첫 번째")
     current_part.unlink()
@@ -237,10 +304,43 @@ def replay(root, source, native):
             cwd=repo, env=oracle_env)
     accepted = json.loads(context("both-acceptance-records")["stdout"])
     assert accepted["current"] == accepted["accepted"] and accepted["acceptances"][1]["previous"]["sequence"] == 1
+    history = status("both-acceptances-text", "sample", "booking", stdout="status=accepted")["stdout"]
+    assert history.index("  a1 ") < history.index("  a2 ")
+    assert json.loads(status("both-acceptances-json", "sample", "booking", "--json")["stdout"]) == accepted
+    status("accepted-list", "sample", stdout="accepted, accepted r2")
     check("working-and-accepted-match", "2", r2, "--accepted", stdout="OAH_DESIGN_CURRENT")
+    corrupt_project = repo / ".oah/designs/damaged"
+    shutil.copytree(record, corrupt_project / "booking")
+    (corrupt_project / "project.json").write_bytes(b"{")
+    git_run("add", ".")
+    git_run("commit", "-qm", "Corrupt project")
+    status("corrupt-registration-text", stdout="project damaged: corrupt record (1 designs)")
+    damaged = json.loads(status("corrupt-registration-json", "--json")["stdout"])
+    assert [row["code"] for row in damaged["diagnostics"]] == ["OAH_DESIGN_CORRUPT"] * 3
+    assert damaged["diagnostics"][0]["path"] == "refs/heads/main:.oah/designs/damaged/project.json"
+    assert damaged["projects"][1]["id"] == "damaged" and damaged["projects"][1]["status"] == "corrupt"
+    status("corrupt-registration-filter", "damaged", code=69, stderr="OAH_DESIGN_CORRUPT")
+    (corrupt_project / "project.json").write_bytes(b"\xff")
+    status("invalid-record-utf8", "damaged", code=69, stderr="'utf-8' codec can't decode byte 0xff")
+    (corrupt_project / "project.json").write_bytes(b"{")
+    rival = fixtures / "rival checkout"
+    git_run("worktree", "add", "-qb", "rival", str(rival))
+    rival_project = rival / ".oah/designs/alpha/project.json"
+    registration = json.loads(rival_project.read_bytes())
+    registration["authority"] = "refs/heads/rival"
+    rival_project.write_bytes(json.dumps(registration).encode("utf-8"))
+    git_run("add", ".oah/designs/alpha/project.json", cwd=rival)
+    git_run("commit", "-qm", "Second authority claims alpha", cwd=rival)
+    status("ambiguous-filter", "alpha", "--json", cwd=side, code=69,
+           stderr="ambiguous authority evidence for project alpha: refs/heads/main, refs/heads/rival")
+    ambiguous = json.loads(status("ambiguous-list", "--json", cwd=side)["stdout"])
+    assert [project["id"] for project in ambiguous["projects"]] == ["sample", "zeta"]
+    assert any("ambiguous authority evidence" in row["message"] for row in ambiguous["diagnostics"])
     observe("outside-git", "context", "sample", "booking", cwd=outside, code=69, stderr="OAH_NOT_A_REPO")
+    status("outside-git", cwd=outside, code=69, stderr="OAH_NOT_A_REPO")
     before = inventory(fixtures)
-    delegated = run(["design", "status"], env=dict(native_env, OPEN_AGENT_HARNESS_PYTHON=str(home / "missing-python")))
+    delegated = run(["design", "coverage", "--help"],
+                    env=dict(native_env, OPEN_AGENT_HARNESS_PYTHON=str(home / "missing-python")))
     assert delegated["code"] == 69 and delegated["stderr"].startswith("OAH_SOURCE_PYTHON_INVALID:")
     assert inventory(fixtures) == before
     return cases
@@ -254,7 +354,8 @@ def main():
     repo = Path(__file__).resolve().parents[3]
     git = ["git", "-C", str(repo)]
     assert checked([*git, "rev-parse", f"{RELEASE}:src/oah"]).strip() == SOURCE_TREE
-    archive = subprocess.check_output([*git, "archive", "--format=tar", RELEASE, "src/oah"])
+    archive = subprocess.check_output([*git, "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                                       "archive", "--format=tar", RELEASE, "src/oah"])
     with tempfile.TemporaryDirectory(prefix="oah-design-read-") as temp:
         root = Path(temp).resolve()
         source = root / "source"

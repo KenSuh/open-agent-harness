@@ -5,7 +5,7 @@ use fancy_regex::Regex;
 use num_bigint::BigInt;
 use oah_core::design_records::DesignReadError;
 use oah_core::intent::python_repr;
-use oah_core::lease_document::{read_design_context, read_design_revision};
+use oah_core::lease_document::{read_design_context, read_design_revision, read_design_status};
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const GROUP_USAGE: &str = "usage: oah design [-h] <design command> ...";
+const STATUS_USAGE: &str = "usage: oah design status [-h] [--json] [project] [design]";
 const SHOW_USAGE: &str =
     "usage: oah design show [-h] [--revision REVISION] [--part PART] project design";
 const CONTEXT_USAGE: &str = "usage: oah design context [-h] project design";
@@ -75,6 +76,16 @@ options:
   --digest DIGEST
   --accepted           compare with the accepted revision instead\n";
 
+const STATUS_HELP: &str = "\
+\n\
+positional arguments:
+  project
+  design
+
+options:
+  -h, --help  show this help message and exit
+  --json\n";
+
 pub fn command() -> Command {
     fn action(name: &'static str) -> Command {
         Command::new(name)
@@ -93,6 +104,14 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .disable_help_subcommand(true)
         .infer_long_args(true)
+        .subcommand(
+            Command::new("status")
+                .infer_long_args(true)
+                .args_override_self(true)
+                .arg(Arg::new("project").allow_negative_numbers(true))
+                .arg(Arg::new("design").allow_negative_numbers(true))
+                .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+        )
         .subcommand(
             action("show")
                 .arg(revision.clone())
@@ -158,7 +177,6 @@ pub fn handles(args: &[OsString]) -> bool {
                     | "new"
                     | "save"
                     | "accept"
-                    | "status"
                     | "coverage"
                     | "reconcile"
                     | "recover"
@@ -177,8 +195,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let action = tail
         .first()
         .and_then(|arg| arg.to_str())
-        .filter(|arg| matches!(*arg, "show" | "context" | "check"));
+        .filter(|arg| matches!(*arg, "status" | "show" | "context" | "check"));
     let (usage, help, name) = match action {
+        Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status"),
         Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show"),
         Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context"),
         Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check"),
@@ -256,6 +275,21 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
                 format!("argument {option}: expected one argument"),
             )
         }
+        ErrorKind::TooManyValues if usage == STATUS_USAGE => {
+            let flag = if option == "--help" {
+                "-h/--help"
+            } else {
+                option
+            };
+            (
+                usage,
+                name,
+                format!(
+                    "argument {flag}: ignored explicit argument {}",
+                    python_repr(&context(ContextKind::InvalidValue))
+                ),
+            )
+        }
         ErrorKind::UnknownArgument => (
             ROOT_USAGE,
             "oah",
@@ -275,12 +309,7 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
 
 fn run(matches: &ArgMatches) -> ExitCode {
     let (action, args) = matches.subcommand().expect("required action");
-    let text = |id| {
-        args.get_one::<String>(id)
-            .expect("required argument")
-            .as_str()
-    };
-    let output = match execute(action, args, text("project"), text("design")) {
+    let output = match execute(action, args) {
         Ok(output) => output,
         Err((code, message)) => {
             emit(io::stderr(), &format!("{message}\n"));
@@ -291,12 +320,7 @@ fn run(matches: &ArgMatches) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn execute(
-    action: &str,
-    args: &ArgMatches,
-    project_id: &str,
-    design: &str,
-) -> Result<String, (u8, String)> {
+fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     let environment = |message: String| (super::ENVIRONMENT, message);
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
     let not_a_repo = || {
@@ -316,6 +340,19 @@ fn execute(
         return Err(not_a_repo());
     }
     let failure = |error: DesignReadError| (error.exit_code(), error.to_string());
+    let state = project.state_dir.parent().expect("versioned state path");
+    let project_id = args.get_one::<String>("project").map(String::as_str);
+    let Some(design) = args.get_one::<String>("design") else {
+        return read_design_status(
+            &env,
+            &project.root,
+            state,
+            project_id,
+            args.get_flag("json"),
+        )
+        .map_err(failure);
+    };
+    let project_id = project_id.expect("a design requires a project");
     if action == "show"
         && let Some(revision) = args.get_one::<BigInt>("revision")
     {
@@ -323,7 +360,6 @@ fn execute(
         return read_design_revision(&env, &project.root, project_id, design, revision, part)
             .map_err(failure);
     }
-    let state = project.state_dir.parent().expect("versioned state path");
     read_design_context(
         &env,
         &project.root,
@@ -356,6 +392,7 @@ fn execute(
                     .map(|line| format!("{line}\n"))
                     .map_err(failure)
             }
+            "status" if !args.get_flag("json") => Ok(context.status_text()),
             _ => context
                 .to_json()
                 .map(|json| format!("{json}\n"))
