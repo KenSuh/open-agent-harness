@@ -1,3 +1,4 @@
+pub mod fetch;
 mod frontmatter;
 
 use crate::error::Coded;
