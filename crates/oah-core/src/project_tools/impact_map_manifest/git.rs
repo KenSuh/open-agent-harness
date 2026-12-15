@@ -16,6 +16,7 @@ use super::super::runner::path_outside;
 use super::{Error, Gate, input_error, lower_hex, names, records};
 
 mod objects;
+mod system;
 mod user;
 
 const META_LIMIT: usize = 16 << 10;
@@ -109,7 +110,7 @@ impl<'a> Git<'a> {
                     .map(|name| (name.into(), dir.as_os_str().to_owned())),
             )
             .collect();
-        let git = Self {
+        let mut git = Self {
             gate,
             program,
             user,
@@ -129,6 +130,9 @@ impl<'a> Git<'a> {
         if major.zip(minor).is_none_or(|version| version < (2, 31)) {
             return Err(Error::GitUnavailable);
         }
+        if cfg!(windows) && !version.contains(".windows.") {
+            git.user.refuse_system_projection();
+        }
         Ok(git)
     }
 
@@ -137,7 +141,8 @@ impl<'a> Git<'a> {
         let admin = self.gate.worktree.admin()?;
         let index = read_index(&admin)?;
         let config = read(common, "config", CONFIG_LIMIT)?.unwrap_or_default();
-        let profile = self.profile(&config)?;
+        let system = self.system_files()?;
+        let profile = self.profile(&config, &system)?;
         let head_record = read(&admin, "HEAD", META_LIMIT)?.ok_or(Error::GitFailed)?;
         let head = head(common, &head_record, profile.width)?;
         let info = optional_folder(common, "info")?;
@@ -211,9 +216,14 @@ impl<'a> Git<'a> {
         if let Some(info) = info {
             info.check().map_err(input_error)?;
         }
+        if self.system_files()? != system {
+            return Err(Error::ChangedDuringCapture);
+        }
         let mut digest = Sha256::new();
         for item in [
             Some(config.as_slice()),
+            system.config.as_deref(),
+            system.attributes.as_deref(),
             Some(head_record.as_slice()),
             index.as_ref().map(|(bytes, _)| bytes.as_slice()),
             ignore.as_deref(),
@@ -240,22 +250,25 @@ impl<'a> Git<'a> {
         })
     }
 
-    fn apply_config(&self, profile: &mut Profile, config: &[u8], local: bool) -> Result<(), Error> {
+    fn parse_config(&self, config: &[u8]) -> Result<Vec<u8>, Error> {
         if config.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let args = ["config", "--file", "-", "--no-includes", "-z", "--list"].map(OsString::from);
-        let parsed = self
-            .run(&args, &[], config, PROBE_TIMEOUT, CONFIG_LIMIT)
+        self.run(&args, &[], config, PROBE_TIMEOUT, CONFIG_LIMIT)
             .map_err(|error| {
                 if error == Error::GitFailed {
                     Error::UnsafeGitConfig
                 } else {
                     error
                 }
-            })?;
+            })
+    }
+
+    fn apply_config(&self, profile: &mut Profile, config: &[u8], local: bool) -> Result<(), Error> {
+        let parsed = self.parse_config(config)?;
         for entry in records(&parsed)? {
-            let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            let (key, value) = config_pair(entry);
             match key {
                 "extensions.objectformat" if local && value == "sha256" => profile.width = 64,
                 "extensions.objectformat" if local && value == "sha1" => profile.width = 40,
@@ -285,12 +298,7 @@ impl<'a> Git<'a> {
                 | "core.precomposeunicode"
                 | "core.checkstat"
                 | "core.trustctime"
-                | "core.ignorestat" => {
-                    if profile.flags.len() >= 64 || value.len() > 64 {
-                        return Err(Error::Limit);
-                    }
-                    profile.flags.push(format!("{key}={value}"));
-                }
+                | "core.ignorestat" => profile.push_flag(key, value)?,
                 "core.repositoryformatversion"
                 | "core.bare"
                 | "core.worktree"
@@ -477,6 +485,20 @@ struct Profile {
     excludes: Option<PathBuf>,
     attributes: bool,
     ignore: Option<Vec<u8>>,
+}
+
+impl Profile {
+    fn push_flag(&mut self, key: &str, value: &str) -> Result<(), Error> {
+        if self.flags.len() >= 64 || value.len() > 64 {
+            return Err(Error::Limit);
+        }
+        self.flags.push(format!("{key}={value}"));
+        Ok(())
+    }
+}
+
+fn config_pair(entry: &str) -> (&str, &str) {
+    entry.split_once('\n').unwrap_or((entry, "true"))
 }
 
 fn git_false(value: &str) -> bool {

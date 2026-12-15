@@ -1,5 +1,96 @@
 use super::*;
 
+fn git_observation(repo: &Repo) -> [Vec<u8>; 2] {
+    [
+        success(repo.run_git(["--no-optional-locks", "ls-files", "-s", "-z"])),
+        success(repo.run_git([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--ignore-submodules=all",
+        ])),
+    ]
+}
+
+fn commit_normalized_crlf(repo: &Repo, name: &str) {
+    put(&repo.root, name, b"one\r\ntwo\r\n");
+    repo.git(["-c", "core.autocrlf=true", "add", name]);
+    repo.git([
+        "-c",
+        "core.autocrlf=true",
+        "commit",
+        "-qm",
+        "LF index contents",
+    ]);
+    set_modified(&repo.root.join(name), std::time::UNIX_EPOCH);
+}
+
+#[test]
+fn diff_driver_attributes_preserve_the_index_listing_and_porcelain_status() {
+    let mut repo = Repo::new("sha1").unwrap();
+    repo.env.set("GIT_ATTR_NOSYSTEM", "1");
+    put(&repo.root, "draft.doc", b"first\n");
+    repo.git(["add", "draft.doc"]);
+    repo.git(["commit", "-qm", "document"]);
+    put(&repo.root, "draft.doc", b"modified\n");
+    put(&repo.root, "next.pdf", b"staged\0data");
+    repo.git(["add", "next.pdf"]);
+    put(&repo.root, "notes.c++", b"untracked\n");
+    let before = git_observation(&repo);
+
+    put(
+        &repo.root,
+        ".git/info/attributes",
+        b"*.doc diff=astextplain\r\n*.pdf diff=astextplain\r\n*.c++ diff=cpp\r\n",
+    );
+    let diff = success(repo.run_git(["check-attr", "diff", "--", "draft.doc"]));
+    assert_eq!(
+        std::str::from_utf8(&diff).unwrap().trim_end(),
+        "draft.doc: diff: astextplain"
+    );
+    assert_eq!(git_observation(&repo), before);
+}
+
+#[test]
+#[ignore = "requires the pinned 1.7.14 oracle"]
+fn stock_line_endings_match_the_release_through_the_status_profile() {
+    let mut repo = Repo::new("sha1").unwrap();
+    let checkout = PathBuf::from(std::env::var_os("OAH_IMPACT_ORACLE").unwrap());
+    commit_normalized_crlf(&repo, "tracked.txt");
+    let disabled = repo.snapshot(&repo.root, None);
+    assert_eq!(
+        disabled["manifest"]["dirty"]["tracked.txt"],
+        key(b"one\r\ntwo\r\n")
+    );
+
+    let profile = b"[core]\n autocrlf = true\n symlinks = false\n";
+    let mut stock = profile.to_vec();
+    stock.extend_from_slice(b" fscache = true\n[diff \"astextplain\"]\n textconv = astextplain\n");
+    put(repo.env.cwd(), "stock.gitconfig", &stock);
+    repo.env
+        .set("GIT_CONFIG_SYSTEM", repo.env.cwd().join("stock.gitconfig"));
+    repo.env.remove("GIT_CONFIG_NOSYSTEM");
+    let released = oracle(&repo, &checkout, &repo.root, None, false);
+
+    put(repo.env.cwd(), "projected.gitconfig", profile);
+    repo.env.set(
+        "GIT_CONFIG_GLOBAL",
+        repo.env.cwd().join("projected.gitconfig"),
+    );
+    repo.env.remove("GIT_CONFIG_SYSTEM");
+    repo.env.set("GIT_CONFIG_NOSYSTEM", "1");
+    let projected = repo.snapshot(&repo.root, None);
+    assert_eq!(projected, released);
+    assert_eq!(projected["manifest"]["dirty"], json!({}));
+    assert_eq!(
+        projected["manifest"]["index"],
+        disabled["manifest"]["index"]
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn clean_status_is_empty_and_objects_are_checked() {
@@ -370,6 +461,84 @@ fn windows_in_tree_state_mixed_prefix_and_null_device() {
         current["manifest"]["untracked"],
         json!({"state sibling/keep": key(b"keep")})
     );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires stock Git for Windows and the pinned 1.7.14 oracle"]
+fn windows_stock_system_layers_match_the_pinned_release() {
+    let mut repo = Repo::new("sha1").unwrap();
+    repo.env.remove("GIT_CONFIG_GLOBAL");
+    if let Some(data) = std::env::var_os("ProgramData") {
+        repo.env.set("ProgramData", data);
+    }
+    let version = success(repo.run_git(["--version"]));
+    assert!(String::from_utf8_lossy(&version).contains(".windows."));
+    let checkout = PathBuf::from(std::env::var_os("OAH_IMPACT_ORACLE").unwrap());
+
+    commit_normalized_crlf(&repo, "draft.doc");
+    put(&repo.root, "untracked.pdf", b"ordinary PDF fixture");
+
+    let admin_inputs = || {
+        ["HEAD", "config", "index"].map(|name| {
+            let path = repo.root.join(".git").join(name);
+            (
+                fs::read(&path).unwrap(),
+                path.metadata().unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = admin_inputs();
+    let attrs_path = success(repo.run_git(["var", "GIT_ATTR_SYSTEM"]));
+    let attrs_path = std::str::from_utf8(&attrs_path).unwrap().trim_end();
+    let attr = success(repo.run_git(["check-attr", "diff", "--", "draft.doc"]));
+    let attr = std::str::from_utf8(&attr).unwrap().trim_end();
+    assert!(Path::new(attrs_path).is_file());
+    assert_eq!(attr, "draft.doc: diff: astextplain");
+    let with_attributes = git_observation(&repo);
+    repo.env.set("GIT_ATTR_NOSYSTEM", "1");
+    assert_eq!(git_observation(&repo), with_attributes);
+    repo.env.remove("GIT_ATTR_NOSYSTEM");
+
+    let without_config = repo.snapshot(&repo.root, None);
+    assert_eq!(
+        without_config,
+        oracle(&repo, &checkout, &repo.root, None, false)
+    );
+    assert_eq!(
+        without_config["manifest"]["dirty"]["draft.doc"],
+        key(b"one\r\ntwo\r\n")
+    );
+    eprintln!("stock system attributes matched with system config disabled: {attrs_path}");
+
+    repo.env.remove("GIT_CONFIG_NOSYSTEM");
+    let setting = success(repo.run_git([
+        "config",
+        "--system",
+        "--show-origin",
+        "--get",
+        "core.autocrlf",
+    ]));
+    let setting = std::str::from_utf8(&setting).unwrap().trim_end();
+    let (_, value) = setting.rsplit_once('\t').unwrap();
+    let with_config = repo.snapshot(&repo.root, None);
+    assert_eq!(
+        with_config,
+        oracle(&repo, &checkout, &repo.root, None, false)
+    );
+    assert_eq!(
+        with_config["manifest"]["index"],
+        without_config["manifest"]["index"]
+    );
+    match value {
+        "true" | "input" => assert!(with_config["manifest"]["dirty"].get("draft.doc").is_none()),
+        "false" => assert_eq!(with_config, without_config),
+        _ => panic!("unexpected stock core.autocrlf: {setting}"),
+    }
+    assert_eq!(admin_inputs(), before);
+    assert!(!repo.root.join(".git/index.lock").exists());
+    assert!(!repo.root.join(".git/oah").exists());
+    eprintln!("stock system config matched in the Desktop environment: core.autocrlf {setting}");
 }
 
 #[cfg(target_os = "macos")]
