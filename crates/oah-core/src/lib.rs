@@ -46,6 +46,7 @@ pub mod packet_render;
 pub mod packet_structure;
 pub mod paths;
 pub mod plan;
+pub mod preflight;
 mod proc;
 pub mod project;
 pub mod project_tools;
