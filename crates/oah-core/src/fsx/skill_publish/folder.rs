@@ -12,6 +12,9 @@ use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
 use crate::review::identity::portable_paths;
 
+#[cfg(any(target_os = "macos", windows))]
+mod working_tree;
+
 type Result<T> = std::result::Result<T, PublishError>;
 
 /// [`Folder::lookup`] reads at most this many names of one folder.
@@ -196,9 +199,13 @@ impl Folder {
     /// Reads the regular file spelled exactly `name` when it holds at most `limit` bytes. Other programs can keep
     /// writing or renaming the file meanwhile; a caller that needs exact bytes compares a digest.
     pub fn read(&self, name: &str, limit: u64) -> Result<Content> {
+        leaf(name)?;
+        self.read_regular(name, limit)
+    }
+
+    fn read_regular(&self, name: &str, limit: u64) -> Result<Content> {
         use std::io::Read;
 
-        leaf(name)?;
         let file = self.dir.regular(name, FileAccess::ReadShared)?;
         if file.metadata()?.len() > limit {
             return Ok(Content::TooLarge);

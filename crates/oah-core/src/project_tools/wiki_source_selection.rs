@@ -3,12 +3,23 @@ use std::fmt::Write;
 
 use regex::Regex;
 
-use super::{Error, MAX_EXCLUDES, valid_glob};
+use super::wiki_source_rules::{MAX_EXCLUDES, valid_glob, valid_wiki_dir};
 
-const MAX_INPUT_PATTERNS: usize = 4096;
+pub(super) fn wiki_dir(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() || raw.starts_with(['/', '\\']) {
+        return None;
+    }
+    let normalized = raw.replace('\\', "/");
+    let dir = normalized.trim_end_matches('/');
+    valid_wiki_dir(dir).then(|| dir.to_owned())
+}
 
 #[derive(Debug)]
 pub(super) struct Exclusions {
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "Committed snapshot evidence records these globs")
+    )]
     pub(super) globs: Vec<String>,
     patterns: Vec<Vec<Component>>,
 }
@@ -21,21 +32,18 @@ enum Component {
 }
 
 impl Exclusions {
-    pub(super) fn new(globs: &[String]) -> Result<Self, Error> {
-        if globs.len() > MAX_INPUT_PATTERNS {
-            return Err(Error::Selection);
-        }
+    pub(super) fn new(globs: &[String]) -> Result<Self, ()> {
         let mut seen = HashSet::new();
         let mut normal = Vec::new();
         let mut patterns = Vec::new();
         for raw in globs.iter().filter(|raw| !raw.is_empty()) {
             if !valid_glob(raw) {
-                return Err(Error::Selection);
+                return Err(());
             }
             let glob = raw.strip_suffix('/').unwrap_or(raw);
             if seen.insert(glob) {
                 if normal.len() == MAX_EXCLUDES {
-                    return Err(Error::Selection);
+                    return Err(());
                 }
                 normal.push(glob.to_owned());
                 patterns.push(glob.split('/').map(compile).collect::<Result<_, _>>()?);
@@ -87,7 +95,7 @@ fn spread(pattern: &[Component], reached: &mut [bool]) {
     }
 }
 
-fn compile(pattern: &str) -> Result<Component, Error> {
+fn compile(pattern: &str) -> Result<Component, ()> {
     if pattern == "**" {
         return Ok(Component::AnyDepth);
     }
@@ -120,9 +128,7 @@ fn compile(pattern: &str) -> Result<Component, Error> {
         }
     }
     regex.push_str(r"\z");
-    Regex::new(&regex)
-        .map(Component::Name)
-        .map_err(|_| Error::Selection)
+    Regex::new(&regex).map(Component::Name).map_err(|_| ())
 }
 
 // fnmatchcase uses a hyphen as a range only between two endpoints and drops reversed ranges.
