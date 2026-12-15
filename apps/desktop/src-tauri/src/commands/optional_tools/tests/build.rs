@@ -59,11 +59,9 @@ fn desktop_build_reports_missing_local_tools_and_refuses_a_stale_project_id() {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+mod published {
     use super::super::probe::{OllamaFixture, Serve};
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     const MODEL: &str = "bge-m3:latest";
@@ -107,6 +105,19 @@ mod macos {
             .join(current["generation"].as_str().unwrap());
         assert_eq!(current["commit"], commit);
         assert_eq!(current["exclude"], json!(["skip.md"]));
+        assert_eq!(current["files"], 1);
+        assert_eq!(current["model"]["name"], MODEL);
+        assert_eq!(current["model"]["dimensions"], dimensions);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(generation.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["digest"], current["manifest_digest"]);
+        assert_eq!(manifest["source"]["commit"], commit);
+        assert_eq!(manifest["source"]["wiki_dir"], "build-wiki");
+        let entries = manifest["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], NOTE);
+        let blob = git(&fixture.root, &["rev-parse", &format!("HEAD:{NOTE}")]);
+        assert_eq!(entries[0]["oid"], blob);
         assert!(generation.join("home/.gbrain/brain.pglite").is_dir());
         assert!(!index.join("pending.json").exists());
         let before = inventory(&index);
@@ -120,6 +131,7 @@ mod macos {
         let search = ipc.terminal();
         assert_eq!(search["event"], "done", "{search}");
         assert_eq!(search["data"]["mode"], "semantic", "{search}");
+        assert_eq!(search["data"]["source"]["commit"], commit, "{search}");
         assert_eq!(search["data"]["results"][0]["file"], NOTE, "{search}");
         assert_eq!(search["data"]["results"][0]["line"], 1, "{search}");
         assert_eq!(inventory(&fixture.root), project);
@@ -132,40 +144,18 @@ mod macos {
         let fixture = example("build-guard", server.port);
         let gate = fixture.area.0.join("version-gate");
         let marker = gate.with_extension("ready");
-        let provider = fixture.area.0.join("provider");
-        let script = fixture.area.0.join("provider.py");
-        fs::write(
-            &script,
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../crates/oah-core/src/project_tools/wiki_build_provider/fixture.py"
-            )),
-        )
-        .unwrap();
-        let python = Command::new("python3")
-            .args(["-I", "-S", "-B", "-c", "import sys; print(sys.executable)"])
+        let source = fixture.area.0.join("build-provider.rs");
+        let provider = source.with_extension(std::env::consts::EXE_EXTENSION);
+        fs::write(&source, include_str!("build_provider.rs")).unwrap();
+        let compiler = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let output = Command::new(compiler)
+            .args(["--edition", "2024"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&provider)
             .output()
             .unwrap();
-        assert!(python.status.success(), "{python:?}");
-        let python = String::from_utf8(python.stdout).unwrap();
-        fs::write(&provider, format!(r#"#!{} -I
-import json, os, pathlib, runpy, sys, time
-args = sys.argv[1:]
-gate = pathlib.Path({})
-if args[0] == '--version' and gate.exists():
-    gate.with_suffix('.ready').touch()
-    deadline = time.monotonic() + 20
-    while gate.exists():
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-if args[0] == 'query':
-    mirror = pathlib.Path(os.environ['GBRAIN_HOME']).parent / 'mirror'
-    note, = mirror.glob('*.md')
-    print(json.dumps({{'results': [{{'slug': 'wiki/' + note.stem, 'text': note.read_text().strip()}}], 'degraded': []}}))
-else:
-    raise SystemExit(runpy.run_path({})['tool'](args))
-"#, python.trim(), json!(gate), json!(script))).unwrap();
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(output.status.success(), "rustc build provider: {output:?}");
         device(&fixture, &provider, Path::new(""));
         let ipc = Ipc::open(&fixture);
         let index = check_build(&ipc, &fixture, 3);
@@ -181,6 +171,7 @@ else:
         let device_file = fixture.oah.join("settings.toml");
         let device_before = fs::read(&device_file).unwrap();
         let next_project = fixture.area.0.join("other-project");
+        let missing = fixture.area.0.join("missing").with_extension("exe");
         fs::create_dir(&next_project).unwrap();
         git(&next_project, &["init", "-q"]);
 
@@ -211,7 +202,7 @@ else:
                     assert_eq!(reopened.id, ipc.id);
                 }
                 "config" => fs::write(&config, b"[wiki]\ndir = 'docs/wiki'\n").unwrap(),
-                "device" => device(&fixture, Path::new("/missing/gbrain"), Path::new("")),
+                "device" => device(&fixture, &missing, Path::new("")),
                 _ => unreachable!(),
             }
             fs::remove_file(&gate).unwrap();
@@ -241,8 +232,18 @@ else:
         assert_eq!(next["state"], "ready");
         assert_ne!(fs::read(index.join("current.json")).unwrap(), current);
         assert!(!index.join("pending.json").exists());
+        let requests = server.finish();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| *request == "POST /v1/embeddings")
+                .count(),
+            2,
+            "only the original and updated snapshots need embedding: {requests:?}"
+        );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires already installed local Bun, gbrain and Ollama with bge-m3"]
     fn desktop_build_and_search_with_local_tools() {
