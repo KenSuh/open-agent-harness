@@ -239,6 +239,19 @@ pub(super) fn array(
     }))
 }
 
+pub(super) fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    let mut lexer = Lexer::new(text);
+    std::iter::from_fn(move || {
+        lexer.skip_space();
+        let start = lexer.position;
+        match lexer.peek()? {
+            b'{' | b'}' | b'[' | b']' | b',' | b':' => lexer.position += 1,
+            _ => return Some(&text[lexer.value().expect("validated JSON token").span]),
+        }
+        Some(&text[start..lexer.position])
+    })
+}
+
 pub(super) fn strict_members(object: &Object<'_>, skip: Option<&str>) -> bool {
     let mut keys = HashSet::new();
     object.members.iter().all(|member| {

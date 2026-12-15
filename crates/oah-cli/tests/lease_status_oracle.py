@@ -104,10 +104,12 @@ def run_fixtures(root, source, native):
 
     cases = []
 
-    def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None):
+    def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None, no_git=False):
         child_env = dict(env)
         if override is not None:
             child_env["OAH_STATE_DIR"] = override
+        if no_git:
+            child_env["PATH"] = str(home)
         modes = {}
         before = inventory(fixtures)
         for mode, args in (("text", []), ("json", ["--json"])):
@@ -117,19 +119,21 @@ def run_fixtures(root, source, native):
             if diagnostic is None:
                 assert result["stderr"] == "", (name, mode, result)
             else:
-                assert result["stdout"] == "" and result["stderr"].startswith(diagnostic), (name, mode, result)
+                assert result["stdout"] == "" and result["stderr"] == diagnostic + os.linesep, (name, mode, result)
             if native is not None and interpreter is not None:
                 handed_off = capture([str(native), "status", *args], cwd=cwd,
                                      env=dict(child_env, OPEN_AGENT_HARNESS_PYTHON=str(interpreter)))
                 assert handed_off == result, (name, mode, result, handed_off)
                 assert inventory(fixtures) == before, (name, mode, "native entry point changed fixture state")
             modes[mode] = result
+        designs = []
         if code == 0:
             records = json.loads(modes["json"]["stdout"])["leases"]
             fields = ("task", "stale", "intent_state", "design_state")
             assert [tuple(row[key] for key in fields) for row in records] == list(rows), (name, modes)
-        cases.append(dict(name=name, cwd=str(cwd), home=str(home), override=override,
-                          state=None if state is None else str(state), **modes))
+            designs = [(row["design_state"], row["design_reason"]) for row in records]
+        cases.append(dict(name=name, cwd=str(cwd), home=str(home), override=override, no_git=no_git,
+                          state=None if state is None else str(state), designs=designs, **modes))
 
     absent = git_repo("absent repo")
     (absent / "nested").mkdir()
@@ -159,7 +163,14 @@ def run_fixtures(root, source, native):
     observe("relative-override", nested, "override", relative, rows=[("relative", False, "unbound", "unbound")])
     absent_override = fixtures / "no state here"
     observe("absent-absolute-override", other, str(absent_override), absent_override)
-    observe("outside-git-before-override", home, str(common), None, code=69, diagnostic="OAH_NOT_A_REPO:")
+    observe("outside-git-before-override", home, str(common), None, code=69,
+            diagnostic=f"OAH_NOT_A_REPO: {home} is not inside a git repository")
+    bare = fixtures / "bare.git"
+    checked(["git", "init", "-q", "--bare", str(bare)], env=env)
+    observe("bare-repository", bare, str(common), None, code=69,
+            diagnostic=f"OAH_NOT_A_REPO: {bare} is not inside a git repository")
+    observe("git-unavailable", repo, str(common), None, code=69, no_git=True,
+            diagnostic="OAH_GIT_MISSING: git was not found on PATH")
 
     pending = fixtures / "pending"
     transaction_id = "p" * 32
@@ -167,10 +178,64 @@ def run_fixtures(root, source, native):
                state=dict(version=1, leases=[]), event=dict(event="note", transaction_id=transaction_id)))
     (pending / "leases.json").write_bytes(b"invalid document")
     (pending / "events.jsonl").write_bytes(b"")
-    observe("pending-before-corrupt-lease", repo, str(pending), pending, code=69, diagnostic="OAH_STATE_PENDING:")
+    observe("pending-before-corrupt-lease", repo, str(pending), pending, code=69,
+            diagnostic=f"OAH_STATE_PENDING: {pending / 'transaction.json'} needs recovery. "
+                       "The next mutating oah command replays it under the state lock.")
+    observe("outside-before-pending", home, str(pending), None, code=69,
+            diagnostic=f"OAH_NOT_A_REPO: {home} is not inside a git repository")
+    broken = fixtures / "broken journal"
+    write_json(broken / "transaction.json", {})
+    leases(broken, {})
+    observe("malformed-journal-before-record", repo, str(broken), broken, code=69,
+            diagnostic=f"OAH_STATE_CORRUPT: {broken / 'transaction.json'} is a malformed lease transaction")
+
+    def malformed(path):
+        return (f"OAH_STATE_CORRUPT: {path / 'leases.json'} holds a malformed lease record; "
+                "repair the record before running the command again")
+
     corrupt = fixtures / "corrupt"
     leases(corrupt, dict(task="missing-required-fields"))
-    observe("corrupt-lease", repo, str(corrupt), corrupt, code=69, diagnostic="OAH_STATE_CORRUPT:")
+    observe("corrupt-lease", repo, str(corrupt), corrupt, code=69, diagnostic=malformed(corrupt))
+    bad = nested / "bad state"
+    leases(bad, record("first", repo), dict(record("second", repo), scope=[]))
+    observe("malformed-second-relative", nested, "bad state", bad, code=69, diagnostic=malformed(Path("bad state")))
+    if os.name != "nt":
+        for name, override, state in (
+            ("override-double-slash", f"//{bad.as_posix().lstrip('/')}", bad),
+            ("override-triple-slash", f"///{bad.as_posix().lstrip('/')}", bad),
+            ("override-absolute-trailing", f"{bad}//./", bad),
+            ("override-relative-trailing", "./bad state/../bad state/./", nested / "bad state/../bad state"),
+        ):
+            observe(name, nested, override, state, code=69, diagnostic=malformed(Path(override)))
+    duplicate = record("same", repo)
+    for name, raw, reason in (
+        ("duplicate-tasks", json.dumps(dict(version=1, leases=[duplicate, duplicate])).encode(),
+         "two leases name the same task"),
+        ("wrong-version-before-record", b'{"version":2,"leases":[{}]}', "not a version-1 lease list"),
+        ("invalid-utf8", b"\xff", "not UTF-8"),
+    ):
+        state = fixtures / name
+        state.mkdir()
+        (state / "leases.json").write_bytes(raw)
+        observe(name, repo, str(state), state, code=69,
+                diagnostic=f"OAH_STATE_CORRUPT: {state / 'leases.json'} is not a readable version-1 lease file "
+                           f"({reason}); oah never resets it. Repair it by hand, then run the command again")
+
+    saved = fixtures / "escaped nested values"
+    saved.mkdir()
+    # The binding accepts extra members. Their order and values survive, but their spelling does not.
+    intent = {"source": "missing.md", "id": "nested", "revision": 10**23, "digest": "sha256:" + "a" * 64,
+              "acs": ["AC2", "AC1"], "z": [{"\ud800": "\udfff", "a": ["\\udfff", {}, None, True, False]}],
+              "a": [-0.0, 0.0, 2**-24, -(2**-24), 2**-25, 2**-791, 1e-4, 1e-5, 1e-6, 1.25e-5,
+                    -1.25e-5, 1125899906842624.25, -1125899906842624.25, 1e15,
+                    9999999999999998.0, 1e16, 1e23, 1e100, 5e-324,
+                    1.7976931348623157e308, 2.5]}
+    item = dict(record("nested", repo), branch="\ud801", note="café 🐈\x7f\n\r\t\b\f\x00\"\\/\udc80",
+                gates=["z", "a\ud800", "\\ud800"], intent=intent)
+    raw = json.dumps({"version": 1, "leases": [item]}, separators=(",", ":"))
+    raw = raw.replace("caf\\u00e9", r"\u0063af\u00E9").replace("2.5]", "2.5000,-0]").replace("/", r"\/")
+    (saved / "leases.json").write_bytes(raw.encode("ascii"))
+    observe("escaped-nested", repo, str(saved), saved, rows=[("nested", False, "missing", "unbound")])
 
     design_repo = git_repo("designed repo")
     designed = fixtures / "designed state"
@@ -244,7 +309,8 @@ def main():
     parser.add_argument("--native", type=Path, help="Rust CLI binary to compare through its source compatibility path")
     parser.add_argument("--output", type=Path, help="save the Python stdout, stderr and exit statuses")
     args = parser.parse_args()
-    git = ["git", "-C", str(Path(__file__).resolve().parents[3])]
+    # Keep the archive byte-identical to the pinned blobs on Git for Windows.
+    git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
     assert checked([*git, "rev-parse", f"{RELEASE}:src/oah"]).strip() == SOURCE_TREE
     archive = subprocess.check_output([*git, "archive", "--format=tar", RELEASE, "src/oah"])
     with tempfile.TemporaryDirectory(prefix="oah-status-") as temp:
@@ -270,6 +336,7 @@ def main():
             subprocess.run([str(args.probe.resolve()), "--exact", "compare_pinned_status_projection", "--ignored",
                             "--nocapture"], check=True, env=dict(os.environ, OAH_STATUS_CASES=str(cases_path)))
             assert inventory(fixtures) == before, "the Rust projection changed fixture paths, metadata or bytes"
+            print("native status projection left fixture inventory unchanged", flush=True)
 
 
 if __name__ == "__main__":

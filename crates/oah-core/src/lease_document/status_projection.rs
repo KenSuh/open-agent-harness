@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::{DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, json, lease_expired};
+use super::status_render::{push_text, render_json, status_line};
+use super::{
+    DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, LeaseStatusSnapshotError, json,
+    lease_expired, with_lease_status_entries,
+};
 use crate::intent::{Binding, explain_binding};
 use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project};
 
@@ -47,7 +51,7 @@ pub fn project_lease_status<'document, 'raw>(
 }
 
 pub fn empty_lease_status_text() -> String {
-    status_stdout_line(String::from("no leases"))
+    status_line(String::from("no leases"), cfg!(windows))
 }
 
 impl<'raw> LeaseStatusEntry<'_, 'raw> {
@@ -122,7 +126,7 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
         }
         line.push_str("  worktree=");
         push_text(&mut line, &self.worktree());
-        status_stdout_line(line)
+        status_line(line, cfg!(windows))
     }
 
     pub fn json<'a>(
@@ -199,27 +203,84 @@ fn raw_value(raw: &str) -> &RawValue {
     serde_json::from_str(raw).expect("validated lease JSON span")
 }
 
-fn status_stdout_line(mut text: String) -> String {
-    text.push('\n');
-    if cfg!(windows) {
-        text.replace('\n', "\r\n")
-    } else {
-        text
+#[derive(Debug)]
+pub struct LeaseStatusOutput {
+    pub code: u8,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl LeaseStatusOutput {
+    fn unavailable(message: String) -> Self {
+        Self {
+            code: 69,
+            stdout: String::new(),
+            stderr: status_line(message, cfg!(windows)),
+        }
     }
 }
 
-fn push_text(output: &mut String, mut text: &[u8]) {
-    while let Err(error) = std::str::from_utf8(text) {
-        let (valid, remaining) = text.split_at(error.valid_up_to());
-        output.push_str(std::str::from_utf8(valid).unwrap());
-        let [0xed, middle @ 0xa0..=0xbf, low @ 0x80..=0xbf, rest @ ..] = remaining else {
-            unreachable!("lease text is UTF-8 with escaped surrogates preserved");
-        };
-        let unit = 0xd000 | (u16::from(middle & 0x3f) << 6) | u16::from(low & 0x3f);
-        write!(output, "\\u{unit:04x}").unwrap();
-        text = rest;
+/// Private read-only adapter. Design judgments belong to the caller. None means a
+/// timestamp, binding or expanded JSON output is outside the native profile.
+#[doc(hidden)]
+pub fn lease_status_call<T: AsRef<[u8]>>(
+    env: &Env,
+    now: impl FnOnce() -> T,
+    as_json: bool,
+    mut design: impl FnMut(&LeaseStatusEntry<'_, '_>) -> (String, String),
+) -> Option<LeaseStatusOutput> {
+    let state = match lease_status_state_dir(env) {
+        Ok(Some(state)) => state,
+        Err(error) if error.kind() == PathsErrorKind::GitMissing => {
+            return Some(LeaseStatusOutput::unavailable(
+                "OAH_GIT_MISSING: git was not found on PATH".into(),
+            ));
+        }
+        Err(error) if error.kind() != PathsErrorKind::GitProbeFailed => {
+            return Some(LeaseStatusOutput::unavailable(error.to_string()));
+        }
+        _ => {
+            return Some(LeaseStatusOutput::unavailable(format!(
+                "OAH_NOT_A_REPO: {} is not inside a git repository",
+                env.cwd().display()
+            )));
+        }
+    };
+    let result = with_lease_status_entries(&state, now, |_, entries| {
+        let intents = entries
+            .iter()
+            .map(LeaseStatusEntry::intent_judgment)
+            .collect::<Option<Vec<_>>>()?;
+        let designs: Vec<_> = entries.iter().map(&mut design).collect();
+        let rows = entries.iter().zip(&intents).zip(&designs);
+        if as_json {
+            let leases = rows
+                .map(|((entry, (intent, reason)), (state, why))| {
+                    entry.json((intent, reason), (state, why))
+                })
+                .collect();
+            render_json(leases, cfg!(windows))
+        } else if entries.is_empty() {
+            Some(empty_lease_status_text())
+        } else {
+            Some(
+                rows.map(|((entry, (intent, _)), (state, _))| entry.text(intent, state))
+                    .collect(),
+            )
+        }
+    });
+    match result {
+        Ok(stdout) => Some(LeaseStatusOutput {
+            code: 0,
+            stdout: stdout?,
+            stderr: String::new(),
+        }),
+        Err(LeaseStatusSnapshotError::Storage(error)) => {
+            let dir = env.non_empty("OAH_STATE_DIR").map(Path::new);
+            Some(LeaseStatusOutput::unavailable(error.status_diagnostic(dir)))
+        }
+        Err(LeaseStatusSnapshotError::Comparison(_)) => None,
     }
-    output.push_str(std::str::from_utf8(text).unwrap());
 }
 
 #[doc(hidden)]
