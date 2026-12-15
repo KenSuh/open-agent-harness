@@ -1,7 +1,7 @@
 use super::wire::{MAX_DIGITS, quoted, valid_id};
 use super::{
-    AcceptanceInfo, Accepted, DesignError, DesignErrorKind, MAX_DIRECTORY_ENTRIES,
-    MAX_HISTORY_BYTES, MAX_HISTORY_READS, Pointer, ProjectRecord, RevisionInfo, check_size,
+    AcceptanceInfo, Accepted, DesignError, DesignErrorKind, HistoryBudget, MAX_DIRECTORY_ENTRIES,
+    Pointer, ProjectRecord, RevisionInfo,
 };
 use num_bigint::BigUint;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,17 @@ pub trait RecordSource {
     /// Sources without a separate entry table keep their sequential read behavior.
     fn preflight_batch(&self, _paths: &[String]) -> Result<(), Self::Error> {
         Ok(())
+    }
+
+    /// Acquire a preflighted history group, returning one slot per path in input order.
+    /// Absent paths count toward the read budget.
+    #[doc(hidden)]
+    fn read_history(
+        &self,
+        paths: &[String],
+        budget: &mut HistoryBudget,
+    ) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        paths.iter().map(|path| budget.read(self, path)).collect()
     }
 }
 
@@ -73,7 +84,7 @@ impl DesignRecord<'_> {
     }
 }
 
-fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
+pub(super) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     if !valid_id(id, 40) {
         return Err(DesignError::new(
             DesignErrorKind::InvalidId,
@@ -88,9 +99,17 @@ fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     Ok(())
 }
 
+pub(super) fn project_record_path(project: &str) -> String {
+    format!(".oah/designs/{project}/project.json")
+}
+
+pub(super) fn pointer_path(project: &str, design: &str) -> String {
+    format!(".oah/designs/{project}/{design}/design.json")
+}
+
 pub fn load_project<S: RecordSource>(source: &S, project: &str) -> Result<ProjectRecord, S::Error> {
     check_id(project, "project")?;
-    let path = format!(".oah/designs/{project}/project.json");
+    let path = project_record_path(project);
     let data = source.read(&path)?.ok_or_else(|| {
         DesignError::new(
             DesignErrorKind::NotFound,
@@ -113,13 +132,12 @@ pub fn load_design<'a, S: RecordSource>(
     check_id(pid, "project")?;
     check_id(design, "design")?;
     let root = format!(".oah/designs/{pid}/{design}");
-    let path = format!("{root}/design.json");
+    let path = pointer_path(pid, design);
     let mut reads = Reads {
         source,
-        bytes_left: MAX_HISTORY_BYTES,
-        files_left: MAX_HISTORY_READS,
+        budget: HistoryBudget::new(),
     };
-    let pointer_bytes = reads.read(&path)?.ok_or_else(|| DesignError::new(
+    let pointer_bytes = reads.budget.read(source, &path)?.ok_or_else(|| DesignError::new(
         DesignErrorKind::NotFound, &path,
         format!("project {pid} has no design {design}; create it with `oah design new {pid} {design} \
                  --title <title> --file <file>`, or list designs with `oah design status {pid}`"),
@@ -197,8 +215,7 @@ type Batch = BTreeMap<String, Option<Vec<u8>>>;
 
 struct Reads<'a, S> {
     source: &'a S,
-    bytes_left: usize,
-    files_left: usize,
+    budget: HistoryBudget,
 }
 
 impl<S: RecordSource> Reads<'_, S> {
@@ -309,26 +326,6 @@ impl<S: RecordSource> Reads<'_, S> {
         Ok(history)
     }
 
-    fn charge(&mut self, path: &str, bytes: usize) -> Result<(), DesignError> {
-        self.bytes_left = self.bytes_left.checked_sub(bytes).ok_or_else(|| {
-            DesignError::limit(path, "design history exceeds the 64 MiB read budget")
-        })?;
-        Ok(())
-    }
-
-    fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, S::Error> {
-        self.files_left = self
-            .files_left
-            .checked_sub(1)
-            .ok_or_else(|| DesignError::limit(path, "too many design record reads"))?;
-        let data = self.source.read(path)?;
-        if let Some(bytes) = &data {
-            check_size(path, bytes.len())?;
-            self.charge(path, bytes.len())?;
-        }
-        Ok(data)
-    }
-
     fn numbers(
         &mut self,
         dir: &str,
@@ -340,7 +337,7 @@ impl<S: RecordSource> Reads<'_, S> {
         }
         let mut result = BTreeSet::new();
         for name in names {
-            self.charge(dir, name.len())?;
+            self.budget.charge(dir, name.len())?;
             if let Some(n) = digits(&name).and_then(entry_number) {
                 result.insert(n);
             }
@@ -351,10 +348,8 @@ impl<S: RecordSource> Reads<'_, S> {
     fn batch(&mut self, paths: impl Iterator<Item = String>) -> Result<Batch, S::Error> {
         let paths: Vec<_> = paths.collect();
         self.source.preflight_batch(&paths)?;
-        paths
-            .into_iter()
-            .map(|path| self.read(&path).map(|data| (path, data)))
-            .collect()
+        let data = self.source.read_history(&paths, &mut self.budget)?;
+        Ok(paths.into_iter().zip(data).collect())
     }
 
     fn named(
@@ -365,7 +360,7 @@ impl<S: RecordSource> Reads<'_, S> {
     ) -> Result<Vec<u8>, S::Error> {
         let raw = match records.remove(path) {
             Some(raw) => raw,
-            None => self.read(path)?,
+            None => self.budget.read(self.source, path)?,
         };
         Ok(raw.ok_or_else(|| DesignError::corrupt(path, missing))?)
     }

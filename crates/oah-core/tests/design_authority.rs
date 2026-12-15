@@ -1,5 +1,7 @@
 #[path = "design_records_replay/authority_fixture.rs"]
 mod authority_fixture;
+#[path = "design_records_replay/source_resolution.rs"]
+mod source_resolution;
 
 use authority_fixture::{A2, A7, AUTHORITY, R1, R3, Repo, add_booking, bad_histories, large_blobs};
 use oah_core::Coded;
@@ -29,17 +31,41 @@ const NEW_BYTES: &[u8] = b"after ref update";
 fn basic_records(repo: &Repo) -> [String; 2] {
     repo.file(BINARY, OLD_BYTES);
     repo.file(EMPTY, b"");
-    repo.file(LF_NAME, b"not read via the released line-based protocol");
     repo.file(OUTSIDE, b"outside of .oah/designs");
     let executable = repo.blob(b"executable\n");
     let link = repo.blob(b"a-empty");
     repo.stage(EXECUTABLE, "100755", &executable);
     repo.stage(LINK, "120000", &link);
-    let initial = repo.commit();
+    let lf_blob = repo.blob(b"not read via the released line-based protocol");
+    let lf_leaf = LF_NAME.strip_prefix(".oah/designs/").unwrap();
+    let commit_with_lf = || {
+        let staged = repo.git(&["write-tree"], &[]);
+        let designs = repo.git(&["ls-tree", "-z", &format!("{staged}:.oah/designs")], &[]);
+        let designs = repo.git(
+            &["mktree", "-z"],
+            format!("{designs}100644 blob {lf_blob}\t{lf_leaf}\0").as_bytes(),
+        );
+        let outside = repo.git(&["rev-parse", &format!("{staged}:.oah/designs-other")], &[]);
+        let oah = repo.git(
+            &["mktree"],
+            format!("040000 tree {designs}\tdesigns\n040000 tree {outside}\tdesigns-other\n")
+                .as_bytes(),
+        );
+        let root = repo.git(&["mktree"], format!("040000 tree {oah}\t.oah\n").as_bytes());
+        let commit = repo.git(&["commit-tree", &root, "-m", "Design records"], &[]);
+        let entries = repo.git(&["ls-tree", "-r", "-z", &commit], &[]);
+        let expected = format!("100644 blob {lf_blob}\t{LF_NAME}");
+        assert!(
+            entries.split('\0').any(|entry| entry == expected),
+            "committed tree is missing the newline-bearing blob"
+        );
+        commit
+    };
+    let initial = commit_with_lf();
     repo.point(AUTHORITY, &initial);
     repo.file(BINARY, NEW_BYTES);
     repo.file(AFTER_MOVE, b"new leaf");
-    let moved = repo.commit();
+    let moved = commit_with_lf();
     repo.write_worktree_file(BINARY, b"dirty checkout");
     [initial, moved]
 }
@@ -56,9 +82,9 @@ type Snapshot = BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)>;
 fn snapshot(path: &Path) -> Snapshot {
     fn visit(root: &Path, dir: &Path, entries: &mut Snapshot) {
         for child in fs::read_dir(dir).unwrap() {
-            let child = child.unwrap();
-            let path = child.path();
-            let meta = child.metadata().unwrap();
+            let path = child.unwrap().path();
+            // On Windows, directory enumeration can report transient mtimes after Git setup.
+            let meta = fs::symlink_metadata(&path).unwrap();
             let bytes = meta.is_file().then(|| fs::read(&path).unwrap());
             entries.insert(
                 path.strip_prefix(root).unwrap().into(),
@@ -70,11 +96,37 @@ fn snapshot(path: &Path) -> Snapshot {
         }
     }
     let mut entries = Snapshot::from([(
-        PathBuf::new(),
+        PathBuf::from("."),
         (fs::metadata(path).unwrap().modified().unwrap(), None),
     )]);
     visit(path, path, &mut entries);
     entries
+}
+
+#[track_caller]
+fn assert_unchanged(path: &Path, before: &Snapshot) {
+    let after = snapshot(path);
+    let mut changes = Vec::new();
+    for (path, (mtime, bytes)) in before {
+        if let Some((new_mtime, new_bytes)) = after.get(path) {
+            if mtime != new_mtime {
+                changes.push(format!("{path:?}: mtime {mtime:?} -> {new_mtime:?}"));
+            }
+            if bytes != new_bytes {
+                changes.push(format!("{path:?}: file bytes changed"));
+            }
+        } else {
+            changes.push(format!("{path:?}: removed"));
+        }
+    }
+    for path in after.keys().filter(|path| !before.contains_key(*path)) {
+        changes.push(format!("{path:?}: added"));
+    }
+    assert!(
+        changes.is_empty(),
+        "fixture changed:\n{}",
+        changes.join("\n")
+    );
 }
 
 #[test]
@@ -138,7 +190,7 @@ fn binary_reads_are_pinned_and_do_not_write_to_the_repository() {
     assert_eq!(link.code(), "OAH_DESIGN_PATH_INVALID");
     assert_eq!(link.problem, "is not a regular file");
     assert!(reader.list_dir(LINK).unwrap().is_empty());
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 
     repo.point(AUTHORITY, &moved);
     let after_update = snapshot(repo.path());
@@ -147,7 +199,7 @@ fn binary_reads_are_pinned_and_do_not_write_to_the_repository() {
     let current = repo.reader(AUTHORITY);
     assert_eq!(current.commit(), moved);
     assert_eq!(current.read(BINARY).unwrap().as_deref(), Some(NEW_BYTES));
-    assert_eq!(snapshot(repo.path()), after_update);
+    assert_unchanged(repo.path(), &after_update);
 }
 
 fn history_error(repo: &Repo, reference: &str) -> AuthorityError {
@@ -241,6 +293,9 @@ fn directory_count_and_tree_output_are_bounded() {
 
 #[path = "design_records_replay/authority_replay.rs"]
 mod replay;
+
+#[path = "design_records_replay/authority_history.rs"]
+mod history;
 
 #[cfg(unix)]
 #[path = "design_records_replay/authority_pinning.rs"]

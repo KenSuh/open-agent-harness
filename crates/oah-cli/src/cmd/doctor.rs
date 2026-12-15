@@ -6,8 +6,10 @@ use oah_core::agents::Status;
 use oah_core::app::{self, Doctor, Session};
 use oah_core::bridge;
 use oah_core::dto::{AgentStatusDto, display_path};
+use oah_core::fsx::scratch::{self, Report, Status as ScratchStatus};
 use oah_core::paths::Env;
 use oah_core::tasks::{CancelToken, NoProgress};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn command() -> Command {
@@ -20,15 +22,33 @@ pub fn command() -> Command {
                 .help("Print the statuses as JSON"),
         )
         .arg(
+            Arg::new("scratch-only")
+                .long("scratch-only")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-path")
+                .help("Check only the selected private scratch folder"),
+        )
+        .arg(
+            Arg::new("scratch-path")
+                .long("scratch-path")
+                .value_name("PATH")
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("Check a private scratch candidate without creating or using it"),
+        )
+        .arg(
             Arg::new("use-project-commands")
                 .long("use-project-commands")
                 .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
                 .help("Use [agents.<id>] command overrides from this project's .oah/config.toml instead of installed machine lookups"),
         )
         .arg(
             Arg::new("opencode-details")
                 .long("opencode-details")
                 .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
                 .help("Read OpenCode provider connections and the default model (may start its background service)"),
         )
 }
@@ -41,6 +61,16 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         Ok(env) => env,
         Err(error) => return refuse(&fallback_env(), &Error::from(error), json),
     };
+    let candidate = matches.get_one::<PathBuf>("scratch-path");
+    if matches.get_flag("scratch-only") || candidate.is_some() {
+        let report = scratch::diagnose(&env, candidate.map(PathBuf::as_path));
+        print_scratch(&report, json);
+        return if report.status == ScratchStatus::Ready {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let session = Session::new(env);
     match doctor(&session, use_project_commands, opencode_details) {
         Ok(doctor) => {
@@ -51,6 +81,46 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             ExitCode::from(u8::try_from(doctor.exit).unwrap_or(super::REFUSED))
         }
         Err(error) => refuse(session.env(), &error, json),
+    }
+}
+
+fn print_scratch(report: &Report, json: bool) {
+    if json {
+        println!("{}", serde_json::json!(report));
+        return;
+    }
+    let printable = |text: &str| {
+        let mut line = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch.is_control() {
+                line.extend(ch.escape_default());
+            } else {
+                line.push(ch);
+            }
+        }
+        line
+    };
+    println!("Scratch folder: {}", printable(&report.base));
+    if let Some(path) = &report.failed_path {
+        println!("Failed path: {}", printable(path));
+    } else {
+        println!("Checked path: {}", printable(&report.checked_path));
+    }
+    println!("Status: {}", report.status.as_str());
+    if let Some(reason) = &report.reason {
+        match report.error {
+            Some(code) => println!("{code}: {}", printable(reason)),
+            None => println!("{}", printable(reason)),
+        }
+    }
+    if let Some(hint) = report.hint {
+        println!("{hint}");
+    }
+    if !report.example_operations.is_empty() {
+        println!(
+            "Operations using scratch: {}",
+            report.example_operations.join(", ")
+        );
     }
 }
 

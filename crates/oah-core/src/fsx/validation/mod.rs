@@ -55,6 +55,8 @@ mod windows_rules;
 
 #[cfg(unix)]
 use unix as platform;
+#[cfg(unix)]
+pub(super) use unix::check_scratch as check_unix_scratch;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::open_state_directory;
 #[cfg(target_os = "macos")]
@@ -63,6 +65,8 @@ pub(crate) use unix::verify_user_skill_directory;
 use windows as platform;
 #[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
+#[cfg(windows)]
+pub(super) use windows::scratch as windows_scratch;
 #[cfg(windows)]
 pub(crate) use windows::verify_user_skill_directory;
 
@@ -133,12 +137,12 @@ fn validate_selected<T, E>(
 }
 
 /// A folder name nobody else is expected to hold: the process id, a counter and a per-process random value.
-fn unique_name() -> String {
+fn unique_name(prefix: &str) -> String {
     use std::hash::BuildHasher;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let random = std::collections::hash_map::RandomState::new().hash_one(count);
-    format!("oah-validate.{}.{count}.{random:016x}", std::process::id())
+    format!("{prefix}.{}.{count}.{random:016x}", std::process::id())
 }
 
 fn refuse(path: &Path, why: &str) -> FsxError {

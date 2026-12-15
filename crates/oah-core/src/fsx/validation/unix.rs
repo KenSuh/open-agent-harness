@@ -125,6 +125,46 @@ fn walk_location(
     })
 }
 
+pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err(refuse(
+            path,
+            "the scratch base must be an absolute, non-root path",
+        ));
+    }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(refuse(
+            path,
+            "the scratch base must not contain a parent component",
+        ));
+    }
+    let location = walk_location(path, |fd, checked, user| {
+        #[cfg(target_os = "macos")]
+        {
+            let volume = rx::fstatfs(fd).map_err(|err| {
+                io_error(checked, "cannot inspect the scratch volume", err.into())
+            })?;
+            if volume.f_flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32
+                != libc::MNT_LOCAL as u32
+            {
+                return Err(refuse(
+                    checked,
+                    "the volume must be local and enforce ownership",
+                ));
+            }
+        }
+        verify_location(fd, checked, user)
+    })?;
+    let stat = fstat(&location.fd, path)?;
+    if stat.st_uid != location.user || Mode::from_raw_mode(stat.st_mode) != Mode::RWXU {
+        return Err(refuse(
+            path,
+            "the scratch base must be owned by this user with mode 0700",
+        ));
+    }
+    Ok(location.path)
+}
+
 struct VerifiedCopy {
     name: OsString,
     id: UnixId,
@@ -147,7 +187,7 @@ impl Private {
     /// and no granting ACL. If the post-create open or ownership check fails, the entry is left untouched.
     pub(super) fn create(base: Location) -> Result<Private, FsxError> {
         for _ in 0..NAME_ATTEMPTS {
-            let name = unique_name();
+            let name = unique_name("oah-validate");
             let path = base.path.join(&name);
             match rx::mkdirat(&base.fd, name.as_str(), Mode::RWXU) {
                 Ok(()) => {}

@@ -33,7 +33,15 @@ cannot point at a code that is gone.
 | `OAH_EFFORT_METADATA_MISSING` | A tier asks for `highest` effort, but the engine has not reported the model's reasoning levels, so `oah` does not guess. | Run the engine once so it caches its model list, then `oah models --refresh`; or set a literal effort for the tier. |
 | `OAH_EFFORT_UNSUPPORTED` | The tier's effort is not one the model lists. | Set the tier's effort to one of the levels in the message, or to `highest`. |
 | `OAH_STATE_LOCK_TIMEOUT` | Another `oah` command holds the state lock. | Wait for it to finish, then run your command again. |
-| `OAH_SCRATCH_UNSAFE` | `oah` could not prove that its scratch folder, where it keeps short-lived working folders, is yours alone: a folder above it can be changed by another account, or the scratch folder has the wrong owner or permissions. `oah` stops rather than use the system temp folder. | Fix the folder the message names. It and the folders above it must belong to you or the system, with no write access for other accounts, and the scratch folder itself must be yours alone (`chmod 700` on macOS and Linux). A scratch folder that was not made that way can be removed while no `oah` command runs; `oah` creates it again correctly. On Windows, also check that `LOCALAPPDATA` points at your own `AppData\Local` folder. [Scratch folders](concepts.md#scratch-folders) explains the check. |
+| `OAH_SCRATCH_UNSAFE` | `oah` could not verify that its scratch folder and ancestors are safe to use. The command stops without using the system temp folder. | For Windows Desktop's bundled project tools, see the steps below. For Python source commands, check the folder named in the message. Its ancestors must belong to you or the system, with no write access for other accounts. The scratch folder must be yours alone (`chmod 700` on macOS and Linux). On Windows, check that `LOCALAPPDATA` points to your own `AppData\Local`. If only the scratch folder is misconfigured, you can remove it after all `oah` commands stop and let `oah` recreate it. See [Scratch folders](concepts.md#scratch-folders). |
+
+For the bundled Windows Desktop project tools, the default is `oah\scratch` under the Windows Local App Data
+known folder. Run `oah doctor --scratch-only --json` with the same environment as Desktop. In the report,
+`base` is the requested folder and `failed_path` is the folder that was refused. If `failed_path` is an
+ancestor of `base`, choose a dedicated folder outside that ancestor. Check it with
+`oah doctor --scratch-path 'D:\OAH Scratch' --json`. After it reports `ready`, set `OAH_SCRATCH_DIR` in the
+environment that launches Desktop. Hook CLI validation uses the Windows Local App Data known folder directly.
+See [Native Windows project tools](concepts.md#native-windows-project-tools).
 
 `oah sources check`, `oah land` and `oah fix` preserve `OAH_SCRATCH_UNSAFE`, the refused base, the reason
 and the scratch module's recovery instructions in text and JSON. For a supplied correction root, use the

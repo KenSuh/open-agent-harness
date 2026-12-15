@@ -1,14 +1,22 @@
+mod batch;
 mod git;
+mod refs;
 
 use super::wire::valid_branch;
-use super::{DesignError, MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, RecordSource};
+use super::{
+    DesignError, DesignErrorKind, FRESHNESS_UNKNOWN_CODE, HistoryBudget, MAX_DIRECTORY_ENTRIES,
+    MAX_RECORD_BYTES, RecordSource,
+};
+use crate::Coded;
 use crate::paths::Env;
 use git::Git;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-const REGISTRY: &str = ".oah/designs";
+pub(super) use refs::{head_ref, local_branches};
+
+pub(super) const REGISTRY: &str = ".oah/designs";
 const METADATA_LIMIT: usize = 4096;
 const LISTING_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -27,8 +35,42 @@ impl From<DesignError> for AuthorityError {
 impl fmt::Display for AuthorityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::RefUnavailable { reference, problem } => write!(f, "{reference}: {problem}"),
-            Self::Design(error) => error.fmt(f),
+            Self::RefUnavailable { reference, problem } if problem.starts_with(".oah/designs/") => {
+                write!(f, "{reference}:{problem}")
+            }
+            Self::RefUnavailable { problem, .. } => f.write_str(problem),
+            Self::Design(_) => write!(f, "{}: {}", self.code(), self.message()),
+        }
+    }
+}
+
+impl Coded for AuthorityError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::RefUnavailable { .. } => FRESHNESS_UNKNOWN_CODE,
+            Self::Design(error) => error.code(),
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::RefUnavailable { .. } => self.to_string(),
+            Self::Design(error)
+                if error.kind == DesignErrorKind::Limit
+                    && error.path.starts_with("refs/heads/") =>
+            {
+                format!("{} {}", error.path, error.problem)
+            }
+            Self::Design(error) => error.message(),
+        }
+    }
+}
+
+impl AuthorityError {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::RefUnavailable { .. } => 69,
+            Self::Design(error) => error.exit_code(),
         }
     }
 }
@@ -54,23 +96,50 @@ impl fmt::Debug for GitRefReader {
 
 impl GitRefReader {
     pub fn open(env: &Env, repository: &Path, reference: &str) -> Result<Self, AuthorityError> {
+        Self::open_ref(env, repository, reference, REGISTRY)
+    }
+
+    pub(super) fn open_project(
+        env: &Env,
+        repository: &Path,
+        reference: &str,
+        project: &str,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_ref(env, repository, reference, &format!("{REGISTRY}/{project}"))
+    }
+
+    fn open_ref(
+        env: &Env,
+        repository: &Path,
+        reference: &str,
+        prefix: &str,
+    ) -> Result<Self, AuthorityError> {
         if !valid_branch(reference) {
-            return Err(unavailable(reference, "expected an exact full branch ref"));
+            return Err(unavailable(
+                reference,
+                format!("{reference} is not an exact full branch ref"),
+            ));
         }
         let git = Git::new(env, repository, reference)?;
-        let resolved = git.run(
-            &["show-ref", "--verify", "--hash", reference],
-            METADATA_LIMIT,
-            None,
-        )?;
-        let commit = object_id(resolved.trim_ascii())
-            .ok_or_else(|| git.unavailable("the ref did not resolve to an object ID"))?;
+        let missing_commit = || git.unavailable(format!("{reference} does not name a commit here"));
+        let resolved = git
+            .run(
+                &["show-ref", "--verify", "--hash", reference],
+                METADATA_LIMIT,
+                None,
+            )
+            .map_err(|_| missing_commit())?;
+        let commit = object_id(resolved.trim_ascii()).ok_or_else(missing_commit)?;
+        Self::open_commit(git, commit, prefix)
+    }
+
+    fn open_commit(git: Git, commit: &str, prefix: &str) -> Result<Self, AuthorityError> {
         let kind = git.run(&["cat-file", "-t", commit], METADATA_LIMIT, None)?;
         if kind.trim_ascii() != b"commit" {
-            return Err(git.unavailable("the ref does not point to a commit"));
+            return Err(git.unavailable(format!("{} does not name a commit here", git.reference)));
         }
         let listing = git.run(
-            &["ls-tree", "-r", "-z", "--full-tree", commit, "--", REGISTRY],
+            &["ls-tree", "-r", "-z", "--full-tree", commit, "--", prefix],
             LISTING_LIMIT,
             None,
         )?;
@@ -105,19 +174,19 @@ impl GitRefReader {
             METADATA_LIMIT,
             Some(request.as_bytes()),
         )?;
-        let not_blob = || self.git.unavailable(format!("{path} is not a file"));
-        let mut fields = std::str::from_utf8(&info)
-            .map_err(|_| not_blob())?
-            .split_ascii_whitespace();
-        let (Some(actual), Some("blob"), Some(size), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            return Err(not_blob());
-        };
-        if actual != oid {
-            return Err(not_blob());
+        let size = self.blob_size(path, oid, &info)?;
+        let data = self
+            .git
+            .run(&["cat-file", "blob", oid], size.max(METADATA_LIMIT), None)?;
+        if data.len() != size {
+            return Err(self.unexpected_size(path));
         }
-        let size: u64 = size.parse().map_err(|_| not_blob())?;
+        Ok(data)
+    }
+
+    fn blob_size(&self, path: &str, oid: &str, header: &[u8]) -> Result<usize, AuthorityError> {
+        let not_blob = || self.git.unavailable(format!("{path} is not a file"));
+        let size = parse_blob_size(oid, header).ok_or_else(not_blob)?;
         if size > MAX_RECORD_BYTES as u64 {
             return Err(self
                 .path_error(
@@ -126,16 +195,12 @@ impl GitRefReader {
                 )
                 .into());
         }
-        let size = usize::try_from(size).map_err(|_| not_blob())?;
-        let data = self
-            .git
-            .run(&["cat-file", "blob", oid], size.max(METADATA_LIMIT), None)?;
-        if data.len() != size {
-            return Err(self
-                .git
-                .unavailable(format!("{path} has an unexpected blob size")));
-        }
-        Ok(data)
+        usize::try_from(size).map_err(|_| not_blob())
+    }
+
+    fn unexpected_size(&self, path: &str) -> AuthorityError {
+        self.git
+            .unavailable(format!("{path} has an unexpected blob size"))
     }
 }
 
@@ -144,10 +209,9 @@ impl RecordSource for GitRefReader {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, Self::Error> {
         let entry = self.regular_entry(path)?;
-        // The released line-delimited blob reader checks the mode but skips LF names.
         entry
-            .filter(|_| !path.contains('\n'))
-            .map(|entry| self.blob(path, &entry.oid))
+            .and_then(|entry| entry.readable_oid(path))
+            .map(|oid| self.blob(path, oid))
             .transpose()
     }
 
@@ -178,11 +242,34 @@ impl RecordSource for GitRefReader {
         }
         Ok(())
     }
+
+    fn read_history(
+        &self,
+        paths: &[String],
+        budget: &mut HistoryBudget,
+    ) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        self.history(paths, budget)
+    }
 }
 
 struct Entry {
     oid: String,
     regular: bool,
+}
+
+impl Entry {
+    fn readable_oid(&self, path: &str) -> Option<&str> {
+        // The released line-delimited blob reader checks the mode but skips LF names.
+        (!path.contains('\n')).then_some(&self.oid)
+    }
+}
+
+fn parse_blob_size(oid: &str, header: &[u8]) -> Option<u64> {
+    let mut fields = std::str::from_utf8(header).ok()?.split_ascii_whitespace();
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some(actual), Some("blob"), Some(size), None) if actual == oid => size.parse().ok(),
+        _ => None,
+    }
 }
 
 fn parse_listing(listing: &[u8]) -> Option<BTreeMap<Vec<u8>, Entry>> {

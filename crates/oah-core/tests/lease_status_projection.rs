@@ -20,6 +20,13 @@ const MIXED: &[(&str, &str)] = &[
         r#""\u0065xpires_at":"2026-01-01\uDFFF05:00:00.1234569-05:00""#,
     ),
 ];
+const LEGACY: [(&str, &str); 2] = [
+    ("clock-suffix", r#""expires_at":"2026-01-01T12:00:01xZ""#),
+    (
+        "offset-suffix",
+        r#""expires_at":"2026-01-01T10:00:01+00:00:01.123456\u0000ignored""#,
+    ),
+];
 
 fn fixture(records: &[(&str, &str)]) -> String {
     let records: Vec<_> = records
@@ -67,26 +74,28 @@ fn projects_the_stored_expiry_and_preserves_each_record() {
 }
 
 #[test]
-fn legacy_expiries_remain_valid_but_cannot_be_projected() {
-    for legacy in [
-        r#""expires_at":"2026-01-01T12:00:01xZ""#,
-        r#""expires_at":"2026-01-01T10:00:01+00:00:01.123456\u0000ignored""#,
-    ] {
-        let raw = fixture(&[MIXED[0], ("legacy", legacy), MIXED[1]]);
+fn projects_legacy_expiry_suffixes() {
+    let projected = LEGACY.map(|legacy| {
+        let raw = fixture(&[MIXED[0], legacy, MIXED[1]]);
         let document = read_lease_document(Some(raw.as_bytes())).unwrap();
         assert_eq!(document.records.len(), 3);
-        assert_eq!(
-            project_lease_status(&document, NOW.as_bytes()).unwrap_err(),
-            LeaseExpiryError::ExpiryTimestamp
-        );
-    }
+        project_lease_status(&document, NOW.as_bytes())
+            .map(|entries| entries.iter().map(|entry| entry.stale).collect::<Vec<_>>())
+    });
+    assert_eq!(
+        projected,
+        [Ok(vec![false, false, true]), Ok(vec![false, true, true])]
+    );
 }
 
 #[test]
-#[ignore = "requires CPython 3.14 and OAH_LEASE_STATUS_ORACLE pointing to the pinned Python worktree"]
+#[ignore = "requires CPython 3.14.4 and OAH_LEASE_STATUS_ORACLE pointing to the pinned Python worktree"]
 fn pinned_python_status_snapshots() {
     let root = std::env::var_os("OAH_LEASE_STATUS_ORACLE").expect("set the pinned Python worktree");
+    let interpreter =
+        std::env::var_os("OAH_LEASE_ORACLE_PYTHON").unwrap_or_else(|| "python3".into());
     let mixed = fixture(MIXED);
+    let legacy = fixture(&[MIXED[0], LEGACY[0], LEGACY[1], MIXED[1]]);
     let across_dates = fixture(&[
         (
             "p-equal",
@@ -95,8 +104,14 @@ fn pinned_python_status_snapshots() {
         ("n-active", r#""expires_at":"2026-01-01T10:00:00.123457Z""#),
         ("q-expired", r#""expires_at":"20251231T230000.123455-1100""#),
     ]);
-    let fixtures = [None, Some(EMPTY), Some(&mixed), Some(&across_dates)];
-    let output = Command::new("python3")
+    let fixtures = [
+        None,
+        Some(EMPTY),
+        Some(&mixed),
+        Some(&across_dates),
+        Some(&legacy),
+    ];
+    let output = Command::new(interpreter)
         .args(["-I", "-S", "-B", "-c", PYTHON_ORACLE])
         .arg(root)
         .args(["a02ace8a61a86562eced2d32a093739584f47150", NOW])
@@ -127,7 +142,7 @@ fn pinned_python_status_snapshots() {
 const PYTHON_ORACLE: &str = r#"
 import datetime, json, pathlib, subprocess, sys, tempfile
 
-assert sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14), sys.version
+assert sys.implementation.name == 'cpython' and sys.version_info == (3, 14, 4, 'final', 0), sys.version
 root = pathlib.Path(sys.argv[1]).resolve()
 git = ['git', '-C', str(root)]
 assert subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip() == sys.argv[2]
