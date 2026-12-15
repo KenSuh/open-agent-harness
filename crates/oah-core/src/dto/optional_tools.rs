@@ -27,7 +27,7 @@ pub enum JevInput {
     },
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevApprovalScope {
     Impact,

@@ -9,7 +9,7 @@ use crate::paths::Env;
 use crate::project_tools::{
     jev_auto,
     jev_device_keys::device_key_action,
-    jev_probe,
+    jev_probe, jev_project,
     runner::{ProjectTools, RunnerError},
 };
 use crate::tasks::{CancelToken, TaskKey};
@@ -58,19 +58,41 @@ fn root(ctx: &Ctx<'_>, project_id: &str) -> Result<PathBuf, Error> {
 pub fn project_jev_action(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<JevInput>,
-    runner: PathBuf,
+) -> Result<JevReply, Error> {
+    project_jev_action_with(ctx, request, || jev_project::device_available(ctx))
+}
+
+fn project_jev_action_with(
+    ctx: &Ctx<'_>,
+    request: WorkflowProjectReq<JevInput>,
+    device_available: impl FnOnce() -> bool,
 ) -> Result<JevReply, Error> {
     ctx.cancel.check()?;
     if request.input.device_only() {
         return Err(RunnerError::Request.into());
     }
-    let folder = root(ctx, &request.project_id)?;
-    let runner = ProjectTools::new(runner);
-    let result = runner.jev(ctx, &folder, &request.input)?;
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != request.project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let pin = held.pin?;
+    pin.verify_selection()?;
+    let result = jev_project::run(ctx, &held.root, &request.input, device_available)?;
+
+    let selected = lock(&ctx.session.project);
+    if !selected.held.as_ref().is_some_and(|current| {
+        current.stamp.selection == held.selection
+            && current.opened.id == request.project_id
+            && current.skill_root.is_ok()
+    }) {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    pin.verify_selection()?;
+    ctx.cancel.check()?;
     Ok(JevReply {
         project_id: request.project_id,
         action: request.input.action(),
-        result,
+        result: result.finish(),
     })
 }
 
@@ -234,3 +256,7 @@ fn wiki_index_native(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[path = "optional_tools/jev_project_tests.rs"]
+mod jev_project_tests;

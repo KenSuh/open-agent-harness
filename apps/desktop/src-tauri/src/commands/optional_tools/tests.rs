@@ -126,6 +126,98 @@ fn device_jev_auto_ipc_matches_the_public_preference_replies() {
     assert!(transport.requests().is_empty());
 }
 
+#[test]
+fn project_jev_consent_ipc_uses_only_the_selected_project_and_device_record() {
+    use oah_core::net::RecordingTransport;
+    use oah_core::tasks::{CancelToken, NoProgress};
+
+    let scratch = canonical_folder(&std::env::temp_dir()).unwrap();
+    let dir = Temp(scratch.join(format!("oah-jev-project-ipc-{}", std::process::id())));
+    let home = dir.0.join("home");
+    let root = dir.0.join("project");
+    let device = dir.0.join("device");
+    fs::create_dir(&dir.0).unwrap();
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&root).unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let env = Env::new(&dir.0)
+        .unwrap()
+        .with("HOME", &home)
+        .with("USERPROFILE", &home)
+        .with("OAH_HOME", &device)
+        .with("PATH", std::env::var_os("PATH").unwrap());
+    #[cfg(windows)]
+    let env = env.with("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    let session = Arc::new(app::Session::with_transport(env, transport.clone()));
+    let id = app::project_open(&session.ctx(&CancelToken::new(), &NoProgress), &root)
+        .unwrap()
+        .id;
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![project_jev_action])
+        .manage(Shell { session })
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let invoke = |input: Value| -> Value {
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: "project_jev_action".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: view.url().unwrap(),
+                body: InvokeBody::Json(json!({"req": {"project_id": id, "input": input}})),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .unwrap()
+        .deserialize()
+        .unwrap()
+    };
+    let destination = json!({"kind":"official", "url":"https://api.typesafe.ai/v1/systemone", "model":"jev-latest"});
+    let status = |consent, scopes| {
+        json!({"project_id":id, "action":"status", "ok":true,
+        "status":"ok", "consent":consent, "destination":destination, "scopes":scopes,
+        "auto_enabled":false, "active_scopes":[]})
+    };
+    assert_eq!(invoke(json!({"kind":"status"})), status("none", json!([])));
+    let preview = invoke(json!({"kind":"prepare"}));
+    assert_eq!(preview["status"], "ready");
+    assert_eq!(preview["destination"], destination);
+    assert_eq!(preview["scopes"][0]["scope"], "impact");
+    assert!(!device.exists());
+    let scopes = json!([{"scope":"impact", "state":"granted"}]);
+    assert_eq!(
+        invoke(json!({"kind":"enable", "token":preview["token"]})),
+        json!({
+            "project_id":id, "action":"enable", "ok":true, "status":"enabled", "scopes":scopes,
+        })
+    );
+    assert_eq!(invoke(json!({"kind":"status"})), status("enabled", scopes));
+    assert_eq!(
+        invoke(json!({"kind":"disable"})),
+        json!({
+            "project_id":id, "action":"disable", "ok":true, "status":"disabled",
+        })
+    );
+    assert_eq!(
+        invoke(json!({"kind":"status"})),
+        status("disabled", json!([]))
+    );
+    assert!(inventory(&root).is_empty());
+    assert!(inventory(&home).is_empty());
+    assert_eq!(
+        fs::read_dir(device.join("state/jev/projects"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(transport.requests().is_empty());
+}
+
 struct Temp(PathBuf);
 
 impl Drop for Temp {

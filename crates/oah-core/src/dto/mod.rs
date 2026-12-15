@@ -228,7 +228,8 @@ mod tests {
 }
 mod optional_tools;
 pub(crate) use optional_tools::{
-    JevDestination, JevDestinationKind, JevDeviceKey, JevKeySource, JevKeyState,
+    JevApprovalScope, JevBound, JevConsent, JevDestination, JevDestinationKind, JevDeviceKey,
+    JevKeySource, JevKeyState, JevScope, JevScopeState,
 };
 pub use optional_tools::{
     JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,

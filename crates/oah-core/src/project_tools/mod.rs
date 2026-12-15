@@ -17,6 +17,7 @@ mod impact_map_validate;
 pub(crate) mod jev_auto;
 pub mod jev_device_keys;
 pub mod jev_probe;
+pub(crate) mod jev_project;
 pub mod runner;
 pub mod wiki;
 pub mod wiki_actions;
