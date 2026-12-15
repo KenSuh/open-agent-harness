@@ -12,6 +12,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
+mod build;
+pub use build::{BuiltAcceptance, BuiltRevision, DesignChange, SaveRevision};
+
 const PROJECT: &str = "oah-design-project";
 const POINTER: &str = "oah-design";
 const REVISION: &str = "oah-design-revision";
@@ -115,7 +118,7 @@ impl ProjectRecord {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Current {
     pub digest: String,
     pub manifest: String,
@@ -123,7 +126,7 @@ pub struct Current {
     pub revision: BigUint,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Accepted {
     pub digest: String,
     pub record: String,
@@ -133,7 +136,7 @@ pub struct Accepted {
     pub sequence: BigUint,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pointer {
     pub accepted: Option<Accepted>,
     pub created_at: String,
@@ -326,18 +329,24 @@ impl RevisionInfo {
         {
             return Err(fields.error("parent revision is not lower than the revision"));
         }
-        let content = Content {
-            design: &info.design,
-            parts: &info.parts,
-            project: &info.project,
-            title: &info.title,
-            uid: &info.uid,
-        };
-        if info.digest != digest(path, &content)? {
+        if info.digest != info.content_digest(path)? {
             return Err(fields.error("digest does not match its uid, IDs, title and part digests"));
         }
         info.manifest = digest(path, &info)?;
         Ok(info)
+    }
+
+    fn content_digest(&self, path: &str) -> Result<String, DesignError> {
+        digest(
+            path,
+            &Content {
+                design: &self.design,
+                parts: &self.parts,
+                project: &self.project,
+                title: &self.title,
+                uid: &self.uid,
+            },
+        )
     }
 }
 
