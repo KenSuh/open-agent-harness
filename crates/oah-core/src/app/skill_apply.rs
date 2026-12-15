@@ -7,7 +7,7 @@ use crate::dto::{
 use crate::error::{Error, ProjectSkillError, UserSkillError};
 use crate::fsx::skill_publish::{
     Acquisition, Engine, ProjectRoot, PublishError, PublishStatus, ReviewBinding, SkillLeaf,
-    UserRoot,
+    UpdatePreview, UserRoot,
 };
 use crate::paths;
 use crate::review::delivery::{
@@ -101,50 +101,10 @@ pub fn apply_project_skill(
         )
     };
 
-    let config = ProjectConfig::read(&project.config_file())?;
-    let allow = license_allow(&config.effective().skills.license_allow);
-    let store = Store::new(&paths::user_state_dir(ctx.env)?);
-    let payload = authorize(
-        &store,
-        &allow,
-        agent_id(req.engine),
-        ReviewApproval {
-            review_id: &req.review_id,
-            acknowledge_warnings: req.acknowledge_warnings,
-        },
-    )
-    .map_err(|error| {
-        delivery_refusal(
-            error,
-            &store,
-            &req.review_id,
-            &allow,
-            ProjectSkillError::LicensePolicy,
-        )
-    })?;
+    let (payload, previous) = project_review(ctx, &project, req)?;
     let leaf = SkillLeaf::new(payload.name())?;
-    let binding = ReviewBinding {
-        repo: payload.source().repo().to_owned(),
-        path: payload.source().path().to_owned(),
-        review_id: payload.review().id.clone(),
-        snapshot_id: payload.snapshot().id.clone(),
-    };
-
-    let previous = req
-        .expected_review_id
-        .as_deref()
-        .map(|id| stored_binding(&store, id, payload.name()))
-        .transpose()?;
-    if previous
-        .as_ref()
-        .is_some_and(|previous| previous.repo != binding.repo || previous.path != binding.path)
-    {
-        return Err(PublishError::SourceMismatch.into());
-    }
-    let files = payload
-        .files()
-        .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
-        .collect();
+    let binding = binding_of(&payload);
+    let files = files_of(&payload);
 
     let slot = lock(&ctx.session.project);
     if !slot.held.as_ref().is_some_and(|held| {
@@ -194,6 +154,82 @@ pub fn apply_project_skill(
     Ok(ApplyProjectSkillDto { status, review_id })
 }
 
+fn project_review(
+    ctx: &Ctx<'_>,
+    project: &paths::Project,
+    req: &ApplyProjectSkillReq,
+) -> Result<(ReviewedSkillPayload, Option<ReviewBinding>), Error> {
+    let config = ProjectConfig::read(&project.config_file())?;
+    let allow = license_allow(&config.effective().skills.license_allow);
+    let store = Store::new(&paths::user_state_dir(ctx.env)?);
+    let payload = authorize(
+        &store,
+        &allow,
+        agent_id(req.engine),
+        ReviewApproval {
+            review_id: &req.review_id,
+            acknowledge_warnings: req.acknowledge_warnings,
+        },
+    )
+    .map_err(|error| {
+        delivery_refusal(
+            error,
+            &store,
+            &req.review_id,
+            &allow,
+            ProjectSkillError::LicensePolicy,
+        )
+    })?;
+    let previous = req
+        .expected_review_id
+        .as_deref()
+        .map(|id| stored_binding(&store, id, payload.name()))
+        .transpose()?;
+    if previous.as_ref().is_some_and(|previous| {
+        previous.repo != payload.source().repo() || previous.path != payload.source().path()
+    }) {
+        return Err(PublishError::SourceMismatch.into());
+    }
+    Ok((payload, previous))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectSkillUpdateTarget {
+    pub path: String,
+    selection: u64,
+    preview: UpdatePreview,
+}
+
+pub fn project_skill_update_target(
+    ctx: &Ctx<'_>,
+    req: &ApplyProjectSkillReq,
+) -> Result<ProjectSkillUpdateTarget, Error> {
+    ctx.cancel.check()?;
+    let slot = lock(&ctx.session.project);
+    let held = slot.held.as_ref().ok_or(ProjectSkillError::NoProject)?;
+    if held.opened.id != req.project {
+        return Err(ProjectSkillError::ProjectChanged.into());
+    }
+    let root = held.skill_root.as_ref().map_err(Clone::clone)?;
+    let project = &held.opened.project;
+    let (payload, previous) = project_review(ctx, project, req)?;
+    let previous = previous.ok_or(PublishError::StaleRevision)?;
+    let leaf = SkillLeaf::new(payload.name())?;
+    let files = files_of(&payload);
+    let preview =
+        root.preview_update(req.engine, &leaf, &previous, &binding_of(&payload), &files)?;
+    let folder = project
+        .root
+        .join(engine_folder(req.engine))
+        .join("skills")
+        .join(payload.name());
+    Ok(ProjectSkillUpdateTarget {
+        path: display_path(ctx.env, &folder),
+        selection: held.stamp.selection,
+        preview,
+    })
+}
+
 /// The folder under a root that holds an engine's native `skills` folder: Claude Code reads `.claude/skills` and
 /// Codex reads `.agents/skills`, in the home folder and in a project.
 fn engine_folder(engine: Engine) -> &'static str {
@@ -212,6 +248,63 @@ fn binding_of(payload: &ReviewedSkillPayload) -> ReviewBinding {
     }
 }
 
+fn files_of(payload: &ReviewedSkillPayload) -> BTreeMap<String, Vec<u8>> {
+    payload
+        .files()
+        .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+        .collect()
+}
+
+/// Keeps the original home selection, request and receipt across the confirmation prompt.
+pub struct UserSkillUpdateTarget<'a> {
+    pub path: String,
+    ctx: Ctx<'a>,
+    req: &'a ApplyUserSkillReq,
+    root: UserRoot,
+    preview: UpdatePreview,
+}
+
+pub fn user_skill_update_target<'a>(
+    ctx: &Ctx<'a>,
+    req: &'a ApplyUserSkillReq,
+) -> Result<UserSkillUpdateTarget<'a>, Error> {
+    ctx.cancel.check()?;
+    let home = paths::user_home(ctx.env).map_err(|_| UserSkillError::HomeUnverified)?;
+    let root = UserRoot::open(&home).map_err(UserSkillError::from)?;
+    let (payload, previous) = user_review(ctx, req)?;
+    let previous = previous.ok_or_else(|| UserSkillError::from(PublishError::StaleRevision))?;
+    let leaf = SkillLeaf::new(payload.name()).map_err(UserSkillError::from)?;
+    let preview = root
+        .preview_update(
+            req.engine,
+            &leaf,
+            &previous,
+            &binding_of(&payload),
+            &files_of(&payload),
+        )
+        .map_err(UserSkillError::from)?;
+    let folder = home
+        .join(engine_folder(req.engine))
+        .join("skills")
+        .join(payload.name());
+    Ok(UserSkillUpdateTarget {
+        path: display_path(ctx.env, &folder),
+        ctx: *ctx,
+        req,
+        root,
+        preview,
+    })
+}
+
+impl UserSkillUpdateTarget<'_> {
+    /// Reauthorize the review and recheck the preview through the same home after consent.
+    pub fn apply(self) -> Result<ApplyProjectSkillDto, Error> {
+        self.ctx.cancel.check()?;
+        self.root.verify_selection().map_err(UserSkillError::from)?;
+        apply_user_skill_at(&self.ctx, self.req, &self.root, Some(&self.preview))
+    }
+}
+
 /// Applies one confirmed, locally stored review to the chosen engine's user-level skill folder in the session
 /// home, with no project: `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex. The review is judged
 /// again under the default license policy, its verified bytes are published with the project install's
@@ -223,6 +316,13 @@ pub fn apply_user_skill(
     ctx.cancel.check()?;
     let home = paths::user_home(ctx.env).map_err(|_| UserSkillError::HomeUnverified)?;
     let root = UserRoot::open(&home).map_err(UserSkillError::from)?;
+    apply_user_skill_at(ctx, req, &root, None)
+}
+
+fn user_review(
+    ctx: &Ctx<'_>,
+    req: &ApplyUserSkillReq,
+) -> Result<(ReviewedSkillPayload, Option<ReviewBinding>), Error> {
     let allow = license_allow(&[]);
     let store = Store::new(&paths::user_state_dir(ctx.env)?);
     let payload = authorize(
@@ -243,23 +343,29 @@ pub fn apply_user_skill(
             UserSkillError::LicensePolicy,
         )
     })?;
-    let leaf = SkillLeaf::new(payload.name()).map_err(UserSkillError::from)?;
-    let binding = binding_of(&payload);
     let previous = req
         .expected_review_id
         .as_deref()
         .map(|id| stored_binding(&store, id, payload.name()))
         .transpose()?;
-    if previous
-        .as_ref()
-        .is_some_and(|previous| previous.repo != binding.repo || previous.path != binding.path)
-    {
+    if previous.as_ref().is_some_and(|previous| {
+        previous.repo != payload.source().repo() || previous.path != payload.source().path()
+    }) {
         return Err(UserSkillError::from(PublishError::SourceMismatch).into());
     }
-    let files: BTreeMap<String, Vec<u8>> = payload
-        .files()
-        .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
-        .collect();
+    Ok((payload, previous))
+}
+
+fn apply_user_skill_at(
+    ctx: &Ctx<'_>,
+    req: &ApplyUserSkillReq,
+    root: &UserRoot,
+    confirmed: Option<&UpdatePreview>,
+) -> Result<ApplyProjectSkillDto, Error> {
+    let (payload, previous) = user_review(ctx, req)?;
+    let leaf = SkillLeaf::new(payload.name()).map_err(UserSkillError::from)?;
+    let binding = binding_of(&payload);
+    let files = files_of(&payload);
 
     ctx.cancel.check()?;
     match &previous {
@@ -286,12 +392,13 @@ pub fn apply_user_skill(
         },
     }
     let status = root
-        .apply(
+        .apply_with_preview(
             req.engine,
             &leaf,
             &binding,
             &files,
             req.expected_review_id.as_deref(),
+            confirmed,
         )
         .map_err(UserSkillError::from)?;
     let (status, review_id) = match status {

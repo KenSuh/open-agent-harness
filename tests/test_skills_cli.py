@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from unittest import mock
 
 from oah import skills_cli
+from oah.cli import main
 from oah.engines.proc import RunResult
 from oah.lease import Store
 from oah.lockfile import LockTimeout, StateLock
@@ -266,6 +267,59 @@ class ListInstallTest(CliFixture):
 
 
 class UpdateCommandTest(CliFixture):
+    def test_update_check_compares_toolkit_pins_without_writing(self):
+        def snapshot():
+            return {path: path.read_bytes() if path.is_file() else None
+                    for root in (self.project, self.home, self.state, self.kit)
+                    for path in (root, *root.rglob("*")) if path.exists()}
+
+        def check(*where):
+            before = snapshot()
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["skills", "update", "--check", *where])
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(err.getvalue(), "")
+            return code, out.getvalue()
+
+        for level, root in (("project", self.project), ("global", self.home)):
+            local = root / ".claude" / "skills" / "hand-made" / "SKILL.md"
+            local.parent.mkdir(parents=True)
+            local.write_text("Hand-made skill\n", encoding="utf-8")
+            self.assertEqual(check(f"--{level}"), (
+                0, f"OAH_SKILLS_NOTHING_TO_UPDATE no oah-installed skills at {level} level; "
+                   "oah skills install adds some\n",
+            ))
+
+        for scope in ("--project", "--global"):
+            self.assertEqual(self.oah("install", "demo", "--target", "claude", scope, "--yes")[0], 0)
+        places = (((), cache_dir(self.state) / "demo"),
+                  (("--project",), self.project / ".claude" / "skills" / "demo"),
+                  (("--global",), self.home / ".claude" / "skills" / "demo"))
+        old = self.commit[:12]
+        for scope, path in places:
+            initial = "available  " if not scope else "current    "
+            code, out = check(*scope)
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith(f"{initial} demo {old} -> {old} at {path}"), out)
+
+        new = commit(self.upstream, {"skills/demo/ref.md": "new reference\n"})[:12]
+        for scope, path in places:
+            code, out = check(*scope)
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out.startswith(f"available   demo {old} -> {new} at {path}"), out)
+
+        hidden = self.upstream.with_name("unavailable")
+        self.upstream.rename(hidden)
+        try:
+            for scope, path in places:
+                code, out = check(*scope)
+                self.assertEqual(code, 69, out)
+                self.assertTrue(out.startswith(f"failed      demo {old} -> - at {path}\n"), out)
+                self.assertIn("OAH_SKILLS_FETCH_FAILED", out)
+        finally:
+            hidden.rename(self.upstream)
+
     def test_worker_project_update_preserves_skills_and_dispatcher_lease(self):
         self.assertEqual(self.oah("install", "demo")[0], 0)
         commit(self.upstream, {"skills/demo/ref.md": "updated reference\n"})

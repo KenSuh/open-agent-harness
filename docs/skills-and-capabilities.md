@@ -403,6 +403,16 @@ folder or its `SKILL.md`. Review the default branch and confirm the repository, 
 A project copy in `.claude/skills` or `.agents/skills` that matches the reviewed files can use **Check for update**.
 Other standalone copies can keep the reviewed source as a reference.
 
+In the native CLI, run `oah skills list` and pass the exact location of an OAH-managed copy to
+`oah skills check-update LOCATION`. Quote the location if it contains spaces or starts with `~`.
+The check reviews the receipt's GitHub folder at the default branch's current commit. It uses the current
+project license list for a project copy and OAH's default list for a user copy. `--json` includes both commits,
+the license and the review gate. The check is read-only,
+including the review store. Use Desktop to review and confirm an update you want to apply.
+
+The Python source CLI's `oah skills update --check` checks the toolkit cache and reports MCP template notices.
+With `--project` or `--global`, it checks copies installed from the toolkit catalog in that scope.
+
 Choose **Remove…** to see the folder and the agents it serves. **Remove for all agents** moves the shared
 folder to the recovery path shown in Installed. Copies at other paths are managed from their own rows.
 

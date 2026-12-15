@@ -183,8 +183,12 @@ impl Acquisition {
         self.visit(root, Visit::Verify)
     }
 
+    pub(super) fn verify_remaining(&self, root: &Dir) -> Result<()> {
+        self.visit(root, Visit::VerifyRemaining)
+    }
+
     pub(super) fn prune(&self, root: &Dir) -> Result<()> {
-        self.visit(root, Visit::VerifyRemaining)?;
+        self.verify_remaining(root)?;
         self.visit(root, Visit::RemoveRemaining)
     }
 

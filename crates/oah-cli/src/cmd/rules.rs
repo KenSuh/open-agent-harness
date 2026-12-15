@@ -3,9 +3,11 @@ use super::refuse;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
 use oah_core::app::{self, Session};
-use oah_core::dto::{AgentsProbeReq, Empty, RulesStateDto, RulesSyncDto, RulesSyncReq};
+use oah_core::dto::{AgentsProbeReq, RulesStateDto, RulesSyncDto, RulesSyncReq};
 use oah_core::paths::Env;
+use oah_core::rules::{LANGS, Lang};
 use oah_core::tasks::{CancelToken, NoProgress};
+use oah_core::workflow::{rules_check_with_lang, rules_sync_with_lang};
 use serde::Serialize;
 use std::process::ExitCode;
 
@@ -16,6 +18,10 @@ fn json_flag() -> Arg {
         .help("Print the result as JSON")
 }
 
+fn lang_flag() -> Arg {
+    Arg::new("lang").long("lang").value_parser(LANGS)
+}
+
 pub fn command() -> Command {
     Command::new("rules")
         .about("Check or restore the OAH block in AGENTS.md and the thin rule files")
@@ -24,13 +30,19 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("check")
                 .about(
-                    "Report drift without writing anything; exit 1 when a sync would change a file",
+                    "Report drift without writing anything; exit 1 when the checked rules differ",
                 )
+                .arg(lang_flag().help(
+                    "Check against this block language (default: the block's current language, else en)",
+                ))
                 .arg(json_flag()),
         )
         .subcommand(
             Command::new("sync")
                 .about("Write the OAH block and thin rule files from .oah/config.toml")
+                .arg(lang_flag().help(
+                    "Write this block language (default: the block's current language, else en)",
+                ))
                 .arg(
                     Arg::new("approve-upgrade")
                         .long("approve-upgrade")
@@ -57,8 +69,9 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     if let Err(error) = open(&ctx) {
         return refuse(session.env(), &error, json);
     }
+    let lang = matches.get_one::<String>("lang").map(String::as_str);
     if verb == "check" {
-        match app::rules_check(&ctx, Empty {}) {
+        match rules_check_with_lang(&ctx, lang) {
             Ok(state) => {
                 emit(&state, json, || print_state(&state));
                 exit(state.synced)
@@ -69,7 +82,8 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         let req = RulesSyncReq {
             approve_upgrade: matches.get_one::<String>("approve-upgrade").cloned(),
         };
-        match app::rules_sync(&ctx, req) {
+        let lang = lang.map(|value| Lang::parse(value).expect("clap validates --lang"));
+        match rules_sync_with_lang(&ctx, req, lang) {
             Ok(result) => {
                 emit(&result, json, || print_sync(&result));
                 exit(result.synced)

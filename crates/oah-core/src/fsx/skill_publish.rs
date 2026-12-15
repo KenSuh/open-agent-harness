@@ -38,6 +38,11 @@ mod os;
 mod tests;
 #[cfg(any(target_os = "macos", windows))]
 mod transaction;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use transaction::UpdatePreview;
+#[cfg(not(any(target_os = "macos", windows)))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdatePreview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -245,6 +250,27 @@ impl ProjectRoot {
         self.with_project(|dir| transaction::occupied(dir, engine, leaf))
     }
 
+    pub(crate) fn preview_update(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        previous: &ReviewBinding,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
+        self.with_project(|dir| {
+            transaction::preview_update(
+                dir,
+                transaction::PreviewScope::Project,
+                engine,
+                leaf,
+                previous,
+                binding,
+                files,
+            )
+        })
+    }
+
     /// With no expected revision, installs into a vacant location or verifies an exact duplicate.
     /// An update requires the previously installed review ID and the same source. Identical files keep
     /// the existing acquisition and review ID. A retry after publication may supply the original expected revision.
@@ -262,9 +288,12 @@ impl ProjectRoot {
                 &transaction::PROJECT_STATE,
                 engine,
                 leaf,
-                binding,
-                files,
-                expected_review_id,
+                transaction::Request {
+                    binding,
+                    files,
+                    expected: expected_review_id,
+                },
+                None,
             )
         })
     }
@@ -305,6 +334,31 @@ impl UserRoot {
         operation(&self.home.pin()?)
     }
 
+    pub(crate) fn verify_selection(&self) -> Result<(), PublishError> {
+        self.with_home(|_| Ok(()))
+    }
+
+    pub(crate) fn preview_update(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        previous: &ReviewBinding,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
+        self.with_home(|dir| {
+            transaction::preview_update(
+                dir,
+                transaction::PreviewScope::User,
+                engine,
+                leaf,
+                previous,
+                binding,
+                files,
+            )
+        })
+    }
+
     pub(crate) fn starter_status(
         &self,
         engine: Engine,
@@ -336,6 +390,33 @@ impl UserRoot {
         self.with_home(|dir| transaction::occupied(dir, engine, leaf))
     }
 
+    pub(crate) fn apply_with_preview(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+        expected_review_id: Option<&str>,
+        confirmed: Option<&UpdatePreview>,
+    ) -> Result<PublishStatus, PublishError> {
+        self.with_home(|dir| {
+            transaction::apply(
+                dir,
+                &transaction::USER_STATE,
+                engine,
+                leaf,
+                transaction::Request {
+                    binding,
+                    files,
+                    expected: expected_review_id,
+                },
+                confirmed,
+            )
+        })
+    }
+}
+
+impl UserRoot {
     /// As [`ProjectRoot::apply`], in the engine's user-level skill folder.
     pub fn apply(
         &self,
@@ -345,23 +426,26 @@ impl UserRoot {
         files: &BTreeMap<String, Vec<u8>>,
         expected_review_id: Option<&str>,
     ) -> Result<PublishStatus, PublishError> {
-        self.with_home(|dir| {
-            transaction::apply(
-                dir,
-                &transaction::USER_STATE,
-                engine,
-                leaf,
-                binding,
-                files,
-                expected_review_id,
-            )
-        })
+        self.apply_with_preview(engine, leaf, binding, files, expected_review_id, None)
     }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 impl UserRoot {
     pub fn open(_: &Path) -> Result<Self, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn verify_selection(&self) -> Result<(), PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_update(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub(crate) fn starter_status(
@@ -385,13 +469,14 @@ impl UserRoot {
     pub fn occupied(&self, _: Engine, _: &SkillLeaf) -> Result<bool, PublishError> {
         Err(PublishError::Unsupported)
     }
-    pub fn apply(
+    pub(crate) fn apply_with_preview(
         &self,
         _: Engine,
         _: &SkillLeaf,
         _: &ReviewBinding,
         _: &BTreeMap<String, Vec<u8>>,
         _: Option<&str>,
+        _: Option<&UpdatePreview>,
     ) -> Result<PublishStatus, PublishError> {
         Err(PublishError::Unsupported)
     }
@@ -409,6 +494,16 @@ impl ProjectRoot {
         Err(PublishError::Unsupported)
     }
     pub fn installed(&self, _: Engine, _: &SkillLeaf) -> Result<Option<Acquisition>, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_update(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub fn apply(

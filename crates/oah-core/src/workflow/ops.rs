@@ -26,7 +26,7 @@ use crate::plan::ItemStatus;
 use crate::rules::body::{AlwaysSkill, agent_name};
 use crate::rules::input::{ExpectedEntry, InspectedEntry, inspect_project_entry};
 use crate::rules::sync::{plan_team_sync, read_block};
-use crate::rules::{RulesSnapshot, SyncInput, SyncResult, apply_sync, plan_sync};
+use crate::rules::{Lang, RulesSnapshot, SyncInput, SyncResult, apply_sync, plan_sync};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -184,11 +184,15 @@ fn always_skills() -> Vec<AlwaysSkill> {
     Vec::new()
 }
 
-fn sync_input<'a>(config: &'a ProjectConfig, always: &'a [AlwaysSkill]) -> SyncInput<'a> {
+fn sync_input<'a>(
+    config: &'a ProjectConfig,
+    always: &'a [AlwaysSkill],
+    lang: Option<&'a str>,
+) -> SyncInput<'a> {
     SyncInput {
         config,
         always,
-        lang: None,
+        lang,
     }
 }
 
@@ -197,6 +201,7 @@ fn rules_state(
     root: &Path,
     config: &ProjectConfig,
     agents: &[AgentStatusDto],
+    lang: Option<&str>,
 ) -> RulesStateDto {
     let refused = |error: Error| RulesStateDto {
         synced: false,
@@ -209,7 +214,8 @@ fn rules_state(
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error.into()),
     };
-    match plan_sync(&snapshot, &sync_input(config, &always)) {
+    let input = sync_input(config, &always, lang);
+    match plan_sync(&snapshot, &input) {
         Ok(plan) => {
             let drift: Vec<DriftDto> = plan
                 .drift()
@@ -385,7 +391,7 @@ fn view_from_config(
             .iter()
             .map(|preset| preset.to_dto(effective, agents))
             .collect(),
-        rules: rules_state(env, root, config, agents),
+        rules: rules_state(env, root, config, agents, None),
         config_format: match config.format() {
             Format::Missing => ConfigFormatDto::Missing,
             Format::Legacy => ConfigFormatDto::Legacy,
@@ -412,6 +418,7 @@ fn sync_rules(
     config: &ProjectConfig,
     agents: &[AgentStatusDto],
     refresh_workflow: bool,
+    lang: Option<Lang>,
 ) -> SyncResult {
     let (always, detected) = (always_skills(), installed(agents));
     let snapshot = match RulesSnapshot::read(root, &detected) {
@@ -428,7 +435,10 @@ fn sync_rules(
     } else {
         plan_sync
     };
-    let plan = match planner(&snapshot, &sync_input(config, &always)) {
+    let plan = match planner(
+        &snapshot,
+        &sync_input(config, &always, lang.map(Lang::as_str)),
+    ) {
         Ok(plan) => plan,
         Err(error) => {
             return SyncResult {
@@ -542,7 +552,7 @@ pub fn set_stages(
         ConfigPathPhase::BeforeWrite
     };
     let after = read_config_source(root, post_save_phase)?;
-    let result = sync_rules(ctx, root, &after, agents, true);
+    let result = sync_rules(ctx, root, &after, agents, true, None);
     let mut workflow = view_from_config(ctx.env, root, &after, agents);
     let sync_error = result.error.as_ref().map(|error| error.to_dto(ctx.env));
     if let Some(error) = &sync_error {
@@ -580,8 +590,17 @@ pub fn rules_check_at(
     root: &Path,
     agents: &[AgentStatusDto],
 ) -> Result<RulesStateDto, Error> {
+    rules_check_at_with_lang(env, root, agents, None)
+}
+
+fn rules_check_at_with_lang(
+    env: &Env,
+    root: &Path,
+    agents: &[AgentStatusDto],
+    lang: Option<&str>,
+) -> Result<RulesStateDto, Error> {
     let config = ProjectConfig::read(&config_path(root))?;
-    Ok(rules_state(env, root, &config, agents))
+    Ok(rules_state(env, root, &config, agents, lang))
 }
 
 fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<bool, Error> {
@@ -612,6 +631,15 @@ fn upgrade_for_sync(ctx: &Ctx<'_>, root: &Path, approved_hash: &str) -> Result<b
 /// `rules_sync` for the project at `root`. An approved config upgrade precedes rule writes. A stop after a
 /// successful write is reported in the result with `synced: false`.
 pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
+    rules_sync_at_with_lang(ctx, root, req, None)
+}
+
+fn rules_sync_at_with_lang(
+    ctx: &Ctx<'_>,
+    root: &Path,
+    req: RulesSyncReq,
+    lang: Option<Lang>,
+) -> Result<RulesSyncDto, Error> {
     let agents = agents_list(ctx, Empty {})?;
     let upgraded = match req.approve_upgrade.as_deref() {
         Some(hash) => upgrade_for_sync(ctx, root, hash)?,
@@ -626,7 +654,7 @@ pub fn rules_sync_at(ctx: &Ctx<'_>, root: &Path, req: RulesSyncReq) -> Result<Ru
         (Ok(ProjectConfig::read(&config_path(root))?), None)
     };
     let mut result = match config {
-        Ok(config) => sync_rules(ctx, root, &config, &agents, false),
+        Ok(config) => sync_rules(ctx, root, &config, &agents, false, lang),
         Err(error) => SyncResult {
             error: Some(error),
             ..SyncResult::default()
@@ -742,15 +770,27 @@ pub fn preset_apply(
 
 /// `rules_check` on the open project.
 pub fn rules_check(ctx: &Ctx<'_>, _req: Empty) -> Result<RulesStateDto, Error> {
+    rules_check_with_lang(ctx, None)
+}
+
+pub fn rules_check_with_lang(ctx: &Ctx<'_>, lang: Option<&str>) -> Result<RulesStateDto, Error> {
     let root = open_root(ctx, None)?;
     let agents = agents_list(ctx, Empty {})?;
-    rules_check_at(ctx.env, &root, &agents)
+    rules_check_at_with_lang(ctx.env, &root, &agents, lang)
 }
 
 /// `rules_sync` on the open project.
 pub fn rules_sync(ctx: &Ctx<'_>, req: RulesSyncReq) -> Result<RulesSyncDto, Error> {
+    rules_sync_with_lang(ctx, req, None)
+}
+
+pub fn rules_sync_with_lang(
+    ctx: &Ctx<'_>,
+    req: RulesSyncReq,
+    lang: Option<Lang>,
+) -> Result<RulesSyncDto, Error> {
     let root = open_root(ctx, None)?;
-    rules_sync_at(ctx, &root, req)
+    rules_sync_at_with_lang(ctx, &root, req, lang)
 }
 
 pub fn rules_sync_for_project(

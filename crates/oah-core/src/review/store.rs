@@ -476,7 +476,7 @@ fn refuse_collision(
 }
 
 /// Equal apart from `id` and `checked_at` (v0.4.0's `unchanged` comparison).
-fn same_review(stored: &ReviewedSkillV1, record: &ReviewedSkillV1) -> bool {
+pub(crate) fn same_review(stored: &ReviewedSkillV1, record: &ReviewedSkillV1) -> bool {
     let blank = |record: &ReviewedSkillV1| ReviewedSkillV1 {
         id: String::new(),
         checked_at: String::new(),
@@ -497,6 +497,16 @@ impl Prepared {
     /// The record the review produced.
     pub fn record(&self) -> &ReviewedSkillV1 {
         &self.record
+    }
+
+    pub(crate) fn decision(&self, agents: &[AgentId]) -> GateDecision {
+        gate(
+            &self.record,
+            &GatePolicy {
+                agents: agents.to_vec(),
+                license_allow: self.allow.clone(),
+            },
+        )
     }
 }
 
