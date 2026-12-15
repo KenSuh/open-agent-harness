@@ -18,11 +18,14 @@ mod edit;
 mod evaluate;
 mod semantic;
 
+mod advisory;
+
+pub use advisory::advise_stage;
 pub use catalog::WantedQuery;
 pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
 pub use evaluate::{
     Confirmation, CoverageReport, ReportedNeed, SeedView, SkillView, StageAdvice, StageAdvisor,
-    StageChoice, StageView, choose_stage, evaluate, required_checks,
+    StageChoice, StageView, choose_stage, evaluate, required_checks, try_choose_stage,
 };
 pub use semantic::materials_projection;
 pub use semantic::{
@@ -34,6 +37,14 @@ pub const CATALOG: &str = "oah-design-stages/v1";
 pub const MAX_BYTES: usize = 256 * 1024;
 pub const INVALID_CODE: &str = "OAH_COVERAGE_INVALID";
 pub const EDITED_CODE: &str = "OAH_COVERAGE_EDITED";
+pub const INCOMPLETE_CODE: &str = "OAH_COVERAGE_INCOMPLETE";
+
+pub fn validate_design_ids(
+    project: &str,
+    design: &str,
+) -> Result<(), crate::design_records::DesignReadError> {
+    crate::design_records::validate_ids(project, design)
+}
 
 const FENCE: &str = "```oah-coverage";
 const MAX_NEEDS: usize = 64;
@@ -220,6 +231,16 @@ fn invalid(detail: impl Into<String>) -> CoverageError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageRecord(Value);
+
+impl CoverageRecord {
+    pub fn set_language(&mut self, lang: &str) -> Result<(), CoverageError> {
+        if !matches!(lang, "en" | "ko") {
+            return Err(invalid("coverage language is en or ko"));
+        }
+        self.0["lang"] = Value::String(lang.into());
+        Ok(())
+    }
+}
 
 fn keys<'a>(
     value: &'a Value,

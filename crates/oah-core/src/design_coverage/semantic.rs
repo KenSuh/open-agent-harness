@@ -1,16 +1,20 @@
 mod materials;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value, json, value::RawValue};
 
 use super::catalog::{condition, reach_into, require_stage, tech_labels};
 use super::{CATALOG, CoverageError, CoverageRecord, PART, STAGES, array, string};
+use crate::design_sources::evidence_snapshot;
 use crate::intent::normalize_newlines;
 use crate::review::ReviewedSkillV1;
+use crate::review::Store;
 use crate::review::json::{canonical, sha256_hex};
 use crate::review::license::EligibilityStatus;
+use crate::review::record::ReviewStatus;
 
 pub use materials::materials_projection;
 
@@ -18,6 +22,51 @@ pub use materials::materials_projection;
 pub struct Evidence {
     pub reviews: BTreeMap<String, ReviewedSkillV1>,
     pub sources: BTreeMap<String, Map<String, Value>>,
+}
+
+impl Evidence {
+    pub fn read(
+        cwd: &Path,
+        state: &Path,
+        record: &CoverageRecord,
+        edit: Option<&super::CoverageEditV1>,
+    ) -> Self {
+        let mut reviews = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        for stage in array(&record.0["stages"]) {
+            reviews.extend(
+                array(&stage["skills"])
+                    .iter()
+                    .filter_map(|link| link["review"].as_str()),
+            );
+            for gap in array(&stage["gaps"]) {
+                sources.extend(array(&gap["source_refs"]).iter().filter_map(Value::as_str));
+            }
+        }
+        if let Some(edit) = edit {
+            edit.evidence_refs(&mut reviews, &mut sources);
+        }
+        let skills = state.join("skills");
+        let store = Store::new(&skills);
+        reviews.extend(sources.iter().copied());
+        Self {
+            reviews: reviews
+                .into_iter()
+                .filter_map(|id| {
+                    let review = store.clone_review(id).ok()??;
+                    (review.status == ReviewStatus::Reviewed).then(|| (id.to_owned(), review))
+                })
+                .collect(),
+            sources: sources
+                .into_iter()
+                .filter_map(|id| {
+                    evidence_snapshot(cwd, state, id)
+                        .or_else(|| evidence_snapshot(cwd, &skills, id))
+                        .map(|snapshot| (id.to_owned(), snapshot))
+                })
+                .collect(),
+        }
+    }
 }
 
 fn semantic_digest(value: &Value) -> String {
