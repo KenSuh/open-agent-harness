@@ -11,9 +11,9 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_NAME_OPENED,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_NAME_OPENED, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetDriveTypeW,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
 };
 
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -90,13 +90,23 @@ pub(crate) fn open_child(
     open_entry(parent, name, access, share, OpenMode::Existing)
 }
 
-pub(crate) fn open_or_create_file(
+/// Opens an existing file or creates a new one with `descriptor`. The open never
+/// replaces the entry and Windows applies the descriptor only on creation.
+///
+/// # Safety
+/// `descriptor` must point to a valid security descriptor that lives through the call.
+pub(crate) unsafe fn open_or_create_file(
     parent: &File,
     name: &OsStr,
-    access: u32,
-    share: u32,
+    descriptor: *const c_void,
 ) -> Result<File, ChildOpenError> {
-    open_entry(parent, name, access, share, OpenMode::File)
+    open_entry(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        OpenMode::File(descriptor),
+    )
 }
 
 /// Creates one new directory without following a reparse point or replacing an entry.
@@ -119,7 +129,7 @@ pub(crate) unsafe fn create_directory(
 
 enum OpenMode {
     Existing,
-    File,
+    File(*const c_void),
     Directory(*const c_void),
 }
 
@@ -149,9 +159,9 @@ fn open_entry(
     };
     let (creation, descriptor) = match mode {
         OpenMode::Existing => (None, null()),
-        OpenMode::File => (
+        OpenMode::File(descriptor) => (
             Some((FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE, FILE_ATTRIBUTE_NORMAL)),
-            null(),
+            descriptor,
         ),
         OpenMode::Directory(descriptor) => (
             Some((FILE_CREATE, FILE_DIRECTORY_FILE, FILE_ATTRIBUTE_DIRECTORY)),

@@ -8,6 +8,7 @@ mod windows_context;
 pub(crate) mod windows_handle;
 #[cfg(windows)]
 mod fsx {
+    pub(crate) use super::tests::platform::open_or_create_private_lock_at;
     pub(crate) use super::windows_handle;
 }
 
@@ -50,7 +51,7 @@ mod tests {
     mod platform;
     #[cfg(windows)]
     #[path = "windows_fixtures.rs"]
-    mod platform;
+    pub(crate) mod platform;
     #[cfg(any(target_os = "macos", windows))]
     mod root_fixtures;
     mod state_fixtures;

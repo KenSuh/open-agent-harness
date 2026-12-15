@@ -66,13 +66,13 @@ pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;
 #[cfg(windows)]
-pub(crate) use windows::create_private_directory_at;
-#[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
 #[cfg(windows)]
 pub(super) use windows::scratch as windows_scratch;
 #[cfg(windows)]
 pub(crate) use windows::verify_user_skill_directory;
+#[cfg(windows)]
+pub(crate) use windows::{create_private_directory_at, open_or_create_private_lock_at};
 #[cfg(all(test, windows))]
 pub(crate) use windows::{create_test_private_directory, create_test_private_file};
 

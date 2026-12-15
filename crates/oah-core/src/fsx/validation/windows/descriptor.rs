@@ -99,6 +99,17 @@ impl Descriptor {
             .map_err(ChildOpenError::into_io)
     }
 
+    pub(super) fn open_or_create_lock_at(&self, parent: &File, name: &OsStr) -> io::Result<File> {
+        use crate::fsx::windows_handle::{self, ChildOpenError};
+
+        if self.target != DescriptorTarget::File {
+            return Err(invalid_data("wrong descriptor target for file creation"));
+        }
+        // SAFETY: self owns the valid Windows descriptor through the synchronous relative open.
+        unsafe { windows_handle::open_or_create_file(parent, name, self.mem.as_ptr()) }
+            .map_err(ChildOpenError::into_io)
+    }
+
     /// Exclusively creates the private copy `path` with explicit current-user ownership, open-final-entry semantics,
     /// and handle rights sufficient for writing, identity inspection, and read-only owner verification.
     pub(super) fn create_file(&self, path: &Path) -> io::Result<File> {

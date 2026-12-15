@@ -68,13 +68,7 @@ pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
 }
 
 pub(super) fn open_lock(parent: &File, name: &str) -> io::Result<File> {
-    windows_handle::open_or_create_file(
-        parent,
-        OsStr::new(name),
-        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-    )
-    .map_err(ChildOpenError::into_io)
+    crate::fsx::open_or_create_private_lock_at(parent, OsStr::new(name))
 }
 
 pub(super) fn check_lock(parent: &File, name: &str, lock: &File) -> Result<()> {

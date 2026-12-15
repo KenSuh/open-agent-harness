@@ -108,6 +108,27 @@ pub(crate) fn create_private_directory_at(parent: &File, name: &OsStr) -> io::Re
     Descriptor::for_directory(&User::current()?)?.create_directory_at(parent, name)
 }
 
+pub(crate) fn open_or_create_private_lock_at(parent: &File, name: &OsStr) -> io::Result<File> {
+    Descriptor::for_file(&User::current()?)?.open_or_create_lock_at(parent, name)
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_relative_lock_has_an_explicit_owner_and_protected_dacl() {
+    let scratch = tempfile::tempdir().unwrap();
+    let index = scratch.path().join("index");
+    create_test_private_directory(&index).unwrap();
+    let (parent, _) = open_folder(&index, FILE_LIST_DIRECTORY | READ_CONTROL, 0).unwrap();
+
+    let lock = open_or_create_private_lock_at(&parent, OsStr::new("build.lock")).unwrap();
+
+    let user = User::current().unwrap();
+    let security = acl::read_security(&lock, &index.join("build.lock"), &user).unwrap();
+    private_folder_rule(&security).unwrap();
+    assert_eq!(security.entries.len(), 1);
+    assert!(!security.entries[0].inherit_only);
+}
+
 #[cfg(test)]
 #[test]
 fn the_shell_location_is_local_app_data_itself() {
