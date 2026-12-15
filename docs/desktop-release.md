@@ -98,8 +98,8 @@ Windows verification against the certificate issued for the project. <https://si
 
 ## Assemble the stable release
 
-Set `TAURI_SIGNING_PRIVATE_KEY_PATH` and, for an encrypted updater key, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-This is the existing stable updater key.
+Install Cargo and the Rust toolchain on the publisher Mac. Set `TAURI_SIGNING_PRIVATE_KEY_PATH` and,
+for an encrypted updater key, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Use the existing stable updater key.
 
 For a release authorized to distribute the CI installers directly, use the combined artifact from
 the successful installer workflow for the exact clean source commit. The helper verifies both
@@ -122,10 +122,39 @@ node apps/desktop/scripts/prepare-updates.mjs \
 
 The helper checks the rehearsal files against CI, the signed EXE against the Windows verification
 record, and the DMG signature and attached ticket. It runs macOS's distribution check on the app both
-inside the DMG and after extracting the updater archive. It writes the installers, archive,
-`latest.json`, provenance and checksums after the checks and updater signing succeed.
+inside the DMG and after extracting the updater archive.
+
+In either mode, the helper verifies the exact macOS archive and Windows installer bytes against the
+app's pinned updater public key. It checks that both signatures bind the release version before
+writing `latest.json` or moving the completed release into place.
 
 Upload the verified installers, `*.app.tar.gz` and `latest.json` to the GitHub release draft. Include
 those files and the other public assets in the published `SHA256SUMS`. Verify all assets and the source
 tag before publishing the release as latest. The standalone updater signatures are represented in
 `latest.json`.
+
+## Verify downloaded updater assets
+
+Download `latest.json`, the `*.app.tar.gz` archive, and the `*-setup.exe` installer from the published
+release. Use Bash or Zsh with `jq` and Cargo from a trusted source checkout with the installed app's
+pinned updater key. Set `version` to the numeric version from the release tag and `downloads` to the
+download directory. Each command checks the feed version and verifies the signature from the matching
+platform entry using the downloaded file. The verifier takes only public inputs.
+
+```sh
+set -e
+set -o pipefail
+version=1.2.3
+downloads=/path/to/downloads
+
+verify_download() {
+  jq -erj --arg version "$version" --arg platform "$1" \
+    'select(.version == $version) | .platforms[$platform].signature | strings' "$downloads/latest.json" |
+    env -i PATH="$PATH" HOME="$HOME" cargo run --locked --release \
+      --manifest-path apps/desktop/scripts/verify-updater/Cargo.toml \
+      --target-dir target/verify-updater -- "$version" "$downloads/$2"
+}
+
+verify_download darwin-aarch64 "OAH_${version}_aarch64.app.tar.gz"
+verify_download windows-x86_64 "OAH_${version}_x64-setup.exe"
+```

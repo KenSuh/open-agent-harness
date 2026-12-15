@@ -158,12 +158,27 @@ try {
   }
 
   const cli = join(desktop, "node_modules", ".bin", "tauri");
+  const verifier = join(desktop, "scripts", "verify-updater", "Cargo.toml");
+  // Allow toolchain settings without forwarding any of the publisher's signing credentials.
+  const verifierEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    CARGO_HOME: process.env.CARGO_HOME,
+    RUSTUP_HOME: process.env.RUSTUP_HOME,
+    RUSTUP_TOOLCHAIN: process.env.RUSTUP_TOOLCHAIN,
+  };
   const releaseUrl = "https://github.com/KenSuh/open-agent-harness/releases/download/v" + version + "/";
   const platforms = {};
   for (const [platform, file] of [["darwin-aarch64", apps.update], ["windows-x86_64", apps.setup]]) {
     const asset = join(assets, file);
     run(cli, ["signer", "sign", "--app-version", version, asset], { stdio: ["ignore", "ignore", "inherit"] });
-    platforms[platform] = { url: releaseUrl + file, signature: readFileSync(asset + ".sig", "utf8").trim() };
+    const signature = readFileSync(asset + ".sig", "utf8").trim();
+    run("cargo", [
+      "run", "--locked", "--release", "--manifest-path", verifier,
+      "--target-dir", join(desktop, "..", "..", "target", "verify-updater"),
+      "--", version, asset,
+    ], { cwd: desktop, env: verifierEnv, stdio: ["pipe", "inherit", "inherit"], input: signature });
+    platforms[platform] = { url: releaseUrl + file, signature };
   }
   writeFileSync(join(assets, "latest.json"), JSON.stringify({ version, platforms }, null, 2) + "\n");
   writeFileSync(join(assets, "SHA256SUMS"), [...Object.values(apps), "latest.json"]
