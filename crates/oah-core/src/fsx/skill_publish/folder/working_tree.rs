@@ -83,7 +83,6 @@ impl Folder {
         Ok(result)
     }
 
-    #[cfg(test)]
     pub(crate) fn working_file_size(&self, name: &str) -> Option<u64> {
         component(name).ok()?;
         #[cfg(target_os = "macos")]
