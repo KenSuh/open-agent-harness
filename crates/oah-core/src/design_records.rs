@@ -1,4 +1,4 @@
-//! Read-only source selection and verification of the version-1 Design store.
+//! Source selection, verification and pure construction of version-1 Design records.
 //! Only records are verified here. Part files and page freshness are separate.
 
 mod authority;
@@ -20,7 +20,8 @@ pub use journal::{
     JournalPointerRole, PointerState, RebuiltJournal,
 };
 pub use model::{
-    AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
+    AcceptanceInfo, Accepted, BuiltAcceptance, BuiltRevision, Current, DesignChange, Parent,
+    Pointer, Previous, ProjectRecord, RevisionInfo, SaveRevision,
 };
 pub use resolution::{
     DesignFreshness, DesignReadDiagnostic, DesignReadError, DesignSource, ResolvedDesign,
@@ -62,6 +63,9 @@ pub enum DesignErrorKind {
     Corrupt,
     NotFound,
     InvalidId,
+    InputInvalid,
+    ContextStale,
+    RevisionConflict,
     Limit,
 }
 
@@ -92,7 +96,7 @@ impl DesignError {
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             DesignErrorKind::Corrupt | DesignErrorKind::Limit => 69,
-            DesignErrorKind::NotFound | DesignErrorKind::InvalidId => 1,
+            _ => 1,
         }
     }
 }
@@ -103,6 +107,9 @@ impl Coded for DesignError {
             DesignErrorKind::Corrupt => "OAH_DESIGN_CORRUPT",
             DesignErrorKind::NotFound => "OAH_DESIGN_NOT_FOUND",
             DesignErrorKind::InvalidId => "OAH_DESIGN_ID_INVALID",
+            DesignErrorKind::InputInvalid => "OAH_DESIGN_INPUT_INVALID",
+            DesignErrorKind::ContextStale => "OAH_DESIGN_CONTEXT_STALE",
+            DesignErrorKind::RevisionConflict => "OAH_DESIGN_REVISION_CONFLICT",
             DesignErrorKind::Limit => "OAH_DESIGN_PATH_INVALID",
         }
     }
