@@ -4,16 +4,23 @@
 //! sharing and record pins also deny writers.
 //! Reopen each single name at handoff to detect even POSIX-style replacements.
 
+use std::ffi::OsStr;
 use std::fs::File;
+use std::io;
 use std::os::windows::io::AsRawHandle;
 
 use winapi_util::file::{information, typ};
+use windows_sys::Win32::Foundation::{
+    STATUS_DELETE_PENDING, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-    FileBasicInfo, GetFileInformationByHandleEx,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+    GetFileInformationByHandleEx,
 };
 
 use super::native::{Error, Result, StatePolicy};
+use crate::fsx::windows_handle::{self, ChildOpenError};
 #[path = "windows_open.rs"]
 mod open;
 #[path = "windows_root.rs"]
@@ -49,6 +56,37 @@ pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
     }
 }
 
+pub(super) fn open_lock(parent: &File, name: &str) -> io::Result<File> {
+    windows_handle::open_or_create_file(
+        parent,
+        OsStr::new(name),
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+    .map_err(ChildOpenError::into_io)
+}
+
+pub(super) fn check_lock(parent: &File, name: &str, lock: &File) -> Result<()> {
+    let held = Stamp::read(lock, false)?;
+    let named = windows_handle::open_child(
+        parent,
+        OsStr::new(name),
+        FILE_GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+    .map_err(|error| match error {
+        ChildOpenError::Status(
+            STATUS_OBJECT_NAME_NOT_FOUND | STATUS_NO_SUCH_FILE | STATUS_DELETE_PENDING,
+        ) => Error::Changed,
+        other => Error::Io(other.into_io().kind()),
+    })?;
+    let named = Pin::validate(parent, name, named, false)?;
+    if !held.same_object(&named.stamp) {
+        return Err(Error::Changed);
+    }
+    Ok(())
+}
+
 pub(super) struct Pin {
     pub(super) file: File,
     stamp: Stamp,
@@ -59,6 +97,10 @@ impl Pin {
         Self::open(parent, name, true)
     }
 
+    pub(super) fn build_directory(parent: &File, name: &str) -> Result<Self> {
+        Self::directory(parent, name)
+    }
+
     pub(super) fn record(parent: &File, name: &str) -> Result<(Self, usize)> {
         let pin = Self::open(parent, name, false)?;
         let len = usize::try_from(pin.stamp.size).map_err(|_| Error::TooLarge)?;
@@ -67,6 +109,10 @@ impl Pin {
 
     fn open(parent: &File, name: &str, directory: bool) -> Result<Self> {
         let file = open::child(parent, name, directory)?;
+        Self::validate(parent, name, file, directory)
+    }
+
+    fn validate(parent: &File, name: &str, file: File, directory: bool) -> Result<Self> {
         let stamp = Stamp::read(&file, directory)?;
         let parent_info = information(parent).map_err(|_| Error::Refused)?;
         if stamp.volume != parent_info.volume_serial_number() {
@@ -93,6 +139,17 @@ impl Pin {
         }
         Ok(())
     }
+
+    pub(super) fn check_directory_identity(&self, parent: &File, name: &str) -> Result<()> {
+        let named = Self::directory(parent, name).map_err(|err| match err {
+            Error::Missing => Error::Changed,
+            other => other,
+        })?;
+        if !self.stamp.same_object(&named.stamp) {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -108,6 +165,10 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn same_object(&self, other: &Self) -> bool {
+        self.volume == other.volume && self.index == other.index && self.created == other.created
+    }
+
     fn read(file: &File, directory: bool) -> Result<Self> {
         if !typ(file).is_ok_and(|kind| kind.is_disk()) {
             return Err(Error::Refused);

@@ -121,6 +121,49 @@ mod native {
         generation: GenerationRead,
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[allow(dead_code, reason = "Native Build routing is a later step")]
+    pub(crate) struct BuildIndex<'a> {
+        root: &'a File,
+        indexes: Pin,
+        index_id: &'a str,
+        index: Pin,
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[allow(dead_code, reason = "Native Build routing is a later step")]
+    impl<'a> BuildIndex<'a> {
+        const LOCK_NAME: &'static str = "build.lock";
+
+        pub(crate) fn open(root: &'a File, index_id: &'a str) -> Result<Self> {
+            let (indexes, index) = open_index(
+                root,
+                index_id,
+                StatePolicy::OwnedAncestor,
+                Pin::build_directory,
+            )?;
+            Ok(Self {
+                root,
+                indexes,
+                index_id,
+                index,
+            })
+        }
+
+        pub(crate) fn open_lock(&self) -> io::Result<File> {
+            super::platform::open_lock(&self.index.file, Self::LOCK_NAME)
+        }
+
+        pub(crate) fn check(&self, lock: &File) -> Result<()> {
+            check_root(self.root, StatePolicy::OwnedAncestor)?;
+            self.indexes
+                .check_directory_identity(self.root, "wiki-index")?;
+            self.index
+                .check_directory_identity(&self.indexes.file, self.index_id)?;
+            super::platform::check_lock(&self.index.file, Self::LOCK_NAME, lock)
+        }
+    }
+
     enum GenerationRead {
         Absent,
         Missing(String),
@@ -158,12 +201,12 @@ mod native {
         acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor, true)
     }
 
-    fn acquire_with_policy<'a>(
-        trusted_state: &'a File,
-        index_id: &'a str,
+    fn open_index(
+        trusted_state: &File,
+        index_id: &str,
         state_policy: StatePolicy,
-        describe: bool,
-    ) -> Result<Acquisition<'a>> {
+        open_directory: fn(&File, &str) -> Result<Pin>,
+    ) -> Result<(Pin, Pin)> {
         if index_id.len() != 16
             || !index_id
                 .bytes()
@@ -172,8 +215,18 @@ mod native {
             return Err(Error::Refused);
         }
         check_root(trusted_state, state_policy)?;
-        let indexes = Pin::directory(trusted_state, "wiki-index")?;
-        let index = Pin::directory(&indexes.file, index_id)?;
+        let indexes = open_directory(trusted_state, "wiki-index")?;
+        let index = open_directory(&indexes.file, index_id)?;
+        Ok((indexes, index))
+    }
+
+    fn acquire_with_policy<'a>(
+        trusted_state: &'a File,
+        index_id: &'a str,
+        state_policy: StatePolicy,
+        describe: bool,
+    ) -> Result<Acquisition<'a>> {
+        let (indexes, index) = open_index(trusted_state, index_id, state_policy, Pin::directory)?;
         let current = Record::optional(&index.file, "current.json")?;
         let pending = Record::optional(&index.file, "pending.json")?;
         let generation = match current.as_ref() {

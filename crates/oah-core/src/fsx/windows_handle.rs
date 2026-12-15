@@ -11,12 +11,14 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NAME_OPENED, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    VOLUME_NAME_GUID,
+    FILE_ATTRIBUTE_NORMAL, FILE_NAME_OPENED, GetDriveTypeW, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
 };
 
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+const FILE_OPEN_IF: u32 = 3;
 const FILE_PERSISTENT_ACLS: u32 = 8;
 const DRIVE_FIXED: u32 = 3;
 
@@ -40,6 +42,19 @@ unsafe extern "system" {
         io_status: *mut [usize; 2],
         share: u32,
         options: u32,
+    ) -> NTSTATUS;
+    fn NtCreateFile(
+        handle: *mut HANDLE,
+        access: u32,
+        attributes: *const ObjectAttributes,
+        io_status: *mut [usize; 2],
+        allocation_size: *const i64,
+        file_attributes: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+        ea_buffer: *const c_void,
+        ea_length: u32,
     ) -> NTSTATUS;
 }
 
@@ -69,6 +84,25 @@ pub(crate) fn open_child(
     access: u32,
     share: u32,
 ) -> Result<File, ChildOpenError> {
+    open_entry(parent, name, access, share, false)
+}
+
+pub(crate) fn open_or_create_file(
+    parent: &File,
+    name: &OsStr,
+    access: u32,
+    share: u32,
+) -> Result<File, ChildOpenError> {
+    open_entry(parent, name, access, share, true)
+}
+
+fn open_entry(
+    parent: &File,
+    name: &OsStr,
+    access: u32,
+    share: u32,
+    create: bool,
+) -> Result<File, ChildOpenError> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -95,21 +129,39 @@ pub(crate) fn open_child(
         security_quality_of_service: null(),
     };
     let mut raw = null_mut();
+    let mut io_status = [0; 2];
+    let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
     // SAFETY: parent and counted string live through the synchronous call. IO_STATUS_BLOCK
     // consists of a pointer-sized union and ULONG_PTR, and both output locations are writable.
     let status = unsafe {
-        NtOpenFile(
-            &mut raw,
-            access,
-            &attributes,
-            &mut [0; 2],
-            share,
-            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-        )
+        if create {
+            NtCreateFile(
+                &mut raw,
+                access,
+                &attributes,
+                &mut io_status,
+                null(),
+                FILE_ATTRIBUTE_NORMAL,
+                share,
+                FILE_OPEN_IF,
+                options | FILE_NON_DIRECTORY_FILE,
+                null(),
+                0,
+            )
+        } else {
+            NtOpenFile(
+                &mut raw,
+                access,
+                &attributes,
+                &mut io_status,
+                share,
+                options,
+            )
+        }
     };
     match status {
         STATUS_SUCCESS if !raw.is_null() && raw != INVALID_HANDLE_VALUE => {
-            // SAFETY: NtOpenFile transferred one live, synchronous file handle.
+            // SAFETY: the call transferred one live, synchronous file handle.
             Ok(unsafe { File::from_raw_handle(raw) })
         }
         STATUS_SUCCESS => Err(ChildOpenError::Invalid),
