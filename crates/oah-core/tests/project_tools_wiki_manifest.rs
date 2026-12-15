@@ -9,6 +9,8 @@ mod wiki_active_generation;
 mod wiki_gbrain_results;
 #[path = "../src/project_tools/wiki_manifest.rs"]
 mod wiki_manifest;
+#[path = "../src/project_tools/wiki_source_rules.rs"]
+mod wiki_source_rules;
 
 use wiki_active_generation::select_records;
 use wiki_gbrain_results::CheckedManifest;
