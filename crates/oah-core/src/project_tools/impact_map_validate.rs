@@ -286,7 +286,7 @@ pub(super) struct StatusSummary<'a> {
     warnings: Vec<String>,
 }
 
-fn summarize(stored: &Value) -> Option<StatusSummary<'_>> {
+pub(super) fn summarize(stored: &Value) -> Option<StatusSummary<'_>> {
     let manifest = &stored["manifest"];
     let data = &stored["data"];
     let commit = manifest["head"].as_str()?;

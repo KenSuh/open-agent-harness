@@ -25,6 +25,9 @@ pub(super) struct Settings {
     pub(super) graph_file: String,
     pub(super) timeout: Duration,
     pub(super) tool: String,
+    pub(super) history_limit: usize,
+    pub(super) kinds: Vec<(String, Vec<String>)>,
+    pub(super) sql_dialect: String,
     pub(super) min_needle: usize,
     pub(super) max_ambiguity: usize,
     pub(super) cochange_commits: usize,
@@ -135,19 +138,25 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
     seconds("lock_timeout")?;
     strings(get("fallback_checks")?)?;
     let ledger_globs = strings(get("ledger_globs")?)?;
-    if !matches!(
-        get("sql_dialect")?.as_str(),
-        Some("standard" | "postgres" | "mysql" | "sqlite")
-    ) {
-        return Err(Error::Config);
-    }
-    for pair in get("kinds")?.as_array().ok_or(Error::Config)? {
-        let Some([kind, patterns]) = pair.as_array() else {
-            return Err(Error::Config);
-        };
-        kind.as_str().ok_or(Error::Config)?;
-        strings(patterns)?;
-    }
+    let sql_dialect = get("sql_dialect")?
+        .as_str()
+        .filter(|dialect| matches!(*dialect, "standard" | "postgres" | "mysql" | "sqlite"))
+        .ok_or(Error::Config)?
+        .to_owned();
+    let kinds = get("kinds")?
+        .as_array()
+        .ok_or(Error::Config)?
+        .iter()
+        .map(|pair| {
+            let Some([kind, patterns]) = pair.as_array() else {
+                return Err(Error::Config);
+            };
+            Ok((
+                kind.as_str().ok_or(Error::Config)?.to_owned(),
+                strings(patterns)?,
+            ))
+        })
+        .collect::<Result<_, _>>()?;
     let settings = MAP_KEYS
         .iter()
         .map(|&key| Ok((key.to_owned(), json_value(get(key)?)?)))
@@ -166,6 +175,9 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
         graph_file: get("graph_file")?.as_str().ok_or(Error::Config)?.to_owned(),
         timeout,
         tool: sha256_hex(canonical(&identity).as_bytes()),
+        history_limit: integer("history_limit")?,
+        kinds,
+        sql_dialect,
         min_needle: integer("min_needle")?,
         max_ambiguity: integer("max_ambiguity")?,
         cochange_commits: integer("cochange_commits")?,

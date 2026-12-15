@@ -9,7 +9,7 @@ use oah_core::tasks::{CancelToken, NoProgress, Progress, ProgressSink};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::{Duration, SystemTime};
@@ -485,6 +485,240 @@ fn impact_reads_use_native_desktop_ipc() {
         .is_cancelled()
     );
     assert_eq!(inventory(&fixture.0), before);
+}
+
+#[test]
+fn impact_refresh_uses_native_desktop_ipc() {
+    let area = canonical_folder(&std::env::temp_dir()).unwrap();
+    let fixture = Fixture(area.join(format!("oah-impact-refresh-ipc-{}", std::process::id())));
+    let root = fixture.0.join("project");
+    let home = fixture.0.join("home");
+    let other = fixture.0.join("other");
+    for dir in [&root, &home, &other] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let env = fixture_env(&fixture.0, &home);
+    git(
+        &root,
+        &env,
+        &["init", "-q", "-b", "main", "--object-format=sha1"],
+    );
+    let session = Arc::new(Session::new(env.clone()));
+    let (events_out, events_in) = mpsc::channel();
+    let (release_out, release_in) = mpsc::channel();
+    let release = Mutex::new(release_in);
+    let pause_at = Arc::new(AtomicU64::new(u64::MAX));
+    let timeout = Duration::from_secs(30);
+    let app = mock_builder()
+        .manage(Shell {
+            session: Arc::clone(&session),
+        })
+        .channel_interceptor({
+            let pause_at = Arc::clone(&pause_at);
+            move |_, callback, _, body| {
+                if callback.0 != 2 {
+                    return false;
+                }
+                let event: Value = body.clone().deserialize().unwrap();
+                let block = event["event"] == "progress"
+                    && event["data"]["done"].as_u64().is_some_and(|done| {
+                        pause_at
+                            .compare_exchange(done, u64::MAX, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    });
+                events_out.send(event).unwrap();
+                if block {
+                    release.lock().unwrap().recv_timeout(timeout).unwrap();
+                }
+                true
+            }
+        })
+        .invoke_handler(guard(tauri::generate_handler![
+            commands::impact_map::start_impact_map,
+            commands::impact_map::project_impact_query,
+            commands::task_cancel
+        ]))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let select = |path: &Path| {
+        app.state::<Shell>()
+            .call(|ctx| project_open(ctx, path))
+            .unwrap()
+            .id
+    };
+    let id = select(&root);
+    let start = |action: &str| {
+        invoke(
+            &main,
+            "start_impact_map",
+            json!({
+                "req":{"project_id":id,"input":{"action":action}},
+                "onEvent":"__CHANNEL__:2"
+            }),
+        )
+    };
+    let event = || events_in.recv_timeout(timeout).unwrap();
+    let step = |action: &str, done| {
+        assert_eq!(
+            event(),
+            json!({
+                "event":"progress", "data":{"phase":format!("impact-{action}"),"done":done,"total":2}
+            })
+        );
+    };
+    let run = |action: &str| {
+        start(action).unwrap();
+        for done in 0..=2 {
+            step(action, done);
+        }
+        let finished = event();
+        assert_eq!(finished["event"], "done", "{finished}");
+        finished["data"].clone()
+    };
+    let path = impact_map_store::read(&session, &id).unwrap().path;
+    let initial = inventory(&fixture.0);
+    assert_eq!(
+        run("refresh"),
+        json!({
+            "project_id":id,"action":"refresh","changed":false,"graph":null,
+            "refusal":"OAH_IMPACT_NO_COMMIT"
+        })
+    );
+    assert_eq!(inventory(&fixture.0), initial);
+
+    let write = |name: &str, content: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    let target = "src/tool.py";
+    let guide = "docs/guide.md";
+    let settings = "[impact]\ngraph_file = 'graphify-out/custom.json'\n";
+    write(".oah/config.toml", settings);
+    write(".gitignore", "graphify-out/\n");
+    write(target, "fixture\n");
+    write("migrations/01.sql", "CREATE TABLE things (id int);\n");
+    write(guide, "See src/tool.py.\n");
+    git(&root, &env, &["add", "."]);
+    git(&root, &env, &["commit", "-qm", "fixture"]);
+    let head = String::from_utf8(git(&root, &env, &["rev-parse", "HEAD"])).unwrap();
+    write(
+        "graphify-out/custom.json",
+        &json!({
+            "commit":head.trim(), "nodes":[{"id":"tool","path":target},{"id":"guide","path":guide}],
+            "links":[{"source":"guide","target":"tool","relation":"mentions"}]
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        run("status"),
+        json!({
+            "project_id":id,"action":"status","changed":false,"graph":"available","refusal":null,
+            "graph_summary":{"nodes":2,"edges":1}
+        })
+    );
+    assert!(!path.exists());
+
+    let revision = || {
+        (
+            fs::read(&path).unwrap(),
+            fs::metadata(&path).unwrap().modified().unwrap(),
+        )
+    };
+    let built = run("refresh");
+    let first = revision();
+    let saved: Value = serde_json::from_slice(&first.0).unwrap();
+    assert_eq!(
+        built,
+        json!({
+            "project_id":id,"action":"refresh","changed":true,"graph":"available","refusal":null,
+            "map":{"files":5,"updated_at":saved["updated_at"]},"graph_summary":{"nodes":2,"edges":1}
+        })
+    );
+    assert_eq!(saved["commit"], head.trim());
+    assert_eq!(
+        saved["data"]["db"]["entities"]["db_table:things"]["name"],
+        "things"
+    );
+    let mut reused = built.clone();
+    reused["changed"] = json!(false);
+    assert_eq!(run("refresh"), reused);
+    assert_eq!(revision(), first);
+    reused["action"] = json!("status");
+    assert_eq!(run("status"), reused);
+
+    write(guide, "New introduction.\nSee src/tool.py.\n");
+    let refreshed = run("refresh");
+    let second = revision();
+    assert!(second.0 != first.0);
+    let saved: Value = serde_json::from_slice(&second.0).unwrap();
+    assert_eq!(
+        refreshed,
+        json!({
+            "project_id":id,"action":"refresh","changed":true,"graph":"available","refusal":null,
+            "map":{"files":5,"updated_at":saved["updated_at"]},"graph_summary":{"nodes":2,"edges":1}
+        })
+    );
+    let answer = invoke(
+        &main,
+        "project_impact_query",
+        json!({"req":{"project_id":id,"input":{"target":target}}}),
+    )
+    .unwrap();
+    assert_eq!(answer["state"], "fresh");
+    assert_eq!(answer["map_commit"], head.trim());
+    assert!(
+        answer["query"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["source"] == guide && row["line"] == 2 }),
+        "{answer}"
+    );
+
+    write(
+        ".oah/config.toml",
+        &format!("{settings}history_limit = 10001\n"),
+    );
+    assert_eq!(run("refresh")["refusal"], "OAH_IMPACT_INPUT_LIMIT");
+    assert_eq!(revision(), second);
+    write(".oah/config.toml", settings);
+    write(guide, "Another change for a pending refresh.\n");
+    pause_at.store(1, Ordering::SeqCst);
+    let task = start("refresh").unwrap();
+    step("refresh", 0);
+    step("refresh", 1);
+    invoke(&main, "task_cancel", json!({"req":{"id":task}})).unwrap();
+    release_out.send(()).unwrap();
+    assert_eq!(event()["event"], "cancelled");
+    assert_eq!(revision(), second);
+
+    pause_at.store(1, Ordering::SeqCst);
+    start("refresh").unwrap();
+    step("refresh", 0);
+    step("refresh", 1);
+    select(&other);
+    assert_eq!(select(&root), id);
+    release_out.send(()).unwrap();
+    assert_eq!(event()["data"]["code"], "OAH_PROJECT_CHANGED");
+    assert_eq!(revision(), second);
+
+    pause_at.store(2, Ordering::SeqCst);
+    let task = start("refresh").unwrap();
+    for done in 0..=2 {
+        step("refresh", done);
+    }
+    let committed = revision();
+    assert_ne!(committed.0, second.0);
+    invoke(&main, "task_cancel", json!({"req":{"id":task}})).unwrap();
+    release_out.send(()).unwrap();
+    let finished = event();
+    assert_eq!(finished["event"], "done", "{finished}");
+    assert_eq!(finished["data"]["changed"], true);
+    assert_eq!(revision(), committed);
 }
 
 struct QueryProgress<F>(F);

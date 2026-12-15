@@ -8,12 +8,11 @@ use crate::dto::{
 use crate::paths::ProjectKind;
 #[cfg(any(target_os = "macos", windows))]
 use crate::project_tools::impact_map_manifest::{self as manifest, desktop};
-#[cfg(not(any(target_os = "macos", windows)))]
-use crate::project_tools::runner::QueryRequest;
 use crate::project_tools::runner::{
-    GraphState, ImpactAction, ImpactReply, ImpactRequest, MapState, Performed, ProjectTools,
-    QUERY_TARGET_MAX,
+    GraphState, ImpactReply, MapState, Performed, QUERY_TARGET_MAX,
 };
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::project_tools::runner::{ImpactAction, ImpactRequest, ProjectTools, QueryRequest};
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
@@ -48,10 +47,10 @@ pub fn impact_map_key(
 pub fn run_impact_map(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactMapRunReq>,
-    runner: impl FnOnce() -> PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactMapRunDto, Error> {
     ctx.cancel.check()?;
-    let (root, pin, _selection) = {
+    let (_root, pin, _selection) = {
         let selected = lock(&ctx.session.project);
         let held = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
         if held.opened.id != req.project_id {
@@ -76,60 +75,85 @@ pub fn run_impact_map(
     };
     pin.verify_selection()?;
     #[cfg(any(target_os = "macos", windows))]
-    if req.input.action == ImpactMapAction::Status {
-        use crate::error::Coded;
+    {
+        use crate::error::{Coded, codes};
+        use crate::project_tools::impact_map_store::RefreshError;
         use crate::tasks::Progress;
 
+        let phase = match req.input.action {
+            ImpactMapAction::Status => "impact-status",
+            ImpactMapAction::Refresh => "impact-refresh",
+        };
         let progress = |done| {
             ctx.progress.progress(Progress {
-                phase: "impact-status",
+                phase,
                 done,
                 total: Some(2),
             })
         };
-        let check = || -> Result<(), Error> {
-            ctx.cancel.check()?;
+        let check_selection = || -> Result<(), Error> {
             if !ctx.session.holds_selection(_selection, &req.project_id) {
                 return Err(WorkflowError::ProjectChanged.into());
             }
             pin.verify_selection()?;
             Ok(())
         };
+        let check = || {
+            ctx.cancel.check()?;
+            check_selection()
+        };
         progress(0);
         check()?;
         progress(1);
         check()?;
-        let result = match desktop::status(ctx, &req.project_id) {
+        let reply = match req.input.action {
+            ImpactMapAction::Status => {
+                desktop::status(ctx, &req.project_id).map_err(RefreshError::Capture)
+            }
+            ImpactMapAction::Refresh => desktop::refresh(ctx, &req.project_id, _selection),
+        };
+        let result = match reply {
             Ok(reply) => run_dto(&req, reply),
-            Err(error) if selection_or_cancelled(&error) => return Err(read_error(error)),
-            Err(error) => ImpactMapRunDto {
-                project_id: req.project_id.clone(),
-                action: req.input.action,
-                changed: false,
-                graph: None,
-                refusal: Some(error.code().into()),
-                map: None,
-                graph_summary: None,
+            Err(error) => match error.code() {
+                codes::TASK_CANCELLED => return Err(crate::tasks::Cancelled.into()),
+                codes::PROJECT_NOT_OPEN => return Err(WorkflowError::NoProject.into()),
+                codes::PROJECT_CHANGED => return Err(WorkflowError::ProjectChanged.into()),
+                code => ImpactMapRunDto {
+                    project_id: req.project_id.clone(),
+                    action: req.input.action,
+                    changed: false,
+                    graph: None,
+                    refusal: Some(code.into()),
+                    map: None,
+                    graph_summary: None,
+                },
             },
         };
         progress(2);
-        check()?;
-        return Ok(result);
+        if result.changed {
+            check_selection()?;
+        } else {
+            check()?;
+        }
+        Ok(result)
     }
-    let action = match req.input.action {
-        ImpactMapAction::Status => ImpactAction::Status,
-        ImpactMapAction::Refresh => ImpactAction::Refresh,
-    };
-    let runner = ProjectTools::new(runner());
-    let result = runner.impact(
-        ctx,
-        &ImpactRequest {
-            action,
-            root: &root,
-            git: None,
-        },
-    )?;
-    Ok(run_dto(&req, result))
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let action = match req.input.action {
+            ImpactMapAction::Status => ImpactAction::Status,
+            ImpactMapAction::Refresh => ImpactAction::Refresh,
+        };
+        let runner = ProjectTools::new(_runner());
+        let result = runner.impact(
+            ctx,
+            &ImpactRequest {
+                action,
+                root: &_root,
+                git: None,
+            },
+        )?;
+        Ok(run_dto(&req, result))
+    }
 }
 
 fn run_dto(req: &WorkflowProjectReq<ImpactMapRunReq>, result: ImpactReply) -> ImpactMapRunDto {
@@ -304,16 +328,6 @@ pub fn project_database_graph(
     }
     ctx.cancel.check()?;
     Ok(graph)
-}
-
-#[cfg(any(target_os = "macos", windows))]
-fn selection_or_cancelled(error: &manifest::Error) -> bool {
-    use crate::project_tools::impact_map_store::Error as Selection;
-    matches!(
-        error,
-        manifest::Error::Cancelled
-            | manifest::Error::Selection(Selection::NoProject | Selection::ProjectChanged)
-    )
 }
 
 #[cfg(any(target_os = "macos", windows))]

@@ -23,6 +23,7 @@ const META_LIMIT: usize = 16 << 10;
 const OUTPUT_LIMIT: usize = 16 << 20;
 const CONFIG_LIMIT: usize = 1 << 20;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_HISTORY: usize = 10_000;
 const NULL: &str = if cfg!(windows) { "nul" } else { "/dev/null" };
 const CONFIG: &str = "[core]\nrepositoryFormatVersion=";
 
@@ -41,9 +42,10 @@ pub(super) struct Observed {
     pub(super) index: Vec<u8>,
     pub(super) status: Vec<u8>,
     pub(super) admin_stamp: AdminStamp,
+    pub(super) history: Vec<u8>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct AdminStamp {
     bytes: [u8; 32],
     index_modified: Option<SystemTime>,
@@ -154,7 +156,14 @@ impl<'a> Git<'a> {
         Ok(git)
     }
 
-    pub(super) fn observe(&self, timeout: Duration) -> Result<Observed, Error> {
+    pub(super) fn observe(
+        &self,
+        timeout: Duration,
+        history_limit: Option<usize>,
+    ) -> Result<Observed, Error> {
+        if history_limit.is_some_and(|limit| limit > MAX_HISTORY) {
+            return Err(Error::Limit);
+        }
         let common = &self.gate.worktree.common;
         let admin = self.gate.worktree.admin()?;
         let index = read_index(&admin)?;
@@ -163,6 +172,7 @@ impl<'a> Git<'a> {
         let profile = self.profile(&config, &system)?;
         let head_record = read(&admin, "HEAD", META_LIMIT)?.ok_or(Error::GitFailed)?;
         let head = head(common, &head_record, profile.width)?;
+        let shallow = read(common, "shallow", CONFIG_LIMIT)?;
         let info = optional_folder(common, "info")?;
         let (ignore, attributes) = match &info {
             Some(info) => (
@@ -189,6 +199,7 @@ impl<'a> Git<'a> {
             format!("{CONFIG}1\n[extensions]\nobjectFormat=sha256\n")
         };
         put(dir, "config", Some(config_text.as_bytes()))?;
+        put(dir, "shallow", shallow.as_deref())?;
         if let Some((bytes, modified)) = &index {
             let path = dir.join("index");
             fs::write(&path, bytes).map_err(|_| Error::Io)?;
@@ -230,6 +241,27 @@ impl<'a> Git<'a> {
             &object_env,
         )?;
         self.check_objects(&objects)?;
+        let history = if let Some(limit) = history_limit {
+            let output = self.repo_command(
+                &prefix,
+                &[
+                    "log",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    "--format=%x00%H",
+                    &format!("-n{limit}"),
+                    &head,
+                    "--",
+                ],
+                timeout,
+                &object_env,
+            )?;
+            self.check_objects(&objects)?;
+            output
+        } else {
+            Vec::new()
+        };
         admin.check().map_err(input_error)?;
         if let Some(info) = info {
             info.check().map_err(input_error)?;
@@ -243,6 +275,7 @@ impl<'a> Git<'a> {
             system.config.as_deref(),
             system.attributes.as_deref(),
             Some(head_record.as_slice()),
+            shallow.as_deref(),
             index.as_ref().map(|(bytes, _)| bytes.as_slice()),
             ignore.as_deref(),
             attributes.as_deref(),
@@ -261,6 +294,7 @@ impl<'a> Git<'a> {
             head,
             index: listing,
             status,
+            history,
             admin_stamp: AdminStamp {
                 bytes: digest.finalize().into(),
                 index_modified: index.map(|(_, modified)| modified),

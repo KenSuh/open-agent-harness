@@ -101,7 +101,10 @@ fn clean(word: &str) -> String {
         .replace('\\', "/")
 }
 
-fn classify_command(text: &str, needle: &str) -> Option<Binding> {
+pub(in crate::project_tools::impact_map_manifest) fn classify_command(
+    text: &str,
+    needle: &str,
+) -> Option<Binding> {
     for segment in text.split("&&").flat_map(|part| part.split(['|', ';'])) {
         let words: Vec<_> = segment
             .split(python_space)

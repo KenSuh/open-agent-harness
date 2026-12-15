@@ -4,15 +4,18 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 
 use super::super::graph::{EDGE_LIMIT, GraphData, GraphEdge, GraphNode, GraphState, NODE_LIMIT};
+use super::super::impact_map_validate::StatusSummary;
 use super::super::runner::{
     GraphState as AttachmentState, GraphSummary, ImpactAction, ImpactReply, MapState, MapSummary,
     Performed,
 };
 use super::{Ctx, Decision, Error, Generator, Located, compare_with, locate, store};
+#[cfg(any(target_os = "macos", windows))]
+use super::{acquire, build_data, selected};
 use crate::fsx::skill_publish::{Content, Folder};
 use crate::intent::python_printable;
 
-mod query;
+pub(super) mod query;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use query::activity_report;
 pub(crate) use query::query;
@@ -86,8 +89,72 @@ pub(crate) fn status(ctx: &Ctx<'_>, project_id: &str) -> Result<ImpactReply, Err
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn refresh(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    selection: u64,
+) -> Result<ImpactReply, store::RefreshError<Error>> {
+    use super::super::impact_map_validate::summarize;
+    use store::{RefreshAction, RefreshError};
+
+    let worktree = selected(ctx, project_id).map_err(RefreshError::Capture)?;
+    if !ctx.session.holds_selection(selection, project_id) {
+        return Err(store::Error::ProjectChanged.into());
+    }
+    // An unborn HEAD is refused before the writer creates the state directories.
+    match acquire(ctx, &worktree, GENERATOR, |_| Ok(())) {
+        Ok(_) | Err(Error::ChangedDuringCapture) => {}
+        Err(error) => return Err(RefreshError::Capture(error)),
+    }
+    let result = store::refresh_worktree(
+        ctx,
+        project_id,
+        &worktree,
+        GENERATOR,
+        false,
+        |_, current, prior| {
+            build_data(
+                ctx,
+                project_id,
+                current,
+                GENERATOR,
+                prior.map(|prior| (prior.data, prior.inputs)),
+            )
+            .map_err(|error| match error {
+                Error::ChangedDuringCapture => RefreshError::InputsMoved,
+                other => RefreshError::Build(other),
+            })
+        },
+    )?;
+    let head = result.stored["commit"]
+        .as_str()
+        .ok_or(RefreshError::InvalidData)?;
+    let (graph, _) = graph_attachment(&worktree.folder, &result.graph_file, head);
+    worktree.check()?;
+    Ok(ImpactReply {
+        action: ImpactAction::Refresh,
+        state: MapState::Fresh,
+        performed: match result.action {
+            RefreshAction::Fresh => Performed::None,
+            RefreshAction::Built => Performed::Built,
+            RefreshAction::Refreshed => Performed::Refreshed,
+        },
+        changed: result.changed as u64,
+        head: Some(head.to_owned()),
+        branch: None,
+        map: summarize(&result.stored).map(project_map_summary),
+        graph: Some(graph),
+        refusal: None,
+    })
+}
+
 fn map_summary(judgment: &super::Judgment) -> Option<MapSummary> {
-    judgment.status_summary().map(|summary| MapSummary {
+    judgment.status_summary().map(project_map_summary)
+}
+
+fn project_map_summary(summary: StatusSummary<'_>) -> MapSummary {
+    MapSummary {
         commit: summary.commit.to_owned(),
         updated_at: summary.updated_at.map(str::to_owned),
         files: summary.files.map(|count| count as u64),
@@ -96,7 +163,7 @@ fn map_summary(judgment: &super::Judgment) -> Option<MapSummary> {
         includes_uncommitted: summary.includes_uncommitted,
         excluded_total: summary.excluded_total as u64,
         sql_unparsed: summary.sql_unparsed as u64,
-    })
+    }
 }
 
 fn graph_attachment(root: &Folder, name: &str, head: &str) -> (GraphSummary, Option<Value>) {
