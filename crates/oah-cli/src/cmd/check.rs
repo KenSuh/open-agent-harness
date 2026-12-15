@@ -13,6 +13,32 @@ use std::sync::LazyLock;
 
 const OK: &str = "OAH_CHECK_OK";
 
+pub fn normalize_json_equals(args: &mut Vec<OsString>) {
+    if args.get(1).is_none_or(|arg| arg != "check") || args.get(2).is_none_or(|arg| arg != "json") {
+        return;
+    }
+
+    let mut index = 3;
+    while let [option, value, ..] = &args[index..] {
+        if option == "--" {
+            break;
+        }
+        if let (Some(option), Some(value)) = (option.to_str(), value.to_str())
+            && option
+                .strip_prefix("--")
+                .is_some_and(|name| !name.is_empty() && "equals".starts_with(name))
+            && value.strip_prefix('-').is_some_and(|number| {
+                let number = number.strip_prefix('.').unwrap_or(number);
+                number.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            })
+        {
+            args[index] = format!("{option}={value}").into();
+            args.remove(index + 1);
+        }
+        index += 1;
+    }
+}
+
 pub fn command() -> Command {
     let path = || {
         Arg::new("path")

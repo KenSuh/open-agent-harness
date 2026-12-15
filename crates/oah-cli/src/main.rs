@@ -34,7 +34,9 @@ fn main() -> ExitCode {
     if let Some(status) = source_compat::dispatch() {
         return status;
     }
-    let matches = match cli().try_get_matches() {
+    let mut args = std::env::args_os().collect();
+    cmd::check::normalize_json_equals(&mut args);
+    let matches = match cli().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) => {
             if error.use_stderr() && std::env::args_os().nth(1).is_some_and(|arg| arg == "check") {

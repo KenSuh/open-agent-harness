@@ -286,6 +286,68 @@ fn json_paths_and_equality_follow_python_value_types() {
 }
 
 #[test]
+fn json_equals_accepts_split_negative_exponents_without_consuming_options() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(
+        root.join("data"),
+        r#"{"whole":-1000,"scientific":-1000.0,"underflow":-1e-1000}"#,
+    )
+    .unwrap();
+    fs::write(root.join("--equals"), "-1000").unwrap();
+
+    for (key, spelling) in [
+        ("scientific", "-1e3"),
+        ("scientific", "-1E+3"),
+        ("underflow", "-1e-1000"),
+        ("whole", "-1000"),
+    ] {
+        success(
+            root,
+            &["json", "data", "--key", key, "--equals", spelling],
+            &format!("json data {key}"),
+        );
+    }
+    success(
+        root,
+        &["json", "data", "--key", "scientific", "--eq", "-1e+3"],
+        "json data scientific",
+    );
+    success(
+        root,
+        &["json", "data", "--key", "underflow", "--equals=-1e-1000"],
+        "json data underflow",
+    );
+    success(
+        root,
+        &[
+            "json",
+            "data",
+            "--key",
+            "scientific",
+            "--equals",
+            "0",
+            "--equals",
+            "-1e+3",
+        ],
+        "json data scientific",
+    );
+    success(root, &["json", "--", "--equals"], "json --equals");
+    failure(
+        root,
+        &["json", "data", "--equals", "--key", "value"],
+        2,
+        "--equals",
+    );
+    failure(
+        root,
+        &["json", "data", "--equals", "-1e3", "--unknown"],
+        2,
+        "--unknown",
+    );
+}
+
+#[test]
 fn json_decodes_non_finite_numbers_with_python_equality() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
