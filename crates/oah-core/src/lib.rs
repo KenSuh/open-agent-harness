@@ -60,6 +60,7 @@ pub mod project_tools;
 pub mod recommend_request;
 pub mod registry;
 pub mod review;
+pub mod review_records;
 pub mod rules;
 pub mod scope;
 pub mod skills;
