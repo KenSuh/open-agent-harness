@@ -1,10 +1,13 @@
 mod configured;
+pub mod select;
 
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
 use crate::intent::python_repr;
+use crate::lease_document::{LeaseExpiryError, lease_expired, utc_date};
 use crate::paths::Env;
 use crate::review::{json as canonical, record::utc_text};
-use serde::Serialize;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -196,49 +199,76 @@ struct Target {
     route: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Entry {
     version: u8,
     pub id: String,
-    pub kind: &'static str,
+    pub kind: String,
     target_digest: String,
     source: Source,
     schema: Schema,
-    registered: &'static str,
-    pub installed: &'static str,
-    pub enabled: &'static str,
-    connection: &'static str,
-    pub approval: &'static str,
-    callability: &'static str,
+    registered: String,
+    pub installed: String,
+    pub enabled: String,
+    connection: String,
+    pub approval: String,
+    callability: String,
     permission: Permission,
     pub class: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     entry_digest: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Source {
-    adapter: &'static str,
-    host_session_digest: Option<()>,
+    adapter: String,
+    host_session_digest: Option<String>,
     evidence_digest: String,
     observed_at: String,
     expires_at: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Schema {
-    kind: &'static str,
-    sha256: Option<()>,
-    metadata_digest: Option<()>,
-    provenance: &'static str,
+    kind: String,
+    sha256: Option<String>,
+    metadata_digest: Option<String>,
+    provenance: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct Permission {
-    effects: [(); 0],
-    scope_digest: Option<()>,
-    policy_digest: Option<()>,
+    effects: Vec<String>,
+    scope_digest: Option<String>,
+    policy_digest: Option<String>,
     known: bool,
+}
+
+/// Check the runtime evidence of an already validated inventory entry.
+pub fn qualified(entry: &Entry, now: DateTime<Utc>) -> Result<bool, LeaseExpiryError> {
+    if entry.schema.sha256.is_none()
+        || entry.schema.provenance == "unknown"
+        || entry.enabled != "yes"
+        || !matches!(entry.connection.as_str(), "connected" | "not-applicable")
+        || entry.approval != "allowed"
+        || entry.callability != "callable"
+        || !entry.permission.known
+    {
+        return Ok(false);
+    }
+    let expires = entry.source.expires_at.as_str();
+    // Python also permits Z as the date-time separator.
+    let normalized;
+    let expires =
+        if let Some((date, time)) = expires.split_once('Z').filter(|(_, time)| !time.is_empty()) {
+            normalized = format!("{date}T{time}");
+            &normalized
+        } else {
+            expires
+        };
+    utc_date(expires).ok_or(LeaseExpiryError::ExpiryTimestamp)?;
+    let now = now.to_rfc3339_opts(SecondsFormat::Micros, false);
+    lease_expired(expires.as_bytes(), now.as_bytes()).map(|expired| !expired)
 }
 
 pub fn child(
