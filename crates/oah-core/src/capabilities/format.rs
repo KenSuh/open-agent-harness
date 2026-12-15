@@ -1,5 +1,5 @@
 use super::{CLASSES, Entry, Inventory, ParentInventory};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::DateTime;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -52,10 +52,17 @@ pub fn block(
         ]);
         if let Some(times) = times {
             let raw = times.iter().find(|(key, _)| key == relay)?.1.as_str();
-            let parsed = DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Utc);
-            let timestamp = parsed
-                .to_rfc3339_opts(SecondsFormat::AutoSi, false)
-                .replace('Z', "+00:00");
+            let parsed = DateTime::parse_from_rfc3339(raw).ok()?;
+            let timestamp = format!(
+                "{}{}{}",
+                parsed.format("%Y-%m-%dT%H:%M:%S"),
+                if parsed.timestamp_subsec_micros() == 0 {
+                    String::new()
+                } else {
+                    format!(".{:06}", parsed.timestamp_subsec_micros())
+                },
+                parsed.format("%:z")
+            );
             lines.push(format!(
                 "Relayed at: {} (evidence from the original run).",
                 timestamp
@@ -69,50 +76,6 @@ pub fn block(
     }
     lines.push(END.to_owned());
     Some(lines.join("\n") + "\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn renders_unicode_fences_times_and_empty_plans() {
-        let plan = json!({"selected":[
-            {"id":"mcp:例/lookup", "route":"parent-relay", "required":true, "reason":"資料" , "relay":"r1"}
-        ]});
-        let text = "hello `\n😀\n";
-        let got = block(
-            &plan,
-            &[("r1".into(), text.into())],
-            Some(&[("r1".into(), "2026-12-01T12:30:00Z".into())]),
-        )
-        .unwrap();
-        assert!(got.contains("Relayed at: 2026-12-01T12:30:00+00:00"));
-        assert!(got.contains("````text\nhello `\n😀\n````"));
-        assert!(block(&json!({"selected": []}), &[], None).is_none());
-    }
-
-    #[test]
-    fn optional_bound_matches_the_pinned_reference_size() {
-        assert_eq!(
-            optional_render_bound_for_ids(["mcp:x/a", "skill:ø"], std::iter::empty()),
-            466
-        );
-        assert_eq!(
-            optional_render_bound_for_ids(std::iter::empty(), std::iter::empty()),
-            0
-        );
-    }
-
-    #[test]
-    fn strips_exactly_one_block_and_rejects_duplicate_markers() {
-        let body = format!("before\n\n## Capabilities\n{BEGIN}\ncontents\n{END}\nafter\n");
-        assert_eq!(strip_block(&body).unwrap(), "before\n\nafter\n");
-        assert_eq!(strip_block("plain\n").unwrap(), "plain\n");
-        assert!(strip_block(&format!("{BEGIN}\n{BEGIN}\n{END}")).is_err());
-        assert!(strip_block(&format!("{END}\n{BEGIN}")).is_err());
-    }
 }
 
 fn entries<'a>(
@@ -180,4 +143,74 @@ pub fn strip_block(text: &str) -> Result<String, &'static str> {
         .copied()
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renders_unicode_fences_python_timestamps_and_empty_plans() {
+        let plan = json!({"selected":[
+            {"id":"mcp:例/lookup", "route":"parent-relay", "required":true, "reason":"資料" , "relay":"r1"}
+        ]});
+        let text = "hello `\n😀\n";
+        for (raw, expected) in [
+            (
+                "2026-12-01T12:30:00.123+09:00",
+                "2026-12-01T12:30:00.123000+09:00",
+            ),
+            (
+                "2026-12-01T12:30:00.123456789Z",
+                "2026-12-01T12:30:00.123456+00:00",
+            ),
+        ] {
+            let got = block(
+                &plan,
+                &[("r1".into(), text.into())],
+                Some(&[("r1".into(), raw.into())]),
+            )
+            .unwrap();
+            assert!(got.contains(&format!(
+                "Relayed at: {expected} (evidence from the original run)."
+            )));
+        }
+        assert!(
+            block(
+                &plan,
+                &[("r1".into(), text.into())],
+                Some(&[("r1".into(), "2026-12-01T12:30:00Z".into())])
+            )
+            .unwrap()
+            .contains("Relayed at: 2026-12-01T12:30:00+00:00")
+        );
+        assert!(
+            block(&plan, &[("r1".into(), text.into())], None)
+                .unwrap()
+                .contains("````text\nhello `\n😀\n````")
+        );
+        assert!(block(&json!({"selected": []}), &[], None).is_none());
+    }
+
+    #[test]
+    fn optional_bound_matches_the_pinned_reference_size() {
+        assert_eq!(
+            optional_render_bound_for_ids(["mcp:x/a", "skill:ø"], std::iter::empty()),
+            466
+        );
+        assert_eq!(
+            optional_render_bound_for_ids(std::iter::empty(), std::iter::empty()),
+            0
+        );
+    }
+
+    #[test]
+    fn strips_exactly_one_block_and_rejects_duplicate_markers() {
+        let body = format!("before\n\n## Capabilities\n{BEGIN}\ncontents\n{END}\nafter\n");
+        assert_eq!(strip_block(&body).unwrap(), "before\n\nafter\n");
+        assert_eq!(strip_block("plain\n").unwrap(), "plain\n");
+        assert!(strip_block(&format!("{BEGIN}\n{BEGIN}\n{END}")).is_err());
+        assert!(strip_block(&format!("{END}\n{BEGIN}")).is_err());
+    }
 }
