@@ -2,6 +2,7 @@
 pub mod bridge;
 pub mod check;
 pub mod doctor;
+pub mod gates;
 pub mod hook;
 pub mod intent;
 pub mod log;

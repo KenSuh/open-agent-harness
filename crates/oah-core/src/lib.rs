@@ -36,6 +36,7 @@ pub mod lease_document;
 pub mod net;
 pub mod packet_check;
 pub mod packet_design;
+pub mod gates;
 pub mod packet_gates;
 pub mod packet_structure;
 pub mod paths;

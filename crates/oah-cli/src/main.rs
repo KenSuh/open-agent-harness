@@ -28,6 +28,7 @@ fn cli() -> Command {
         .subcommand(cmd::release::command())
         .subcommand(cmd::renew::command())
         .subcommand(cmd::sections::command())
+        .subcommand(cmd::gates::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         Some(("packet", matches)) => cmd::packet::run(matches),
         Some(("renew", matches)) => cmd::renew::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),
+        Some(("gates", matches)) => cmd::gates::run(matches),
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),
