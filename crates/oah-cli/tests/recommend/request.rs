@@ -24,7 +24,11 @@ impl Fixture {
         )
         .unwrap();
         let compiled = Command::new("rustc")
-            .args([source.as_os_str(), std::ffi::OsStr::new("-o"), path.as_os_str()])
+            .args([
+                source.as_os_str(),
+                std::ffi::OsStr::new("-o"),
+                path.as_os_str(),
+            ])
             .output()
             .unwrap();
         assert!(compiled.status.success(), "{compiled:?}");
