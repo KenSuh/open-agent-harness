@@ -41,28 +41,28 @@ impl ProjectRecord {
         let text = record_text(data, path)?;
         let fields = Fields::record(&text, path, PROJECT)?;
         let id = fields.id("id")?;
-        let uid = fields.string("uid", "uid is not 32 hex characters")?;
+        let uid = fields.string("uid")?;
         let title = fields.text("title")?;
         let title_revision = fields.number("title_revision")?;
         let former: Vec<&RawValue> = fields.required("former_titles")?;
-        let authority = fields.string("authority", BAD_BRANCH)?;
+        let authority = fields.string("authority")?;
         let created_at = fields.when("created_at")?;
-        let event = fields.string("event", "event is not an event ID")?;
+        let event = fields.string("event")?;
         if id != project {
             return Err(fields.error(format!(
                 "id is '{id}', but the folder is {}",
                 quoted(project)
             )));
         }
-        if !valid_uid(&uid) {
-            return Err(fields.error("uid is not 32 hex characters"));
-        }
-        if !valid_branch(&authority) {
-            return Err(fields.error(BAD_BRANCH));
-        }
-        if !valid_event(&event) {
-            return Err(fields.error("event is not an event ID"));
-        }
+        let uid = uid
+            .filter(|s| valid_uid(s))
+            .ok_or_else(|| fields.error("uid is not 32 hex characters"))?;
+        let authority = authority
+            .filter(|s| valid_branch(s))
+            .ok_or_else(|| fields.error(BAD_BRANCH))?;
+        let event = event
+            .filter(|s| valid_event(s))
+            .ok_or_else(|| fields.error("event is not an event ID"))?;
         let mismatch = || fields.error("former_titles does not match title_revision");
         if title_revision != BigUint::from(former.len() + 1) {
             return Err(mismatch());
@@ -137,24 +137,28 @@ impl Pointer {
             }),
             None => None,
         };
-        let pointer = Self {
-            project: fields.id("project")?,
-            uid: fields.string("uid", "uid is malformed")?,
-            design: fields.id("id")?,
-            created_at: fields.when("created_at")?,
-            current: Current {
-                revision: current.number("revision")?,
-                digest: current.digest("digest")?,
-                manifest: current.digest("manifest")?,
-            },
+        let project = fields.id("project")?;
+        let uid = fields.string("uid")?;
+        let design = fields.id("id")?;
+        let created_at = fields.when("created_at")?;
+        let current = Current {
+            revision: current.number("revision")?,
+            digest: current.digest("digest")?,
+            manifest: current.digest("manifest")?,
+        };
+        let uid = uid
+            .filter(|s| valid_uid(s))
+            .ok_or_else(|| fields.error("uid is malformed"))?;
+        Ok(Self {
+            project,
+            uid,
+            design,
+            created_at,
+            current,
             accepted,
             kind: POINTER,
             version: 1,
-        };
-        if !valid_uid(&pointer.uid) {
-            return Err(fields.error("uid is malformed"));
-        }
-        Ok(pointer)
+        })
     }
 }
 
@@ -258,30 +262,40 @@ impl RevisionInfo {
             None => None,
         };
         let parts = parts(&fields)?;
-        let origin = fields.string("origin", "origin is malformed")?;
-        if !words(&origin, 32) {
-            return Err(fields.error("origin is malformed"));
-        }
+        let origin = fields
+            .string("origin")?
+            .filter(|s| words(s, 32))
+            .ok_or_else(|| fields.error("origin is malformed"))?;
+        let project = fields.id("project")?;
+        let uid = fields.string("uid")?;
+        let design = fields.id("design")?;
+        let revision = fields.number("revision")?;
+        let revision_digest = fields.digest("digest")?;
+        let title = fields.text("title")?;
+        let reason = fields.text("reason")?;
+        let event = fields.string("event")?;
+        let at = fields.when("at")?;
+        let (uid, event) = uid
+            .filter(|s| valid_uid(s))
+            .zip(event.filter(|s| valid_event(s)))
+            .ok_or_else(|| fields.error(BAD_IDENTITY))?;
         let mut info = Self {
-            project: fields.id("project")?,
-            uid: fields.string("uid", BAD_IDENTITY)?,
-            design: fields.id("design")?,
-            revision: fields.number("revision")?,
+            project,
+            uid,
+            design,
+            revision,
             parent,
-            digest: fields.digest("digest")?,
-            title: fields.text("title")?,
+            digest: revision_digest,
+            title,
             parts,
-            reason: fields.text("reason")?,
+            reason,
             origin,
-            event: fields.string("event", BAD_IDENTITY)?,
-            at: fields.when("at")?,
+            event,
+            at,
             kind: REVISION,
             version: 1,
             manifest: String::new(),
         };
-        if !valid_uid(&info.uid) || !valid_event(&info.event) {
-            return Err(fields.error(BAD_IDENTITY));
-        }
         if info
             .parent
             .as_ref()
@@ -343,25 +357,36 @@ impl AcceptanceInfo {
             }),
             None => None,
         };
+        let project = fields.id("project")?;
+        let uid = fields.string("uid")?;
+        let design = fields.id("design")?;
+        let sequence = fields.number("sequence")?;
+        let revision = fields.number("revision")?;
+        let revision_digest = fields.digest("digest")?;
+        let manifest = fields.digest("manifest")?;
+        let reason = fields.text("reason")?;
+        let event = fields.string("event")?;
+        let at = fields.when("at")?;
+        let (uid, event) = uid
+            .filter(|s| valid_uid(s))
+            .zip(event.filter(|s| valid_event(s)))
+            .ok_or_else(|| fields.error(BAD_IDENTITY))?;
         let mut item = Self {
-            project: fields.id("project")?,
-            uid: fields.string("uid", BAD_IDENTITY)?,
-            design: fields.id("design")?,
-            sequence: fields.number("sequence")?,
+            project,
+            uid,
+            design,
+            sequence,
             previous,
-            revision: fields.number("revision")?,
-            digest: fields.digest("digest")?,
-            manifest: fields.digest("manifest")?,
-            reason: fields.text("reason")?,
-            event: fields.string("event", BAD_IDENTITY)?,
-            at: fields.when("at")?,
+            revision,
+            digest: revision_digest,
+            manifest,
+            reason,
+            event,
+            at,
             kind: ACCEPTANCE,
             version: 1,
             record: String::new(),
         };
-        if !valid_uid(&item.uid) || !valid_event(&item.event) {
-            return Err(fields.error(BAD_IDENTITY));
-        }
         if item
             .previous
             .as_ref()

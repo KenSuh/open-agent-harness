@@ -228,6 +228,51 @@ pub(super) fn record_text<'a>(data: &'a [u8], path: &str) -> Result<Cow<'a, str>
     Ok(text)
 }
 
+fn version_one(raw: &str) -> bool {
+    if matches!(raw, "1" | "true") {
+        return true;
+    }
+    if !raw.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+
+    // RawValue has checked the number syntax. An exponent outside i64 cannot
+    // cancel a significand bounded by the record size.
+    let (significand, exponent) = raw.split_once(['e', 'E']).unwrap_or((raw, "0"));
+    let Ok(exponent) = exponent.parse::<i64>() else {
+        return false;
+    };
+    let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
+    let whole = whole.trim_start_matches('0');
+    let (point, fraction) = if whole.is_empty() {
+        let significant = fraction.trim_start_matches('0');
+        (
+            significant.len() as i64 - fraction.len() as i64,
+            significant,
+        )
+    } else {
+        (whole.len() as i64, fraction)
+    };
+    let fraction = fraction.trim_end_matches('0');
+    let whole = if fraction.is_empty() {
+        whole.trim_end_matches('0')
+    } else {
+        whole
+    };
+    if whole.is_empty() && fraction.is_empty() {
+        return false;
+    }
+
+    // Both midpoints, 1 - 2^-54 and 1 + 2^-53, round to 1 under ties-to-even.
+    // Compare significant digits lexically once the decimal point is aligned.
+    let digits = whole.bytes().chain(fraction.bytes());
+    match point.checked_add(exponent) {
+        Some(0) => digits.ge("999999999999999944488848768742172978818416595458984375".bytes()),
+        Some(1) => digits.le("100000000000000011102230246251565404236316680908203125".bytes()),
+        _ => false,
+    }
+}
+
 #[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 struct FieldName<'a>(#[serde(borrow)] Cow<'a, [u8]>);
 
@@ -253,7 +298,7 @@ impl<'a> Fields<'a> {
         let members = serde_json::from_str(raw.get()).map_err(|error| invalid_json(path, error))?;
         let fields = Self { path, members };
         let version = fields.raw("version");
-        if !version.is_some_and(|v| v == "true" || v.parse::<f64>() == Ok(1.0))
+        if !version.is_some_and(version_one)
             || fields.get::<String>("kind").as_deref() != Some(kind)
         {
             return Err(wrong_record());
@@ -274,12 +319,13 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| self.error(format!("{key} is missing or malformed")))
     }
 
-    pub fn string(&self, key: &str, unstorable: &str) -> Result<String, DesignError> {
+    // A JSON string containing a lone surrogate fails at its semantic check.
+    pub fn string(&self, key: &str) -> Result<Option<String>, DesignError> {
         let raw = self
             .raw(key)
             .filter(|v| v.starts_with('"'))
             .ok_or_else(|| self.error(format!("{key} is missing or malformed")))?;
-        serde_json::from_str(raw).map_err(|_| self.error(unstorable))
+        Ok(serde_json::from_str(raw).ok())
     }
 
     pub fn object(&self, key: &str) -> Result<Self, DesignError> {

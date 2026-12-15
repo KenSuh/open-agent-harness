@@ -186,6 +186,43 @@ fn path_components_are_validated_before_reads() {
 }
 
 #[test]
+fn version_uses_all_exponent_digits() {
+    let source = fixture();
+    let project = std::str::from_utf8(&source.files[PROJECT]).unwrap();
+    let mantissa = format!("1{}", "0".repeat(70_000));
+    for (exponent, accepted) in [("-70000", true), ("-700000", false)] {
+        let raw = project.replace(
+            "\"version\":1",
+            &format!("\"version\":{mantissa}e{exponent}"),
+        );
+        assert_eq!(
+            ProjectRecord::decode(raw.as_bytes(), PROJECT, "acme").is_ok(),
+            accepted,
+            "exponent {exponent}"
+        );
+    }
+}
+
+#[test]
+fn surrogate_fails_at_field_validation() {
+    let source = fixture();
+    let mut project: Value = serde_json::from_slice(&source.files[PROJECT]).unwrap();
+    project["authority"] = json!("refs/heads/SURROGATE");
+    for (created_at, problem) in [
+        ("invalid", "created_at is not a UTC time"),
+        (
+            "2026-01-01T00:00:00+00:00",
+            "authority is not a refs/heads/<branch> ref",
+        ),
+    ] {
+        project["created_at"] = json!(created_at);
+        let raw = project.to_string().replace("SURROGATE", r"\ud800");
+        let error = ProjectRecord::decode(raw.as_bytes(), PROJECT, "acme").unwrap_err();
+        assert_eq!(error.problem, problem);
+    }
+}
+
+#[test]
 fn limits_cover_ignored_data_and_directory_breadth() {
     let mut source = fixture();
     let original = std::str::from_utf8(&source.files[POINTER]).unwrap();
@@ -325,10 +362,10 @@ fn replay_against_release() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("project".into(), 83),
-            ("pointer".into(), 44),
-            ("revision".into(), 78),
-            ("acceptance".into(), 56),
+            ("project".into(), 112),
+            ("pointer".into(), 46),
+            ("revision".into(), 81),
+            ("acceptance".into(), 58),
             ("store".into(), 47),
         ])
     );
