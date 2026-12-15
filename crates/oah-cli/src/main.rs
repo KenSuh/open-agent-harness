@@ -64,14 +64,14 @@ fn main() -> ExitCode {
         let (action, placement) = cmd::models::route(&help).expect("models help");
         return cmd::models::run(action, placement, &help[1..]);
     }
+    if let Some(status) = cmd::impact::dispatch(&args[1..]) {
+        return status;
+    }
     if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
         return status;
     }
     if let Some(status) = cmd::graph::dispatch(&args[1..]) {
         std::process::exit(status);
-    }
-    if let Some(status) = cmd::impact::dispatch(&args[1..]) {
-        return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
