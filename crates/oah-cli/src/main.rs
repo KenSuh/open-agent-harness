@@ -47,8 +47,11 @@ fn main() -> ExitCode {
     if args.iter().skip(1).eq(["help", "recommend"]) {
         return cmd::recommend::run(&["--help".into()]);
     }
-    if let Some(status) = source_compat::dispatch() {
+    if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
+    }
+    if let Some((action, placement)) = cmd::models::route(&args[1..]) {
+        return cmd::models::run(action, placement, &args[2..]);
     }
     if args.get(1).is_some_and(|arg| arg == "release") {
         return cmd::release::run(&args[2..]);

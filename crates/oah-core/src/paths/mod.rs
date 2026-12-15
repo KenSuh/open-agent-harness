@@ -288,6 +288,16 @@ pub fn git_worktree_root(env: &Env, folder: &Path) -> Result<Option<PathBuf>, Pa
     }
 }
 
+pub(crate) fn git_run_state(env: &Env) -> Result<Option<PathBuf>, PathsError> {
+    match probe_git(env, env.cwd())? {
+        GitProbe::NotARepository => Ok(None),
+        GitProbe::WorkTree { common_dir, .. } => Ok(Some(
+            env.non_empty("OAH_STATE_DIR")
+                .map_or_else(|| common_dir.join("oah"), PathBuf::from),
+        )),
+    }
+}
+
 /// Finds the project that `folder` (resolved against the invocation folder) belongs to.
 ///
 /// Git is asked first, through its argument vector and never a shell. Inside a work tree the root is Git's top

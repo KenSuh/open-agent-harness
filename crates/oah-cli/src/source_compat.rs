@@ -7,9 +7,12 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// None selects the existing Desktop parser. Never retry there after a Python refusal or failure.
-pub fn dispatch() -> Option<ExitCode> {
+pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let python = env::var_os("OPEN_AGENT_HARNESS_PYTHON")?;
-    let mut args = env::args_os().skip(1);
+    if cmd::models::route(args).is_some() {
+        return None;
+    }
+    let mut args = args.iter();
     if let Some(command) = args.next()
         && (command == "bridge"
             || command == "doctor"

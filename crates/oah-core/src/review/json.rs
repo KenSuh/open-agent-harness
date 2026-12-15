@@ -126,7 +126,7 @@ pub(super) fn number_text(number: &Number) -> String {
 
 /// Python's `repr(float)`: the shortest round-trip digits (Rust's `{:e}` gives the same digits), fixed notation
 /// when the decimal point falls within 16 digits and after the fourth place past zero, else `d.ddde+XX`.
-fn python_float(value: f64) -> String {
+pub(crate) fn python_float(value: f64) -> String {
     let text = format!("{value:e}");
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
     let exponent: i64 = exponent.parse().unwrap_or(0);

@@ -25,6 +25,35 @@ use std::{
 
 pub const TIERS: [Tier; 4] = [Tier::Low, Tier::Medium, Tier::High, Tier::Max];
 
+pub(crate) fn packaged_model_names() -> Option<impl Iterator<Item = &'static str>> {
+    #[derive(serde::Deserialize)]
+    struct Normalization {
+        rules: Vec<Rule>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Rule {
+        models: Vec<String>,
+    }
+    static NORMALIZATION: std::sync::LazyLock<Option<Normalization>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!(
+                "../../../src/oah/templates/engines/normalization.json"
+            ))
+            .ok()
+        });
+    Some(
+        families::packaged_names()
+            .chain(PACKAGED.scores.keys().map(String::as_str))
+            .chain(
+                NORMALIZATION
+                    .as_ref()?
+                    .rules
+                    .iter()
+                    .flat_map(|rule| rule.models.iter().map(String::as_str)),
+            ),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {

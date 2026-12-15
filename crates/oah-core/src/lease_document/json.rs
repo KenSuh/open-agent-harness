@@ -81,6 +81,19 @@ pub(super) fn object(text: &str) -> Result<Object<'_>, Unreadable> {
     Ok(Object { text, members })
 }
 
+type Wtf8Member<'a> = (Cow<'a, [u8]>, &'a str);
+
+pub(crate) fn ordered_wtf8_members(text: &str) -> Option<Vec<Wtf8Member<'_>>> {
+    Some(
+        object(text)
+            .ok()?
+            .members
+            .into_iter()
+            .map(|member| (member.name, &text[member.value.span]))
+            .collect(),
+    )
+}
+
 struct Lexer<'a> {
     text: &'a str,
     position: usize,
@@ -369,7 +382,7 @@ impl<'a> ObjectKeys<'a> {
     }
 }
 
-pub(super) fn string(text: &str) -> Option<Cow<'_, [u8]>> {
+pub(crate) fn string(text: &str) -> Option<Cow<'_, [u8]>> {
     struct Text;
 
     impl<'a> Visitor<'a> for Text {
