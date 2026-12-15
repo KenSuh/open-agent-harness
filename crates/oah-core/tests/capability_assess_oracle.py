@@ -83,7 +83,7 @@ def replay(root, fixtures, helpers):
 
     def case(name, needs=(), *, engine="codex", stage="initial", lead=parent, requires=None, results=(),
              classes=(), reply=None, rule_status=None, missing=(), when=now, frozen_prep=None,
-             task_identity=task, design_identity=design):
+             task_identity=task, design_identity=design, plugin_tie=None):
         child = inventory.child(engine, root=project, env={}, home=home, now=when, classes={})
         if lead is not None:
             lead = inventory.check_parent(lead, now=when)
@@ -126,7 +126,8 @@ def replay(root, fixtures, helpers):
                           now=when.isoformat(), classes=classes, class_status=rule_status, reply=reply,
                           missing=missing, frozen_prep=frozen_prep, expected=expected, prep=prep,
                           advice_calls=advice_calls, evidence_calls=evidence_calls,
-                          records=[canonical(record).decode("utf-8") for record in records]))
+                          records=[canonical(record).decode("utf-8") for record in records],
+                          plugin_tie=plugin_tie))
         return expected, requests
 
     direct = [need("mcp:named/get"), need("mcp:named/off"), need("mcp:idle/get"), need("mcp:absent/get")]
@@ -154,7 +155,7 @@ def replay(root, fixtures, helpers):
          requires={root_id: [b, a], b: [c], c: [d], d: [e]})
     case("implicit installed plugin dependency", [need("mcp:plugin_good_docs/lookup")], engine="claude")
     case("overlapping plugin prefixes retain both dependencies", [need("mcp:plugin_good_extra_docs/lookup")],
-         engine="claude")
+         engine="claude", plugin_tie={f"plugin:{name}": ["mcp:shared/lookup"] for name in ("good", "good_extra")})
     case("disabled and uninstalled plugins get different reasons", [need("plugin:off"), need("plugin:missing")],
          engine="claude")
     case("disabled dependency outranks availability and prints all sources",

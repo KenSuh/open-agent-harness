@@ -54,6 +54,7 @@ struct Case {
     advice_calls: Value,
     evidence_calls: Value,
     records: Vec<String>,
+    plugin_tie: Option<DependencyRules>,
 }
 
 #[derive(Deserialize)]
@@ -68,13 +69,13 @@ fn pinned_python_capability_assessment() {
     let python = std::env::var_os("OAH_CAPABILITY_ORACLE_PYTHON")
         .expect("set OAH_CAPABILITY_ORACLE_PYTHON to Python with tarfile extraction filters");
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repo = crate_root.join("../..").canonicalize().unwrap();
+    let repo = crate_root.ancestors().nth(2).expect("Cargo workspace root");
     let fixtures = tempfile::Builder::new()
         .prefix("oah-assess-fixtures-")
-        .tempdir_in(&repo)
+        .tempdir_in(repo)
         .unwrap();
     let output = Command::new(python)
-        .current_dir(&repo)
+        .current_dir(repo)
         .args(["-I", "-B", "-S", "-X", "utf8"])
         .arg(crate_root.join("tests/capability_assess_oracle.py"))
         .arg(fixtures.path())
@@ -96,14 +97,17 @@ fn pinned_python_capability_assessment() {
             "codex" => Engine::Codex,
             engine => panic!("unexpected fixture engine {engine}"),
         };
-        let child = child(
-            engine,
-            &project,
-            &env,
-            &home,
-            SystemTime::from(now),
-            &Settings::default(),
-        );
+        let read_child = || {
+            child(
+                engine,
+                &project,
+                &env,
+                &home,
+                SystemTime::from(now),
+                &Settings::default(),
+            )
+        };
+        let child = read_child();
         assert_eq!(json!(child), case.child, "{} child fixture", case.name);
         let parent = case
             .parent
@@ -167,5 +171,30 @@ fn pinned_python_capability_assessment() {
             case.name
         );
         eprintln!("PASS {}", case.name);
+        if let Some(requires) = &case.plugin_tie {
+            let original = assess(&Assessment { requires, ..input }, |_| None, None).unwrap();
+            let mut reordered = read_child();
+            reordered.entries.reverse();
+            let reversed = assess(
+                &Assessment {
+                    child: &reordered,
+                    requires,
+                    ..input
+                },
+                |_| None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(original.get(), reversed.get());
+            let plan: Value = serde_json::from_str(original.get()).unwrap();
+            let shared = plan["selected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "mcp:shared/lookup")
+                .expect("both plugins introduce the shared dependency");
+            assert_eq!(shared["by"], json!(["plugin:good"]));
+            eprintln!("PASS lexical attribution for a shared implicit plugin dependency");
+        }
     }
 }
