@@ -162,9 +162,32 @@ fn exists(out: &Path) -> Failure {
         "OAH_EVAL_PREREG_EXISTS",
         format!(
             "{} already exists; a preregistration is never rewritten, so choose a new --out file",
-            out.display()
+            local_path_display(out)
         ),
     )
+}
+
+fn local_path_display(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.into_owned()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod path_display_tests {
+    use super::local_path_display;
+    use std::path::Path;
+
+    #[test]
+    fn diagnostics_use_pathlib_style_windows_separators() {
+        assert_eq!(
+            local_path_display(Path::new("out/등록.json")),
+            "out\\등록.json"
+        );
+    }
 }
 
 fn output_error(path: &Path, error: impl fmt::Display) -> Failure {
