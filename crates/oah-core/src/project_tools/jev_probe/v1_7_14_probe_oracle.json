@@ -1,0 +1,96 @@
+{
+  "release": "a02ace8a61a86562eced2d32a093739584f47150",
+  "preview": {
+    "ok": true,
+    "status": "ready",
+    "token": "v1:probe:2c755fca7a485a9743bc0a2259e4e0255e30c12f37adb6a9f82cd05b9535c4ac",
+    "requests": 1,
+    "timeout_seconds": 10.0,
+    "destination": {
+      "kind": "official",
+      "url": "https://api.typesafe.ai/v1/systemone",
+      "model": "jev-latest"
+    }
+  },
+  "raw_preview": {
+    "ok": true,
+    "status": "ready",
+    "url": "https://api.typesafe.ai/v1/systemone",
+    "key_name": "TYPESAFE_API_KEY",
+    "request": {
+      "model": "jev-latest",
+      "state": "oah connection check. This text is fixed and carries no project data.",
+      "questions": {
+        "check": {
+          "type": "noul",
+          "instructions": "Is `state` a connection check?"
+        }
+      }
+    },
+    "requests": 1,
+    "timeout_seconds": 10.0,
+    "token": "v1:probe:2c755fca7a485a9743bc0a2259e4e0255e30c12f37adb6a9f82cd05b9535c4ac"
+  },
+  "wire": {
+    "url": "https://api.typesafe.ai/v1/systemone",
+    "method": "POST",
+    "headers": {
+      "content-type": "application/json",
+      "accept": "application/json",
+      "user-agent": "open-agent-harness/1.7.14",
+      "connection": "close",
+      "accept-encoding": "identity"
+    },
+    "body": "{\"model\": \"jev-latest\", \"state\": \"oah connection check. This text is fixed and carries no project data.\", \"questions\": {\"check\": {\"type\": \"noul\", \"instructions\": \"Is `state` a connection check?\"}}}",
+    "timeout": 10.0,
+    "limit": 4194304
+  },
+  "cases": [
+    {"name": "environment wins", "environment": "fixture-environment-key", "device": "locked", "result": {"ok": true, "status": "ok", "source": "environment"}, "requests": 1, "key_reads": 0, "env_reads": 1},
+    {"name": "empty environment falls back", "environment": "", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "no environment uses saved key", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "desktop checks the saved key", "desktop": true, "environment": "fixture-environment-key", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 0},
+    {"name": "desktop does not fall back to environment", "desktop": true, "environment": "fixture-environment-key", "device": "missing", "result": {"ok": false, "status": "no-key"}, "requests": 0, "key_reads": 1, "env_reads": 0},
+    {"name": "unconfirmed", "environment": "fixture-environment-key", "ack": "", "result": {"ok": false, "status": "ack-required"}, "requests": 0, "key_reads": 0, "env_reads": 0},
+    {"name": "spoofed confirmation", "environment": "fixture-environment-key", "ack": "v1:probe:0000000000000000000000000000000000000000000000000000000000000000", "result": {"ok": false, "status": "ack-required"}, "requests": 0, "key_reads": 0, "env_reads": 0},
+    {"name": "case sensitive confirmation", "ack": "upper", "result": {"ok": false, "status": "ack-required"}, "requests": 0, "key_reads": 0, "env_reads": 0},
+    {"name": "desktop rejects wrong confirmation", "desktop": true, "ack": "wrong", "result": {"ok": false, "status": "ack-required"}, "requests": 0, "key_reads": 0, "env_reads": 0},
+    {"name": "missing", "device": "missing", "result": {"ok": false, "status": "no-key"}, "requests": 0, "key_reads": 1, "env_reads": 1},
+    {"name": "locked", "device": "locked", "result": {"ok": false, "status": "key-locked"}, "requests": 0, "key_reads": 1, "env_reads": 1},
+    {"name": "denied", "device": "denied", "result": {"ok": false, "status": "key-denied"}, "requests": 0, "key_reads": 1, "env_reads": 1},
+    {"name": "unsupported", "device": "unsupported", "result": {"ok": false, "status": "key-store-unavailable"}, "requests": 0, "key_reads": 1, "env_reads": 1},
+    {"name": "store error", "device": "error", "result": {"ok": false, "status": "key-store-unavailable"}, "requests": 0, "key_reads": 1, "env_reads": 1},
+    {"name": "invalid environment key has precedence", "environment": "has whitespace", "result": {"ok": false, "status": "invalid-header", "source": "environment"}, "requests": 0, "key_reads": 0, "env_reads": 1},
+    {"name": "invalid environment key never becomes a header", "environment": "break\nInjected: nope", "result": {"ok": false, "status": "invalid-header", "source": "environment"}, "requests": 0, "key_reads": 0, "env_reads": 1},
+    {"name": "HTTP unauthorized", "http": 401, "desktop": true, "result": {"ok": false, "status": "unauthorized", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 0},
+    {"name": "HTTP forbidden with rate headers", "http": 403, "headers": {"retry-after": "60"}, "result": {"ok": false, "status": "http-403", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP rate limited", "http": 429, "result": {"ok": false, "status": "rate-limited", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP overloaded", "http": 529, "result": {"ok": false, "status": "overloaded", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP server error", "http": 500, "result": {"ok": false, "status": "http-500", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP 302", "http": 302, "headers": {"location": "https://elsewhere.invalid/"}, "result": {"ok": false, "status": "http-302", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP 307", "http": 307, "headers": {"location": "https://elsewhere.invalid/"}, "result": {"ok": false, "status": "http-307", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "HTTP no content", "http": 204, "body": "", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "timeout", "fault": "timeout", "result": {"ok": false, "status": "timeout", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "DNS or connection error", "fault": "network", "result": {"ok": false, "status": "network", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "TLS certificate", "fault": "certificate", "result": {"ok": false, "status": "tls-certificate", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "TLS handshake", "fault": "handshake", "result": {"ok": false, "status": "tls-handshake", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "zero at lower bound", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0}}}", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "one at upper bound", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":1}}}", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "exponent underflows", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":-1e-999}}}", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "non-finite Noul", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":1e999}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "boolean Noul", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":true}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "string Noul", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":\"0.9\"}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "outside range", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":1.00001}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "wrong answer kind", "body": "{\"answers\":{\"check\":{\"type\":\"choice\",\"noul\":0.9}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "an extra answer", "body": "{\"answers\":{\"other\":null,\"check\":{\"type\":\"noul\",\"noul\":0.9}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "malformed JSON", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0.9}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "invalid UTF-8", "fault": "invalid-utf8", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "provider metadata is discarded", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0.9}},\"model\":\"fixture-device-key\",\"extra\":1e999}", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "deep JSON metadata is ignored", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0.9}},\"extra\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "duplicate answer field", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0,\"noul\":0.9}}}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "duplicate escaped key in metadata", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0.9}},\"extra\":[{\"x\":0,\"\\u0078\":1}]}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "non-JSON constant in metadata", "body": "{\"answers\":{\"check\":{\"type\":\"noul\",\"noul\":0.9}},\"extra\":NaN}", "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "body at cap", "size": 4194304, "result": {"ok": true, "status": "ok", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1},
+    {"name": "body above cap", "size": 4194305, "result": {"ok": false, "status": "bad-response", "source": "device"}, "requests": 1, "key_reads": 1, "env_reads": 1}
+  ]
+}

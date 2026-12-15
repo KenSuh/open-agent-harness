@@ -3,6 +3,7 @@
 
 pub(crate) mod graph;
 pub mod jev_device_keys;
+pub mod jev_probe;
 pub mod runner;
 pub mod wiki;
 pub mod wiki_actions;

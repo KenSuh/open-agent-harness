@@ -6,8 +6,11 @@ use crate::dto::{
     WikiIndexReply, WorkflowProjectReq,
 };
 use crate::paths::Env;
-use crate::project_tools::jev_device_keys::device_key_action;
-use crate::project_tools::runner::{ProjectTools, RunnerError};
+use crate::project_tools::{
+    jev_device_keys::device_key_action,
+    jev_probe,
+    runner::{ProjectTools, RunnerError},
+};
 use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
 use std::path::PathBuf;
@@ -85,31 +88,36 @@ fn device_jev_action_with(
     key_action: impl FnOnce(&Env, &CancelToken, &JevInput) -> Result<JevDeviceReply, Error>,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
-    match input {
+    let result = match input {
         JevInput::KeyState | JevInput::StoreKey { .. } | JevInput::DeleteKey => {
             let mut reply = key_action(ctx.env, ctx.cancel, input)?;
             // Desktop reports the device slot only, as it did through the packaged runner.
             if let Some(state) = &mut reply.result.key_state {
                 state.environment = false;
             }
-            Ok(reply)
+            return Ok(reply);
         }
-        JevInput::AutoStatus
-        | JevInput::AutoEnable
-        | JevInput::AutoDisable
-        | JevInput::PrepareTest
-        | JevInput::Test { .. } => {
-            let result = ProjectTools::new(runner()).jev_device(ctx, input)?;
-            Ok(JevDeviceReply {
-                action: input.action(),
-                result,
-            })
+        JevInput::PrepareTest => jev_probe::prepare_test(),
+        JevInput::Test { token } => {
+            if !JevInput::valid_token_handoff(token) {
+                return Err(RunnerError::Request.into());
+            }
+            jev_probe::run_test(ctx, token, None)?
+        }
+        JevInput::AutoStatus | JevInput::AutoEnable | JevInput::AutoDisable => {
+            ProjectTools::new(runner()).jev_device(ctx, input)?
         }
         JevInput::Status
         | JevInput::Prepare { .. }
         | JevInput::Enable { .. }
-        | JevInput::Disable => Err(RunnerError::Request.into()),
-    }
+        | JevInput::Disable => {
+            return Err(RunnerError::Request.into());
+        }
+    };
+    Ok(JevDeviceReply {
+        action: input.action(),
+        result,
+    })
 }
 
 pub fn wiki_index_key(

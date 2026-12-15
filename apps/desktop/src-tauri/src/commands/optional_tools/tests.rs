@@ -20,6 +20,61 @@ const ORACLE_CHECKOUT: &str = "OAH_WIKI_STATUS_ORACLE";
 const DIGEST: &str = "df2d8397808bbc20a8894430ae2bcfa9ffec246c346115c77fa6a234dc75709e";
 const RELEASE: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 
+#[test]
+fn device_jev_probe_ipc_previews_and_refuses_without_a_project() {
+    use oah_core::app::Session;
+    use oah_core::net::RecordingTransport;
+
+    let transport = Arc::new(RecordingTransport::new());
+    let env = Env::new(std::env::temp_dir()).unwrap();
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![device_jev_action])
+        .manage(Shell {
+            session: Arc::new(Session::with_transport(env, transport.clone())),
+        })
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let probe = |req| {
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: "device_jev_action".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: InvokeBody::Json(json!({ "req": req })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .unwrap()
+        .deserialize::<Value>()
+        .unwrap()
+    };
+    let preview = probe(json!({ "kind": "prepare-test" }));
+    assert_eq!(preview["action"], "prepare-test");
+    assert_eq!(preview["status"], "ready");
+    assert_eq!(
+        preview["destination"]["url"],
+        "https://api.typesafe.ai/v1/systemone"
+    );
+    assert!(preview["token"].as_str().unwrap().starts_with("v1:probe:"));
+    assert_eq!(
+        probe(json!({ "kind": "test", "token": "wrong" })),
+        json!({ "action": "test", "ok": false, "status": "ack-required" }),
+    );
+    assert!(transport.requests().is_empty());
+}
+
 struct Temp(PathBuf);
 
 impl Drop for Temp {

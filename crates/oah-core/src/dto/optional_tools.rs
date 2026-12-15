@@ -44,6 +44,10 @@ where
 }
 
 impl JevInput {
+    pub(crate) fn valid_token_handoff(token: &str) -> bool {
+        token.len() <= 128 && token.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+
     pub(crate) fn action(&self) -> &'static str {
         match self {
             Self::Status => "status",
@@ -130,6 +134,25 @@ pub struct JevResult {
     pub timeout_seconds: Option<f64>,
 }
 
+impl JevResult {
+    pub(crate) fn new(ok: bool, status: impl Into<String>) -> Self {
+        Self {
+            ok,
+            status: status.into(),
+            destination: None,
+            consent: None,
+            scopes: None,
+            auto_enabled: None,
+            active_scopes: None,
+            token: None,
+            key_state: None,
+            source: None,
+            requests: None,
+            timeout_seconds: None,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JevDestination {
@@ -209,6 +232,7 @@ pub enum JevDeviceKey {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevKeySource {
+    Environment,
     Device,
 }
 

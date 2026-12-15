@@ -72,10 +72,6 @@ fn the_sidecar_and_request_guards_keep_their_existing_boundaries() {
         JevInput::AutoStatus,
         JevInput::AutoEnable,
         JevInput::AutoDisable,
-        JevInput::PrepareTest,
-        JevInput::Test {
-            token: "fixture-test-token".into(),
-        },
     ] {
         let action = input.action();
         let reply = device_jev_action_with(

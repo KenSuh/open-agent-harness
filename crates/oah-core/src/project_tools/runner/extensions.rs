@@ -228,7 +228,7 @@ impl ProjectTools {
                 key.as_bytes()
             }
             JevInput::Enable { token } | JevInput::Test { token } => {
-                if token.len() > 128 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+                if !JevInput::valid_token_handoff(token) {
                     return Err(RunnerError::Request);
                 }
                 token.as_bytes()
