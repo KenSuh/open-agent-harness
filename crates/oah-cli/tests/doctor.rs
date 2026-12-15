@@ -275,7 +275,6 @@ fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
             "origin",
             "https://example.invalid/r.git",
         ],
-        &["hook", "a\nb"],
     ] {
         let out = machine.oah(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -287,12 +286,18 @@ fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
             "{stderr}"
         );
     }
-    assert_eq!(tree(&machine.root), before);
+    let unknown = machine.oah(&["hook", "a\nb"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(unknown.stdout.is_empty());
+    let stderr = String::from_utf8(unknown.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("OAH_HOOK_UNKNOWN: 'a\\nb'"), "{stderr}");
     assert_eq!(
         machine.oah(&["hook"]).status.code(),
         Some(2),
         "the kind is required"
     );
+    assert_eq!(tree(&machine.root), before);
 }
 
 #[test]

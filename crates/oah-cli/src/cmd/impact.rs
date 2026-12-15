@@ -437,12 +437,12 @@ fn open_project(ctx: &app::Ctx<'_>) -> Result<oah_core::dto::ProjectDto, Diagnos
 }
 
 fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
-    let (env, state_override) = environment()?;
-    let session = Session::new(env);
-    let cancel = CancelToken::new();
-    let ctx = session.ctx(&cancel, &NoProgress);
-    let project = open_project(&ctx)?;
     if action == "status" {
+        let (env, _) = environment()?;
+        let session = Session::new(env);
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let project = open_project(&ctx)?;
         let (decision, stored) = manifest::read_status(&ctx, &project.id, GENERATOR)
             .map_err(|error| capture_diagnostic(&error))?;
         let reason = decision.reason();
@@ -486,14 +486,8 @@ fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
             }
         }
     } else {
-        let result = store::refresh_map(&ctx, &project.id, GENERATOR, action == "build")
-            .map_err(|error| refresh_diagnostic(&error, state_override.as_deref()))?;
-        let action = match result.action {
-            RefreshAction::Fresh => "fresh",
-            RefreshAction::Built => "built",
-            RefreshAction::Refreshed => "refreshed",
-        };
-        let map = map_info(&result.stored, action, result.changed, &result.reason)?;
+        let result = refresh_map(action == "build")?;
+        let map = refresh_info(&result)?;
         show_warnings(&map, json);
         if json {
             print_json(&map);
@@ -514,6 +508,29 @@ fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn refresh_map(force: bool) -> Result<store::RefreshResult, Diagnostic> {
+    let (env, state_override) = environment()?;
+    let session = Session::new(env);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let project = open_project(&ctx)?;
+    store::refresh_map(&ctx, &project.id, GENERATOR, force)
+        .map_err(|error| refresh_diagnostic(&error, state_override.as_deref()))
+}
+
+pub(super) fn ensure_fresh() -> Result<store::RefreshResult, Diagnostic> {
+    refresh_map(false)
+}
+
+pub(super) fn refresh_info(result: &store::RefreshResult) -> Result<MapInfo<'_>, Diagnostic> {
+    let action = match result.action {
+        RefreshAction::Fresh => "fresh",
+        RefreshAction::Built => "built",
+        RefreshAction::Refreshed => "refreshed",
+    };
+    map_info(&result.stored, action, result.changed, &result.reason)
+}
+
 #[derive(Serialize)]
 struct Status<'a> {
     state: &'a str,
@@ -523,13 +540,13 @@ struct Status<'a> {
 }
 
 #[derive(Serialize)]
-struct MapInfo<'a> {
-    commit: &'a str,
+pub(super) struct MapInfo<'a> {
+    pub(super) commit: &'a str,
     manifest: Cow<'a, str>,
     tool: &'a str,
     result: &'a str,
-    action: &'a str,
-    changed: usize,
+    pub(super) action: &'a str,
+    pub(super) changed: usize,
     reason: &'a str,
     excluded_paths: BTreeSet<&'a str>,
     sql_unparsed: &'a [Value],
@@ -635,7 +652,7 @@ fn map_info<'a>(
     Ok(info)
 }
 
-fn show_warnings(map: &MapInfo<'_>, json: bool) {
+pub(super) fn show_warnings(map: &MapInfo<'_>, json: bool) {
     let summary;
     let warnings = if json {
         &map.warnings
@@ -661,7 +678,7 @@ fn print_json(value: &impl Serialize) {
     emit(io::stdout(), format_args!("{ascii}\n"));
 }
 
-fn emit(mut stream: impl Write, output: std::fmt::Arguments<'_>) {
+pub(super) fn emit(mut stream: impl Write, output: std::fmt::Arguments<'_>) {
     if cfg!(windows) {
         let _ = stream.write_all(output.to_string().replace('\n', "\r\n").as_bytes());
     } else {

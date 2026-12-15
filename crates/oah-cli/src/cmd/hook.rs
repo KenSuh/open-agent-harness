@@ -1,7 +1,129 @@
 // 옛 hook 답: v0.4 훅이 부르는 oah hook <kind> 에 아무것도 읽거나 쓰지 않고 0 으로 끝내며, 그 훅이 돌지 않았다고 표준 오류에 한 줄 쓴다.
 use clap::{Arg, ArgMatches, Command, value_parser};
+use oah_core::intent::python_repr;
 use std::ffi::OsString;
+use std::io;
 use std::process::ExitCode;
+
+use super::impact;
+use super::impact::emit;
+
+const USAGE: &str = "usage: oah hook [-h] name ...";
+const HELP: &str = "
+positional arguments:
+  name        the hook to run, for example stop or pre-push
+  hook_args   arguments the caller passes through
+
+options:
+  -h, --help  show this help message and exit";
+const KNOWN: &str = "post-commit, post-merge, pre-commit, pre-push, session-start, stop";
+
+pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
+    let args = if matches!(args, [separator, ..] if separator == "--") {
+        &args[1..]
+    } else {
+        args
+    };
+    let (command, args) = args.split_first()?;
+    if command != "hook" {
+        return None;
+    }
+
+    let mut args = args.iter().map(|arg| arg.to_string_lossy());
+    let mut extras = Vec::new();
+    let name = loop {
+        let Some(arg) = args.next() else {
+            break None;
+        };
+        if arg == "--" {
+            break args.next();
+        }
+        let (flag, value) = arg
+            .split_once('=')
+            .map_or((arg.as_ref(), None), |(flag, value)| (flag, Some(value)));
+        let long_help = flag.starts_with("--") && "--help".starts_with(flag);
+        if long_help || flag.starts_with("-h") {
+            if let Some(value) = value.filter(|_| long_help || flag == "-h") {
+                emit(
+                    io::stderr(),
+                    format_args!(
+                        "{USAGE}\noah hook: error: argument -h/--help: ignored explicit argument {}\n",
+                        python_repr(value)
+                    ),
+                );
+                return Some(ExitCode::from(super::USAGE));
+            }
+            emit(io::stdout(), format_args!("{USAGE}\n{HELP}\n"));
+            return Some(ExitCode::SUCCESS);
+        }
+        let is_option = arg.strip_prefix('-').is_some_and(|suffix| {
+            !suffix.is_empty()
+                && !arg.contains(' ')
+                && !suffix
+                    .strip_prefix('.')
+                    .unwrap_or(suffix)
+                    .starts_with(|ch: char| ch.is_ascii_digit())
+        });
+        if !is_option {
+            break Some(arg);
+        }
+        extras.push(arg);
+    };
+
+    match name.as_deref() {
+        None => emit(
+            io::stderr(),
+            format_args!("{USAGE}\noah hook: error: the following arguments are required: name\n"),
+        ),
+        Some(_) if !extras.is_empty() => emit(
+            io::stderr(),
+            format_args!(
+                "usage: oah [-h] [--version] <command> ...\noah: error: unrecognized arguments: {}\n",
+                extras.join(" ")
+            ),
+        ),
+        Some(name @ ("post-commit" | "post-merge")) if cfg!(any(target_os = "macos", windows)) => {
+            return Some(run_impact(name));
+        }
+        Some(
+            "post-commit" | "post-merge" | "pre-commit" | "pre-push" | "session-start" | "stop",
+        ) => return None,
+        Some(name) => emit(
+            io::stderr(),
+            format_args!(
+                "OAH_HOOK_UNKNOWN: {} is not a hook this oah provides; known hooks: {KNOWN}. Reinstall it with oah hooks install <kind>\n",
+                python_repr(name)
+            ),
+        ),
+    }
+    Some(ExitCode::from(super::USAGE))
+}
+
+fn run_impact(name: &str) -> ExitCode {
+    let outcome = impact::ensure_fresh().and_then(|result| {
+        let map = impact::refresh_info(&result)?;
+        let commit: String = map.commit.chars().take(12).collect();
+        emit(
+            io::stdout(),
+            format_args!(
+                "oah {name}: map {} at {commit} ({} changed files)\n",
+                map.action, map.changed
+            ),
+        );
+        impact::show_warnings(&map, false);
+        Ok(())
+    });
+    if let Err((code, message)) = outcome {
+        emit(
+            io::stderr(),
+            format_args!(
+                "{code}: {message}\noah {name}: the impact map was not refreshed; your git operation itself is fine. Run oah impact refresh to retry.\n"
+            ),
+        );
+        return ExitCode::from(super::ENVIRONMENT);
+    }
+    ExitCode::SUCCESS
+}
 
 /// The v0.4.0 hook entry (v0.4:src/oah/hooks.py:63): `oah hook <kind> [args…]`, hidden from help (§12.1 Q8).
 pub fn command() -> Command {

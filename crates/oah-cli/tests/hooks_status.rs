@@ -120,12 +120,20 @@ fn hooks_status_classifies_local_shared_and_git_hooks_without_writes() {
     for args in [
         &["hooks", "install", "--help"][..],
         &["hooks", "uninstall", "--help"],
-        &["hook", "--help"],
+        &["hook", "pre-commit", "--help"],
     ] {
         let out = fixture.run(repo, args);
         assert_eq!(out.status.code(), Some(69));
         assert!(text(&out.stderr).starts_with("OAH_SOURCE_PYTHON_INVALID:"));
     }
+
+    let hook_help = fixture.run(repo, &["hook", "--help"]);
+    assert!(hook_help.status.success(), "{hook_help:?}");
+    assert!(hook_help.stderr.is_empty());
+    assert_eq!(
+        text(&hook_help.stdout).lines().next(),
+        Some("usage: oah hook [-h] name ...")
+    );
 }
 
 #[test]
