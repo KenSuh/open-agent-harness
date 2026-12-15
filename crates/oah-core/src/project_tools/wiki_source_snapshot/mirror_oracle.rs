@@ -5,9 +5,7 @@ use super::*;
 fn staged_generations_match_the_published_writer_and_reader() {
     let checkout = PathBuf::from(std::env::var_os("OAH_WIKI_SNAPSHOT_ORACLE").unwrap());
     for format in ["sha1", "sha256"] {
-        let Some(f) = Fixture::new(format) else {
-            continue;
-        };
+        let f = Fixture::new(format);
         let prepared = f.prepare();
         assert_eq!(reopen(&f, &prepared).len(), 2);
         let mirror = f.generation.join("mirror");
@@ -35,7 +33,7 @@ fn staged_generations_match_the_published_writer_and_reader() {
         assert_eq!(comparison["hashes"].as_object().unwrap().len(), 2);
         assert_eq!(comparison["paths"], json!([RETRY, CACHE]));
         eprintln!(
-            "{format}: 1.7.14 matched all manifest fields, raw note hashes, and semantic reopen paths"
+            "{format}: 1.7.14 matched manifest bytes, raw note hashes, and semantic reopen paths"
         );
     }
 }
@@ -65,6 +63,7 @@ wiki.secrets.token_hex = lambda width: salt if width == 8 else None
 oracle_run = wiki._Run((), "", wiki._Generation(pathlib.Path(reference)), timeouts)
 native_run = wiki._Run((), "", wiki._Generation(pathlib.Path(native)), timeouts)
 written = wiki._phase_mirror(place, snapshot, oracle_run)
+assert native_run.gen.manifest.read_bytes() == oracle_run.gen.manifest.read_bytes()
 
 def hashes(run):
     manifest = wiki._record(run.gen.manifest)

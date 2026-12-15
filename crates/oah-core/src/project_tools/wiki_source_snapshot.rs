@@ -56,6 +56,10 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    #[allow(
+        dead_code,
+        reason = "Native wiki status uses the shared selection on integration"
+    )]
     pub(crate) fn new(wiki_dir: &str, exclude: &[String]) -> Result<Self, Error> {
         if wiki_dir.len() > WIKI_DIR_LIMIT
             || wiki_dir.trim().is_empty()
@@ -85,6 +89,7 @@ pub(crate) struct Entry {
 #[derive(Debug)]
 pub(crate) struct Snapshot {
     pub(crate) worktree: PathBuf,
+    #[cfg(test)]
     pub(crate) head: String,
     pub(crate) commit: String,
     pub(crate) tree: String,
@@ -98,6 +103,10 @@ pub(crate) struct Snapshot {
     store: git::Store,
 }
 
+#[allow(
+    dead_code,
+    reason = "Native wiki status uses the shared capture on integration"
+)]
 pub(crate) fn read(
     ctx: &Ctx<'_>,
     project_id: &str,
@@ -164,6 +173,7 @@ fn snapshot(
     let object_format = git_format(&commit).ok_or(Error::GitOutput)?;
     let mut snapshot = Snapshot {
         worktree,
+        #[cfg(test)]
         head,
         tree,
         wiki_dir: selection.wiki_dir.clone(),

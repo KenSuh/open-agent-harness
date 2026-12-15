@@ -3,6 +3,10 @@ use crate::project_tools::wiki_active_generation::select_records;
 use crate::project_tools::wiki_generation_mirror::{Cause, Prepared, prepare};
 use crate::project_tools::wiki_manifest::validate_manifest;
 use crate::project_tools::wiki_mirror_reader::verify_mirror;
+use crate::project_tools::wiki_state::open_state;
+use crate::project_tools::wiki_state_acquisition::{
+    open_private_generation, read_generation_manifest,
+};
 
 const SALT: u64 = 0x1234_5678_9abc_def0;
 const FIRST: &[u8] = b"# Original\r\n\xff\0stable text\r\n";
@@ -17,8 +21,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(format: &str) -> Option<Self> {
-        let repo = Repo::new(format)?;
+    fn new(format: &str) -> Self {
+        let repo = Repo::new(format).expect("the mirror fixtures require both Git object formats");
         for (path, body) in [
             (RETRY, FIRST),
             (CACHE, SECOND),
@@ -35,16 +39,18 @@ impl Fixture {
         let edited = repo.root.join(RETRY);
         fs::create_dir_all(edited.parent().unwrap()).unwrap();
         fs::write(edited, b"dirty working tree").unwrap();
-        let generations = repo.root.with_file_name("index").join("generations");
-        fs::create_dir_all(&generations).unwrap();
+        let index = repo.root.with_file_name("index");
+        private_dir(&index);
+        let generations = index.join("generations");
+        private_dir(&generations);
         let generation = generations.join("g-stage");
         private_dir(&generation);
-        Some(Self {
+        Self {
             repo,
             session,
             snapshot,
             generation,
-        })
+        }
     }
 
     fn prepare(&self) -> Prepared {
@@ -63,7 +69,16 @@ impl Fixture {
             env: &isolated,
             ..self.session.ctx(&cancel, &NoProgress)
         };
-        prepare(&ctx, &self.snapshot, &self.generation, SALT).unwrap()
+        let generation = self.generation.as_path();
+        #[cfg(windows)]
+        let verbatim = generation.canonicalize().unwrap();
+        #[cfg(windows)]
+        let generation = if self.snapshot.object_format == "sha256" {
+            &verbatim
+        } else {
+            generation
+        };
+        prepare(&ctx, &self.snapshot, generation, SALT).unwrap()
     }
 }
 
@@ -74,12 +89,14 @@ fn private_dir(path: &Path) {
         fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     }
     #[cfg(windows)]
-    fs::create_dir(path).unwrap();
+    crate::fsx::create_test_private_directory(path).unwrap();
 }
 
 fn reopen(f: &Fixture, prepared: &Prepared) -> Vec<(String, String)> {
+    let parent = open_state(f.generation.parent().unwrap()).unwrap();
+    let directory = open_private_generation(&parent, "g-stage").unwrap();
     let manifest: Value =
-        serde_json::from_slice(&fs::read(f.generation.join("manifest.json")).unwrap()).unwrap();
+        serde_json::from_slice(&read_generation_manifest(&directory).unwrap()).unwrap();
     assert_eq!(&manifest, prepared.manifest());
     let current = json!({
         "schema": 1, "rule": 1, "generation": "g-stage", "model": {},
@@ -124,9 +141,7 @@ fn reopen(f: &Fixture, prepared: &Prepared) -> Vec<(String, String)> {
 #[test]
 fn reopens_exact_historical_bytes_in_both_source_formats() {
     for format in ["sha1", "sha256"] {
-        let Some(f) = Fixture::new(format) else {
-            continue;
-        };
+        let f = Fixture::new(format);
         let prepared = f.prepare();
         let manifest = prepared.manifest();
         assert_eq!(manifest["salt"], "123456789abcdef0");
@@ -140,6 +155,8 @@ fn reopens_exact_historical_bytes_in_both_source_formats() {
             assert_eq!(file["path"], path);
             let name = format!("{}.md", file["id"].as_str().unwrap());
             assert_eq!(fs::read(mirror.join(&name)).unwrap(), bytes);
+            #[cfg(target_os = "macos")]
+            assert_private_file(&mirror.join(&name));
             let git_blob = f.repo.command(
                 &mirror,
                 &["cat-file", "blob", &format!("HEAD:{name}")],
@@ -166,7 +183,50 @@ fn reopens_exact_historical_bytes_in_both_source_formats() {
             ]
         );
         assert!(!f.generation.with_file_name("unrelated").exists());
+        #[cfg(target_os = "macos")]
+        for name in ["manifest.json", "gitconfig"] {
+            assert_private_file(&f.generation.join(name));
+        }
+        eprintln!("{format}: prepared, reacquired manifest, and reopened historical bytes");
     }
+}
+
+#[test]
+fn readback_refuses_same_length_changes_to_a_committed_note() {
+    use crate::project_tools::wiki_generation_mirror::{Note, verify_notes};
+
+    let f = Fixture::new("sha1");
+    let prepared = f.prepare();
+    let entry = &f.snapshot.entries[0];
+    let salt = format!("{SALT:016x}");
+    let note = Note::new(entry, &salt, FIRST);
+    let name = format!(
+        "{}.md",
+        prepared.manifest()["entries"][0]["id"].as_str().unwrap()
+    );
+    let mirror = prepared.directory().folder("mirror").unwrap();
+    let mut changed = FIRST.to_vec();
+    changed[0] = b'!';
+    fs::write(f.generation.join("mirror").join(name), changed).unwrap();
+    let result = verify_notes(
+        &CancelToken::new(),
+        Instant::now() + DEADLINE,
+        &mirror,
+        &f.snapshot,
+        &[note],
+    );
+    assert!(matches!(result, Err(Cause::ChangedNote)), "{result:?}");
+}
+
+#[cfg(target_os = "macos")]
+fn assert_private_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+        0o600,
+        "{path:?}"
+    );
 }
 
 #[path = "mirror_faults.rs"]

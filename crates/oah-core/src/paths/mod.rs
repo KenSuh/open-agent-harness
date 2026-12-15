@@ -341,7 +341,7 @@ pub fn canonical_folder(folder: &Path) -> Result<PathBuf, PathsError> {
 }
 
 #[cfg(windows)]
-fn simplify_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify_verbatim(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
     };

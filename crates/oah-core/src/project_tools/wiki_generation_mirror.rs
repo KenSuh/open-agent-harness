@@ -23,6 +23,9 @@ use super::wiki_state_acquisition::{
 mod git;
 mod manifest;
 
+#[cfg(test)]
+pub(super) use manifest::{Note, verify_notes};
+
 #[derive(Debug)]
 pub(super) enum Cause {
     Source(GitError),
@@ -92,7 +95,7 @@ pub(super) fn prepare(
         let parent = generation.parent().ok_or(StateError::Refused)?;
         let parent = open_state(parent)?;
         let held = open_private_generation(&parent, name)?;
-        let directory = Folder::open_bound(generation, &held)?;
+        let directory = Folder::open_bound(generation, held)?;
         let contents = directory.list(1)?;
         if !contents.entries.is_empty() || contents.truncated {
             return Err(Cause::Occupied);
@@ -131,7 +134,11 @@ fn materialize(
     let mirror = new_child(directory, "mirror")?;
     let home = new_child(directory, "home")?;
     let tmp = new_child(directory, "tmp")?;
-    directory.publish_new("gitconfig", git::config().as_bytes())?;
+    directory.publish_private_new("gitconfig", git::config().as_bytes())?;
+    #[cfg(windows)]
+    let git_path = crate::paths::simplify_verbatim(path.to_owned());
+    #[cfg(windows)]
+    let path = git_path.as_path();
     let scratch = path.join("tmp");
     let env = ctx
         .env
@@ -148,7 +155,7 @@ fn materialize(
     );
     snapshot.read_blobs(&source, deadline, |entry, data| {
         let note = manifest::Note::new(entry, &salt, data);
-        mirror.publish_new(&format!("{}.md", note.id), data)?;
+        mirror.publish_private_new(&format!("{}.md", note.id), data)?;
         entries.push(note);
         Ok::<(), Cause>(())
     })?;

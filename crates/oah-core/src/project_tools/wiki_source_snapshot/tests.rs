@@ -30,6 +30,12 @@ struct Repo {
 
 impl Repo {
     fn new(format: &str) -> Option<Self> {
+        #[cfg(unix)]
+        let temp = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        #[cfg(windows)]
         let temp = tempfile::tempdir().unwrap();
         let scratch = canonical_folder(temp.path()).unwrap();
         let root = scratch.join("worktree");

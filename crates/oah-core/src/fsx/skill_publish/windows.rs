@@ -20,8 +20,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, GetDriveTypeW,
-    GetVolumeInformationByHandleW, SetFileInformationByHandle,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileRenameInfo,
+    GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, SetFileInformationByHandle,
 };
 
 type Result<T> = std::result::Result<T, PublishError>;
@@ -125,6 +125,14 @@ pub(super) fn permissions(file: &File) -> Result<u32> {
 }
 pub(super) fn open_dir(dir: &Dir, name: &OsStr) -> Result<File> {
     pin_directory(&dir.path().join(name))
+}
+
+pub(super) fn open_staging_dir(dir: &Dir) -> Result<File> {
+    // Keep the delete-sharing pin while permitting ACL queries and handle-relative opens.
+    open_directory(
+        dir.path(),
+        FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | READ_CONTROL | FILE_TRAVERSE,
+    )
 }
 
 pub(super) fn check_named(_parent: &Dir, dir: &Dir) -> Result<()> {

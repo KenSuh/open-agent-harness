@@ -85,6 +85,11 @@ pub(super) fn open_base_for_test(base: &Path) -> Result<Location, FsxError> {
 }
 
 #[cfg(test)]
+pub(crate) fn create_test_private_directory(path: &Path) -> io::Result<()> {
+    Descriptor::for_directory(&User::current()?)?.create_directory(path)
+}
+
+#[cfg(test)]
 #[test]
 fn the_shell_location_is_local_app_data_itself() {
     let local = ffi::local_app_data().unwrap();

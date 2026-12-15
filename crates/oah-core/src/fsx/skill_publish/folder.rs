@@ -134,12 +134,11 @@ impl ProjectRoot {
 
 #[cfg(any(target_os = "macos", windows))]
 impl Folder {
-    pub(crate) fn open_bound(path: &std::path::Path, expected: &std::fs::File) -> Result<Self> {
+    pub(crate) fn open_bound(path: &std::path::Path, held: std::fs::File) -> Result<Self> {
         let (_, dir) = native::Selection::open(path)?;
-        if super::os::identity(expected)? != *dir.id() {
-            return Err(PublishError::Changed);
-        }
-        Ok(Self { dir })
+        Ok(Self {
+            dir: dir.bind_file(held)?,
+        })
     }
 
     pub(crate) fn handle(&self) -> &std::fs::File {
@@ -148,9 +147,10 @@ impl Folder {
 
     pub(crate) fn create_staging_folder(&self, name: &str) -> Result<Self> {
         leaf(name)?;
-        Ok(Self {
-            dir: self.dir.create_dir(name)?,
-        })
+        let dir = self.dir.create_dir(name)?;
+        #[cfg(windows)]
+        let dir = dir.bind_file(super::os::open_staging_dir(&dir)?)?;
+        Ok(Self { dir })
     }
 
     /// A digest of the identity of this folder and of every folder above it. It changes when any of them is
@@ -235,7 +235,13 @@ impl Folder {
     /// `Occupied` when the name is taken; the existing file is not opened.
     pub fn publish_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
         leaf(name)?;
-        self.dir.publish_new(name, bytes)
+        self.dir.publish_new(name, bytes, false)
+    }
+
+    /// Publishes into a folder the caller has already verified as private.
+    pub(crate) fn publish_private_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        leaf(name)?;
+        self.dir.publish_new(name, bytes, true)
     }
 
     pub(crate) fn with_writer_lock<T>(&self, name: &str, write: impl FnOnce() -> T) -> Result<T> {

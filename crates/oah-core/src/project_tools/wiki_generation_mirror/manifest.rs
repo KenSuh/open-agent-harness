@@ -18,7 +18,7 @@ use super::super::wiki_state_decode::decode_state_record;
 use super::Cause;
 
 #[derive(Serialize)]
-pub(super) struct Note<'a> {
+pub(in crate::project_tools) struct Note<'a> {
     #[serde(flatten)]
     entry: &'a Entry,
     pub(super) id: String,
@@ -27,7 +27,7 @@ pub(super) struct Note<'a> {
 }
 
 impl<'a> Note<'a> {
-    pub(super) fn new(entry: &'a Entry, salt: &str, data: &[u8]) -> Self {
+    pub(in crate::project_tools) fn new(entry: &'a Entry, salt: &str, data: &[u8]) -> Self {
         Self {
             entry,
             id: mirror_id(salt, &entry.path),
@@ -36,7 +36,7 @@ impl<'a> Note<'a> {
     }
 }
 
-pub(super) fn verify_notes(
+pub(in crate::project_tools) fn verify_notes(
     cancel: &CancelToken,
     deadline: Instant,
     mirror: &Folder,
@@ -74,7 +74,7 @@ pub(super) fn write_and_check(
         "exclude": snapshot.exclude,
         "object_format": snapshot.object_format,
     });
-    let bytes = serde_json::to_vec(&json!({
+    let mut record = json!({
         "schema": 1,
         "rule": RULE,
         "digest": snapshot.digest,
@@ -82,12 +82,14 @@ pub(super) fn write_and_check(
         "mirror_commit": mirror_commit,
         "source": source,
         "entries": entries,
-    }))
-    .map_err(|_| Cause::Manifest)?;
+    });
+    record.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(&record).map_err(|_| Cause::Manifest)?;
+    bytes.push(b'\n');
     if bytes.len() > MANIFEST_LIMIT {
         return Err(Cause::Manifest);
     }
-    directory.publish_new("manifest.json", &bytes)?;
+    directory.publish_private_new("manifest.json", &bytes)?;
     let found = read_generation_manifest(directory.handle())?;
     if found != bytes {
         return Err(Cause::Manifest);

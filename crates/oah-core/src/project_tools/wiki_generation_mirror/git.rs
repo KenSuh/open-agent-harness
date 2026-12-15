@@ -77,6 +77,17 @@ impl<'a> MirrorGit<'a> {
             ("GIT_COMMITTER_NAME".into(), AUTHOR.into()),
             ("GIT_COMMITTER_EMAIL".into(), EMAIL.into()),
         ]);
+        let separator = if cfg!(windows) { b';' } else { b':' };
+        if !generation
+            .as_os_str()
+            .as_encoded_bytes()
+            .contains(&separator)
+        {
+            env.push((
+                "GIT_CEILING_DIRECTORIES".into(),
+                generation.as_os_str().to_owned(),
+            ));
+        }
         for name in ["TEMP", "TMP", "TMPDIR"] {
             env.push((name.into(), tmp.as_os_str().to_owned()));
         }
@@ -169,11 +180,31 @@ impl<'a> MirrorGit<'a> {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, Cause> {
         self.mirror.check()?;
         let deadline = remaining(self.ctx.cancel, self.deadline).map_err(Cause::Git)?;
+        let hooks = format!("core.hooksPath={NULL}");
+        let attributes = format!("core.attributesFile={NULL}");
         let mut argv: Vec<_> = [
             "--no-pager",
             "--literal-pathspecs",
             "-c",
             "advice.graftFileDeprecated=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            &hooks,
+            "-c",
+            &attributes,
+            "-c",
+            "init.templateDir=",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
             "--git-dir=.git",
             "--work-tree=.",
         ]
@@ -198,7 +229,8 @@ impl<'a> MirrorGit<'a> {
         .map_err(Cause::Git)?;
         remaining(self.ctx.cancel, self.deadline).map_err(Cause::Git)?;
         self.mirror.check()?;
-        if !output.status.success() || !output.stderr.is_empty() {
+        if !output.status.success() || (args.first() == Some(&"fsck") && !output.stderr.is_empty())
+        {
             return Err(Cause::Git(GitError::GitFailed));
         }
         Ok(output.stdout)

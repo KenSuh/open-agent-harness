@@ -5,7 +5,7 @@ use crate::fsx::skill_publish::PublishError;
 
 #[test]
 fn refuses_an_occupied_generation_without_claiming_it() {
-    let f = Fixture::new("sha1").unwrap();
+    let f = Fixture::new("sha1");
     let unrelated = f.generation.join("keep");
     fs::write(&unrelated, b"directly owned by another operation").unwrap();
     let cancel = CancelToken::new();
@@ -19,12 +19,14 @@ fn refuses_an_occupied_generation_without_claiming_it() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn refuses_a_generation_symlink_without_touching_its_target() {
-    let f = Fixture::new("sha1").unwrap();
+fn refuses_a_generation_link_without_touching_its_target() {
+    let f = Fixture::new("sha1");
     let link = f.generation.with_file_name("g-link");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&f.generation, &link).unwrap();
+    #[cfg(windows)]
+    junction::create(&f.generation, &link).unwrap();
     let failure = prepare(
         &f.session.ctx(&CancelToken::new(), &NoProgress),
         &f.snapshot,
@@ -37,10 +39,9 @@ fn refuses_a_generation_symlink_without_touching_its_target() {
     assert_eq!(fs::read_dir(&f.generation).unwrap().count(), 0);
 }
 
-#[cfg(unix)]
 #[test]
 fn rejects_a_corrupt_source_object_that_git_returns_with_the_expected_header() {
-    let f = Fixture::new("sha1").unwrap();
+    let f = Fixture::new("sha1");
     let replacement = b"x".repeat(FIRST.len());
     let replacement_oid = f.repo.blob(&replacement);
     let note = f
@@ -57,6 +58,12 @@ fn rejects_a_corrupt_source_object_that_git_returns_with_the_expected_header() {
             .join(&oid[2..])
     };
     let target = loose(&note.oid);
+    #[cfg(windows)]
+    {
+        let mut permissions = fs::metadata(&target).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&target, permissions).unwrap();
+    }
     fs::remove_file(&target).unwrap();
     fs::copy(loose(&replacement_oid), &target).unwrap();
     let observed = f
@@ -75,6 +82,23 @@ fn rejects_a_corrupt_source_object_that_git_returns_with_the_expected_header() {
     assert!(matches!(failure.cause, Cause::Source(Error::GitOutput)));
     assert_eq!(failure.incomplete, Some(f.generation.clone()));
     assert!(!f.generation.join("manifest.json").exists());
+}
+
+#[test]
+fn cancellation_before_preparation_leaves_the_reservation_empty() {
+    let f = Fixture::new("sha1");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let failure = prepare(
+        &f.session.ctx(&cancel, &NoProgress),
+        &f.snapshot,
+        &f.generation,
+        SALT,
+    )
+    .unwrap_err();
+    assert!(matches!(failure.cause, Cause::Source(Error::Cancelled)));
+    assert_eq!(failure.incomplete, None);
+    assert_eq!(fs::read_dir(&f.generation).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -99,7 +123,7 @@ fn wrapper(repo: &Repo, program: &str) -> Env {
 #[cfg(unix)]
 #[test]
 fn a_failed_manifest_write_leaves_only_the_reserved_generation_incomplete() {
-    let f = Fixture::new("sha1").unwrap();
+    let f = Fixture::new("sha1");
     let index = f.generation.parent().unwrap().parent().unwrap();
     let active = f.generation.with_file_name("g-active");
     private_dir(&active);
@@ -149,7 +173,7 @@ done
 #[cfg(unix)]
 #[test]
 fn cancellation_during_a_blob_read_names_the_unpublished_reservation() {
-    let f = Fixture::new("sha1").unwrap();
+    let f = Fixture::new("sha1");
     let env = wrapper(
         &f.repo,
         r#"
@@ -188,7 +212,7 @@ done
 #[cfg(unix)]
 #[test]
 fn refuses_mirror_bytes_changed_after_the_git_commit() {
-    let f = Fixture::new("sha1").unwrap();
+    let f = Fixture::new("sha1");
     let env = wrapper(
         &f.repo,
         r#"
@@ -210,4 +234,33 @@ done
     assert!(matches!(failure.cause, Cause::ChangedNote));
     assert_eq!(failure.incomplete, Some(f.generation.clone()));
     assert!(!f.generation.join("manifest.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_git_overrides_local_config_and_accepts_successful_diagnostics() {
+    let f = Fixture::new("sha1");
+    let env = wrapper(
+        &f.repo,
+        r#"
+for arg do
+    if [ "$arg" = init ]; then
+        [ "$GIT_CEILING_DIRECTORIES" = "${PWD%/*}" ] || exit 1
+        git="$(/usr/bin/dirname "$0")/real/git"
+        "$git" "$@" || exit 1
+        "$git" config --local commit.gpgsign true || exit 1
+        "$git" config --local gpg.program /usr/bin/false || exit 1
+        printf 'advisory from successful init\n' >&2
+        exit 0
+    fi
+done
+"#,
+    );
+    let cancel = CancelToken::new();
+    let ctx = Ctx {
+        env: &env,
+        ..f.session.ctx(&cancel, &NoProgress)
+    };
+    let prepared = prepare(&ctx, &f.snapshot, &f.generation, SALT).unwrap();
+    assert_eq!(reopen(&f, &prepared).len(), 2);
 }

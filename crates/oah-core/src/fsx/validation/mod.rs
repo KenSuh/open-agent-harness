@@ -59,6 +59,8 @@ use unix as platform;
 pub(crate) use unix::open_state_directory;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(all(test, windows))]
+pub(crate) use windows::create_test_private_directory;
 #[cfg(windows)]
 pub(crate) use windows::process_uses_current_user;
 
