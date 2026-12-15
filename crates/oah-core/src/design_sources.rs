@@ -1,5 +1,6 @@
 mod diff;
 mod model;
+mod registry;
 mod snapshot;
 mod state;
 
@@ -16,8 +17,9 @@ use crate::intent::python_repr;
 use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 
 pub use diff::escape as escape_diff_text;
-pub use model::SourceSpec;
+pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
+pub use registry::{Registration, register};
 use state::{State, StateError};
 
 #[derive(Debug)]
@@ -120,14 +122,7 @@ impl SourceReader {
         let Some(value) = self.state.json("registry.json", 1 << 20)? else {
             return Ok(BTreeMap::new());
         };
-        let Some(entries) = value["sources"]
-            .as_object()
-            .filter(|_| version_one(&value["version"]) && value["kind"] == "oah-sources-registry")
-        else {
-            return Err(ReadError::environment(
-                "OAH_SOURCES_STATE_CORRUPT: sources/registry.json is not a version-1 sources registry; oah never resets it. Move it aside to register sources again",
-            ));
-        };
+        let entries = registry::entries(&value)?;
         Ok(entries
             .iter()
             .map(|(key, value)| (key.clone(), SourceSpec::parse(key, value)))

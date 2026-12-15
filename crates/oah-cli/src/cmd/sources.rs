@@ -1,3 +1,5 @@
+mod mutation;
+
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -63,6 +65,8 @@ pub fn command() -> clap::Command {
     clap::Command::new("sources")
         .about("follow public upstreams a design's materials come from")
         .subcommand_required(true)
+        .subcommand(clap::Command::new("register"))
+        .subcommand(clap::Command::new("remove"))
         .subcommand(clap::Command::new("list"))
         .subcommand(clap::Command::new("show"))
         .subcommand(clap::Command::new("diff"))
@@ -73,6 +77,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [help, sources] if help == "help" && sources == "sources" => return Some(help_sources()),
         [help, sources, action] if help == "help" && sources == "sources" => {
             return match action.to_str() {
+                Some("register") => Some(mutation::help(true)),
+                Some("remove") => Some(mutation::help(false)),
                 Some("list") => Some(help_read(false)),
                 Some("show") => Some(help_read(true)),
                 Some("diff") => Some(help_diff()),
@@ -107,10 +113,14 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             }
         }
         return match word.as_ref() {
+            "register" | "remove" => Some(mutation::run(
+                word == "register",
+                &args[index + 1..],
+                unknown,
+            )),
             "list" | "show" => Some(read(word == "show", &args[index + 1..], unknown)),
             "diff" => Some(diff(&args[index + 1..], unknown)),
-            "register" | "remove" | "check" | "proposals" | "dismiss" | "materials"
-            | "schedule" => None,
+            "check" | "proposals" | "dismiss" | "materials" | "schedule" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",
@@ -444,6 +454,10 @@ fn array(value: &Value) -> &[Value] {
 }
 
 fn run_read(read: impl FnOnce(SourceReader) -> Result<(String, ExitCode), ReadError>) -> ExitCode {
+    run_with_env(|env| SourceReader::open(env).and_then(read))
+}
+
+fn run_with_env(run: impl FnOnce(&Env) -> Result<(String, ExitCode), ReadError>) -> ExitCode {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
@@ -451,7 +465,7 @@ fn run_read(read: impl FnOnce(SourceReader) -> Result<(String, ExitCode), ReadEr
             return ExitCode::from(super::ENVIRONMENT);
         }
     };
-    match SourceReader::open(&env).and_then(read) {
+    match run(&env) {
         Ok((output, status)) => {
             emit(io::stdout(), &output);
             status
