@@ -1,5 +1,12 @@
 //! In-memory inputs and rendering for guided init from OAH 1.7.14.
 
+mod agent_files;
+
+pub(crate) use agent_files::agent_path;
+pub use agent_files::{
+    AgentFile, Classification, TierAgents, agent_files, agent_text, classify, tier_agents,
+};
+
 use crate::config::{
     ConfigError, JEV_PROVIDER, SourceConfig, SourceTable, SourceValue, Table, Value,
 };

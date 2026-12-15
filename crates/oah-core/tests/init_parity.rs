@@ -1,3 +1,5 @@
+mod init_agent_files;
+
 use chrono::NaiveDate;
 use oah_core::config::SourceConfig;
 use oah_core::init::{
@@ -131,7 +133,7 @@ fn run_case(case: &Value) -> Value {
                 plan.block_bytes,
             ])
         }
-        other => panic!("unknown init test operation: {other}"),
+        other => init_agent_files::run_case(other, case),
     }
 }
 
@@ -303,7 +305,8 @@ fn pinned_python_init_parity() {
     let python = std::env::var_os("OAH_INIT_ORACLE_PYTHON")
         .expect("set OAH_INIT_ORACLE_PYTHON to Python 3.11+");
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cases = cases();
+    let mut cases = cases();
+    cases.extend(init_agent_files::cases());
     let mut child = Command::new(python)
         .current_dir(crate_root.join("../.."))
         .args(["-I", "-B", "-S", "-X", "utf8"])
