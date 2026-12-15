@@ -1,10 +1,14 @@
-//! In-memory inputs and rendering for guided init from OAH 1.7.14.
+//! Inputs, rendering, and read-only file planning for guided init from OAH 1.7.14.
 
 mod agent_files;
+mod plan_files;
 
 pub(crate) use agent_files::agent_path;
 pub use agent_files::{
     AgentFile, Classification, TierAgents, agent_files, agent_text, classify, tier_agents,
+};
+pub use plan_files::{
+    FileAction, FileChange, FileGroup, FilePlanError, FilePlanOptions, plan_files,
 };
 
 use crate::config::{
@@ -12,6 +16,7 @@ use crate::config::{
 };
 use crate::intent::python_space;
 use crate::project_tools::jev_project::rerank_settings;
+use crate::rules::eol_of;
 use crate::rules::{self, BlockBodies, RulesError, RulesFiles, RulesInput, RulesPlan};
 use chrono::NaiveDate;
 use regex::{Captures, Regex};
@@ -551,26 +556,12 @@ pub fn add_gitignore_entries(
     unlazy_copy: bool,
 ) -> Result<Option<Vec<u8>>, Utf8Error> {
     let data = data.unwrap_or_default();
-    let present: HashSet<_> = std::str::from_utf8(data)?
-        .split([
-            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-        ])
+    let present: HashSet<_> = python_lines(std::str::from_utf8(data)?)
         .map(|line| line.trim_matches(python_space))
         .collect();
-    let eol = if data
-        .split_inclusive(|&byte| byte == b'\n')
-        .next()
-        .is_some_and(|line| line.ends_with(b"\r\n"))
-    {
-        b"\r\n".as_slice()
-    } else {
-        b"\n".as_slice()
-    };
+    let eol = eol_of(data).as_str().as_bytes();
     let mut block = Vec::new();
-    for source in [GITIGNORE, OBSIDIAN_IGNORE]
-        .into_iter()
-        .chain(unlazy_copy.then_some(UNLAZY_IGNORE))
-    {
+    for source in gitignore_sources(unlazy_copy) {
         let mut comment = None;
         for line in source.lines() {
             if line.starts_with('#') {
@@ -606,4 +597,21 @@ pub fn add_gitignore_entries(
     }
     out.extend(block);
     Ok(Some(out))
+}
+
+fn gitignore_sources(unlazy_copy: bool) -> impl Iterator<Item = &'static str> {
+    [GITIGNORE, OBSIDIAN_IGNORE]
+        .into_iter()
+        .chain(unlazy_copy.then_some(UNLAZY_IGNORE))
+}
+
+fn python_lines(text: &str) -> impl Iterator<Item = &str> {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]").expect("Python line breaks")
+    });
+    let mut lines = BREAK.split(text).peekable();
+    std::iter::from_fn(move || {
+        let line = lines.next()?;
+        (!line.is_empty() || lines.peek().is_some()).then_some(line)
+    })
 }

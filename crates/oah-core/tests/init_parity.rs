@@ -1,4 +1,5 @@
 mod init_agent_files;
+mod init_file_plans;
 
 use chrono::NaiveDate;
 use oah_core::config::SourceConfig;
@@ -133,6 +134,7 @@ fn run_case(case: &Value) -> Value {
                 plan.block_bytes,
             ])
         }
+        "plan_files" => init_file_plans::run_case(case),
         other => init_agent_files::run_case(other, case),
     }
 }
@@ -307,6 +309,7 @@ fn pinned_python_init_parity() {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut cases = cases();
     cases.extend(init_agent_files::cases());
+    cases.extend(init_file_plans::cases());
     let mut child = Command::new(python)
         .current_dir(crate_root.join("../.."))
         .args(["-I", "-B", "-S", "-X", "utf8"])
