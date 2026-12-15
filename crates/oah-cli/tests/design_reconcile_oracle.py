@@ -12,6 +12,7 @@ from .design_recovery_oracle import (
     INDEX, JOURNAL, LOG, PAGES, RELEASE, ROOT, SEED as RECOVERY_SEED, SOURCE_TREE,
     capture, checked, delta, environments, git_run, replace_text,
 )
+from .packet_new_oracle import remove_fixture_tree
 
 PYTHON = [sys.executable, "-S", "-B"]
 LOCK = "state/wiki/.lock"
@@ -119,32 +120,33 @@ def prepare(root, case):
 
 
 def statuses(command, args, root, env, oracle_env, case, observations, expected_changes):
-    lock = None
-    if case == "lock":
-        lock = subprocess.Popen([*PYTHON, "-c", LOCK_HOLDER, str(root / LOCK)], env=oracle_env,
-                                cwd=root / "repo", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    try:
-        if lock is not None:
-            assert lock.stdout is not None
-            assert lock.stdout.readline().strip() == b"locked"
-        before = inventory(root)
-        results = []
-        for attempt, (code, line) in enumerate(observations):
-            output = capture([*command, "design", "reconcile", *args], cwd=root / "repo", env=env)
-            assert output[0] == code, (case, attempt, output)
-            if line:
-                assert output[1].splitlines()[0] == line and output[2] == "", (case, attempt, output)
-            after = inventory(root)
-            changes = expected_changes if attempt == 0 else set()
-            assert delta(before, after) == changes, (case, attempt, delta(before, after), changes)
-            results.append((before, after, tuple(stream.replace(str(root), "<fixture>")
-                                                 for stream in output[1:])))
-            before = after
-        return results
-    finally:
-        if lock is not None:
-            lock.communicate(input=b"x", timeout=20)
-            assert lock.returncode == 0
+    argv = [*command, "design", "reconcile", *args]
+    cwd = root / "repo"
+    before = inventory(root)
+    results = []
+    for attempt, (code, line) in enumerate(observations):
+        if case == "lock":
+            with subprocess.Popen([*PYTHON, "-c", LOCK_HOLDER, str(root / LOCK)], env=oracle_env,
+                                  cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as lock:
+                try:
+                    assert lock.stdout is not None
+                    assert lock.stdout.readline().strip() == b"locked"
+                    output = capture(argv, cwd=cwd, env=env)
+                finally:
+                    lock.communicate(input=b"x", timeout=20)
+                assert lock.returncode == 0
+        else:
+            output = capture(argv, cwd=cwd, env=env)
+        assert output[0] == code, (case, attempt, output)
+        if line:
+            assert output[1].splitlines()[0] == line and output[2] == "", (case, attempt, output)
+        after = inventory(root)
+        changes = expected_changes if attempt == 0 else set()
+        assert delta(before, after) == changes, (case, attempt, delta(before, after), changes)
+        results.append((before, after, tuple(stream.replace(str(root), "<fixture>")
+                                             for stream in output[1:])))
+        before = after
+    return results
 
 
 def run_case(root, source, native, case, seed, args, observations, changes):
@@ -171,7 +173,7 @@ def run_case(root, source, native, case, seed, args, observations, changes):
             env = dict(env, OAH_WORKER="1")
         results.append(statuses(command, args, fixture, env, oracle_env, case, observations, changes))
         if engine == "oracle":
-            shutil.rmtree(fixture)
+            remove_fixture_tree(fixture)
             shutil.copytree(initial, fixture)
     for attempt, (expected, actual) in enumerate(zip(*results, strict=True)):
         assert actual == expected, (case, attempt, delta(expected[0], actual[0]),
