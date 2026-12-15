@@ -26,6 +26,7 @@ fn explicit_language_preview_and_sync_agree_and_preserve_user_bytes() {
             .env_clear()
             .env("PATH", &bin)
             .env("HOME", &home)
+            .env("OPEN_AGENT_HARNESS_PYTHON", home.join("missing-python"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", machine.path())
             .current_dir(&root)
@@ -62,10 +63,16 @@ fn explicit_language_preview_and_sync_agree_and_preserve_user_bytes() {
         fs::write(&agents_path, &agents).unwrap();
         fs::write(root.join("CLAUDE.md"), &claude).unwrap();
 
-        for args in [&["check"][..], &["check", "--lang", current]] {
+        for args in [
+            &["check", "--json"][..],
+            &["check", "--lang", current, "--json"],
+        ] {
             let out = oah(args);
             assert_eq!(out.status.code(), Some(0), "{out:?}");
-            assert_eq!(out.stdout, b"Rules: in sync\n");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["synced"],
+                true
+            );
             assert!(out.stderr.is_empty());
         }
         let out = oah(&["check", "--lang", other, "--json"]);
@@ -86,7 +93,7 @@ fn explicit_language_preview_and_sync_agree_and_preserve_user_bytes() {
             })
         );
         for verb in ["check", "sync"] {
-            let out = oah(&[verb, "--lang", "fr"]);
+            let out = oah(&[verb, "--lang", "fr", "--json"]);
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             assert!(out.stdout.is_empty());
             assert!(String::from_utf8_lossy(&out.stderr).contains("possible values: en, ko"));
@@ -116,14 +123,23 @@ fn explicit_language_preview_and_sync_agree_and_preserve_user_bytes() {
         assert!(block.ends_with(&format!("{eol}{END}")));
         assert!(!block.replace(eol, "").contains(['\r', '\n']));
         let written_at = fs::metadata(&agents_path).unwrap().modified().unwrap();
-        for args in [&["check"][..], &["check", "--lang", other]] {
+        for args in [
+            &["check", "--json"][..],
+            &["check", "--lang", other, "--json"],
+        ] {
             let out = oah(args);
             assert_eq!(out.status.code(), Some(0), "{out:?}");
-            assert_eq!(out.stdout, b"Rules: in sync\n");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["synced"],
+                true
+            );
         }
-        let out = oah(&["sync", "--lang", other]);
+        let out = oah(&["sync", "--lang", other, "--json"]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert_eq!(out.stdout, b"Rules: already in sync\n");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["written"],
+            json!([])
+        );
         assert_eq!(
             fs::metadata(&agents_path).unwrap().modified().unwrap(),
             written_at

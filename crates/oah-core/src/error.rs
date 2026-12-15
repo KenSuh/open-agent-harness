@@ -70,6 +70,22 @@ pub trait Coded {
     fn message(&self) -> String;
 }
 
+pub(crate) fn python_utf8_error(data: &[u8], error: std::str::Utf8Error) -> String {
+    let start = error.valid_up_to();
+    let byte = data[start];
+    let (length, reason) = match error.error_len() {
+        None => (data.len() - start, "unexpected end of data"),
+        Some(1) if !(0xc2..=0xf4).contains(&byte) => (1, "invalid start byte"),
+        Some(length) => (length, "invalid continuation byte"),
+    };
+    let location = if length == 1 {
+        format!("byte 0x{byte:02x} in position {start}")
+    } else {
+        format!("bytes in position {start}-{}", start + length - 1)
+    };
+    format!("'utf-8' codec can't decode {location}: {reason}")
+}
+
 /// Every failure a core operation can return.
 #[derive(Debug)]
 pub enum Error {

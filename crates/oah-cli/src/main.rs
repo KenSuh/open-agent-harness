@@ -80,6 +80,9 @@ fn main() -> ExitCode {
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
     }
+    if let Some(status) = cmd::rules::dispatch(&args[1..]) {
+        return status;
+    }
     if let Some((action, placement)) = cmd::models::route(&args[1..]) {
         return cmd::models::run(action, placement, &args[2..]);
     }

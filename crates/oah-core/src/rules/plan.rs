@@ -167,25 +167,40 @@ fn detected_lang(lines: &[&str], begin: usize, end: usize) -> Option<&'static st
 
 /// Computes `AGENTS.md`'s and `CLAUDE.md`'s new bytes and validates every limit; writes nothing.
 pub fn plan(input: &RulesInput<'_>) -> Result<RulesPlan, RulesError> {
-    let files = input.files;
+    plan_using(input.files, input.lang, |lang, local, eol, _| {
+        render_block(lang, input.bodies, local, eol)
+    })
+}
+
+pub(super) fn plan_using<E: From<RulesError>>(
+    files: &RulesFiles,
+    given: Option<&str>,
+    render: impl FnOnce(&str, &str, Eol, Option<&str>) -> Result<String, E>,
+) -> Result<RulesPlan, E> {
     refuse_link(&files.agents, AGENTS_MD)?;
     refuse_link(&files.claude, CLAUDE_MD)?;
     let local = match &files.local_rules {
         Some(bytes) => decode(bytes, LOCAL_RULES)?,
         None => "",
     };
-    let given = input.lang.filter(|lang| !lang.is_empty());
+    let given = given.filter(|lang| !lang.is_empty());
     let (lang, block, after) = match files.agents.bytes() {
         None => {
             let lang = given.unwrap_or("en");
-            let block = render_block(lang, input.bodies, local, Eol::Lf)?;
+            let block = render(lang, local, Eol::Lf, None)?;
             let after = format!("{block}\n").into_bytes();
             (lang, block, after)
         }
         Some(agents) => {
             let lines = split_lines(decode(agents, AGENTS_MD)?);
             match find_block(&lines)? {
-                None => append(agents, given.unwrap_or("en"), input.bodies, local)?,
+                None => {
+                    let lang = given.unwrap_or("en");
+                    let eol = eol_of(agents);
+                    let block = render(lang, local, eol, None)?;
+                    let after = append(agents, &block, eol);
+                    (lang, block, after)
+                }
                 Some((begin, end)) => {
                     let lang = given
                         .or_else(|| detected_lang(&lines, begin, end))
@@ -195,7 +210,8 @@ pub fn plan(input: &RulesInput<'_>) -> Result<RulesPlan, RulesError> {
                         line if line.ends_with('\n') => Eol::Lf,
                         _ => eol_of(agents),
                     };
-                    let block = render_block(lang, input.bodies, local, eol)?;
+                    let heading = lines.get(begin + 2).filter(|_| begin + 2 < end);
+                    let block = render(lang, local, eol, heading.map(|line| strip_eol(line)))?;
                     let tail = &lines[end][strip_eol(lines[end]).len()..];
                     let after = [
                         lines[..begin].concat(),
@@ -222,14 +238,7 @@ pub fn plan(input: &RulesInput<'_>) -> Result<RulesPlan, RulesError> {
 }
 
 /// A file without a block: append, keeping the file's line ending and adding one blank line when needed.
-fn append<'l>(
-    agents: &[u8],
-    lang: &'l str,
-    bodies: &BlockBodies,
-    local: &str,
-) -> Result<(&'l str, String, Vec<u8>), RulesError> {
-    let eol = eol_of(agents);
-    let block = render_block(lang, bodies, local, eol)?;
+fn append(agents: &[u8], block: &str, eol: Eol) -> Vec<u8> {
     let eol = eol.as_str().as_bytes();
     let mut after = agents.to_vec();
     if !after.is_empty() && !after.ends_with(b"\n") {
@@ -240,7 +249,7 @@ fn append<'l>(
     }
     after.extend_from_slice(block.as_bytes());
     after.extend_from_slice(eol);
-    Ok((lang, block, after))
+    after
 }
 
 fn check_limits(block: &str, after: &[u8]) -> Result<(), RulesError> {
