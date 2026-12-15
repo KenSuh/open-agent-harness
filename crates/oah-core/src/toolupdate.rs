@@ -4,9 +4,10 @@ pub mod verdict;
 
 pub use readiness::readiness;
 
+pub(crate) use records::read_settings_config;
 pub use records::{
-    Component, Finished, Pass, Run, RunHistory, State, StateUnavailable, decode_run, decode_state,
-    read_runs, read_state,
+    Component, Finished, Pass, Run, RunHistory, Settings, State, StateUnavailable, decode_run,
+    decode_state, due, read_runs, read_settings, read_state,
 };
 
 use crate::lease_document::aware_timestamp;
