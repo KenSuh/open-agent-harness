@@ -191,7 +191,10 @@ fn leftovers_base(env: &Env) -> Result<PathBuf, super::FsxError> {
         }
         return Ok(path.join("oah").join("scratch"));
     }
-    selected_base(env)
+    #[cfg(not(windows))]
+    {
+        selected_base(env)
+    }
 }
 
 fn is_link(metadata: &fs::Metadata) -> bool {

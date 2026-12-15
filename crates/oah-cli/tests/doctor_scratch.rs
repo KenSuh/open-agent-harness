@@ -116,7 +116,7 @@ mod windows {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
         command
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", cwd.join("empty-bin"))
             .env("USERPROFILE", cwd.join("home"))
             .current_dir(cwd);
         if let Some(local) = local {
@@ -141,12 +141,12 @@ mod windows {
         let output = doctor(fixture.path(), Some(local.as_os_str()), None);
         let report = report(&output, 1);
         assert_eq!(report["scratch"]["base"], expected.display().to_string());
-        assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
-        assert_eq!(
-            report["scratch"]["reason"],
-            "the folder does not exist, so its private permissions cannot be checked"
-        );
-        assert_eq!(report["scratch"]["unreadable"], 1);
+        assert_eq!(report["scratch"]["exists"], false);
+        assert_eq!(report["scratch"]["count"], 0);
+        assert_eq!(report["scratch"]["bytes"], 0);
+        assert_eq!(report["scratch"]["unreadable"], 0);
+        assert!(report["scratch"]["error"].is_null());
+        assert!(report["scratch"]["reason"].is_null());
         assert_eq!(report["tools"].as_array().unwrap().len(), 13);
         assert!(output.stderr.is_empty());
         assert!(!output.stdout.is_empty());
