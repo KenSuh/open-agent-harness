@@ -26,6 +26,7 @@ fn cli() -> Command {
         .subcommand(cmd::log::command())
         .subcommand(cmd::packet::command())
         .subcommand(cmd::release::command())
+        .subcommand(cmd::renew::command())
         .subcommand(cmd::sections::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
     }
     cmd::check::normalize_args(&mut args);
     cmd::log::normalize_args(&mut args);
+    cmd::renew::normalize_args(&mut args);
     let is_status = args.get(1).is_some_and(|arg| arg == "status");
     let matches = match cli().try_get_matches_from(&args) {
         // Clap consumes a trailing separator even though status has no positionals.
@@ -73,6 +75,7 @@ fn main() -> ExitCode {
         Some(("intent", matches)) => cmd::intent::run(matches),
         Some(("log", matches)) => cmd::log::run(matches),
         Some(("packet", matches)) => cmd::packet::run(matches),
+        Some(("renew", matches)) => cmd::renew::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
