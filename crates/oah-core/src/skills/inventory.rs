@@ -18,7 +18,7 @@ fn whitespace(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
-fn strip(text: &str) -> &str {
+pub(super) fn strip(text: &str) -> &str {
     text.trim_matches(whitespace)
 }
 
@@ -225,7 +225,7 @@ fn folders(root: &SkillRoot) -> io::Result<Vec<(String, PathBuf, String)>> {
     Ok(folders)
 }
 
-fn path_spelling(path: &Path) -> PathBuf {
+pub(super) fn path_spelling(path: &Path) -> PathBuf {
     let clean: PathBuf = path
         .components()
         .filter(|c| *c != Component::CurDir)
@@ -362,18 +362,18 @@ fn read_skill(
 }
 
 #[cfg(windows)]
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     path_spelling(left).to_string_lossy().to_lowercase()
         == path_spelling(right).to_string_lossy().to_lowercase()
 }
 
 #[cfg(unix)]
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     left == right
 }
 
 #[cfg(unix)]
-fn real_path(path: &Path) -> PathBuf {
+pub(super) fn real_path(path: &Path) -> PathBuf {
     use std::collections::HashSet;
 
     fn resolve(path: &mut PathBuf, tail: &Path, links: &mut HashSet<PathBuf>) -> bool {
@@ -421,7 +421,7 @@ fn real_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn real_path(path: &Path) -> PathBuf {
+pub(super) fn real_path(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut resolved = absolute
         .ancestors()
