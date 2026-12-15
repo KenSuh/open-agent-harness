@@ -533,7 +533,6 @@ pub(super) enum Serve {
     MissingModel,
     EmptyVector,
     Ready,
-    #[cfg(target_os = "macos")]
     Build,
 }
 
@@ -546,7 +545,6 @@ impl Serve {
             Self::EmptyVector | Self::Ready => {
                 &["GET /api/version", "GET /api/tags", "POST /api/embed"]
             }
-            #[cfg(target_os = "macos")]
             Self::Build => unreachable!(),
         }
     }
@@ -655,7 +653,6 @@ fn serve(
                 json!({"embeddings": [[0.125, 0.25, 0.5]]})
             }
         }
-        #[cfg(target_os = "macos")]
         "POST /v1/embeddings" if matches!(mode, Serve::Build) => {
             let payload: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(payload["model"], "bge-m3");
