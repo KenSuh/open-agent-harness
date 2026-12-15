@@ -7,6 +7,7 @@ pub(super) struct Ipc {
     pub(super) shell: Shell,
     window: WebviewWindow<MockRuntime>,
     events: mpsc::Receiver<Value>,
+    pub(super) event_timeout: Duration,
     pub(super) id: String,
 }
 
@@ -45,6 +46,7 @@ impl Ipc {
             shell,
             window,
             events,
+            event_timeout: Duration::from_secs(25),
             id,
         }
     }
@@ -71,11 +73,15 @@ impl Ipc {
 
     pub(super) fn terminal(&self) -> Value {
         loop {
-            let event = self.events.recv_timeout(Duration::from_secs(25)).unwrap();
+            let event = self.event();
             if event["event"] != "progress" {
                 return event;
             }
         }
+    }
+
+    pub(super) fn event(&self) -> Value {
+        self.events.recv_timeout(self.event_timeout).unwrap()
     }
 
     pub(super) fn result(&self, fixture: &Fixture) -> Value {

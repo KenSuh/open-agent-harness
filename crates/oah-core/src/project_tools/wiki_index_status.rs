@@ -41,6 +41,19 @@ pub(crate) fn read(
     settings: &ProjectTools,
     device: &WikiIndexDevice,
 ) -> Result<WikiIndexResult, RunnerError> {
+    read_with_state(ctx, project_id, root, settings, device, || {
+        wiki_state::read_for_status(ctx.session, project_id)
+    })
+}
+
+pub(super) fn read_with_state(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    root: &Path,
+    settings: &ProjectTools,
+    device: &WikiIndexDevice,
+    read_state: impl FnOnce() -> Result<wiki_state::State, StateError>,
+) -> Result<WikiIndexResult, RunnerError> {
     let mut env = ctx.env.clone();
     match env.var("PATH").and_then(|path| path_outside(path, root)) {
         Some(path) => env.set("PATH", path),
@@ -88,7 +101,7 @@ pub(crate) fn read(
             "The local wiki index could not complete this action.",
         )));
     }
-    let saved = match wiki_state::read_for_status(ctx.session, project_id) {
+    let saved = match read_state() {
         Ok(saved) => Some(saved),
         Err(StateError::Missing) => None,
         Err(_) => return Ok(unavailable(STATE)),

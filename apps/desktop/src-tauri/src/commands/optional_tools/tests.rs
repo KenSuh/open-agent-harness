@@ -15,6 +15,7 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
+mod build;
 mod probe;
 mod search;
 mod search_fixture;

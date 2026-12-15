@@ -23,6 +23,8 @@ use publication::{
 };
 
 pub(crate) use publication::records::Phase;
+mod desktop;
+pub(crate) use desktop::desktop;
 
 pub(crate) struct CheckedState<'a> {
     pub(crate) root: &'a File,
@@ -103,6 +105,10 @@ impl From<publication::Error> for Error {
                 codes::PROJECT_CHANGED,
                 "The selected project changed during the wiki index build.",
             ),
+            SettingsChanged => (
+                crate::config::codes::CHANGED,
+                "The Wiki index settings changed during the build. Try again.",
+            ),
             CurrentUnconfirmed(_) => (
                 STATE.0,
                 "The current wiki index update could not be confirmed. Check its status before retrying.",
@@ -131,10 +137,11 @@ impl From<Cause> for Error {
     }
 }
 
-pub(crate) fn run(
+pub(super) fn run(
     ctx: &Ctx<'_>,
     state: CheckedState<'_>,
     request: Request<'_>,
+    check_context: impl Fn() -> Result<(), publication::Error>,
     progress: impl FnMut(Progress<'_>),
 ) -> Result<Outcome, Error> {
     let held = ctx
@@ -168,7 +175,7 @@ pub(crate) fn run(
     let check = || {
         check()?;
         git_marker(&held.root).map_err(|_| publication::Error::SelectionChanged)?;
-        Ok(())
+        check_context()
     };
     check()?;
     let state_path = checked_state_path(&state)?;
@@ -212,7 +219,7 @@ pub(crate) fn run(
     let guard = lock::acquire(state.root, state.index_id).map_err(|error| match error {
         lock::Error::Busy => (
             "OAH_WIKI_INDEX_BUSY",
-            "Another build of this wiki index is running.",
+            "Wait for the other local index action to finish.",
         ),
         _ => STATE,
     })?;

@@ -135,16 +135,25 @@ pub fn wiki_index_key(
 pub fn project_wiki_index(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<WikiIndexInput>,
-    runner: impl FnOnce() -> PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
 ) -> Result<WikiIndexReply, Error> {
     ctx.cancel.check()?;
     #[cfg(any(target_os = "macos", windows))]
-    if matches!(
-        request.input,
-        WikiIndexInput::Status | WikiIndexInput::Probe | WikiIndexInput::Search { .. }
-    ) {
-        return wiki_index_native(ctx, &request.project_id, &request.input);
+    {
+        wiki_index_native(ctx, &request.project_id, &request.input)
     }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        wiki_index_runner(ctx, request, _runner)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn wiki_index_runner(
+    ctx: &Ctx<'_>,
+    request: WorkflowProjectReq<WikiIndexInput>,
+    runner: impl FnOnce() -> PathBuf,
+) -> Result<WikiIndexReply, Error> {
     let folder = root(ctx, &request.project_id)?;
     let binding = ToolsBinding::new(request.project_id.clone(), folder.clone());
     let plan = plan_tools_save(&binding, &[])?;
@@ -170,7 +179,9 @@ fn wiki_index_native(
     project_id: &str,
     action: &WikiIndexInput,
 ) -> Result<WikiIndexReply, Error> {
-    use crate::project_tools::{wiki_index_probe, wiki_index_search, wiki_index_status};
+    use crate::project_tools::{
+        wiki_build, wiki_index_probe, wiki_index_search, wiki_index_status,
+    };
     use crate::tasks::Progress;
 
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
@@ -221,9 +232,13 @@ fn wiki_index_native(
             device,
             &check,
         ),
-        WikiIndexInput::Build => unreachable!(),
+        WikiIndexInput::Build => {
+            wiki_build::desktop(ctx, &binding, &plan, &machine, &check, || progress(2))
+        }
     };
-    progress(2);
+    if !matches!(action, WikiIndexInput::Build) {
+        progress(2);
+    }
     check()?;
     Ok(WikiIndexReply {
         project_id: project_id.to_owned(),
