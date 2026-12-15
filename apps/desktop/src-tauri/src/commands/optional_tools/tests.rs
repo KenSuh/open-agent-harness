@@ -15,6 +15,8 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
+mod probe;
+
 const ORACLE_CHECKOUT: &str = "OAH_WIKI_STATUS_ORACLE";
 #[cfg(target_os = "macos")]
 const DIGEST: &str = "df2d8397808bbc20a8894430ae2bcfa9ffec246c346115c77fa6a234dc75709e";
@@ -118,6 +120,14 @@ fn inventory(path: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 }
 
 fn invoke(window: &WebviewWindow<MockRuntime>, id: &str) -> Result<Value, Value> {
+    invoke_wiki(window, id, "status")
+}
+
+fn invoke_wiki(
+    window: &WebviewWindow<MockRuntime>,
+    id: &str,
+    action: &str,
+) -> Result<Value, Value> {
     get_ipc_response(
         window,
         InvokeRequest {
@@ -126,7 +136,7 @@ fn invoke(window: &WebviewWindow<MockRuntime>, id: &str) -> Result<Value, Value>
             error: CallbackFn(1),
             url: window.url().unwrap(),
             body: InvokeBody::Json(json!({
-                "req": {"project_id": id, "input": {"action": "status"}},
+                "req": {"project_id": id, "input": {"action": action}},
                 "onEvent": "__CHANNEL__:2"
             })),
             headers: Default::default(),
@@ -136,7 +146,7 @@ fn invoke(window: &WebviewWindow<MockRuntime>, id: &str) -> Result<Value, Value>
     .map(|answer| answer.deserialize().unwrap())
 }
 
-fn reference(checkout: &Path, env: &Env, tree: &Path, request: &Value) -> Value {
+fn reference(checkout: &Path, env: &Env, tree: &Path, action: &str, request: &Value) -> Value {
     let launcher = r#"
 import runpy, sys
 assert sys.implementation.name == "cpython" and sys.version_info >= (3, 11)
@@ -147,7 +157,7 @@ runpy.run_module("oah.project_tools_runner", run_name="__main__")
     let mut child = Command::new(python)
         .args(["-I", "-S", "-B", "-c", launcher])
         .arg(checkout)
-        .args(["wiki-index", "status", "--root"])
+        .args(["wiki-index", action, "--root"])
         .arg(tree)
         .env_clear()
         .envs(env.vars())
@@ -166,7 +176,7 @@ runpy.run_module("oah.project_tools_runner", run_name="__main__")
     assert!(matches!(output.status.code(), Some(0 | 69)), "{output:?}");
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["version"], "1.7.14");
-    assert_eq!(envelope["action"], "status");
+    assert_eq!(envelope["action"], action);
     envelope["result"].clone()
 }
 
@@ -327,6 +337,7 @@ fn exercise(oracle: Option<&Path>) {
                 checkout,
                 &env,
                 &tree,
+                "status",
                 &json!({
                     "wiki_dir": wiki, "exclude": excludes, "model": model, "device": device
                 }),

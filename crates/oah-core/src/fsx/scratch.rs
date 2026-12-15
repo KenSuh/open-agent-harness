@@ -13,9 +13,51 @@ pub(crate) const OVERRIDE: &str = "OAH_SCRATCH_DIR";
 
 pub(crate) const UNSAFE: &str = "OAH_SCRATCH_UNSAFE";
 #[cfg(windows)]
-const OPERATIONS: &[&str] = &["Windows Desktop bundled project tools"];
-#[cfg(unix)]
+const OPERATIONS: &[&str] = &[
+    "Windows Desktop bundled project tools",
+    "Desktop Wiki connection probe",
+];
+#[cfg(target_os = "macos")]
+const OPERATIONS: &[&str] = &["Desktop Wiki connection probe"];
+#[cfg(all(unix, not(target_os = "macos")))]
 const OPERATIONS: &[&str] = &[];
+
+#[cfg(target_os = "macos")]
+pub(crate) struct ScratchDirectory(tempfile::TempDir);
+
+#[cfg(target_os = "macos")]
+impl ScratchDirectory {
+    pub(crate) fn environment_path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn create_scoped(
+    env: &Env,
+    allowed: impl FnOnce(&Path) -> bool,
+) -> Option<ScratchDirectory> {
+    let base = selected_base(env).ok()?;
+    if !allowed(&base) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        ScratchDirectory::create(env.var(OVERRIDE)).ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let base = validation::prepare_unix_scratch(&base).ok()?;
+        let dir = tempfile::Builder::new()
+            .prefix("wiki-index-version-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(base)
+            .ok()?;
+        validation::check_unix_scratch(dir.path()).ok()?;
+        Some(ScratchDirectory(dir))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
