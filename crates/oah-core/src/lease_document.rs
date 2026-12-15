@@ -1,15 +1,18 @@
-//! Bounded, byte-preserving reads of version-1 lease documents.
+//! Bounded, byte-preserving reads and note publication for version-1 lease documents.
 
 mod design_status;
 mod journal;
 mod json;
+mod log;
 mod snapshot;
 mod status_projection;
 mod status_render;
 mod timestamp;
+mod transaction;
 mod validation;
 
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
+pub use log::{LeaseLogError, append_lease_note};
 #[doc(hidden)]
 pub use snapshot::with_lease_status_entries;
 pub use snapshot::{

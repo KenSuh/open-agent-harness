@@ -1,7 +1,5 @@
 //! Private v1 adapter. The caller owns Git discovery and fresh transaction IDs.
-//! Before commit or recovery, the caller must have durably provisioned the legacy
-//! root (the parent of `Project.state_dir`) and every ancestor. Opening the root
-//! proves existence only. It must remain stable for the lifetime of the lock.
+//! The legacy state root and its ancestors must remain stable while the writer holds the lock.
 
 #[path = "transaction/event_history.rs"]
 mod event_history;
@@ -17,22 +15,17 @@ use event_history::{Expected, recorded};
 use oah_core::Coded;
 use oah_core::fsx::{FsxError, LockOptions, write_atomic};
 use oah_core::lease_document::{
-    DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseJournalError, LeaseJournalV1,
-    read_lease_document, read_lease_journal,
+    DOCUMENT_LIMIT, JOURNAL_LIMIT, LeaseDocumentError, LeaseDocumentV1, LeaseJournalError,
+    LeaseJournalV1, read_lease_document, read_lease_journal,
 };
 use oah_core::paths::{Env, Project, ProjectKind};
 use serde::Deserialize;
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Map, Value};
 
-pub(super) enum Operation<'a> {
-    CheckPending,
-    Recover,
-    Commit {
-        expected: Option<&'a [u8]>,
-        state: &'a [u8],
-        event: &'a Map<String, Value>,
-    },
+pub(super) struct Publication {
+    pub state: Vec<u8>,
+    pub event: Map<String, Value>,
 }
 
 #[derive(Debug)]
@@ -69,9 +62,7 @@ impl Coded for Error {
     fn message(&self) -> String {
         match self {
             Self::Timeout => "another writer holds the lease lock".into(),
-            Self::StateRoot(error) => {
-                format!("expected a pre-provisioned lease directory: {error}")
-            }
+            Self::StateRoot(error) => format!("cannot open the lease directory: {error}"),
             Self::Io(error) => error.to_string(),
             Self::Atomic(error) => error.to_string(),
             Self::Document(error) => error.message(),
@@ -83,7 +74,7 @@ impl Coded for Error {
             Self::Conflict => "conflicting events for the lease transaction".into(),
             Self::Stale => "the prepared lease document is stale".into(),
             Self::Pending => "lease recovery requires a writer".into(),
-            Self::Worker => "workers cannot change their dispatcher's lease".into(),
+            Self::Worker => "dispatched workers use the dispatcher's lease; return your work to the dispatcher so it can manage the lease".into(),
         }
     }
 }
@@ -106,24 +97,9 @@ pub(super) enum Boundary {
     CleanupDurable,
 }
 
-pub(super) fn transact(
-    project: &Project,
-    env: &Env,
-    options: LockOptions,
-    operation: Operation<'_>,
-) -> Result<(), Error> {
-    transact_with(project, env, options, operation, |_| Ok(()))
-}
-
-pub(super) fn transact_with(
-    project: &Project,
-    env: &Env,
-    options: LockOptions,
-    operation: Operation<'_>,
-    mut boundary: impl FnMut(Boundary) -> io::Result<()>,
-) -> Result<(), Error> {
+pub(super) fn lease_root(project: &Project) -> Result<&Path, Error> {
     // Project.state_dir is the app's v1 subdirectory. Python locks its parent.
-    let dir = project
+    project
         .state_dir
         .parent()
         .filter(|path| {
@@ -131,46 +107,64 @@ pub(super) fn transact_with(
                 && project.state_dir.ends_with("v1")
                 && matches!(project.kind, ProjectKind::Git { .. })
         })
-        .ok_or_else(|| io::Error::other("expected a located Git state directory"))?;
-    let journal = dir.join("transaction.json");
-    let check = matches!(operation, Operation::CheckPending);
-    if check || env.var("OAH_WORKER").is_some_and(|value| value == "1") {
-        platform::check_directory(dir)?;
-        let raw = read_bounded(&journal, JOURNAL_LIMIT)?;
-        if read_lease_journal(raw.as_deref())
-            .map_err(Error::Journal)?
-            .is_some()
-        {
-            return Err(Error::Pending);
-        }
-        return if check { Ok(()) } else { Err(Error::Worker) };
-    }
+        .ok_or_else(|| io::Error::other("expected a located Git state directory").into())
+}
 
+pub(super) fn check_pending(dir: &Path) -> Result<(), Error> {
+    platform::check_directory(dir)?;
+    let raw = read_bounded(&dir.join("transaction.json"), JOURNAL_LIMIT)?;
+    if read_lease_journal(raw.as_deref())
+        .map_err(Error::Journal)?
+        .is_some()
+    {
+        return Err(Error::Pending);
+    }
+    Ok(())
+}
+
+/// Recover first, then prepare and publish the update under the same permanent lock.
+pub(super) fn transact_with<E: From<Error>>(
+    project: &Project,
+    env: &Env,
+    options: LockOptions,
+    provision: bool,
+    expected: Option<Option<&[u8]>>,
+    update: impl FnOnce(LeaseDocumentV1<'_>) -> Result<Option<Publication>, E>,
+    mut boundary: impl FnMut(Boundary) -> io::Result<()>,
+) -> Result<(), E> {
+    let dir = lease_root(project)?;
+    if env.var("OAH_WORKER").is_some_and(|value| value == "1") {
+        check_pending(dir)?;
+        return Err(Error::Worker.into());
+    }
+    if let (true, ProjectKind::Git { common_dir }) = (provision, &project.kind) {
+        platform::provision_directory(dir, common_dir).map_err(Error::StateRoot)?;
+    }
+    let journal = dir.join("transaction.json");
     let guard = platform::Guard::acquire(dir, options)?;
     let pending = read_bounded(&journal, JOURNAL_LIMIT)?;
     let pending = read_lease_journal(pending.as_deref()).map_err(Error::Journal)?;
-    let mut live = read_bounded(&dir.join("leases.json"), DOCUMENT_LIMIT)?;
-    read_lease_document(live.as_deref()).map_err(Error::Document)?;
-    if let Some(found) = pending {
-        live = Some(publish(dir, &guard, found, &mut boundary)?);
-    } else if matches!(operation, Operation::Recover) {
-        check_log(&dir.join("events.jsonl"), None)?;
+    let live = read_bounded(&dir.join("leases.json"), DOCUMENT_LIMIT)?;
+    let document = read_lease_document(live.as_deref()).map_err(Error::Document)?;
+    let recovered;
+    let had_pending = pending.is_some();
+    let document = if let Some(found) = pending {
+        recovered = publish(dir, &guard, found, &mut boundary)?;
+        read_lease_document(Some(&recovered)).map_err(Error::Document)?
+    } else {
+        document
+    };
+    if expected.is_some_and(|before| before != document.raw) {
+        return Err(Error::Stale.into());
     }
-
-    if let Operation::Commit {
-        expected,
-        state,
-        event,
-    } = operation
-    {
-        if expected != live.as_deref() {
-            return Err(Error::Stale);
-        }
-        let bytes = prepare(state, event)?;
+    if let Some(Publication { state, event }) = update(document)? {
+        let bytes = prepare(&state, &event)?;
         let found = read_lease_journal(Some(&bytes))
             .map_err(Error::Journal)?
             .ok_or(Error::Journal(LeaseJournalError::Envelope))?;
         publish(dir, &guard, found, &mut boundary)?;
+    } else if !had_pending {
+        check_log(&dir.join("events.jsonl"), None)?;
     }
     Ok(())
 }

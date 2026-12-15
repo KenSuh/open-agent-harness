@@ -13,7 +13,59 @@ use oah_core::lease_document::{DOCUMENT_LIMIT, JOURNAL_LIMIT, read_lease_snapsho
 use oah_core::paths::{Env, Project, ProjectKind};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
-use transaction::{Boundary, Error, Operation, transact, transact_with};
+use transaction::{Boundary, Error, Publication};
+
+enum Operation<'a> {
+    CheckPending,
+    Recover,
+    Commit {
+        expected: Option<&'a [u8]>,
+        state: &'a [u8],
+        event: &'a Map<String, Value>,
+    },
+}
+
+fn transact(
+    project: &Project,
+    env: &Env,
+    options: LockOptions,
+    operation: Operation<'_>,
+) -> Result<(), Error> {
+    transact_with(project, env, options, operation, |_| Ok(()))
+}
+
+fn transact_with(
+    project: &Project,
+    env: &Env,
+    options: LockOptions,
+    operation: Operation<'_>,
+    boundary: impl FnMut(Boundary) -> io::Result<()>,
+) -> Result<(), Error> {
+    match operation {
+        Operation::CheckPending => transaction::check_pending(transaction::lease_root(project)?),
+        Operation::Recover => {
+            transaction::transact_with(project, env, options, false, None, |_| Ok(None), boundary)
+        }
+        Operation::Commit {
+            expected,
+            state,
+            event,
+        } => transaction::transact_with(
+            project,
+            env,
+            options,
+            false,
+            Some(expected),
+            |_| {
+                Ok(Some(Publication {
+                    state: state.to_vec(),
+                    event: event.clone(),
+                }))
+            },
+            boundary,
+        ),
+    }
+}
 
 const RELEASE: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 const ID: &str = "0123456789abcdef0123456789abcdef";

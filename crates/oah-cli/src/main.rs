@@ -22,6 +22,7 @@ fn cli() -> Command {
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::log::command())
         .subcommand(cmd::packet::command())
         .subcommand(cmd::sections::command())
         .subcommand(cmd::rules::command())
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
     }
     let mut args = std::env::args_os().collect();
     cmd::check::normalize_args(&mut args);
+    cmd::log::normalize_args(&mut args);
     let is_status = args.get(1).is_some_and(|arg| arg == "status");
     let matches = match cli().try_get_matches_from(&args) {
         // Clap consumes a trailing separator even though status has no positionals.
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
     match matches.subcommand() {
         Some(("check", matches)) => cmd::check::run(matches),
         Some(("doctor", matches)) => cmd::doctor::run(matches),
+        Some(("log", matches)) => cmd::log::run(matches),
         Some(("packet", matches)) => cmd::packet::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),
         Some(("rules", matches)) => cmd::rules::run(matches),
