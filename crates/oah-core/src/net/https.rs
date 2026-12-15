@@ -1,7 +1,7 @@
 // 실제 HTTPS 전송: ureq 와 rustls 로 운영체제 신뢰 저장소를 쓰고, 환경 프록시·리디렉션·자동 헤더 없이 요청 하나를 보낸다.
 //! [`HttpsTransport`]: ureq 3 over rustls (ring) with `rustls-platform-verifier`, so the operating system's trust
-//! store checks every certificate. The agent sends HTTPS only, never reads proxy variables from the environment
-//! (`proxy(None)`), follows no redirect (a 3xx is the answer), treats every status as an answer and adds no
+//! store checks every certificate. The agent sends HTTPS only and follows no redirect. An explicit proxy can
+//! be supplied for the npm registry only. The agent treats every status as an answer and adds no
 //! automatic `User-Agent`, `Accept` or `Accept-Encoding`: the request's own headers are all that is sent. Each
 //! call is bounded by its deadline (`timeout_global`, connection to last body byte) and its byte limit.
 
@@ -19,17 +19,27 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 #[derive(Debug)]
 pub struct HttpsTransport {
     agent: ureq::Agent,
+    npm_only: bool,
 }
 
 impl HttpsTransport {
     pub fn new() -> HttpsTransport {
+        Self::configured(None, false)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn npm_registry(proxy: Option<ureq::Proxy>) -> HttpsTransport {
+        Self::configured(proxy, true)
+    }
+
+    fn configured(proxy: Option<ureq::Proxy>, npm_only: bool) -> HttpsTransport {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .root_certs(RootCerts::PlatformVerifier)
             .build();
         let config = ureq::Agent::config_builder()
             .https_only(true)
-            .proxy(None)
+            .proxy(proxy)
             .max_redirects(0)
             .max_redirects_will_error(false)
             .save_redirect_history(false)
@@ -41,6 +51,7 @@ impl HttpsTransport {
             .build();
         HttpsTransport {
             agent: ureq::Agent::new_with_config(config),
+            npm_only,
         }
     }
 }
@@ -53,7 +64,14 @@ impl Default for HttpsTransport {
 
 impl Transport for HttpsTransport {
     fn send(&self, request: &Request) -> Result<Response, NetError> {
-        if jev_probe::is_jev_row(request.row)
+        if self.npm_only && request.row != super::NPM_REGISTRY {
+            return Err(NetError::Refused {
+                failure: "insecure-url",
+                detail: "the configured proxy is scoped to the npm registry".into(),
+            });
+        }
+        if self.npm_only
+            || jev_probe::is_jev_row(request.row)
             || model_benchmarks::policy(request.row).is_some()
             || request.body().is_some()
             || request

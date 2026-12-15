@@ -10,6 +10,16 @@ use crate::fsx::Fingerprint;
 const PREFIX: &str = "             | ";
 const CONTEXT: usize = 3;
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn changed_lines(old: &[&str], new: &[&str]) -> (usize, usize) {
+    opcodes(old, new)
+        .iter()
+        .filter(|op| !op.equal)
+        .fold((0, 0), |(added, removed), op| {
+            (added + op.new.len(), removed + op.old.len())
+        })
+}
+
 pub(super) enum Preview {
     Empty,
     Withheld(String),

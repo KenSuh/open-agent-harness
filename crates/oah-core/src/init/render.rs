@@ -1,4 +1,6 @@
 mod diff;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use diff::changed_lines;
 mod facts;
 pub(super) mod preview;
 mod sections;

@@ -345,7 +345,7 @@ fn execute(options: &Options<'_>) -> ExitCode {
             Err(error) => return fail(error.exit_code(), &error.to_string()),
         }
     }
-    match toolkit::post_install_notice(&project, &state) {
+    match toolkit::post_install_notice(&env, &project, &state, &home, bundle.as_deref()) {
         Ok(Some(notice)) => emit(&mut output, &format!("{notice}\n")),
         Ok(None) => {}
         Err(error) => emit(

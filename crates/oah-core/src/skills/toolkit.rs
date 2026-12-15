@@ -3,6 +3,8 @@ mod frontmatter;
 mod install;
 #[cfg(any(target_os = "macos", windows))]
 mod stage;
+#[cfg(any(target_os = "macos", windows))]
+pub mod update;
 pub use install::{Installed, apply_install, post_install_notice, run_linked};
 
 use crate::error::Coded;

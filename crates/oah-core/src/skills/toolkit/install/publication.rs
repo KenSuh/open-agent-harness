@@ -256,26 +256,51 @@ fn with_locks(
     lease: Option<&Lease>,
     action: impl FnOnce() -> Result<(), InstallError>,
 ) -> Result<(), InstallError> {
+    let guard = project_lock(state, LockOptions::default())?;
+    let publication = user_lock(home_state, LockOptions::default())?;
+    verify_locks(&guard, state, &publication, home_state)?;
+    if let Some(lease) = lease {
+        verify_lease(state, lease)?;
+    }
+    action()
+}
+
+pub(in crate::skills::toolkit) fn project_lock(
+    state: &Path,
+    options: LockOptions,
+) -> Result<StateLock, InstallError> {
     let state_lock = OsStr::new(".lock");
+    StateLock::acquire_named(state, state_lock, options)
+        .map_err(|error| InstallError(error.code(), error.message()))
+}
+
+pub(in crate::skills::toolkit) fn user_lock(
+    home_state: &Path,
+    options: LockOptions,
+) -> Result<StateLock, InstallError> {
     let publish_lock = OsStr::new("skills-publish.lock");
-    let guard = StateLock::acquire_named(state, state_lock, LockOptions::default())
-        .map_err(|error| InstallError(error.code(), error.message()))?;
-    let publication = StateLock::acquire_named(home_state, publish_lock, LockOptions::default())
+    StateLock::acquire_named(home_state, publish_lock, options)
         .map_err(|error| {
             if error.code() == "OAH_STATE_LOCK_TIMEOUT" {
                 InstallError("OAH_SKILLS_PUBLISH_BUSY", "another skill install or update is publishing; wait for it to finish, then retry the oah skills command".into())
             } else {
                 io_error(error.message())
             }
-        })?;
-    guard.verify_named(state, state_lock).map_err(io_error)?;
-    publication
-        .verify_named(home_state, publish_lock)
+        })
+}
+
+pub(in crate::skills::toolkit) fn verify_locks(
+    guard: &StateLock,
+    state: &Path,
+    publication: &StateLock,
+    home_state: &Path,
+) -> Result<(), InstallError> {
+    guard
+        .verify_named(state, OsStr::new(".lock"))
         .map_err(io_error)?;
-    if let Some(lease) = lease {
-        verify_lease(state, lease)?;
-    }
-    action()
+    publication
+        .verify_named(home_state, OsStr::new("skills-publish.lock"))
+        .map_err(io_error)
 }
 
 fn take_lease(env: &Env, scope: &[String]) -> Result<Lease, InstallError> {
@@ -333,7 +358,14 @@ fn verify_lease(state: &Path, lease: &Lease) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn open_or_create(path: &Path) -> Result<Root, InstallError> {
+pub(in crate::skills::toolkit) fn open_or_create(path: &Path) -> Result<Root, InstallError> {
+    let (root, parts) = root_and_missing(path)?;
+    root.ensure(&parts).map_err(|error| at(path, error))
+}
+
+pub(in crate::skills::toolkit) fn root_and_missing(
+    path: &Path,
+) -> Result<(Root, Vec<&str>), InstallError> {
     let mut parts = Vec::new();
     let mut parent = path;
     loop {
@@ -352,9 +384,8 @@ fn open_or_create(path: &Path) -> Result<Root, InstallError> {
         }
     }
     parts.reverse();
-    Root::open(parent)
-        .and_then(|root| root.ensure(&parts))
-        .map_err(|error| at(path, error))
+    let root = Root::open(parent).map_err(|error| at(path, error))?;
+    Ok((root, parts))
 }
 
 fn leaf(name: &str) -> Result<SkillLeaf, InstallError> {
@@ -378,7 +409,7 @@ fn changed(path: &Path) -> InstallError {
     )
 }
 
-fn bytes<'a>(data: &'a Payload, path: &str) -> Option<&'a [u8]> {
+pub(in crate::skills::toolkit) fn bytes<'a>(data: &'a Payload, path: &str) -> Option<&'a [u8]> {
     match data.get(path)? {
         Entry::File { bytes, .. } => Some(bytes),
         Entry::Directory => None,
