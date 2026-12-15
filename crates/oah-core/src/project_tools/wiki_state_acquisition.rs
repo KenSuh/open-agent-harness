@@ -32,6 +32,10 @@ mod platform;
 #[path = "wiki_state_acquisition/windows.rs"]
 mod platform;
 
+#[cfg(any(target_os = "macos", windows))]
+#[path = "wiki_state_acquisition/native/query.rs"]
+pub(crate) mod query;
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod native {
     use std::fs::File;
@@ -41,9 +45,6 @@ mod native {
     use super::super::wiki_state_decode::{DecodeError, decode_state_record};
 
     use super::platform::{Pin, check_absent, check_root};
-
-    #[cfg(any(target_os = "macos", windows))]
-    pub(crate) mod query;
 
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn open_private_generation(parent: &File, name: &str) -> Result<File> {
@@ -204,7 +205,7 @@ mod native {
         acquire_with_policy(state, index_id, StatePolicy::OwnedAncestor, true)
     }
 
-    fn open_index(
+    pub(super) fn open_index(
         trusted_state: &File,
         index_id: &str,
         state_policy: StatePolicy,

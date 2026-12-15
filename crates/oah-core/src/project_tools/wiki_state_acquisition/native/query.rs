@@ -2,10 +2,10 @@ use std::fs::{File, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::tasks::CancelToken;
+use oah_core::tasks::CancelToken;
 
-use super::super::platform::{check_lock, open_lock};
-use super::{Error, Pin, State, StatePolicy, acquire_from_owned_state, check_root, open_index};
+use super::native::{Error, State, StatePolicy, acquire_from_owned_state, open_index};
+use super::platform::{Pin, check_lock, check_root, open_lock};
 
 const LOCK_NAME: &str = "query.lock";
 const WAIT: Duration = Duration::from_secs(15);
