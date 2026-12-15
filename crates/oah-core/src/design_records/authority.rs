@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-pub(super) use refs::{head_ref, local_branches};
+pub(super) use refs::{BranchTip, head_ref, local_branches};
 
 pub(super) const REGISTRY: &str = ".oah/designs";
 const METADATA_LIMIT: usize = 4096;

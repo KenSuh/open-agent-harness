@@ -175,8 +175,10 @@ fn nonfinite(data: &[u8], start: usize) -> Option<&'static str> {
 
 pub(super) fn record_text<'a>(data: &'a [u8], path: &str) -> Result<Cow<'a, str>, DesignError> {
     check_size(path, data.len())?;
-    let mut text =
-        Cow::Borrowed(std::str::from_utf8(data).map_err(|error| invalid_json(path, error))?);
+    let mut text = Cow::Borrowed(
+        std::str::from_utf8(data)
+            .map_err(|error| invalid_json(path, crate::error::python_utf8_error(data, error)))?,
+    );
     let mut depth = 0usize;
     let mut separators = 0;
     let mut quoted = false;
@@ -289,8 +291,14 @@ pub(super) struct Fields<'a> {
 
 impl<'a> Fields<'a> {
     pub fn record(text: &'a str, path: &'a str, kind: &str) -> Result<Self, DesignError> {
-        let raw: &RawValue =
-            serde_json::from_str(text).map_err(|error| invalid_json(path, error))?;
+        let raw: &RawValue = serde_json::from_str(text).map_err(|error| {
+            let reason = if text.starts_with('\u{feff}') {
+                crate::lease_document::source_decode_reason(text)
+            } else {
+                crate::lease_document::core_decode_reason(text)
+            };
+            invalid_json(path, reason.unwrap_or_else(|| error.to_string()))
+        })?;
         let wrong_record = || DesignError::corrupt(path, format!("not a version-1 {kind} record"));
         if !raw.get().starts_with('{') {
             return Err(wrong_record());

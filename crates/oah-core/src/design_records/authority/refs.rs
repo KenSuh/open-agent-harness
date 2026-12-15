@@ -15,6 +15,7 @@ pub(in crate::design_records) fn head_ref(env: &Env, root: &Path) -> Option<Stri
     reference.starts_with(HEADS).then(|| reference.to_owned())
 }
 
+#[derive(Clone)]
 pub(in crate::design_records) struct BranchTip {
     pub(in crate::design_records) reference: String,
     commit: String,
@@ -26,8 +27,21 @@ impl BranchTip {
         env: &Env,
         root: &Path,
     ) -> Result<GitRefReader, AuthorityError> {
+        self.open(env, root, REGISTRY)
+    }
+
+    pub(in crate::design_records) fn open_project(
+        &self,
+        env: &Env,
+        root: &Path,
+        project: &str,
+    ) -> Result<GitRefReader, AuthorityError> {
+        self.open(env, root, &format!("{REGISTRY}/{project}"))
+    }
+
+    fn open(&self, env: &Env, root: &Path, prefix: &str) -> Result<GitRefReader, AuthorityError> {
         let git = Git::new(env, root, &self.reference)?;
-        GitRefReader::open_commit(git, &self.commit, REGISTRY)
+        GitRefReader::open_commit(git, &self.commit, prefix)
     }
 }
 

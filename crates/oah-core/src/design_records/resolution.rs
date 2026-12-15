@@ -1,4 +1,4 @@
-use super::authority::{REGISTRY, head_ref, local_branches};
+use super::authority::{BranchTip, REGISTRY, head_ref, local_branches};
 use super::store::{check_id, check_part, pointer_path, project_record_path, verify_context_parts};
 use super::{
     AuthorityError, DesignError, DesignErrorKind, DesignRecord, FRESHNESS_UNKNOWN_CODE,
@@ -61,6 +61,14 @@ impl DesignReadError {
             Self::Authority(error) => error.exit_code(),
             Self::Resolution { exit_code, .. } => *exit_code,
         }
+    }
+
+    pub(crate) fn is_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::Worktree(WorktreeError::Busy(_))
+                | Self::Authority(AuthorityError::RefUnavailable { .. })
+        )
     }
 }
 
@@ -198,6 +206,13 @@ impl ResolvedProject<'_> {
 
     pub fn diagnostics(&self) -> &[DesignReadDiagnostic] {
         &self.diagnostics
+    }
+
+    pub(crate) fn design_names(&self) -> Result<Vec<String>, DesignReadError> {
+        match self.source() {
+            DesignSource::Worktree(reader) => design_names(reader, &self.project.id),
+            DesignSource::Authority(reader) => design_names(reader, &self.project.id),
+        }
     }
 
     pub fn resolve_design(&self, design: &str) -> Result<ResolvedDesign<'_>, DesignReadError> {
@@ -346,6 +361,15 @@ pub fn resolve_project<'a>(
     worktree: &'a WorktreeReader,
     project: &str,
 ) -> Result<ResolvedProject<'a>, DesignReadError> {
+    resolve_with_catalog(env, worktree, project, None)
+}
+
+pub(crate) fn resolve_with_catalog<'a>(
+    env: &Env,
+    worktree: &'a WorktreeReader,
+    project: &str,
+    catalog: Option<&ProjectCatalog>,
+) -> Result<ResolvedProject<'a>, DesignReadError> {
     let local = match load_project(worktree, project) {
         Ok(local) => Some(local),
         Err(WorktreeError::Design(error)) if error.kind == DesignErrorKind::NotFound => None,
@@ -354,7 +378,10 @@ pub fn resolve_project<'a>(
     let root = worktree.root();
     let head = head_ref(env, root);
     let Some(local) = local else {
-        let (record, reader) = discover_project(env, root, project)?;
+        let (record, reader) = match catalog {
+            Some(catalog) => catalog.find(env, root, project),
+            None => ProjectCatalog::scan(env, root, Some(project))?.find(env, root, project),
+        }?;
         if head.as_deref() == Some(record.authority.as_str()) {
             return Err(not_found(format!(
                 "project {project} is missing from its authority worktree"
@@ -419,80 +446,185 @@ pub fn resolve_project<'a>(
     })
 }
 
-fn discover_project(
-    env: &Env,
-    root: &Path,
+pub(crate) fn local_project_names(reader: &WorktreeReader) -> Result<Vec<String>, DesignReadError> {
+    let mut names = Vec::new();
+    for name in reader.list_dir(REGISTRY)? {
+        if check_id(&name, "project").is_err() {
+            continue;
+        }
+        match reader.read(&project_record_path(&name)) {
+            Ok(None) => continue,
+            Ok(Some(_)) => (),
+            Err(error @ WorktreeError::Busy(_)) => return Err(error.into()),
+            Err(_) => {
+                reader.list_dir(&format!("{REGISTRY}/{name}"))?;
+            }
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+pub(crate) fn design_names<S: RecordSource>(
+    reader: &S,
     project: &str,
-) -> Result<(ProjectRecord, GitRefReader), DesignReadError> {
-    let deadline = Instant::now() + CATALOG_TIMEOUT;
-    let unavailable = |error: AuthorityError| {
-        unknown(format!(
-            "cannot enumerate committed design authority: {error}"
-        ))
-    };
-    let check_time = || {
-        if Instant::now() >= deadline {
-            return Err(unknown(
-                "cannot enumerate committed design authority: the read deadline expired".into(),
-            ));
+) -> Result<Vec<String>, DesignReadError>
+where
+    DesignReadError: From<S::Error>,
+{
+    let mut names = Vec::new();
+    for name in reader.list_dir(&format!("{REGISTRY}/{project}"))? {
+        if check_id(&name, "design").is_err() {
+            continue;
         }
-        Ok(())
-    };
-    let branches = local_branches(env, root).map_err(unavailable)?;
-    let mut refs = Vec::new();
-    let mut first_candidate = None;
-    let mut first_error = None;
-    for branch in branches {
-        check_time()?;
-        let reader = branch.open_registry(env, root).map_err(unavailable)?;
-        let mut candidate = None;
-        for name in reader.list_dir(REGISTRY).map_err(unavailable)? {
-            check_time()?;
-            if check_id(&name, "project").is_err() {
-                continue;
-            }
-            let path = project_record_path(&name);
-            let registration = match reader.read(&path) {
-                Ok(Some(bytes)) if name == project => {
-                    ProjectRecord::decode(&bytes, &path, &name).map_err(AuthorityError::from)
-                }
-                Ok(_) => continue,
-                Err(error @ AuthorityError::Design(_)) if name == project => Err(error),
-                Err(AuthorityError::Design(_)) => continue,
-                Err(error) => return Err(unavailable(error)),
-            };
-            match registration {
-                Ok(record) if record.authority == branch.reference => candidate = Some(record),
-                Ok(_) => {}
-                Err(error) => {
-                    first_error.get_or_insert_with(|| DesignReadError::Resolution {
-                        code: error.code(),
-                        message: format!("{}:{path}: {error}", branch.reference),
-                        exit_code: error.exit_code(),
-                    });
+        match reader.read(&pointer_path(project, &name)) {
+            Ok(None) => continue,
+            Err(error) => {
+                let error = DesignReadError::from(error);
+                if error.is_unavailable() {
+                    return Err(error);
                 }
             }
+            Ok(Some(_)) => (),
         }
-        if let Some(record) = candidate {
-            refs.push(branch.reference);
-            if first_candidate.is_none() {
-                first_candidate = Some((record, reader));
+        names.push(name);
+    }
+    Ok(names)
+}
+
+#[derive(Default)]
+pub(crate) struct ProjectCatalog {
+    projects: BTreeMap<String, Vec<BranchTip>>,
+    errors: BTreeMap<String, Vec<(String, DesignReadError)>>,
+    error_order: Vec<String>,
+}
+
+impl ProjectCatalog {
+    pub(crate) fn read(env: &Env, root: &Path) -> Result<Self, DesignReadError> {
+        Self::scan(env, root, None)
+    }
+
+    fn scan(env: &Env, root: &Path, project: Option<&str>) -> Result<Self, DesignReadError> {
+        let mut catalog = Self::default();
+        let deadline = Instant::now() + CATALOG_TIMEOUT;
+        for branch in local_branches(env, root).map_err(catalog_unavailable)? {
+            check_catalog_time(deadline)?;
+            let reader = branch
+                .open_registry(env, root)
+                .map_err(catalog_unavailable)?;
+            for name in reader.list_dir(REGISTRY).map_err(catalog_unavailable)? {
+                check_catalog_time(deadline)?;
+                if check_id(&name, "project").is_err() {
+                    continue;
+                }
+                let path = project_record_path(&name);
+                let selected = project.is_none_or(|project| project == name);
+                let record = match reader.read(&path) {
+                    Ok(Some(bytes)) if selected => {
+                        ProjectRecord::decode(&bytes, &path, &name).map_err(AuthorityError::from)
+                    }
+                    Err(error @ AuthorityError::Design(_)) if selected => Err(error),
+                    Ok(_) | Err(AuthorityError::Design(_)) => continue,
+                    Err(error) => return Err(catalog_unavailable(error)),
+                };
+                match record {
+                    Ok(record) if record.authority == branch.reference => {
+                        catalog
+                            .projects
+                            .entry(name)
+                            .or_default()
+                            .push(branch.clone());
+                    }
+                    Ok(_) => (),
+                    Err(error @ AuthorityError::Design(_)) => {
+                        let path = format!("{}:{path}", branch.reference);
+                        let error = DesignReadError::Resolution {
+                            code: error.code(),
+                            message: format!("{path}: {error}"),
+                            exit_code: error.exit_code(),
+                        };
+                        let errors = catalog.errors.entry(name.clone()).or_default();
+                        if errors.is_empty() {
+                            catalog.error_order.push(name);
+                        }
+                        errors.push((path, error));
+                    }
+                    Err(error) => return Err(catalog_unavailable(error)),
+                }
             }
         }
+        check_catalog_time(deadline)?;
+        Ok(catalog)
     }
-    check_time()?;
-    if refs.len() > 1 {
-        return Err(unknown(format!(
-            "ambiguous authority evidence for project {project}: {}; select the project's existing registration before reading it",
-            refs.join(", "),
-        )));
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.projects.keys()
     }
-    first_candidate.ok_or_else(|| match first_error {
-        Some(error) => error,
-        None => not_found(format!(
-            "no local registration or committed authority evidence for project {project}"
-        )),
-    })
+
+    pub(crate) fn errors(
+        &self,
+        project: Option<&str>,
+    ) -> impl Iterator<Item = &(String, DesignReadError)> {
+        self.error_order
+            .iter()
+            .filter(move |name| project.is_none_or(|project| project == *name))
+            .flat_map(|name| &self.errors[name])
+    }
+
+    fn find(
+        &self,
+        env: &Env,
+        root: &Path,
+        project: &str,
+    ) -> Result<(ProjectRecord, GitRefReader), DesignReadError> {
+        match self.projects.get(project).map(Vec::as_slice) {
+            Some([branch]) => {
+                let reader = branch.open_project(env, root, project)?;
+                let record = load_project(&reader, project)?;
+                Ok((record, reader))
+            }
+            Some(branches) => Err(ambiguous_authority(
+                project,
+                branches.iter().map(|branch| branch.reference.as_str()),
+            )),
+            None => match self.errors.get(project).and_then(|errors| errors.first()) {
+                Some((_, error)) => Err(DesignReadError::Resolution {
+                    code: error.code(),
+                    message: error.message(),
+                    exit_code: error.exit_code(),
+                }),
+                None => Err(no_project(project)),
+            },
+        }
+    }
+}
+
+fn check_catalog_time(deadline: Instant) -> Result<(), DesignReadError> {
+    if Instant::now() >= deadline {
+        return Err(unknown(
+            "cannot enumerate committed design authority: the read deadline expired".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn catalog_unavailable(error: AuthorityError) -> DesignReadError {
+    unknown(format!(
+        "cannot enumerate committed design authority: {error}"
+    ))
+}
+
+fn ambiguous_authority<'a>(project: &str, refs: impl Iterator<Item = &'a str>) -> DesignReadError {
+    let refs = refs.collect::<Vec<_>>().join(", ");
+    unknown(format!(
+        "ambiguous authority evidence for project {project}: {refs}; select the project's existing registration before reading it"
+    ))
+}
+
+fn no_project(project: &str) -> DesignReadError {
+    not_found(format!(
+        "no local registration or committed authority evidence for project {project}"
+    ))
 }
 
 fn not_found(message: String) -> DesignReadError {

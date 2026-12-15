@@ -127,7 +127,7 @@ pub(super) fn verify_context_parts<S: RecordSource>(
     Ok(())
 }
 
-pub(super) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
+pub(crate) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     check_id_with_limit(id, what, 40)
 }
 

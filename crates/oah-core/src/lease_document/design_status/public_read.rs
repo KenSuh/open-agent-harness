@@ -9,8 +9,8 @@ use super::design_context::{Page, read_consistently, verify_page};
 use super::{DOCUMENT_LIMIT, optional};
 use crate::design_records::{
     AcceptanceInfo, DesignFreshness, DesignReadError, HistoryBudget, ProjectRecord, ResolvedDesign,
-    RevisionInfo, WorktreeReader, decimal, resolve_project, valid_digest, validate_ids,
-    validate_part,
+    ResolvedProject, RevisionInfo, WorktreeReader, decimal, resolve_project, valid_digest,
+    validate_ids, validate_part,
 };
 use crate::intent::python_repr;
 use crate::paths::Env;
@@ -36,7 +36,7 @@ pub struct DesignDiagnostic {
 }
 
 impl DesignDiagnostic {
-    fn warning(code: &'static str, message: String, path: Option<String>) -> Self {
+    pub(super) fn warning(code: &'static str, message: String, path: Option<String>) -> Self {
         Self {
             code,
             message,
@@ -47,8 +47,8 @@ impl DesignDiagnostic {
 }
 
 #[derive(Default, Serialize)]
-struct Recovery {
-    pending: bool,
+pub(super) struct Recovery {
+    pub(super) pending: bool,
     this_design: bool,
     kind: Value,
     project: Value,
@@ -56,7 +56,7 @@ struct Recovery {
 }
 
 impl Recovery {
-    fn read(state: &Path, project: &str, design: &str) -> Self {
+    pub(super) fn read(state: &Path, project: &str, design: &str) -> Self {
         let bytes = match optional(state, "wiki/design-journal.json", DOCUMENT_LIMIT) {
             Ok(None) => return Self::default(),
             Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes).ok(),
@@ -94,6 +94,17 @@ pub fn read_design_context<T>(
     consume: impl FnOnce(DesignContext<'_, '_>) -> T,
 ) -> Result<T, DesignReadError> {
     validate_ids(project, design)?;
+    read_context(env, root, state, (project, None), design, consume)
+}
+
+pub(super) fn read_context<T>(
+    env: &Env,
+    root: &Path,
+    state: &Path,
+    project: (&str, Option<&ResolvedProject<'_>>),
+    design: &str,
+    consume: impl FnOnce(DesignContext<'_, '_>) -> T,
+) -> Result<T, DesignReadError> {
     read_consistently(
         env,
         root,
@@ -117,12 +128,8 @@ pub fn read_design_context<T>(
                 .transpose()?;
             let current_texts = resolved.source.read_texts(current, &mut budget)?;
             let page = verify_page(resolved, reader, wiki)?;
-            let recovery = Recovery::read(state, project, design);
-            let rollover = optional(state, "wiki/rollover-journal.json", DOCUMENT_LIMIT)
-                .map_err(|()| {
-                    DesignReadError::unknown("the wiki rollover journal cannot be read".into())
-                })?
-                .is_some();
+            let recovery = Recovery::read(state, project.0, design);
+            let rollover = rollover_pending(state)?;
             Ok((current_texts, accepted_texts, page, recovery, rollover))
         },
         |resolved, _, _, (current_texts, accepted_texts, page, recovery, rollover)| {
@@ -138,6 +145,17 @@ pub fn read_design_context<T>(
             })
         },
     )
+}
+
+pub(super) fn rollover_pending(state: &Path) -> Result<bool, DesignReadError> {
+    optional(state, "wiki/rollover-journal.json", DOCUMENT_LIMIT)
+        .map(|bytes| bytes.is_some())
+        .map_err(|()| DesignReadError::unknown("the wiki rollover journal cannot be read".into()))
+}
+
+pub(super) fn rollover_diagnostic() -> DesignDiagnostic {
+    DesignDiagnostic::warning("OAH_WIKI_RECOVERY_PENDING",
+        "an interrupted log rollover is pending; design pages read fine, and design writes wait until `oah wiki recover`".into(), None)
 }
 
 fn diagnostics(
@@ -221,8 +239,7 @@ fn diagnostics(
         ));
     }
     if rollover {
-        rows.push(DesignDiagnostic::warning("OAH_WIKI_RECOVERY_PENDING",
-            "an interrupted log rollover is pending; design pages read fine, and design writes wait until `oah wiki recover`".into(), None));
+        rows.push(rollover_diagnostic());
     }
     rows
 }
@@ -408,7 +425,7 @@ impl DesignContext<'_, '_> {
 #[derive(Serialize)]
 struct ContextJson<'a> {
     version: u8,
-    project: ProjectJson<'a>,
+    project: ProjectJson<&'a str>,
     design: DesignJson<'a>,
     source: &'static str,
     freshness: &'static str,
@@ -421,20 +438,31 @@ struct ContextJson<'a> {
 }
 
 #[derive(Serialize)]
-struct ProjectJson<'a> {
-    id: &'a str,
-    uid: &'a str,
-    title: &'a str,
-    authority: &'a str,
+pub(super) struct ProjectJson<T> {
+    pub(super) id: T,
+    uid: T,
+    pub(super) title: T,
+    pub(super) authority: T,
 }
 
-impl<'a> From<&'a ProjectRecord> for ProjectJson<'a> {
+impl<'a> From<&'a ProjectRecord> for ProjectJson<&'a str> {
     fn from(project: &'a ProjectRecord) -> Self {
         Self {
             id: &project.id,
             uid: &project.uid,
             title: &project.title,
             authority: &project.authority,
+        }
+    }
+}
+
+impl ProjectJson<&str> {
+    pub(super) fn into_owned(self) -> ProjectJson<String> {
+        ProjectJson {
+            id: self.id.into(),
+            uid: self.uid.into(),
+            title: self.title.into(),
+            authority: self.authority.into(),
         }
     }
 }
