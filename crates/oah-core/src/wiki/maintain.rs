@@ -279,7 +279,7 @@ impl WikiSession<'_> {
         if index_lines(&before.data, task) != 0 {
             return Ok("present");
         }
-        let updated = add_to_index(&before.data, line)?;
+        let updated = add_to_index(&before.data, "Tasks:", line)?;
         self.verify_folder(&self.wiki.dir)?;
         fsx::write_atomic_preserving_access(&path, updated.as_bytes(), (&before.data, before.file))
             .map_err(|error| fsx_error(&path, &error))?;
@@ -446,7 +446,7 @@ fn index_lines(data: &[u8], task: &str) -> usize {
         .count()
 }
 
-fn add_to_index(data: &[u8], item: &str) -> Result<String, WikiError> {
+pub(super) fn add_to_index(data: &[u8], label: &str, item: &str) -> Result<String, WikiError> {
     let text = std::str::from_utf8(data).map_err(|error| {
         WikiError::refused(
             "OAH_WIKI_INDEX_INVALID",
@@ -466,7 +466,7 @@ fn add_to_index(data: &[u8], item: &str) -> Result<String, WikiError> {
     let mut end = 0;
     while let Some(line) = lines.next() {
         end += line.len();
-        if !fences.feed(line) && strip_eol(line).trim_end_matches(python_space) == "Tasks:" {
+        if !fences.feed(line) && strip_eol(line).trim_end_matches(python_space) == label {
             while let Some(line) = lines.next_if(|line| list_line(line)) {
                 end += line.len();
             }
@@ -488,7 +488,7 @@ fn add_to_index(data: &[u8], item: &str) -> Result<String, WikiError> {
     {
         output.push_str(eol);
     }
-    output.push_str(&format!("Tasks:{eol}{item}{eol}"));
+    output.push_str(&format!("{label}{eol}{item}{eol}"));
     Ok(output)
 }
 

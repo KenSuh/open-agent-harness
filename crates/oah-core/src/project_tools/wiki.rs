@@ -551,39 +551,6 @@ fn valid_date(today: &str) -> bool {
         && number(8..10).is_some_and(|day| (1..=31).contains(&day))
 }
 
-/// The source CLI's `render_note`: `{{title}}` becomes a quoted string in the frontmatter and the plain title in
-/// the body, and `{{date}}` the date.
-fn render_note(template: &str, title: &str, today: &str) -> String {
-    let lines: Vec<&str> = template.split('\n').collect();
-    let delimiter = |line: &str| {
-        line.strip_suffix('\r')
-            .unwrap_or(line)
-            .trim_end()
-            .to_string()
-    };
-    let opens = lines
-        .first()
-        .is_some_and(|line| delimiter(line.trim_start_matches('\u{feff}')) == "---");
-    let end = if opens {
-        (1..lines.len()).find(|&index| matches!(delimiter(lines[index]).as_str(), "---" | "..."))
-    } else {
-        None
-    };
-    let text = match end {
-        Some(end) => {
-            let quoted = serde_json::to_string(title).unwrap_or_else(|_| format!("{title:?}"));
-            let mut head = lines[..=end].join("\n");
-            for form in ["\"{{title}}\"", "'{{title}}'", "{{title}}"] {
-                head = head.replace(form, &quoted);
-            }
-            let body = lines[end + 1..].join("\n").replace("{{title}}", title);
-            format!("{head}\n{body}")
-        }
-        None => template.replace("{{title}}", title),
-    };
-    text.replace("{{date}}", today)
-}
-
 /// The five standard files of a new wiki and their bytes for `today` (`YYYY-MM-DD`), in the order of
 /// [`STANDARD_FILES`]. The same bytes as the source CLI's `oah.wiki.notes.standard_files`.
 pub fn standard_files(today: &str) -> Result<Vec<(&'static str, Vec<u8>)>, WikiError> {
@@ -593,7 +560,7 @@ pub fn standard_files(today: &str) -> Result<Vec<(&'static str, Vec<u8>)>, WikiE
     let texts = [
         packaged(INDEX_MD),
         packaged(LOG_MD).replace("{{date}}", today),
-        render_note(&packaged(GUIDE_MD), GUIDE_TITLE, today),
+        crate::wiki::notes::render_title_date(&packaged(GUIDE_MD), GUIDE_TITLE, today),
         packaged(NOTE_MD),
         packaged(DECISION_MD),
     ];

@@ -58,6 +58,51 @@ pub(super) fn frontmatter_end(lines: &[&str]) -> Option<usize> {
     })
 }
 
+pub(crate) fn render_title_date(template: &str, title: &str, today: &str) -> String {
+    let lines: Vec<_> = template.split('\n').collect();
+    let text = match frontmatter_end(&lines) {
+        Some(end) => {
+            let quoted = serde_json::to_string(title).expect("a string is JSON-serializable");
+            let mut head = lines[..=end].join("\n");
+            for form in ["\"{{title}}\"", "'{{title}}'", "{{title}}"] {
+                head = head.replace(form, &quoted);
+            }
+            let body = lines[end + 1..].join("\n").replace("{{title}}", title);
+            format!("{head}\n{body}")
+        }
+        None => template.replace("{{title}}", title),
+    };
+    text.replace("{{date}}", today)
+}
+
+pub(super) fn set_list(text: &str, key: &str, values: &[&str]) -> String {
+    let mut lines: Vec<_> = text.split('\n').collect();
+    let Some(close) = frontmatter_end(&lines) else {
+        return text.to_owned();
+    };
+    let eol = if lines[0].ends_with('\r') { "\r" } else { "" };
+    let entries = values
+        .iter()
+        .map(|value| serde_json::to_string(value).expect("a string is JSON-serializable"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rendered = format!("{key}: [{entries}]{eol}");
+    let start = (1..close).find(|&index| {
+        KEY.captures(strip_eol(lines[index]))
+            .is_some_and(|matched| &matched[1] == key)
+    });
+    let range = if let Some(start) = start {
+        let end = (start + 1..close)
+            .find(|&index| !lines[index].starts_with([' ', '\t', '-']))
+            .unwrap_or(close);
+        start..end
+    } else {
+        close..close
+    };
+    lines.splice(range, [&*rendered]);
+    lines.join("\n")
+}
+
 fn scalar(value: &str) -> String {
     let value = value.trim_matches(python_space);
     if value.starts_with('"') {

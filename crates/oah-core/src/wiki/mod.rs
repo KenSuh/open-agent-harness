@@ -2,6 +2,7 @@ mod lint;
 mod log;
 mod maintain;
 pub(crate) mod markdown;
+mod new;
 pub(crate) mod notes;
 mod recovery;
 mod rollover;
@@ -12,6 +13,7 @@ pub use log::{LogDate, LogEntry, parse_date};
 pub use maintain::{
     MaintenanceCheck, MaintenanceStep, maintenance_output_paths, verify_maintenance,
 };
+pub use new::NoteKind;
 pub use rollover::RolloverResult;
 
 use std::ffi::OsStr;
