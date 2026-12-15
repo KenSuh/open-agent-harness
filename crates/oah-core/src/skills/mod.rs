@@ -3,6 +3,7 @@
 //! which installed agents read a store directly, need a link or a switch, or stay visible.
 
 pub mod hash;
+pub mod inventory;
 mod link_plan;
 pub mod selection;
 
