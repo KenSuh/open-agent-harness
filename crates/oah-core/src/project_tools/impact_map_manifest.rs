@@ -27,6 +27,8 @@ mod revision;
 pub use revision::{RevisionMap, RevisionMapInfo, resolve_rev, snapshot};
 mod settings;
 
+pub mod query_rows;
+
 const DEADLINE: Duration = Duration::from_secs(300);
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_PATH_DEPTH: usize = 64;
