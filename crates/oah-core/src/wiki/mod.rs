@@ -16,6 +16,7 @@ pub use maintain::{
     maintenance_output_paths, verify_maintenance,
 };
 pub use new::NoteKind;
+pub(crate) use recovery::JsonLine;
 pub use rollover::RolloverResult;
 pub(crate) use rollover::publish_new;
 
@@ -263,7 +264,7 @@ impl Wiki {
         Self::open_from(env, env.cwd())
     }
 
-    fn open_from(env: &Env, cwd: &Path) -> Result<Self, WikiError> {
+    pub(crate) fn open_from(env: &Env, cwd: &Path) -> Result<Self, WikiError> {
         let root = git_path(env, cwd, &["rev-parse", "--show-toplevel"])?.ok_or_else(|| {
             WikiError::environment(
                 "OAH_NOT_A_REPO",
@@ -412,7 +413,7 @@ impl Wiki {
         })
     }
 
-    fn checked_state(&self) -> Result<PathBuf, WikiError> {
+    pub(crate) fn checked_state(&self) -> Result<PathBuf, WikiError> {
         let requested = self.env.cwd().join(&self.state);
         let lock = self.state.join(LOCK);
         let state =
@@ -497,8 +498,36 @@ impl WikiSession<'_> {
         rollover::publish_new(&self.state_path(name), bytes)
     }
 
+    pub(crate) fn archive_state_file(
+        &self,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, WikiError> {
+        self.verify_lock()?;
+        let parent = self.state_path(folder);
+        match fs::create_dir(&parent) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(WikiError::storage(&parent, os_error(&error, &parent))),
+        }
+        if paths::canonical_folder(&parent).ok().as_ref() != Some(&parent) {
+            return Err(WikiError::storage(
+                &parent,
+                "resolved journal directory is a link",
+            ));
+        }
+        let path = parent.join(name);
+        if !rollover::publish_new(&path, bytes)? {
+            return Err(WikiError::storage(&path, "resolved journal already exists"));
+        }
+        rollover::sync_folder(&self.state)?;
+        Ok(self.wiki.state.join(folder).join(name))
+    }
+
     pub(crate) fn plan_marked_log(
         &self,
+        wiki_dir: &Path,
         data: &[u8],
         marker: &str,
         title: &str,
@@ -507,7 +536,9 @@ impl WikiSession<'_> {
     ) -> Result<Option<Vec<u8>>, WikiError> {
         use markdown::{FenceTracker, strip_eol};
 
-        let archives = rollover::archives(&self.wiki.dir)?;
+        let title = log::validate_title(title)?;
+        let (updated, _) = add_entry(data, title, &format!("{marker}\n{body}"), date)?;
+        let archives = rollover::archives(wiki_dir)?;
         let mut present = false;
         for (name, bytes) in std::iter::once(("log.md", data)).chain(
             archives
@@ -525,10 +556,18 @@ impl WikiSession<'_> {
         if present {
             return Ok(None);
         }
-        add_entry(data, title, &format!("{marker}\n{body}"), date).map(|(bytes, _)| Some(bytes))
+        Ok(Some(updated))
     }
 
     pub(crate) fn clear_state_file(&self, name: &str, expected: &[u8]) -> Result<(), WikiError> {
+        self.verify_state_file(name, expected)?;
+        let path = self.state_path(name);
+        fs::remove_file(&path)
+            .map_err(|error| WikiError::storage(&path, os_error(&error, &path)))?;
+        rollover::sync_folder(&self.state)
+    }
+
+    pub(crate) fn verify_state_file(&self, name: &str, expected: &[u8]) -> Result<(), WikiError> {
         self.verify_lock()?;
         let path = self.state_path(name);
         if read_state(&path, &path)?.as_deref() != Some(expected) {
@@ -537,9 +576,7 @@ impl WikiSession<'_> {
                 "state file changed during publication",
             ));
         }
-        fs::remove_file(&path)
-            .map_err(|error| WikiError::storage(&path, os_error(&error, &path)))?;
-        rollover::sync_folder(&self.state)
+        Ok(())
     }
 
     pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {

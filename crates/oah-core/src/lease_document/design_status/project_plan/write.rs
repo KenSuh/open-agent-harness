@@ -1,3 +1,6 @@
+mod recovery;
+pub use recovery::recover_design;
+
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -182,7 +185,7 @@ impl ProjectWrite<'_> {
         let mut warnings = Vec::new();
         if journal.kind == JournalKind::Renamed {
             for design in projection::design_names(self.reader, &project.id)? {
-                match self.design_page(&project, &design, &mut pages) {
+                match self.design_page(&project, &design, None, &mut pages) {
                     Ok(Some(item)) => warnings.push(item),
                     Ok(None) => (),
                     Err(error) => warnings.push(DesignDiagnostic::warning(
@@ -210,6 +213,7 @@ impl ProjectWrite<'_> {
         })?;
         let date = wiki::parse_date(&journal.log.date).expect("planner wrote a log date");
         let log_after = self.session.plan_marked_log(
+            &self.root.join(self.wiki_dir),
             &log_before,
             &format!("<!-- oah-design: {} -->", journal.log.key),
             &journal.log.title,
@@ -268,13 +272,14 @@ impl ProjectWrite<'_> {
         edits: &[DesignProjectEdit],
         log: Option<&DesignProjectEdit>,
         diagnostics: &mut Vec<DesignDiagnostic>,
-    ) -> PlanResult<()> {
+    ) -> PlanResult<usize> {
         self.verify_branch(journal)?;
         if journal.kind == JournalKind::Registered {
             let path = self.reader.write_path(README, false)?;
             wiki::publish_new(&path, README_BYTES.replace("\r\n", "\n").as_bytes())?;
         }
         let index = wiki_path(self.wiki_dir, "index.md");
+        let mut written = 0;
         for edit in edits {
             self.session.verify_lock()?;
             let path = if edit.path == index {
@@ -282,7 +287,9 @@ impl ProjectWrite<'_> {
             } else {
                 self.reader.write_path(&edit.path, true)?
             };
-            if !replace(&path, edit.before.as_deref(), &edit.after)? {
+            if replace(&path, edit.before.as_deref(), &edit.after)? {
+                written += 1;
+            } else {
                 diagnostics.push(DesignDiagnostic::warning(
                     "OAH_DESIGN_LIST_STALE",
                     format!("{} changed while oah was writing it, so it was left as it is; run `oah design reconcile`", edit.path),
@@ -303,25 +310,18 @@ impl ProjectWrite<'_> {
                 ));
             }
         }
-        Ok(())
+        Ok(written)
     }
 
     fn design_page(
         &self,
         project: &ProjectRecord,
         design: &str,
+        force: Option<fsx::Fingerprint>,
         edits: &mut Vec<DesignProjectEdit>,
     ) -> PlanResult<Option<DesignDiagnostic>> {
         let record = load_design(self.reader, project, design)?;
-        let mut budget = HistoryBudget::new();
-        if let Some(info) = record
-            .accepted()
-            .and_then(|accepted| record.revision(&accepted.revision))
-            && info.revision != record.current().revision
-        {
-            read_texts(self.reader, info, &mut budget)?;
-        }
-        let texts = read_texts(self.reader, record.current(), &mut budget)?;
+        let texts = verified_texts(self.reader, &record)?;
         let pid = &project.id;
         let path = wiki_path(self.wiki_dir, &format!("designs/{pid}/{pid}--{design}.md"));
         self.reader.write_path(&path, true)?;
@@ -341,7 +341,10 @@ impl ProjectWrite<'_> {
         .map_err(|error| {
             DesignProjectPlanError::new(error.code(), error.message(), error.exit_code())
         })?;
-        if matches!(page.state, "edited" | "foreign") {
+        let forced = page.state == "edited"
+            && force.is_some()
+            && before.as_deref().map(fsx::Fingerprint::of) == force;
+        if matches!(page.state, "edited" | "foreign") && !forced {
             return Ok(public_read::page_diagnostic(pid, design, &page));
         }
         let after = pages::render_design_page(project, record.current(), |name| {
@@ -351,6 +354,21 @@ impl ProjectWrite<'_> {
         projection::edit(edits, path, before.as_deref(), after.into_bytes());
         Ok(None)
     }
+}
+
+fn verified_texts(
+    reader: &WorktreeReader,
+    record: &crate::design_records::DesignRecord<'_>,
+) -> PlanResult<std::collections::BTreeMap<String, String>> {
+    let mut budget = HistoryBudget::new();
+    if let Some(info) = record
+        .accepted()
+        .and_then(|accepted| record.revision(&accepted.revision))
+        && info.revision != record.current().revision
+    {
+        read_texts(reader, info, &mut budget)?;
+    }
+    Ok(read_texts(reader, record.current(), &mut budget)?)
 }
 
 fn read_file(path: &Path) -> PlanResult<Option<Vec<u8>>> {
