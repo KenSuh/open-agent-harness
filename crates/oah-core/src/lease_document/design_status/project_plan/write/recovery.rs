@@ -312,7 +312,7 @@ impl ProjectWrite<'_> {
             current_page.as_deref(),
             (index_path, index),
             wiki.index_line_limit(),
-            false,
+            projection::Mode::Recovery,
         )?;
         Ok(plan)
     }
