@@ -59,11 +59,21 @@ const BATCH: [&str; 2] = [".bat", ".cmd"];
 
 /// Looks `name` up on the `PATH` of `env` under `rule`.
 pub fn resolve(env: &Env, name: &str, rule: Rule) -> Resolution {
+    resolve_checked(env, name, rule, &|_| true)
+}
+
+/// Reject a tool and any npm discovery path before reading a shim's package metadata.
+pub(crate) fn resolve_checked(
+    env: &Env,
+    name: &str,
+    rule: Rule,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Resolution {
     let found = match rule {
         Rule::Unix => find_unix(env, name),
         Rule::Windows => find_windows(env, name),
     };
-    classify(env, found, name, rule)
+    classify(env, found.filter(|file| allowed(file)), name, rule, allowed)
 }
 
 /// Looks `name` up in the absolute `folder` alone, with the rules of a `PATH` lookup: a documented install
@@ -74,16 +84,22 @@ pub fn resolve_in(env: &Env, folder: &Path, name: &str, rule: Rule) -> Resolutio
         Rule::Unix => Some(folder.join(name)).filter(|candidate| is_executable(candidate)),
         Rule::Windows => find_in(folder, &windows_names(env, name)),
     };
-    classify(env, found, name, rule)
+    classify(env, found, name, rule, &|_| true)
 }
 
 /// The program for a found file: a Windows batch file becomes `node` plus the npm script, or is refused.
-fn classify(env: &Env, found: Option<PathBuf>, name: &str, rule: Rule) -> Resolution {
+fn classify(
+    env: &Env,
+    found: Option<PathBuf>,
+    name: &str,
+    rule: Rule,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Resolution {
     let Some(found) = found else {
         return Resolution::Missing;
     };
     if rule == Rule::Windows && has_suffix(&found, &BATCH) {
-        return match shim::npm_command(env, &found, name) {
+        return match shim::npm_command(env, &found, name, allowed) {
             Ok(argv) => Resolution::Found(Resolved {
                 argv,
                 source: found,

@@ -28,8 +28,13 @@ impl fmt::Display for ShimError {
 }
 
 /// `[node.exe, script]` for the shim at `shim`, which was found for the command `name`.
-pub(crate) fn npm_command(env: &Env, shim: &Path, name: &str) -> Result<Vec<OsString>, ShimError> {
-    let script = bin_script(shim, name)?;
+pub(crate) fn npm_command(
+    env: &Env,
+    shim: &Path,
+    name: &str,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Result<Vec<OsString>, ShimError> {
+    let script = bin_script(shim, name, allowed)?;
     let node = node_executable(env, shim)?;
     Ok(vec![node.into_os_string(), script.into_os_string()])
 }
@@ -47,11 +52,15 @@ fn modules_dir(shim: &Path) -> PathBuf {
     parent.join("node_modules")
 }
 
-fn bin_script(shim: &Path, name: &str) -> Result<PathBuf, ShimError> {
+fn bin_script(
+    shim: &Path,
+    name: &str,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Result<PathBuf, ShimError> {
     let modules = modules_dir(shim);
-    let matches: Vec<PathBuf> = packages(&modules)
+    let matches: Vec<PathBuf> = packages(&modules, allowed)
         .iter()
-        .filter_map(|package| declared_bin(package, &modules, name))
+        .filter_map(|package| declared_bin(package, &modules, name, allowed))
         .collect();
     match matches.as_slice() {
         [] => Err(ShimError::NoPackage),
@@ -61,9 +70,15 @@ fn bin_script(shim: &Path, name: &str) -> Result<PathBuf, ShimError> {
 }
 
 /// The package folders under `modules`, with each `@scope` folder's packages; hidden folders are skipped.
-fn packages(modules: &Path) -> Vec<PathBuf> {
+fn packages(modules: &Path, allowed: &impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut packages = Vec::new();
-    for entry in sorted_dirs(modules) {
+    if !allowed(modules) {
+        return packages;
+    }
+    for entry in sorted_dirs(modules)
+        .into_iter()
+        .filter(|path| allowed(path))
+    {
         let name = entry
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -72,7 +87,7 @@ fn packages(modules: &Path) -> Vec<PathBuf> {
             continue;
         }
         if name.starts_with('@') {
-            packages.extend(sorted_dirs(&entry));
+            packages.extend(sorted_dirs(&entry).into_iter().filter(|path| allowed(path)));
         } else {
             packages.push(entry);
         }
@@ -95,8 +110,17 @@ fn sorted_dirs(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The script `package` declares for `name` in its `package.json` `bin`, when it is a file inside `modules`.
-fn declared_bin(package: &Path, modules: &Path, name: &str) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(package.join("package.json")).ok()?;
+fn declared_bin(
+    package: &Path,
+    modules: &Path,
+    name: &str,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let manifest = package.join("package.json");
+    if !allowed(&manifest) {
+        return None;
+    }
+    let text = std::fs::read_to_string(manifest).ok()?;
     let Value::Object(manifest) = serde_json::from_str::<Value>(&text).ok()? else {
         return None;
     };
@@ -133,7 +157,7 @@ fn declared_bin(package: &Path, modules: &Path, name: &str) -> Option<PathBuf> {
         };
         script.starts_with(modules)
     };
-    (script.is_file() && inside(&script)).then_some(script)
+    (script.is_file() && allowed(&script) && inside(&script)).then_some(script)
 }
 
 /// `node.exe` beside the shim, else the first `node.exe` on `PATH`.
