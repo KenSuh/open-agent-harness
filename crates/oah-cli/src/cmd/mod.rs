@@ -27,6 +27,7 @@ pub mod skills;
 pub mod sources;
 pub mod start;
 pub mod status;
+pub mod update;
 pub mod wiki;
 
 use oah_core::paths::Env;

@@ -95,6 +95,9 @@ fn main() -> ExitCode {
     if let Some(status) = cmd::ci::dispatch(&args[1..]) {
         return status;
     }
+    if let Some(status) = cmd::update::dispatch(&args[1..]) {
+        return status;
+    }
     if let Some(status) = cmd::skills::dispatch_public(&args[1..]) {
         return status;
     }
