@@ -113,7 +113,7 @@ def check(name, *, history=(), bound: binding.TaskBinding | None = record, refus
         row["design"] = bound.to_json()
     row.update(fields)
     document = state / "leases.json"
-    document.write_text(json.dumps(dict(version=1, leases=[row]), ensure_ascii=False))
+    document.write_text(json.dumps(dict(version=1, leases=[row]), ensure_ascii=False), encoding="utf-8")
     before = inventory()
     captured = read_lease_document(document.read_bytes(), document).records[0].lease
     judged = lease_design(captured, state)

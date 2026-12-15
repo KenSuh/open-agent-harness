@@ -7,6 +7,17 @@ use std::process::{Command, Stdio};
 const NOW: &str = "2026-01-01T00:00:00+00:00";
 const UID: &str = "0123456789abcdef0123456789abcdef";
 
+// Git records ordinary Windows paths. CPython's tarfile also needs that spelling
+// when joining archive member names containing forward slashes.
+fn fixture_root(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let root = canonical_folder(dir.path()).unwrap();
+    assert_eq!(
+        root.canonicalize().unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+    root
+}
+
 fn env(root: &Path) -> Env {
     let mut env = Env::new(root).unwrap();
     for name in ["PATH", "SystemRoot", "PATHEXT", "HOME", "USERPROFILE"] {
@@ -104,7 +115,7 @@ fn scoped_origin_and_carry_replay() {
 #[test]
 fn current_requires_verified_parts_and_an_unchanged_basis() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = fixture_root(&dir);
     assert!(
         Command::new("git")
             .current_dir(&root)
@@ -160,6 +171,19 @@ fn current_requires_verified_parts_and_an_unchanged_basis() {
         assert_eq!(got.0, state_name, "{got:?}");
     };
     check(&row, "current");
+    #[cfg(windows)]
+    {
+        let verbatim = dir.path().canonicalize().unwrap();
+        let common = root.join(".git");
+        assert_eq!(verify_lease_worktree(&env(&root), &root, &common), Ok(()));
+        assert_eq!(
+            verify_lease_worktree(&env(&root), &verbatim, &common),
+            Err(crate::paths::LeaseWorktreeError::RootMismatch)
+        );
+        let mut unregistered = row.clone();
+        unregistered["worktree"] = json!(verbatim);
+        check(&unregistered, "unknown");
+    }
     let mut foreign = row.clone();
     foreign["design"]["task_identity"]["repo_common_identity"] = digest(b"elsewhere").into();
     check(&foreign, "unknown");
@@ -190,7 +214,7 @@ fn current_requires_verified_parts_and_an_unchanged_basis() {
 #[ignore = "explicit replay against the pinned Python release"]
 fn release_replay() {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = fixture_root(&temp);
     let root = base.join("repo");
     let state = base.join("state");
     let mut child = Command::new("python3")
