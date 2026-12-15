@@ -1,0 +1,348 @@
+use std::collections::BTreeMap;
+
+use super::{DesignProjectEdit, DesignProjectPlan, PlanResult, Records, refused};
+use crate::design_records::{
+    HistoryBudget, MAX_RECORD_BYTES, ProjectRecord, RecordSource, check_id, load_design,
+    load_project, pages, pointer_path, project_record_path, read_texts,
+};
+use crate::intent::{python_repr, python_space};
+use crate::lease_document::DesignDiagnostic;
+use crate::wiki::markdown::{FenceTracker, strip_eol};
+
+const INDEX_BEGIN: &str = "<!-- OAH:DESIGN_INDEX:BEGIN -->";
+const INDEX_END: &str = "<!-- OAH:DESIGN_INDEX:END -->";
+
+struct Head {
+    title: String,
+    row: String,
+}
+
+pub(super) fn plan(
+    plan: &mut DesignProjectPlan,
+    source: &Records<'_>,
+    project: &ProjectRecord,
+    index_path: String,
+    index: &[u8],
+    limit: usize,
+) -> PlanResult<()> {
+    let current_page = source.0.get(&plan.page).map(Vec::as_slice);
+    let (old_rows, tail, eol) = match current_page {
+        None => ("", b"".as_slice(), "\n"),
+        Some(data) => {
+            if data.len() > MAX_RECORD_BYTES {
+                return Err(super::DesignProjectPlanError::new(
+                    "OAH_DESIGN_PATH_INVALID",
+                    format!(
+                        "{} is {} bytes, over the {MAX_RECORD_BYTES}-byte limit",
+                        plan.page,
+                        data.len()
+                    ),
+                    69,
+                ));
+            }
+            let (state, rows, tail, eol) = pages::project_page_block(data);
+            match state {
+                "marked" => (rows, tail, eol),
+                "foreign" => {
+                    return Err(refused(
+                        "OAH_DESIGN_PAGE_FOREIGN",
+                        format!(
+                            "{} has no `oah: design-project` mark, so oah leaves it alone; move it away, then retry",
+                            plan.page
+                        ),
+                    ));
+                }
+                _ => {
+                    return Err(refused(
+                        "OAH_WIKI_INDEX_INVALID",
+                        format!(
+                            "{} needs exactly one {} line followed by one {} line; fix the markers by hand, then retry",
+                            plan.page,
+                            pages::LIST_BEGIN,
+                            pages::LIST_END
+                        ),
+                    ));
+                }
+            }
+        }
+    };
+    let names = heads(source, project)?;
+    let mut preserved = BTreeMap::new();
+    let prefix = format!("- [[{}--", project.id);
+    for row in old_rows.split_inclusive('\n').map(strip_eol) {
+        if let Some(suffix) = row.strip_prefix(&prefix) {
+            preserved.entry(target(suffix)).or_insert(row);
+        }
+    }
+    let mut rows = Vec::new();
+    for (design, head) in &names {
+        match head {
+            Some(head) => rows.push(head.row.clone()),
+            None => {
+                keep_warning(&mut plan.diagnostics, &project.id, design, "list");
+                if let Some(row) = preserved.get(design.as_str()) {
+                    rows.push((*row).into());
+                }
+            }
+        }
+    }
+    edit(
+        &mut plan.edits,
+        plan.page.clone(),
+        current_page,
+        pages::render_project_page(project, &rows, tail, eol),
+    );
+    let after = build_index(index, limit, source, project, &names, &mut plan.diagnostics)?;
+    edit(&mut plan.edits, index_path, Some(index), after);
+    Ok(())
+}
+
+fn edit(edits: &mut Vec<DesignProjectEdit>, path: String, before: Option<&[u8]>, after: Vec<u8>) {
+    if before != Some(&after) {
+        edits.push(DesignProjectEdit {
+            path,
+            before: before.map(<[u8]>::to_vec),
+            after,
+        });
+    }
+}
+
+fn heads(
+    source: &Records<'_>,
+    project: &ProjectRecord,
+) -> PlanResult<BTreeMap<String, Option<Head>>> {
+    let names = source.list_dir(&format!(".oah/designs/{}", project.id))?;
+    Ok(names
+        .into_iter()
+        .filter(|name| {
+            check_id(name, "design").is_ok()
+                && source.0.contains_key(&pointer_path(&project.id, name))
+        })
+        .map(|name| {
+            let head = (|| {
+                let record = load_design(source, project, &name).ok()?;
+                let mut budget = HistoryBudget::new();
+                if let Some(accepted) = record
+                    .accepted()
+                    .and_then(|item| record.revision(&item.revision))
+                    .filter(|item| item.revision != record.current().revision)
+                {
+                    read_texts(source, accepted, &mut budget).ok()?;
+                }
+                read_texts(source, record.current(), &mut budget).ok()?;
+                Some(Head {
+                    title: record.current().title.clone(),
+                    row: pages::list_line(&record),
+                })
+            })();
+            (name, head)
+        })
+        .collect())
+}
+
+fn keep_warning(
+    diagnostics: &mut Vec<DesignDiagnostic>,
+    project: &str,
+    design: &str,
+    section: &str,
+) {
+    diagnostics.push(DesignDiagnostic::warning(
+        "OAH_DESIGN_CORRUPT",
+        format!("{project}/{design} does not verify; its {section} line is kept as it was"),
+        None,
+    ));
+}
+
+fn target(link: &str) -> &str {
+    link.split(['|', ']']).next().unwrap_or_default()
+}
+
+fn link_line(prefix: &str, target: &str, title: &str, limit: usize) -> PlanResult<String> {
+    let bare = format!("{prefix}[[{target}]]");
+    if bare.len() > limit {
+        return Err(refused(
+            "OAH_CONFIG_INVALID",
+            format!(
+                "[wiki] index_line_limit={limit} cannot hold the index line {}. Set index_line_limit to at least {} in .oah/config.toml and retry.",
+                python_repr(&bare),
+                bare.len()
+            ),
+        ));
+    }
+    let room = (limit - bare.len()).saturating_sub(1);
+    let alias = pages::clean(title, "");
+    if room == 0 || alias.is_empty() {
+        return Ok(bare);
+    }
+    if alias.chars().count() <= room {
+        return Ok(format!("{prefix}[[{target}|{alias}]]"));
+    }
+    if room == 1 {
+        return Ok(bare);
+    }
+    let limit = alias
+        .char_indices()
+        .nth(room - 1)
+        .expect("alias is longer than room")
+        .0;
+    Ok(format!(
+        "{prefix}[[{target}|{}…]]",
+        alias[..limit].trim_end_matches(python_space)
+    ))
+}
+
+fn build_index(
+    bytes: &[u8],
+    limit: usize,
+    source: &Records<'_>,
+    project: &ProjectRecord,
+    current_heads: &BTreeMap<String, Option<Head>>,
+    diagnostics: &mut Vec<DesignDiagnostic>,
+) -> PlanResult<Vec<u8>> {
+    let invalid = |message| refused("OAH_WIKI_INDEX_INVALID", message);
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        invalid(format!(
+            "index.md is not valid UTF-8 ({}); fix its encoding and retry",
+            crate::error::python_utf8_error(bytes, error)
+        ))
+    })?;
+    let eol = if text
+        .split_inclusive('\n')
+        .next()
+        .is_some_and(|line| line.ends_with("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut begins = Vec::new();
+    let mut ends = Vec::new();
+    let mut fences = FenceTracker::default();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let span = offset..offset + line.len();
+        offset = span.end;
+        if !fences.feed(line) {
+            match strip_eol(line).trim_end_matches(python_space) {
+                INDEX_BEGIN => begins.push(span),
+                INDEX_END => ends.push(span),
+                _ => (),
+            }
+        }
+    }
+    let span = match (begins.as_slice(), ends.as_slice()) {
+        ([], []) if fences.is_open() => return Err(invalid("index.md ends inside a code fence; close it before oah appends the design block. Nothing was written.".into())),
+        ([], []) => None,
+        ([begin], [end]) if begin.start < end.start => Some((begin, end)),
+        _ => return Err(invalid(format!("index.md needs exactly one {INDEX_BEGIN} line followed by one {INDEX_END} line, or neither; it has {} and {}. Nothing was written. Fix the markers by hand, then retry", begins.len(), ends.len()))),
+    };
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut group = None;
+    if let Some((begin, end)) = span {
+        for row in text[begin.end..end.start]
+            .split_inclusive('\n')
+            .map(strip_eol)
+        {
+            if let Some(link) = row.strip_prefix("- [[designs/") {
+                let name = target(link);
+                groups.entry(name).or_default().push(row);
+                group = Some(name);
+            } else if let Some(name) = group.filter(|_| row.starts_with("  - ")) {
+                groups.entry(name).or_default().push(row);
+            } else {
+                group = None;
+            }
+        }
+    }
+
+    let mut projects = source.list_dir(".oah/designs")?;
+    projects.retain(|name| {
+        check_id(name, "project").is_ok() && source.0.contains_key(&project_record_path(name))
+    });
+    if let Err(index) = projects.binary_search(&project.id) {
+        projects.insert(index, project.id.clone());
+    }
+    let mut rendered = format!("{INDEX_BEGIN}{eol}Designs:{eol}");
+    for name in projects {
+        let old = groups
+            .get(name.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut line = |line: &str| {
+            rendered.push_str(line);
+            rendered.push_str(eol);
+        };
+        if name == project.id {
+            index_rows(&mut line, limit, project, current_heads, old, diagnostics)?;
+        } else if let Ok(other) = load_project(source, &name) {
+            let designs = heads(source, &other)?;
+            index_rows(&mut line, limit, &other, &designs, old, diagnostics)?;
+        } else {
+            for row in old {
+                line(row);
+            }
+        }
+    }
+    rendered.push_str(INDEX_END);
+    match span {
+        Some((begin, end)) => {
+            if text[end.clone()].ends_with('\n') {
+                rendered.push_str(eol);
+            }
+            Ok([&text[..begin.start], &rendered, &text[end.end..]]
+                .concat()
+                .into_bytes())
+        }
+        None => {
+            let mut output = text.to_owned();
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push_str(eol);
+            }
+            if !output
+                .trim_matches(|ch: char| ch.is_ascii_whitespace() || ch == '\x0b')
+                .is_empty()
+                && !output
+                    .strip_suffix(eol)
+                    .is_some_and(|prefix| prefix.ends_with(eol))
+            {
+                output.push_str(eol);
+            }
+            output.push_str(&rendered);
+            output.push_str(eol);
+            Ok(output.into_bytes())
+        }
+    }
+}
+
+fn index_rows(
+    mut line: impl FnMut(&str),
+    limit: usize,
+    project: &ProjectRecord,
+    designs: &BTreeMap<String, Option<Head>>,
+    old: &[&str],
+    diagnostics: &mut Vec<DesignDiagnostic>,
+) -> PlanResult<()> {
+    let id = &project.id;
+    line(&link_line(
+        "- ",
+        &format!("designs/{id}"),
+        &project.title,
+        limit,
+    )?);
+    for (design, head) in designs {
+        let stem = format!("{id}--{design}");
+        if let Some(head) = head {
+            line(&link_line("  - ", &stem, &head.title, limit)?);
+        } else {
+            keep_warning(diagnostics, id, design, "index");
+            let prefix = format!("  - [[{stem}");
+            for row in old.iter().filter(|row| {
+                row.strip_prefix(&prefix)
+                    .is_some_and(|end| end.starts_with('|') || end.starts_with("]]"))
+            }) {
+                line(row);
+            }
+        }
+    }
+    Ok(())
+}

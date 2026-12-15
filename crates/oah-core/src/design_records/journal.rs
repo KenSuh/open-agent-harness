@@ -616,6 +616,14 @@ fn validate_new_part(name: &str, text: &str) -> Result<(), DesignError> {
     Ok(())
 }
 
+pub(crate) fn project_event_key(
+    kind: JournalKind,
+    project: &ProjectRecord,
+) -> Result<String, DesignError> {
+    let title = digest(JOURNAL, &json!({"title": project.title}))?;
+    event_key(kind, project, "", &project.title_revision, &title)
+}
+
 fn event_key(
     kind: JournalKind,
     project: &ProjectRecord,
