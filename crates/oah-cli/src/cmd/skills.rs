@@ -999,7 +999,7 @@ mod tests {
     fn parse(args: &[&str]) -> clap::ArgMatches {
         let mut argv = vec!["oah"];
         argv.extend_from_slice(args);
-        let matches = crate::cli()
+        let matches = crate::cli(false)
             .try_get_matches_from(argv)
             .expect("a valid command line");
         matches
@@ -1416,7 +1416,7 @@ mod tests {
             vec!["oah", "skills", "review", "--path", "skills/tidy"],
             vec!["oah", "skills"],
         ] {
-            let error = crate::cli()
+            let error = crate::cli(false)
                 .try_get_matches_from(&args)
                 .expect_err("a usage error");
             assert_eq!(error.exit_code(), 2, "{args:?}");
