@@ -13,6 +13,7 @@ use crate::review::json::sha256_hex;
 use super::model::hex_digest;
 
 const LIMIT: usize = 1 << 20;
+const BLOB_LIMIT: usize = 8 << 20;
 
 pub(super) enum StateError {
     Corrupt(String),
@@ -122,6 +123,18 @@ impl State {
             return Err(StateError::bad(&rel, "is not a JSON object"));
         }
         Ok(Some((rel, value)))
+    }
+
+    pub(super) fn blob(&self, hash: &str) -> Result<Option<Vec<u8>>, StateError> {
+        if !super::model::hex(hash, 64) {
+            return Ok(None);
+        }
+        let rel = format!("blobs/{}/{hash}", &hash[..2]);
+        match self.read(&rel, BLOB_LIMIT) {
+            Ok(bytes) => Ok(bytes.filter(|bytes| sha256_hex(bytes) == hash)),
+            Err(StateError::Corrupt(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

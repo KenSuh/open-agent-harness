@@ -1,3 +1,4 @@
+mod diff;
 mod model;
 mod snapshot;
 mod state;
@@ -14,6 +15,7 @@ use crate::config::{SourceConfig, SourceTable, SourceValue, Value as Setting};
 use crate::intent::python_repr;
 use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 
+pub use diff::escape as escape_diff_text;
 pub use model::SourceSpec;
 use model::{timestamp, version_one};
 use state::{State, StateError};
@@ -21,19 +23,26 @@ use state::{State, StateError};
 #[derive(Debug)]
 pub struct ReadError {
     message: String,
-    missing: bool,
+    refused: bool,
 }
 
 impl ReadError {
     fn environment(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            missing: false,
+            refused: false,
         }
     }
 
-    pub fn is_missing(&self) -> bool {
-        self.missing
+    fn refuse(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            refused: true,
+        }
+    }
+
+    pub fn is_refusal(&self) -> bool {
+        self.refused
     }
 }
 
@@ -75,6 +84,7 @@ pub struct SourceDetails {
 pub struct SourceReader {
     state: State,
     fresh_for: TimeDelta,
+    license_allow: Vec<String>,
 }
 
 impl SourceReader {
@@ -98,10 +108,11 @@ impl SourceReader {
             .var("OAH_STATE_DIR")
             .filter(|value| !value.is_empty())
             .map_or_else(|| common_dir.join("oah"), PathBuf::from);
-        let fresh_for = freshness_setting(&root)?;
+        let (fresh_for, license_allow) = source_settings(&root)?;
         Ok(Self {
             state: State::new(env.cwd().into(), state),
             fresh_for,
+            license_allow,
         })
     }
 
@@ -148,29 +159,31 @@ impl SourceReader {
                 )));
             }
             None => {
-                return Err(ReadError {
-                    message: format!(
-                        "OAH_SOURCES_NOT_FOUND: no registered source {id_repr}; oah sources list shows them"
-                    ),
-                    missing: true,
-                });
+                return Err(ReadError::refuse(format!(
+                    "OAH_SOURCES_NOT_FOUND: no registered source {id_repr}; oah sources list shows them"
+                )));
             }
         };
         let status = self.status(spec)?;
+        let observations = self.observations(&status.source, 20)?;
+        Ok(SourceDetails {
+            status,
+            observations,
+        })
+    }
+
+    fn observations(&self, spec: &SourceSpec, limit: usize) -> Result<Vec<Value>, StateError> {
         let mut observations = Vec::new();
         let mut digest = self
-            .head(&status.source)?
+            .head(spec)?
             .and_then(|head| head["observation"].as_str().map(str::to_owned));
-        while let Some(address) = digest.filter(|_| observations.len() < 20) {
+        while let Some(address) = digest.filter(|_| observations.len() < limit) {
             let mut record = self.observation(&address)?;
             digest = record["previous"].as_str().map(str::to_owned);
             record["digest"] = Value::String(address);
             observations.push(record);
         }
-        Ok(SourceDetails {
-            status,
-            observations,
-        })
+        Ok(observations)
     }
 
     fn head(&self, spec: &SourceSpec) -> Result<Option<Value>, StateError> {
@@ -228,11 +241,12 @@ impl SourceReader {
         })
     }
 
-    fn snapshot(&self, digest: &str) -> Result<(), StateError> {
+    fn snapshot(&self, digest: &str) -> Result<Option<Value>, StateError> {
         if let Some((rel, record)) = self.state.record("snapshots", digest)? {
             snapshot::validate(&record).map_err(|detail| StateError::bad(&rel, detail))?;
+            return Ok(Some(record));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn observation(&self, digest: &str) -> Result<Value, StateError> {
@@ -264,7 +278,7 @@ fn freshness(head: &Value, now: DateTime<Utc>, fresh_for: TimeDelta) -> &'static
     }
 }
 
-fn freshness_setting(root: &Path) -> Result<TimeDelta, ReadError> {
+fn source_settings(root: &Path) -> Result<(TimeDelta, Vec<String>), ReadError> {
     let mut defaults = SourceTable::new();
     for (key, value) in [
         ("auto_check", Setting::Boolean(true)),
@@ -315,21 +329,29 @@ fn freshness_setting(root: &Path) -> Result<TimeDelta, ReadError> {
             "a whole number from 1024 to 8388608",
         ));
     }
-    if !value("license_allow").as_array().is_some_and(|allow| {
-        allow.iter().all(|item| {
-            matches!(
-                item.as_str(),
-                Some("MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC")
-            )
+    let mut license_allow = value("license_allow")
+        .as_array()
+        .and_then(|allow| {
+            allow
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|text| crate::review::license::SUPPORTED.contains(text))
+                        .map(str::to_owned)
+                })
+                .collect::<Option<Vec<_>>>()
         })
-    }) {
-        return Err(bad(
-            "license_allow",
-            "a list drawn from MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC",
-        ));
-    }
-    Ok(TimeDelta::microseconds(
-        (hours * 3_600_000_000.0).round_ties_even() as i64,
+        .ok_or_else(|| {
+            bad(
+                "license_allow",
+                "a list drawn from MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC",
+            )
+        })?;
+    license_allow.sort_unstable();
+    license_allow.dedup();
+    Ok((
+        TimeDelta::microseconds((hours * 3_600_000_000.0).round_ties_even() as i64),
+        license_allow,
     ))
 }
 

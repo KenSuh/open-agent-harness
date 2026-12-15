@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt::Write, ops::Range};
 
 const CONTEXT: usize = 3;
 
-fn lines(text: &str) -> Vec<&str> {
+pub(crate) fn lines(text: &str, keep_ends: bool) -> Vec<&str> {
     let mut start = 0;
     let mut result = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -17,7 +17,7 @@ fn lines(text: &str) -> Vec<&str> {
             } else {
                 offset + ch.len_utf8()
             };
-            result.push(&text[start..end]);
+            result.push(&text[start..if keep_ends { end } else { offset }]);
             start = end;
         }
     }
@@ -37,20 +37,26 @@ fn longest(
     right: Range<usize>,
 ) -> Match {
     let (mut i, mut j, mut size) = (left.start, right.start, 0);
-    let mut previous = vec![0; b.len() + 1];
-    let mut next = previous.clone();
+    let mut runs = vec![(0, 0); right.len()];
     for row in left.clone() {
-        next.fill(0);
-        for &col in positions.get(a[row]).into_iter().flatten() {
-            if right.contains(&col) {
-                let run = previous[col] + 1;
-                next[col + 1] = run;
-                if run > size {
-                    (i, j, size) = (row + 1 - run, col + 1 - run, run);
-                }
+        let Some(indexes) = positions.get(a[row]) else {
+            continue;
+        };
+        let start = indexes.partition_point(|col| *col < right.start);
+        let end = indexes.partition_point(|col| *col < right.end);
+        // Right-to-left updates preserve the prior row's run at the preceding column.
+        for &col in indexes[start..end].iter().rev() {
+            let offset = col - right.start;
+            let run = match offset.checked_sub(1).map(|prev| runs[prev]) {
+                Some((stamp, run)) if stamp == row => run + 1,
+                _ => 1,
+            };
+            runs[offset] = (row + 1, run);
+            let pair = (row + 1 - run, col + 1 - run);
+            if run > size || run == size && pair < (i, j) {
+                (i, j, size) = (pair.0, pair.1, run);
             }
         }
-        std::mem::swap(&mut previous, &mut next);
     }
     while i > left.start && j > right.start && a[i - 1] == b[j - 1] {
         i -= 1;
@@ -63,7 +69,7 @@ fn longest(
     (i, j, size)
 }
 
-fn matches(a: &[&str], b: &[&str]) -> Vec<Match> {
+pub(crate) fn matches(a: &[&str], b: &[&str]) -> Vec<Match> {
     let mut positions: HashMap<_, Vec<_>> = HashMap::new();
     for (i, line) in b.iter().enumerate() {
         positions.entry(*line).or_default().push(i);
@@ -103,7 +109,7 @@ fn matches(a: &[&str], b: &[&str]) -> Vec<Match> {
     merged
 }
 
-fn range(start: usize, end: usize) -> String {
+pub(crate) fn range(start: usize, end: usize) -> String {
     match end - start {
         0 => format!("{start},0"),
         1 => (start + 1).to_string(),
@@ -125,7 +131,7 @@ pub(super) fn unified(before: &str, after: &str) -> String {
     if before == after {
         return String::new();
     }
-    let (a, b) = (lines(before), lines(after));
+    let (a, b) = (lines(before, true), lines(after, true));
     let mut output = format!("--- {WORKFLOW_PATH} (current)\n+++ {WORKFLOW_PATH} (new)\n");
     let mut hunks = String::new();
     let (mut i, mut j, mut context) = (0, 0, 0);
