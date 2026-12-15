@@ -10,6 +10,8 @@ pub(super) struct History {
     pub problem: Option<String>,
     epoch: Option<Value>,
     closing: Option<(Value, Value)>,
+    pub(super) finished_inputs: Option<Value>,
+    pub(super) current_record: Option<Value>,
     record_digest: Option<String>,
 }
 
@@ -50,6 +52,13 @@ impl History {
         self.record_digest.is_some()
     }
 
+    fn set_record(&mut self, mut value: Value) -> Result<(), String> {
+        record(&mut value)?;
+        self.record_digest = (!value.is_null()).then(|| canonical_digest(value.clone()));
+        self.current_record = (!value.is_null()).then_some(value);
+        Ok(())
+    }
+
     fn note(&mut self, kind: String) {
         if self.origins.len() < 3 && !self.origins.contains(&kind) {
             self.origins.push(kind);
@@ -79,18 +88,19 @@ impl History {
             "lease_started" => {
                 self.epoch = Some(event["lease_id"].take());
                 self.closing = None;
-                self.record_digest = if schema {
-                    record(&mut event["design"])?
+                self.finished_inputs = None;
+                self.set_record(if schema {
+                    event["design"].take()
                 } else {
-                    None
-                };
+                    Value::Null
+                })?;
                 if !schema && event.get("design").is_some() {
                     return Err("a design payload without design_schema 2".into());
                 }
             }
             "intent_bound" | "intent_rebound" | "lease_renewed" => {
                 if schema {
-                    self.record_digest = record(&mut event["design"])?;
+                    self.set_record(event["design"].take())?;
                 } else if self.record_digest.is_some()
                     && self.epoch.as_ref() == Some(&event["lease_id"])
                 {
@@ -100,12 +110,20 @@ impl History {
                 }
             }
             "lease_finished" => {
+                self.finished_inputs = None;
                 if schema {
-                    self.record_digest = record(&mut event["design"])?;
+                    self.set_record(event["design"].take())?;
                     self.closing = Some((event["lease_id"].take(), event["transaction_id"].take()));
+                    self.finished_inputs = Some(serde_json::json!({
+                        "worktree": event["worktree"].take(), "scope": event["scope"].take(),
+                        "gates": event["declared_gates"].take(), "intent": event["bound_intent"].take(),
+                    }));
                 }
             }
-            "lease_released" | "lease_expired" => self.closing = None,
+            "lease_released" | "lease_expired" => {
+                self.closing = None;
+                self.finished_inputs = None;
+            }
             "design_carried" => {
                 if !schema {
                     return Err("not a version-2 design_carried".into());
@@ -130,7 +148,7 @@ impl History {
                         "the carry does not target this task's current epoch and record".into(),
                     );
                 }
-                self.record_digest = record(&mut event["design"])?;
+                self.set_record(event["design"].take())?;
             }
             _ => return Ok(()),
         }
@@ -299,9 +317,9 @@ fn decision(v: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn record(value: &mut Value) -> Result<Option<String>, String> {
+fn record(value: &mut Value) -> Result<(), String> {
     if value.is_null() {
-        return Ok(None);
+        return Ok(());
     }
     if !exact(
         value,
@@ -347,5 +365,5 @@ fn record(value: &mut Value) -> Result<Option<String>, String> {
             "project" | "design" | "uid" | "revision" | "digest"
         )
     });
-    Ok(Some(canonical_digest(value.take())))
+    Ok(())
 }

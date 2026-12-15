@@ -39,10 +39,6 @@ pub fn dispatch() -> Option<ExitCode> {
     Some(transfer_to_source(python))
 }
 
-pub(super) fn dispatch_requested() -> Option<ExitCode> {
-    env::var_os("OPEN_AGENT_HARNESS_PYTHON").map(transfer_to_source)
-}
-
 fn transfer_to_source(python: OsString) -> ExitCode {
     let python = Path::new(&python);
     if env::var_os("_OAH_PYTHON_HANDOFF").is_some() || !valid_target(python).unwrap_or(false) {

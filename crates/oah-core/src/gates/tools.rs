@@ -60,7 +60,7 @@ pub struct ToolError {
 }
 
 impl ToolError {
-    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, detail: impl Into<String>) -> Self {
         Self {
             code,
             detail: detail.into(),
@@ -147,6 +147,15 @@ impl Unlazy {
 
     pub fn node(&self) -> &[OsString] {
         &self.node
+    }
+
+    pub(super) fn input_identity(&self) -> String {
+        let scripts: std::collections::BTreeMap<_, _> = self
+            .scripts
+            .iter()
+            .map(|(path, bytes)| (path, Fingerprint::of(bytes).to_hex()))
+            .collect();
+        super::inputs::digest_json(&serde_json::json!([PINNED_COMMIT, scripts]))
     }
 
     pub fn status(&self, env: &Env, root: &Path, ledger: &Path) -> Result<ToolResult, ToolError> {

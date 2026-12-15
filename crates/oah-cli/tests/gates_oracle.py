@@ -164,10 +164,197 @@ def replay(root, repo_source, native, unlazy):
         "store.replace(ledger_key(root, ledger), {gate.id: dict(_gate_digests(gate), inputs=manifest.digest_for(gate.inputs))})\n"
     )
     checked([python, "-B", "-c", binding_fixture], cwd=repo, env=env)
-    compare("legacy-bound-source-compat", status, options=dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python)), code=0)
-    unavailable = run([native, "gates", *status], cwd=repo, env=env)
-    assert unavailable[0] == 1 and "binding=stale" in unavailable[1], unavailable
-    return compared
+    current = run([*source_cli, "gates", *status], cwd=repo, env=env)
+    assert current[0] == 0 and "binding=fresh" in current[1], current
+    legacy_cases = []
+    snapshot = inventory(state)
+    for name, options in (
+        ("legacy-without-python", env),
+        ("legacy-with-pinned-python", dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python))),
+        ("legacy-with-invalid-python", dict(env, OPEN_AGENT_HARNESS_PYTHON=str(root / "missing-python"))),
+    ):
+        result = run([native, "gates", *status], cwd=repo, env=options)
+        assert result[0] == 1 and "binding=stale" in result[1] and not result[2], result
+        assert inventory(state) == snapshot, name
+        legacy_cases.append(name)
+    return compared, legacy_cases + native_bindings(root, repo, state, env, python, native, git, node, unlazy)
+
+
+def write_native_fixture(ledger, native, git, node, shell, unlazy):
+    from oah.gates.bindings import BindingStore
+    from oah.gates.check import _gate_digests, collect_inputs, ledger_key, tool_versions
+    from oah.gates.ledger import parse_ledger
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    def digest_json(data):
+        return digest(json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode())
+
+    def command(path):
+        path = path.resolve(strict=True)
+        mode = path.stat().st_mode if os.name != "nt" else (0o100644 if path.stat().st_mode & 0o200 else 0o100444)
+        return digest_json([[digest(os.fsencode(path)), mode, digest(path.read_bytes())]])
+
+    root = Path.cwd()
+    store = BindingStore(Path(os.environ["OAH_STATE_DIR"]), "trial")
+    manifest = collect_inputs(root, [ledger], store, env_names=["GATE_FLAVOR"], tools=tool_versions(unlazy))
+    environment = dict(manifest.environment)
+    environment.pop("python")
+    environment.pop("runtime:python")
+    environment["platform"] = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+    environment["runtime:git"] = command(git)
+    environment["runtime:oah-native"] = command(native)
+    environment["runtime:node"] = command(node)
+    environment["runtime:shell"] = command(shell)
+    scripts = [
+        "gate-check.mjs", "gate-lint.mjs", "stop-hook.mjs", "lib/gates.mjs", "lib/dispatch.mjs",
+        "lib/process-tree.mjs", "lib/check-supervisor.mjs", "lib/regex-worker.mjs",
+    ]
+    environment["tool:unlazy"] = digest_json([
+        UNLAZY, {"scripts/" + path: digest((unlazy / "scripts" / path).read_bytes()) for path in scripts},
+    ])
+
+    def bind(gate):
+        inputs = digest_json({
+            "v": 2, "prefixes": "*" if gate.inputs is None else sorted(gate.inputs),
+            "environment": sorted(environment.items()),
+            "files": [file for file in manifest.files if gate.inputs is None or any(
+                file[0] == prefix or file[0].startswith(prefix.rstrip("/") + "/") for prefix in gate.inputs
+            )],
+        })
+        return dict(_gate_digests(gate), inputs=inputs)
+
+    store.replace(ledger_key(root, ledger), {gate.id: bind(gate) for gate in parse_ledger(ledger).gates
+                                            if gate.id in ("Z9", "A1", "A4")})
+
+
+def native_bindings(root, repo, state, env, python, native, git, node, unlazy):
+    ledger = repo / "custom [ledger].md"
+    full = "- [x] Z9: full scope\n  EVIDENCE: review 99\n"
+    scoped = "- [x] A1: source scope\n  OAH-INPUTS: src, lib\n  EVIDENCE: review 42\n"
+    abandoned = "- [ ] A2: transferred\nABANDON: A2 handed to the owner\n"
+    missing = "- [x] A3: never bound\n  EVIDENCE: review 43\n"
+    runnable = RUNNABLE.replace("G1:", "A4:").replace("[ ]", "[x]")
+    payload = ["unlazy.gate-definition", 1, runnable.splitlines()[1].split(": ", 1)[1], "marker present", None]
+    definition = hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    evidence = (f"automatic-evidence=v1; definition-sha256={definition}; exit=0; EXPECT=matched; "
+                f"output-sha256={'a' * 64}; output-bytes=0; shell=sh")
+    runnable = runnable.replace("pending", evidence)
+    original = full + scoped + runnable
+    ledger.write_text(original, encoding="utf-8")
+    (repo / ".oah/config.toml").write_text('[gates]\ninput_env = ["GATE_FLAVOR"]\n', encoding="utf-8")
+    (repo / "src").mkdir()
+    tracked = repo / "src/main.txt"
+    tracked.write_text("alpha\n", encoding="utf-8")
+    checked([git, "add", "--", "src/main.txt"], cwd=repo)
+    (repo / ".gitignore").write_text("ignored\n", encoding="utf-8")
+    (repo / "src/ignored").write_text("before", encoding="utf-8")
+    other = repo / "src-other"
+    other.write_text("before", encoding="utf-8")
+    generated = repo / ".oah/tasks/trial/GATES.summary.md"
+    generated.write_text("before", encoding="utf-8")
+    hook_state = repo / ".unlazy-hook-state.json"
+    hook_state.write_text("before", encoding="utf-8")
+    side_ledger = repo / "other [gate].md"
+    side_ledger.write_text("before", encoding="utf-8")
+    lease = {
+        "task": "trial", "agent": "codex", "id": "fixture", "generation": 1,
+        "worktree": str(repo), "branch": "main", "scope": ["src"], "gates": [side_ledger.name],
+        "note": "", "created_at": "2026-01-01T00:00:00Z", "expires_at": "2999-01-01T00:00:00Z",
+    }
+    leases = state / "leases.json"
+    leases.write_text(json.dumps({"version": 1, "leases": [lease]}), encoding="utf-8")
+    shell = root / ("shell.exe" if os.name == "nt" else "shell")
+    shutil.copy(os.environ.get("ComSpec", "C:/Windows/System32/cmd.exe") if os.name == "nt" else "/bin/sh", shell)
+    options = dict(env, GATE_FLAVOR="original-private-fixture", NODE_GATE_FIXTURE="node-value", UNLAZY_SHELL=str(shell))
+    args = [native, "gates", "status", "trial", "--ledger", ledger.name]
+    bindings = state / "gates/trial/bindings.json"
+    tested = []
+    fresh = ["Z9:fresh", "A1:fresh", "A4:fresh"]
+
+    def bind():
+        checked([python, "-B", Path(__file__).resolve(), "--emit-native-fixture",
+                 ledger, native, git, node, shell, unlazy], cwd=repo, env=options)
+
+    def status(name, expected, *, environment=None, command=None, code=1, diagnostic=""):
+        before = inventory(repo), inventory(state)
+        result = run(command or args, cwd=repo, env=options if environment is None else environment)
+        found = [line.split()[1] + ":" + line.split()[2].removeprefix("binding=")
+                 for line in result[1].splitlines() if line.startswith("OAH_GATE ")]
+        assert result[0] == code and found == expected and result[2].startswith(diagnostic), (name, result)
+        assert before == (inventory(repo), inventory(state)), name
+        assert not (repo / "executed-check").exists() and "original-private-fixture" not in str(result), name
+        tested.append(name)
+
+    bind()
+    first = bindings.read_bytes()
+    bind()
+    assert first == bindings.read_bytes()
+    status("native-current-and-ledger-order", fresh, code=0)
+    status("native-never-hands-off", fresh, environment=dict(options, OPEN_AGENT_HARNESS_PYTHON="missing"), code=0)
+    for path in [repo / "src/ignored", generated, hook_state, side_ledger]:
+        path.write_text("after", encoding="utf-8")
+    (repo / ".unlazy").mkdir()
+    (repo / ".unlazy/transient").write_text("generated", encoding="utf-8")
+    status("generated-ignored-and-declared-ledgers", fresh, code=0)
+    other.write_text("changed outside src", encoding="utf-8")
+    status("boundary-aware-prefixes", ["Z9:stale", "A1:fresh", "A4:stale"])
+    other.write_text("before", encoding="utf-8")
+    tracked.write_text("changed\n", encoding="utf-8")
+    stale = [gate.replace(":fresh", ":stale") for gate in fresh]
+    status("tracked-bytes-change", stale)
+    tracked.unlink()
+    status("tracked-deletion", stale)
+    tracked.write_text("alpha\n", encoding="utf-8")
+    if os.name != "nt":
+        mode = tracked.stat().st_mode
+        tracked.chmod(mode | 0o111)
+        status("tracked-executable-bit", stale)
+        tracked.chmod(mode)
+    untracked = tracked.with_name("added")
+    untracked.write_text("addition", encoding="utf-8")
+    status("untracked-addition", stale)
+    untracked.unlink()
+    status("configured-environment-change", stale, environment=dict(options, GATE_FLAVOR="different"))
+    status("node-environment-change", stale, environment=dict(options, NODE_GATE_FIXTURE="different"))
+    shell_bytes = shell.read_bytes()
+    shell.write_bytes(shell_bytes + b"changed")
+    status("same-path-shell-bytes-change", stale)
+    shell.write_bytes(shell_bytes)
+    alias = root / native.name
+    shutil.copy2(native, alias)
+    status("native-executable-transition", stale, command=[alias, *args[1:]])
+    ledger.write_text(original.replace("review 42", "review 44"), encoding="utf-8")
+    status("evidence-change", ["Z9:fresh", "A1:stale", "A4:fresh"])
+    ledger.write_text(original.replace("source scope", "source scope changed"), encoding="utf-8")
+    status("title-change", ["Z9:fresh", "A1:stale", "A4:fresh"])
+    ledger.write_text(original.replace("src, lib", "lib, src"), encoding="utf-8")
+    status("ordered-prefix-declaration", ["Z9:fresh", "A1:stale", "A4:fresh"])
+    ledger.write_text(original.replace("marker present", "different expectation"), encoding="utf-8")
+    status("definition-change", ["Z9:fresh", "A1:fresh", "A4:stale"])
+    ledger.write_text(original + abandoned + missing, encoding="utf-8")
+    status("abandoned-and-missing", [*fresh, "A2:abandoned", "A3:missing"])
+    ledger.write_text(original, encoding="utf-8")
+    invalid = json.loads(first)
+    invalid["ledgers"][ledger.name]["A1"] = "malformed entry"
+    bindings.write_text(json.dumps(invalid), encoding="utf-8")
+    status("malformed-binding-entry", ["Z9:fresh", "A1:stale", "A4:fresh"])
+    invalid["version"] = 9
+    bindings.write_text(json.dumps(invalid), encoding="utf-8")
+    status("invalid-binding-document", [], code=69, diagnostic="OAH_STATE_CORRUPT:")
+    bindings.write_bytes(first)
+    lease["design"] = [{"invalid": "an open lease has malformed Design authority"}]
+    leases.write_text(json.dumps({"version": 1, "leases": [lease]}), encoding="utf-8")
+    status("invalid-design-provenance", stale)
+    del lease["design"]
+    leases.write_text(json.dumps({"version": 1, "leases": [lease]}), encoding="utf-8")
+    ledger.write_text(original + "ABANDON: A4 ci-check: \"unterminated\n", encoding="utf-8")
+    status("invalid-ledger", [])
+    ledger.write_text(original, encoding="utf-8")
+    bindings.unlink()
+    status("missing-binding-file", [gate.replace(":fresh", ":missing") for gate in fresh])
+    return tested
 
 
 def main():
@@ -178,9 +365,13 @@ def main():
     args = parser.parse_args()
     repo_source = Path(__file__).resolve().parents[3]
     with tempfile.TemporaryDirectory(prefix="gates-oracle-", dir=args.fixtures.resolve()) as directory:
-        compared = replay(Path(directory), repo_source, args.native.resolve(), args.unlazy.resolve())
+        compared, native = replay(Path(directory), repo_source, args.native.resolve(), args.unlazy.resolve())
     print(f"{len(compared)} pinned CLI comparisons matched stdout, stderr and exit status: {', '.join(compared)}")
+    print(f"{len(native)} native runtime and freshness cases passed: {', '.join(native)}")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--emit-native-fixture"]:
+        write_native_fixture(*map(Path, sys.argv[2:]))
+    else:
+        main()
