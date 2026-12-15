@@ -47,6 +47,9 @@ fn cli() -> Command {
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args_os().collect();
+    if let Some(status) = cmd::eval::dispatch(&args[1..]) {
+        return status;
+    }
     if args.get(1).is_some_and(|arg| arg == "recommend") {
         return cmd::recommend::run(&args[2..]);
     }

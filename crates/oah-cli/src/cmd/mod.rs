@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod check;
 pub mod ci;
 pub mod doctor;
+pub mod eval;
 pub mod gates;
 pub mod graph;
 pub mod hook;
