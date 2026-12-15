@@ -212,23 +212,27 @@ pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
     result
 }
 
-type Names = HashMap<String, Vec<(String, String)>>;
+pub(super) type Names = HashMap<String, Vec<(String, String)>>;
 
-fn add_names(names: &mut Names, folder: &Path, prefix: &str, files: &[PathBuf]) {
+pub(super) fn add_names(names: &mut Names, folder: &Path, prefix: &str, files: &[PathBuf]) {
     for path in files {
         let rel = posix(
             path.strip_prefix(folder)
                 .expect("walk stays inside the supplied folder"),
         );
-        let key = casefold(without_md(&rel).unwrap_or(&rel));
-        names
-            .entry(basename(&key).to_owned())
-            .or_default()
-            .push((key, format!("{prefix}{rel}")));
+        add_name(names, &rel, prefix);
     }
 }
 
-fn without_md(path: &str) -> Option<&str> {
+pub(super) fn add_name(names: &mut Names, rel: &str, prefix: &str) {
+    let key = casefold(without_md(rel).unwrap_or(rel));
+    names
+        .entry(basename(&key).to_owned())
+        .or_default()
+        .push((key, format!("{prefix}{rel}")));
+}
+
+pub(super) fn without_md(path: &str) -> Option<&str> {
     let end = path.len().checked_sub(3)?;
     path.get(end..)?
         .eq_ignore_ascii_case(".md")
@@ -239,7 +243,7 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap()
 }
 
-fn resolve<'a>(names: &'a Names, target: &str) -> impl Iterator<Item = &'a str> {
+pub(super) fn resolve<'a>(names: &'a Names, target: &str) -> impl Iterator<Item = &'a str> {
     let wanted = target.replace('\\', "/");
     let wanted = wanted.trim_start_matches('/');
     let wanted = wanted.strip_prefix("./").unwrap_or(wanted);
@@ -263,9 +267,7 @@ fn resolve<'a>(names: &'a Names, target: &str) -> impl Iterator<Item = &'a str> 
 }
 
 fn log_archive(rel: &str) -> bool {
-    rel.strip_prefix("log_archive_")
-        .and_then(|name| name.strip_suffix(".md"))
-        .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
+    super::log::archive_digits(rel).is_some()
 }
 
 fn index_archive(rel: &str) -> bool {

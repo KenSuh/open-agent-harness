@@ -117,7 +117,11 @@ fn hooks_status_classifies_local_shared_and_git_hooks_without_writes() {
         b"foreign custom hook\n"
     );
 
-    let unavailable_runtime = fixture.run(repo, &["hook", "pre-commit", "--help"]);
+    let pre_commit = fixture.run(repo, &["hook", "pre-commit", "--help"]);
+    assert!(pre_commit.status.success(), "{pre_commit:?}");
+    assert!(pre_commit.stdout.is_empty() && pre_commit.stderr.is_empty());
+
+    let unavailable_runtime = fixture.run(repo, &["hook", "pre-push", "--help"]);
     assert_eq!(unavailable_runtime.status.code(), Some(69));
     assert!(text(&unavailable_runtime.stderr).starts_with("OAH_SOURCE_PYTHON_INVALID:"));
 

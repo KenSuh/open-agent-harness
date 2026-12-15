@@ -88,7 +88,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             return Some(run_impact(name));
         }
         Some("session-start") => return Some(run_session_start()),
-        Some("post-commit" | "post-merge" | "pre-commit" | "pre-push" | "stop") => return None,
+        Some("pre-commit") => return Some(run_pre_commit()),
+        Some("post-commit" | "post-merge" | "pre-push" | "stop") => return None,
         Some(name) => emit(
             io::stderr(),
             format_args!(
@@ -98,6 +99,36 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
     }
     Some(ExitCode::from(super::USAGE))
+}
+
+fn run_pre_commit() -> ExitCode {
+    let verdict = match Env::from_process() {
+        Ok(env) => match oah_core::wiki::pre_commit::check(&env) {
+            Ok(verdict) => verdict,
+            Err(error) => {
+                emit(io::stderr(), format_args!("{error}\n"));
+                return ExitCode::from(error.exit_code());
+            }
+        },
+        Err(error) => {
+            emit(io::stderr(), format_args!("{error}\n"));
+            return ExitCode::from(super::ENVIRONMENT);
+        }
+    };
+    let mut stderr = io::stderr().lock();
+    for line in verdict.warnings.iter().chain(&verdict.blocked) {
+        emit(&mut stderr, format_args!("{line}\n"));
+    }
+    if verdict.blocked.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    emit(
+        stderr,
+        format_args!(
+            "The wiki commit check refused this commit. Fix the lines above, stage the fixes and commit again.\n"
+        ),
+    );
+    ExitCode::FAILURE
 }
 
 fn run_session_start() -> ExitCode {
