@@ -290,7 +290,8 @@ from tarfile import open as tar_open
 from tempfile import TemporaryDirectory
 
 assert sys.version_info[:2] == (3, 14)
-raw = check_output(['git', '-c', 'core.autocrlf=false', 'archive', '--format=tar', sys.argv[1], 'src'])
+raw = check_output(['git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+                    'archive', '--format=tar', sys.argv[1], 'src'])
 x = json.loads(sys.stdin.buffer.read())
 with TemporaryDirectory() as directory:
     with tar_open(fileobj=BytesIO(raw)) as tree:
