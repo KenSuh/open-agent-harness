@@ -350,7 +350,7 @@ fn decision(v: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn record(value: &mut Value) -> Result<(), String> {
+pub(super) fn record(value: &mut Value) -> Result<(), String> {
     if value.is_null() {
         return Ok(());
     }
