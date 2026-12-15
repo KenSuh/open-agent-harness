@@ -4,6 +4,7 @@ mod design_status;
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod journal;
 mod json;
+pub(crate) use json::core_decode_reason;
 mod log;
 mod mutation;
 mod release;

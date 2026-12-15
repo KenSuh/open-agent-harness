@@ -5,6 +5,9 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 
 const RELEASED: &str = "a02ace8a61a86562eced2d32a093739584f47150";
+#[cfg(unix)]
+#[path = "recommend/preview.rs"]
+mod preview;
 const DESIGN: &[&str] = &[
     "recommend",
     "--kind",
@@ -102,7 +105,7 @@ fn shows_design_rule_and_effective_tier_without_python_or_state() {
         let stdout = String::from_utf8(help.stdout).unwrap();
         assert!(stdout.contains("usage: oah recommend"), "{stdout}");
         assert!(
-            stdout.contains("--request-file, --engine and --stage require native adapters"),
+            stdout.contains("--request-file requires a native adapter"),
             "{stdout}"
         );
     }
@@ -110,9 +113,9 @@ fn shows_design_rule_and_effective_tier_without_python_or_state() {
 }
 
 #[test]
-fn refuses_each_unavailable_adapter_before_using_the_request() {
+fn refuses_the_request_file_before_using_other_options() {
     let fixture = Fixture::new();
-    for (kind, flags, expected) in [
+    for (kind, flags) in [
         (
             "design",
             &[
@@ -125,15 +128,8 @@ fn refuses_each_unavailable_adapter_before_using_the_request() {
                 "--scope",
                 "y",
             ][..],
-            "--request-file",
         ),
-        (
-            "packet",
-            &["--request-file=missing.txt", "--task=test"][..],
-            "--request-file",
-        ),
-        ("design", &["--engine=codex"][..], "--engine"),
-        ("design", &["--stage", "review"][..], "--stage"),
+        ("packet", &["--request-file=missing.txt", "--task=test"][..]),
         (
             "design",
             &[
@@ -146,7 +142,6 @@ fn refuses_each_unavailable_adapter_before_using_the_request() {
                 "--task",
                 "test",
             ][..],
-            "--request-file, --engine, --stage",
         ),
     ] {
         let mut args = DESIGN.to_vec();
@@ -158,9 +153,9 @@ fn refuses_each_unavailable_adapter_before_using_the_request() {
         assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
-            stderr.starts_with(&format!(
-                "OAH_RECOMMEND_UNSUPPORTED: native support for {expected} is unavailable"
-            )),
+            stderr.starts_with(
+                "OAH_RECOMMEND_UNSUPPORTED: native support for --request-file is unavailable"
+            ),
             "{stderr}"
         );
     }

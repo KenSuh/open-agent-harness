@@ -1,7 +1,9 @@
 mod benchmarks;
 mod catalog;
+mod current;
 mod families;
 mod prepared;
+mod preview;
 mod scores;
 mod settings;
 
@@ -11,6 +13,7 @@ use self::{
     prepared::Prepared,
 };
 pub use crate::{worker_scoring::Profile, worker_tier::Tier};
+pub use preview::{ModelPreview, recommend_model};
 use serde::Serialize;
 pub use settings::{SelectionSettings, SettingsError};
 use std::{
@@ -48,7 +51,7 @@ impl fmt::Display for Engine {
 
 pub struct StoredModels {
     dir: PathBuf,
-    entries: [Result<Option<Entry>, ()>; 2],
+    entries: Result<[Result<Option<Entry>, ()>; 2], String>,
     benchmarks: OnceCell<StoredBenchmarks>,
 }
 
@@ -62,7 +65,7 @@ impl StoredModels {
     pub fn read(state: &Path) -> Self {
         let dir = state.join("models");
         Self {
-            entries: catalog::read(&dir),
+            entries: catalog::read_catalog(&dir),
             dir,
             benchmarks: OnceCell::new(),
         }
@@ -73,7 +76,7 @@ impl StoredModels {
         settings: &SelectionSettings,
     ) -> Result<Vec<UnpooledModel<'_>>, SettingsError> {
         settings.validate_preview()?;
-        if self.entries.iter().any(Result::is_err) {
+        if self.invalid_entries() {
             return Ok(Vec::new());
         }
         let mut rows = Vec::new();
@@ -90,8 +93,8 @@ impl StoredModels {
                         && plain_name(&model.name)
                         && !config
                             .pools
-                            .values()
-                            .flatten()
+                            .iter()
+                            .flat_map(|(_, names)| names)
                             .flatten()
                             .any(|pooled| pooled == &model.name)
                 })
@@ -113,7 +116,7 @@ impl StoredModels {
         settings: &SelectionSettings,
     ) -> Result<Vec<ModelChoices>, SettingsError> {
         settings.validate_preview()?;
-        if self.entries.iter().any(Result::is_err) {
+        if self.invalid_entries() {
             return Ok(Vec::new());
         }
         Ok(Engine::ALL
@@ -167,7 +170,16 @@ impl StoredModels {
     }
 
     fn entry(&self, engine: Engine) -> Option<&Entry> {
-        self.entries[engine as usize].as_ref().ok()?.as_ref()
+        self.entries.as_ref().ok()?[engine as usize]
+            .as_ref()
+            .ok()?
+            .as_ref()
+    }
+
+    fn invalid_entries(&self) -> bool {
+        self.entries
+            .as_ref()
+            .is_ok_and(|entries| entries.iter().any(Result::is_err))
     }
 
     fn prepared<'a>(
@@ -176,6 +188,15 @@ impl StoredModels {
         settings: &'a SelectionSettings,
     ) -> Option<Prepared<'a>> {
         let entry = self.entry(engine)?;
+        Some(self.prepare_entry(engine, entry, settings))
+    }
+
+    fn prepare_entry<'a>(
+        &'a self,
+        engine: Engine,
+        entry: &'a Entry,
+        settings: &'a SelectionSettings,
+    ) -> Prepared<'a> {
         let data = if settings.fetch_scores {
             let stored = self
                 .benchmarks
@@ -189,13 +210,13 @@ impl StoredModels {
         } else {
             &PACKAGED
         };
-        Some(Prepared::new(
+        Prepared::new(
             engine,
             entry,
             data,
             &settings.engines[engine as usize],
             settings.profile.unwrap_or(Profile::Balanced),
-        ))
+        )
     }
 }
 

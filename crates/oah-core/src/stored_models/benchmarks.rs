@@ -94,7 +94,7 @@ impl Source {
         };
         let Some(raw) = read_bounded(path, mib * 1024 * 1024).map_err(|error| match error {
             ReadError::TooLarge => format!("has more than {mib} MB"),
-            ReadError::Io => "cannot be read".to_owned(),
+            ReadError::Io(_) => "cannot be read".to_owned(),
         })?
         else {
             return Ok(None);

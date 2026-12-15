@@ -7,9 +7,13 @@ use super::{
     settings::EngineSettings,
     shown,
 };
+use crate::worker_admission::{
+    AdmissionInput, ModelMetadata, ModelScore, ScoreEvidence, check_admission,
+};
 use crate::worker_effort::{Runnable, runnable};
 use crate::worker_model::{CatalogModel, ExplicitModelInput, ModelInput, map_tier};
 use crate::worker_scoring::ScoreSet;
+use crate::{Coded, worker_admission};
 use std::collections::BTreeMap;
 
 pub(super) struct Prepared<'a> {
@@ -44,6 +48,16 @@ impl<'a> Prepared<'a> {
         tier: Tier,
         floor: Tier,
         effort: Option<&mut dyn FnMut(&str) -> bool>,
+    ) -> Result<(String, &'static str), String> {
+        self.select_model(tier, floor, effort, false)
+    }
+
+    fn select_model(
+        &self,
+        tier: Tier,
+        floor: Tier,
+        effort: Option<&mut dyn FnMut(&str) -> bool>,
+        review: bool,
     ) -> Result<(String, &'static str), String> {
         let catalog: Vec<_> = self
             .entry
@@ -96,7 +110,18 @@ impl<'a> Prepared<'a> {
             },
             effort,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            if review && error.is_floor_unmet() {
+                format!(
+                    "OAH_MODEL_BELOW_FLOOR: tier {} effort {}: {}",
+                    tier.as_str(),
+                    self.config.tiers[tier as usize].effort,
+                    error.message()
+                )
+            } else {
+                error.to_string()
+            }
+        })?;
         let (model, source) = selection.model_and_source();
         Ok((model.to_owned(), source))
     }
@@ -104,9 +129,7 @@ impl<'a> Prepared<'a> {
     fn effort(&self, tier: Tier, floor: Tier, model: &str) -> Result<String, &'static str> {
         let levels: Vec<_> = self
             .entry
-            .models
-            .iter()
-            .find(|item| item.name == model)
+            .model(model)
             .into_iter()
             .flat_map(|item| item.efforts.iter().map(String::as_str))
             .collect();
@@ -124,34 +147,142 @@ impl<'a> Prepared<'a> {
     }
 
     pub(super) fn preview(&self, tier: Tier, floor: Tier) -> TierPreview {
-        let mut usable = |model: &str| self.effort(tier, floor, model).is_ok();
-        let (model, source) = match self.select(tier, floor, Some(&mut usable)) {
-            Ok(choice) => choice,
-            Err(error) => return TierPreview::Refused { error },
-        };
-        let shown = shown(&model);
-        match self.effort(tier, floor, &model) {
-            Ok(effort) => TierPreview::Selected {
-                model: shown.to_owned(),
+        match self.resolve(tier, floor, false, shown) {
+            Ok((model, source, effort)) => TierPreview::Selected {
+                model: shown(&model).to_owned(),
                 source,
                 effort,
             },
-            Err(reason) => {
-                let engine = self.engine;
-                let code = if source == "pin" || self.cap(&model).is_some() {
-                    "OAH_CONFIG_INVALID"
-                } else {
-                    "OAH_MODEL_UNRESOLVED"
-                };
-                let requested = &self.config.tiers[tier as usize].effort;
-                TierPreview::Refused {
-                    error: format!(
-                        "{code}: {shown} cannot run effort {requested} at the {} floor effort ({reason}); change [engines.{engine}.tiers] effort or [engines.{engine}.effort_caps] in .oah/config.toml",
-                        floor.as_str()
-                    ),
-                }
-            }
+            Err(error) => TierPreview::Refused { error },
         }
+    }
+
+    fn resolve(
+        &self,
+        tier: Tier,
+        floor: Tier,
+        review: bool,
+        model_label: fn(&str) -> &str,
+    ) -> Result<(String, &'static str, String), String> {
+        let mut usable = |model: &str| self.effort(tier, floor, model).is_ok();
+        let (model, source) = self.select_model(tier, floor, Some(&mut usable), review)?;
+        let effort = self.effort(tier, floor, &model).map_err(|reason| {
+            let engine = self.engine;
+            let code = if source == "pin" || self.cap(&model).is_some() {
+                "OAH_CONFIG_INVALID"
+            } else if review {
+                "OAH_MODEL_BELOW_FLOOR"
+            } else {
+                "OAH_MODEL_UNRESOLVED"
+            };
+            let model = model_label(&model);
+            let requested = &self.config.tiers[tier as usize].effort;
+            format!("{code}: {model} cannot run effort {requested} at the {} floor effort ({reason}); change [engines.{engine}.tiers] effort or [engines.{engine}.effort_caps] in .oah/config.toml", floor.as_str())
+        })?;
+        Ok((model, source, effort))
+    }
+
+    pub(super) fn admit_preview(
+        &self,
+        stage: Option<&str>,
+        tier: Tier,
+        floor: Tier,
+        fresh: bool,
+    ) -> Result<super::ModelPreview, String> {
+        let warnings =
+            super::preview::config_warnings(self.engine, self.config, self.entry, fresh)?;
+        let (model, source, effort) = self.resolve(
+            tier,
+            floor,
+            stage == Some("review"),
+            worker_admission::shown,
+        )?;
+        let floor_effort = &self.config.tiers[floor as usize].effort;
+        let metadata = self.entry.model(&model);
+        let levels: Vec<_> = metadata
+            .into_iter()
+            .flat_map(|row| row.efforts.iter().map(String::as_str))
+            .collect();
+        let active: Vec<_> = self
+            .scores
+            .models
+            .iter()
+            .map(|item| ModelScore {
+                model: item.model,
+                family: self.scores.families[item.model],
+                score: item.score,
+            })
+            .collect();
+        let scores = ScoreEvidence {
+            active: &active,
+            retired: &self.scores.retired,
+            scale: self.scores.scale,
+            selected_superseded: self.scores.left_out.get(model.as_str()) == Some(&"superseded"),
+            source: &self.data.source,
+            date: &self.data.date,
+            credit: &self.data.credit,
+            failure: &self.scores.failure,
+        };
+        let admitted = check_admission(AdmissionInput {
+            engine: self.engine.as_str(),
+            model: &model,
+            model_source: source,
+            launch_effort: &effort,
+            stage,
+            tier,
+            floor_tier: floor,
+            floor_effort,
+            effort_cap: self.cap(&model),
+            catalog_fresh: fresh,
+            model_metadata: match metadata {
+                None => ModelMetadata::Absent,
+                Some(row) if row.listed => ModelMetadata::Listed(&levels),
+                Some(_) => ModelMetadata::Hidden(&levels),
+            },
+            profile: self.profile,
+            scores: if self.scores.scale.is_some() {
+                scores
+            } else {
+                ScoreEvidence {
+                    source: "",
+                    date: "",
+                    credit: "",
+                    ..scores
+                }
+            },
+        })
+        .map_err(|error| error.to_string())?;
+        let mut warnings = warnings;
+        if self.cap(&model).is_some()
+            && let Runnable::Launch { launch, .. } = runnable(
+                &levels,
+                &self.config.tiers[tier as usize].effort,
+                floor_effort,
+                None,
+            )
+            && launch != effort
+        {
+            let engine = self.engine;
+            let model = worker_admission::shown(&model);
+            warnings.push(format!("OAH_EFFORT_CAPPED: {model} effort {launch} is capped to {effort}; raise or remove its [engines.{engine}.effort_caps] entry in .oah/config.toml to permit a higher effort"));
+        }
+        warnings.extend(admitted.warnings);
+        Ok(super::ModelPreview {
+            engine: self.engine,
+            stage: stage.map(str::to_owned),
+            tier,
+            model: worker_admission::shown(&model).to_owned(),
+            source,
+            floor_tier: floor,
+            floor_checked: admitted.floor_checked,
+            family: admitted.family.map(str::to_owned),
+            profile: admitted.profile,
+            score_source: admitted.score_source.map(str::to_owned),
+            score_date: admitted.score_date.map(str::to_owned),
+            score_credit: admitted.score_credit.map(str::to_owned),
+            effort,
+            warnings,
+        })
     }
 
     pub(super) fn choices(&self, notices: Vec<String>) -> ModelChoices {

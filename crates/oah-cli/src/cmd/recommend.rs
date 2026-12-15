@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use clap::Command;
 use fancy_regex::Regex;
 use oah_core::intent::python_repr;
+use oah_core::paths::Env;
+use oah_core::stored_models::{Engine, ModelPreview, recommend_model};
 use oah_core::worker_tier::{
     Axes, INTENSITY_SCORES, KIND_SCORES, REASONING_SCORES, RISK_SCORES, Recommendation, Tier,
     recommend,
@@ -36,8 +38,7 @@ const OPTIONS: &[&str] = &[
     "--json",
 ];
 
-const UNSUPPORTED: &str =
-    "--request-file, --engine and --stage require native adapters that are not available yet";
+const UNSUPPORTED: &str = "--request-file requires a native adapter that is not available yet";
 
 fn help() -> String {
     format!("{USAGE}
@@ -129,16 +130,6 @@ impl<'a> Options<'a> {
             ));
         }
         None
-    }
-
-    fn unsupported_options(&self) -> impl Iterator<Item = &'static str> {
-        [
-            (self.request_file.is_some(), "--request-file"),
-            (self.engine.is_some(), "--engine"),
-            (self.stage.is_some(), "--stage"),
-        ]
-        .into_iter()
-        .filter_map(|(given, flag)| given.then_some(flag))
     }
 }
 
@@ -284,6 +275,8 @@ struct Report<'a> {
     base: Tier,
     reasons: Vec<String>,
     axes: Axes<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<ModelPreview>,
     #[serde(flatten)]
     judgement: Option<Judgement<'a>>,
 }
@@ -319,6 +312,7 @@ impl<'a> Report<'a> {
             reasons: rule.reasons,
             axes,
             judgement: None,
+            model: None,
         };
         if axes.kind == "design" {
             report.tier = Tier::Max;
@@ -359,6 +353,27 @@ impl fmt::Display for Report<'_> {
                 writeln!(f, "  {reason}")?;
             }
         }
+        if let Some(model) = &self.model {
+            let scores = match (&model.score_source, &model.score_date) {
+                (Some(source), date) => format!("{source} {}", date.as_deref().unwrap_or("None")),
+                _ => "none".to_owned(),
+            };
+            writeln!(
+                f,
+                "OAH_RECOMMEND_MODEL engine={} stage={} tier={} model={} effort={} source={} floor={} profile={} scores={scores}",
+                model.engine,
+                model.stage.as_deref().unwrap_or("-"),
+                model.tier.as_str(),
+                model.model,
+                model.effort,
+                model.source,
+                model.floor_tier.as_str(),
+                model.profile
+            )?;
+            if let Some(credit) = &model.score_credit {
+                writeln!(f, "  credit: {credit}")?;
+            }
+        }
         Ok(())
     }
 }
@@ -382,23 +397,39 @@ pub fn run(args: &[OsString]) -> ExitCode {
     if let Some(problem) = options.usage_problem() {
         return diagnostic(&format!("OAH_RECOMMEND_USAGE: {problem}"), super::USAGE);
     }
-    let unsupported: Vec<_> = options.unsupported_options().collect();
-    if !unsupported.is_empty() {
+    if options.request_file.is_some() {
         return diagnostic(
-            &format!(
-                "OAH_RECOMMEND_UNSUPPORTED: native support for {} is unavailable; use the four axes without these options",
-                unsupported.join(", ")
-            ),
+            "OAH_RECOMMEND_UNSUPPORTED: native support for --request-file is unavailable; use the four axes without this option",
             super::REFUSED,
         );
     }
     let axes = options
         .axes()
         .expect("four axes were validated for a plain recommendation");
-    let report = match recommend(axes) {
+    let mut report = match recommend(axes) {
         Ok(rule) => Report::from_rules(axes, rule),
         Err(error) => return diagnostic(&error.to_string(), super::REFUSED),
     };
+    if options.engine.is_some() || options.stage.is_some() {
+        let engine = options.engine.map(|name| match name {
+            "claude" => Engine::Claude,
+            "codex" => Engine::Codex,
+            _ => unreachable!("engine is validated by the parser"),
+        });
+        let preview = Env::from_process()
+            .map_err(|error| error.to_string())
+            .and_then(|env| recommend_model(&env, engine, options.stage, report.tier, axes.kind));
+        match preview {
+            Ok(model) => {
+                for warning in &model.warnings {
+                    let _ =
+                        io::stderr().write_all(platform_text(&format!("{warning}\n")).as_bytes());
+                }
+                report.model = Some(model);
+            }
+            Err(error) => return diagnostic(&error, super::REFUSED),
+        }
+    }
     if options.json {
         match serde_json::to_string_pretty(&report) {
             Ok(json) => stdout(&format!("{json}\n")),

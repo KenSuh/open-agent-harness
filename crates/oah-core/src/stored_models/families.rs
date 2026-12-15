@@ -61,6 +61,10 @@ pub(super) fn offline_claude() -> &'static Entry {
     &ENTRY
 }
 
+pub(super) fn claude_aliases() -> impl Iterator<Item = &'static str> {
+    FAMILIES.engines.claude.aliases.keys().map(String::as_str)
+}
+
 pub(super) struct Candidate<'a> {
     pub(super) model: &'a str,
     pub(super) family: &'a str,
@@ -163,4 +167,24 @@ pub(super) fn in_data(engine: Engine, data: &Benchmark) -> impl Iterator<Item = 
     names
         .into_iter()
         .filter_map(move |name| candidate(engine, name, data))
+}
+
+pub(super) fn claude_ids_for_admission(data: &Benchmark) -> impl Iterator<Item = Candidate<'_>> {
+    data.scores.iter().filter_map(|(name, tasks)| {
+        let parts = CLAUDE.captures(name)?;
+        let family = parts.name("family")?.as_str();
+        let prices = FAMILIES.engines.claude.aliases.get(family)?;
+        Some(Candidate {
+            model: name,
+            family,
+            generation: (
+                parts["major"].parse().ok()?,
+                parts.name("minor").map_or(0, |part| {
+                    part.as_str().parse().expect("matched minor version")
+                }),
+            ),
+            cost: prices.iter().sum(),
+            tasks: Some(tasks),
+        })
+    })
 }
