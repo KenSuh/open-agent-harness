@@ -215,8 +215,24 @@ def capture(sandbox, fixtures):
                 reads=reads, inventory=before, state=str(state), status_json=status_json, status_text=status_text)
 
 
+def read_windows_source(sandbox, path):
+    assert os.name == "nt" and sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 14, 4)
+    sys.path.insert(0, str(pinned_source(sandbox / "release")))
+    from oah import intent
+
+    try:
+        return dict(text=intent.read_source(path))
+    except intent.SourceError as error:
+        cause = error.__cause__
+        assert isinstance(cause, OSError), error
+        return dict(code=error.code, message=str(error), errno=cause.errno, winerror=getattr(cause, "winerror", None))
+
+
 if __name__ == "__main__":
     sandbox = Path(sys.argv[1])
     fixtures = sandbox / "fixtures"
-    result = inventory(fixtures) if "--inventory" in sys.argv[2:] else capture(sandbox, fixtures)
+    if sys.argv[2:3] == ["--read"]:
+        result = read_windows_source(sandbox, Path(sys.argv[3]))
+    else:
+        result = inventory(fixtures) if "--inventory" in sys.argv[2:] else capture(sandbox, fixtures)
     sys.stdout.buffer.write(json.dumps(result).encode("ascii"))

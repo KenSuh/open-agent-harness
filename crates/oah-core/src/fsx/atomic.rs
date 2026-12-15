@@ -147,13 +147,23 @@ pub(crate) enum RegularOpenError {
 
 /// Opens a regular file without following its final link and returns metadata from that file handle.
 pub(crate) fn open_regular(path: &Path) -> Result<(fs::File, fs::Metadata), RegularOpenError> {
+    let file = open_regular_file(path)?;
+    let metadata = regular_file_metadata(&file).map_err(RegularOpenError::Open)?;
+    Ok((file, metadata))
+}
+
+/// Call `regular_file_metadata` on the returned handle before reading it.
+pub(crate) fn open_regular_file(path: &Path) -> Result<fs::File, RegularOpenError> {
     fs::symlink_metadata(path)
         .and_then(|metadata| require_regular(&metadata))
         .map_err(RegularOpenError::Inspect)?;
-    let file = open_without_following(path).map_err(RegularOpenError::Open)?;
-    let metadata = file.metadata().map_err(RegularOpenError::Open)?;
-    require_regular(&metadata).map_err(RegularOpenError::Open)?;
-    Ok((file, metadata))
+    open_without_following(path).map_err(RegularOpenError::Open)
+}
+
+pub(crate) fn regular_file_metadata(file: &fs::File) -> io::Result<fs::Metadata> {
+    let metadata = file.metadata()?;
+    require_regular(&metadata)?;
+    Ok(metadata)
 }
 
 fn optional_read<T>(
