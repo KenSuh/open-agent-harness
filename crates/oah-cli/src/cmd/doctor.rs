@@ -1,4 +1,3 @@
-// oah doctor: 일곱 에이전트를 앱과 같은 핵심 작업으로 확인해 상태를 글이나 JSON 으로 보이고, 단계 에이전트가 모두 쓸 수 있을 때만 0 으로 끝낸다.
 use super::refuse;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
@@ -14,12 +13,20 @@ use std::process::ExitCode;
 
 pub fn command() -> Command {
     Command::new("doctor")
-        .about("Show whether each agent is installed and signed in")
+        .about("Check that the tools OAH needs are installed")
         .arg(
             Arg::new("json")
                 .long("json")
                 .action(ArgAction::SetTrue)
-                .help("Print the statuses as JSON"),
+                .help("Print the report as JSON"),
+        )
+        .arg(
+            Arg::new("agents")
+                .long("agents")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
+                .help("Show whether each Desktop agent is installed and signed in"),
         )
         .arg(
             Arg::new("scratch-only")
@@ -41,7 +48,7 @@ pub fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .conflicts_with("scratch-only")
                 .conflicts_with("scratch-path")
-                .help("Use [agents.<id>] command overrides from this project's .oah/config.toml instead of installed machine lookups"),
+                .help("Report Desktop agents using [agents.<id>] command overrides from .oah/config.toml"),
         )
         .arg(
             Arg::new("opencode-details")
@@ -49,7 +56,7 @@ pub fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .conflicts_with("scratch-only")
                 .conflicts_with("scratch-path")
-                .help("Read OpenCode provider connections and the default model (may start its background service)"),
+                .help("Report Desktop agents with OpenCode provider connections and the default model (may start its background service)"),
         )
 }
 
@@ -71,8 +78,13 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if !(matches.get_flag("agents") || use_project_commands || opencode_details) {
+        let (report, exit) = app::doctor_tool_report(&env, json);
+        println!("{report}");
+        return ExitCode::from(exit);
+    }
     let session = Session::new(env);
-    match doctor(&session, use_project_commands, opencode_details) {
+    match agent_doctor(&session, use_project_commands, opencode_details) {
         Ok(doctor) => {
             print(&doctor.agents, json);
             if !json {
@@ -170,7 +182,7 @@ fn print_bridge(env: &Env) {
 /// The probe of the app, with the project at the invocation folder open when it can be, so its stages
 /// apply; `[agents.<id>] command` overrides apply only when `use_project_commands` is explicitly set.
 /// A folder that cannot be opened leaves the built-in defaults.
-fn doctor(
+fn agent_doctor(
     session: &Session,
     use_project_commands: bool,
     opencode_details: bool,

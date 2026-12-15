@@ -1,0 +1,2843 @@
+{
+  "base": "df7302196630eeb2b2798af5c25956505d221f6a",
+  "cases": {
+    "all-present": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "all-present-win": {
+      "exit": 0,
+      "rows": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        7,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "trace": 0
+    },
+    "corrupt-version": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        27,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "empty-version": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        27,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "flags": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        28,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "gates-false": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-invalid": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-preferences": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-scalar": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-table": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-true": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-unreadable": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "gates-zero": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "home-order": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        32,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "ledger": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "ledger-beats-disabled": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "ledger-beats-invalid": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        31,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "ledger-directory": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "login-errors": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        33,
+        34,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "no-config": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "no-gates": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "no-project": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        30,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 1
+    },
+    "node-first-triple": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        35,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "node-old": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        36,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "node-unicode": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        37,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "node-unparsed": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        38,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "non-string-version": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        27,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "npm-shim": {
+      "exit": 0,
+      "rows": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        39,
+        29,
+        7,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "trace": 2
+    },
+    "optional-missing": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        40,
+        41
+      ],
+      "trace": 3
+    },
+    "override": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        42,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "override-only": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        43,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "python-old": {
+      "exit": 1,
+      "rows": [
+        0,
+        44,
+        2,
+        3,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "required-missing": {
+      "exit": 1,
+      "rows": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        45,
+        29,
+        7,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "trace": 4
+    },
+    "required-missing-mac": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        46,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 4
+    },
+    "required-only": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        47,
+        30,
+        4,
+        5,
+        29,
+        48,
+        49,
+        50,
+        51,
+        52,
+        40,
+        41
+      ],
+      "trace": 5
+    },
+    "second-project": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        53,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "signed-out": {
+      "exit": 1,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        28,
+        54,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "unknown-version": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        55,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "unlazy-directory": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        29,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "unreadable-version": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        27,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "trace": 0
+    },
+    "unsupported-shim": {
+      "exit": 1,
+      "rows": [
+        14,
+        15,
+        16,
+        17,
+        18,
+        56,
+        29,
+        7,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "trace": 4
+    },
+    "version-errors": {
+      "exit": 1,
+      "rows": [
+        57,
+        1,
+        2,
+        3,
+        58,
+        59,
+        29,
+        7,
+        8,
+        9,
+        60,
+        11,
+        12,
+        13
+      ],
+      "trace": 6
+    },
+    "versions": {
+      "exit": 0,
+      "rows": [
+        0,
+        1,
+        2,
+        61,
+        4,
+        5,
+        29,
+        7,
+        62,
+        9,
+        63,
+        64,
+        12,
+        13
+      ],
+      "trace": 0
+    }
+  },
+  "rows": [
+    {
+      "install": [
+        "brew install git",
+        "xcode-select --install"
+      ],
+      "name": "git",
+      "note": "version control",
+      "requirement": "required",
+      "source": "fake/bin/git",
+      "status": "ok",
+      "url": "https://git-scm.com/install/mac",
+      "version": "git version 2.50.1"
+    },
+    {
+      "install": [
+        "uv python install 3.13",
+        "brew install python@3.13"
+      ],
+      "name": "python",
+      "note": "runs oah",
+      "requirement": "required",
+      "source": "fake/runtime/python3",
+      "status": "ok",
+      "url": "https://www.python.org/downloads/",
+      "version": "3.11.15"
+    },
+    {
+      "install": [
+        "curl -LsSf https://astral.sh/uv/install.sh | sh"
+      ],
+      "name": "uv",
+      "note": "installs oah, graphify and Python",
+      "requirement": "recommended",
+      "source": "fake/bin/uv",
+      "status": "ok",
+      "url": "https://docs.astral.sh/uv/getting-started/installation/",
+      "version": "uv 0.12.17"
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks",
+      "requirement": "recommended",
+      "source": "fake/bin/node",
+      "status": "ok",
+      "url": "https://nodejs.org/en/download",
+      "version": "v24.6.0"
+    },
+    {
+      "install": [
+        "curl -fsSL https://claude.ai/install.sh | bash"
+      ],
+      "name": "claude",
+      "note": "initial implementation (Claude Code); signed in",
+      "requirement": "required",
+      "source": "fake/bin/claude",
+      "status": "ok",
+      "url": "https://code.claude.com/docs/en/setup",
+      "version": "2.1.309 (Claude Code)"
+    },
+    {
+      "install": [
+        "brew install --cask codex",
+        "npm install -g @openai/codex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); signed in",
+      "requirement": "required",
+      "source": "fake/bin/codex",
+      "status": "ok",
+      "url": "https://github.com/openai/codex",
+      "version": "codex-cli 0.163.0"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; project/.agents/skills/unlazy",
+      "requirement": "recommended",
+      "source": "project/.agents/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "2.1.0"
+    },
+    {
+      "install": [
+        "uv tool install graphifyy"
+      ],
+      "name": "graphify",
+      "note": "knowledge graph",
+      "requirement": "recommended",
+      "source": "fake/bin/graphify",
+      "status": "ok",
+      "url": "https://docs.graphify.com/installation",
+      "version": "graphify 0.9.93"
+    },
+    {
+      "install": [
+        "brew install gh"
+      ],
+      "name": "gh",
+      "note": "pull requests from the terminal",
+      "requirement": "recommended",
+      "source": "fake/bin/gh",
+      "status": "ok",
+      "url": "https://cli.github.com",
+      "version": "gh version 2.91.0 (2026-04-22)"
+    },
+    {
+      "install": [
+        "brew install gitleaks"
+      ],
+      "name": "gitleaks",
+      "note": "secret scan before push",
+      "requirement": "recommended",
+      "source": "fake/bin/gitleaks",
+      "status": "ok",
+      "url": "https://github.com/gitleaks/gitleaks",
+      "version": "gitleaks version 8.30.1"
+    },
+    {
+      "install": [
+        "brew install jq"
+      ],
+      "name": "jq",
+      "note": "reads JSON output in scripts",
+      "requirement": "recommended",
+      "source": "fake/bin/jq",
+      "status": "ok",
+      "url": "https://jqlang.org/download/",
+      "version": "jq-1.8.1"
+    },
+    {
+      "install": [
+        "brew install ripgrep"
+      ],
+      "name": "rg",
+      "note": "fast code search (ripgrep)",
+      "requirement": "recommended",
+      "source": "fake/bin/rg",
+      "status": "ok",
+      "url": "https://github.com/BurntSushi/ripgrep#installation",
+      "version": "ripgrep 14.1.1"
+    },
+    {
+      "install": [
+        "brew install --cask stablyai/orca/orca"
+      ],
+      "name": "orca",
+      "note": "optional app: runs coding agents side by side in isolated git worktrees",
+      "requirement": "optional",
+      "source": "fake/bin/orca",
+      "status": "ok",
+      "url": "https://www.onorca.dev/download",
+      "version": "1.4.237"
+    },
+    {
+      "install": [
+        "brew install --cask aside"
+      ],
+      "name": "aside",
+      "note": "optional app: a browser with an AI agent that Claude Code and Codex use for web tasks",
+      "requirement": "optional",
+      "source": "fake/bin/aside",
+      "status": "ok",
+      "url": "https://aside.com/download?os=mac",
+      "version": "1.26.1010.1739"
+    },
+    {
+      "install": [
+        "winget install --id Git.Git -e --source winget"
+      ],
+      "name": "git",
+      "note": "version control",
+      "requirement": "required",
+      "source": "fake/bin/git",
+      "status": "ok",
+      "url": "https://git-scm.com/install/windows",
+      "version": "git version 2.50.1"
+    },
+    {
+      "install": [
+        "uv python install 3.13",
+        "winget install Python.Python.3.13"
+      ],
+      "name": "python",
+      "note": "runs oah",
+      "requirement": "required",
+      "source": "fake/runtime/python3",
+      "status": "ok",
+      "url": "https://www.python.org/downloads/",
+      "version": "3.11.15"
+    },
+    {
+      "install": [
+        "irm https://astral.sh/uv/install.ps1 | iex"
+      ],
+      "name": "uv",
+      "note": "installs oah, graphify and Python",
+      "requirement": "recommended",
+      "source": "fake/bin/uv",
+      "status": "ok",
+      "url": "https://docs.astral.sh/uv/getting-started/installation/",
+      "version": "uv 0.12.17"
+    },
+    {
+      "install": [
+        "winget install OpenJS.NodeJS.LTS"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks",
+      "requirement": "recommended",
+      "source": "fake/bin/node",
+      "status": "ok",
+      "url": "https://nodejs.org/en/download",
+      "version": "v24.6.0"
+    },
+    {
+      "install": [
+        "irm https://claude.ai/install.ps1 | iex",
+        "winget install Anthropic.ClaudeCode"
+      ],
+      "name": "claude",
+      "note": "initial implementation (Claude Code); signed in",
+      "requirement": "required",
+      "source": "fake/bin/claude",
+      "status": "ok",
+      "url": "https://code.claude.com/docs/en/setup",
+      "version": "2.1.309 (Claude Code)"
+    },
+    {
+      "install": [
+        "irm https://chatgpt.com/codex/install.ps1 | iex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); signed in",
+      "requirement": "required",
+      "source": "fake/bin/codex",
+      "status": "ok",
+      "url": "https://github.com/openai/codex",
+      "version": "codex-cli 0.163.0"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; user/.agents/skills/unlazy",
+      "requirement": "recommended",
+      "source": "user/.agents/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "2.1.0"
+    },
+    {
+      "install": [
+        "winget install --id GitHub.cli --source winget"
+      ],
+      "name": "gh",
+      "note": "pull requests from the terminal",
+      "requirement": "recommended",
+      "source": "fake/bin/gh",
+      "status": "ok",
+      "url": "https://cli.github.com",
+      "version": "gh version 2.91.0 (2026-04-22)"
+    },
+    {
+      "install": [
+        "scoop install gitleaks"
+      ],
+      "name": "gitleaks",
+      "note": "secret scan before push",
+      "requirement": "recommended",
+      "source": "fake/bin/gitleaks",
+      "status": "ok",
+      "url": "https://github.com/gitleaks/gitleaks",
+      "version": "gitleaks version 8.30.1"
+    },
+    {
+      "install": [
+        "winget install jqlang.jq"
+      ],
+      "name": "jq",
+      "note": "reads JSON output in scripts",
+      "requirement": "recommended",
+      "source": "fake/bin/jq",
+      "status": "ok",
+      "url": "https://jqlang.org/download/",
+      "version": "jq-1.8.1"
+    },
+    {
+      "install": [
+        "winget install BurntSushi.ripgrep.MSVC"
+      ],
+      "name": "rg",
+      "note": "fast code search (ripgrep)",
+      "requirement": "recommended",
+      "source": "fake/bin/rg",
+      "status": "ok",
+      "url": "https://github.com/BurntSushi/ripgrep#installation",
+      "version": "ripgrep 14.1.1"
+    },
+    {
+      "install": [
+        "winget install --id StablyAI.Orca -e"
+      ],
+      "name": "orca",
+      "note": "optional app: runs coding agents side by side in isolated git worktrees",
+      "requirement": "optional",
+      "source": "fake/bin/orca",
+      "status": "ok",
+      "url": "https://www.onorca.dev/download",
+      "version": "1.4.237"
+    },
+    {
+      "install": [
+        "Download the official installer from the page below and run it. The aside command comes from Aside's CLI installer; python -m oah.setup.companions offers it."
+      ],
+      "name": "aside",
+      "note": "optional app: a browser with an AI agent that Claude Code and Codex use for web tasks",
+      "requirement": "optional",
+      "source": "fake/bin/aside",
+      "status": "ok",
+      "url": "https://aside.com/download?os=win",
+      "version": "1.26.1010.1739"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; user/.agents/skills/unlazy",
+      "requirement": "recommended",
+      "source": "user/.agents/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "unknown version"
+    },
+    {
+      "install": [
+        "curl -fsSL https://claude.ai/install.sh | bash"
+      ],
+      "name": "claude",
+      "note": "initial implementation (Claude Code); not signed in, run: claude auth login",
+      "requirement": "required",
+      "source": "fake/bin/claude",
+      "status": "not-signed-in",
+      "url": "https://code.claude.com/docs/en/setup",
+      "version": "2.1.309 (Claude Code)"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; unlazy not found",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://nodejs.org/en/download",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks; required because this project uses gates",
+      "requirement": "required",
+      "source": null,
+      "status": "missing",
+      "url": "https://nodejs.org/en/download",
+      "version": null
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; user/.agents/skills/unlazy",
+      "requirement": "recommended",
+      "source": "user/.agents/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "1.4.0"
+    },
+    {
+      "install": [
+        "curl -fsSL https://claude.ai/install.sh | bash"
+      ],
+      "name": "claude",
+      "note": "initial implementation (Claude Code); 'claude auth status' timed out",
+      "requirement": "required",
+      "source": "fake/bin/claude",
+      "status": "error",
+      "url": "https://code.claude.com/docs/en/setup",
+      "version": "2.1.309 (Claude Code)"
+    },
+    {
+      "install": [
+        "brew install --cask codex",
+        "npm install -g @openai/codex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); 'codex login status' could not launch: permission denied",
+      "requirement": "required",
+      "source": "fake/bin/codex",
+      "status": "error",
+      "url": "https://github.com/openai/codex",
+      "version": "codex-cli 0.163.0"
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks; required because this project uses gates; needs 16.0.0 or newer",
+      "requirement": "required",
+      "source": "fake/bin/node",
+      "status": "too-old",
+      "url": "https://nodejs.org/en/download",
+      "version": "v15.99.0 then v22.0.0"
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks; needs 16.0.0 or newer",
+      "requirement": "recommended",
+      "source": "fake/bin/node",
+      "status": "too-old",
+      "url": "https://nodejs.org/en/download",
+      "version": "v14.21.3"
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks; required because this project uses gates",
+      "requirement": "required",
+      "source": "fake/bin/node",
+      "status": "ok",
+      "url": "https://nodejs.org/en/download",
+      "version": "node v\uff11\uff16.\uff10.\uff10"
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks; needs 16.0.0 or newer",
+      "requirement": "recommended",
+      "source": "fake/bin/node",
+      "status": "too-old",
+      "url": "https://nodejs.org/en/download",
+      "version": "node (unknown build)"
+    },
+    {
+      "install": [
+        "irm https://chatgpt.com/codex/install.ps1 | iex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); signed in",
+      "requirement": "required",
+      "source": "C:/npm/codex.cmd",
+      "status": "ok",
+      "url": "https://github.com/openai/codex",
+      "version": "codex-cli 0.163.0"
+    },
+    {
+      "install": [
+        "brew install --cask stablyai/orca/orca"
+      ],
+      "name": "orca",
+      "note": "optional app: runs coding agents side by side in isolated git worktrees",
+      "requirement": "optional",
+      "source": null,
+      "status": "missing",
+      "url": "https://www.onorca.dev/download",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install --cask aside"
+      ],
+      "name": "aside",
+      "note": "optional app: a browser with an AI agent that Claude Code and Codex use for web tasks",
+      "requirement": "optional",
+      "source": null,
+      "status": "missing",
+      "url": "https://aside.com/download?os=mac",
+      "version": null
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; portable",
+      "requirement": "recommended",
+      "source": "portable",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "2.4.0"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; OAH_UNLAZY_DIR has no scripts/gate-check.mjs",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": null
+    },
+    {
+      "install": [
+        "uv python install 3.13",
+        "brew install python@3.13"
+      ],
+      "name": "python",
+      "note": "oah needs Python 3.11 or newer",
+      "requirement": "required",
+      "source": "fake/runtime/python3",
+      "status": "too-old",
+      "url": "https://www.python.org/downloads/",
+      "version": "3.10.12"
+    },
+    {
+      "install": [
+        "irm https://chatgpt.com/codex/install.ps1 | iex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI)",
+      "requirement": "required",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/openai/codex",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install --cask codex",
+        "npm install -g @openai/codex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI)",
+      "requirement": "required",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/openai/codex",
+      "version": null
+    },
+    {
+      "install": [
+        "curl -LsSf https://astral.sh/uv/install.sh | sh"
+      ],
+      "name": "uv",
+      "note": "installs oah, graphify and Python",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://docs.astral.sh/uv/getting-started/installation/",
+      "version": null
+    },
+    {
+      "install": [
+        "uv tool install graphifyy"
+      ],
+      "name": "graphify",
+      "note": "knowledge graph",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://docs.graphify.com/installation",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install gh"
+      ],
+      "name": "gh",
+      "note": "pull requests from the terminal",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://cli.github.com",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install gitleaks"
+      ],
+      "name": "gitleaks",
+      "note": "secret scan before push",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/gitleaks/gitleaks",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install jq"
+      ],
+      "name": "jq",
+      "note": "reads JSON output in scripts",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://jqlang.org/download/",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install ripgrep"
+      ],
+      "name": "rg",
+      "note": "fast code search (ripgrep)",
+      "requirement": "recommended",
+      "source": null,
+      "status": "missing",
+      "url": "https://github.com/BurntSushi/ripgrep#installation",
+      "version": null
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; project/.claude/skills/unlazy",
+      "requirement": "recommended",
+      "source": "project/.claude/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "2.0.0"
+    },
+    {
+      "install": [
+        "brew install --cask codex",
+        "npm install -g @openai/codex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); not signed in, run: codex login",
+      "requirement": "required",
+      "source": "fake/bin/codex",
+      "status": "not-signed-in",
+      "url": "https://github.com/openai/codex",
+      "version": "codex-cli 0.163.0"
+    },
+    {
+      "install": [
+        "Run oah init --with-unlazy after lane P5 lands to install unlazy at P5's contract-tested pin, verified by commit and scripts digest. This guided setup does not install it."
+      ],
+      "name": "unlazy",
+      "note": "gate checks and the Stop hook; user/.claude/skills/unlazy",
+      "requirement": "recommended",
+      "source": "user/.claude/skills/unlazy",
+      "status": "ok",
+      "url": "https://github.com/Leonxlnx/unlazy",
+      "version": "unknown version"
+    },
+    {
+      "install": [
+        "irm https://chatgpt.com/codex/install.ps1 | iex"
+      ],
+      "name": "codex",
+      "note": "OAH_UNSUPPORTED_BATCH_SHIM: C:/npm/codex.cmd: no installed npm package declares this command. Install the tool's native executable, or configure an explicit command such as [\"node.exe\", \"<path to the script>\"] in .oah/config.toml.",
+      "requirement": "required",
+      "source": "C:/npm/codex.cmd",
+      "status": "unsupported-shim",
+      "url": "https://github.com/openai/codex",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install git",
+        "xcode-select --install"
+      ],
+      "name": "git",
+      "note": "version control; --version could not launch: exec format error",
+      "requirement": "required",
+      "source": "fake/bin/git",
+      "status": "error",
+      "url": "https://git-scm.com/install/mac",
+      "version": null
+    },
+    {
+      "install": [
+        "curl -fsSL https://claude.ai/install.sh | bash"
+      ],
+      "name": "claude",
+      "note": "initial implementation (Claude Code); --version timed out after 0.25s",
+      "requirement": "required",
+      "source": "fake/bin/claude",
+      "status": "error",
+      "url": "https://code.claude.com/docs/en/setup",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install --cask codex",
+        "npm install -g @openai/codex"
+      ],
+      "name": "codex",
+      "note": "review and correction (Codex CLI); --version exited with code 7",
+      "requirement": "required",
+      "source": "fake/bin/codex",
+      "status": "error",
+      "url": "https://github.com/openai/codex",
+      "version": "failure"
+    },
+    {
+      "install": [
+        "brew install jq"
+      ],
+      "name": "jq",
+      "note": "reads JSON output in scripts; --version exited with code None",
+      "requirement": "recommended",
+      "source": "fake/bin/jq",
+      "status": "error",
+      "url": "https://jqlang.org/download/",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install node"
+      ],
+      "name": "node",
+      "note": "runs unlazy's gate checks",
+      "requirement": "recommended",
+      "source": "fake/bin/node",
+      "status": "ok",
+      "url": "https://nodejs.org/en/download",
+      "version": "node v16.0.0 (release)"
+    },
+    {
+      "install": [
+        "brew install gh"
+      ],
+      "name": "gh",
+      "note": "pull requests from the terminal",
+      "requirement": "recommended",
+      "source": "fake/bin/gh",
+      "status": "ok",
+      "url": "https://cli.github.com",
+      "version": "gh version 2.91.0"
+    },
+    {
+      "install": [
+        "brew install jq"
+      ],
+      "name": "jq",
+      "note": "reads JSON output in scripts",
+      "requirement": "recommended",
+      "source": "fake/bin/jq",
+      "status": "ok",
+      "url": "https://jqlang.org/download/",
+      "version": null
+    },
+    {
+      "install": [
+        "brew install ripgrep"
+      ],
+      "name": "rg",
+      "note": "fast code search (ripgrep)",
+      "requirement": "recommended",
+      "source": "fake/bin/rg",
+      "status": "ok",
+      "url": "https://github.com/BurntSushi/ripgrep#installation",
+      "version": "ripgrep \ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud83c\udf4e"
+    }
+  ],
+  "traces": [
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/node"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "login",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/orca"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "aside"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/aside"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "login",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/orca"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "aside"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/aside"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/node"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "C:/npm/node.exe",
+          "C:/npm/node_modules/@openai/codex/bin/codex.js"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "C:/npm/node.exe",
+          "C:/npm/node_modules/@openai/codex/bin/codex.js"
+        ],
+        [
+          "login",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/orca"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "aside"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/aside"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/node"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "login",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "resolve",
+        "aside"
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/node"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/orca"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "aside"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/aside"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "auth",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "--version"
+        ],
+        10000
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "login",
+          "status"
+        ],
+        10000
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "resolve",
+        "aside"
+      ]
+    ],
+    [
+      [
+        "resolve",
+        "git"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/git"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "uv"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/uv"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "node"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/node"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "claude"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/claude"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "codex"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/codex"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "graphify"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/graphify"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "gh"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gh"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "gitleaks"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/gitleaks"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "jq"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/jq"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "rg"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/rg"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "orca"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/orca"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ],
+      [
+        "resolve",
+        "aside"
+      ],
+      [
+        "run",
+        [
+          "fake/bin/aside"
+        ],
+        [
+          "--version"
+        ],
+        250
+      ]
+    ]
+  ]
+}

@@ -99,13 +99,18 @@ class Product(unittest.TestCase):
 
         repo = make_git_repo(self)
         for args in ([], ["--help"], ["-h"], ["--version"], ["no-such-command", "--json"],
-                     ["--help", "bridge"], ["hook"], ["doctor", "--help"], ["rules", "check", "--lang", "ko"],
+                     ["--help", "bridge"], ["hook"], ["rules", "check", "--lang", "ko"],
                      ["skills", "install", "--help"], ["worker-run", "--help"]):
             with self.subTest(args=args):
                 source = invoke(SOURCE, *args, cwd=repo, env=self.env)
                 actual = invoke(PRODUCT, *args, cwd=repo, env=self.env)
                 self.assertTrue(source == actual, "parser status or byte mismatch")
                 self.assertIn(actual[0], (0, 1, 2))
+        for args in (["doctor", "--help"], ["help", "doctor"]):
+            native = invoke(PRODUCT, *args, cwd=repo, env=self.env)
+            self.assertEqual(native[0], 0)
+            self.assertIn(b"--json", native[1])
+            self.assertIn(b"--agents", native[1])
 
     def test_native_routes_and_bridge_forwarding(self):
         from tests.helpers import make_git_repo
@@ -148,15 +153,19 @@ class Product(unittest.TestCase):
         desktop = Path(self.env["OAH_HOME"]) / "bin" / NAME
         desktop.parent.mkdir(parents=True)
         shutil.copy2(PRODUCT, desktop)
-        path = os.pathsep.join((str(SOURCE.parent), self.env["PATH"]))
-        env = dict(self.env, PATH=path)
+        env = dict(self.env, PATH=str(SOURCE.parent))
         source = invoke(SOURCE, "doctor", "--json", cwd=repo, env=env)
         self.assertTrue(source[1].startswith(b"{"), "source doctor did not return JSON")
-        bridge = json.loads(source[1])["bridge"]
+        source_report = json.loads(source[1])
+        bridge = source_report["bridge"]
         self.assertTrue(bridge and "warning" in bridge, "source doctor omitted Bridge diagnostics")
         self.assertTrue(Path(bridge["native_cli"]).samefile(desktop), "source found the wrong Desktop CLI")
-        self.assertTrue(invoke(desktop, "doctor", "--json", cwd=repo, env=env) == source,
-                        "Desktop dispatch changed source doctor status or bytes")
+        native = invoke(desktop, "doctor", "--json", cwd=repo, env=env)
+        self.assertEqual((native[0], native[2]), (source[0], source[2]))
+        native_report = json.loads(native[1])
+        self.assertEqual(native_report["bridge"], bridge)
+        self.assertEqual(native_report["tools"], [row for row in source_report["tools"] if row["name"] != "python"])
+        self.assertEqual(native_report["ok"], source_report["ok"])
 
     def test_git_hook_dry_run_refusal_and_restoration(self):
         from tests.test_launcher_orca import OrcaProject

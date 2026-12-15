@@ -146,7 +146,17 @@ pub(crate) fn run_version(
     args: &[&str],
     deadline: Duration,
 ) -> VersionRun {
-    let program = match resolve_agent_command(probe, command) {
+    run_resolved_version(probe, resolve_agent_command(probe, command), args, deadline)
+}
+
+/// Desktop also searches known install folders. Source Doctor supplies only its PATH resolution.
+pub(super) fn run_resolved_version(
+    probe: &dyn Probe,
+    resolution: Resolution,
+    args: &[&str],
+    deadline: Duration,
+) -> VersionRun {
+    let program = match resolution {
         Resolution::Missing => return VersionRun::Missing,
         Resolution::UnsupportedShim { path, reason } => {
             return VersionRun::UnsupportedShim { path, reason };

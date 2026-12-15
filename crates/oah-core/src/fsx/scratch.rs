@@ -3,6 +3,7 @@ use super::FsxErrorKind;
 use super::{FsxError, validation};
 use crate::paths::Env;
 use serde::Serialize;
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -87,6 +88,100 @@ pub struct Report {
     pub reason: Option<String>,
     pub hint: Option<&'static str>,
     pub example_operations: &'static [&'static str],
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Leftovers {
+    Read {
+        base: String,
+        exists: bool,
+        count: u64,
+        bytes: u64,
+        unreadable: u64,
+    },
+    Unavailable {
+        base: String,
+        error: &'static str,
+        reason: String,
+        unreadable: u64,
+    },
+}
+
+pub(crate) fn leftovers(env: &Env) -> Leftovers {
+    let base = match selected_base(env) {
+        Ok(base) if base.is_absolute() => base,
+        Ok(base) => {
+            return Leftovers::Unavailable {
+                base: base.display().to_string(),
+                error: UNSAFE,
+                reason: "the selected scratch folder is not an absolute path".into(),
+                unreadable: 1,
+            };
+        }
+        Err(error) => {
+            return Leftovers::Unavailable {
+                base: error.path().display().to_string(),
+                error: UNSAFE,
+                reason: error.detail().to_owned(),
+                unreadable: 1,
+            };
+        }
+    };
+    let mut dirs = vec![base.clone()];
+    let (mut exists, mut count, mut bytes, mut unreadable) = (true, 0, 0u64, 0);
+    while let Some(dir) = dirs.pop() {
+        let top = dir == base;
+        let entries = fs::symlink_metadata(&dir).and_then(|metadata| {
+            if metadata.is_dir() && !is_link(&metadata) {
+                fs::read_dir(&dir)
+            } else {
+                Err(std::io::Error::from(ErrorKind::NotADirectory))
+            }
+        });
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) if top && error.kind() == ErrorKind::NotFound => {
+                exists = false;
+                break;
+            }
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
+        for entry in entries {
+            let found = entry.and_then(|entry| Ok((entry.path(), entry.metadata()?)));
+            count += u64::from(top);
+            match found {
+                Ok((_, metadata)) if is_link(&metadata) => {}
+                Ok((path, metadata)) if metadata.is_dir() => dirs.push(path),
+                Ok((_, metadata)) if metadata.is_file() => {
+                    bytes = bytes.saturating_add(metadata.len());
+                }
+                Ok(_) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    Leftovers::Read {
+        base: base.display().to_string(),
+        exists,
+        count,
+        bytes,
+        unreadable,
+    }
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.is_symlink()
 }
 
 /// Inspects the selected location even when it is missing. Selection and opening never write to disk.

@@ -49,7 +49,7 @@ pub use cli_copy::{CliCopy, cli_copy, retry_cli_setup};
 pub use cli_path::{cli_path_install, cli_path_status};
 pub use doctor::{
     Doctor, doctor, doctor_exit, doctor_project_commands, doctor_project_commands_with,
-    doctor_with, doctor_with_options,
+    doctor_tool_report, doctor_with, doctor_with_options,
 };
 pub use impact_map::{impact_map_key, project_impact_query, run_impact_map};
 pub use installed::{skills_installed, user_skills_installed};

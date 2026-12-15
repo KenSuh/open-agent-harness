@@ -1,20 +1,29 @@
 // 진단 작업: 일곱 에이전트를 로그인까지 확인해 앱과 같은 상태를 돌려주고, 프로젝트 단계가 쓰는 에이전트가 모두 쓸 수 있을 때만 0 으로 끝낸다. 프로젝트 명령 재정의는 명시적 진입점에서만 적용한다.
-//! `oah doctor [--json] [--use-project-commands]` (CONTRACTS C15, AC8): reuses the core probe runner with
-//! sign-in. Default `doctor` resolves installed machine providers through [`agents_probe_with`], matching
+//! `oah doctor --agents` (CONTRACTS C15, AC8) reuses the core probe runner with
+//! sign-in. It resolves installed machine providers through [`agents_probe_with`], matching
 //! automatic app, focus and refresh probes; only the explicit [`doctor_project_commands`] entry supplies the
 //! open project's `[agents.<id>] command` overrides through [`probe_with_commands`]. v0.4.0 counted Claude
 //! Code and Codex as required because the default stages use them (v0.4:src/oah/doctor.py:159-160); here the
 //! required agents are the ones the project's effective `[stages]` assign in both modes.
 
+mod report;
+mod tools;
+
+pub use report::doctor_tool_report;
+
 use super::Ctx;
 use super::agents::{agents_probe_with, probe_with_commands};
+use crate::agents::doctor::{Runtime, ToolStatus, check_tools};
 use crate::agents::{Probe, Status, SystemProbe};
 use crate::config::{AgentId, BUILTIN_SECTIONS, ProjectConfig, default_agent};
 use crate::dto::{AgentStatusDto, AgentsProbeReq};
 use crate::error::Error;
+use crate::paths::Env;
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
 
-/// What `oah doctor` prints and how it ends.
+/// What `oah doctor --agents` prints and how it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doctor {
     /// Every agent, in display order.
@@ -23,12 +32,31 @@ pub struct Doctor {
     pub exit: i32,
 }
 
-/// `oah doctor` on this machine, using installed-machine provider lookups only.
+impl Doctor {
+    /// Run the source tool inventory separately from the Desktop agent report.
+    pub fn check_tools(
+        env: &Env,
+        home: &Path,
+        project: Option<&Path>,
+        runtime: Runtime<'_>,
+        timeout: Duration,
+    ) -> Vec<ToolStatus> {
+        check_tools(
+            &tools::ToolProbe(SystemProbe::new(env)),
+            home,
+            project,
+            runtime,
+            timeout,
+        )
+    }
+}
+
+/// `oah doctor --agents` on this machine, using installed-machine provider lookups only.
 pub fn doctor(ctx: &Ctx<'_>) -> Result<Doctor, Error> {
     doctor_with(ctx, &SystemProbe::new(ctx.env))
 }
 
-/// `oah doctor` through `probe`, using installed-machine provider lookups only.
+/// `oah doctor --agents` through `probe`, using installed-machine provider lookups only.
 pub fn doctor_with(ctx: &Ctx<'_>, probe: &dyn Probe) -> Result<Doctor, Error> {
     run_doctor(ctx, probe, false, false)
 }

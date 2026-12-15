@@ -1,0 +1,166 @@
+use super::{
+    Engine,
+    benchmarks::{Benchmark, Tasks},
+    catalog::{Entry, Model},
+};
+use regex::Regex;
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+#[derive(Deserialize)]
+struct Families {
+    engines: FamilyRules,
+}
+
+#[derive(Deserialize)]
+struct FamilyRules {
+    claude: ClaudeRules,
+    codex: CodexRules,
+}
+
+#[derive(Deserialize)]
+struct ClaudeRules {
+    aliases: BTreeMap<String, [f64; 2]>,
+}
+
+#[derive(Deserialize)]
+struct CodexRules {
+    identity: String,
+    families: BTreeMap<String, [f64; 2]>,
+}
+
+static FAMILIES: LazyLock<Families> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../src/oah/templates/engines/families.json"
+    ))
+    .expect("packaged release family rules")
+});
+static CODEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&FAMILIES.engines.codex.identity).expect("packaged Codex family pattern")
+});
+static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\Aclaude-(?<family>[a-z]{2,16})-(?<major>[0-9]{1,3})(?:-(?<minor>[0-9]{1,3}))?\z")
+        .expect("Claude family pattern")
+});
+
+pub(super) fn offline_claude() -> &'static Entry {
+    static ENTRY: LazyLock<Entry> = LazyLock::new(|| Entry {
+        models: FAMILIES
+            .engines
+            .claude
+            .aliases
+            .keys()
+            .map(|name| Model {
+                name: name.clone(),
+                listed: true,
+                efforts: Vec::new(),
+            })
+            .collect(),
+        ..Entry::default()
+    });
+    &ENTRY
+}
+
+pub(super) struct Candidate<'a> {
+    pub(super) model: &'a str,
+    pub(super) family: &'a str,
+    pub(super) generation: (u16, u16),
+    pub(super) cost: f64,
+    pub(super) tasks: Option<&'a Tasks>,
+}
+
+impl Candidate<'_> {
+    pub(super) fn coverage(&self) -> usize {
+        self.tasks.map_or(0, BTreeMap::len)
+    }
+}
+
+pub(super) fn candidate<'a>(
+    engine: Engine,
+    name: &'a str,
+    data: &'a Benchmark,
+) -> Option<Candidate<'a>> {
+    let identity = |parts: &regex::Captures<'_>| {
+        let major = parts
+            .name("major")
+            .and_then(|part| part.as_str().parse().ok())?;
+        let minor = parts
+            .name("minor")
+            .and_then(|part| part.as_str().parse().ok())
+            .unwrap_or(0);
+        Some((major, minor))
+    };
+    let rules = &FAMILIES.engines;
+    let (family, prices, generation, tasks) = match engine {
+        Engine::Claude => {
+            let prices = rules.claude.aliases.get(name)?;
+            let newest = data
+                .scores
+                .iter()
+                .filter_map(|(model, tasks)| {
+                    let parts = CLAUDE.captures(model)?;
+                    (parts.name("family")?.as_str() == name).then_some((identity(&parts)?, tasks))
+                })
+                .max_by_key(|(generation, _)| *generation);
+            let (generation, tasks) = newest.map_or(((0, 0), None), |(generation, tasks)| {
+                (generation, Some(tasks))
+            });
+            (name, prices, generation, tasks)
+        }
+        Engine::Codex => {
+            let parts = CODEX.captures(name)?;
+            if parts.get(0)?.as_str() != name {
+                return None;
+            }
+            let family = parts.name("family")?.as_str();
+            (
+                family,
+                rules.codex.families.get(family)?,
+                identity(&parts)?,
+                data.scores.get(name),
+            )
+        }
+    };
+    Some(Candidate {
+        model: name,
+        family,
+        generation,
+        cost: prices.iter().sum(),
+        tasks,
+    })
+}
+
+fn listed<'a>(
+    engine: Engine,
+    entry: &'a Entry,
+    data: &'a Benchmark,
+) -> impl Iterator<Item = Candidate<'a>> {
+    entry
+        .models
+        .iter()
+        .filter(|model| model.listed)
+        .filter_map(move |model| candidate(engine, &model.name, data))
+}
+
+pub(super) fn covers(engine: Engine, entry: &Entry, data: &Benchmark) -> bool {
+    let mut newest = BTreeMap::new();
+    for item in listed(engine, entry, data) {
+        let best = newest
+            .entry(item.family)
+            .or_insert((item.generation, item.tasks));
+        if item.generation > best.0 {
+            *best = (item.generation, item.tasks);
+        }
+    }
+    newest.values().all(|(_, tasks)| tasks.is_some())
+}
+
+pub(super) fn in_data(engine: Engine, data: &Benchmark) -> impl Iterator<Item = Candidate<'_>> {
+    let names = match engine {
+        Engine::Claude => FAMILIES.engines.claude.aliases.keys().collect::<Vec<_>>(),
+        Engine::Codex => data.scores.keys().collect(),
+    };
+    names
+        .into_iter()
+        .filter_map(move |name| candidate(engine, name, data))
+}

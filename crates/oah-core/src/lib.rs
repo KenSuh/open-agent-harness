@@ -49,6 +49,7 @@ pub mod review;
 pub mod rules;
 pub mod scope;
 pub mod skills;
+pub mod stored_models;
 pub mod tasks;
 pub mod worker_effort;
 pub mod worker_model;

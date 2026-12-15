@@ -1,19 +1,24 @@
 // doctor(v0.4.0 이식): 도구 하나의 상태 결정, 파이썬 행, 종료 코드와 JSON 출력을 고정 기대값 그대로 낸다.
-//! The v0.4.0 `doctor` functions the `doctor` conformance area pins (v0.4:src/oah/doctor.py:28-118, 159-160,
-//! 516-541), ported as given (DECISIONS F-10). 1.0's `oah doctor` reports agents; these stay the frozen oracle
-//! and share their probe steps with the agent adapters.
+//! Source CLI tool checks (1.7.13), sharing the frozen v0.4.0 rows and the agent adapters' probe steps.
+//! This report is separate from the seven agents in [`crate::app::Doctor`].
+
+mod local;
+#[cfg(test)]
+mod tests;
 
 use super::catalog::{Requirement, Tool, catalog};
 use super::detection::Status;
 use super::probe::Probe;
 use super::problem::{AgentError, exit_text, seconds};
-use super::steps::{SignInRun, VersionRun, run_sign_in, run_version, semver};
+use super::steps::{SignInRun, VersionRun, run_resolved_version, run_sign_in, semver};
 use crate::error::{Coded, hint_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Duration;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
-/// One row of v0.4.0's doctor output.
+/// One row of the source tool report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolStatus {
     pub name: String,
@@ -28,6 +33,45 @@ pub struct ToolStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownTool(pub String);
 
+/// Only a Python launcher can supply its own interpreter identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime<'a> {
+    Python {
+        version: [u64; 3],
+        executable: &'a str,
+    },
+    Native,
+}
+
+/// Check the release catalog in order. The caller supplies the project, if any, and the user's
+/// home. No project commands, installer or interactive sign-in commands are used.
+pub fn check_tools(
+    probe: &dyn Probe,
+    home: &Path,
+    project: Option<&Path>,
+    runtime: Runtime<'_>,
+    timeout: Duration,
+) -> Vec<ToolStatus> {
+    let gates = project.is_some_and(local::gates_in_use);
+    let tools = catalog();
+    let mut rows = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let row = match tool.name {
+            "python" => match runtime {
+                Runtime::Python {
+                    version,
+                    executable,
+                } => python_status(&version, executable),
+                Runtime::Native => continue,
+            },
+            "unlazy" => local::unlazy_status(&tool, probe.env(), home, project),
+            _ => check_tool(&tool, probe, timeout, gates),
+        };
+        rows.push(row);
+    }
+    rows
+}
+
 /// The status decision for one catalog tool: resolve, version run, version floor, then the sign-in status
 /// command (v0.4:src/oah/doctor.py:76-118). `gates` says whether the project uses gates.
 pub fn check_tool(tool: &Tool, probe: &dyn Probe, timeout: Duration, gates: bool) -> ToolStatus {
@@ -40,7 +84,8 @@ pub fn check_tool(tool: &Tool, probe: &dyn Probe, timeout: Duration, gates: bool
         source,
         note,
     };
-    let (program, version) = match run_version(probe, tool.name, &["--version"], timeout) {
+    let resolved = probe.resolve(tool.name);
+    let (program, version) = match run_resolved_version(probe, resolved, &["--version"], timeout) {
         VersionRun::Missing => return row(Status::Missing, None, None, purpose),
         VersionRun::UnsupportedShim { path, reason } => {
             let source = path.display().to_string();
@@ -69,7 +114,7 @@ pub fn check_tool(tool: &Tool, probe: &dyn Probe, timeout: Duration, gates: bool
     };
     let source = Some(shown(&program.source));
     if let Some(wanted) = tool.min_version
-        && semver(version.as_deref().unwrap_or("")).is_none_or(|found| found < wanted)
+        && release_version(version.as_deref().unwrap_or("")).is_none_or(|found| found < wanted)
     {
         let [major, minor, patch] = wanted;
         let note = format!("{purpose}; needs {major}.{minor}.{patch} or newer");
@@ -94,6 +139,29 @@ pub fn check_tool(tool: &Tool, probe: &dyn Probe, timeout: Duration, gates: bool
         }
         SignInRun::SignedIn => row(Status::Ok, version, source, format!("{purpose}; signed in")),
     }
+}
+
+fn release_version(text: &str) -> Option<[u64; 3]> {
+    if text.is_ascii() {
+        return semver(text);
+    }
+    // Python's \d includes every Unicode decimal set, each a contiguous run of ten digits.
+    let decimal = |c| get_general_category(c) == GeneralCategory::DecimalNumber;
+    let normalized: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii() || !decimal(c) {
+                return c;
+            }
+            let offset = (0..u32::from(c))
+                .rev()
+                .map_while(char::from_u32)
+                .take_while(|&prev| decimal(prev))
+                .count();
+            char::from(b'0' + (offset % 10) as u8)
+        })
+        .collect();
+    semver(&normalized)
 }
 
 /// The Python row: `ok` from 3.11, else `too-old` (v0.4:src/oah/doctor.py:47-51). `source` is the running
@@ -128,6 +196,10 @@ pub fn exit_code(statuses: &[ToolStatus]) -> i32 {
 /// v0.4.0's `doctor --json` document for `statuses` without notices: each row with its install texts and page
 /// for `platform` (v0.4:src/oah/doctor.py:516-541).
 pub fn render_json(statuses: &[ToolStatus], platform: &str) -> Result<String, UnknownTool> {
+    Ok(format!("{:#}", json_report(statuses, platform)?))
+}
+
+pub(crate) fn json_report(statuses: &[ToolStatus], platform: &str) -> Result<Value, UnknownTool> {
     let tools = catalog();
     let mut rows = Vec::with_capacity(statuses.len());
     for status in statuses {
@@ -141,15 +213,14 @@ pub fn render_json(statuses: &[ToolStatus], platform: &str) -> Result<String, Un
         row["url"] = Value::from(guide.url);
         rows.push(row);
     }
-    let payload = json!({
+    Ok(json!({
         "ok": exit_code(statuses) == 0,
         "platform": platform,
         "tools": rows,
         "mcp_notices": [],
         "model_notices": [],
         "model_choices": [],
-    });
-    Ok(format!("{payload:#}"))
+    }))
 }
 
 fn requirement(tool: &Tool, gates: bool) -> (Requirement, String) {
