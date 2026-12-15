@@ -96,7 +96,7 @@ fn implemented_actions_and_help_bypass_source_compat() {
     let hygiene = f.cli(&["wiki", "hygiene"]);
     assert!(hygiene.status.success(), "{}", text(&hygiene.stderr));
     assert!(state.join("hygiene.json").is_file());
-    for action in ["new", "log", "maintain", "rollover", "recover"] {
+    for action in ["new", "maintain"] {
         let result = f.cli(&["wiki", action]);
         assert_eq!(result.status.code(), Some(69), "{action}");
         assert!(
@@ -104,6 +104,50 @@ fn implemented_actions_and_help_bypass_source_compat() {
             "{action}"
         );
     }
+}
+
+#[test]
+fn log_rollover_and_recovery_dispatch_without_python() {
+    let f = Fixture::new();
+    let log = "docs/wiki/log.md";
+    let original =
+        "# Log\r\n\r\n<!-- OAH:LOG_INSERT_BELOW -->\r\n\r\n## 2020-01-01 Older\r\n\r\nBody\r\n";
+    f.write(log, original);
+    f.write(
+        ".oah/config.toml",
+        "[wiki]\nrollover_trigger_bytes=1\nrollover_target_bytes=30\n",
+    );
+    let result = f.cli(&[
+        "wiki",
+        "log",
+        "Newest",
+        "--date",
+        "2020-W02-1",
+        "--body",
+        "A\nB",
+    ]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("OAH_WIKI_LOGGED 2020-01-06 Newest"));
+    let updated = fs::read(f.root.join(log)).unwrap();
+    assert!(
+        text(&updated).contains("## 2020-01-06 Newest\r\n\r\nA\r\nB\r\n\r\n## 2020-01-01 Older")
+    );
+
+    let planned = f.cli(&["wiki", "rollover"]);
+    assert!(planned.status.success(), "{}", text(&planned.stderr));
+    assert!(
+        text(&planned.stdout)
+            .contains("OAH_WIKI_ROLLOVER_PLAN archive=log_archive_01.md moved=1 kept=1")
+    );
+    let refused = f.cli(&["wiki", "rollover", "--apply"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("OAH_WIKI_LEASE_REQUIRED"));
+    let recovered = f.cli(&["wiki", "recover", "--resolved"]);
+    assert!(recovered.status.success(), "{}", text(&recovered.stderr));
+    assert!(text(&recovered.stdout).contains("OAH_WIKI_RECOVER_NOTHING"));
+    assert_eq!(fs::read(f.root.join(log)).unwrap(), updated);
+    assert!(!f.root.join("docs/wiki/log_archive_01.md").exists());
+    assert_eq!(fs::read_dir(f.state.join("wiki")).unwrap().count(), 1);
 }
 
 #[test]

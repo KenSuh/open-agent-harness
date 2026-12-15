@@ -1,4 +1,5 @@
 import argparse
+import base64
 import concurrent.futures
 import io
 import json
@@ -209,20 +210,230 @@ def replay(folder, source_repo, native):
     try:
         assert held.stdout is not None
         assert held.stdout.readline().strip() == b"locked"
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            expected = pool.submit(run, [*reference, "wiki", "hygiene"], repo, reference_env)
-            actual = pool.submit(run, [native, "wiki", "hygiene"], repo, env)
-            assert expected.result() == actual.result(), (expected.result(), actual.result())
-        assert actual.result()[0] == 1 and b"OAH_WIKI_BUSY" in actual.result()[2]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            pairs = [(pool.submit(run, [*reference, "wiki", *args], repo, reference_env),
+                      pool.submit(run, [native, "wiki", *args], repo, env))
+                     for args in (["hygiene"], ["log", "title"], ["rollover", "--apply"], ["recover", "--resolved"])]
+            for expected, actual in pairs:
+                assert expected.result() == actual.result(), (expected.result(), actual.result())
+                assert actual.result()[0] == 1 and b"OAH_WIKI_BUSY" in actual.result()[2]
         cases.append("Python and native use the same lock and refusal")
     finally:
         held.communicate(timeout=10)
     assert held.returncode == 0
     assert before == inventory(state)
 
+    cases.extend(replay_log(folder, git, native, reference, env, reference_env))
     print(f"v1.7.14 {RELEASE}: {len(cases)} exact CLI comparisons")
     for case in cases:
         print(f"PASS {case}")
+
+
+def replay_log(folder, git, native, reference, base_env, base_reference_env):
+    repo = folder / "log worktree"
+    repo.mkdir()
+    wiki = repo / "docs/wiki"
+    state = repo / ".git/oah"
+    env = dict(base_env, OAH_STATE_DIR="", TZ="UTC", OPEN_AGENT_HARNESS_PYTHON="invalid-python")
+    reference_env = dict(base_reference_env, OAH_STATE_DIR="", TZ="UTC")
+    checked([git, "init", "-q"], repo, env)
+    checked([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture"], repo, env)
+    cases = []
+
+    def restore(root, prior):
+        for path in inventory(root).keys() - prior.keys():
+            (root / path).unlink()
+        for path, content in prior.items():
+            if not (root / path).is_file() or (root / path).read_bytes() != content:
+                write(root, path, content)
+
+    def normalize(value):
+        value = re.sub(rb"rollover-journal-\d{8}T\d{6}\.\d{6}Z\.json", b"rollover-journal-TIME.json", value)
+        return re.sub(STAMP.pattern.encode(), b"TIME", value)
+
+    def normalized_state(entries):
+        return {normalize(str(path).encode()): normalize(content) if path.name == "recovery-resolutions.jsonl" else content
+                for path, content in entries.items()}
+
+    def compare(name, args, code, *, cwd=repo, affected=None, changes=(), state_changes=()):
+        affected = affected or cwd
+        old_wiki, old_state = inventory(affected), inventory(state)
+        expected = run([*reference, "wiki", *args], cwd, reference_env)
+        expected_wiki, expected_state = inventory(affected), inventory(state)
+        restore(affected, old_wiki)
+        restore(state, old_state)
+        actual = run([native, "wiki", *args], cwd, env)
+        assert (expected[0], *map(normalize, expected[1:])) == (actual[0], *map(normalize, actual[1:])), (name, expected, actual)
+        assert actual[0] == code, (name, actual)
+        assert expected_wiki == inventory(affected), name
+        native_state = inventory(state)
+        assert normalized_state(expected_state) == normalized_state(native_state), (name, expected_state.keys(), native_state.keys())
+        changed = {path for path in old_wiki.keys() | expected_wiki.keys() if old_wiki.get(path) != expected_wiki.get(path)}
+        assert changed == {Path(path) for path in changes}, (name, changed)
+        changed = {path for path in old_state.keys() | expected_state.keys() if old_state.get(path) != expected_state.get(path)}
+        assert all(path == Path("wiki/.lock") or any(str(path.as_posix()).startswith(prefix) for prefix in state_changes)
+                   for path in changed), (name, changed)
+        cases.append(name)
+        return actual[1]
+
+    marker = b"<!-- OAH:LOG_INSERT_BELOW -->"
+    header = b"# Log\r\n\r\n" + marker + b"\r\n\r\n"
+    newest = b"## 2026-09-08 Retain\r\n\r\n~~~md\r\n## 2020-01-01 literal heading\r\n~~~\r\n\r\n"
+    middle = b"## 2026-06-05 Move first\r\n\r\nmixed LF stays\n\r\n"
+    oldest = b"## 2026-01-02 Move second\r\n\r\nlast line without a newline"
+    original = header + newest + middle + oldest
+    archive_older = b"# Prior\r\n\r\n" + marker + b"\r\n## 2019-01-01 Frozen\r\n"
+    journal_path = state / "wiki/rollover-journal.json"
+    log_path = wiki / "log.md"
+    archive_path = wiki / "log_archive_01.md"
+    config = '.oah/config.toml'
+    log_rel = 'docs/wiki/log.md'
+
+    def settings(trigger=1, target=len(newest), *, cwd=repo):
+        write(cwd, config, f"[wiki]\nrollover_trigger_bytes={trigger}\nrollover_target_bytes={target}\n")
+
+    def lease(scope, *, cwd=repo):
+        checked([*reference, "start", "--task", "rollover-fixture", "--agent", "codex", "--scope", scope], cwd, reference_env)
+
+    def release(*, cwd=repo):
+        checked([*reference, "release", "--task", "rollover-fixture", "--agent", "codex", "--reason", "fixture reset"], cwd, reference_env)
+
+    for action in ("log", "rollover", "recover"):
+        compare(f"{action} help", [action, "--help"], 0)
+    for name, args in [
+        ("log missing title", ["log"]), ("log bad day", ["log", "title", "--date=2025-02-29"]),
+        ("log missing body argument", ["log", "title", "--body", "--date=2026-01-01"]),
+        ("log unknown arguments", ["log", "title", "--missing"]),
+        ("rollover does not accept flag values", ["rollover", "--apply=true"]),
+        ("recover does not accept a positional", ["recover", "unexpected"]),
+    ]:
+        compare(name, args, 2)
+    assert not state.exists()
+    compare("recover without wiki or journal", ["recover"], 0)
+    compare("log missing wiki", ["log", "title"], 69)
+    wiki.mkdir(parents=True)
+    compare("rollover missing log", ["rollover"], 69)
+    write(wiki, "log.md", marker)
+    compare("log missing terminal newline and ISO week date", ["log", "  Unicode café  ", "--d=2026-W02", "--bo=alpha\r\nbeta\rgamma"], 0,
+            changes=[log_rel])
+    for name, data in [
+        ("invalid UTF-8", header + b"\xff"), ("invalid first date", header + b"## 2025-02-29 Invalid\r\n"),
+        ("duplicated marker", header + marker), ("open fence", header + newest + b"``` incomplete\r\n"),
+        ("misplaced archive index", header + b"<!-- OAH:ARCHIVE_INDEX:BEGIN -->\r\n"),
+    ]:
+        write(wiki, "log.md", data)
+        compare(f"log refuses {name}", ["log", "New", "--date=2026-01-01"], 1)
+        compare(f"plan refuses {name}", ["rollover"], 1)
+    write(wiki, "log.md", original)
+    compare("log refuses a multiline title", ["log", "one\ntwo"], 1)
+    compare("log refuses a second entry in its body", ["log", "one", "--body=## 2026-01-01 two"], 1)
+    compare("log inserts with original CRLF and entry bytes", ["log", "--date=20260910", "First", "--body=one\ntwo"], 0, changes=[log_rel])
+    assert log_path.read_bytes().endswith(newest + middle + oldest)
+    write(wiki, "log.md", original)
+    settings(len(original))
+    assert b"not over" in compare("trigger equality is a no-op even with --apply", ["rollover", "--apply"], 0)
+    settings(len(original) - 1, len(newest + middle + oldest))
+    assert b"excess is headers" in compare("entry target equality is a no-op", ["rollover"], 0)
+    settings(target=1)
+    write(wiki, "log.md", header + newest)
+    assert b"the only entry" in compare("a single oversized newest entry survives", ["rollover", "--apply"], 0)
+    settings()
+    write(wiki, "log.md", original)
+    write(wiki, "log_archive_00.md", marker)
+    compare("invalid archive numbering", ["rollover"], 1)
+    (wiki / "log_archive_00.md").unlink()
+    write(wiki, "log_archive_99.md", archive_older)
+    write(wiki, "log_archive_099.md", archive_older)
+    compare("duplicate archive numbers including zero padding", ["rollover"], 1)
+    (wiki / "log_archive_099.md").unlink()
+    assert b"archive=log_archive_100.md moved=2 kept=1" in compare("dry run preserves bytes and plans archive 100", ["rollover"], 0)
+    compare("manual apply needs a lease", ["rollover", "--apply"], 1)
+    lease("docs/wiki/log.md")
+    compare("a log-only lease cannot cover the archive", ["rollover", "--apply"], 1)
+    release()
+
+    lease("docs/wiki")
+    stored_leases = state / "leases.json"
+    healthy = stored_leases.read_bytes()
+    expired = re.sub(rb'("expires_at"\s*:\s*")[^"]+', rb"\g<1>2000-01-01T00:00:00+00:00", healthy)
+    assert expired != healthy
+    stored_leases.write_bytes(expired)
+    compare("an expired covering lease cannot publish", ["rollover", "--apply"], 1)
+    stored_leases.write_bytes(healthy)
+
+    linked = folder / "linked log worktree"
+    checked([git, "worktree", "add", "--detach", "-q", str(linked)], repo, env)
+    settings(cwd=linked)
+    write(linked, log_rel, original)
+    compare("linked worktree shares state but cannot use the main lease", ["rollover", "--apply"], 1, cwd=linked)
+    assert b"archive=log_archive_100.md" in compare("covered manual apply publishes log and archive", ["rollover", "--app"], 0,
+                                                   changes=[log_rel, "docs/wiki/log_archive_100.md"])
+    assert (wiki / "log_archive_100.md").read_bytes().endswith(middle + oldest)
+    assert (wiki / "log_archive_99.md").read_bytes() == archive_older
+    assert b"| [[log_archive_100]] | 2 | 2026-06-05 | 2026-01-02 |\r\n| [[log_archive_99]]" in log_path.read_bytes()
+    assert not journal_path.exists()
+    release()
+    (wiki / "log_archive_100.md").unlink()
+    (wiki / "log_archive_99.md").unlink()
+
+    crash = ("import datetime, os, pathlib, sys; from oah.wiki.store import Wiki; "
+             "from oah.wiki_cli import _settings; from oah.paths import repo_info, state_dir; "
+             "repo = repo_info(pathlib.Path.cwd()); w = Wiki(repo.root, _settings(repo.root), state_dir(repo, os.environ)); "
+             "(w.recover if sys.argv[1] == 'recover' else "
+             "lambda **kw: w.rollover(today=datetime.date(2026, 9, 10), **kw))"
+             "(fault=lambda step: sys.exit(0) if step == sys.argv[2] else None)")
+
+    def interrupted(point, *, cwd=repo):
+        assert not journal_path.exists()
+        write(cwd, log_rel, original)
+        (cwd / "docs/wiki/log_archive_01.md").unlink(missing_ok=True)
+        checked([sys.executable, "-B", "-c", crash, "rollover", point], cwd, reference_env)
+        return json.loads(journal_path.read_bytes())
+
+    journal_changes = ["wiki/rollover-journal.json"]
+    for point in ("journal-written", "validated", "archive-published", "phase-recorded", "log-replaced"):
+        fields = interrupted(point)
+        compare(f"pending journal at {point} blocks dry run", ["rollover"], 69)
+        changes = ([] if point == "log-replaced" else [log_rel]) + (["docs/wiki/log_archive_01.md"] if point in ("journal-written", "validated") else [])
+        compare(f"replay rollover interrupted at {point}", ["recover"], 0, changes=changes, state_changes=journal_changes)
+        assert log_path.read_bytes() == base64.b64decode(fields["replacement_log"])
+        assert archive_path.read_bytes() == base64.b64decode(fields["archive_bytes"])
+        compare(f"retry after {point} has no journal", ["recover"], 0)
+
+    fields = interrupted("archive-published", cwd=linked)
+    compare("recover linked-worktree journal from its owner", ["recover"], 0, cwd=linked, changes=[log_rel], state_changes=journal_changes)
+    assert (linked / log_rel).read_bytes() == base64.b64decode(fields["replacement_log"])
+    fields = interrupted("archive-published", cwd=linked)
+    main_before = inventory(repo)
+    compare("recover shared journal from the main worktree", ["recover"], 0, affected=linked, changes=[log_rel], state_changes=journal_changes)
+    assert inventory(repo) == main_before and (linked / log_rel).read_bytes() == base64.b64decode(fields["replacement_log"])
+    interrupted("journal-written")
+    checked([sys.executable, "-B", "-c", crash, "recover", "archive-published"], repo, reference_env)
+    compare("replay a previously interrupted recovery", ["recover"], 0, changes=[log_rel], state_changes=journal_changes)
+
+    fields = interrupted("archive-published")
+    write(wiki, "log.md", original + b"\r\nEdited by hand\r\n")
+    compare("ordinary recover preserves unexpected live bytes", ["recover"], 69)
+    write(wiki, "log.md", original.replace(b"\r\n", b"\n"))
+    compare("resolved refuses duplicate entries across LF and CRLF", ["recover", "--resolved"], 69)
+    write(wiki, "log.md", b"unparsable")
+    compare("resolved refuses an invalid reconciled log", ["recover", "--resolved"], 69)
+    write(wiki, "log.md", base64.b64decode(fields["replacement_log"]))
+    write(wiki, archive_path.name, base64.b64decode(fields["archive_bytes"]).replace(oldest, b""))
+    journal_raw = journal_path.read_bytes()
+    result = compare("resolved keeps exact journal bytes and reports a dropped entry", ["recover", "--res"], 0,
+                     state_changes=[*journal_changes, "wiki/resolved-records/", "wiki/recovery-resolutions.jsonl"])
+    assert b"OAH_WIKI_RECOVERY_DROPPED 1" in result and b"Move second" in result, result
+    [kept] = (state / "wiki/resolved-records").glob("*.json")
+    assert kept.read_bytes() == journal_raw
+    assert json.loads((state / "wiki/recovery-resolutions.jsonl").read_bytes())["files"].keys() == {"log.md", archive_path.name}
+    compare("resolved is idempotent after dropping the journal", ["recover", "--resolved"], 0)
+    write(journal_path.parent, journal_path.name, b"{\"version\":1}")
+    compare("invalid journal schema is kept", ["recover"], 69)
+    write(journal_path.parent, journal_path.name, b"{not json")
+    compare("invalid JSON is kept", ["recover"], 69)
+    return cases
 
 
 if __name__ == "__main__":

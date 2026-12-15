@@ -1,8 +1,14 @@
 mod lint;
+mod log;
 pub(crate) mod markdown;
 pub(crate) mod notes;
+mod recovery;
+mod rollover;
 
 pub use lint::{Kind, Problem, Report};
+pub(crate) use log::parse_log;
+pub use log::{LogDate, LogEntry, parse_date};
+pub use rollover::RolloverResult;
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -11,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use num_bigint::BigInt;
+use num_bigint::{BigInt, BigUint};
 use num_traits::ToPrimitive;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -25,6 +31,7 @@ use crate::paths::{self, Env};
 use crate::proc::{self, Output};
 
 const LOCK: &str = ".lock";
+const JOURNAL: &str = "rollover-journal.json";
 const CANDIDATES: &str = "index-candidates.json";
 const BASELINE: &str = "hygiene.json";
 
@@ -38,6 +45,14 @@ pub struct WikiError {
 impl WikiError {
     pub fn exit_code(&self) -> u8 {
         self.exit
+    }
+
+    fn refused(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            exit: 1,
+        }
     }
 
     fn environment(code: &'static str, message: impl Into<String>) -> Self {
@@ -83,6 +98,10 @@ struct LintConfig {
     link_roots: Vec<String>,
     index_line_limit: u64,
     stale_days: u64,
+    #[serde(skip)]
+    rollover_trigger_bytes: BigUint,
+    #[serde(skip)]
+    rollover_target_bytes: BigUint,
 }
 
 impl LintConfig {
@@ -177,11 +196,17 @@ impl LintConfig {
                 ),
             ));
         }
+        let rollover_size = |key| match field(key) {
+            Value::WideInteger(value) => value.get().to_biguint().unwrap(),
+            value => BigUint::from(value.as_integer().unwrap() as u64),
+        };
         Ok(Self {
             dir: dir.to_owned(),
             link_roots,
             index_line_limit,
             stale_days,
+            rollover_trigger_bytes: rollover_size("rollover_trigger_bytes"),
+            rollover_target_bytes: rollover_size("rollover_target_bytes"),
         })
     }
 }
@@ -328,6 +353,10 @@ impl Wiki {
     }
 
     pub(crate) fn session(&self) -> Result<WikiSession<'_>, WikiError> {
+        self.open_session(false)
+    }
+
+    fn open_session(&self, recovering: bool) -> Result<WikiSession<'_>, WikiError> {
         let requested = self.env.cwd().join(&self.state);
         let lock = self.state.join(LOCK);
         let state =
@@ -350,8 +379,8 @@ impl Wiki {
                 WikiError::storage(&lock, crate::Coded::message(&error))
             }
         })?;
-        let journal = self.state.join("rollover-journal.json");
-        if let Some(bytes) = read_state(&state.join("rollover-journal.json"), &journal)? {
+        let journal = self.state.join(JOURNAL);
+        if !recovering && let Some(bytes) = read_state(&state.join(JOURNAL), &journal)? {
             let data = serde_json::from_slice::<Json>(&bytes).ok();
             let reason = match data.as_ref().and_then(Json::as_object) {
                 Some(data) => {
@@ -372,7 +401,7 @@ impl Wiki {
                 ),
             ));
         }
-        if !self.dir.is_dir() {
+        if !recovering && !self.dir.is_dir() {
             return Err(WikiError::environment(
                 "OAH_WIKI_MISSING",
                 format!(
@@ -401,6 +430,12 @@ struct Summaries {
 }
 
 impl WikiSession<'_> {
+    fn verify_lock(&self) -> Result<(), WikiError> {
+        self.guard
+            .verify_named(&self.state, OsStr::new(LOCK))
+            .map_err(|error| WikiError::storage(&self.wiki.state.join(LOCK), error))
+    }
+
     pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
         for name in ["log.md", "index.md"] {
             let path = self.wiki.dir.join(name);

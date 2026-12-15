@@ -121,6 +121,10 @@ impl Fence {
 pub(crate) struct FenceTracker(Option<Fence>);
 
 impl FenceTracker {
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub fn feed(&mut self, line: &str) -> bool {
         let line = expand_tabs(strip_eol(line));
         if let Some(fence) = self.0 {

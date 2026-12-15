@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
-use oah_core::wiki::Wiki;
+use oah_core::wiki::{Wiki, WikiError, parse_date};
 
 const ACTIONS: [&str; 7] = [
     "new", "log", "lint", "rollover", "recover", "hygiene", "maintain",
@@ -13,6 +13,27 @@ const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const WIKI_USAGE: &str = "usage: oah wiki [-h] <wiki command> ...";
 const LINT_USAGE: &str = "usage: oah wiki lint [-h] [--index] [--json]";
 const HYGIENE_USAGE: &str = "usage: oah wiki hygiene [-h]";
+const LOG_USAGE: &str = "usage: oah wiki log [-h] [--body BODY] [--date DATE] title";
+const ROLLOVER_USAGE: &str = "usage: oah wiki rollover [-h] [--apply]";
+const RECOVER_USAGE: &str = "usage: oah wiki recover [-h] [--resolved]";
+const LOG_HELP: &str = "
+positional arguments:
+  title
+
+options:
+  -h, --help   show this help message and exit
+  --body BODY  the entry text below the heading
+  --date DATE  YYYY-MM-DD (default: today)";
+const ROLLOVER_HELP: &str = "
+options:
+  -h, --help  show this help message and exit
+  --apply     write the plan; needs a lease whose scope covers log.md and the
+              new archive";
+const RECOVER_HELP: &str = "
+options:
+  -h, --help  show this help message and exit
+  --resolved  after fixing a recovery conflict by hand: check that the log and
+              archives parse and no entry appears twice, then drop the journal";
 const WIKI_HELP: &str = "
 positional arguments:
   <wiki command>
@@ -54,6 +75,9 @@ pub fn command() -> clap::Command {
         .subcommand_required(true)
         .subcommand(clap::Command::new("lint"))
         .subcommand(clap::Command::new("hygiene"))
+        .subcommand(clap::Command::new("log"))
+        .subcommand(clap::Command::new("rollover"))
+        .subcommand(clap::Command::new("recover"))
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -89,6 +113,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return match arg.as_ref() {
             "lint" => Some(run_action(true, &args[index + 1..], unknown)),
             "hygiene" => Some(run_action(false, &args[index + 1..], unknown)),
+            "log" | "rollover" | "recover" => {
+                Some(run_log_action(arg, &args[index + 1..], unknown))
+            }
             action if ACTIONS.contains(&action) => None,
             action => Some(usage(
                 WIKI_USAGE,
@@ -106,6 +133,138 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         "wiki",
         "the following arguments are required: <wiki command>",
     ))
+}
+
+fn run_log_action<'a>(
+    action: &str,
+    args: &'a [std::borrow::Cow<'_, str>],
+    mut unknown: Vec<&'a str>,
+) -> ExitCode {
+    let (usage_line, help_body, options): (_, _, &[_]) = match action {
+        "log" => (LOG_USAGE, LOG_HELP, &["--body", "--date"]),
+        "rollover" => (ROLLOVER_USAGE, ROLLOVER_HELP, &["--apply"]),
+        "recover" => (RECOVER_USAGE, RECOVER_HELP, &["--resolved"]),
+        _ => unreachable!(),
+    };
+    let command = format!("wiki {action}");
+    let mut title = None;
+    let mut body = "";
+    let mut date = None;
+    let mut flag = false;
+    let mut terminated = false;
+    let mut args = args.iter().map(|arg| arg.as_ref()).peekable();
+    while let Some(arg) = args.next() {
+        if !terminated {
+            match option(arg, false) {
+                OptionArg::Help => return help(usage_line, help_body),
+                OptionArg::Invalid(message) => return usage(usage_line, &command, &message),
+                _ => {}
+            }
+            if arg == "--" {
+                terminated = true;
+                if action != "log" || title.is_some() {
+                    unknown.push(arg);
+                }
+                continue;
+            }
+            let (name, inline) = arg
+                .split_once('=')
+                .map_or((arg, None), |(name, value)| (name, Some(value)));
+            let selected = options
+                .iter()
+                .copied()
+                .find(|option| name.starts_with("--") && option.starts_with(name));
+            match selected {
+                Some(option @ ("--body" | "--date")) => {
+                    let value = inline.or_else(|| {
+                        let next = *args.peek()?;
+                        (!log_option(next)).then(|| args.next().unwrap())
+                    });
+                    let Some(value) = value else {
+                        return usage(
+                            usage_line,
+                            &command,
+                            &format!("argument {option}: expected one argument"),
+                        );
+                    };
+                    if option == "--body" {
+                        body = value;
+                    } else {
+                        date = parse_date(value);
+                        if date.is_none() {
+                            return usage(
+                                usage_line,
+                                &command,
+                                &format!(
+                                    "argument --date: {} is not a YYYY-MM-DD date",
+                                    python_repr(value)
+                                ),
+                            );
+                        }
+                    }
+                    continue;
+                }
+                Some(option) => {
+                    if let Some(value) = inline {
+                        return usage(
+                            usage_line,
+                            &command,
+                            &format!(
+                                "argument {option}: ignored explicit argument {}",
+                                python_repr(value)
+                            ),
+                        );
+                    }
+                    flag = true;
+                    continue;
+                }
+                None => {}
+            }
+        }
+        if action == "log" && title.is_none() && (terminated || !log_option(arg)) {
+            title = Some(arg);
+        } else {
+            unknown.push(arg);
+        }
+    }
+    if action == "log" && title.is_none() {
+        return usage(
+            usage_line,
+            &command,
+            "the following arguments are required: title",
+        );
+    }
+    if !unknown.is_empty() {
+        return usage(
+            ROOT_USAGE,
+            "",
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
+    }
+    with_wiki(|wiki| {
+        let line = match action {
+            "log" => {
+                let entry = wiki.log(title.unwrap(), body, date)?;
+                format!("OAH_WIKI_LOGGED {} {}", entry.date, entry.title)
+            }
+            "rollover" => wiki.rollover(flag)?.line,
+            "recover" => wiki.recover(flag)?,
+            _ => unreachable!(),
+        };
+        emit(io::stdout(), format_args!("{line}\n"));
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+fn log_option(arg: &str) -> bool {
+    let Some(rest) = arg.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+        return false;
+    };
+    let digit = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    !(digit(rest)
+        || rest
+            .split_once('.')
+            .is_some_and(|(whole, fraction)| (whole.is_empty() || digit(whole)) && digit(fraction)))
 }
 
 enum OptionArg {
@@ -218,14 +377,7 @@ fn run_action<'a>(
             &format!("unrecognized arguments: {}", unknown.join(" ")),
         );
     }
-    let env = match Env::from_process() {
-        Ok(env) => env,
-        Err(error) => {
-            emit(io::stderr(), format_args!("{error}\n"));
-            return ExitCode::from(super::ENVIRONMENT);
-        }
-    };
-    let result = Wiki::open(&env).and_then(|wiki| {
+    with_wiki(|wiki| {
         if !lint {
             emit(io::stdout(), format_args!("{}\n", wiki.hygiene()?));
             return Ok(ExitCode::SUCCESS);
@@ -264,7 +416,18 @@ fn run_action<'a>(
             }
         }
         Ok(ExitCode::from(u8::from(!report.problems.is_empty())))
-    });
+    })
+}
+
+fn with_wiki(run: impl FnOnce(Wiki) -> Result<ExitCode, WikiError>) -> ExitCode {
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => {
+            emit(io::stderr(), format_args!("{error}\n"));
+            return ExitCode::from(super::ENVIRONMENT);
+        }
+    };
+    let result = Wiki::open(&env).and_then(run);
     match result {
         Ok(status) => status,
         Err(error) => {
