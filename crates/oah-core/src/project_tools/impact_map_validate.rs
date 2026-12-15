@@ -271,18 +271,18 @@ fn integer_numbers(value: &Value) -> bool {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct StatusSummary<'a> {
-    commit: &'a str,
-    updated_at: Option<&'a str>,
-    files: Option<usize>,
+    pub(super) commit: &'a str,
+    pub(super) updated_at: Option<&'a str>,
+    pub(super) files: Option<usize>,
     manifest: &'a str,
     tool: &'a str,
     result: &'a str,
-    dirty: usize,
-    untracked: usize,
-    includes_uncommitted: bool,
+    pub(super) dirty: usize,
+    pub(super) untracked: usize,
+    pub(super) includes_uncommitted: bool,
     excluded_paths: Vec<&'a str>,
-    excluded_total: usize,
-    sql_unparsed: usize,
+    pub(super) excluded_total: usize,
+    pub(super) sql_unparsed: usize,
     warnings: Vec<String>,
 }
 

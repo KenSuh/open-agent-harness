@@ -238,17 +238,24 @@ impl State {
     }
 
     pub(super) fn read(&self, worktree_digest: &str) -> Result<Acquired, Error> {
+        self.read_with_size(worktree_digest).map(|(saved, _)| saved)
+    }
+
+    pub(super) fn read_with_size(&self, worktree_digest: &str) -> Result<(Acquired, bool), Error> {
         let name = format!("{}.json", &worktree_digest[..16]);
-        let observation = match &self.folder {
+        let (observation, oversized) = match &self.folder {
             Some(state) => read_store(state, &name)?,
-            None => Observation::Missing,
+            None => (Observation::Missing, false),
         };
-        Ok(Acquired {
-            path: self.path.join("impact").join("maps").join(name),
-            source: self.source,
-            worktree_digest: worktree_digest.to_owned(),
-            observation,
-        })
+        Ok((
+            Acquired {
+                path: self.path.join("impact").join("maps").join(name),
+                source: self.source,
+                worktree_digest: worktree_digest.to_owned(),
+                observation,
+            },
+            oversized,
+        ))
     }
 }
 
@@ -327,7 +334,7 @@ fn pointer_text(content: Result<Content, PublishError>) -> Result<String, Error>
     Ok(text.to_owned())
 }
 
-fn read_store(state: &Folder, name: &str) -> Result<Observation, Error> {
+fn read_store(state: &Folder, name: &str) -> Result<(Observation, bool), Error> {
     let result = if let Some(impact) = child(state, "impact")? {
         let maps = child(&impact, "maps")?;
         let entry = maps
@@ -337,14 +344,15 @@ fn read_store(state: &Folder, name: &str) -> Result<Observation, Error> {
         regular_entry(&impact, ".lock")?;
         let result = match (maps.as_ref(), entry) {
             (Some(maps), Some(true)) => match maps.read(name, MAP_LIMIT as u64) {
-                Ok(Content::Bytes(bytes)) => Observation::Bytes(bytes),
+                Ok(Content::Bytes(bytes)) => (Observation::Bytes(bytes), false),
                 Err(PublishError::Io(err)) if err.kind() == ErrorKind::NotFound => {
-                    Observation::Missing
+                    (Observation::Missing, false)
                 }
-                Ok(Content::TooLarge) | Err(PublishError::Io(_)) => Observation::Unreadable,
+                Ok(Content::TooLarge) => (Observation::Unreadable, true),
+                Err(PublishError::Io(_)) => (Observation::Unreadable, false),
                 Err(err) => return Err(store_error(err)),
             },
-            _ => Observation::Missing,
+            _ => (Observation::Missing, false),
         };
         if let Some(maps) = maps {
             maps.check().map_err(store_error)?;
@@ -352,7 +360,7 @@ fn read_store(state: &Folder, name: &str) -> Result<Observation, Error> {
         impact.check().map_err(store_error)?;
         result
     } else {
-        Observation::Missing
+        (Observation::Missing, false)
     };
     state.check().map_err(store_error)?;
     Ok(result)

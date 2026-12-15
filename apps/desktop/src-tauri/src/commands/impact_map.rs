@@ -32,7 +32,7 @@ pub fn start_impact_map(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 app::run_task(&session, handle, |ctx| {
-                    app::run_impact_map(ctx, req, bundled::project_tools_source())
+                    app::run_impact_map(ctx, req, bundled::project_tools_source)
                 });
             });
             Ok(id)

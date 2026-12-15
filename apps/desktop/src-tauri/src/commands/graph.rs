@@ -204,7 +204,7 @@ pub async fn graph_read<R: tauri::Runtime>(
     let result = read(&window, move |ctx| match kind {
         Kind::Wiki => graph::project_wiki_graph(ctx, &project),
         Kind::Database => {
-            graph::project_database_graph(ctx, &project, bundled::project_tools_source())
+            graph::project_database_graph(ctx, &project, bundled::project_tools_source)
         }
     })
     .await;

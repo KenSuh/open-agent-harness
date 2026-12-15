@@ -33,6 +33,7 @@ mod extensions;
 pub(super) use extensions::is_relative_note;
 pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 
+#[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
 use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};
 use crate::app::Ctx;
 use crate::error::Coded;
@@ -291,6 +292,21 @@ pub struct SidecarRefusal {
 }
 
 impl SidecarRefusal {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn native_impact(code: &'static str) -> Self {
+        let message = match code {
+            "OAH_CONFIG_INVALID" => "Check the project's Impact Map settings.",
+            "OAH_IMPACT_GIT_OUTPUT" => "Git returned unsupported Impact Map inputs.",
+            "OAH_IMPACT_INPUT_LIMIT" => "The selected worktree exceeds the Impact Map read limits.",
+            "OAH_IMPACT_SNAPSHOT_CHANGED" => "Retry when the worktree is stable.",
+            "OAH_IMPACT_UNSAFE_INPUT" => {
+                "The selected worktree uses unsupported Impact Map inputs."
+            }
+            _ => return Self::database_graph(code),
+        };
+        Self { code, message }
+    }
+
     fn database_graph(code: &str) -> Self {
         const REFUSALS: &[(&str, &str)] = &[
             (
@@ -573,6 +589,7 @@ impl ProjectTools {
         Ok(ImpactQueryReply { reply, query })
     }
 
+    #[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
     pub(crate) fn database_graph(
         &self,
         ctx: &Ctx<'_>,
