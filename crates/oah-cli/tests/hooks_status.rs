@@ -117,15 +117,9 @@ fn hooks_status_classifies_local_shared_and_git_hooks_without_writes() {
         b"foreign custom hook\n"
     );
 
-    for args in [
-        &["hooks", "install", "--help"][..],
-        &["hooks", "uninstall", "--help"],
-        &["hook", "pre-commit", "--help"],
-    ] {
-        let out = fixture.run(repo, args);
-        assert_eq!(out.status.code(), Some(69));
-        assert!(text(&out.stderr).starts_with("OAH_SOURCE_PYTHON_INVALID:"));
-    }
+    let unavailable_runtime = fixture.run(repo, &["hook", "pre-commit", "--help"]);
+    assert_eq!(unavailable_runtime.status.code(), Some(69));
+    assert!(text(&unavailable_runtime.stderr).starts_with("OAH_SOURCE_PYTHON_INVALID:"));
 
     let hook_help = fixture.run(repo, &["hook", "--help"]);
     assert!(hook_help.status.success(), "{hook_help:?}");
@@ -164,6 +158,16 @@ fn hooks_status_refuses_malformed_settings_and_help_is_registered() {
             &["hooks", "status", "--help"][..],
             &["help", "hooks", "status"][..],
             "usage: oah hooks status [-h] [--shared]",
+        ),
+        (
+            &["hooks", "install", "--help"][..],
+            &["help", "hooks", "install"][..],
+            "usage: oah hooks install [-h] [--dry-run] [--shared] [--force] kind [kind ...]",
+        ),
+        (
+            &["hooks", "uninstall", "--help"][..],
+            &["help", "hooks", "uninstall"][..],
+            "usage: oah hooks uninstall [-h] [--dry-run] [--shared] kind [kind ...]",
         ),
     ] {
         let help = fixture.run(repo, direct);

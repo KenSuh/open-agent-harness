@@ -1,4 +1,3 @@
-use super::WORKFLOW_PATH;
 use std::{collections::HashMap, fmt::Write, ops::Range};
 
 const CONTEXT: usize = 3;
@@ -127,12 +126,13 @@ fn append(output: &mut String, prefix: char, lines: &[&str]) {
     }
 }
 
-pub(super) fn unified(before: &str, after: &str) -> String {
+/// Render a unified diff with Python's line splitting, matching and three lines of context.
+pub fn unified_diff(before: &str, after: &str, from: &str, to: &str) -> String {
     if before == after {
         return String::new();
     }
     let (a, b) = (lines(before, true), lines(after, true));
-    let mut output = format!("--- {WORKFLOW_PATH} (current)\n+++ {WORKFLOW_PATH} (new)\n");
+    let mut output = format!("--- {from}\n+++ {to}\n");
     let mut hunks = String::new();
     let (mut i, mut j, mut context) = (0, 0, 0);
     let (mut old_start, mut new_start) = (0, 0);

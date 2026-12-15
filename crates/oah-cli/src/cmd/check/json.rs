@@ -1,6 +1,6 @@
 use super::{CheckError, normalized_path, repr};
 use num_bigint::{BigInt, ToBigInt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -96,6 +96,10 @@ pub(in crate::cmd) struct Node<'a> {
 }
 
 impl<'a> Node<'a> {
+    pub(in crate::cmd) fn index(self) -> usize {
+        self.index
+    }
+
     fn value(self) -> &'a Value {
         &self.document.values[self.index]
     }
@@ -160,6 +164,82 @@ impl Document {
             document: self,
             index: ROOT,
         }
+    }
+
+    pub(in crate::cmd) fn same_value(&self, other: &Self) -> bool {
+        self.equal(ROOT, other)
+    }
+
+    pub(in crate::cmd) fn pretty_omitting(
+        &self,
+        omitted: &HashSet<usize>,
+    ) -> Result<String, String> {
+        let mut output = String::new();
+        self.write_pretty(ROOT, omitted, 0, &mut output)?;
+        output.push('\n');
+        Ok(output)
+    }
+
+    fn write_pretty(
+        &self,
+        node: usize,
+        omitted: &HashSet<usize>,
+        depth: usize,
+        output: &mut String,
+    ) -> Result<(), String> {
+        if depth >= 1000 {
+            return Err("settings are nested too deeply".into());
+        }
+        let (open, close, entries) = match &self.values[node] {
+            Value::Object(fields) => {
+                let mut fields = fields.iter().collect::<Vec<_>>();
+                fields.sort_unstable_by_key(|(_, member)| member.position);
+                (
+                    '{',
+                    '}',
+                    fields
+                        .into_iter()
+                        .map(|(key, member)| (Some(key.as_slice()), member.node))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Value::Array(items) => ('[', ']', items.iter().map(|&item| (None, item)).collect()),
+            scalar => {
+                match scalar {
+                    Value::Null => output.push_str("null"),
+                    Value::Bool(flag) => write!(output, "{flag}").unwrap(),
+                    Value::Integer(number) => write!(output, "{number}").unwrap(),
+                    Value::Float(number) => write_float(*number, output),
+                    Value::String(text) => write_unicode_string(text, output)?,
+                    _ => unreachable!("containers have entries"),
+                }
+                return Ok(());
+            }
+        };
+        output.push(open);
+        let mut first = true;
+        for (key, item) in entries
+            .into_iter()
+            .filter(|(_, item)| !omitted.contains(item))
+        {
+            if !first {
+                output.push(',');
+            }
+            first = false;
+            output.push('\n');
+            output.extend(std::iter::repeat_n(' ', 2 * (depth + 1)));
+            if let Some(key) = key {
+                write_unicode_string(key, output)?;
+                output.push_str(": ");
+            }
+            self.write_pretty(item, omitted, depth + 1, output)?;
+        }
+        if !first {
+            output.push('\n');
+            output.extend(std::iter::repeat_n(' ', 2 * depth));
+        }
+        output.push(close);
+        Ok(())
     }
 
     fn child(&self, node: usize, part: &str) -> Option<usize> {
@@ -285,6 +365,13 @@ impl Document {
             }
         }
     }
+}
+
+fn write_unicode_string(text: &[u16], output: &mut String) -> Result<(), String> {
+    let decoded =
+        String::from_utf16(text).map_err(|_| "settings contain an unpaired Unicode surrogate")?;
+    output.push_str(&serde_json::to_string(&decoded).expect("UTF-8 string serializes"));
+    Ok(())
 }
 
 fn write_string(text: &[u16], output: &mut String) {
