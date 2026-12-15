@@ -13,7 +13,7 @@ use serde_json::{Number, Value};
 use sha2::{Digest, Sha256};
 
 /// The compact sorted form.
-pub(super) fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     let mut out = String::new();
     write_value(&mut out, value, None, 0);
     out
@@ -33,7 +33,7 @@ pub(super) fn digest(value: &Value) -> String {
 }
 
 /// The lower-case hex SHA-256 of bytes.
-pub(super) fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|byte| format!("{byte:02x}"))
