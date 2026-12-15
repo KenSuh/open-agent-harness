@@ -1,4 +1,4 @@
-mod baseline;
+pub(super) mod baseline;
 
 use std::cmp::Ordering;
 use std::ops::ControlFlow;

@@ -2,6 +2,7 @@
 
 mod design_status;
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
+mod finish_changes;
 mod journal;
 mod json;
 pub(crate) use json::core_decode_reason;
@@ -20,6 +21,7 @@ mod transaction;
 pub(crate) use transaction::StateLock;
 mod validation;
 
+pub use finish_changes::{lease_changed_files, lease_path_existed_at_start};
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};
 pub use log::{LeaseLogError, append_lease_note};
 pub use mutation::LeaseWriteError;
