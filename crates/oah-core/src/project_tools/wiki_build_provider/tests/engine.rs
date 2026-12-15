@@ -76,6 +76,7 @@ impl BuildFixture {
                 dimensions: Some(dimensions),
                 deadline,
             },
+            || Ok(()),
             progress,
         )
     }

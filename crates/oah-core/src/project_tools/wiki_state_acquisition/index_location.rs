@@ -32,7 +32,7 @@ pub(crate) enum LocationError {
 }
 
 impl LocationError {
-    pub(super) fn into_state(self) -> Error {
+    pub(in crate::project_tools) fn into_state(self) -> Error {
         let error = match self {
             Self::ApplicationState(error) | Self::Index(error) => error,
             #[cfg(windows)]
@@ -73,7 +73,6 @@ pub(crate) struct Location<'a> {
 }
 
 impl<'a> Location<'a> {
-    #[allow(dead_code, reason = "Desktop native Build dispatch is a separate lane")]
     pub(crate) fn for_build(session: &'a Session, project_id: &str) -> Result<Self, LocationError> {
         Self::select(session, project_id, Access::Build)
     }
@@ -132,8 +131,7 @@ impl<'a> Location<'a> {
         }
     }
 
-    #[cfg(test)]
-    fn index_path(&self) -> PathBuf {
+    pub(crate) fn index_path(&self) -> PathBuf {
         self.state_path().join(INDEX_FOLDER).join(self.index_id())
     }
 

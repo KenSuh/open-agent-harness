@@ -30,6 +30,7 @@ pub(in crate::project_tools) enum Error {
     Cancelled,
     Deadline,
     SelectionChanged,
+    SettingsChanged,
     CurrentUnconfirmed(PublishError),
 }
 
