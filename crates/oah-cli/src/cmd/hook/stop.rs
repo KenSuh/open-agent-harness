@@ -30,8 +30,7 @@ pub(super) fn run() -> ExitCode {
         Some(Decision::Handoff(json)) => json,
         None => return ExitCode::SUCCESS,
     };
-    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
-    emit(io::stdout(), format_args!("{output}{newline}"));
+    emit(io::stdout(), format_args!("{output}\n"));
     ExitCode::SUCCESS
 }
 

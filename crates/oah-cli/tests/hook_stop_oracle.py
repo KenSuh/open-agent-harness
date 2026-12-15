@@ -9,6 +9,7 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -69,13 +70,30 @@ class Step:
 def replay(root, native, git, node, unlazy_source):
     sand = root / "sandbox"
     home, repo, state = (sand / name for name in ("home", "project", "state"))
-    home.mkdir(parents=True)
+    local_appdata = home / "AppData" / "Local" if os.name == "nt" else home
+    appdata_acl = None
+    if os.name == "nt":
+        system = Path(os.environ["SYSTEMROOT"]) / "System32"
+        account = subprocess.check_output([system / "whoami.exe", "/user", "/fo", "csv", "/nh"], timeout=30)
+        sid = account.strip().rsplit(b",", 1)[-1].strip(b'"')
+        assert re.fullmatch(rb"S-1-(?:[0-9]+-)+[0-9]+", sid), account
+        appdata_acl = [system / "icacls.exe", local_appdata, "/grant:r",
+                       f"*{sid.decode('ascii')}:(OI)(CI)F", "/inheritance:r"]
+
+    def make_home():
+        local_appdata.mkdir(parents=True)
+        if appdata_acl is not None:
+            subprocess.run(appdata_acl, check=True, capture_output=True, timeout=30)
+
+    make_home()
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATHEXT") if key in os.environ}
     env.update(PATH=str(git.parent), HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home),
                OAH_HOME=str(home / "oah"), OAH_STATE_DIR=str(state), TEMP=str(home), TMP=str(home), TMPDIR=str(home),
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
                GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                PYTHONNOUSERSITE="1", LC_ALL="C", OAH_UNLAZY_DIR=str(root / "missing-unlazy"))
+    if os.name == "nt":
+        env["LOCALAPPDATA"] = str(local_appdata)
     reference, ref_env = oracle.pinned_reference(root, ROOT, git, env)
     native_env = {key: value for key, value in env.items() if not key.startswith("PYTHON")}
     native_env["OPEN_AGENT_HARNESS_PYTHON"] = str(home / "absent-python")
@@ -105,7 +123,7 @@ def replay(root, native, git, node, unlazy_source):
 
     def seed(inputs):
         shutil.rmtree(sand)
-        home.mkdir(parents=True)
+        make_home()
         (repo / "nested").mkdir(parents=True)
         git_run(repo, "init", "-q", "-b", "main", "--template=")
         for path, data in inputs.items():
@@ -123,6 +141,9 @@ def replay(root, native, git, node, unlazy_source):
                                 capture_output=True, timeout=40)
         assert (result.returncode, result.stderr) == (0, b""), (name, result)
         assert step.has in result.stdout if step.has else not result.stdout, (name, step, result)
+        if os.name == "nt":
+            leftover = sorted(local_appdata.iterdir())
+            assert not leftover, (name, "private scratch was not cleaned up", leftover)
         after = files(sand)
         changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
         assert changed == {counter(session) for session in step.counters}, (name, sorted(changed))
