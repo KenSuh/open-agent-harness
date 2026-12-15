@@ -23,7 +23,7 @@ use super::wiki_source_snapshot::{RELEASED_LIMITS, Snapshot};
 use super::wiki_state::open_state;
 use super::wiki_state_acquisition::{
     Error as StateError, MANIFEST_LIMIT, RECORD_LIMIT, check_generation_child,
-    open_private_generation, read_generation_manifest,
+    confirm_missing_generation_manifest, open_private_generation, read_generation_manifest,
 };
 use super::wiki_state_decode::decode_state_record;
 
@@ -137,7 +137,8 @@ pub(super) fn prepare<'a>(
     let path = state_path.join("wiki-index").join(id);
     let parent = Folder::open_bound(&path, held.try_clone().map_err(PublishError::from)?)?;
     let records = index.records()?;
-    let (current, generation) = records.current()?.unzip();
+    let (current, generation) = records.current(rebuild)?.unzip();
+    let generation = generation.flatten();
     let pending = records
         .pending()
         .map(|bytes| decode_state_record(bytes, RECORD_LIMIT).map_err(|_| Error::InvalidPending))
@@ -152,14 +153,22 @@ pub(super) fn prepare<'a>(
         return Err(Error::InvalidPending);
     }
 
+    let current_name = current
+        .as_ref()
+        .and_then(|record| record["generation"].as_str());
+    let pending_name = selected.pending.and_then(|p| p["generation"].as_str());
+    if current_name
+        .zip(pending_name)
+        .is_some_and(|(a, p)| a.eq_ignore_ascii_case(p))
+    {
+        return Err(Error::InvalidPending);
+    }
     let fingerprint = fingerprint(&source.wiki_dir, &source.digest, model);
     let path = path.join("generations");
     let generations = generations(guard, &parent, &path)?;
-    let active_name = selected.active.and_then(|a| a["generation"].as_str());
-    let pending_name = selected.pending.and_then(|p| p["generation"].as_str());
     let active = match generation {
         Some(held) => {
-            let name = active_name.ok_or(StateError::Refused)?;
+            let name = current_name.ok_or(StateError::Refused)?;
             let folder = Folder::open_bound(&path.join(name), held.directory)?;
             Some((name, folder, held.manifest))
         }
@@ -168,12 +177,6 @@ pub(super) fn prepare<'a>(
     let stopped = pending_folder(&path, &generations, pending_name)?;
     if let (Some((_, current, _)), Some(other)) = (&active, &stopped)
         && current.stamp()? == other.stamp()?
-    {
-        return Err(Error::InvalidPending);
-    }
-    if active_name
-        .zip(pending_name)
-        .is_some_and(|(a, p)| a.eq_ignore_ascii_case(p))
     {
         return Err(Error::InvalidPending);
     }
@@ -200,8 +203,8 @@ pub(super) fn prepare<'a>(
     } else if let (Some(record), Some(name), Some(folder)) =
         (selected.pending, pending_name, stopped)
         && record["fingerprint"] == fingerprint
+        && can_resume(record, &folder, source, worktree, rebuild)?
     {
-        check_resume(record, &folder, source, worktree)?;
         discard = None;
         let resume = Decision::Resume {
             record: Value::Object(record.clone()),
@@ -209,7 +212,7 @@ pub(super) fn prepare<'a>(
         (name.to_owned(), folder, resume, PendingAction::Write)
     } else {
         guard.checked_index()?;
-        let (name, folder) = reserve(&generations, [active_name, pending_name], || {
+        let (name, folder) = reserve(&generations, [current_name, pending_name], || {
             RandomState::new().hash_one(std::process::id())
         })?;
         (name, folder, Decision::Fresh, PendingAction::Write)
@@ -289,12 +292,13 @@ fn reserve(
     Err(PublishError::Occupied.into())
 }
 
-fn check_resume(
+fn can_resume(
     record: &serde_json::Map<String, Value>,
     folder: &Folder,
     source: &Snapshot,
     worktree: &str,
-) -> Result<(), Error> {
+    rebuild: bool,
+) -> Result<bool, Error> {
     if record
         .get("manifest_digest")
         .is_some_and(|v| v != &source.digest)
@@ -313,7 +317,12 @@ fn check_resume(
         _ => return Err(Error::InvalidPending),
     };
     let manifest = match read_generation_manifest(folder.handle()) {
-        Err(StateError::Missing) if done.is_empty() => return Ok(()),
+        Err(StateError::Missing) if done.is_empty() => return Ok(true),
+        Err(StateError::Missing) if rebuild => {
+            folder.check()?;
+            confirm_missing_generation_manifest(folder.handle())?;
+            return Ok(false);
+        }
         other => other?,
     };
     // A stopped build has no current record of its own. Check the mirror
@@ -327,7 +336,8 @@ fn check_resume(
         active: expected.as_object(),
         pending: None,
     };
-    check_manifest(&selected, &manifest, source, worktree).map(drop)
+    check_manifest(&selected, &manifest, source, worktree)?;
+    Ok(true)
 }
 
 fn check_manifest(
