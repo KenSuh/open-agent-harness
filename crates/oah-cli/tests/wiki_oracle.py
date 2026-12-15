@@ -197,25 +197,28 @@ def replay(folder, source_repo, native):
         write(repo, ".oah/config.toml", '[wiki]\ndir="inside-alias"\n')
         compare("symlink directory resolves inside repository", ["lint"], 0)
 
+    lock_path = state / ".lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.touch(exist_ok=True)
+    before = inventory(state)
     held = subprocess.Popen([sys.executable, "-B", "-c",
-                             "from oah.lockfile import StateLock; import sys; "
-                             "lock = StateLock(sys.argv[1]); lock.__enter__(); print('locked', flush=True); sys.stdin.read()",
-                             str(state / ".lock")], cwd=repo, env=reference_env,
+                             ("from oah.lockfile import StateLock; import sys; "
+                              "lock = StateLock(sys.argv[1]); lock.__enter__(); print('locked', flush=True); sys.stdin.read()"),
+                             str(lock_path)], cwd=repo, env=reference_env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         assert held.stdout is not None
         assert held.stdout.readline().strip() == b"locked"
-        before = inventory(state)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             expected = pool.submit(run, [*reference, "wiki", "hygiene"], repo, reference_env)
             actual = pool.submit(run, [native, "wiki", "hygiene"], repo, env)
             assert expected.result() == actual.result(), (expected.result(), actual.result())
         assert actual.result()[0] == 1 and b"OAH_WIKI_BUSY" in actual.result()[2]
-        assert before == inventory(state)
         cases.append("Python and native use the same lock and refusal")
     finally:
         held.communicate(timeout=10)
     assert held.returncode == 0
+    assert before == inventory(state)
 
     print(f"v1.7.14 {RELEASE}: {len(cases)} exact CLI comparisons")
     for case in cases:
