@@ -60,7 +60,7 @@ fn native_help_and_usage() {
 }
 
 #[test]
-fn check_design_and_group_help_bypass_the_configured_source_cli() {
+fn packet_actions_and_group_help_bypass_the_configured_source_cli() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let native = oah(root, &["packet", "check", "--file", "absent.md"], true);
@@ -87,9 +87,33 @@ fn check_design_and_group_help_bypass_the_configured_source_cli() {
     assert!(native.status.success());
     assert!(native.stderr.is_empty());
     assert!(String::from_utf8_lossy(&native.stdout).contains("--design <PROJECT/DESIGN>"));
-    let delegated = oah(root, &["packet", "new", "--help"], true);
-    assert_eq!(delegated.status.code(), Some(69));
-    assert!(delegated.stdout.is_empty());
-    assert!(delegated.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    for args in [
+        &["packet", "new", "--help"][..],
+        &["packet", "new", "-h"],
+        &["packet", "new", "task", "--help"],
+        &["help", "packet", "new"],
+    ] {
+        let native = oah(root, args, true);
+        assert!(native.status.success(), "{args:?}");
+        assert!(native.stderr.is_empty(), "{args:?}");
+        let stdout = String::from_utf8(native.stdout).unwrap();
+        assert!(stdout.contains("--design-revision N"), "{args:?}");
+        assert!(
+            stdout.ends_with(if cfg!(windows) { "\r\n" } else { "\n" }),
+            "{args:?}"
+        );
+        if cfg!(windows) {
+            assert!(
+                stdout
+                    .split_terminator('\n')
+                    .all(|line| line.ends_with('\r')),
+                "{args:?}"
+            );
+        }
+    }
+    let native = oah(root, &["packet", "new", "outside"], true);
+    assert_eq!(native.status.code(), Some(69));
+    assert!(native.stdout.is_empty());
+    assert!(native.stderr.starts_with(b"OAH_NOT_A_REPO:"));
     assert!(!root.join("unused state").exists());
 }

@@ -17,7 +17,7 @@ use crate::intent::python_repr;
 
 const REPO: &str = "repo";
 
-pub(crate) fn normalize(entries: &[&str], root: &Path) -> Result<Vec<String>, String> {
+pub fn normalize(entries: &[&str], root: &Path) -> Result<Vec<String>, String> {
     if entries.is_empty() {
         return Ok(Vec::new());
     }

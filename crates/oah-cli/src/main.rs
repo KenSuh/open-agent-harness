@@ -148,7 +148,8 @@ fn main() -> ExitCode {
             } else if cfg!(windows)
                 && (is_status
                     || args.get(1).is_some_and(|arg| arg == "help")
-                        && args.get(2).is_some_and(|arg| arg == "status"))
+                        && args.get(2).is_some_and(|arg| arg == "status")
+                    || matches!(&args[1..], [packet, action, ..] if packet == "packet" && action == "new"))
             {
                 cmd::status::print_parser_message(&error);
             } else {

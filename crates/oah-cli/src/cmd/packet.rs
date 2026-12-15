@@ -12,6 +12,8 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+mod new;
+
 const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 const GROUP_HELP: &str = "usage: oah packet [-h] <action> ...
@@ -30,6 +32,10 @@ options:
 
 pub fn group_help(args: &[OsString]) -> Option<ExitCode> {
     match args {
+        [help, packet, action] if help == "help" && packet == "packet" && action == "new" => {
+            print!("{}", new::HELP.replace('\n', EOL));
+            return Some(ExitCode::SUCCESS);
+        }
         [packet, flag] if packet == "packet" && (flag == "--help" || flag == "-h") => (),
         [help, packet] if help == "help" && packet == "packet" => (),
         _ => return None,
@@ -44,6 +50,7 @@ pub fn command() -> Command {
         .disable_help_subcommand(true)
         .subcommand_required(true)
         .arg_required_else_help(true)
+        .subcommand(new::command())
         .subcommand(
             Command::new("check")
                 .about("Check a packet's intent, sections, scope and gate ledger")
@@ -107,10 +114,11 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             return ExitCode::from(super::ENVIRONMENT);
         }
     };
-    if action == "design" {
-        return design(&env, args);
+    match action {
+        "design" => design(&env, args),
+        "new" => new::run(env, args),
+        _ => check(&env, args),
     }
-    check(&env, args)
 }
 
 fn design(env: &Env, args: &ArgMatches) -> ExitCode {
