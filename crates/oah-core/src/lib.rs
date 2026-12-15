@@ -32,6 +32,7 @@ pub mod dto;
 pub mod error;
 pub mod fsx;
 pub mod gates;
+pub mod graph;
 mod impact_rows;
 pub mod intent;
 pub mod lease_document;

@@ -30,6 +30,7 @@ fn cli() -> Command {
         .subcommand(cmd::renew::command())
         .subcommand(cmd::sections::command())
         .subcommand(cmd::gates::command())
+        .subcommand(cmd::graph::command())
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
@@ -50,6 +51,9 @@ fn main() -> ExitCode {
     }
     if let Some(status) = cmd::wiki::dispatch(&args[1..]) {
         return status;
+    }
+    if let Some(status) = cmd::graph::dispatch(&args[1..]) {
+        std::process::exit(status);
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
