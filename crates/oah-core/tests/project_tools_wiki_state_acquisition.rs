@@ -1,5 +1,8 @@
 #[path = "../src/project_tools/wiki_state_acquisition.rs"]
 mod wiki_state_acquisition;
+#[cfg(windows)]
+#[path = "support/windows_context.rs"]
+mod windows_context;
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[test]

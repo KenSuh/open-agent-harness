@@ -1,27 +1,38 @@
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::ptr::null_mut;
 
 use winapi_util::file::information;
-use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
 };
 
-use super::{CURRENT, Error, Fixture, GENERATION, MANIFEST, acquire};
+use super::{CURRENT, Error, Fixture, GENERATION, MANIFEST, PENDING, acquire};
+use crate::windows_context::ProcessContext;
 
 pub(super) fn private(path: &Path) {
     create_directory(path, "D:P(A;OICI;FA;;;OW)");
 }
 
-fn create_directory(path: &Path, sddl: &str) {
+fn create_with_owner<T>(
+    path: &Path,
+    dacl: &str,
+    create: impl FnOnce(*const u16, &SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> T {
+    // OWNER RIGHTS grants access to the owner but does not select one. The token's
+    // default owner can be Administrators even when the process runs as a user.
+    let user = ProcessContext::read().unwrap().user_sid;
+    let sddl = format!("O:{user}{dacl}");
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let descriptor: Vec<_> = sddl.encode_utf16().chain([0]).collect();
     let mut raw = null_mut();
@@ -40,15 +51,44 @@ fn create_directory(path: &Path, sddl: &str) {
         lpSecurityDescriptor: raw,
         bInheritHandle: 0,
     };
-    // SAFETY: create only a new fixture directory with the live descriptor, then release it once.
-    let ok = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) };
-    let error = io::Error::last_os_error();
+    let result = create(wide.as_ptr(), &attributes);
+    // SAFETY: the synchronous creation call has finished with the descriptor.
     unsafe { LocalFree(raw) };
-    assert_ne!(ok, 0, "{path:?}: {error}");
+    result.unwrap_or_else(|error| panic!("{path:?}: {error}"))
+}
+
+fn create_directory(path: &Path, dacl: &str) {
+    create_with_owner(path, dacl, |wide, attributes| {
+        // SAFETY: create_with_owner keeps the terminated path and descriptor alive.
+        if unsafe { CreateDirectoryW(wide, attributes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    });
 }
 
 pub(super) fn write(path: &Path, bytes: &[u8]) {
-    fs::write(path, bytes).unwrap();
+    // Inherit the parent's grants, including the foreign and mkdtemp test cases.
+    let mut file = create_with_owner(path, "", |wide, attributes| {
+        // SAFETY: both inputs live through this synchronous create or truncate.
+        let handle = unsafe {
+            CreateFileW(
+                wide,
+                FILE_GENERIC_WRITE,
+                0,
+                attributes,
+                CREATE_ALWAYS,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful CreateFileW transfers one synchronous file handle.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    });
+    file.write_all(bytes).unwrap();
 }
 
 pub(super) fn directory(path: &Path) -> File {
@@ -81,8 +121,12 @@ pub(super) fn assert_directory(held: &File, path: &Path) {
 #[test]
 fn root_requires_a_protected_dacl_and_cannot_be_a_junction() {
     let f = Fixture::empty();
-    let inherited = f.state.join("inherited");
-    fs::create_dir(&inherited).unwrap();
+    let inherited = f.state.join("wiki-index");
+    create_directory(&inherited, "");
+    private(&f.index);
+    write(&f.index.join("pending.json"), PENDING);
+    // The same user-owned directory is valid as a child, but not as a root.
+    assert_eq!(f.inspect().unwrap().pending.as_deref(), Some(PENDING));
     let junction = f.dir.path().join("link");
     link_directory(&f.state, &junction);
     for path in [inherited, junction] {
@@ -130,6 +174,7 @@ fn generation_accepts_the_private_mkdtemp_system_grants() {
 #[test]
 fn junctions_cannot_supply_directories_or_optional_records() {
     let f = Fixture::populated();
+    assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
     let moved = f.dir.path().join("moved");
     let empty = f.dir.path().join("empty");
     private(&empty);
@@ -143,7 +188,10 @@ fn junctions_cannot_supply_directories_or_optional_records() {
         link_directory(target, &path);
         assert_eq!(f.inspect().err(), Some(Error::Refused), "{path:?}");
         junction::delete(&path).unwrap();
+        // Deleting the reparse point leaves its empty directory at the old name.
+        fs::remove_dir(&path).unwrap();
         fs::rename(&moved, &path).unwrap();
+        assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
     }
 }
 
