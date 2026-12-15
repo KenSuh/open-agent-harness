@@ -269,12 +269,17 @@ fn private_location_is_shared_by_build_resume_publication_and_query() {
     assert_eq!(writer.resume_at(), Phase::Brain);
     assert_eq!(writer.checked_path().unwrap(), generation_path);
     note_to_verify(&mut writer);
-    let evidence = writer.generation(prepared.directory()).unwrap();
+    let evidence = writer.generation(&prepared).unwrap();
     assert!(matches!(
         writer.publish(
             &evidence,
             completion(&prepared, &model, &command(&source)),
-            &cancel
+            || {
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                location.check().map_err(|_| Error::SelectionChanged)
+            }
         ),
         Ok(PendingCleanup::Removed)
     ));
