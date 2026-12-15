@@ -5,11 +5,13 @@
 mod model;
 mod store;
 mod wire;
+mod worktree;
 
 pub use model::{
     AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
 };
 pub use store::{DesignRecord, RecordSource, load_design, load_project};
+pub use worktree::{WorktreeError, WorktreeReader};
 
 use crate::Coded;
 use std::fmt;
