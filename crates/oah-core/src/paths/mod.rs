@@ -487,13 +487,13 @@ fn split_lines(stdout: &[u8]) -> Vec<&[u8]> {
 }
 
 #[cfg(unix)]
-fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
+pub(crate) fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
     use std::os::unix::ffi::OsStrExt;
     Ok(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 #[cfg(not(unix))]
-fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
+pub(crate) fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         PathsError::new(
             PathsErrorKind::GitProbeFailed,
@@ -550,7 +550,7 @@ fn outdated_git_version(stdout: &str) -> Option<GitVersionMismatch> {
 
 /// Resolves `git` on the environment's `PATH`. On Windows only `.exe` and `.com` files qualify; batch shims are
 /// never launched.
-fn find_git(env: &Env) -> Result<PathBuf, PathsError> {
+pub(crate) fn find_git(env: &Env) -> Result<PathBuf, PathsError> {
     let missing = || {
         PathsError::new(
             PathsErrorKind::GitMissing,

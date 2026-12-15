@@ -52,7 +52,7 @@ pub fn read(session: &Session, project_id: &str) -> Result<State, Error> {
         if !session.holds_selection(held.selection, project_id) || folder.check().is_err() {
             return Err(Error::Changed);
         }
-        require_git_marker(&held.root)
+        git_marker(&held.root).map(drop)
     };
     check_selection()?;
     let canonical = paths::canonical_folder(&held.root).map_err(|_| Error::Changed)?;
@@ -84,7 +84,7 @@ pub fn read(session: &Session, project_id: &str) -> Result<State, Error> {
     result
 }
 
-fn require_git_marker(root: &Path) -> Result<(), Error> {
+pub(super) fn git_marker(root: &Path) -> Result<std::fs::Metadata, Error> {
     let marker = root
         .join(".git")
         .symlink_metadata()
@@ -100,7 +100,7 @@ fn require_git_marker(root: &Path) -> Result<(), Error> {
     if !marker.is_dir() && !marker.is_file() {
         return Err(Error::Changed);
     }
-    Ok(())
+    Ok(marker)
 }
 
 #[cfg(target_os = "macos")]
