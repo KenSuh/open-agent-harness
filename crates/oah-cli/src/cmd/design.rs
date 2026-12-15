@@ -189,6 +189,9 @@ pub fn command() -> Command {
                 .arg(Arg::new("part").long("part").default_value("design")),
         )
         .subcommand(action("context"))
+        .subcommand(write::new(action("new")))
+        .subcommand(write::save(action("save")))
+        .subcommand(write::accept(action("accept"), revision.clone()))
         .subcommand(
             Command::new("reconcile")
                 .arg(Arg::new("project"))
@@ -258,7 +261,7 @@ pub fn handles(args: &[OsString]) -> bool {
     design_args(args).is_some_and(|(tail, _)| {
         !matches!(
             tail.first().and_then(|arg| arg.to_str()),
-            Some("new" | "save" | "accept" | "coverage" | "task" | "carry")
+            Some("coverage" | "task" | "carry")
         )
     })
 }
@@ -269,6 +272,14 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     }
     let (tail, direct_help) = design_args(args)?;
     let (usage, help, name, depth) = match tail.first().and_then(|arg| arg.to_str()) {
+        Some("new") => (write::NEW_USAGE, write::NEW_HELP, "oah design new", 1),
+        Some("save") => (write::SAVE_USAGE, write::SAVE_HELP, "oah design save", 1),
+        Some("accept") => (
+            write::ACCEPT_USAGE,
+            write::ACCEPT_HELP,
+            "oah design accept",
+            1,
+        ),
         Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status", 1),
         Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show", 1),
         Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context", 1),
@@ -412,6 +423,16 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
                     if matches!(usage, ADD_USAGE | RENAME_USAGE) {
                         args.sort_by_key(|arg| *arg != "project");
                     }
+                    if matches!(
+                        usage,
+                        write::NEW_USAGE | write::SAVE_USAGE | write::ACCEPT_USAGE
+                    ) {
+                        args.sort_by_key(|arg| match *arg {
+                            "project" => 0,
+                            "design" => 1,
+                            _ => 2,
+                        });
+                    }
                     args.join(", ")
                 }
                 _ => invalid,
@@ -441,7 +462,13 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
                 format!("argument {option}: expected one argument"),
             )
         }
-        ErrorKind::TooManyValues if usage == STATUS_USAGE => {
+        ErrorKind::TooManyValues
+            if usage == STATUS_USAGE
+                || matches!(
+                    usage,
+                    write::NEW_USAGE | write::SAVE_USAGE | write::ACCEPT_USAGE
+                ) =>
+        {
             let flag = if option == "--help" {
                 "-h/--help"
             } else {
@@ -494,8 +521,10 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
     let success = |output| (ExitCode::SUCCESS, output);
     let environment = |message: String| (super::ENVIRONMENT, message);
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
-    if matches!(action, "project" | "reconcile" | "recover")
-        && env.var("OAH_WORKER").is_some_and(|value| value == "1")
+    if matches!(
+        action,
+        "project" | "reconcile" | "recover" | "new" | "save" | "accept"
+    ) && env.var("OAH_WORKER").is_some_and(|value| value == "1")
     {
         return Err((
             1,
@@ -538,6 +567,9 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
         )
         .map(success)
         .map_err(|error| (error.exit_code(), error.to_string()));
+    }
+    if matches!(action, "new" | "save" | "accept") {
+        return write::execute(&env, &project, action, args).map(success);
     }
     let failure = |error: DesignReadError| (error.exit_code(), error.to_string());
     let state = project.state_dir.parent().expect("versioned state path");
@@ -618,3 +650,4 @@ fn emit(mut stream: impl Write, text: &str) {
         let _ = stream.write_all(text.as_bytes());
     }
 }
+mod write;

@@ -131,7 +131,7 @@ pub(crate) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
     check_id_with_limit(id, what, 40)
 }
 
-pub(super) fn check_part(id: &str) -> Result<(), DesignError> {
+pub(crate) fn check_part(id: &str) -> Result<(), DesignError> {
     check_id_with_limit(id, "part", 32)
 }
 
@@ -457,7 +457,7 @@ impl<S: RecordSource> Reads<'_, S> {
     }
 }
 
-fn entry_number(digits: &str) -> Option<BigUint> {
+pub(crate) fn entry_number(digits: &str) -> Option<BigUint> {
     if digits.is_empty() || digits.starts_with('0') || digits.len() > 4 * MAX_DIGITS {
         return None;
     }

@@ -14,11 +14,11 @@ mod worktree;
 pub use authority::{AuthorityError, GitRefReader};
 #[doc(hidden)]
 pub use budget::HistoryBudget;
-pub(crate) use journal::project_event_key;
 pub use journal::{
     DesignJournal, JournalError, JournalFile, JournalKind, JournalLog, JournalPage, JournalPointer,
     JournalPointerRole, PointerState, RebuiltJournal,
 };
+pub(crate) use journal::{event_key, project_event_key};
 pub use model::{
     AcceptanceInfo, Accepted, BuiltAcceptance, BuiltRevision, Current, DesignChange, Parent,
     Pointer, Previous, ProjectRecord, RevisionInfo, SaveRevision,
@@ -32,7 +32,9 @@ pub(crate) use resolution::{
     validate_part,
 };
 pub use store::{DesignRecord, RecordSource, load_design, load_project};
-pub(crate) use store::{check_id, checked_part, pointer_path, project_record_path, read_texts};
+pub(crate) use store::{
+    check_id, check_part, checked_part, entry_number, pointer_path, project_record_path, read_texts,
+};
 pub(crate) use wire::{MAX_DIGITS, decimal, valid_branch, valid_digest, valid_event, valid_uid};
 pub use worktree::{WorktreeError, WorktreeReader};
 

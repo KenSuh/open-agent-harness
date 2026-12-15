@@ -1,6 +1,6 @@
 use super::{
-    ACCEPTANCE, AcceptanceInfo, Accepted, Current, POINTER, Parent, Pointer, Previous,
-    ProjectRecord, REVISION, RevisionInfo,
+    ACCEPTANCE, AcceptanceInfo, Accepted, Content, Current, POINTER, Parent, Pointer, Previous,
+    ProjectRecord, REVISION, RevisionInfo, digest,
 };
 use crate::design_records::store::check_part;
 use crate::design_records::{
@@ -53,6 +53,28 @@ pub struct BuiltAcceptance {
 }
 
 impl RevisionInfo {
+    pub(crate) fn normalized_content_digest(
+        project: &ProjectRecord,
+        design: &str,
+        title: &str,
+        parts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<String, DesignError> {
+        let parts = parts
+            .iter()
+            .map(|(name, text)| (name.clone(), part_digest(text)))
+            .collect();
+        digest(
+            REVISION,
+            &Content {
+                design,
+                parts: &parts,
+                project: &project.id,
+                title,
+                uid: &project.uid,
+            },
+        )
+    }
+
     /// Build a first revision and pointer for a registered project. The caller
     /// checks that the design does not exist and supplies a free revision number.
     pub fn build_new(

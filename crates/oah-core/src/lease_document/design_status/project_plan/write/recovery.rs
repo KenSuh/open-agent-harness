@@ -1,5 +1,5 @@
 use super::*;
-use crate::design_records::{RecordSource, load_project};
+use crate::design_records::load_project;
 use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::json;
@@ -213,7 +213,13 @@ impl ProjectWrite<'_> {
             return Err(late_conflict(&rebuilt.pointer_path));
         }
         self.check_published(journal, &rebuilt)?;
-        let mut plan = self.recovery_projection(wiki, journal, index_path, &index)?;
+        let mut plan = self.design_projection(
+            wiki,
+            journal,
+            self.reader,
+            (index_path, &index),
+            projection::Mode::Recovery,
+        )?;
         let log = log_after.map(|after| DesignProjectEdit {
             path: log_path,
             before: Some(log_before),
@@ -246,12 +252,12 @@ impl ProjectWrite<'_> {
         Ok(output)
     }
 
-    fn read_wiki_input(&self, rel: &str) -> PlanResult<Vec<u8>> {
+    pub(super) fn read_wiki_input(&self, rel: &str) -> PlanResult<Vec<u8>> {
         let path = self.root.join(rel);
         read_file(&path)?.ok_or_else(|| missing_page(&path))
     }
 
-    fn check_published(
+    pub(super) fn check_published(
         &self,
         journal: &DesignJournal,
         rebuilt: &crate::design_records::RebuiltJournal<'_>,
@@ -271,19 +277,23 @@ impl ProjectWrite<'_> {
         Ok(())
     }
 
-    fn recovery_projection(
+    pub(super) fn design_projection<S: RecordSource>(
         &self,
         wiki: &Wiki,
         journal: &DesignJournal,
-        index_path: String,
-        index: &[u8],
-    ) -> PlanResult<super::super::DesignProjectPlan> {
-        let project = load_project(self.reader, &journal.project)?;
+        source: &S,
+        index: (String, &[u8]),
+        mode: projection::Mode,
+    ) -> PlanResult<super::super::DesignProjectPlan>
+    where
+        DesignProjectPlanError: From<S::Error>,
+    {
+        let project = load_project(source, &journal.project)?;
         let page = wiki_path(self.wiki_dir, &format!("designs/{}.md", journal.project));
         let mut plan =
             super::super::noop(DesignProjectAction::Unchanged, page, journal.event.clone());
         let designs = match journal.kind {
-            JournalKind::Renamed => projection::design_names(self.reader, &project.id)?,
+            JournalKind::Renamed => projection::design_names(source, &project.id)?,
             JournalKind::Created | JournalKind::Saved => journal.design.iter().cloned().collect(),
             _ => Vec::new(),
         };
@@ -293,9 +303,13 @@ impl ProjectWrite<'_> {
                 .as_ref()
                 .filter(|page| page.design.as_deref() == Some(&design))
                 .and_then(|page| fsx::Fingerprint::from_hex(&page.sha256));
-            match self.design_page(&project, &design, force, &mut plan.edits) {
+            match self.design_page_from(source, &project, &design, force, &mut plan.edits) {
+                Ok(Some(item)) if mode == projection::Mode::Strict => {
+                    return Err(refused(item.code, item.message));
+                }
                 Ok(Some(item)) => plan.diagnostics.push(item),
                 Ok(None) => (),
+                Err(error) if mode == projection::Mode::Strict => return Err(error),
                 Err(error) => plan.diagnostics.push(DesignDiagnostic::warning(
                     error.code(),
                     error.message(),
@@ -307,12 +321,12 @@ impl ProjectWrite<'_> {
         let current_page = self.reader.read_page(&plan.page)?;
         projection::plan(
             &mut plan,
-            self.reader,
+            source,
             &project,
             current_page.as_deref(),
-            (index_path, index),
+            index,
             wiki.index_line_limit(),
-            projection::Mode::Recovery,
+            mode,
         )?;
         Ok(plan)
     }

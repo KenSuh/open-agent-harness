@@ -10,6 +10,7 @@ use crate::intent::python_space;
 use base64::Engine;
 use base64::engine::general_purpose::{GeneralPurpose, PAD, STANDARD};
 use num_bigint::BigUint;
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, value::RawValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,28 +34,53 @@ pub enum JournalKind {
     Accepted,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(tag = "role", rename_all = "lowercase")]
+#[derive(Debug)]
 pub enum JournalFile {
     Manifest {
-        #[serde(serialize_with = "decimal")]
         revision: BigUint,
-        #[serde(serialize_with = "base64_text")]
         data: Vec<u8>,
     },
     Part {
-        #[serde(serialize_with = "decimal")]
         revision: BigUint,
         part: String,
-        #[serde(serialize_with = "base64_text")]
         data: Vec<u8>,
     },
     Acceptance {
-        #[serde(serialize_with = "decimal")]
         sequence: BigUint,
-        #[serde(serialize_with = "base64_text")]
         data: Vec<u8>,
     },
+}
+
+impl Serialize for JournalFile {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Number<'a>(#[serde(serialize_with = "decimal")] &'a BigUint);
+
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::Manifest { revision, data } => {
+                map.serialize_entry("data", &STANDARD.encode(data))?;
+                map.serialize_entry("revision", &Number(revision))?;
+                map.serialize_entry("role", "manifest")?;
+            }
+            Self::Part {
+                revision,
+                part,
+                data,
+            } => {
+                map.serialize_entry("data", &STANDARD.encode(data))?;
+                map.serialize_entry("part", part)?;
+                map.serialize_entry("revision", &Number(revision))?;
+                map.serialize_entry("role", "part")?;
+            }
+            Self::Acceptance { sequence, data } => {
+                map.serialize_entry("data", &STANDARD.encode(data))?;
+                map.serialize_entry("role", "acceptance")?;
+                map.serialize_entry("sequence", &Number(sequence))?;
+            }
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -66,19 +92,19 @@ pub enum JournalPointerRole {
 
 #[derive(Debug, Serialize)]
 pub struct JournalPointer {
-    pub role: JournalPointerRole,
-    /// Lowercase SHA-256 of the previous pointer's raw bytes, or absence at creation.
-    pub before: Option<String>,
     #[serde(serialize_with = "base64_text")]
     pub after: Vec<u8>,
+    /// Lowercase SHA-256 of the previous pointer's raw bytes, or absence at creation.
+    pub before: Option<String>,
+    pub role: JournalPointerRole,
 }
 
 #[derive(Debug, Serialize)]
 pub struct JournalLog {
-    pub key: String,
-    pub title: String,
     pub body: String,
     pub date: String,
+    pub key: String,
+    pub title: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,21 +116,23 @@ pub struct JournalPage {
 #[derive(Debug, Serialize)]
 #[serde(remote = "Self")]
 pub struct DesignJournal {
-    pub kind: JournalKind,
-    pub root: String,
-    pub common_dir: String,
     pub branch: String,
+    pub common_dir: String,
     /// Advisory metadata. The Python loader does not require either field.
     pub created_at: Option<String>,
-    pub wiki_dir: Option<String>,
-    pub project: String,
     pub design: Option<String>,
     pub event: String,
     pub files: Vec<JournalFile>,
-    pub pointer: JournalPointer,
+    pub kind: JournalKind,
     pub log: JournalLog,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<JournalPage>,
+    pub pointer: JournalPointer,
+    pub project: String,
+    #[serde(skip_serializing)]
+    pub root: String,
+    #[serde(skip_serializing)]
+    pub wiki_dir: Option<String>,
 }
 
 /// The exact intended bytes and validated, repository-relative paths for recovery preflight.
@@ -216,16 +244,21 @@ impl DesignJournal {
     pub fn encode(&self) -> Result<Vec<u8>, JournalError> {
         #[derive(Serialize)]
         struct Envelope<'a> {
-            version: u8,
             #[serde(flatten, with = "DesignJournal")]
             journal: &'a DesignJournal,
+            root: &'a str,
+            version: u8,
+            wiki_dir: Option<&'a str>,
         }
         self.rebuild()?;
-        let bytes = serde_json::to_vec(&Envelope {
-            version: 1,
+        let mut bytes = serde_json::to_vec_pretty(&Envelope {
             journal: self,
+            root: &self.root,
+            version: 1,
+            wiki_dir: self.wiki_dir.as_deref(),
         })
         .map_err(|error| invalid(format!("cannot encode journal ({error})")))?;
+        bytes.push(b'\n');
         record_text(&bytes, JOURNAL)?;
         Ok(bytes)
     }
@@ -331,10 +364,7 @@ impl DesignJournal {
     ) -> Result<PointerState, JournalError<S::Error>> {
         use JournalKind::*;
         let plan = self.rebuild_records()?;
-        let proposed = Overlay {
-            source,
-            plan: &plan,
-        };
+        let proposed = plan.overlay(source);
         let project = load_project(&proposed, &self.project)?;
         if project.authority != self.branch {
             return Err(invalid("the project names another authority branch").into());
@@ -624,7 +654,7 @@ pub(crate) fn project_event_key(
     event_key(kind, project, "", &project.title_revision, &title)
 }
 
-fn event_key(
+pub(crate) fn event_key(
     kind: JournalKind,
     project: &ProjectRecord,
     design: &str,
@@ -651,6 +681,15 @@ fn event_key(
     })
     .map_err(|error| invalid(format!("cannot encode event ({error})")))?;
     Ok(Fingerprint::of(&bytes).to_hex())
+}
+
+impl RebuiltJournal<'_> {
+    pub(crate) fn overlay<'a, S: RecordSource>(
+        &'a self,
+        source: &'a S,
+    ) -> impl RecordSource<Error = JournalError<S::Error>> + 'a {
+        Overlay { source, plan: self }
+    }
 }
 
 struct Overlay<'a, S> {

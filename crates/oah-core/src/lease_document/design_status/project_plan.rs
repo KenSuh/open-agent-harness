@@ -1,7 +1,10 @@
 mod projection;
 mod write;
 
-pub use write::{reconcile_design, recover_design, write_design_project};
+pub use write::{
+    DesignRevisionCommand, DesignRevisionRequest, reconcile_design, recover_design,
+    write_design_project, write_design_revision,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
