@@ -117,7 +117,7 @@ pub(super) fn trusted_location_rule(security: &Security) -> Result<(), &'static 
     allows_only(security, &[Who::User, Who::Trusted], true)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(super) fn trusted_user_skill_directory_rule(security: &Security) -> Result<(), &'static str> {
     trusted_location_rule(security)?;
     allows_only(security, &[Who::User, Who::Trusted], false)

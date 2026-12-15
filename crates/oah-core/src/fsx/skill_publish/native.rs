@@ -201,6 +201,19 @@ impl Dir {
         Ok(())
     }
 
+    pub(super) fn check_user_ancestry(&self, home: &Dir) -> Result<()> {
+        self.check()?;
+        let mut above_home = false;
+        for dir in self.ancestors() {
+            os::verify_user_skill_directory(dir, above_home)?;
+            above_home |= Arc::ptr_eq(&dir.0, &home.0);
+        }
+        if !above_home {
+            return Err(PublishError::UnsafePath);
+        }
+        self.check()
+    }
+
     pub(super) fn names(&self) -> Result<Vec<OsString>> {
         os::names(self)
     }
@@ -250,10 +263,19 @@ impl Dir {
     }
 
     pub(super) fn create_dir(&self, name: &str) -> Result<Self> {
+        let child = self.create_dir_bound(name)?;
+        self.sync()?;
+        Ok(child)
+    }
+
+    pub(super) fn create_dir_bound(&self, name: &str) -> Result<Self> {
         self.check()?;
         os::mkdir(self, name)?;
-        self.sync()?;
         self.child(name)
+            .map_err(|cause| PublishError::AtDestination {
+                path: self.path().join(name),
+                cause: Box::new(cause),
+            })
     }
 
     pub(super) fn regular(&self, name: &str, access: FileAccess) -> Result<File> {
@@ -310,6 +332,17 @@ impl Dir {
         to: &str,
         expected: &ObjectId,
     ) -> Result<()> {
+        self.move_new_and_check(from, dest, to, expected, || Ok(()))
+    }
+
+    pub(super) fn move_new_and_check(
+        &self,
+        from: &str,
+        dest: &Dir,
+        to: &str,
+        expected: &ObjectId,
+        check_installed: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.check()?;
         dest.check()?;
         if !self.contains(from)? {
@@ -319,21 +352,18 @@ impl Dir {
             return Err(PublishError::Occupied);
         }
         os::rename_new(self, from, dest, to, expected)?;
-        let landed = dest.contains(to).and_then(|present| {
-            if present {
-                Ok(dest.child(to)?.id() == expected)
-            } else {
-                Ok(false)
+        let verify = || {
+            if !dest.contains(to)? || dest.child(to)?.id() != expected {
+                return Err(PublishError::Changed);
             }
-        });
-        if !matches!(landed, Ok(true)) {
-            return Err(PublishError::MovedUnverified {
-                path: dest.path().join(to),
-            });
-        }
-        dest.sync()?;
-        self.sync()?;
-        dest.check()
+            dest.sync()?;
+            self.sync()?;
+            dest.check()?;
+            check_installed()
+        };
+        verify().map_err(|_| PublishError::MovedUnverified {
+            path: dest.path().join(to),
+        })
     }
 
     pub(super) fn sync(&self) -> Result<()> {
@@ -343,6 +373,20 @@ impl Dir {
     pub(super) fn remove_empty(&self, name: &str, expected: &ObjectId) -> Result<()> {
         self.check()?;
         os::remove_empty(self, name, expected)?;
+        self.sync()
+    }
+
+    pub(super) fn remove_regular(&self, name: &str, expected: &ObjectId) -> Result<()> {
+        self.check()?;
+        if !self.contains(name)? {
+            return Err(PublishError::Changed);
+        }
+        let file = self.regular(name, FileAccess::Remove)?;
+        if &os::identity(&file)? != expected {
+            return Err(PublishError::Changed);
+        }
+        os::remove_file(self, name, &file)?;
+        drop(file);
         self.sync()
     }
 

@@ -132,13 +132,16 @@ pub(super) fn check_named(_parent: &Dir, dir: &Dir) -> Result<()> {
     plain(dir.file(), true)
 }
 
-pub(super) fn verify_user_skill_directory(dir: &Dir) -> Result<()> {
+pub(super) fn verify_user_skill_directory(dir: &Dir, above_home: bool) -> Result<()> {
+    if above_home {
+        return plain(dir.file(), true);
+    }
     let file = open_directory(dir.path(), READ_CONTROL)?;
     if &identity(&file)? != dir.id() {
         return Err(PublishError::Changed);
     }
     crate::fsx::validation::verify_user_skill_directory(&file, dir.path())
-        .map_err(|_| PublishError::UnsafePath)
+        .map_err(PublishError::UntrustedDirectory)
 }
 
 pub(super) fn names(dir: &Dir) -> Result<Vec<std::ffi::OsString>> {

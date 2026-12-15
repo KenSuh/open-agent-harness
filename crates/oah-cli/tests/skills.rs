@@ -146,12 +146,26 @@ fn bundled_install_runs_without_tools_or_project_and_preserves_existing_content(
     ] {
         assert_eq!(fs::read(codex.join(path)).unwrap(), content);
     }
-    let list = oah_from(&home, &cwd, &["skills", "list", "--json"]);
+    let list = oah_command(&home, &cwd, &["skills", "list", "--global", "--json"])
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let inventory: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     assert_eq!(inventory[0]["name"], "tdd");
     assert_eq!(inventory[0]["scope"], "user");
     assert_eq!(inventory[0]["engine"], "codex");
+    assert_eq!(inventory.as_array().unwrap().len(), 1);
+
+    let project = base.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(project.join(".git")).unwrap();
+    let project_list = oah_command(&home, &project, &["skills", "list", "--json"])
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
+    assert_eq!(project_list.status.code(), Some(69));
+    assert!(text(&project_list.stdout).contains("OAH_GIT_MISSING"));
 
     let skill = codex.join("SKILL.md");
     fs::write(&skill, "Keep my changes\n").unwrap();
@@ -159,6 +173,12 @@ fn bundled_install_runs_without_tools_or_project_and_preserves_existing_content(
         let conflict = run(flags);
         assert_eq!(conflict.status.code(), Some(1));
         assert!(text(&conflict.stderr).starts_with("OAH_SKILL_DESTINATION_OCCUPIED:"));
+        assert!(
+            text(&conflict.stderr)
+                .replace('\\', "/")
+                .contains(".agents/skills/tdd")
+        );
+        assert!(conflict.stdout.is_empty());
         assert_eq!(fs::read(&skill).unwrap(), b"Keep my changes\n");
         assert!(!claude.exists());
     }

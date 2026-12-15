@@ -6,8 +6,7 @@ use super::super::refuse;
 #[cfg(target_vendor = "apple")]
 use super::super::{io_error, refuse};
 use crate::fsx::error::FsxError;
-#[cfg(not(target_vendor = "apple"))]
-use rustix::fd::OwnedFd;
+use rustix::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 /// The operating system's per-user location path before walking and verifying ancestors.
@@ -56,13 +55,13 @@ fn darwin_user_temp() -> Result<PathBuf, FsxError> {
 
 /// Linux keeps extended POSIX ACLs in extended attributes; any of them is refused.
 #[cfg(target_os = "linux")]
-pub(super) fn require_no_grants(fd: &OwnedFd, path: &Path) -> Result<(), FsxError> {
+pub(super) fn require_no_grants(fd: &impl AsFd, path: &Path) -> Result<(), FsxError> {
     crate::fsx::staging::protected::mode_only(fd, path, true)
 }
 
 /// Refuses an access control list with any entry that allows something; entries that only deny are harmless.
 #[cfg(target_vendor = "apple")]
-pub(super) fn require_no_grants(fd: &impl rustix::fd::AsFd, path: &Path) -> Result<(), FsxError> {
+pub(super) fn require_no_grants(fd: &impl AsFd, path: &Path) -> Result<(), FsxError> {
     use rustix::fd::AsRawFd;
     use std::ffi::{c_int, c_void};
     use std::io;
@@ -113,7 +112,7 @@ pub(super) fn require_no_grants(fd: &impl rustix::fd::AsFd, path: &Path) -> Resu
 }
 
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-pub(super) fn require_no_grants(_fd: &OwnedFd, path: &Path) -> Result<(), FsxError> {
+pub(super) fn require_no_grants(_fd: &impl AsFd, path: &Path) -> Result<(), FsxError> {
     Err(refuse(
         path,
         "access control lists cannot be checked on this platform",

@@ -431,6 +431,11 @@ impl Coded for ProjectSkillError {
             Self::Publish(error) => match error.as_ref() {
                 Publish::Unsupported => "This filesystem cannot publish project skills safely.",
                 Publish::UnsafePath => "The skill destination contains an unsafe path component.",
+                Publish::UntrustedDirectory(_)
+                | Publish::AtDestination { .. }
+                | Publish::BundledRecovery { .. } => {
+                    return error.to_string();
+                }
                 Publish::InvalidPayload => {
                     "The reviewed files could not be used for this destination."
                 }
@@ -495,7 +500,7 @@ impl UserSkillError {
                 "Check that your home folder is accessible, then try again."
             }
             "OAH_SKILL_PATH_UNSAFE" => {
-                "Keep the agent's skills folder in your home folder a plain folder, not a link."
+                "Check the owner and permissions of the named directory and use plain directories for your skill paths."
             }
             "OAH_SKILL_FS_UNSUPPORTED" => {
                 "Keep your home folder on APFS or a fixed local NTFS drive."
@@ -532,6 +537,31 @@ impl Coded for UserSkillError {
                 Publish::Unsupported => "This filesystem cannot publish user skills safely.",
                 Publish::UnsafePath => {
                     "The user skills folder contains a link or another unsafe path component."
+                }
+                Publish::UntrustedDirectory(error) => {
+                    return format!(
+                        "The user skill path failed its ownership or access check at {}: {}.",
+                        error.path().display(),
+                        error.detail()
+                    );
+                }
+                Publish::AtDestination { path, cause } => {
+                    return match cause.as_ref() {
+                        Publish::Occupied => format!(
+                            "A skill already occupies {}. OAH did not change it.",
+                            path.display()
+                        ),
+                        Publish::Changed => format!(
+                            "The destination changed during installation at {}. Check it before retrying.",
+                            path.display()
+                        ),
+                        other => format!("OAH could not prepare {} ({other}).", path.display()),
+                    };
+                }
+                Publish::BundledRecovery { .. } => {
+                    return format!(
+                        "The starter install stopped. {error}. Retry only a vacant destination with --target claude or --target codex."
+                    );
                 }
                 Publish::InvalidPayload => {
                     "The reviewed files could not be used for this destination."

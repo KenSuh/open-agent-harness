@@ -40,6 +40,13 @@ pub fn command() -> Command {
                 .about("List installed skills in the current project and user skill folders")
                 .after_help(SOURCE_CLI_HELP)
                 .arg(
+                    Arg::new("global")
+                        .long("global")
+                        .visible_alias("user")
+                        .action(ArgAction::SetTrue)
+                        .help("List user skill folders without discovering a project or running Git"),
+                )
+                .arg(
                     Arg::new("json")
                         .long("json")
                         .action(ArgAction::SetTrue)
@@ -306,7 +313,7 @@ fn install_bundled(session: &Session, matches: &ArgMatches) -> Printed {
         );
     }
     report.push_str("  source   ");
-    report.push_str(app::BUNDLED_SKILL_SOURCE);
+    report.push_str(&app::BundledSkill::source());
     report.push('\n');
     if io::stdout()
         .write_all(report.as_bytes())
@@ -361,7 +368,7 @@ fn install_bundled(session: &Session, matches: &ArgMatches) -> Printed {
 
 pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
     match matches.subcommand() {
-        Some(("list", list)) => installed(session, list.get_flag("json")),
+        Some(("list", list)) => installed(session, list),
         Some(("review", review)) => review_skill(session, review),
         Some(("check-update", check)) => check_update(session, check),
         Some(("install-reviewed", install)) => install_reviewed(session, install),
@@ -374,11 +381,15 @@ pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
     }
 }
 
-fn installed(session: &Session, json: bool) -> Printed {
+fn installed(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let skills =
-        app::project_open(&ctx, ctx.env.cwd()).and_then(|_| app::skills_installed(&ctx, Empty {}));
+    let skills = if matches.get_flag("global") {
+        app::user_skills_installed(&ctx)
+    } else {
+        app::project_open(&ctx, ctx.env.cwd()).and_then(|_| app::skills_installed(&ctx, Empty {}))
+    };
     match skills {
         Ok(skills) => Printed {
             code: 0,

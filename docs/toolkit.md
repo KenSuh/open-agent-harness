@@ -32,19 +32,24 @@ with its source and license. It ships three kinds of item:
 | `oah skills read` | Prints a reviewed or installed skill's text, or one item of a run's skill bundle, as data. |
 | `oah skills plan` | Shows which skill texts a task's next dispatch would carry, or why it would refuse. Writes nothing. |
 
-`--dry-run` on `install` shows the plan and writes nothing. Every refusal names the next command to run.
+`--dry-run` on `install` shows the plan and writes nothing.
 
 The Desktop CLI can install one bundled starter skill by name on macOS and Windows. For example,
 `oah skills install tdd --target codex --global --dry-run` shows the destination and source pin
 before you open a project. Remove `--dry-run` to install and answer the prompt, or add `--yes` to
 consent in a script. `--user` also selects user scope. The default target is `both`.
-`oah skills list` shows the installed copy.
+Run `oah skills list --global` to see the installed copy without opening a project or using Git.
 
 The embedded names are `diagnosing-bugs`, `tdd`, `code-review`, and `writing-for-agents`.
 Use the source CLI for project installs from a Git worktree, the full `mattpocock-skills`
-pack, and other toolkit entries. The Desktop installer refuses an occupied destination,
-including a previous source CLI or Desktop install. The source CLI can replace its own user
-copies on reinstall. Extending that behavior to the Desktop CLI requires a separate review.
+pack, and other toolkit entries. Each starter carries the pinned catalog provenance that the
+source CLI uses to recognize managed user copies for listing, reinstall, and update planning.
+The Desktop installer refuses occupied destinations, including managed or edited copies.
+The source CLI can replace its managed user copies on reinstall after confirmation.
+
+For `--target both`, OAH prepares both copies before publishing either. If an error report
+names a path that publication reached, inspect that path and preserve any existing edits.
+Use `--target claude` or `--target codex` to retry a target whose destination is vacant.
 
 [Skills and capabilities](skills-and-capabilities.md) explains how `find`, `review` and `plan` connect a design
 to the skill texts a worker receives.
