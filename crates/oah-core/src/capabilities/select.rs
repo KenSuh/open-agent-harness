@@ -6,7 +6,15 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 const OPTION_LIMIT: usize = 8;
-const RELAY_EFFECTS: &[&str] = &["read-local", "read-network"];
+pub(super) const RELAY_EFFECTS: &[&str] = &["read-local", "read-network"];
+
+pub(super) fn permits_relay(entry: &Entry) -> bool {
+    entry
+        .permission
+        .effects
+        .iter()
+        .all(|effect| RELAY_EFFECTS.contains(&effect.as_str()))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -32,12 +40,7 @@ pub fn candidates<'a>(
         for entry in entries {
             if entry.class.as_deref() == Some(class)
                 && qualified(entry, now)?
-                && (route == Route::Direct
-                    || entry
-                        .permission
-                        .effects
-                        .iter()
-                        .all(|effect| RELAY_EFFECTS.contains(&effect.as_str())))
+                && (route == Route::Direct || permits_relay(entry))
                 && seen.insert(entry.id.as_str())
             {
                 found.push((entry, route));
