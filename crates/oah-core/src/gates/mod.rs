@@ -1,8 +1,10 @@
+pub mod binding;
+mod inputs;
 pub mod ledger;
 pub mod status;
 pub mod tools;
 
-use crate::config::{ConfigError, SourceConfig, SourceTable, Value};
+use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
 use std::path::{Path, PathBuf};
 
 pub const STRUCTURAL_LABEL: &str = "structural only";
@@ -33,4 +35,16 @@ pub fn settings(root: &Path) -> Result<SourceTable, ConfigError> {
         defaults.insert(key, value.into());
     }
     SourceConfig::load(root)?.section("gates", &defaults)
+}
+
+pub fn input_env(settings: &SourceTable) -> Option<Vec<&str>> {
+    let SourceValue::Value(value) = settings.get("input_env")? else {
+        return None;
+    };
+    value
+        .value()
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect()
 }

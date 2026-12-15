@@ -74,6 +74,21 @@ engine CLIs, MCP, Orca, Aside, browser integration, OS scheduling, notifications
 installers. Use synthetic adapters for recordings and separate platform tests for
 the real process contracts. Keep optional dependencies optional.
 
+### Gate status and binding inputs
+
+Native `oah gates status` reads the version-1 binding file and compares each
+gate against a version-2 input manifest tied to the native executable, Git,
+Node, shell and pinned unlazy scripts. Python-authored bindings stay stale even
+when a Python compatibility executable is configured. The CLI keeps the
+structural report when unlazy or Node is unavailable.
+
+Native status accepts current design evidence and same-basis carry keys for a
+verified open lease or finished design record in the selected worktree.
+Unresolved design authority leaves the gate stale. Input collection refuses
+submodules, non-UTF-8 Git paths, and Git listings beyond the capture limit.
+Gate execution and publication of native bindings remain part of the
+`gates check` port.
+
 ## Rules for each slice
 
 Use these as the initial `rust-anything rules` in the isolated port setup. Add a

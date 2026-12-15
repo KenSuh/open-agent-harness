@@ -1,14 +1,15 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use oah_core::config::SourceTable;
 use oah_core::fsx::{self, FsxErrorKind};
 use oah_core::gates::{
     self, STRUCTURAL_LABEL,
-    ledger::{GateState, Ledger, parse_ledger},
+    binding::{Freshness, freshness},
+    ledger::{Ledger, parse_ledger},
     status::{Verdict, structural_status, with_unlazy},
     tools::{GateTools, ToolVerdict},
 };
 use oah_core::intent::python_repr;
 use oah_core::paths::{Env, PathsErrorKind, Project, ProjectKind, locate_project};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -109,7 +110,7 @@ fn execute(matches: &ArgMatches) -> Result<ExitCode, Failure> {
     if !matches!(project.kind, ProjectKind::Git { .. }) {
         return Err(not_a_repo());
     }
-    gates::settings(&project.root).map_err(environment)?;
+    let settings = gates::settings(&project.root).map_err(environment)?;
     let task = args.get_one::<String>("task").expect("task is required");
     if action == "new" {
         validate_task(task)?;
@@ -134,7 +135,7 @@ fn execute(matches: &ArgMatches) -> Result<ExitCode, Failure> {
     if action == "lint" {
         return lint(&env, &path, tools, args.get_flag("strict"));
     }
-    status(&env, &project, &path, task, tools)
+    status(&env, &project, &path, task, tools, &settings)
 }
 
 fn create(path: &Path, task: &str) -> Result<ExitCode, Failure> {
@@ -164,6 +165,7 @@ fn status(
     path: &Path,
     task: &str,
     tools: GateTools,
+    settings: &SourceTable,
 ) -> Result<ExitCode, Failure> {
     let ledger = parse_ledger(path);
     let structural = structural_status(&ledger);
@@ -185,21 +187,6 @@ fn status(
             return Ok(exit(structural.verdict == Verdict::Met));
         }
     };
-    let bindings_path = project
-        .state_dir
-        .parent()
-        .expect("project state includes v1")
-        .join("gates")
-        .join(task)
-        .join("bindings.json");
-    if structural.verdict != Verdict::Invalid {
-        validate_task(task)?;
-        if bindings_path.is_file()
-            && let Some(code) = crate::source_compat::dispatch_requested()
-        {
-            return Ok(code);
-        }
-    }
     let status = if structural.verdict == Verdict::Invalid {
         structural
     } else {
@@ -212,21 +199,26 @@ fn status(
     echo(&status.detail, false);
     let mut stale = Vec::new();
     if status.verdict != Verdict::Invalid {
-        let entries = binding_entries(&bindings_path, &project.root, path)?;
-        for (id, state) in &status.states {
-            let binding = if *state == GateState::Abandoned {
-                "abandoned"
-            } else {
-                stale.push(id.as_str());
-                // The v1 input digest includes the Python runtime. Source compatibility is
-                // required to attest existing bindings until the native binding lane lands.
-                if entries.contains_key(id) {
-                    "stale"
+        validate_task(task)?;
+        let input_env = gates::input_env(settings).ok_or_else(|| {
+            environment("OAH_CONFIG_INVALID: [gates] input_env must contain only environment variable names")
+        })?;
+        if parse_ledger(path) != ledger {
+            return Err(refused("OAH_GATES_INPUTS_UNCOVERED: the gate ledger changed while status read it. Retry status.".into()));
+        }
+        let bindings =
+            freshness(env, project, task, path, &ledger, &unlazy, &input_env).map_err(|error| {
+                if error.code == "OAH_GATES_INPUTS_UNCOVERED" {
+                    refused(error.to_string())
                 } else {
-                    "missing"
+                    environment(error)
                 }
-            };
-            println!("OAH_GATE {id} binding={binding}");
+            })?;
+        for (id, binding) in bindings {
+            if matches!(binding, Freshness::Stale | Freshness::Missing) {
+                stale.push(id);
+            }
+            println!("OAH_GATE {id} binding={}", binding.as_str());
         }
         deferred(&ledger);
     }
@@ -242,52 +234,6 @@ fn status(
         );
     }
     Ok(exit(status.verdict == Verdict::Met && stale.is_empty()))
-}
-
-fn binding_entries(
-    path: &Path,
-    root: &Path,
-    ledger: &Path,
-) -> Result<serde_json::Map<String, Value>, Failure> {
-    let Some(data) = fsx::read_optional(path).map_err(environment)? else {
-        return Ok(serde_json::Map::new());
-    };
-    let corrupt = || {
-        environment(format!(
-            "OAH_STATE_CORRUPT: {} is not a version-1 binding file; remove it and run oah gates check again",
-            path.display()
-        ))
-    };
-    let mut value: Value = serde_json::from_slice(&data).map_err(|_| corrupt())?;
-    if value["version"] != 1 {
-        return Err(corrupt());
-    }
-    let ledgers = value
-        .get_mut("ledgers")
-        .and_then(Value::as_object_mut)
-        .filter(|ledgers| ledgers.values().all(Value::is_object))
-        .ok_or_else(corrupt)?;
-    let path = ledger.canonicalize().map_err(environment)?;
-    let root = root.canonicalize().map_err(environment)?;
-    let mut key = path
-        .strip_prefix(&root)
-        .unwrap_or(&path)
-        .to_string_lossy()
-        .into_owned();
-    if cfg!(windows) {
-        key = if let Some(unc) = key.strip_prefix(r"\\?\UNC\") {
-            format!("//{}", unc.replace('\\', "/"))
-        } else {
-            key.strip_prefix(r"\\?\").unwrap_or(&key).replace('\\', "/")
-        };
-    }
-    Ok(ledgers
-        .remove(&key)
-        .and_then(|entry| match entry {
-            Value::Object(entries) => Some(entries),
-            _ => None,
-        })
-        .unwrap_or_default())
 }
 
 fn deferred(ledger: &Ledger) {

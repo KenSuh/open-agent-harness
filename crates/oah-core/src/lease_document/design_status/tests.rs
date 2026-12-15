@@ -171,6 +171,59 @@ fn current_requires_verified_parts_and_an_unchanged_basis() {
         assert_eq!(got.0, state_name, "{got:?}");
     };
     check(&row, "current");
+    let gate_keys = |lease: Option<&Value>| {
+        let bytes = serde_json::to_vec(
+            &json!({"version":1, "leases":lease.into_iter().collect::<Vec<_>>() }),
+        )
+        .unwrap();
+        let doc = read_lease_document(Some(&bytes)).unwrap();
+        let entries = project_lease_status(&doc, NOW.as_bytes()).unwrap();
+        gate_design_keys(
+            &env(&root),
+            &root.join(".git"),
+            &root,
+            &state,
+            &doc,
+            "t1",
+            entries.first(),
+        )
+    };
+    let mut with_carry = row.clone();
+    let carry = |basis: Value, revision: u32| {
+        json!({
+            "kind":"carry", "basis":basis, "from":{"revision":revision,"digest":digest(b"earlier")},
+            "to":{"revision":1,"digest":row["design"]["binding"]["digest"]},
+            "viewed":{"accepted":null,"working":{"revision":1,"digest":row["design"]["binding"]["digest"]}},
+            "reason":"applies", "actor":"a", "at":NOW, "decision_id":"0123456789abcdef", "authority":null,
+        })
+    };
+    with_carry["design"]["carried"] = json!([
+        carry(row["design"]["basis"].clone(), 2),
+        carry(json!(digest(b"other basis")), 3),
+    ]);
+    let mut expected = evidence_keys(&row["design"]);
+    let mut carried = row["design"].clone();
+    carried["binding"]["revision"] = json!(2);
+    carried["binding"]["digest"] = json!(digest(b"earlier"));
+    expected.extend(evidence_keys(&carried));
+    assert_eq!(gate_keys(Some(&with_carry)), Some(expected.clone()));
+    assert_eq!(gate_keys(None), None);
+
+    fs::create_dir_all(&state).unwrap();
+    let events = state.join("events.jsonl");
+    let finish = json!({
+        "task":"t1", "event":"lease_finished", "lease_id":"L", "transaction_id":"txn", "design_schema":2,
+        "design":with_carry["design"], "worktree":root, "bound_intent":row["intent"],
+        "scope":row["scope"], "declared_gates":[],
+    });
+    fs::write(&events, format!("{finish}\n")).unwrap();
+    assert_eq!(gate_keys(None), Some(expected));
+    let release = json!({"task":"t1","event":"lease_released","lease_id":"L"});
+    fs::write(&events, format!("{finish}\n{release}\n")).unwrap();
+    assert_eq!(gate_keys(None), Some(BTreeSet::new()));
+    fs::write(&events, b"broken\n").unwrap();
+    assert_eq!(gate_keys(Some(&with_carry)), Some(BTreeSet::new()));
+    fs::remove_file(&events).unwrap();
     #[cfg(windows)]
     {
         let verbatim = dir.path().canonicalize().unwrap();

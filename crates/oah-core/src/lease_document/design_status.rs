@@ -21,6 +21,114 @@ use crate::paths::{Env, canonical_folder, verify_lease_worktree};
 
 type Judgment = (&'static str, String);
 
+pub(crate) fn gate_design_keys(
+    env: &Env,
+    common_dir: &Path,
+    root: &Path,
+    state: &Path,
+    document: &LeaseDocumentV1<'_>,
+    task: &str,
+    entry: Option<&LeaseStatusEntry<'_, '_>>,
+) -> Option<BTreeSet<String>> {
+    let reject = || Some(BTreeSet::new());
+    let Some(entry) = entry else {
+        return match design_events::read(state, task.as_bytes()) {
+            Ok(history)
+                if !history.has_record()
+                    && history.origins.is_empty()
+                    && history.problem.is_none() =>
+            {
+                None
+            }
+            Ok(history) if history.problem.is_none() => Some(
+                finished_evidence_keys(env, common_dir, root, state, task, &history)
+                    .unwrap_or_default(),
+            ),
+            _ => reject(),
+        };
+    };
+    match entry.design_judgment(env, common_dir, state, document).0 {
+        "unbound" => return None,
+        "current" => {}
+        _ => return reject(),
+    }
+    let worktree = entry.worktree();
+    if std::str::from_utf8(&worktree).ok().map(Path::new) != Some(root) {
+        return reject();
+    }
+    let DesignField::Valid { span } = &entry.record.design else {
+        return reject();
+    };
+    let Some(record) = document
+        .raw
+        .and_then(|raw| raw.get(span.clone()))
+        .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
+    else {
+        return reject();
+    };
+    Some(evidence_keys(&record))
+}
+
+fn finished_evidence_keys(
+    env: &Env,
+    common_dir: &Path,
+    root: &Path,
+    state: &Path,
+    name: &str,
+    history: &design_events::History,
+) -> Option<BTreeSet<String>> {
+    let record = history.current_record.as_ref()?;
+    let inputs = history.finished_inputs.as_ref()?;
+    let task: Task = serde_json::from_value(record.clone()).ok()?;
+    if task.task_identity.task_id != name
+        || repo_identity(common_dir).as_deref() != Some(&task.task_identity.repo_common_identity)
+        || inputs["worktree"].as_str().map(Path::new) != Some(root)
+        || verify_lease_worktree(env, root, common_dir).is_err()
+    {
+        return None;
+    }
+    let intent = &inputs["intent"];
+    let source = intent["source"].as_str()?;
+    let revision_decimal = intent["revision"].as_u64()?.to_string();
+    let acs = serde_json::from_value::<Vec<String>>(intent["acs"].clone()).ok()?;
+    let binding = crate::intent::Binding {
+        source,
+        id: intent["id"].as_str()?,
+        revision_decimal: &revision_decimal,
+        digest: intent["digest"].as_str()?,
+        acs: &acs,
+    };
+    if !plain_path(root, Path::new(source))
+        || crate::intent::explain_binding(Some(binding), root)?.0 != "current"
+        || basis_digest(&task, intent, &inputs["scope"], &inputs["gates"])? != task.basis
+        || design_context::read(env, root, state, &task).0 != "current"
+    {
+        return None;
+    }
+    Some(evidence_keys(record))
+}
+
+fn evidence_keys(record: &Value) -> BTreeSet<String> {
+    let binding = &record["binding"];
+    let key = |reference: &Value| {
+        canonical_digest(json!({
+            "version": 2, "task_identity": record["task_identity"], "task_basis_digest": record["basis"],
+            "design_binding": {"project": binding["project"], "uid": binding["uid"], "design": binding["design"],
+                "revision": reference["revision"], "digest": reference["digest"]},
+        }))
+    };
+    std::iter::once(key(binding))
+        .chain(
+            record["carried"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|decision| decision["basis"] == record["basis"])
+                .map(|decision| key(&decision["from"])),
+        )
+        .collect()
+}
+
 fn unknown(reason: impl Into<String>) -> Judgment {
     ("unknown", reason.into())
 }
@@ -264,21 +372,31 @@ fn canonical_digest(mut value: Value) -> String {
 }
 
 fn basis(entry: &LeaseStatusEntry<'_, '_>, task: &Task, intent: Option<Value>) -> Option<String> {
-    let paths = |name| {
-        let entries: Option<Vec<String>> =
-            serde_json::from_str(entry.core_field(name).unwrap_or("null")).ok()?;
-        Some(
-            entries
-                .unwrap_or_default()
+    let parse = |name| serde_json::from_str::<Value>(entry.core_field(name).unwrap_or("null")).ok();
+    basis_digest(
+        task,
+        &intent.unwrap_or_else(|| json!({})),
+        &parse("scope")?,
+        &parse("gates")?,
+    )
+}
+
+fn basis_digest(task: &Task, intent: &Value, scope: &Value, gates: &Value) -> Option<String> {
+    let paths = |value: &Value| {
+        if value.is_null() {
+            Some(BTreeSet::new())
+        } else {
+            value
+                .as_array()?
                 .iter()
-                .map(|path| path.nfc().default_case_fold().collect::<String>())
-                .collect::<BTreeSet<_>>(),
-        )
+                .map(|path| Some(path.as_str()?.nfc().default_case_fold().collect::<String>()))
+                .collect()
+        }
     };
     Some(canonical_digest(json!({
         "version": 2, "task_identity": task.task_identity, "project_uid": task.binding.uid,
-        "design_id": task.binding.design, "intent": intent.unwrap_or_else(|| json!({})),
-        "scope": paths("scope")?, "gates": paths("gates")?
+        "design_id": task.binding.design, "intent": intent,
+        "scope": paths(scope)?, "gates": paths(gates)?
     })))
 }
 
