@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -104,6 +105,42 @@ def inventory(root):
     return {path.relative_to(root): entry(path) for path in (root, *root.rglob("*"))}
 
 
+def read_with_competing_writer(root, checkout):
+    registration = checkout / ".oah/designs/sample/project.json"
+    original = registration.read_bytes()
+    metadata = registration.stat()
+    git = shutil.which("git")
+    assert git is not None
+    shim = root / "git"
+    shim.write_text(
+        "#!/bin/sh\n"
+        "for arg do\n"
+        '    if [ "$arg" = symbolic-ref ]; then\n'
+        '        printf "\\n" >> "$OAH_TEST_REGISTRATION" || exit 1\n'
+        "        break\n"
+        "    fi\n"
+        "done\n"
+        'exec "$OAH_TEST_GIT" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    def run(argv, *, cwd, env):
+        try:
+            writer_env = dict(env, PATH=f"{root}{os.pathsep}{env['PATH']}",
+                              OAH_TEST_REGISTRATION=str(registration), OAH_TEST_GIT=git)
+            result = capture(argv, cwd=cwd, env=writer_env)
+            updated = registration.read_bytes()
+            suffix = updated[len(original):]
+            assert updated.startswith(original) and len(suffix) >= 3 and not suffix.strip(b"\n"), result
+            return result
+        finally:
+            registration.write_bytes(original)
+            os.utime(registration, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+
+    return run
+
+
 def run(root, source, native):
     fixtures = root / "fixtures"
     repo = fixtures / "ordinary repo"
@@ -123,16 +160,17 @@ def run(root, source, native):
              "commit", "--allow-empty", "-qm", "initial"], cwd=repo, env=env)
     cases = []
 
-    def observe(name, args, *, cwd=repo, code=0, contains="OAH_PACKET_OK", git=True):
+    def observe(name, args, *, cwd=repo, code=0, contains="OAH_PACKET_OK", git=True, run=capture):
         child_env = dict(env)
         if not git:
             child_env["PATH"] = str(home)
         before = inventory(fixtures)
-        expected = capture([*oracle, "packet", "check", *args], cwd=cwd, env=child_env)
+        expected = run([*oracle, "packet", "check", *args], cwd=cwd, env=child_env)
         assert inventory(fixtures) == before, ("pinned command changed fixture", name)
         assert expected["code"] == code and contains in expected["stdout"] + expected["stderr"], (name, expected)
         child_env.pop("PYTHONPATH")
-        actual = capture([str(native), "packet", "check", *args], cwd=cwd, env=child_env)
+        child_env["OPEN_AGENT_HARNESS_PYTHON"] = str(home / "missing-python")
+        actual = run([str(native), "packet", "check", *args], cwd=cwd, env=child_env)
         assert inventory(fixtures) == before, ("native command changed fixture", name)
         assert actual == expected, (name, expected, actual)
         cases.append(dict(name=name, args=[str(arg) for arg in args], cwd=str(cwd), code=code,
@@ -209,11 +247,50 @@ def run(root, source, native):
     checked(["git", "add", "."], cwd=repo, env=env)
     checked(["git", "-c", "user.name=Example", "-c", "user.email=fixture@example.invalid",
              "commit", "-qm", "design records"], cwd=repo, env=env)
+    if os.name != "nt":
+        observe("design-retry-exhausted", ["design-latest"], run=read_with_competing_writer(root, repo),
+                contains="unknown: sample/search changed repeatedly while oah read its records and page; retry the read")
+
+    observe("explicit-empty-file", ["--file", ""], code=1, contains="OAH_TASK_INVALID: None:")
+    observe("explicit-empty-file-equals", ["--file="], code=1, contains="OAH_TASK_INVALID: None:")
+    observe("explicit-empty-file-outside-repository", ["--file", ""], cwd=outside, code=69,
+            contains="OAH_NOT_A_REPO")
+    observe("explicit-empty-file-without-git", ["--file", ""], git=False, code=69, contains="OAH_GIT_MISSING")
+
+    detached = fixtures / "detached checkout"
+    detached.mkdir()
+    checked(["git", "init", "-q", "-b", "main"], cwd=detached, env=env)
+    checked(["git", "fetch", "-q", repo, "main"], cwd=detached, env=env)
+    checked(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], cwd=detached, env=env)
+    assert not checked(["git", "for-each-ref", "refs/heads/"], cwd=detached, env=env)
+    assert capture(["git", "symbolic-ref", "--quiet", "HEAD"], cwd=detached, env=env)["code"] == 1
+    for state, text in (
+        ("latest", "accepted r2, working r2: accepted"),
+        ("unaccepted", "warning OAH_DESIGN_NOT_ACCEPTED"),
+        ("behind", "warning OAH_DESIGN_PACKET_STALE"),
+        ("invalid", "warning OAH_DESIGN_BINDING_INVALID"),
+    ):
+        observe(f"design-detached-{state}", [f"design-{state}"], cwd=detached, contains=text)
+    (detached / part.relative_to(repo)).write_text("The stored part changed.\n", encoding="utf-8")
+    observe("design-detached-unverified-part", ["design-latest"], cwd=detached, contains="invalid: .oah/designs/")
+
     linked = fixtures / "linked worktree"
     checked(["git", "worktree", "add", "-qb", "side", linked], cwd=repo, env=env)
     (linked / ".oah/designs/sample/project.json").unlink()
     (linked / part.relative_to(repo)).write_text("The local copy is stale.\n", encoding="utf-8")
     observe("design-from-committed-authority", ["design-latest"], cwd=linked, contains="working r2: accepted")
+
+    alternate = fixtures / "alternate authority"
+    checked(["git", "worktree", "add", "-qb", "alternate", alternate], cwd=repo, env=env)
+    registration = alternate / ".oah/designs/sample/project.json"
+    duplicate = json.loads(registration.read_bytes())
+    duplicate["authority"] = "refs/heads/alternate"
+    registration.write_text(json.dumps(duplicate) + "\n", encoding="utf-8")
+    checked(["git", "-c", "user.name=Example", "-c", "user.email=fixture@example.invalid",
+             "commit", "-qam", "alternate registration"], cwd=alternate, env=env)
+    observe("design-ambiguous-authority", ["design-latest"], cwd=linked,
+            contains="unknown: ambiguous authority evidence for project sample:")
+
     part.write_text("The stored part changed.\n", encoding="utf-8")
     observe("design-unverified-part", ["design-latest"], contains="invalid: .oah/designs/")
     return cases

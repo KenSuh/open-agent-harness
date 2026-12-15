@@ -1,10 +1,11 @@
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use oah_core::Coded;
-use oah_core::design_records::{DesignFreshness, DesignReadError, WorktreeReader, resolve_project};
+use oah_core::design_records::{DesignReadError, WorktreeReader, resolve_project};
 use oah_core::intent::Status;
 use oah_core::packet_check::{check_file, packet_path, task_of};
 use oah_core::packet_design::PacketDesign;
 use oah_core::paths::{Env, PathsErrorKind, canonical_folder, git_worktree_root};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -30,7 +31,7 @@ pub fn command() -> Command {
                     Arg::new("file")
                         .long("file")
                         .value_name("PATH")
-                        .value_parser(value_parser!(PathBuf))
+                        .value_parser(value_parser!(OsString))
                         .help("Check this packet file instead"),
                 )
                 .arg(
@@ -59,7 +60,9 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         }
     };
     let mut task = args.get_one::<String>("task").map(String::as_str);
-    let file = args.get_one::<PathBuf>("file");
+    let file = args
+        .get_one::<OsString>("file")
+        .filter(|file| !file.is_empty());
     let path = file.map(|file| env.cwd().join(file).components().collect::<PathBuf>());
     let folder = path
         .as_deref()
@@ -83,13 +86,21 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             task = task_of(path);
             path.to_path_buf()
         }
-        (None, Some(root)) => match packet_path(root, task.expect("task or file is required")) {
-            Ok(path) => path,
-            Err(problem) => {
-                eprint!("{problem}{EOL}");
+        (None, Some(root)) => {
+            let Some(task) = task else {
+                eprint!(
+                    "OAH_TASK_INVALID: None: use letters, digits, '.', '_' or '-' (max 64), starting with a letter or digit{EOL}"
+                );
                 return ExitCode::FAILURE;
+            };
+            match packet_path(root, task) {
+                Ok(path) => path,
+                Err(problem) => {
+                    eprint!("{problem}{EOL}");
+                    return ExitCode::FAILURE;
+                }
             }
-        },
+        }
         (None, None) => {
             eprint!(
                 "OAH_NOT_A_REPO: {} is not inside a git repository{EOL}",
@@ -175,7 +186,7 @@ fn print_design(env: &Env, root: &Path, binding: &PacketDesign) {
     match observe_design(env, root, binding, &named) {
         Ok(true) => {}
         Ok(false) => print!(
-            "{named} unknown: {}/{} changed repeatedly while oah read its records; retry the read{EOL}",
+            "{named} unknown: {}/{} changed repeatedly while oah read its records and page; retry the read{EOL}",
             binding.project, binding.design
         ),
         Err(error) => {
@@ -204,15 +215,6 @@ fn observe_design(
             continue;
         }
         parts?;
-        if design.freshness == DesignFreshness::Unknown
-            && let Some(diagnostic) = design
-                .diagnostics
-                .iter()
-                .find(|diagnostic| diagnostic.code == "OAH_DESIGN_FRESHNESS_UNKNOWN")
-        {
-            print!("{named} unknown: {}{EOL}", diagnostic.message);
-            return Ok(true);
-        }
         print_verified_design(named, binding, &design.record);
         return Ok(true);
     }
