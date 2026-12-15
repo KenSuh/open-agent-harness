@@ -8,9 +8,19 @@ use std::{
 
 mod grade;
 mod prereg;
+mod run;
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
+        [eval, command, rest @ ..] if eval == "eval" && command == "run" => {
+            Some(run::command(rest))
+        }
+        [sep, eval, command, rest @ ..] if sep == "--" && eval == "eval" && command == "run" => {
+            Some(run::command(rest))
+        }
+        [help, eval, command] if help == "help" && eval == "eval" && command == "run" => {
+            Some(run::command(&["--help".into()]))
+        }
         [eval, command, rest @ ..] if eval == "eval" && command == "grade" => {
             Some(grade::run(rest))
         }

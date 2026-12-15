@@ -170,7 +170,7 @@ fn strings(item: Option<&Item>) -> Option<Vec<String>> {
         .collect()
 }
 
-fn name(value: &str) -> bool {
+pub(super) fn name(value: &str) -> bool {
     value
         .as_bytes()
         .first()

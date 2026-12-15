@@ -1,3 +1,5 @@
+mod frozen;
+
 use super::{
     Failure, absolute, casefold,
     inputs::{self, Case, Oracle, Variant},
@@ -13,6 +15,7 @@ use crate::{
 use memchr::memmem;
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
@@ -21,6 +24,15 @@ use std::{
 };
 
 pub(super) const NORMALIZATION: &str = "utf-lf-rstrip-trim-blank/1";
+pub(super) const CHANNELS: &[&str] = &[
+    "git-blob",
+    "working-file",
+    "prompt",
+    "argument",
+    "environment",
+    "reference",
+    "config",
+];
 const RUNTIME: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -39,6 +51,20 @@ const RUNTIME: &[&str] = &[
     "LC_CTYPE",
     "TZ",
 ];
+
+pub(super) fn runtime(env: &Env) -> Result<Env, Failure> {
+    let mut clean = Env::new(env.cwd()).map_err(|_| refusal("environment", true))?;
+    for (key, value) in env.vars() {
+        let key = key.to_string_lossy().to_ascii_uppercase();
+        if RUNTIME.contains(&key.as_str()) {
+            if value.to_str().is_none_or(|value| value.contains('\0')) {
+                return Err(refusal("environment", true));
+            }
+            clean.set(key, value);
+        }
+    }
+    Ok(clean)
+}
 
 fn normalize(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -137,21 +163,31 @@ fn path_text(value: &str) -> String {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Grader {
     paths: Vec<(String, Value)>,
     folders: BTreeSet<PathBuf>,
     hashes: BTreeSet<String>,
     blocks: BTreeSet<String>,
+    frozen: frozen::Fingerprints,
+    passes: RefCell<BTreeSet<String>>,
 }
 
 impl Grader {
+    pub fn from_frozen(
+        data: &Value,
+        hashes: BTreeSet<String>,
+        blocks: Vec<Value>,
+    ) -> Result<Self, Failure> {
+        Ok(Self {
+            hashes,
+            frozen: frozen::Fingerprints::load(data, blocks)?,
+            ..Self::default()
+        })
+    }
+
     pub fn new(paths: &[PathBuf], oracles: &[Oracle], cwd: &Path) -> Self {
-        let mut result = Self {
-            paths: Vec::new(),
-            folders: BTreeSet::new(),
-            hashes: BTreeSet::new(),
-            blocks: BTreeSet::new(),
-        };
+        let mut result = Self::default();
         for (path, oracle) in paths.iter().zip(oracles) {
             let fingerprints = OracleFingerprints::from_bytes(&oracle.bytes);
             result.hashes.extend(fingerprints.hashes);
@@ -194,10 +230,11 @@ impl Grader {
     }
 
     pub fn separate(&self, path: &Path) -> Result<(), Failure> {
-        if self
-            .folders
-            .iter()
-            .any(|folder| super::contains(folder, path) || super::contains(path, folder))
+        if self.frozen.overlaps(path)
+            || self
+                .folders
+                .iter()
+                .any(|folder| super::contains(folder, path) || super::contains(path, folder))
         {
             return Err(Failure::new(
                 "OAH_EVAL_ORACLE_FOLDER",
@@ -222,44 +259,60 @@ impl Grader {
         self.paths
             .iter()
             .any(|(path, _)| memmem::find(scan, path.as_bytes()).is_some())
+            || self.frozen.path_match(scan)
     }
 
-    fn match_text(&self, text: &str, whole: bool) -> bool {
+    fn match_text(&self, text: &str, whole: bool) -> Result<bool, Failure> {
         let normal = normalize(text);
         let bytes = normal.as_bytes();
-        (whole && self.hashes.contains(&sha256_hex(bytes)))
+        Ok((whole && self.hashes.contains(&sha256_hex(bytes)))
             || self
                 .blocks
                 .iter()
                 .any(|block| memmem::find(bytes, block.as_bytes()).is_some())
             || self.path_match(bytes)
+            || self.frozen.block_match(bytes)?)
     }
 
-    fn scan(&self, channel: &str, data: &[u8]) -> Result<(), Failure> {
-        if self.hashes.contains(&sha256_hex(data)) {
+    pub(super) fn scan(&self, channel: &str, data: &[u8]) -> Result<(), Failure> {
+        let digest = sha256_hex(data);
+        if self.passes.borrow().contains(&digest) {
+            return Ok(());
+        }
+        if self.hashes.contains(&digest) {
             return Err(refusal(channel, false));
         }
         if let Ok(text) = inputs::utf8(data) {
-            if self.match_text(text, true) {
+            if self.match_text(text, true)? {
                 return Err(refusal(channel, false));
             }
-        } else if data
-            .utf8_chunks()
-            .any(|part| self.match_text(part.valid(), false))
-        {
-            return Err(refusal(channel, false));
+        } else {
+            for part in data.utf8_chunks() {
+                if self.match_text(part.valid(), false)? {
+                    return Err(refusal(channel, false));
+                }
+            }
         }
-        let (marked, ordering) = encodings(data);
+        let (marked, mut ordering) = encodings(data);
+        if marked.is_none() && self.hashes.is_empty() && self.paths.is_empty() {
+            ordering.clear();
+        }
         let bytes = if marked.is_some() { &data[2..] } else { data };
-        for little in ordering {
+        for (offset, little) in ordering.iter().copied().map(|little| (0, little)).chain(
+            ordering
+                .iter()
+                .copied()
+                .filter(|_| marked.is_none() && !bytes.is_empty())
+                .map(|little| (1, little)),
+        ) {
             let mut region = String::new();
-            let mut whole = data.len().is_multiple_of(2);
-            for unit in utf16(bytes, little) {
+            let mut whole = offset == 0 && data.len().is_multiple_of(2);
+            for unit in utf16(&bytes[offset..], little) {
                 match unit {
                     Ok(c) => region.push(c),
                     Err(_) if marked.is_some() => return Err(refusal(channel, true)),
                     Err(_) => {
-                        if self.match_text(&region, false) {
+                        if self.match_text(&region, false)? {
                             return Err(refusal(channel, false));
                         }
                         region.clear();
@@ -270,12 +323,15 @@ impl Grader {
             if marked.is_some() && !whole {
                 return Err(refusal(channel, true));
             }
-            if self.match_text(&region, whole) {
+            if self.match_text(&region, whole)? {
                 return Err(refusal(channel, false));
             }
         }
         if self.path_match(data) {
             return Err(refusal(channel, false));
+        }
+        if self.passes.borrow().len() < 4096 {
+            self.passes.borrow_mut().insert(digest);
         }
         Ok(())
     }
@@ -324,7 +380,7 @@ fn foreign_drive(value: &str) -> bool {
         || value.starts_with("\\\\")
 }
 
-fn history(bytes: &[u8]) -> bool {
+pub(super) fn history(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"PACK\0\0\0\x02")
         || bytes.starts_with(b"PACK\0\0\0\x03")
         || bytes.starts_with(b"# v2 git bundle\n")
@@ -353,6 +409,10 @@ fn history(bytes: &[u8]) -> bool {
         && matches!(kind, b"commit" | b"tree" | b"blob" | b"tag")
         && size.len() > 1
         && size[1..].iter().all(u8::is_ascii_digit)
+}
+
+pub(super) fn history_refusal(channel: &str) -> Failure {
+    channel_error(channel, "contains a Git history container", false)
 }
 
 fn pattern(glob: &str) -> Option<regex::Regex> {
@@ -740,15 +800,21 @@ impl<'a> Scan<'a> {
         Source::Missing
     }
 
-    fn resolve(&mut self, program: &str, repo: &Path, env: &Env) -> Result<Vec<String>, Failure> {
-        const HINT: &str = "install it or change the command of variant";
+    fn resolve(
+        &mut self,
+        program: &str,
+        repo: &Path,
+        env: &Env,
+        label: &str,
+    ) -> Result<Vec<String>, Failure> {
+        let hint = format!("install it or change the command of {label}");
         let error =
             |message: String| Failure::new("OAH_EVAL_COMMAND_MISSING", message).with_exit(69);
         if program.to_ascii_lowercase().ends_with(".bat")
             || program.to_ascii_lowercase().ends_with(".cmd")
         {
             return Err(error(format!(
-                "variant names the batch file {program}, which oah never launches; use a native executable or an explicit [\"node.exe\", \"<script>\"] command"
+                "{label} names the batch file {program}, which oah never launches; use a native executable or an explicit [\"node.exe\", \"<script>\"] command"
             )));
         }
         if program.contains(['/', '\\']) || Path::new(program).is_absolute() {
@@ -758,7 +824,7 @@ impl<'a> Scan<'a> {
                     self.executables.insert(resolved);
                 }
                 Source::Virtual(_) => {}
-                _ => return Err(error(format!("variant: {program} does not exist; {HINT}"))),
+                _ => return Err(error(format!("{label}: {program} does not exist; {hint}"))),
             }
             return Ok(vec![path.to_string_lossy().into_owned()]);
         }
@@ -773,10 +839,17 @@ impl<'a> Scan<'a> {
                     .collect())
             }
             Resolution::Missing => Err(error(format!(
-                "variant: {program} was not found on PATH; {HINT}"
+                "{label}: {program} was not found on PATH; {hint}"
             ))),
             Resolution::UnsupportedShim { path, reason } => {
-                Err(error(format!("variant: {}: {reason}", path.display())))
+                if label == "variant" {
+                    Err(error(format!("{label}: {}: {reason}", path.display())))
+                } else {
+                    Err(error(format!(
+                        "{label}: OAH_UNSUPPORTED_BATCH_SHIM: {}: {reason}. Install the tool's native executable, or configure an explicit command such as [\"node.exe\", \"<path to the script>\"] in .oah/config.toml.",
+                        path.display()
+                    )))
+                }
             }
         }
     }
@@ -990,6 +1063,46 @@ pub(super) fn check(
     plan: &Path,
     python: Option<&Path>,
 ) -> Result<BTreeMap<String, String>, Failure> {
+    Ok(checked_launch(
+        env,
+        grader,
+        root,
+        channels,
+        LaunchSpec {
+            variant,
+            plan,
+            python,
+            label: "variant",
+        },
+    )?
+    .files)
+}
+
+pub(super) struct CheckedLaunch {
+    pub argv: Vec<String>,
+    pub files: BTreeMap<String, String>,
+}
+
+pub(super) struct LaunchSpec<'a> {
+    pub variant: &'a Variant,
+    pub plan: &'a Path,
+    pub python: Option<&'a Path>,
+    pub label: &'a str,
+}
+
+pub(super) fn checked_launch(
+    env: &Env,
+    grader: &Grader,
+    root: &Path,
+    channels: &CaseChannels,
+    spec: LaunchSpec<'_>,
+) -> Result<CheckedLaunch, Failure> {
+    let LaunchSpec {
+        variant,
+        plan,
+        python,
+        label,
+    } = spec;
     static OPTION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"\A(?:--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])\z").expect("fixed regex")
     });
@@ -1009,7 +1122,7 @@ pub(super) fn check(
         .iter()
         .map(|arg| substitute(arg, plan, python))
         .collect::<Vec<_>>();
-    let mut argv = scan.resolve(&command[0], &repo, env)?;
+    let mut argv = scan.resolve(&command[0], &repo, env, label)?;
     argv.extend(command.into_iter().skip(1));
     grader.scan("prompt", &channels.prompt)?;
     for (index, arg) in argv.iter().enumerate() {
@@ -1117,5 +1230,8 @@ pub(super) fn check(
             }
         }
     }
-    Ok(scan.dependencies)
+    Ok(CheckedLaunch {
+        argv,
+        files: scan.dependencies,
+    })
 }
