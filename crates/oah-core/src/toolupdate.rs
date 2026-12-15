@@ -1,4 +1,5 @@
 mod records;
+pub mod verdict;
 
 pub use records::{
     Component, Finished, Pass, Run, RunHistory, State, StateUnavailable, decode_run, decode_state,
