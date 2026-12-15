@@ -24,6 +24,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "impact_map_store/publication.rs"]
+mod publication;
+
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const PIN: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 
