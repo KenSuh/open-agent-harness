@@ -2,12 +2,13 @@
 
 use std::borrow::Cow;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::value::RawValue;
 
 use super::{DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, json, lease_expired};
+use crate::intent::{Binding, explain_binding};
 use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project};
 
 #[derive(Debug)]
@@ -57,6 +58,35 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
 
     pub fn worktree(&self) -> Cow<'raw, [u8]> {
         self.text_field("worktree")
+    }
+
+    /// Read and compare the stored binding in this record's worktree. `None` means the
+    /// record contains a path or revision outside the native reader's supported profile.
+    #[doc(hidden)]
+    pub fn intent_judgment(&self) -> Option<(&'static str, String)> {
+        let Some(value) = self.non_null_field("intent") else {
+            return explain_binding(None, Path::new("."));
+        };
+        let value = json::object(value).ok()?;
+        let source = value.string("source")?;
+        let id = value.string("id")?;
+        let digest = value.string("digest")?;
+        let worktree = self.worktree();
+        let acs = value.get("acs")?;
+        let acs = json::array(acs)
+            .ok()?
+            .map(|span| String::from_utf8(json::string(&acs[span.ok()?])?.into_owned()).ok())
+            .collect::<Option<Vec<_>>>()?;
+        explain_binding(
+            Some(Binding {
+                source: std::str::from_utf8(&source).ok()?,
+                id: std::str::from_utf8(&id).ok()?,
+                digest: std::str::from_utf8(&digest).ok()?,
+                revision_decimal: value.get("revision")?,
+                acs: &acs,
+            }),
+            Path::new(std::str::from_utf8(&worktree).ok()?),
+        )
     }
 
     pub fn text(&self, intent_state: &str, design_state: &str) -> String {

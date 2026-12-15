@@ -24,6 +24,11 @@ use std::{
 };
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+mod binding;
+mod source;
+
+pub(crate) use binding::{Binding, explain_binding};
+
 pub const BEGIN: &str = "<!-- OAH_INTENT:BEGIN -->";
 pub const END: &str = "<!-- OAH_INTENT:END -->";
 
