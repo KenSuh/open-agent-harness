@@ -102,3 +102,80 @@ mod unix {
         assert!(!missing.exists());
     }
 }
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::fs;
+
+    fn doctor(local: Option<&std::path::Path>, override_path: Option<&std::path::Path>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
+        command.env_clear().env("USERPROFILE", "C:\\Users\\fixture");
+        if let Some(local) = local {
+            command.env("LOCALAPPDATA", local);
+        }
+        if let Some(path) = override_path {
+            command.env("OAH_SCRATCH_DIR", path);
+        }
+        command.args(["doctor", "--json"]);
+        command.output().unwrap()
+    }
+
+    #[test]
+    fn ordinary_report_returns_empty_for_missing_local_app_data_without_creating_it() {
+        let fixture = tempfile::tempdir().unwrap();
+        let local = fixture
+            .path()
+            .join("new-home")
+            .join("AppData")
+            .join("Local");
+        let expected = local.join("oah").join("scratch");
+        let output = doctor(Some(&local), None);
+        let report = report(&output, 0);
+        assert_eq!(report["scratch"]["base"], expected.display().to_string());
+        assert_eq!(report["scratch"]["exists"], false);
+        assert_eq!(report["scratch"]["count"], 0);
+        assert_eq!(report["scratch"]["bytes"], 0);
+        assert_eq!(report["scratch"]["unreadable"], 0);
+        assert!(!local.exists());
+    }
+
+    #[test]
+    fn ordinary_report_counts_existing_files_and_unset_local_app_data_uses_known_folder() {
+        let fixture = tempfile::tempdir().unwrap();
+        let local = fixture.path().join("Local");
+        let scratch = local.join("oah").join("scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("leftover"), b"data").unwrap();
+        let existing = report(&doctor(Some(&local), None), 0);
+        assert_eq!(existing["scratch"]["count"], 1);
+        assert_eq!(existing["scratch"]["bytes"], 4);
+
+        let unset = doctor(None, None);
+        assert_eq!(unset.status.code(), Some(1));
+        let stderr = String::from_utf8(unset.stderr).unwrap();
+        assert!(stderr.contains("FOLDERID_LocalAppData"), "{stderr}");
+    }
+
+    #[test]
+    fn ordinary_report_keeps_explicit_override_refusal() {
+        let fixture = tempfile::tempdir().unwrap();
+        let relative = std::path::Path::new("relative");
+        let output = doctor(None, Some(relative));
+        let report = report(&output, 0);
+        assert_eq!(report["scratch"]["error"], "OAH_SCRATCH_UNSAFE");
+        assert_eq!(report["scratch"]["unreadable"], 1);
+    }
+
+    #[test]
+    fn ordinary_report_uses_known_folder_when_local_app_data_is_unset() {
+        let output = doctor(None, None);
+        let report = report(&output, 0);
+        assert_eq!(
+            report["scratch"]["base"],
+            "C:\\Users\\fixture\\oah\\scratch"
+        );
+        assert_eq!(report["scratch"]["exists"], false);
+        assert_eq!(report["scratch"]["count"], 0);
+    }
+}

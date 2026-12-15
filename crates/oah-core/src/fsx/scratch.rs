@@ -109,7 +109,7 @@ pub(crate) enum Leftovers {
 }
 
 pub(crate) fn leftovers(env: &Env) -> Leftovers {
-    let base = match selected_base(env) {
+    let base = match leftovers_base(env) {
         Ok(base) if base.is_absolute() => base,
         Ok(base) => {
             return Leftovers::Unavailable {
@@ -171,6 +171,24 @@ pub(crate) fn leftovers(env: &Env) -> Leftovers {
         bytes,
         unreadable,
     }
+}
+
+fn leftovers_base(env: &Env) -> Result<PathBuf, super::FsxError> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+
+        if let Some(path) = env.var(OVERRIDE) {
+            return validation::windows_scratch::selected_base(Some(path));
+        }
+        if let Some(path) = env.var(OsStr::new("LOCALAPPDATA")) {
+            if path.is_empty() {
+                return validation::windows_scratch::selected_base(None);
+            }
+            return validation::windows_scratch::selected_base(Some(path));
+        }
+    }
+    selected_base(env)
 }
 
 fn is_link(metadata: &fs::Metadata) -> bool {
