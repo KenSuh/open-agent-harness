@@ -16,23 +16,30 @@ pub fn readiness(state: &Path) -> Option<String> {
         Err(reason) => return Some(reason),
     };
     if let Some(raw) = snapshot.raw() {
-        if let Ok(document) = crate::lease_document::read_lease_document(Some(raw)) {
-            let mut holders: Vec<_> = document
-                .records
-                .iter()
-                .zip(snapshot.entries())
-                .filter_map(|(record, status)| {
-                    if status.stale {
-                        None
-                    } else {
-                        std::str::from_utf8(&record.task).ok().map(str::to_owned)
-                    }
-                })
-                .collect();
-            holders.sort();
-            if !holders.is_empty() {
-                return Some(format!("task {} holds a lease", holders.join(", ")));
+        let document = match crate::lease_document::read_lease_document(Some(raw)) {
+            Ok(document) => document,
+            Err(error) => {
+                return Some(format!(
+                    "the lease records cannot be read ({})",
+                    error.code()
+                ));
             }
+        };
+        let mut holders: Vec<_> = document
+            .records
+            .iter()
+            .zip(snapshot.entries())
+            .filter_map(|(record, status)| {
+                if status.stale {
+                    None
+                } else {
+                    Some(String::from_utf8_lossy(&record.task).into_owned())
+                }
+            })
+            .collect();
+        holders.sort();
+        if !holders.is_empty() {
+            return Some(format!("task {} holds a lease", holders.join(", ")));
         }
     }
     check_runs(state)
@@ -65,6 +72,16 @@ fn check_runs(state: &Path) -> Option<String> {
         }
     };
     let runs = root.join("runs");
+    match containment(&root, &runs) {
+        Ok(true) => {}
+        Ok(false) => return Some("the run records cannot be read (RunError)".into()),
+        Err(error) => {
+            return Some(format!(
+                "the run records cannot be read ({})",
+                io_name(&error)
+            ));
+        }
+    }
     let metadata = match fs::symlink_metadata(&runs) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -91,8 +108,18 @@ fn check_runs(state: &Path) -> Option<String> {
     for task_entry in tasks {
         let task_name = task_entry.file_name().to_string_lossy().into_owned();
         let task_path = task_entry.path();
-        if !task_id_valid(&task_name) || !safe_dir(&task_path, &root) {
+        if !task_id_valid(&task_name) {
             return Some("the run records cannot be read (RunError)".into());
+        }
+        match containment(&root, &task_path) {
+            Ok(true) => {}
+            Ok(false) => return Some("the run records cannot be read (RunError)".into()),
+            Err(error) => {
+                return Some(format!(
+                    "the run records cannot be read ({})",
+                    io_name(&error)
+                ));
+            }
         }
         let mut runs = match entries(&task_path) {
             Ok(entries) => entries,
@@ -107,8 +134,15 @@ fn check_runs(state: &Path) -> Option<String> {
         for entry in runs {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
-            if !safe_entry(&path, &root) {
-                return Some("the run records cannot be read (RunError)".into());
+            match containment(&root, &path) {
+                Ok(true) => {}
+                Ok(false) => return Some("the run records cannot be read (RunError)".into()),
+                Err(error) => {
+                    return Some(format!(
+                        "the run records cannot be read ({})",
+                        io_name(&error)
+                    ));
+                }
             }
             if name == "intent-binding.json" && path.is_file() {
                 continue;
@@ -139,30 +173,51 @@ fn entries(path: &Path) -> std::io::Result<Vec<fs::DirEntry>> {
     fs::read_dir(path)?.collect()
 }
 
-fn safe_dir(path: &Path, root: &Path) -> bool {
-    !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-        && fs::canonicalize(path).is_ok_and(|actual| actual.starts_with(root))
+fn containment(root: &Path, path: &Path) -> std::io::Result<bool> {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return Ok(false);
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if is_link_or_reparse(&metadata) => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        }
+    }
+    match fs::canonicalize(path) {
+        Ok(actual) => Ok(actual.starts_with(root)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
-fn safe_entry(path: &Path, root: &Path) -> bool {
-    !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-        && fs::canonicalize(path).is_ok_and(|actual| actual.starts_with(root))
+#[cfg(windows)]
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn run_status(path: &Path, root: &Path) -> Option<String> {
-    if !safe_dir(path, root) || !path.is_dir() {
+    if !path.is_dir() {
         return None;
     }
     let result = path.join("result.json");
-    if fs::symlink_metadata(&result).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return None;
-    }
-    let actual = fs::canonicalize(&result).ok()?;
-    if !actual.starts_with(root) {
-        return None;
+    match containment(root, &result) {
+        Ok(true) => {}
+        Ok(false) | Err(_) => return None,
     }
     let data: Value = serde_json::from_slice(&fs::read(result).ok()?).ok()?;
-    data.get("status")?.as_str().map(str::to_owned)
+    data.get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 fn run_id_valid(name: &str) -> bool {
