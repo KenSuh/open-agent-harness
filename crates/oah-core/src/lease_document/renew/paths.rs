@@ -9,10 +9,7 @@ use super::LeaseWriteError;
 use crate::intent::{python_repr, python_space};
 use crate::scope;
 
-pub(in crate::lease_document) fn scope(
-    root: &Path,
-    raw: &[String],
-) -> Result<Vec<String>, LeaseWriteError> {
+pub(crate) fn scope(root: &Path, raw: &[String]) -> Result<Vec<String>, LeaseWriteError> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
@@ -161,7 +158,7 @@ fn storage_error(error: io::Error) -> LeaseWriteError {
     LeaseWriteError::new("OAH_STATE_IO", error.to_string())
 }
 
-pub(in crate::lease_document) fn posix(path: &Path) -> Result<String, LeaseWriteError> {
+pub(crate) fn posix(path: &Path) -> Result<String, LeaseWriteError> {
     let entries = path
         .iter()
         .map(|part| {
@@ -177,12 +174,12 @@ pub(in crate::lease_document) fn posix(path: &Path) -> Result<String, LeaseWrite
 }
 
 #[cfg(not(windows))]
-pub(in crate::lease_document) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+pub(crate) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     path.strip_prefix(root).ok()
 }
 
 #[cfg(windows)]
-pub(in crate::lease_document) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+pub(crate) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     let mut parts = path.components();
     for part in root.components() {
         let candidate = parts.next()?;

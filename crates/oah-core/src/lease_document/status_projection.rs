@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use super::renew::StoredLease;
 use super::status_render::{StatusJson, push_text, status_line};
 use super::{
-    DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, LeaseStatusSnapshotError, json,
-    lease_expired, with_lease_status_entries,
+    DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, LeaseStatusSnapshotError,
+    LeaseWriteError, json, lease_expired, with_lease_status_entries,
 };
 use crate::intent::{Binding, explain_binding};
 use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project};
@@ -87,6 +88,21 @@ pub fn empty_lease_status_text() -> String {
 }
 
 impl<'raw> LeaseStatusEntry<'_, 'raw> {
+    pub(crate) fn scope(&self) -> Result<Vec<String>, LeaseWriteError> {
+        self.stored().strings("scope")
+    }
+
+    pub(crate) fn describe(&self) -> Result<String, LeaseWriteError> {
+        self.stored().describe()
+    }
+
+    fn stored(&self) -> StoredLease<'_, 'raw> {
+        StoredLease {
+            record: self.record,
+            raw: self.raw,
+        }
+    }
+
     pub fn core_field(&self, name: &str) -> Option<&'raw str> {
         let member = self
             .record

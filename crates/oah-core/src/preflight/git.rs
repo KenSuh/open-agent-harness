@@ -2,13 +2,12 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{BaseEvidence, BaseReport, BaseSettings, Check, CheckLevel, TrackingRef};
+use super::{BaseEvidence, BaseReport, BaseSettings, Check, CheckLevel, MAX_LISTED, TrackingRef};
 use crate::intent::python_repr;
 use crate::paths::{Env, find_git};
 use crate::proc::tree::{TreeError, TreeRun, run_tree};
 use crate::tasks::CancelToken;
 
-const MAX_LISTED: usize = 20;
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 const NETWORK_LIMIT: usize = 1024 * 1024;
 const OFFLINE_RETRY: &str = "; fetch once or run oah preflight without --offline, then retry";
@@ -315,14 +314,14 @@ fn dirty_status(out: &[u8]) -> Check {
     }
 }
 
-struct Git<'a> {
+pub(super) struct Git<'a> {
     program: Result<PathBuf, crate::paths::PathsError>,
     env: &'a Env,
     root: &'a Path,
 }
 
 impl<'a> Git<'a> {
-    fn new(env: &'a Env, root: &'a Path) -> Self {
+    pub(super) fn new(env: &'a Env, root: &'a Path) -> Self {
         Self {
             program: find_git(env),
             env,
@@ -343,7 +342,7 @@ impl<'a> Git<'a> {
                 .is_ok()
     }
 
-    fn local(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub(super) fn local(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let env = self
             .env
             .clone()

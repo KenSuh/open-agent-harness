@@ -1,8 +1,12 @@
 mod git;
+mod scope;
 
 use std::time::Duration;
 
 pub use git::{check_base, check_dirty};
+pub use scope::{ScopeReport, check_scope};
+
+const MAX_LISTED: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckLevel {
