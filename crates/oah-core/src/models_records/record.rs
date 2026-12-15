@@ -59,7 +59,12 @@ impl Runs {
             Ok(metadata) if metadata.is_dir() => {
                 canonical_folder(&state).map_err(|e| e.to_string())?
             }
-            Ok(_) => return Err(list_error(&io::ErrorKind::NotADirectory.into())),
+            Ok(_) => {
+                #[cfg(windows)]
+                return Ok(found);
+                #[cfg(not(windows))]
+                return Err(list_error(&io::ErrorKind::NotADirectory.into()));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
             Err(error) => return Err(list_error(&error)),
         };

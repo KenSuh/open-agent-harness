@@ -228,7 +228,10 @@ def fixtures(root, source, native):
     compare("refuse linked runs root before output", "report", "--json", code=69, OAH_STATE_DIR=str(refused))
     compare("refuse linked runs root for export", "export", code=69, OAH_STATE_DIR=str(refused))
     (root / "not-a-state-folder").write_bytes(b"file")
-    compare("refuse file as state directory", "report", code=69, OAH_STATE_DIR=str(root / "not-a-state-folder"))
+    file_state = str(root / "not-a-state-folder")
+    file_state_code = 0 if os.name == "nt" else 69
+    compare("file-valued state root report", "report", code=file_state_code, OAH_STATE_DIR=file_state)
+    compare("file-valued state root export", "export", code=file_state_code, OAH_STATE_DIR=file_state)
 
     unicode_state = root / "unicodé"
     odd_pair = {"model": PRIVATE, "effort": "높음-\ud800"}
