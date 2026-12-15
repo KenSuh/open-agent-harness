@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -49,34 +49,52 @@ pub(super) struct AdminStamp {
     index_modified: Option<SystemTime>,
 }
 
-impl<'a> Git<'a> {
-    pub(super) fn open(gate: &'a Gate<'a>, env: &Env) -> Result<Self, Error> {
-        let selection = gate.worktree;
-        let main = selection
-            .common_path
-            .parent()
-            .ok_or(Error::GitUnavailable)?;
+pub(super) struct Executable {
+    program: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) path: OsString,
+    project_dirs: [PathBuf; 2],
+}
+
+impl Executable {
+    pub(super) fn find(env: &Env, root: &Path, common: &Path) -> Result<Self, Error> {
+        let main = common.parent().ok_or(Error::GitUnavailable)?;
         let path = env
             .var("PATH")
-            .and_then(|path| path_outside(path, &selection.root))
+            .and_then(|path| path_outside(path, root))
             .and_then(|path| path_outside(&path, main))
             .ok_or(Error::GitUnavailable)?;
         let program =
-            find_git(&env.clone().with("PATH", path)).map_err(|_| Error::GitUnavailable)?;
+            find_git(&env.clone().with("PATH", &path)).map_err(|_| Error::GitUnavailable)?;
         let program = fs::canonicalize(program).map_err(|_| Error::GitUnavailable)?;
         let real_main = fs::canonicalize(main).map_err(|_| Error::GitUnavailable)?;
-        let real_root = fs::canonicalize(&selection.root).map_err(|_| Error::GitUnavailable)?;
+        let real_root = fs::canonicalize(root).map_err(|_| Error::GitUnavailable)?;
         if program.starts_with(&real_main)
             || program.starts_with(&real_root)
             || (cfg!(windows)
                 && !program
                     .extension()
-                    .and_then(OsStr::to_str)
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
         {
             return Err(Error::GitUnavailable);
         }
-        let canonical_project_dirs = [real_root, real_main];
+        Ok(Self {
+            program,
+            #[cfg(any(target_os = "macos", windows))]
+            path,
+            project_dirs: [real_root, real_main],
+        })
+    }
+}
+
+impl<'a> Git<'a> {
+    pub(super) fn open(gate: &'a Gate<'a>, env: &Env) -> Result<Self, Error> {
+        let selection = gate.worktree;
+        let Executable {
+            program,
+            project_dirs: canonical_project_dirs,
+            ..
+        } = Executable::find(env, &selection.root, &selection.common_path)?;
         let user = user::User::new(env, &program)?;
         let scratch = tempfile::Builder::new()
             .prefix("oah-impact-read-")

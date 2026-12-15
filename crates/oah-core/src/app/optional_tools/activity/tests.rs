@@ -104,13 +104,17 @@ impl Fixture {
     }
 
     fn read(&self, id: &str) -> Result<Value, Error> {
+        self.activity(id, ActivityInput::Snapshot)
+    }
+
+    fn activity(&self, id: &str, input: ActivityInput) -> Result<Value, Error> {
         project_activity(
             &self.session.ctx(&self.cancel, &NoProgress),
             WorkflowProjectReq {
                 project_id: id.to_owned(),
-                input: ActivityInput::Snapshot,
+                input,
             },
-            || panic!("Snapshot resolved a runner"),
+            || panic!("Activity resolved a runner"),
         )
         .map(|result| serde_json::to_value(result).unwrap())
     }
@@ -133,6 +137,44 @@ impl Fixture {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn desktop_activity_impact_validates_identity_and_cancellation_without_runner() {
+    let fixture = Fixture::new();
+    let selected = fixture.select(&fixture.root);
+    let impact = |session_id: &str| ActivityInput::Impact {
+        session_id: session_id.into(),
+        secondary: true,
+    };
+    let before = inventory(&fixture.top);
+    let missing = fixture
+        .activity(&selected, impact("missing-session"))
+        .unwrap();
+    assert_eq!(missing["reason"], "session-missing");
+    assert_eq!(
+        fixture
+            .activity(&selected, impact("invalid/request"))
+            .unwrap_err()
+            .code(),
+        "OAH_PROJECT_TOOLS_REQUEST"
+    );
+    assert_eq!(
+        fixture
+            .activity("old-project", impact("missing-session"))
+            .unwrap_err()
+            .code(),
+        "OAH_PROJECT_CHANGED"
+    );
+    fixture.cancel.cancel();
+    assert_eq!(
+        fixture
+            .activity(&selected, impact("missing-session"))
+            .unwrap_err()
+            .code(),
+        "OAH_TASK_CANCELLED"
+    );
+    fixture.assert_isolated(&before);
 }
 
 fn inventory(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {

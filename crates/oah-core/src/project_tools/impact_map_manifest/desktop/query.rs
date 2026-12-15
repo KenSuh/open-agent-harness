@@ -25,6 +25,11 @@ use crate::project_tools::runner::{
 mod gates;
 mod rows;
 
+#[cfg(any(target_os = "macos", windows))]
+mod activity;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use activity::activity_report;
+
 const PAGE: u64 = 50;
 const MAX_OFFSET: u64 = 1_000_000;
 
@@ -124,14 +129,16 @@ pub(crate) fn query(
                     refusal = rows.db_entity(data, settings)?;
                 } else if file_kind.is_some() {
                     let files = files.ok_or(Error::Io)?;
-                    coverage.ambiguous = rows.lexical(data, files, settings, &gate_needles)?;
+                    coverage.ambiguous = file_rows(
+                        &mut rows,
+                        data,
+                        files,
+                        settings,
+                        &gate_needles,
+                        attachment.as_ref(),
+                    )?;
                     coverage.ambiguous_total = coverage.ambiguous.len() as u64;
                     coverage.ambiguous.truncate(10);
-                    rows.db_path(data, settings)?;
-                    if let Some(graph) = &attachment {
-                        rows.graph(graph, files)?;
-                    }
-                    rows.cochange(data, files, settings)?;
                 }
                 coverage.complete = state == MapState::Fresh
                     && coverage.gates != QueryLayerState::Invalid
@@ -188,6 +195,23 @@ pub(crate) fn query(
         Err(error) => Ok(unavailable(error.code())),
         answer => answer,
     }
+}
+
+fn file_rows(
+    rows: &mut rows::Rows<'_>,
+    data: &Value,
+    files: &serde_json::Map<String, Value>,
+    settings: &super::super::settings::Settings,
+    needles: &[(&str, rows::Via)],
+    graph: Option<&Value>,
+) -> Result<Vec<crate::project_tools::runner::QueryAmbiguous>, Error> {
+    let ambiguous = rows.lexical(data, files, settings, needles)?;
+    rows.db_path(data, settings)?;
+    if let Some(graph) = graph {
+        rows.graph(graph, files)?;
+    }
+    rows.cochange(data, files, settings)?;
+    Ok(ambiguous)
 }
 
 fn map_path<'a>(files: &'a serde_json::Map<String, Value>, target: &str) -> Option<&'a str> {

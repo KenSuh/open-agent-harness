@@ -239,6 +239,8 @@ pub(crate) use optional_tools::{
     WikiIndexHit, WikiIndexMode, WikiIndexModel, WikiIndexSource, WikiIndexState,
 };
 mod desktop_activity;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use desktop_activity::{ActivityBinding, ActivityEdge, ActivityImpactState};
 pub use desktop_activity::{
     ActivityGate, ActivityGateState, ActivityInput, ActivityReply, ActivityReport, ActivitySession,
     ActivitySessionState, SnapshotState,
