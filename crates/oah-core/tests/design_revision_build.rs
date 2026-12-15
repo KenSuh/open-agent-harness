@@ -159,7 +159,7 @@ fn revision_build_matches_pinned_python() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/design_records_replay/design_revision_build_oracle.py");
     let output = Command::new("python3.14")
-        .args(["-I", "-S", "-B"])
+        .args(["-I", "-S", "-B", "-X", "utf8"])
         .arg(script)
         .arg(std::env::var_os("OAH_DESIGN_REFERENCE").expect("pinned v1.7.14 archive"))
         .output()
