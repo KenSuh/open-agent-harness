@@ -286,15 +286,158 @@ fn json_paths_and_equality_follow_python_value_types() {
 }
 
 #[test]
-fn json_invalid_or_unsupported_input_never_passes() {
+fn json_decodes_non_finite_numbers_with_python_equality() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(
+        root.join("data"),
+        r#"{"pos":Infinity,"neg":-Infinity,"nan":NaN,"nested":[{"value":NaN},-Infinity,1e1000]}"#,
+    )
+    .unwrap();
+    for (key, expected) in [
+        ("pos", "Infinity"),
+        ("neg", "-Infinity"),
+        ("neg", "-1e1000"),
+        ("nested", r#"[{"value":NaN},-1e1000,Infinity]"#),
+    ] {
+        success(
+            root,
+            &[
+                "json",
+                "data",
+                "--key",
+                key,
+                &format!("--equals={expected}"),
+            ],
+            &format!("json data {key}"),
+        );
+    }
+    for (key, expected) in [
+        ("nan", "NaN"),
+        ("pos", "-Infinity"),
+        ("nested", r#"[{"value":null},-Infinity,Infinity]"#),
+    ] {
+        failure(
+            root,
+            &[
+                "json",
+                "data",
+                "--key",
+                key,
+                &format!("--equals={expected}"),
+            ],
+            1,
+            key,
+        );
+    }
+    fs::write(root.join("data"), "NaN").unwrap();
+    success(root, &["json", "data"], "json data");
+    failure(
+        root,
+        &["json", "data", "--equals=NaN"],
+        1,
+        "is NaN, expected NaN",
+    );
+}
+
+#[test]
+fn json_preserves_surrogates_in_values_and_keys() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(
+        root.join("data"),
+        r#"{"\ud800":1,"\ud800":"\ud800\n\udfff","\udfff":"�","\ud83d\ude03":1,"😃":2,"pair":"\ud800\udc00"}"#,
+    )
+    .unwrap();
+    success(
+        root,
+        &[
+            "json",
+            "data",
+            "--equals",
+            r#"{"pair":"𐀀","\udfff":"\ufffd","😃":2,"\uD800":"\uD800\u000A\uDFFF"}"#,
+        ],
+        "json data",
+    );
+    success(
+        root,
+        &["json", "data", "--key=😃", "--equals=2"],
+        "json data 😃",
+    );
+    failure(
+        root,
+        &["json", "data", "--key=pair", r#"--equals="\ud800""#],
+        1,
+        r#"is "\ud800\udc00", expected "\ud800""#,
+    );
+    fs::write(root.join("data"), r#""\ud800""#).unwrap();
+    success(root, &["json", "data", r#"--equals="\uD800""#], "json data");
+    failure(
+        root,
+        &["json", "data", r#"--equals="\ufffd""#],
+        1,
+        "the document",
+    );
+}
+
+#[test]
+fn json_parses_compares_and_reports_deep_containers() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    for (open, close) in [("[", "]"), (r#"{"x":"#, "}")] {
+        let open = open.repeat(4096);
+        let close = close.repeat(4096);
+        let input = format!("{open}[NaN,2]{close}");
+        fs::write(root.join("data"), &input).unwrap();
+        success(root, &["json", "data", "--equals", &input], "json data");
+        let mismatch = format!("{open}[NaN,3]{close}");
+        failure(
+            root,
+            &["json", "data", "--equals", &mismatch],
+            1,
+            "the document",
+        );
+        let incomplete = &input[..input.len() - 1];
+        fs::write(root.join("data"), incomplete).unwrap();
+        failure(root, &["json", "data"], 1, "Expecting ',' delimiter");
+        failure(
+            root,
+            &["json", "data", "--equals", incomplete],
+            2,
+            "--equals must be JSON",
+        );
+    }
+}
+
+#[test]
+fn json_mismatch_uses_python_preview() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(
+        root.join("data"),
+        r#"{"z":0,"\uD800":"\uDFFF","a":1e-5,"z":1e999,"sign":-0.0,"s":"OAH_CHECK_OK"}"#,
+    )
+    .unwrap();
+    let out = run(root, &["json", "data", "--equals=null"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let expected = r#"OAH_CHECK_FAILED: json: the document is {"z": Infinity, "\ud800": "\udfff", "a": 1e-05, "sign": -0.0, "s": "OAH_CHECK_(ok)"}, expected null"#;
+    assert_eq!(out.stderr, format!("{expected}\n").as_bytes());
+}
+
+#[test]
+fn json_invalid_file_and_invalid_expectation_do_not_pass() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
     for invalid in [
-        "NaN",
-        "Infinity",
-        r#""\ud800""#,
         "[1,]",
+        r#"{"x":0,}"#,
         "01",
+        "-NaN",
+        "Infinity0",
+        "[1.e2]",
+        r#""\ud800\u+000""#,
+        "\"a\u{001f}\"",
         "\u{feff}{}",
         "{} []",
         "\u{a0}{}",
@@ -302,13 +445,32 @@ fn json_invalid_or_unsupported_input_never_passes() {
     ] {
         fs::write(root.join("data"), invalid).unwrap();
         failure(root, &["json", "data"], 1, "not valid JSON");
+        failure(
+            root,
+            &["json", "missing", &format!("--equals={invalid}")],
+            2,
+            "--equals must be JSON",
+        );
     }
-    fs::write(
-        root.join("data"),
-        format!("{}0{}", "[".repeat(130), "]".repeat(130)),
-    )
-    .unwrap();
-    failure(root, &["json", "data"], 1, "nesting exceeds");
+    for (bytes, reason) in [
+        (&[0xff][..], "invalid start byte"),
+        (&[0xed, 0xa0][..], "invalid continuation byte"),
+        (&[0xf4, 0x8f, 0x80][..], "unexpected end of data"),
+    ] {
+        fs::write(root.join("data"), bytes).unwrap();
+        failure(root, &["json", "data"], 1, reason);
+    }
+    let limit = "9".repeat(4300);
+    fs::write(root.join("data"), &limit).unwrap();
+    success(root, &["json", "data", "--equals", &limit], "json data");
+    fs::write(root.join("data"), format!("{limit}0")).unwrap();
+    failure(root, &["json", "data"], 1, "4300 digits");
+    failure(
+        root,
+        &["json", "data", "--equals", &format!("-{limit}0")],
+        2,
+        "4300 digits",
+    );
 }
 
 #[cfg(unix)]
