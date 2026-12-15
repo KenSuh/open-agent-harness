@@ -2,10 +2,12 @@
 //! one worktree or authority snapshot and supplies all bytes and entry names.
 //! Only records are verified here. Part files and page freshness are separate.
 
+mod authority;
 mod model;
 mod store;
 mod wire;
 
+pub use authority::{AuthorityError, GitRefReader};
 pub use model::{
     AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
 };
