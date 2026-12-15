@@ -47,7 +47,9 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::hooks::command())
         .subcommand(cmd::hook::command());
     if root_help {
-        command.subcommand(cmd::capabilities::command())
+        command
+            .subcommand(cmd::capabilities::command())
+            .subcommand(cmd::review_summary::group())
     } else {
         command
     }
@@ -102,6 +104,9 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = cmd::hooks::dispatch(&args[1..]) {
+        return status;
+    }
+    if let Some(status) = cmd::review_summary::dispatch(&args[1..]) {
         return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {

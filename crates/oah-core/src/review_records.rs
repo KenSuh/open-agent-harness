@@ -4,6 +4,7 @@
 mod history;
 mod round_log;
 mod shape;
+pub mod summary;
 
 use crate::Coded;
 use crate::fsx::{Fingerprint, read_regular_optional};
@@ -48,11 +49,12 @@ pub struct Entry {
 
 /// Individually valid entries are retained for diagnostics even if the history
 /// is damaged. An entry's verdict is a stored claim, not an approval decision.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Records {
     task: String,
     entries: Vec<Entry>,
     round_log: Vec<Value>,
+    round_log_invalid: bool,
     problems: Vec<String>,
     history_digests: HashMap<String, String>,
 }
@@ -138,6 +140,7 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
         task: task.into(),
         entries: Vec::new(),
         round_log: Vec::new(),
+        round_log_invalid: false,
         problems: Vec::new(),
         history_digests: HashMap::new(),
     };
@@ -210,7 +213,10 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
             round_log::check_receipts(&log, &records.entries, &mut records.problems);
             records.round_log = log;
         }
-        Err(problem) => records.problems.push(problem),
+        Err(problem) => {
+            records.round_log_invalid = true;
+            records.problems.push(problem);
+        }
     }
     Ok(records)
 }

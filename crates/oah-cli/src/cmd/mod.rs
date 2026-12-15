@@ -21,6 +21,7 @@ pub mod recommend;
 pub mod project_tools;
 pub mod release;
 pub mod renew;
+pub mod review_summary;
 pub mod rules;
 pub mod sections;
 pub mod skills;
