@@ -1,4 +1,4 @@
-//! Acquire the released worktree map through the Desktop session's selection.
+//! Read and publish the released worktree map through the session's selection.
 
 use crate::app::Session;
 use crate::error::{Coded, codes};
@@ -8,6 +8,9 @@ use crate::paths::{self, ProjectKind};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+
+mod refresh;
+pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh};
 
 pub const MAP_LIMIT: usize = 64 << 20;
 const POINTER_LIMIT: u64 = 4096;
@@ -242,14 +245,14 @@ impl State {
     }
 
     pub(super) fn read_with_size(&self, worktree_digest: &str) -> Result<(Acquired, bool), Error> {
-        let name = format!("{}.json", &worktree_digest[..16]);
+        let name = map_name(worktree_digest);
         let (observation, oversized) = match &self.folder {
             Some(state) => read_store(state, &name)?,
             None => (Observation::Missing, false),
         };
         Ok((
             Acquired {
-                path: self.path.join("impact").join("maps").join(name),
+                path: self.map_path(&name),
                 source: self.source,
                 worktree_digest: worktree_digest.to_owned(),
                 observation,
@@ -257,6 +260,14 @@ impl State {
             oversized,
         ))
     }
+
+    fn map_path(&self, name: &str) -> PathBuf {
+        self.path.join("impact").join("maps").join(name)
+    }
+}
+
+fn map_name(worktree_digest: &str) -> String {
+    format!("{}.json", &worktree_digest[..16])
 }
 
 fn linked_admin(root_folder: &Folder, root: &Path, common: &Path) -> Result<Option<String>, Error> {

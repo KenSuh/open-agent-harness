@@ -114,7 +114,7 @@ impl Decision {
 
 pub(super) struct Judgment {
     decision: Decision,
-    stored: Option<Value>,
+    pub(super) stored: Option<Value>,
     kind: ManifestKind,
 }
 
@@ -256,7 +256,7 @@ fn head_prefix(head: &Value) -> Option<String> {
     })
 }
 
-fn canonical_digest(value: &Value) -> Option<String> {
+pub(super) fn canonical_digest(value: &Value) -> Option<String> {
     integer_numbers(value).then(|| sha256_hex(canonical(value).as_bytes()))
 }
 
