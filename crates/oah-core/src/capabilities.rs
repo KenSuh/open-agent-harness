@@ -1,5 +1,8 @@
 mod configured;
+mod parent;
 pub mod select;
+
+pub use parent::{ParentInventory, ParentInventoryError, parse_parent, read_parent};
 
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
 use crate::intent::python_repr;
@@ -8,6 +11,8 @@ use crate::paths::Env;
 use crate::review::{json as canonical, record::utc_text};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -199,12 +204,18 @@ struct Target {
     route: &'static str,
 }
 
+impl Inventory {
+    pub fn stable_digest(&self) -> String {
+        stable_digest(&self.target, &self.entries, self.completeness)
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Entry {
-    version: u8,
+    version: Json,
     pub id: String,
     pub kind: String,
-    target_digest: String,
+    target_digest: Json,
     source: Source,
     schema: Schema,
     registered: String,
@@ -222,8 +233,8 @@ pub struct Entry {
 #[derive(Debug, Deserialize, Serialize)]
 struct Source {
     adapter: String,
-    host_session_digest: Option<String>,
-    evidence_digest: String,
+    host_session_digest: Option<Json>,
+    evidence_digest: Json,
     observed_at: String,
     expires_at: String,
 }
@@ -231,16 +242,16 @@ struct Source {
 #[derive(Debug, Deserialize, Serialize)]
 struct Schema {
     kind: String,
-    sha256: Option<String>,
-    metadata_digest: Option<String>,
+    sha256: Option<Json>,
+    metadata_digest: Option<Json>,
     provenance: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Permission {
     effects: Vec<String>,
-    scope_digest: Option<String>,
-    policy_digest: Option<String>,
+    scope_digest: Option<Json>,
+    policy_digest: Option<Json>,
     known: bool,
 }
 
@@ -256,19 +267,21 @@ pub fn qualified(entry: &Entry, now: DateTime<Utc>) -> Result<bool, LeaseExpiryE
     {
         return Ok(false);
     }
-    let expires = entry.source.expires_at.as_str();
-    // Python also permits Z as the date-time separator.
-    let normalized;
-    let expires =
-        if let Some((date, time)) = expires.split_once('Z').filter(|(_, time)| !time.is_empty()) {
-            normalized = format!("{date}T{time}");
-            &normalized
-        } else {
-            expires
-        };
-    utc_date(expires).ok_or(LeaseExpiryError::ExpiryTimestamp)?;
+    let expires = normalize_z_separator(&entry.source.expires_at);
+    utc_date(&expires).ok_or(LeaseExpiryError::ExpiryTimestamp)?;
     let now = now.to_rfc3339_opts(SecondsFormat::Micros, false);
     lease_expired(expires.as_bytes(), now.as_bytes()).map(|expired| !expired)
+}
+
+fn normalize_z_separator(text: &str) -> Cow<'_, str> {
+    if let Some((date, time)) = text
+        .split_once('Z')
+        .filter(|(date, time)| date.len() <= 10 && !time.is_empty())
+    {
+        Cow::Owned(format!("{date}T{time}"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 pub fn child(
@@ -305,4 +318,22 @@ fn digest(value: impl Serialize) -> String {
         "sha256:{}",
         canonical::sha256_hex(canonical::canonical(&value).as_bytes())
     )
+}
+
+fn stable_digest(target: impl Serialize, entries: &[Entry], completeness: &str) -> String {
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by(|left, right| left.id.cmp(&right.id));
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|entry| {
+            let Json::Object(mut fields) = json!(entry) else {
+                unreachable!("Entry serializes as an object")
+            };
+            fields.remove("source");
+            fields.remove("entry_digest");
+            fields.insert("adapter".into(), json!(entry.source.adapter));
+            fields
+        })
+        .collect();
+    digest(json!({"target": target, "entries": entries, "completeness": completeness}))
 }

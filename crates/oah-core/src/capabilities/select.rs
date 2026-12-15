@@ -2,7 +2,7 @@ use super::{Entry, digest, qualified};
 use crate::lease_document::LeaseExpiryError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 const OPTION_LIMIT: usize = 8;
@@ -75,8 +75,8 @@ pub struct CapabilityOption<'a> {
     pub need_id: &'a str,
     pub capability_id: &'a str,
     pub entry_digest: &'a str,
-    pub schema_digest: Option<&'a str>,
-    pub target_digest: &'a str,
+    pub schema_digest: Option<&'a Value>,
+    pub target_digest: &'a Value,
     pub permission_digest: String,
     pub public_evidence: PublicEvidenceRef,
 }
@@ -193,7 +193,7 @@ pub fn select<'a>(
             need_id: need.id,
             capability_id: &entry.id,
             entry_digest: &entry.entry_digest,
-            schema_digest: entry.schema.sha256.as_deref(),
+            schema_digest: entry.schema.sha256.as_ref(),
             target_digest: &entry.target_digest,
             permission_digest: digest(&entry.permission),
             public_evidence: PublicEvidenceRef {
