@@ -81,7 +81,7 @@ def clock():
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
 
 
-def replay(folder, source_repo, native):
+def replay(folder, source_repo, native, venv_python):
     executable = shutil.which("git")
     assert executable, "Git is required for the isolated fixture"
     git = Path(executable).absolute()
@@ -185,7 +185,7 @@ def replay(folder, source_repo, native):
     print("PASS native help/show without Python and explicit override routing for plan/relay")
 
     venv = folder / "source venv"
-    checked([sys.executable, "-s", "-B", "-m", "venv", "--without-pip", venv], outside, env)
+    checked([venv_python, "-s", "-B", "-m", "venv", "--without-pip", venv], outside, env)
     interpreter = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
     packages = checked([interpreter, "-s", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
                        outside, env).decode().strip()
@@ -314,7 +314,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--venv-python", type=Path, default=Path(sys.executable))
     args = parser.parse_args()
     repo = args.repo.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="oah-capabilities-", dir=repo) as scratch:
-        replay(Path(scratch).resolve(strict=True), repo, args.native.resolve(strict=True))
+        replay(Path(scratch).resolve(strict=True), repo, args.native.resolve(strict=True),
+               args.venv_python.resolve(strict=True))
