@@ -39,17 +39,18 @@ pub(crate) struct LeaseIntentBinding<'raw> {
 }
 
 impl LeaseIntentBinding<'_> {
+    pub(super) fn as_binding(&self) -> Binding<'_> {
+        Binding {
+            source: &self.source,
+            id: &self.id,
+            revision_decimal: self.revision_decimal,
+            digest: &self.digest,
+            acs: &self.acs,
+        }
+    }
+
     pub(crate) fn judgment(&self, worktree: &Path) -> Option<(&'static str, String)> {
-        explain_binding(
-            Some(Binding {
-                source: &self.source,
-                id: &self.id,
-                revision_decimal: self.revision_decimal,
-                digest: &self.digest,
-                acs: &self.acs,
-            }),
-            worktree,
-        )
+        explain_binding(Some(self.as_binding()), worktree)
     }
 }
 
@@ -210,7 +211,7 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
         self.core_field(name).filter(|value| *value != "null")
     }
 
-    fn text_field(&self, name: &str) -> Cow<'raw, [u8]> {
+    pub(super) fn text_field(&self, name: &str) -> Cow<'raw, [u8]> {
         json::string(self.field(name)).expect("validated lease string")
     }
 }
