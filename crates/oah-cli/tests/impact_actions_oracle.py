@@ -233,17 +233,23 @@ def replay(root, source_repo, native):
             cwd=linked_subdir, default_state=True)
     compare("native refresh reuses the released linked-worktree map", ["refresh"],
             cwd=linked_subdir, default_state=True)
-    with (linked_map.parent.parent / ".lock").open("rb+") as lock:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        compare("status stays read-only under writer contention", ["status"],
-                cwd=linked_subdir, default_state=True)
-        compare("configured writer timeout under contention", ["refresh", "--json"], 69,
-                cwd=linked_subdir, default_state=True)
+    lock_path = linked_map.parent.parent / ".lock"
+    linked_default_state = repo / ".git/oah"
+    for name, args, code in [
+        ("status stays read-only under writer contention", ["status"], 0),
+        ("configured writer timeout under contention", ["refresh", "--json"], 69),
+    ]:
+        before = [inventory(linked_default_state), inventory(index)]
+        with lock_path.open("rb+") as lock:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            compare(name, args, code, cwd=linked_subdir, default_state=True, read_only=False)
+        after = [inventory(linked_default_state), inventory(index)]
+        assert after == before, (name, before, after)
     assert checked([native, "impact", "build"], linked_subdir, native_default) == built
     compare("released status reads a native linked-worktree map", ["status", "--json"],
             cwd=linked_subdir, default_state=True)
