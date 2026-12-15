@@ -11,6 +11,7 @@ pub mod intent;
 pub mod log;
 pub mod models;
 pub mod packet;
+pub mod preflight;
 pub mod recommend;
 
 pub mod project_tools;

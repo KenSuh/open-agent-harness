@@ -28,6 +28,7 @@ fn cli() -> Command {
         .subcommand(cmd::log::command())
         .subcommand(cmd::models::command())
         .subcommand(cmd::packet::command())
+        .subcommand(cmd::preflight::command())
         .subcommand(cmd::recommend::command())
         .subcommand(cmd::release::command())
         .subcommand(cmd::renew::command())
@@ -118,6 +119,7 @@ fn main() -> ExitCode {
         Some(("intent", matches)) => cmd::intent::run(matches),
         Some(("log", matches)) => cmd::log::run(matches),
         Some(("packet", matches)) => cmd::packet::run(matches),
+        Some(("preflight", matches)) => cmd::preflight::run(matches),
         Some(("renew", matches)) => cmd::renew::run(matches),
         Some(("sections", matches)) => cmd::sections::run(matches),
         Some(("gates", matches)) => cmd::gates::run(matches),

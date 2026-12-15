@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
@@ -35,6 +35,27 @@ pub fn check_scope(
     touch: &[&str],
     tracking_ref: Option<&TrackingRef>,
 ) -> Result<ScopeReport, Problem> {
+    let mut report =
+        prepare_scope(root, state, task, touch)?.complete(env, root, task, tracking_ref);
+    super::packet_limits(task, &mut report.not_proven);
+    Ok(report)
+}
+
+pub(super) struct PreparedScope {
+    path: Option<PathBuf>,
+    packet: Option<PacketCheck>,
+    lease_start: Option<String>,
+    compared_scope: Vec<String>,
+    leases: Check,
+    not_proven: Vec<String>,
+}
+
+pub(super) fn prepare_scope(
+    root: &Path,
+    state: &Path,
+    task: Option<&str>,
+    touch: &[&str],
+) -> Result<PreparedScope, Problem> {
     let path = task
         .map(|task| packet_check::packet_path(root, task))
         .transpose()?;
@@ -92,22 +113,41 @@ pub fn check_scope(
         }
         Err(error) => fallback(lease_error(error)),
     };
-    let recent = check_recent(
-        env,
-        root,
-        tracking_ref,
-        &compared_scope,
-        path.as_deref(),
-        lease_start.as_deref(),
-    );
-    let packet = check_packet(task.zip(packet.as_ref()), &mut not_proven);
-    Ok(ScopeReport {
+    Ok(PreparedScope {
+        path,
+        packet,
+        lease_start,
         compared_scope,
         leases,
-        recent,
-        packet,
         not_proven,
     })
+}
+
+impl PreparedScope {
+    pub(super) fn complete(
+        self,
+        env: &Env,
+        root: &Path,
+        task: Option<&str>,
+        tracking_ref: Option<&TrackingRef>,
+    ) -> ScopeReport {
+        let recent = check_recent(
+            env,
+            root,
+            tracking_ref,
+            &self.compared_scope,
+            self.path.as_deref(),
+            self.lease_start.as_deref(),
+        );
+        let packet = check_packet(task.zip(self.packet.as_ref()));
+        ScopeReport {
+            compared_scope: self.compared_scope,
+            leases: self.leases,
+            recent,
+            packet,
+            not_proven: self.not_proven,
+        }
+    }
 }
 
 fn collapse_scope(scope: &mut Vec<String>) {
@@ -331,9 +371,8 @@ fn packet_base(
     Some((RecentBase::Edited(stamp), description))
 }
 
-fn check_packet(task: Option<(&str, &PacketCheck)>, not_proven: &mut Vec<String>) -> Check {
+fn check_packet(task: Option<(&str, &PacketCheck)>) -> Check {
     let Some((task, result)) = task else {
-        not_proven.push("that the task has an accepted packet (no --task)".into());
         return Check::new("packet", CheckLevel::Info, "skipped: no --task");
     };
     let (errors, warnings): (Vec<_>, Vec<_>) = result

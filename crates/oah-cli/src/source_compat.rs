@@ -25,6 +25,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                     .is_some_and(|action| action == "gates"))
             || command == "sections"
             || command == "project-tools"
+            || command == "preflight"
             || command == "release"
             || command == "renew"
             || command == "start"
@@ -32,7 +33,11 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             || command == "check"
             || (command == "help"
                 && args.next().is_some_and(|arg| {
-                    arg == "status" || arg == "doctor" || arg == "start" || arg == "check"
+                    arg == "status"
+                        || arg == "doctor"
+                        || arg == "start"
+                        || arg == "check"
+                        || arg == "preflight"
                 }))
             || (command == "packet" && args.next().is_some_and(|action| action == "check")))
     {
