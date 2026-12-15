@@ -7,6 +7,7 @@ use crate::dto::{
 };
 use crate::paths::Env;
 use crate::project_tools::{
+    jev_auto,
     jev_device_keys::device_key_action,
     jev_probe,
     runner::{ProjectTools, RunnerError},
@@ -84,7 +85,7 @@ pub fn device_jev_action(
 fn device_jev_action_with(
     ctx: &Ctx<'_>,
     input: &JevInput,
-    runner: impl FnOnce() -> PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
     key_action: impl FnOnce(&Env, &CancelToken, &JevInput) -> Result<JevDeviceReply, Error>,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
@@ -104,9 +105,9 @@ fn device_jev_action_with(
             }
             jev_probe::run_test(ctx, token, None)?
         }
-        JevInput::AutoStatus | JevInput::AutoEnable | JevInput::AutoDisable => {
-            ProjectTools::new(runner()).jev_device(ctx, input)?
-        }
+        JevInput::AutoStatus => jev_auto::preference(ctx.env, ctx.cancel, None)?,
+        JevInput::AutoEnable => jev_auto::preference(ctx.env, ctx.cancel, Some(true))?,
+        JevInput::AutoDisable => jev_auto::preference(ctx.env, ctx.cancel, Some(false))?,
         JevInput::Status
         | JevInput::Prepare { .. }
         | JevInput::Enable { .. }
