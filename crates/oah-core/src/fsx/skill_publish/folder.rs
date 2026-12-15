@@ -134,6 +134,25 @@ impl ProjectRoot {
 
 #[cfg(any(target_os = "macos", windows))]
 impl Folder {
+    pub(crate) fn open_bound(path: &std::path::Path, expected: &std::fs::File) -> Result<Self> {
+        let (_, dir) = native::Selection::open(path)?;
+        if super::os::identity(expected)? != *dir.id() {
+            return Err(PublishError::Changed);
+        }
+        Ok(Self { dir })
+    }
+
+    pub(crate) fn handle(&self) -> &std::fs::File {
+        self.dir.file()
+    }
+
+    pub(crate) fn create_staging_folder(&self, name: &str) -> Result<Self> {
+        leaf(name)?;
+        Ok(Self {
+            dir: self.dir.create_dir(name)?,
+        })
+    }
+
     /// A digest of the identity of this folder and of every folder above it. It changes when any of them is
     /// replaced, and stays the same across processes while they are not.
     pub fn stamp(&self) -> Result<String> {

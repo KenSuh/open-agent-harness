@@ -89,15 +89,16 @@ fn candidate(value: Option<&Value>) -> Option<(&Record, &str)> {
         return None;
     }
     let generation = record.get("generation")?.as_str()?;
-    let suffix = generation.strip_prefix("g-")?;
-    if !(1..=40).contains(&suffix.len())
-        || !suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        return None;
-    }
-    Some((record, generation))
+    valid_generation_name(generation).then_some((record, generation))
+}
+
+pub(super) fn valid_generation_name(name: &str) -> bool {
+    name.strip_prefix("g-").is_some_and(|suffix| {
+        (1..=40).contains(&suffix.len())
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
 }
 
 fn view(record: &Record, keys: &[&str]) -> Record {

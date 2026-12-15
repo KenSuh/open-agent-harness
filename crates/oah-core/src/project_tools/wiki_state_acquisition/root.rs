@@ -104,7 +104,7 @@ pub(super) fn git_marker(root: &Path) -> Result<std::fs::Metadata, Error> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_state(root: &Path) -> Result<File, Error> {
+pub(super) fn open_state(root: &Path) -> Result<File, Error> {
     crate::fsx::open_state_directory(root).map_err(|err| {
         if err
             .io_error()
@@ -118,4 +118,6 @@ fn open_state(root: &Path) -> Result<File, Error> {
 }
 
 #[cfg(windows)]
-use super::wiki_state_acquisition::{open_state, released_id};
+pub(super) use super::wiki_state_acquisition::open_state;
+#[cfg(windows)]
+use super::wiki_state_acquisition::released_id;

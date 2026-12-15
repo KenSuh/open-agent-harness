@@ -1,5 +1,6 @@
 use caseless::default_case_fold_str;
 use oah_core::config::{Portable, portable_problem};
+use oah_core::fsx::Fingerprint;
 use sha2::{Digest, Sha256};
 
 pub(super) const RULE: u64 = 1;
@@ -26,6 +27,11 @@ pub(super) fn git_format(oid: &str) -> Option<&'static str> {
         64 if lower_hex(oid, 64) => Some("sha256"),
         _ => None,
     }
+}
+
+pub(super) fn mirror_id(salt: &str, path: &str) -> String {
+    let digest = Fingerprint::of(format!("{salt}\0{path}").as_bytes()).to_hex();
+    format!("w{}", &digest[..24])
 }
 
 pub(super) fn valid_glob(glob: &str) -> bool {

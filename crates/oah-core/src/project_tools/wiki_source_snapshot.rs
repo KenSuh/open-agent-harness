@@ -13,14 +13,17 @@ use super::wiki_source_rules::{
     MAX_EXCLUDES, SourceDigest, git_format, lower_hex, note_skip, valid_glob, valid_wiki_dir,
 };
 
+mod blobs;
 mod exclusions;
 mod git;
+#[cfg(test)]
 mod tests;
 
 use exclusions::Exclusions;
 use git::{Git, TREE_LIMIT};
+pub(super) use git::{git_env, run_git};
 
-const DEADLINE: Duration = Duration::from_secs(120);
+pub(super) const DEADLINE: Duration = Duration::from_secs(120);
 const WIKI_DIR_LIMIT: usize = 4096;
 const RECORD_LIMIT: usize = 16 << 10;
 
@@ -92,6 +95,7 @@ pub(crate) struct Snapshot {
     pub(crate) total_bytes: u64,
     pub(crate) skipped: BTreeMap<&'static str, usize>,
     pub(crate) exclude: Vec<String>,
+    store: git::Store,
 }
 
 pub(crate) fn read(
@@ -170,6 +174,7 @@ fn snapshot(
         skipped: BTreeMap::new(),
         exclude: selection.exclude.globs.clone(),
         commit,
+        store: git.store()?,
     };
     let records = if bytes.is_empty() {
         return Err(Error::NoNotes);
@@ -304,7 +309,7 @@ fn entry(
     }))
 }
 
-fn remaining(cancel: &CancelToken, deadline: Instant) -> Result<Duration, Error> {
+pub(super) fn remaining(cancel: &CancelToken, deadline: Instant) -> Result<Duration, Error> {
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }

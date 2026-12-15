@@ -52,11 +52,10 @@ pub(super) fn verify_with<'row, E>(
             }
             Entry::Vacant(note) => {
                 let bytes = read_bytes(row.id).map_err(VerifyError::Read)?;
-                let oid = match resolved.object_format {
-                    Some("sha1") => blob_oid::<Sha1>(&bytes),
-                    Some("sha256") => blob_oid::<Sha256>(&bytes),
-                    _ => return Err(VerifyError::InvalidObjectFormat),
-                };
+                let oid = resolved
+                    .object_format
+                    .and_then(|format| git_blob_oid(&bytes, format))
+                    .ok_or(VerifyError::InvalidObjectFormat)?;
                 if row.oid != Some(oid.as_str()) {
                     return Err(VerifyError::OidMismatch);
                 }
@@ -70,7 +69,15 @@ pub(super) fn verify_with<'row, E>(
     Ok(verified)
 }
 
-fn blob_oid<D: Digest>(bytes: &[u8]) -> String {
+pub(super) fn git_blob_oid(bytes: &[u8], format: &str) -> Option<String> {
+    match format {
+        "sha1" => Some(blob_oid::<Sha1>(bytes)),
+        "sha256" => Some(blob_oid::<Sha256>(bytes)),
+        _ => None,
+    }
+}
+
+pub(super) fn blob_oid<D: Digest>(bytes: &[u8]) -> String {
     let mut hasher = D::new();
     hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
     hasher.update(bytes);
