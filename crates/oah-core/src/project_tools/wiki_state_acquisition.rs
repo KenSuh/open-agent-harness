@@ -64,9 +64,14 @@ mod native {
 
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn read_generation_manifest(directory: &File) -> Result<Vec<u8>> {
-        let manifest = Record::read(directory, "manifest.json", MANIFEST_LIMIT)?;
-        manifest.pin.check(directory, "manifest.json")?;
-        Ok(manifest.bytes)
+        let (_, bytes) = observe_generation_manifest(directory)?;
+        Ok(bytes)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn observe_generation_manifest(directory: &File) -> Result<ObservedRecord> {
+        Record::read(directory, "manifest.json", MANIFEST_LIMIT)?
+            .checked(directory, "manifest.json")
     }
 
     pub(crate) const RECORD_LIMIT: usize = 1024 * 1024;
@@ -175,6 +180,18 @@ mod native {
             })
         }
 
+        pub(crate) fn current_record(&self) -> Result<Option<ObservedRecord>> {
+            BuildRecords::checked_record(
+                &self.index.file,
+                "current.json",
+                Record::optional(&self.index.file, "current.json")?,
+            )
+        }
+
+        pub(crate) fn check_record(&self, file: &File) -> Result<()> {
+            super::platform::check_private_record(file)
+        }
+
         pub(crate) fn check(&self, lock: &File) -> Result<()> {
             check_root(self.root, StatePolicy::OwnedAncestor)?;
             self.indexes
@@ -196,6 +213,12 @@ mod native {
     }
 
     #[cfg(any(target_os = "macos", windows))]
+    pub(crate) type ObservedRecord = (File, Vec<u8>);
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) type BuildPointers = (Option<ObservedRecord>, Option<ObservedRecord>);
+
+    #[cfg(any(target_os = "macos", windows))]
     #[allow(dead_code, reason = "Native Build routing is a later step")]
     impl BuildRecords<'_> {
         pub(crate) fn current(&self) -> Result<Option<(serde_json::Value, Generation)>> {
@@ -212,10 +235,24 @@ mod native {
             self.pending.as_ref().map(|record| record.bytes.as_slice())
         }
 
-        pub(crate) fn check(self) -> Result<()> {
-            Record::handoff(self.pending, self.index, "pending.json")?;
-            Record::handoff(self.current, self.index, "current.json")?;
-            Ok(())
+        pub(crate) fn check(self) -> Result<BuildPointers> {
+            let pending = Self::checked_record(self.index, "pending.json", self.pending)?;
+            let current = Self::checked_record(self.index, "current.json", self.current)?;
+            Ok((current, pending))
+        }
+
+        fn checked_record(
+            parent: &File,
+            name: &str,
+            record: Option<Record>,
+        ) -> Result<Option<ObservedRecord>> {
+            match record {
+                Some(record) => record.checked(parent, name).map(Some),
+                None => {
+                    check_absent(parent, name)?;
+                    Ok(None)
+                }
+            }
         }
     }
 
@@ -418,6 +455,12 @@ mod native {
                 return Err(Error::Changed);
             }
             Ok(Self { pin, bytes })
+        }
+
+        #[cfg(any(target_os = "macos", windows))]
+        fn checked(self, parent: &File, name: &str) -> Result<ObservedRecord> {
+            self.pin.check(parent, name)?;
+            Ok((self.pin.file, self.bytes))
         }
 
         fn handoff(record: Option<Self>, parent: &File, name: &str) -> Result<Option<Vec<u8>>> {

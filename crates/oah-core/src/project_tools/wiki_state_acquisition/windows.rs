@@ -48,6 +48,11 @@ pub(super) fn check_generation_child(directory: &File) -> Result<()> {
     private(directory, Policy::Generation)
 }
 
+pub(crate) fn check_private_record(file: &File) -> Result<()> {
+    Stamp::read(file, false)?;
+    private(file, Policy::Child)
+}
+
 pub(super) fn check_absent(parent: &File, name: &str) -> Result<()> {
     match open::child(parent, name, false) {
         Err(Error::Missing) => Ok(()),

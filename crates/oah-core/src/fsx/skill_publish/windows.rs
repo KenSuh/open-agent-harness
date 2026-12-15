@@ -572,7 +572,7 @@ pub(super) fn exchange_file(
             Err(err) => return Err(err),
         }
     }
-    if links(old)? != 0 {
+    if !links(old).is_ok_and(|count| count == 0) {
         return Err(PublishError::MovedUnverified { path: target });
     }
     Ok(false)

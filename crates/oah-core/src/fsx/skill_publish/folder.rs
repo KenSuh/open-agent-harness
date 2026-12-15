@@ -8,6 +8,8 @@
 use super::{ProjectRoot, PublishError};
 
 #[cfg(any(target_os = "macos", windows))]
+use super::FileRevision;
+#[cfg(any(target_os = "macos", windows))]
 use super::native::{self, FileAccess, Kind};
 #[cfg(any(target_os = "macos", windows))]
 use crate::review::identity::portable_paths;
@@ -349,6 +351,29 @@ impl Folder {
     pub(crate) fn replace_if_bytes(&self, name: &str, reviewed: &[u8], bytes: &[u8]) -> Result<()> {
         leaf(name)?;
         native::replace_if_bytes(&self.dir, name, reviewed, bytes)
+    }
+
+    /// Publish in a private folder after comparing an observed file or observed absence.
+    /// The caller holds the writer lock and checks related state after staging.
+    pub(crate) fn write_observed<E: From<PublishError>>(
+        &self,
+        name: &str,
+        expected: Option<&FileRevision>,
+        bytes: Vec<u8>,
+        check: impl FnOnce(&std::fs::File) -> std::result::Result<(), E>,
+    ) -> std::result::Result<FileRevision, E> {
+        leaf(name)?;
+        native::write_observed(&self.dir, name, expected, bytes, check)
+    }
+
+    pub(crate) fn remove_observed<E: From<PublishError>>(
+        &self,
+        name: &str,
+        expected: &FileRevision,
+        check: impl FnOnce(&std::fs::File) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        leaf(name)?;
+        native::remove_observed(&self.dir, name, expected, check)
     }
 }
 

@@ -14,7 +14,7 @@ use crate::tasks::{CancelToken, NoProgress};
 const WIKI: &str = "docs/wiki";
 const ESCAPES: &str = "위키/🦀\x7f\x1f\n\r\t\x08\x0c\"\\/ , : \u{2028}";
 
-fn model() -> CheckedModel<'static> {
+pub(super) fn model() -> CheckedModel<'static> {
     CheckedModel {
         version: "1".into(),
         model: ListedModel {
@@ -51,12 +51,12 @@ fn private_dir(path: &Path) {
     crate::fsx::create_test_private_directory(path).unwrap();
 }
 
-struct Fixture {
-    session: Session,
-    state: File,
+pub(super) struct Fixture {
+    pub(super) session: Session,
+    pub(super) state: File,
     root: PathBuf,
-    index: PathBuf,
-    id: String,
+    pub(super) index: PathBuf,
+    pub(super) id: String,
     _temp: tempfile::TempDir,
 }
 
@@ -80,7 +80,7 @@ fn git(env: &Env, worktree: &Path, args: &[&str]) {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         #[cfg(target_os = "macos")]
         let temp = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
@@ -145,7 +145,7 @@ impl Fixture {
         }
     }
 
-    fn snapshot(&self, exclude: &[String]) -> Snapshot {
+    pub(super) fn snapshot(&self, exclude: &[String]) -> Snapshot {
         source::read(
             &self.session.ctx(&CancelToken::new(), &NoProgress),
             &self.id,
@@ -156,11 +156,16 @@ impl Fixture {
         .unwrap()
     }
 
-    fn lock(&self) -> Guard<'_> {
+    pub(super) fn lock(&self) -> Guard<'_> {
         wiki_build_lock::acquire(&self.state, &self.id).unwrap()
     }
 
-    fn plan<'a>(&self, guard: &'a Guard<'_>, source: &Snapshot, rebuild: bool) -> Plan<'a> {
+    pub(super) fn plan<'a>(
+        &self,
+        guard: &'a Guard<'_>,
+        source: &'a Snapshot,
+        rebuild: bool,
+    ) -> Plan<'a> {
         prepare(guard, &self.root, source, &model(), rebuild).unwrap()
     }
 
@@ -185,7 +190,7 @@ impl Fixture {
         fs::write(self.index.join(name), serde_json::to_vec(value).unwrap()).unwrap();
     }
 
-    fn make_current(&self, guard: &Guard<'_>, source: &Snapshot) -> Value {
+    pub(super) fn make_current(&self, guard: &Guard<'_>, source: &Snapshot) -> Value {
         let plan = self.plan(guard, source, false);
         let manifest = self.mirror(&plan, source);
         let record = json!({
@@ -592,7 +597,7 @@ fn handoff_detects_a_new_pointer_where_the_pinned_read_observed_absence() {
     assert!(records.pending().is_none());
     assert!(records.current().unwrap().is_none());
     fs::write(f.index.join("pending.json"), b"{}").unwrap();
-    assert_eq!(records.check(), Err(StateError::Changed));
+    assert!(matches!(records.check(), Err(StateError::Changed)));
 }
 
 #[test]

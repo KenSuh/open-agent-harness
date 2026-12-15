@@ -1,5 +1,5 @@
 //! A Build decision borrows the writer lock. Only Fresh reserves an empty
-//! directory. Discard and pointer changes are intents for a later publisher,
+//! directory. Discard and pointer changes are intents for the publication step,
 //! which must recheck identities before acting. As for the mirror writer, no
 //! other same-user writer may change Git's named paths during the handoff.
 
@@ -26,6 +26,8 @@ use super::wiki_state_acquisition::{
     open_private_generation, read_generation_manifest,
 };
 use super::wiki_state_decode::decode_state_record;
+
+pub(super) mod publication;
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -66,7 +68,10 @@ pub(super) enum PendingAction {
 pub(super) struct Plan<'a> {
     guard: &'a Guard<'a>,
     folder: Folder,
+    index: Folder,
     path: PathBuf,
+    source: &'a Snapshot,
+    pointers: publication::Pointers,
     pub(super) fingerprint: String,
     pub(super) decision: Decision,
     pub(super) pending: PendingAction,
@@ -74,19 +79,22 @@ pub(super) struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    pub(super) fn checked_path(&self) -> Result<&Path, Error> {
-        let index = self.guard.checked_index()?;
-        let name = self
-            .path
+    fn name(&self) -> Result<&str, Error> {
+        self.path
             .file_name()
             .and_then(|s| s.to_str())
-            .ok_or(StateError::Refused)?;
-        let directory = open_private_generation(&index.generations()?, name)?;
+            .ok_or_else(|| StateError::Refused.into())
+    }
+
+    pub(super) fn checked_path(&self) -> Result<&Path, Error> {
+        let index = self.guard.checked_index()?;
+        let directory = open_private_generation(&index.generations()?, self.name()?)?;
         let named = Folder::open_bound(&self.path, directory)?;
         if named.stamp()? != self.folder.stamp()? {
             return Err(StateError::Changed.into());
         }
         self.folder.check()?;
+        check_generation_child(self.folder.handle())?;
         Ok(&self.path)
     }
 }
@@ -116,7 +124,7 @@ fn fingerprint(wiki_dir: &str, digest: &str, model: &CheckedModel<'_>) -> String
 pub(super) fn prepare<'a>(
     guard: &'a Guard<'_>,
     state_path: &Path,
-    source: &Snapshot,
+    source: &'a Snapshot,
     model: &CheckedModel<'_>,
     rebuild: bool,
 ) -> Result<Plan<'a>, Error> {
@@ -209,13 +217,15 @@ pub(super) fn prepare<'a>(
     let plan = Plan {
         guard,
         folder,
+        index: parent,
         path: path.join(name),
+        source,
+        pointers: publication::Pointers::from_records(records.check()?)?,
         fingerprint,
         decision,
         pending: action,
         discard,
     };
-    records.check()?;
     plan.checked_path()?;
     Ok(plan)
 }
@@ -317,7 +327,7 @@ fn check_resume(
         active: expected.as_object(),
         pending: None,
     };
-    check_manifest(&selected, &manifest, source, worktree)
+    check_manifest(&selected, &manifest, source, worktree).map(drop)
 }
 
 fn check_manifest(
@@ -325,7 +335,7 @@ fn check_manifest(
     bytes: &[u8],
     source: &Snapshot,
     worktree: &str,
-) -> Result<(), Error> {
+) -> Result<Value, Error> {
     let manifest =
         decode_state_record(bytes, MANIFEST_LIMIT).map_err(|_| Error::UnverifiedManifest)?;
     if manifest["digest"] != source.digest
@@ -345,7 +355,7 @@ fn check_manifest(
         RELEASED_LIMITS,
     )
     .map_err(|_| Error::UnverifiedManifest)?;
-    Ok(())
+    Ok(manifest)
 }
 
 #[cfg(test)]
