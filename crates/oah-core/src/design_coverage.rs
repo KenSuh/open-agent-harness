@@ -13,6 +13,20 @@ use crate::fsx::Fingerprint;
 use crate::lease_document::{json_tokens, source_decode_reason};
 use crate::models_records::ascii_json;
 
+mod catalog;
+mod evaluate;
+mod semantic;
+
+pub use catalog::WantedQuery;
+pub use evaluate::{
+    Confirmation, CoverageReport, ReportedNeed, SeedView, SkillView, StageAdvice, StageAdvisor,
+    StageChoice, StageView, choose_stage, evaluate, required_checks,
+};
+pub use semantic::materials_projection;
+pub use semantic::{
+    Evidence, LinkedSkill, NeedView, StageDigests, basis, digests, links, needs, resolve_ref,
+};
+
 pub const PART: &str = "coverage";
 pub const CATALOG: &str = "oah-design-stages/v1";
 pub const MAX_BYTES: usize = 256 * 1024;
@@ -31,10 +45,6 @@ const RESOLVE_BY: &[&str] = &[
     "before-implementation",
     "before-release",
     "after-first-release",
-];
-const SEEDS: &[&str] = &[
-    "M1", "M2", "O1", "S1", "S2", "W1", "W2", "W3", "W4", "P1", "W5", "W6", "M3", "M4", "M5", "M6",
-    "M7", "O2",
 ];
 
 struct Stage {
@@ -429,26 +439,9 @@ fn tech_value(label: &str, value: &Value) -> Result<(), CoverageError> {
 fn valid_condition(value: &Value) -> bool {
     value.as_str().is_some_and(|condition| {
         condition.len() <= 200
-            && condition.split(" AND ").all(|clause| {
-                if let Some(id) = clause.strip_prefix("applies:") {
-                    stage(id).is_some()
-                } else if let Some((label, choices)) = clause
-                    .strip_prefix("tech:")
-                    .and_then(|text| text.split_once('='))
-                {
-                    tech_values(label).is_some_and(|values| {
-                        choices.split(',').all(|choice| values.contains(&choice))
-                    })
-                } else if let Some((id, check)) = clause
-                    .strip_prefix("check:")
-                    .and_then(|text| text.strip_suffix("!=not-applicable"))
-                    .and_then(|text| text.split_once('.'))
-                {
-                    stage(id).is_some_and(|row| row.checks.contains(&check))
-                } else {
-                    matches!(clause, "always" | "user-only")
-                }
-            })
+            && condition
+                .split(" AND ")
+                .all(|clause| catalog::Clause::parse(clause).is_some())
     })
 }
 
@@ -678,7 +671,9 @@ fn validate_link<'a>(
         )));
     }
     optional(&link["seed"], |value| {
-        one_of(value, SEEDS, "link seed").map(|_| ())
+        static IDS: LazyLock<Vec<&'static str>> =
+            LazyLock::new(|| catalog::SEEDS.iter().map(|seed| seed.id).collect());
+        one_of(value, &IDS, "link seed").map(|_| ())
     })?;
     one_of(
         &link["mode"],
@@ -953,12 +948,7 @@ fn validate_stage(
                 "{id} confirmation revision is a positive number"
             )));
         }
-        // The six stages from data through materials share one influence cycle.
-        let basis_end = match id {
-            "purpose" | "behavior" | "confirm" => index + 1,
-            _ => STAGES.len() - 1,
-        };
-        let basis_ids: Vec<_> = STAGES[..basis_end].iter().map(|row| row.id).collect();
+        let basis_ids = catalog::reach_into(stage.id);
         let basis = keys(
             &confirmation["basis"],
             &basis_ids,
@@ -1168,12 +1158,11 @@ fn open_items<'a>(record: &Value, row: &'a Value) -> Vec<&'a str> {
     if row["applicability"] == "not-applicable" {
         return Vec::new();
     }
-    let ui = record["tech"]["ui"]["value"].as_str();
     array(&row["checks"])
         .iter()
         .filter_map(|check| {
             let id = string(&check["id"]);
-            if id == "accessibility" && !matches!(ui, None | Some("web" | "mobile" | "desktop")) {
+            if !catalog::check_required(record, id) {
                 return None;
             }
             let status = string(&check["status"]);
