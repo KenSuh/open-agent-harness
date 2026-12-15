@@ -12,6 +12,80 @@ RELEASE, checked, inventory, pinned_reference, run, write = (
     oracle.RELEASE, oracle.checked, oracle.inventory, oracle.pinned_reference, oracle.run, oracle.write)
 
 
+def released_score_fixture(fixture_path, root):
+    from unittest.mock import patch
+
+    from oah import project_tools_jev as jev, secrets
+    from oah.impact.query import Row
+    from oah.rerank import typesafe
+
+    example = json.loads(fixture_path.read_bytes())
+    rows = [Row(binding, layer, kind, source, line, "fixture-target-canary", "fixture-detail-canary", 123)
+            for binding, layer, kind, source, line in example["rows"]]
+    files = {row.source for row in rows}
+    config = write(root, ".oah/config.toml", b"[impact]\nrerank=true\n[rerank]\nenabled=true\n"
+                   b"provider='typesafe'\nmax_candidates=4\ntimeout_seconds=2.5\n")
+    fixed_env = dict(os.environ, TYPESAFE_API_KEY="fixture-environment-key")
+
+    def order(**kwargs):
+        return jev.order_impact(rows, root=root, files=files, env=fixed_env, **kwargs)
+
+    expected_payload = {
+        "model": "jev-latest",
+        "state": {"task_kind": "impact",
+                  "query": "Which of these weakly bound rows should be read first when a change is reviewed?",
+                  "candidates": example["candidates"]},
+        "questions": {f"c{i}": {"type": "noul",
+                               "instructions": f"Is `candidates[{i}]` relevant to `query` for a `task_kind` task?",
+                               "criteria": {"true": "The candidate directly helps answer or carry out the query.",
+                                            "false": "The candidate is unrelated to the query, or only loosely related."}}
+                      for i in range(len(example["candidates"]))},
+    }
+    answers = {f"c{i}": {"type": "noul", "noul": score} for i, score in enumerate(example["scores"])}
+    with patch.object(typesafe, "_post_json", return_value=({"answers": answers}, None)) as post, \
+            patch.object(secrets, "find", return_value=(secrets.MISSING, None)) as device_key:
+        assert order() == (rows, "unused(no-consent)")
+        assert order(offline=True) == (rows, "unused(offline)")
+        post.assert_not_called()
+        device_key.assert_not_called()
+        prepared = jev.prepare(root, env=fixed_env)
+        assert prepared["ok"], prepared
+        enabled = jev.enable(root, token=prepared["token"], env=fixed_env)
+        assert enabled["ok"], enabled
+
+        expected = [rows[index] for index in example["order"]]
+        assert order() == (expected, "used")
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        assert args == (typesafe.DEFAULT_URL, expected_payload)
+        assert kwargs["timeout"] == 2.5
+        assert kwargs["key"].reveal() == "fixture-environment-key"
+        device_key.assert_not_called()
+
+        for invalid in (1.01, -0.1, True, "0.8", None):
+            post.return_value = ({"answers": {**answers, "c3": {"type": "noul", "noul": invalid}}}, None)
+            assert order() == (rows, "unused(error:bad-response)")
+        post.return_value = (None, "timeout")
+        assert order() == (rows, "unused(error:timeout)")
+
+        post.reset_mock()
+        post.return_value = ({"answers": answers}, None)
+        config.write_text("[rerank]\nmax_candidates=4\n", encoding="utf-8")
+        assert order() == (rows, "unused(not-configured)")
+        write(Path(fixed_env["OAH_HOME"]), "state/jev/auto.json", b'{"schema":1,"enabled":true}')
+        assert order() == (rows, "unused(no key)")
+        post.assert_not_called()
+        device_key.assert_called_once()
+        device_key.return_value = (secrets.PRESENT, secrets.Secret("fixture-device-key"))
+        assert order() == (expected, "used")
+        post.assert_called_once()
+        assert post.call_args.kwargs["key"].reveal() == "fixture-device-key"
+        post.reset_mock()
+        config.write_text("[rerank]\nenabled=false\n", encoding="utf-8")
+        assert order() == (rows, "unused(not-configured)")
+        post.assert_not_called()
+
+
 def replay(root, source, native):
     git_exe = shutil.which("git")
     assert git_exe, "the replay requires Git on PATH"
@@ -25,6 +99,11 @@ def replay(root, source, native):
                COLUMNS="80", GIT_AUTHOR_DATE="2020-01-02T01:00:00+00:00",
                GIT_COMMITTER_DATE="2020-01-02T01:00:00+00:00")
     release, ref_env = pinned_reference(root, source, git, env)
+    fixture = source / "crates/oah-core/src/project_tools/jev_project/impact/fixture.json"
+    score_root = root / "score fixture"
+    checked([sys.executable, "-B", __file__, "--released-score-fixture", fixture, score_root],
+            root, dict(ref_env, OAH_HOME=str(root / "score device")))
+    print("PASS archived Impact payload, order, statuses and blocked calls with a scripted provider", flush=True)
     git_only = root / "git-only"
     git_only.mkdir()
     if os.name == "nt":
@@ -203,14 +282,33 @@ def replay(root, source, native):
         assert any(gap.get("file") == "한글-link" for gap in value["scope"]["unanalysed"])
     compare("query summarizes repeated SQL coverage warnings in text", target)
 
-    config.write_bytes(config.read_bytes() + b"rerank=true\n\n[rerank]\nenabled=true\nprovider='typesafe'\n")
+    deterministic_config = config.read_bytes()
+    config.write_bytes(deterministic_config + b"rerank=true\n\n[rerank]\nenabled=true\nprovider='typesafe'\n")
     value = compare_json("configured scoring stays offline", target, "--offline")
     assert value["rerank"] == "unused(offline)"
-    output = checked([native, "impact", target, "--json"], repo, native_env)
-    assert json.loads(output)["rerank"] == "unused(native-impact-score-unavailable)"
+    for isolated_env in (ref_env, native_env):
+        isolated_env["TYPESAFE_API_KEY"] = "fixture-environment-key"
+    value = compare_json("configured scoring requires consent even with an environment key",
+                         target, "--no-refresh", read_only=True)
+    assert value["rerank"] == "unused(no-consent)"
+    deterministic = compare_json("disabled scoring keeps every row, origin and DB digest",
+                                 target, "--no-refresh", "--no-rerank", read_only=True)
+    assert deterministic == {**value, "rerank": "unused(disabled-by-brief)"}
+    write(Path(native_env["OAH_HOME"]), "state/jev/auto.json", b'{"schema":1,"enabled":true}')
+    config.write_bytes(deterministic_config)
+    value = compare_json("auto scoring still requires consent", target)
+    assert value["rerank"] == "unused(no-consent)"
+    value = compare_json("offline suppresses automatic scoring", target, "--offline", "--no-refresh", read_only=True)
+    assert value["rerank"] == "unused(not-enabled)"
+    config.write_bytes(deterministic_config + b"rerank=false\n")
+    value = compare_json("project opt-out suppresses automatic scoring", target)
+    assert value["rerank"] == "unused(not-enabled)"
     print(f"{len(cases)} native query comparisons passed against v1.7.14 ({RELEASE})")
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="oah-impact-query-oracle-", dir=Path.cwd()) as temp:
-        replay(Path(temp).resolve(), Path.cwd(), Path(sys.argv[1]).resolve())
+    if sys.argv[1] == "--released-score-fixture":
+        released_score_fixture(*(Path(arg) for arg in sys.argv[2:]))
+    else:
+        with tempfile.TemporaryDirectory(prefix="oah-impact-query-oracle-", dir=Path.cwd()) as temp:
+            replay(Path(temp).resolve(), Path.cwd(), Path(sys.argv[1]).resolve())

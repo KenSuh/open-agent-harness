@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -7,9 +8,10 @@ use crate::fsx::skill_publish::Folder;
 use crate::gates::ledger::parse_text;
 use crate::impact_scope::Layer;
 use crate::intent::python_repr;
+use crate::project_tools::jev_project::impact::{self, Options};
 
 use super::desktop::{self, GraphError, query::rows::graph_relation};
-use super::query_rows::{GateRef, Graph, QuerySettings};
+use super::query_rows::{GateRef, Graph, QuerySettings, Row};
 use super::{
     Budget, CONTENT_LIMIT, Ctx, DEADLINE, EXCLUDED, Error, Gate, Generator, Located, MAX_RECORDS,
     file_key, git, ledger, locate, read_settings, revision, selected, settings::Settings,
@@ -42,12 +44,26 @@ impl Config {
         self.0.limit
     }
 
-    pub fn rerank(&self) -> bool {
-        self.0.rerank
-    }
-
-    pub fn score_limit(&self) -> Option<usize> {
-        self.0.score_limit
+    pub fn order_impact(
+        &self,
+        ctx: &Ctx<'_>,
+        root: &Path,
+        rows: &mut Vec<&Row>,
+        is_known_file: impl Fn(&str) -> bool,
+        offline: bool,
+        strong_only: bool,
+    ) -> String {
+        impact::order(
+            ctx,
+            root,
+            rows,
+            is_known_file,
+            Options {
+                enabled: self.0.rerank,
+                offline,
+                strong_only,
+            },
+        )
     }
 
     pub fn fallback_checks(&self) -> &[String] {

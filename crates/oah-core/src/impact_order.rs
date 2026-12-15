@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 
 use num_traits::ToPrimitive;
 use regex::Regex;
+#[cfg(any(target_os = "macos", windows))]
+use serde::Serialize;
 
 use crate::impact_rows::Row;
 use crate::intent::python_space;
@@ -120,6 +122,49 @@ pub fn candidate_labels(
     candidates(rows, is_known_file, limit)
         .into_iter()
         .map(|(_, label)| label)
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Serialize)]
+pub(crate) struct ScoringCandidate {
+    pub(crate) name: String,
+    description: String,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn scoring_candidates(
+    rows: &[&Row],
+    is_known_file: impl Fn(&str) -> bool,
+    limit: usize,
+) -> Vec<ScoringCandidate> {
+    candidates(rows, is_known_file, limit)
+        .into_iter()
+        .map(|(index, name)| {
+            let row = rows[index];
+            let binding = match row.binding {
+                QueryBinding::Link => "link",
+                QueryBinding::Mention => "mention",
+                _ => unreachable!("candidate binding"),
+            };
+            let layer = match row.layer {
+                QueryLayer::Lexical => "lexical",
+                QueryLayer::Wiki => "wiki",
+                QueryLayer::Graph => "graph",
+                QueryLayer::Cochange => "cochange",
+                _ => unreachable!("candidate layer"),
+            };
+            let kind = match row.kind.as_str() {
+                "workflow" | "migration" | "test" | "manifest" | "config" | "doc" | "code" => {
+                    &row.kind
+                }
+                _ => "other",
+            };
+            ScoringCandidate {
+                name,
+                description: format!("{binding} {layer} {kind}"),
+            }
+        })
         .collect()
 }
 

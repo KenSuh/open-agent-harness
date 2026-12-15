@@ -119,16 +119,18 @@ fn run_test_with<'a>(
 }
 
 fn result_status(answer: Result<Response, NetError>) -> String {
+    match response_body(answer) {
+        Ok(body) if valid_response(&body) => "ok".into(),
+        Ok(_) => "bad-response".into(),
+        Err(status) => status,
+    }
+}
+
+pub(super) fn response_body(answer: Result<Response, NetError>) -> Result<Vec<u8>, String> {
     let status = match answer {
-        Ok(response) if (200..300).contains(&response.status) => {
-            if valid_response(&response.body) {
-                "ok"
-            } else {
-                "bad-response"
-            }
-        }
-        Ok(response) => return http_status(response.status),
-        Err(NetError::Status { status, .. }) => return http_status(status),
+        Ok(response) if (200..300).contains(&response.status) => return Ok(response.body),
+        Ok(response) => return Err(http_status(response.status)),
+        Err(NetError::Status { status, .. }) => return Err(http_status(status)),
         Err(NetError::RateLimited { .. }) => "rate-limited",
         Err(NetError::Offline {
             reason: Offline::Timeout,
@@ -141,7 +143,7 @@ fn result_status(answer: Result<Response, NetError>) -> String {
         Err(NetError::TooLarge { .. } | NetError::BadResponse { .. }) => "bad-response",
         Err(NetError::Refused { .. }) => "bad-request",
     };
-    status.into()
+    Err(status.into())
 }
 
 fn http_status(status: u16) -> String {

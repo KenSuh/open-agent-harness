@@ -4,10 +4,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
-use crate::impact_order::CANDIDATE_LIMIT;
 
 use super::super::canonical_json::{canonical, sha256_hex};
-use super::super::jev_project::rerank_settings;
 use super::{Error, Generator};
 
 const RELEASE: &str = "1.7.14";
@@ -41,7 +39,6 @@ pub(super) struct Settings {
     pub(super) db_globs: Vec<String>,
     pub(super) limit: usize,
     pub(super) rerank: bool,
-    pub(super) score_limit: Option<usize>,
     pub(super) fallback_checks: Vec<String>,
 }
 
@@ -122,22 +119,6 @@ pub(super) fn read(
     path: Option<&Path>,
 ) -> Result<Settings, Error> {
     let source = SourceConfig::parse(bytes, path, None).map_err(Error::ConfigValue)?;
-    let score_limit = rerank_settings(&source).ok().and_then(|table| {
-        let get = |key| match table.get(key) {
-            Some(SourceValue::Value(leaf)) => Some(leaf.value()),
-            _ => None,
-        };
-        if get("enabled")?.as_bool() != Some(true) || get("provider")?.as_str()?.trim().is_empty() {
-            return None;
-        }
-        Some(
-            get("max_candidates")?
-                .as_integer()
-                .and_then(|value| usize::try_from(value).ok())
-                .filter(|limit| (1..=CANDIDATE_LIMIT).contains(limit))
-                .unwrap_or(CANDIDATE_LIMIT),
-        )
-    });
     let data = source
         .impact_section(&defaults())
         .map_err(Error::ConfigValue)?;
@@ -246,7 +227,6 @@ pub(super) fn read(
         db_globs,
         limit: integer("limit")?,
         rerank: get("rerank")?.as_bool().ok_or(Error::Config)?,
-        score_limit,
         fallback_checks: strings(get("fallback_checks")?, "fallback_checks")?,
     })
 }

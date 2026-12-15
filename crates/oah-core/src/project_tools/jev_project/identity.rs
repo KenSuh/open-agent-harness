@@ -18,6 +18,8 @@ pub(super) struct Identity {
 pub(super) struct Project {
     pub(super) identity: Identity,
     pub(super) root: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) common_dir: Option<PathBuf>,
     owned: Vec<PathBuf>,
 }
 
@@ -37,12 +39,14 @@ impl Project {
             path,
         };
         let mut owned = vec![comparison_path(&named), comparison_path(&root)];
-        if let Some((common, _)) = git {
-            owned.push(comparison_path(&common));
+        if let Some((common, _)) = &git {
+            owned.push(comparison_path(common));
         }
         Some(Self {
             identity,
             root,
+            #[cfg(any(target_os = "macos", windows))]
+            common_dir: git.map(|(common, _)| common),
             owned,
         })
     }

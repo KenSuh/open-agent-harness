@@ -1,5 +1,7 @@
 mod destination;
 mod identity;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) mod impact;
 mod policy;
 mod record;
 
@@ -241,21 +243,27 @@ pub(crate) fn admit_difficulty(
 
 impl DifficultyAdmission {
     pub(crate) fn key(&self, ctx: &Ctx<'_>) -> Result<Token, &'static str> {
-        if !self.automatic
-            && let Some(value) = ctx.env.non_empty(super::jev_device_keys::KEY_NAME)
-        {
-            return value
-                .to_str()
-                .and_then(Token::new)
-                .ok_or("error:invalid-header");
-        }
-        match read_probe_key(ctx.env, ctx.cancel) {
-            Ok(Some(key)) => Ok(key),
-            Ok(None) | Err(SlotError::Device(JevDeviceKey::Missing)) => Err("no key"),
-            Err(SlotError::Device(JevDeviceKey::Locked)) => Err("key-locked"),
-            Err(SlotError::Device(JevDeviceKey::Denied)) => Err("key-denied"),
-            Err(_) => Err("key-store-unavailable"),
-        }
+        approved_key(ctx, self.automatic, || read_probe_key(ctx.env, ctx.cancel))
+    }
+}
+
+fn approved_key(
+    ctx: &Ctx<'_>,
+    automatic: bool,
+    device_key: impl FnOnce() -> Result<Option<Token>, SlotError>,
+) -> Result<Token, &'static str> {
+    if !automatic && let Some(value) = ctx.env.non_empty(super::jev_device_keys::KEY_NAME) {
+        return value
+            .to_str()
+            .and_then(Token::new)
+            .ok_or("error:invalid-header");
+    }
+    match device_key() {
+        Ok(Some(key)) => Ok(key),
+        Ok(None) | Err(SlotError::Device(JevDeviceKey::Missing)) => Err("no key"),
+        Err(SlotError::Device(JevDeviceKey::Locked)) => Err("key-locked"),
+        Err(SlotError::Device(JevDeviceKey::Denied)) => Err("key-denied"),
+        Err(_) => Err("key-store-unavailable"),
     }
 }
 
@@ -401,6 +409,14 @@ pub(crate) fn checked_consent(ctx: &Ctx<'_>, root: &Path) -> Result<Option<Check
         return Ok(None);
     };
     let settings = Settings::read(&project.root);
+    Ok(Some(consent_for(ctx, &project, settings)))
+}
+
+fn consent_for(
+    ctx: &Ctx<'_>,
+    project: &Project,
+    settings: Result<Settings, &'static str>,
+) -> CheckedConsent {
     let device = project.device_folder(ctx.env);
     let mut scopes = Vec::new();
     let record = match &device {
@@ -429,12 +445,12 @@ pub(crate) fn checked_consent(ctx: &Ctx<'_>, root: &Path) -> Result<Option<Check
             }
         }
     };
-    Ok(Some(CheckedConsent {
+    CheckedConsent {
         settings,
         consent,
         scopes,
         device_folder: device.ok().flatten(),
-    }))
+    }
 }
 
 impl CheckedConsent {
