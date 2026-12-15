@@ -49,26 +49,38 @@ pub(super) fn project(
             rows.check()?;
             let check = gate.check.as_deref().unwrap_or("");
             let expect = gate.expect.as_deref().unwrap_or("");
-            if let Some(binding) = needles
-                .iter()
-                .filter(|(_, via)| *via != Via::Stem)
-                .filter_map(|(needle, _)| binding(check, expect, needle))
-                .min()
-            {
-                let source = format!("{path}#{}", gate.id);
-                let detail = format!("binding={}", super::binding_word(binding));
-                rows.push(
-                    binding,
-                    QueryLayer::Gates,
-                    "gate",
-                    (&source, None),
-                    &detail,
-                    0,
-                )?;
-            }
+            push_row(rows, needles, path, &gate.id, check, expect)?;
         }
     }
     Ok((QueryLayerState::Available, count))
+}
+
+pub(in crate::project_tools::impact_map_manifest) fn push_row(
+    rows: &mut Rows<'_>,
+    needles: &[(&str, Via)],
+    ledger: &str,
+    id: &str,
+    check: &str,
+    expect: &str,
+) -> Result<(), Error> {
+    if let Some(binding) = needles
+        .iter()
+        .filter(|(_, via)| *via != Via::Stem)
+        .filter_map(|(needle, _)| binding(check, expect, needle))
+        .min()
+    {
+        let source = format!("{ledger}#{id}");
+        let detail = format!("binding={}", super::binding_word(binding));
+        rows.push(
+            binding,
+            QueryLayer::Gates,
+            "gate",
+            (&source, None),
+            &detail,
+            0,
+        )?;
+    }
+    Ok(())
 }
 
 fn binding(check: &str, expect: &str, needle: &str) -> Option<Binding> {

@@ -6,9 +6,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{Error, clip};
-use crate::impact_rows::Row;
+use crate::impact_rows::{Row, sort};
 use crate::intent::python_repr;
-use crate::project_tools::impact_map_manifest::{settings::Settings, store::MAP_LIMIT};
+use crate::project_tools::impact_map_manifest::{
+    query_rows::{Graph, QuerySettings},
+    settings::Settings,
+    store::MAP_LIMIT,
+};
 use crate::project_tools::runner::{QueryAmbiguous, QueryBinding as Binding, QueryLayer as Layer};
 use crate::tasks::CancelToken;
 
@@ -20,7 +24,7 @@ pub(in crate::project_tools::impact_map_manifest) enum Via {
 }
 
 impl Via {
-    fn word(self) -> &'static str {
+    pub(in crate::project_tools::impact_map_manifest) fn word(self) -> &'static str {
         match self {
             Self::Path => "path",
             Self::Basename => "basename",
@@ -51,7 +55,7 @@ pub(in crate::project_tools::impact_map_manifest) fn needles(
     out
 }
 
-pub(super) struct Rows<'a> {
+pub(in crate::project_tools::impact_map_manifest) struct Rows<'a> {
     target: &'a str,
     cancel: &'a CancelToken,
     deadline: Instant,
@@ -60,7 +64,11 @@ pub(super) struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    pub(super) fn new(target: &'a str, cancel: &'a CancelToken, deadline: Instant) -> Self {
+    pub(in crate::project_tools::impact_map_manifest) fn new(
+        target: &'a str,
+        cancel: &'a CancelToken,
+        deadline: Instant,
+    ) -> Self {
         Self {
             target,
             cancel,
@@ -70,7 +78,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    pub(super) fn check(&self) -> Result<(), Error> {
+    pub(in crate::project_tools::impact_map_manifest) fn check(&self) -> Result<(), Error> {
         self.cancel.check().map_err(|_| Error::Cancelled)?;
         if Instant::now() >= self.deadline {
             return Err(Error::TimedOut);
@@ -80,6 +88,15 @@ impl<'a> Rows<'a> {
 
     pub(super) fn as_slice(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn set_target(&mut self, target: &'a str) {
+        self.target = target;
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn into_ranked(mut self) -> Vec<Row> {
+        sort(&mut self.rows);
+        self.rows
     }
 
     pub(super) fn clear_gates(&mut self) {
@@ -123,19 +140,54 @@ impl<'a> Rows<'a> {
         settings: &Settings,
         target_needles: &[(&str, Via)],
     ) -> Result<Vec<QueryAmbiguous>, Error> {
-        let mut owners = vec![0; target_needles.len()];
+        let owners = self.needle_owners(
+            files,
+            settings.min_needle,
+            target_needles.iter().map(|&(needle, _)| needle),
+        )?;
+        let settings = QuerySettings::from(settings);
+        self.lexical_with_owners(data, files, settings, target_needles, &owners)?;
+        Ok(target_needles
+            .iter()
+            .filter_map(|&(needle, via)| {
+                let owners = owners[needle];
+                (via != Via::Path && owners > settings.max_ambiguity).then(|| QueryAmbiguous {
+                    name: clip(needle, 200),
+                    files: owners as u64,
+                })
+            })
+            .collect())
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn needle_owners<'n>(
+        &self,
+        files: &Map<String, Value>,
+        minimum: usize,
+        wanted: impl IntoIterator<Item = &'n str>,
+    ) -> Result<BTreeMap<&'n str, usize>, Error> {
+        let mut owners: BTreeMap<_, _> = wanted.into_iter().map(|needle| (needle, 0)).collect();
+        if owners.is_empty() {
+            return Ok(owners);
+        }
         for path in files.keys() {
             self.check()?;
-            for (needle, _) in needles(path, settings.min_needle) {
-                if let Some(index) = target_needles
-                    .iter()
-                    .position(|(wanted, _)| *wanted == needle)
-                {
-                    owners[index] += 1;
+            for (needle, _) in needles(path, minimum) {
+                if let Some(count) = owners.get_mut(needle) {
+                    *count += 1;
                 }
             }
         }
-        let mut ambiguous = Vec::new();
+        Ok(owners)
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn lexical_with_owners(
+        &mut self,
+        data: &Value,
+        files: &Map<String, Value>,
+        settings: QuerySettings<'_>,
+        target_needles: &[(&str, Via)],
+        owners: &BTreeMap<&str, usize>,
+    ) -> Result<(), Error> {
         let mut strong = BTreeMap::new();
         let mut weak = BTreeMap::new();
         let wiki: BTreeSet<_> = settings
@@ -143,12 +195,8 @@ impl<'a> Rows<'a> {
             .iter()
             .map(|path| path.trim_end_matches('/'))
             .collect();
-        for (&(needle, via), owners) in target_needles.iter().zip(owners) {
-            if via != Via::Path && owners > settings.max_ambiguity {
-                ambiguous.push(QueryAmbiguous {
-                    name: clip(needle, 200),
-                    files: owners as u64,
-                });
+        for &(needle, via) in target_needles {
+            if via != Via::Path && owners[needle] > settings.max_ambiguity {
                 continue;
             }
             for hit in array(&data["hits"][needle])? {
@@ -224,15 +272,18 @@ impl<'a> Rows<'a> {
                 lines.len(),
             )?;
         }
-        Ok(ambiguous)
+        Ok(())
     }
 
-    pub(super) fn cochange(
+    pub(in crate::project_tools::impact_map_manifest) fn cochange(
         &mut self,
         data: &Value,
         files: &Map<String, Value>,
-        settings: &Settings,
+        settings: QuerySettings<'_>,
     ) -> Result<(), Error> {
+        if settings.cochange_commits == 0 {
+            return Ok(());
+        }
         let mut counts = BTreeMap::new();
         let mut touched = 0;
         let mut considered = 0;
@@ -304,11 +355,44 @@ impl<'a> Rows<'a> {
                 });
             neighbours.entry(neighbour).or_default().insert(relation);
         }
+        self.graph_rows(neighbours, files)
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn normalized_graph(
+        &mut self,
+        graph: &Graph,
+        files: &Map<String, Value>,
+    ) -> Result<(), Error> {
+        let mut neighbours = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (a, b, relation) in &graph.edges {
+            self.check()?;
+            let (Some(source), Some(target)) = (graph.files.get(a), graph.files.get(b)) else {
+                continue;
+            };
+            let neighbour = if source == self.target {
+                target
+            } else if target == self.target {
+                source
+            } else {
+                continue;
+            };
+            if !neighbour.is_empty() && neighbour != self.target && files.contains_key(neighbour) {
+                neighbours.entry(neighbour).or_default().insert(relation);
+            }
+        }
+        self.graph_rows(neighbours, files)
+    }
+
+    fn graph_rows<R: AsRef<str> + Ord>(
+        &mut self,
+        neighbours: BTreeMap<&str, BTreeSet<R>>,
+        files: &Map<String, Value>,
+    ) -> Result<(), Error> {
         for (name, relations) in neighbours {
             let named = relations
                 .iter()
+                .map(AsRef::as_ref)
                 .filter(|name| !name.is_empty())
-                .cloned()
                 .collect::<Vec<_>>()
                 .join(", ");
             let detail = if named.is_empty() {
@@ -328,10 +412,10 @@ impl<'a> Rows<'a> {
         Ok(())
     }
 
-    pub(super) fn db_entity(
+    pub(in crate::project_tools::impact_map_manifest) fn db_entity(
         &mut self,
         data: &Value,
-        settings: &Settings,
+        settings: QuerySettings<'_>,
     ) -> Result<Option<&'static str>, Error> {
         let db = &data["db"];
         if !super::super::truthy(db) {
@@ -383,7 +467,11 @@ impl<'a> Rows<'a> {
         Ok(None)
     }
 
-    pub(super) fn db_path(&mut self, data: &Value, settings: &Settings) -> Result<(), Error> {
+    pub(in crate::project_tools::impact_map_manifest) fn db_path(
+        &mut self,
+        data: &Value,
+        settings: QuerySettings<'_>,
+    ) -> Result<(), Error> {
         if !super::super::truthy(&data["db"]) {
             return Ok(());
         }
@@ -556,7 +644,7 @@ struct Db<'a> {
 }
 
 impl<'a> Db<'a> {
-    fn new(data: &'a Value, settings: &Settings) -> Result<Self, Error> {
+    fn new(data: &'a Value, settings: QuerySettings<'_>) -> Result<Self, Error> {
         Ok(Self {
             files: data["files"].as_object().ok_or(Error::Io)?,
             hits: &data["db_hits"],

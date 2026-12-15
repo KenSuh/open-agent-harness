@@ -126,7 +126,7 @@ pub(crate) fn query(
                 (coverage.gates, coverage.gate_count) =
                     gates::project(root, &manifest.ledgers, &gate_needles, &mut rows)?;
                 if kind != QueryTargetKind::File {
-                    refusal = rows.db_entity(data, settings)?;
+                    refusal = rows.db_entity(data, settings.into())?;
                 } else if file_kind.is_some() {
                     let files = files.ok_or(Error::Io)?;
                     coverage.ambiguous = file_rows(
@@ -206,11 +206,11 @@ fn file_rows(
     graph: Option<&Value>,
 ) -> Result<Vec<crate::project_tools::runner::QueryAmbiguous>, Error> {
     let ambiguous = rows.lexical(data, files, settings, needles)?;
-    rows.db_path(data, settings)?;
+    rows.db_path(data, settings.into())?;
     if let Some(graph) = graph {
         rows.graph(graph, files)?;
     }
-    rows.cochange(data, files, settings)?;
+    rows.cochange(data, files, settings.into())?;
     Ok(ambiguous)
 }
 
@@ -226,7 +226,9 @@ fn map_path<'a>(files: &'a serde_json::Map<String, Value>, target: &str) -> Opti
     matching.next().is_none().then_some(found)
 }
 
-fn entity(text: &str) -> Option<(QueryTargetKind, String)> {
+pub(in crate::project_tools::impact_map_manifest) fn entity(
+    text: &str,
+) -> Option<(QueryTargetKind, String)> {
     let (prefix, name) = text.split_once(':')?;
     let kind = match prefix {
         "db_table" => QueryTargetKind::DbTable,
