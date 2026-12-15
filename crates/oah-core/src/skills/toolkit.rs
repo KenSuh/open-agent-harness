@@ -1,3 +1,4 @@
+pub mod fetch;
 mod frontmatter;
 mod install;
 pub use install::{Installed, apply_install, post_install_notice, run_linked};
