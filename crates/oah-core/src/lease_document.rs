@@ -12,6 +12,7 @@ mod snapshot;
 mod status_projection;
 mod status_render;
 mod timestamp;
+pub(crate) use timestamp::utc_date;
 mod transaction;
 mod validation;
 

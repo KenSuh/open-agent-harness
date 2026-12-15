@@ -1,7 +1,5 @@
-use super::advisories::utc_stamp;
 use crate::stored_models::{ModelChoices, TIERS, TierPreview, UnpooledModel};
 use serde::Serialize;
-use serde_json::json;
 use std::fmt::Write as _;
 
 pub(super) fn write_choices(output: &mut String, choices: &[ModelChoices]) {
@@ -80,8 +78,8 @@ impl From<UnpooledModel<'_>> for ModelNotice {
         let model = row.model;
         let date = row
             .checked_at
-            .and_then(|stamp| utc_stamp(&json!(stamp)))
-            .map_or_else(String::new, |stamp| stamp[..10].to_owned());
+            .and_then(crate::lease_document::utc_date)
+            .unwrap_or_default();
         Self {
             code: CODE,
             engine,
