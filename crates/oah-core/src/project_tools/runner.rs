@@ -936,7 +936,7 @@ fn is_code(code: &str) -> bool {
 }
 
 /// A full commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal digits.
-fn is_commit_id(id: &str) -> bool {
+pub(crate) fn is_commit_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64)
         && id
             .bytes()
@@ -1174,6 +1174,15 @@ fn read_query(
         };
     }
     let query = QueryResult::deserialize(value).map_err(|_| ReplyProblem::Malformed)?;
+    validate_query(&query, request.offset, request.group)?;
+    Ok(Some(query))
+}
+
+pub(crate) fn validate_query(
+    query: &QueryResult,
+    offset: u64,
+    group: Option<QueryGroup>,
+) -> Result<(), RunnerError> {
     let target_ok = match query.kind {
         QueryTargetKind::File => relative_path(&query.target),
         _ => entity_name(&query.target),
@@ -1198,8 +1207,8 @@ fn read_query(
         || !rows_ok
         || !unique
         || !names_ok
-        || query.offset != request.offset
-        || query.group != request.group
+        || query.offset != offset
+        || query.group != group
         || query.page == 0
         || query.page > QUERY_PAGE_MAX
         || query.rows.len() as u64 > query.page
@@ -1211,7 +1220,7 @@ fn read_query(
     {
         return Err(ReplyProblem::Value.into());
     }
-    Ok(Some(query))
+    Ok(())
 }
 
 /// A map identity: `sha256:` and 64 lowercase hex digits.

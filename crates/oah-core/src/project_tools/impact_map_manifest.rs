@@ -155,10 +155,10 @@ fn compare_with<T>(
     ctx: &Ctx<'_>,
     project_id: &str,
     generator: Generator,
-    project: impl FnOnce(Comparison, Judgment, &Folder, &str, bool) -> T,
+    project: impl FnOnce(Comparison, Judgment, &Folder, &settings::Settings, bool) -> T,
 ) -> Result<T, Error> {
     let worktree = selected(ctx, project_id)?;
-    let (current, graph_file, (saved, oversized)) = acquire(ctx, &worktree, generator, |state| {
+    let (current, settings, (saved, oversized)) = acquire(ctx, &worktree, generator, |state| {
         state.read_with_size(&worktree.digest)
     })?;
     let read = match &saved.observation {
@@ -184,7 +184,7 @@ fn compare_with<T>(
         },
         judgment,
         &worktree.folder,
-        &graph_file,
+        &settings,
         oversized,
     );
     worktree.check()?;
@@ -230,7 +230,7 @@ fn acquire<T>(
     worktree: &Worktree<'_>,
     generator: Generator,
     acquire_saved: impl FnOnce(&State) -> Result<T, store::Error>,
-) -> Result<(Current, String, T), Error> {
+) -> Result<(Current, settings::Settings, T), Error> {
     let deadline = Instant::now() + DEADLINE;
     let gate = Gate {
         worktree,
@@ -256,7 +256,7 @@ fn sample(
     git: &git::Git<'_>,
     state: Option<&Path>,
     generator: Generator,
-) -> Result<(Current, git::AdminStamp, String), Error> {
+) -> Result<(Current, git::AdminStamp, settings::Settings), Error> {
     gate.check()?;
     let root = &gate.worktree.folder;
     let mut budget = Budget {
@@ -328,13 +328,9 @@ fn sample(
         ledgers,
         excluded_paths,
         config: config_digest,
-        tool: settings.tool,
+        tool: settings.tool.clone(),
     };
-    Ok((
-        Current { manifest, inputs },
-        observed.admin_stamp,
-        settings.graph_file,
-    ))
+    Ok((Current { manifest, inputs }, observed.admin_stamp, settings))
 }
 
 struct Budget<'a> {

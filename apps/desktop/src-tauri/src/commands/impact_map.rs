@@ -51,7 +51,7 @@ pub async fn project_impact_query(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::project_impact_query(ctx, req, bundled::project_tools_source()))
+        shell.call(|ctx| app::project_impact_query(ctx, req, bundled::project_tools_source))
     })
     .await
     .map_err(|_| ErrorDto {

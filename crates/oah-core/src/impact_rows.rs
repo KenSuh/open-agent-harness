@@ -2,15 +2,20 @@
 //! code points and dynamic coercions of non-integer limits are outside this typed domain.
 
 use num_bigint::BigInt;
+#[cfg(test)]
 use num_traits::ToPrimitive;
 use oah_core::project_tools::runner::{QueryBinding, QueryLayer};
 use std::cmp::Reverse;
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod tests;
 
 static ZERO: BigInt = BigInt::ZERO;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Row {
+pub(crate) struct Row {
     pub binding: QueryBinding,
     pub layer: QueryLayer,
     pub kind: String,
@@ -21,6 +26,7 @@ pub(super) struct Row {
     pub score: BigInt,
 }
 
+#[cfg(test)]
 impl Row {
     fn is_strong(&self) -> bool {
         matches!(self.binding, QueryBinding::Pin | QueryBinding::Exec)
@@ -37,7 +43,7 @@ impl Row {
     }
 }
 
-pub(super) fn rank<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<&'a Row> {
+pub(crate) fn rank<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<&'a Row> {
     let mut rows: Vec<_> = rows.into_iter().collect();
     rows.sort_by_key(|&row| {
         (
@@ -53,6 +59,7 @@ pub(super) fn rank<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<&'a Row> 
     rows
 }
 
+#[cfg(test)]
 pub(super) fn cap<'a>(
     rows: &'a [Row],
     limit: &BigInt,
@@ -73,18 +80,21 @@ pub(super) fn cap<'a>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) enum FoundIn {
     Both,
     Worktree,
     DefaultBranch,
 }
 
+#[cfg(test)]
 pub(super) struct MergedRows<'a> {
     pub ranked: Vec<&'a Row>,
     /// Provenance in the insertion order of Python's mapping.
     pub found: Vec<(&'a Row, FoundIn)>,
 }
 
+#[cfg(test)]
 pub(super) fn merge_maps<'a>(worktree: &'a [Row], default_branch: &'a [Row]) -> MergedRows<'a> {
     let branch_keys: BTreeSet<_> = default_branch.iter().map(Row::provenance_key).collect();
     let mut seen_worktree_rows = BTreeSet::new();
@@ -116,6 +126,7 @@ pub(super) fn merge_maps<'a>(worktree: &'a [Row], default_branch: &'a [Row]) -> 
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct RerunEntry<'a> {
     pub source: &'a str,
     pub line: Option<&'a BigInt>,
@@ -123,6 +134,7 @@ pub(super) struct RerunEntry<'a> {
     pub targets: Vec<&'a str>,
 }
 
+#[cfg(test)]
 pub(super) fn rerun_plan(rows: &[Row]) -> Vec<RerunEntry<'_>> {
     let mut indices = BTreeMap::new();
     let mut plan = Vec::new();
