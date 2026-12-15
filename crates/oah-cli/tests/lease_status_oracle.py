@@ -100,7 +100,7 @@ def record(task, root, *, stale=False, **fields):
                 expires_at="2001-01-01T00:00:00Z" if stale else "2099-01-01T00:00:00Z", **fields)
 
 
-def run_fixtures(root, source, native):
+def run_fixtures(root, source, native, argv_only=False):
     fixtures = root / "fixtures"
     home = fixtures / "home"
     home.mkdir(parents=True)
@@ -146,6 +146,73 @@ def run_fixtures(root, source, native):
         for executable in ("python", "python3", "oah-project-tools"):
             assert shutil.which(executable, path=found["PATH"]) is None, (executable, found["PATH"])
         return found
+
+    argv_cases = []
+    unsupported = []
+    if native is not None:
+        argv_repo = git_repo("status argv")
+        native_oah = [str(native), "status"]
+        released_oah = [*oah, "status"]
+        before = inventory(fixtures)
+        for args, code, stream, marker, exact in [
+            ([], 0, "stdout", "no leases", True),
+            (["--json"], 0, "stdout", '"leases"', True),
+            (["--j"], 0, "stdout", '"leases"', True),
+            (["--js"], 0, "stdout", '"leases"', True),
+            (["--jso"], 0, "stdout", '"leases"', True),
+            (["--json", "--json"], 0, "stdout", '"leases"', True),
+            (["-h"], 0, "stdout", "--json", False),
+            (["--help"], 0, "stdout", "--json", False),
+            (["--h"], 0, "stdout", "--json", False),
+            (["--he"], 0, "stdout", "--json", False),
+            (["--hel"], 0, "stdout", "--json", False),
+            (["--help", "--"], 0, "stdout", "--json", False),
+            (["--invalid-status-option"], 2, "stderr", "--invalid-status-option", False),
+            (["--json=1"], 2, "stderr", "--json", False),
+            (["extra"], 2, "stderr", "extra", False),
+            (["--"], 2, "stderr", "unrecognized arguments: --", True),
+            (["--json", "--"], 2, "stderr", "unrecognized arguments: --", True),
+        ]:
+            released = capture([*released_oah, *args], cwd=argv_repo, env=env)
+            assert inventory(fixtures) == before
+            actual = capture([*native_oah, *args], cwd=argv_repo, env=native_env(env))
+            assert inventory(fixtures) == before
+            for result in (released, actual):
+                assert result["code"] == code and marker in result[stream], (args, result)
+                assert result["stderr" if stream == "stdout" else "stdout"] == "", (args, result)
+                assert result[stream].endswith(os.linesep), (args, result)
+                if os.name == "nt":
+                    assert "\n" not in result[stream].replace("\r\n", ""), (args, result)
+            if exact:
+                assert actual == released, (args, released, actual)
+            argv_cases.append(dict(args=args, comparison="exact" if exact else "exit/stream",
+                                   release=released, native=actual))
+
+        if os.name != "nt":
+            state = fixtures / "unsupported intent path"
+            state.mkdir()
+            binding = dict(source="\udc80.md", id="out-of-profile", revision=1,
+                           digest="sha256:" + "a" * 64, acs=["AC1"])
+            (state / "leases.json").write_bytes(json.dumps(dict(version=1, leases=[
+                record("ordinary-first-row", argv_repo),
+                record("unsupported-intent", argv_repo, intent=binding),
+            ])).encode("ascii"))
+            child_env = dict(env, OAH_STATE_DIR=str(state))
+            before = inventory(fixtures)
+            for args in ([], ["--json"]):
+                released = capture([*released_oah, *args], cwd=argv_repo, env=child_env)
+                assert inventory(fixtures) == before
+                assert released["code"] == 0 and not released["stderr"], released
+                assert "ordinary-first-row" in released["stdout"] and "unsupported-intent" in released["stdout"]
+                actual = capture([*native_oah, *args], cwd=argv_repo, env=native_env(child_env))
+                assert inventory(fixtures) == before
+                assert actual == dict(code=69, stdout="", stderr=(
+                    "OAH_STATE_UNSUPPORTED: lease status cannot represent this state" + os.linesep
+                )), actual
+                unsupported.append(dict(args=args, release=released, native=actual))
+
+    if argv_only:
+        return fixtures, cases, None, argv_cases, unsupported
 
     def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None, no_git=False, unreadable=None):
         child_env = dict(env)
@@ -392,45 +459,6 @@ def run_fixtures(root, source, native):
     leases(invalid, dict(bound, design=None))
     observe("invalid-design", design_repo, str(invalid), invalid, rows=[("follow", False, "current", "invalid")])
     assert not mismatches, mismatches
-    argv_cases = []
-    unsupported = []
-    if native is not None:
-        before = inventory(fixtures)
-        for args, code, stream, marker in [
-            (["--help"], 0, "stdout", "--json"),
-            (["--invalid-status-option"], 2, "stderr", "--invalid-status-option"),
-        ]:
-            released = capture([*oah, "status", *args], cwd=repo, env=env)
-            assert inventory(fixtures) == before
-            actual = capture([str(native), "status", *args], cwd=repo, env=native_env(env))
-            assert inventory(fixtures) == before
-            for result in (released, actual):
-                assert result["code"] == code and marker in result[stream], (args, result)
-                assert result["stderr" if stream == "stdout" else "stdout"] == "", (args, result)
-            argv_cases.append(dict(args=args, release=released, native=actual))
-
-        if os.name != "nt":
-            state = fixtures / "unsupported intent path"
-            state.mkdir()
-            binding = dict(source="\udc80.md", id="out-of-profile", revision=1,
-                           digest="sha256:" + "a" * 64, acs=["AC1"])
-            (state / "leases.json").write_bytes(json.dumps(dict(version=1, leases=[
-                record("ordinary-first-row", repo),
-                record("unsupported-intent", repo, intent=binding),
-            ])).encode("ascii"))
-            child_env = dict(env, OAH_STATE_DIR=str(state))
-            before = inventory(fixtures)
-            for args in ([], ["--json"]):
-                released = capture([*oah, "status", *args], cwd=repo, env=child_env)
-                assert inventory(fixtures) == before
-                assert released["code"] == 0 and not released["stderr"], released
-                assert "ordinary-first-row" in released["stdout"] and "unsupported-intent" in released["stdout"]
-                actual = capture([str(native), "status", *args], cwd=repo, env=native_env(child_env))
-                assert inventory(fixtures) == before
-                assert actual == dict(code=69, stdout="", stderr=(
-                    "OAH_STATE_UNSUPPORTED: lease status cannot represent this state\n"
-                )), actual
-                unsupported.append(dict(args=args, release=released, native=actual))
     return fixtures, cases, denied_file, argv_cases, unsupported
 
 
@@ -462,8 +490,11 @@ def main():
     parser = argparse.ArgumentParser(description="Capture public v1.7.14 status in disposable Git repositories")
     parser.add_argument("--probe", type=Path, help="compiled lease_status Rust integration test binary")
     parser.add_argument("--native", type=Path, help="Rust CLI binary to compare without a configured interpreter")
+    parser.add_argument("--argv-only", action="store_true", help="compare public argv and boundary streams only")
     parser.add_argument("--output", type=Path, help="save stdout, stderr and exit statuses")
     args = parser.parse_args()
+    if args.argv_only and (not args.native or args.probe):
+        parser.error("--argv-only requires --native and cannot be used with --probe")
     # Keep the archive byte-identical to the pinned blobs on Git for Windows.
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
     assert checked([*git, "rev-parse", f"{RELEASE}:src/oah"]).strip() == SOURCE_TREE
@@ -476,12 +507,18 @@ def main():
         assert hashlib.sha256((source / "src/oah/lease_cli.py").read_bytes()).digest() == hashlib.sha256(
             subprocess.check_output([*git, "show", f"{RELEASE}:src/oah/lease_cli.py"])).digest()
         fixtures, cases, denied_file, argv_cases, unsupported = run_fixtures(
-            root, source, args.native.resolve() if args.native else None)
+            root, source, args.native.resolve() if args.native else None, args.argv_only)
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, version="oah 1.7.14",
                         file_effects="no paths, bytes, modes, inodes or mtimes changed during status",
                         cases=cases, argv_cases=argv_cases, unsupported=unsupported)
         if args.output:
             write_json(args.output, artifact)
+        if args.argv_only:
+            exact = sum(case["comparison"] == "exact" for case in argv_cases)
+            print(f"{len(argv_cases)} public argv comparisons passed ({exact} exact), "
+                  f"{len(unsupported)} unsupported calls refused without partial output, "
+                  "file inventories unchanged", flush=True)
+            return
         print(f"{len(cases)} fixtures, {len(cases) * 2} baseline CLI calls, file inventories unchanged", flush=True)
         if args.native:
             print(f"{len(cases) * 2} native invocations matched release stdout, stderr and exit code, "

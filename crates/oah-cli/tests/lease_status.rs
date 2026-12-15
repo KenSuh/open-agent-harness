@@ -48,6 +48,7 @@ fn native_status_bypasses_source_compatibility() {
         help.lines()
             .any(|line| line.trim_start().starts_with("status "))
     );
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
     for configured in [false, true] {
         let text = oah(&["status"], configured);
         assert!(text.status.success());
@@ -55,31 +56,75 @@ fn native_status_bypasses_source_compatibility() {
         assert!(text.stderr.is_empty());
         let json = oah(&["status", "--json"], configured);
         assert!(json.status.success());
-        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
         assert_eq!(
             json.stdout,
             format!("{{{newline}  \"leases\": []{newline}}}{newline}").as_bytes()
         );
         assert!(json.stderr.is_empty());
+        for flag in ["--j", "--js", "--jso"] {
+            let out = oah(&["status", flag], configured);
+            assert!(out.status.success(), "{flag}: {:?}", out.stderr);
+            assert_eq!(out.stdout, json.stdout, "{flag}");
+            assert!(out.stderr.is_empty(), "{flag}");
+        }
 
-        for args in [["status", "--help"], ["help", "status"]] {
+        for args in [
+            ["status", "--help"],
+            ["status", "--h"],
+            ["status", "--he"],
+            ["help", "status"],
+        ] {
             let out = oah(&args, configured);
             assert!(out.status.success());
             assert!(out.stderr.is_empty());
             let help = String::from_utf8(out.stdout).unwrap();
             assert!(help.contains("Usage: oah status"));
             assert!(help.contains("--json"));
+            assert!(help.ends_with(newline));
         }
         let out = oah(&["status", "--unknown"], configured);
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
-        assert!(String::from_utf8(out.stderr).unwrap().contains("--unknown"));
+        let diagnostic = String::from_utf8(out.stderr).unwrap();
+        assert!(diagnostic.contains("--unknown"));
+        assert!(diagnostic.ends_with(newline));
+
+        let out = oah(&["status", "--"], configured);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            format!(
+                "usage: oah [-h] [--version] <command> ...{newline}\
+                 oah: error: unrecognized arguments: --{newline}"
+            )
+            .as_bytes()
+        );
     }
     let refused = oah(&["--version"], true);
     assert_eq!(refused.status.code(), Some(69));
     assert!(refused.stdout.is_empty());
     assert!(refused.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
     assert!(!state.exists());
+
+    fs::create_dir(&state).unwrap();
+    fs::write(
+        state.join("leases.json"),
+        br#"{"version":1,"leases":[{"id":"e","task":"t","agent":"codex","worktree":"/repo",
+             "scope":["src"],"note":"","created_at":"2000-01-01T00:00:00Z",
+             "expires_at":"2001-01-01T00:00:01.123456\uDFFFZ"}]}"#,
+    )
+    .unwrap();
+    for args in [&["status"][..], &["status", "--j"][..]] {
+        let out = oah(args, true);
+        assert_eq!(out.status.code(), Some(69));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            format!("OAH_STATE_UNSUPPORTED: lease status cannot represent this state{newline}")
+                .as_bytes()
+        );
+    }
 }
 
 #[test]

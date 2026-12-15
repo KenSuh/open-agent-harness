@@ -1,4 +1,4 @@
-// oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
+// oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, status, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
 mod cmd;
 mod source_compat;
 
@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 /// The command line (CONTRACTS C5, C15): `oah --version`, `oah doctor [--json]`, `oah sections show [--json]`,
 /// `oah rules check|sync [--json]`, `oah project-tools status [--json]`,
-/// `oah skills review --github OWNER/REPO --path FOLDER [--json]` and the hidden legacy `oah hook`.
+/// `oah skills review --github OWNER/REPO --path FOLDER [--json]`, `oah status [--json]` and the hidden legacy `oah hook`.
 fn cli() -> Command {
     Command::new("oah")
         .about("Open Agent Harness")
@@ -37,11 +37,22 @@ fn main() -> ExitCode {
     }
     let mut args = std::env::args_os().collect();
     cmd::check::normalize_args(&mut args);
-    let matches = match cli().try_get_matches_from(args) {
+    let is_status = args.get(1).is_some_and(|arg| arg == "status");
+    let matches = match cli().try_get_matches_from(&args) {
+        // Clap consumes a trailing separator even though status has no positionals.
+        Ok(_) if is_status && args.last().is_some_and(|arg| arg == "--") => {
+            return cmd::status::reject_separator();
+        }
         Ok(matches) => matches,
         Err(error) => {
-            if error.use_stderr() && std::env::args_os().nth(1).is_some_and(|arg| arg == "check") {
+            if error.use_stderr() && args.get(1).is_some_and(|arg| arg == "check") {
                 cmd::check::diagnostic(&error.to_string());
+            } else if cfg!(windows)
+                && (is_status
+                    || args.get(1).is_some_and(|arg| arg == "help")
+                        && args.get(2).is_some_and(|arg| arg == "status"))
+            {
+                cmd::status::print_parser_message(&error);
             } else {
                 let _ = error.print();
             }
