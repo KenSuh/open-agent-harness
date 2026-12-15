@@ -57,6 +57,45 @@ mod tests {
     use platform::{directory, private, write};
     use state_fixtures::{Fixture, inventory};
 
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn query_lock_creates_only_the_persistent_lock_for_a_checked_index() {
+        use super::wiki_state_acquisition::query::{LockError, QueryLock};
+        use oah_core::tasks::CancelToken;
+
+        let missing = Fixture::empty();
+        let before = inventory(&missing.state);
+        assert!(matches!(
+            QueryLock::acquire(&missing.root, &missing.index_id, &CancelToken::new()),
+            Err(LockError::State)
+        ));
+        assert_eq!(inventory(&missing.state), before);
+
+        let f = Fixture::populated();
+        let before = inventory(&f.state);
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            QueryLock::acquire(&f.root, &f.index_id, &cancelled),
+            Err(LockError::Cancelled)
+        ));
+        assert_eq!(inventory(&f.state), before);
+
+        let cancel = CancelToken::new();
+        let held = QueryLock::acquire(&f.root, &f.index_id, &cancel)
+            .unwrap_or_else(|_| panic!("query lock should open on the checked index"));
+        let state = held.read().unwrap();
+        assert_eq!(state.current.as_deref(), Some(CURRENT));
+        assert_eq!(state.pending.as_deref(), Some(PENDING));
+        assert_eq!(state.generation.unwrap().manifest, b"manifest bytes");
+        held.check().unwrap();
+        drop(held);
+        let lock_path = f.index.join("query.lock");
+        assert_eq!(fs::read(&lock_path).unwrap(), b"");
+        fs::remove_file(lock_path).unwrap();
+        assert_eq!(inventory(&f.state), before);
+    }
+
     #[test]
     fn precomputed_native_ids_select_distinct_indexes_and_only_the_current_generation() {
         let f = Fixture::populated();
