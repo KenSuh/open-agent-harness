@@ -15,13 +15,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::native::{Error, Result};
 #[path = "windows_open.rs"]
 mod open;
+#[path = "windows_root.rs"]
+mod root;
 #[path = "windows_security.rs"]
 mod security;
+pub(crate) use root::{open_state, released_id};
 use security::{Policy, private};
 
 pub(super) fn check_root(root: &File) -> Result<()> {
     Stamp::read(root, true)?;
-    open::fixed_ntfs(root)?;
+    open::fixed_ntfs(root, false)?;
     private(root, Policy::Root).map_err(|err| match err {
         Error::OwnedByAdministrators => Error::Refused,
         other => other,

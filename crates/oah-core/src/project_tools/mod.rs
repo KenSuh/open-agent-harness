@@ -5,5 +5,14 @@ pub(crate) mod graph;
 pub mod runner;
 pub mod wiki;
 pub mod wiki_actions;
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_active_generation;
 pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
+#[cfg(any(target_os = "macos", windows))]
+#[path = "wiki_state_acquisition/root.rs"]
+pub mod wiki_state;
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_state_acquisition;
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_state_decode;

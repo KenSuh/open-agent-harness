@@ -44,6 +44,8 @@ mod tests {
     #[cfg(windows)]
     #[path = "windows_fixtures.rs"]
     mod platform;
+    #[cfg(any(target_os = "macos", windows))]
+    mod root_fixtures;
     mod state_fixtures;
     use platform::{directory, private, write};
     use state_fixtures::{Fixture, inventory};

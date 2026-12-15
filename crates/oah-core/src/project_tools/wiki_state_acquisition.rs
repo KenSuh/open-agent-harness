@@ -20,7 +20,10 @@ pub(super) fn acquire(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub(super) use native::*;
+pub use native::*;
+
+#[cfg(windows)]
+pub(super) use platform::{open_state, released_id};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "wiki_state_acquisition/posix.rs"]
@@ -43,7 +46,7 @@ mod native {
     pub(crate) const MANIFEST_LIMIT: usize = 8 * 1024 * 1024;
 
     #[derive(Debug, PartialEq, Eq)]
-    pub(crate) enum Error {
+    pub enum Error {
         Missing,
         Refused,
         /// A proven group-owner mismatch says nothing about the writer or DACL safety.
@@ -56,15 +59,17 @@ mod native {
 
     pub(super) type Result<T> = std::result::Result<T, Error>;
 
-    pub(crate) struct State {
-        pub(crate) current: Option<Vec<u8>>,
-        pub(crate) pending: Option<Vec<u8>>,
-        pub(crate) generation: Option<Generation>,
+    /// A read-only observation. Absence of a record is distinct from an empty file.
+    pub struct State {
+        pub current: Option<Vec<u8>>,
+        pub pending: Option<Vec<u8>>,
+        pub generation: Option<Generation>,
     }
 
-    pub(crate) struct Generation {
-        pub(crate) directory: File,
-        pub(crate) manifest: Vec<u8>,
+    /// The selected directory is still open. Its manifest has not been authenticated.
+    pub struct Generation {
+        pub directory: File,
+        pub manifest: Vec<u8>,
     }
 
     pub(crate) struct Acquisition<'a> {

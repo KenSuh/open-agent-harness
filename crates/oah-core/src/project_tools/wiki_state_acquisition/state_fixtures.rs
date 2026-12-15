@@ -21,6 +21,21 @@ pub(super) struct Fixture {
     pub(super) dir: TempDir,
 }
 
+pub(super) fn reference_id(canonical: &Path) -> String {
+    #[cfg(unix)]
+    let digest = Sha256::digest(canonical.as_os_str().as_bytes());
+    #[cfg(windows)]
+    let digest = Sha256::digest(
+        canonical
+            .as_os_str()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let id = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    format!("{id:016x}")
+}
+
 impl Fixture {
     pub(super) fn empty() -> Self {
         let dir = tempdir().unwrap();
@@ -34,18 +49,7 @@ impl Fixture {
         private(&worktree);
         let canonical = paths::canonical_folder(&worktree).unwrap();
         let index_id = paths::folder_id(&canonical);
-        #[cfg(unix)]
-        let digest = Sha256::digest(canonical.as_os_str().as_bytes());
-        #[cfg(windows)]
-        let digest = Sha256::digest(
-            canonical
-                .as_os_str()
-                .encode_wide()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        let id = u64::from_be_bytes(digest[..8].try_into().unwrap());
-        let index = state.join("wiki-index").join(format!("{id:016x}"));
+        let index = state.join("wiki-index").join(reference_id(&canonical));
         Self {
             dir,
             state,

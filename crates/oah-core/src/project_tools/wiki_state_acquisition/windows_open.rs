@@ -1,6 +1,7 @@
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::{null, null_mut};
 
@@ -44,12 +45,20 @@ unsafe extern "system" {
     ) -> NTSTATUS;
 }
 
-pub(super) fn child(parent: &File, name: &str, directory: bool) -> Result<File> {
+pub(super) fn child(parent: &File, name: impl AsRef<OsStr>, directory: bool) -> Result<File> {
     // A single relative component keeps every lookup on the caller's chain of handles.
-    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+    let name = name.as_ref();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name
+            .as_encoded_bytes()
+            .iter()
+            .any(|c| b"/\\:\0".contains(c))
+    {
         return Err(Error::Refused);
     }
-    let mut wide: Vec<_> = name.encode_utf16().collect();
+    let mut wide: Vec<_> = name.encode_wide().collect();
     let bytes = u16::try_from(size_of_val(wide.as_slice())).map_err(|_| Error::Refused)?;
     let component = UNICODE_STRING {
         Length: bytes,
@@ -101,7 +110,7 @@ pub(super) fn child(parent: &File, name: &str, directory: bool) -> Result<File> 
     }
 }
 
-pub(super) fn fixed_ntfs(root: &File) -> Result<()> {
+pub(super) fn fixed_ntfs(root: &File, require_volume_root: bool) -> Result<()> {
     let mut fs = [0u16; 32];
     let mut flags = 0;
     // SAFETY: root is live and both outputs are writable for the stated lengths.
@@ -136,6 +145,7 @@ pub(super) fn fixed_ntfs(root: &File) -> Result<()> {
     let end = prefix.len() + 36;
     if len >= path.len()
         || len < end + 2
+        || (require_volume_root && len != end + 2)
         || !path.starts_with(&prefix)
         || path[end..end + 2] != br"}\".map(u16::from)
     {
