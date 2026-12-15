@@ -17,7 +17,7 @@ use super::super::impact_map_validate::{
 use super::super::wiki_state_decode::MAX_STATE_NESTING;
 use super::{Error, MAP_LIMIT, Worktree, child, map_name};
 
-mod files;
+pub(super) mod files;
 
 const ATTEMPTS: usize = 3;
 const MAX_LOCK_WAIT: Duration = Duration::from_secs(300);
@@ -179,7 +179,7 @@ pub(in crate::project_tools) fn refresh_worktree<E>(
     worktree.check()?;
     let state = files::ensure_state(worktree)?;
     let impact = files::ensure_child(state.folder.as_ref().expect("materialized state"), "impact")?;
-    let lock = files::Lock::acquire(&impact, &state.path.join("impact"), wait, || {
+    let lock = files::Lock::acquire(&impact, &state.path.join("impact"), ".lock", wait, || {
         worktree.check_selection()?;
         check_cancel(ctx)
     })?;

@@ -25,6 +25,8 @@ pub(super) struct Settings {
     pub(super) ledger_globs: Vec<String>,
     pub(super) graph_file: String,
     pub(super) timeout: Duration,
+    pub(super) lock_timeout: Duration,
+    pub(super) refresh_default_branch: bool,
     pub(super) tool: String,
     pub(super) history_limit: usize,
     pub(super) kinds: Vec<(String, Vec<String>)>,
@@ -160,7 +162,7 @@ pub(super) fn read(
         Ok(n)
     };
     let timeout = Duration::from_secs_f64(seconds("git_timeout")?.min(900.0));
-    seconds("lock_timeout")?;
+    let lock_timeout = Duration::from_secs_f64(seconds("lock_timeout")?.min(300.0));
     let wiki_dirs = strings(get("wiki_dirs")?, "wiki_dirs")?;
     let db_globs = strings(get("db_globs")?, "db_globs")?;
     let ledger_globs = strings(get("ledger_globs")?, "ledger_globs")?;
@@ -207,6 +209,10 @@ pub(super) fn read(
         ledger_globs,
         graph_file: get("graph_file")?.as_str().ok_or(Error::Config)?.to_owned(),
         timeout,
+        lock_timeout,
+        refresh_default_branch: get("refresh_default_branch")?
+            .as_bool()
+            .ok_or(Error::Config)?,
         tool: sha256_hex(canonical(&identity).as_bytes()),
         history_limit: integer("history_limit")?,
         kinds,

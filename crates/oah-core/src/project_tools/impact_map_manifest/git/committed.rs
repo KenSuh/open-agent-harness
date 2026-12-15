@@ -15,6 +15,7 @@ pub(in crate::project_tools::impact_map_manifest) struct Committed<'a> {
     git: &'a Git<'a>,
     _repo: tempfile::TempDir,
     objects: Folder,
+    object_env: [(OsString, OsString); 1],
     prefix: Vec<OsString>,
     width: usize,
 }
@@ -87,8 +88,37 @@ impl<'a> Committed<'a> {
             git,
             _repo: repo,
             objects,
+            object_env: git.object_env(),
             prefix,
             width: profile.width,
+        })
+    }
+
+    pub(in crate::project_tools::impact_map_manifest) fn from_mirror(
+        git: &'a Git<'a>,
+        mirror: &Folder,
+        path: &Path,
+        commit: &str,
+    ) -> Result<Self, Error> {
+        let width = commit.len();
+        if !matches!(width, 40 | 64) {
+            return Err(Error::GitOutput);
+        }
+        checked_oid(commit, width)?;
+        let repo = git.private_repo(width, format!("{commit}\n").as_bytes(), None)?;
+        let prefix = git.prefix(repo.path(), &git.scratch, &[], false);
+        let objects = mirror.folder("objects").map_err(input_error)?;
+        mirror.check().map_err(input_error)?;
+        Ok(Self {
+            git,
+            _repo: repo,
+            objects,
+            object_env: [(
+                "GIT_OBJECT_DIRECTORY".into(),
+                path.join("objects").into_os_string(),
+            )],
+            prefix,
+            width,
         })
     }
 
@@ -111,7 +141,7 @@ impl<'a> Committed<'a> {
         self.git.check_objects(&self.objects)?;
         let result = self.git.run_output(
             &args,
-            &self.git.object_env(),
+            &self.object_env,
             &[],
             super::PROBE_TIMEOUT,
             META_LIMIT,
@@ -135,7 +165,7 @@ impl<'a> Committed<'a> {
             &self.prefix,
             &["ls-tree", "-r", "-z", "--full-tree", head],
             settings.timeout,
-            &self.git.object_env(),
+            &self.object_env,
         )?;
         self.git.check_objects(&self.objects)?;
         Ok(tree)
@@ -153,7 +183,7 @@ impl<'a> Committed<'a> {
         args.extend(["cat-file", "--batch"].map(OsString::from));
         let blobs = self.git.run(
             &args,
-            &self.git.object_env(),
+            &self.object_env,
             input,
             settings.timeout,
             BATCH_OUTPUT_LIMIT,
@@ -172,7 +202,7 @@ impl<'a> Committed<'a> {
             head,
             settings.history_limit,
             settings.timeout,
-            &self.git.object_env(),
+            &self.object_env,
         )?;
         self.git.check_objects(&self.objects)?;
         Ok(history)

@@ -8,10 +8,11 @@ use crate::fsx::skill_publish::{FileRevision, Folder, PublishError};
 use super::super::{Error, State, Worktree, child, regular_entry};
 use super::{MAP_LIMIT, RefreshError};
 
-const LOCK: &str = ".lock";
 const POLL: Duration = Duration::from_millis(50);
 
-pub(super) fn ensure_state<E>(worktree: &Worktree<'_>) -> Result<State, RefreshError<E>> {
+pub(in crate::project_tools) fn ensure_state<E>(
+    worktree: &Worktree<'_>,
+) -> Result<State, RefreshError<E>> {
     let mut state = worktree.state()?;
     if state.folder.is_some() {
         return Ok(state);
@@ -47,7 +48,10 @@ pub(super) fn ensure_state<E>(worktree: &Worktree<'_>) -> Result<State, RefreshE
     Ok(state)
 }
 
-pub(super) fn ensure_child<E>(parent: &Folder, name: &str) -> Result<Folder, RefreshError<E>> {
+pub(in crate::project_tools) fn ensure_child<E>(
+    parent: &Folder,
+    name: &str,
+) -> Result<Folder, RefreshError<E>> {
     parent.check()?;
     if let Some(folder) = child(parent, name)? {
         return Ok(folder);
@@ -59,7 +63,7 @@ pub(super) fn ensure_child<E>(parent: &Folder, name: &str) -> Result<Folder, Ref
     }
 }
 
-pub(super) fn map_revision<E>(
+pub(in crate::project_tools) fn map_revision<E>(
     maps: &Folder,
     name: &str,
 ) -> Result<Option<FileRevision>, RefreshError<E>> {
@@ -82,23 +86,25 @@ pub(super) fn map_revision<E>(
     Ok(Some(FileRevision::from_file(&file, bytes)?))
 }
 
-pub(super) struct Lock<'a> {
+pub(in crate::project_tools) struct Lock<'a> {
     folder: &'a Folder,
+    name: &'a str,
     file: File,
 }
 
 impl<'a> Lock<'a> {
-    pub(super) fn acquire<E>(
+    pub(in crate::project_tools) fn acquire<E>(
         folder: &'a Folder,
         path: &Path,
+        name: &'a str,
         wait: Duration,
         check: impl Fn() -> Result<(), RefreshError<E>>,
     ) -> Result<Self, RefreshError<E>> {
         check()?;
         folder.check()?;
-        regular_entry(folder, LOCK)?;
-        let file = open(folder, LOCK, true).map_err(PublishError::from)?;
-        let lock = Self { folder, file };
+        regular_entry(folder, name)?;
+        let file = open(folder, name, true).map_err(PublishError::from)?;
+        let lock = Self { folder, name, file };
         let start = Instant::now();
         loop {
             check()?;
@@ -110,7 +116,7 @@ impl<'a> Lock<'a> {
             let left = wait.saturating_sub(start.elapsed());
             if left.is_zero() {
                 return Err(RefreshError::LockTimeout {
-                    path: path.join(LOCK),
+                    path: path.join(name),
                     wait,
                 });
             }
@@ -118,8 +124,8 @@ impl<'a> Lock<'a> {
         }
     }
 
-    pub(super) fn check(&self) -> Result<(), PublishError> {
-        check_named(self.folder, LOCK, &self.file)
+    pub(in crate::project_tools) fn check(&self) -> Result<(), PublishError> {
+        check_named(self.folder, self.name, &self.file)
     }
 }
 

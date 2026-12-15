@@ -10,6 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 mod refresh;
+pub(super) use refresh::files::{Lock, ensure_child, ensure_state, map_revision};
 #[cfg(any(target_os = "macos", windows))]
 pub(super) use refresh::refresh_worktree;
 pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh, refresh_map};
@@ -217,7 +218,7 @@ impl<'a> Worktree<'a> {
 
 pub(super) struct State {
     pub(super) path: PathBuf,
-    folder: Option<Folder>,
+    pub(super) folder: Option<Folder>,
     source: StoreSource,
 }
 
@@ -266,10 +267,23 @@ impl State {
     fn map_path(&self, name: &str) -> PathBuf {
         self.path.join("impact").join("maps").join(name)
     }
+
+    pub(super) fn default_map(&self, worktree_digest: &str) -> Result<Observation, Error> {
+        match &self.folder {
+            Some(folder) => {
+                read_store(folder, &default_map_name(worktree_digest)).map(|(map, _)| map)
+            }
+            None => Ok(Observation::Missing),
+        }
+    }
 }
 
 fn map_name(worktree_digest: &str) -> String {
     format!("{}.json", &worktree_digest[..16])
+}
+
+pub(super) fn default_map_name(worktree_digest: &str) -> String {
+    format!("{}.default-branch.json", &worktree_digest[..16])
 }
 
 fn linked_admin(root_folder: &Folder, root: &Path, common: &Path) -> Result<Option<String>, Error> {

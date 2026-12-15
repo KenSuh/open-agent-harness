@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 mod build_data;
 #[path = "impact_map_manifest/compatibility.rs"]
 mod compatibility;
+#[path = "impact_map_manifest/default_branch.rs"]
+mod default_branch;
 #[path = "impact_map_manifest/revision.rs"]
 mod revision;
 
