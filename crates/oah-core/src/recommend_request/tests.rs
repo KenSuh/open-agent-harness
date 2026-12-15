@@ -160,7 +160,7 @@ fn packet_advice_uses_approved_scope_without_applying_the_suggested_tier() {
     assert_eq!(plans.stages.len(), 3);
     assert!(plans.stages.iter().all(|plan| plan.tier == Tier::Medium
         && plan.advice == "used tier=low"
-        && plan.rerank == "unused(native-skill-ranking-unavailable)"));
+        && plan.rerank == "unused(no-candidates)"));
     let requests = f.transport.requests();
     assert_eq!(requests.len(), 3);
     for (request, plan) in requests.iter().zip(plans.stages) {

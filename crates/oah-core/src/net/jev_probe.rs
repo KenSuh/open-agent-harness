@@ -1,6 +1,7 @@
 use super::{Request, Row, Token, jev_difficulty};
 #[cfg(any(target_os = "macos", windows))]
 use crate::impact_order::ScoringCandidate;
+use crate::skills::selection::SelectedSkill;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -43,6 +44,7 @@ enum Body {
     Probe,
     Wiki(Vec<u8>),
     Difficulty(jev_difficulty::DifficultyBody),
+    Skills(Vec<u8>),
     #[cfg(any(target_os = "macos", windows))]
     Impact(Vec<u8>),
 }
@@ -51,7 +53,7 @@ impl PostBody {
     pub(super) fn bytes(&self) -> &[u8] {
         match &self.0 {
             Body::Probe => PAYLOAD.as_bytes(),
-            Body::Wiki(bytes) => bytes,
+            Body::Wiki(bytes) | Body::Skills(bytes) => bytes,
             #[cfg(any(target_os = "macos", windows))]
             Body::Impact(bytes) => bytes,
             Body::Difficulty(body) => body.bytes(),
@@ -125,6 +127,34 @@ pub(crate) fn impact_request(
     candidates: &[ScoringCandidate],
     deadline: Duration,
 ) -> Request {
+    let payload = rerank_payload(
+        model,
+        "impact",
+        "Which of these weakly bound rows should be read first when a change is reviewed?",
+        candidates,
+    );
+    official_post(token, ROW, PostBody(Body::Impact(payload)), deadline)
+}
+
+pub(crate) fn skills_request(
+    token: &Token,
+    model: &str,
+    query: &str,
+    skills: &[SelectedSkill],
+    deadline: Duration,
+) -> Request {
+    let candidates: Vec<_> = skills
+        .iter()
+        .map(|skill| {
+            let description: String = skill.reasons.join("; ").chars().take(200).collect();
+            json!({"name": skill.id, "description": description})
+        })
+        .collect();
+    let payload = rerank_payload(model, "skills", query, &candidates);
+    official_post(token, ROW, PostBody(Body::Skills(payload)), deadline)
+}
+
+fn rerank_payload(model: &str, kind: &str, query: &str, candidates: &[impl Serialize]) -> Vec<u8> {
     let questions: BTreeMap<_, _> = (0..candidates.len())
         .map(|index| {
             (
@@ -143,18 +173,13 @@ pub(crate) fn impact_request(
     let payload = json!({
         "model": model,
         "state": {
-            "task_kind": "impact",
-            "query": "Which of these weakly bound rows should be read first when a change is reviewed?",
+            "task_kind": kind,
+            "query": query,
             "candidates": candidates,
         },
         "questions": questions,
     });
-    official_post(
-        token,
-        ROW,
-        PostBody(Body::Impact(payload.to_string().into_bytes())),
-        deadline,
-    )
+    payload.to_string().into_bytes()
 }
 
 fn official_post(token: &Token, row: Row, body: PostBody, deadline: Duration) -> Request {
@@ -179,6 +204,7 @@ pub(super) fn is_jev_row(row: Row) -> bool {
 pub(super) fn is_jev_request(request: &Request) -> bool {
     let valid_body = match (request.row, request.body.as_ref().map(|body| &body.0)) {
         (ROW, Some(Body::Probe | Body::Wiki(_))) => request.deadline == DEADLINE,
+        (ROW, Some(Body::Skills(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
         #[cfg(any(target_os = "macos", windows))]
         (ROW, Some(Body::Impact(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
         (jev_difficulty::ROW, Some(Body::Difficulty(_))) => {
