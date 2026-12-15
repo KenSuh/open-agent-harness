@@ -13,6 +13,8 @@ use oah_core::tasks::{CancelToken, NoProgress};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "impact_map_manifest/build_data.rs"]
+mod build_data;
 #[path = "impact_map_manifest/compatibility.rs"]
 mod compatibility;
 

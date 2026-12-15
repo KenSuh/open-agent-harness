@@ -13,7 +13,7 @@ use crate::project_tools::runner::{QueryAmbiguous, QueryBinding as Binding, Quer
 use crate::tasks::CancelToken;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Via {
+pub(in crate::project_tools::impact_map_manifest) enum Via {
     Path,
     Basename,
     Stem,
@@ -29,7 +29,10 @@ impl Via {
     }
 }
 
-pub(super) fn needles(path: &str, min: usize) -> Vec<(&str, Via)> {
+pub(in crate::project_tools::impact_map_manifest) fn needles(
+    path: &str,
+    min: usize,
+) -> Vec<(&str, Via)> {
     if path.is_empty() || path.contains(['\n', '\r', '\0']) {
         return Vec::new();
     }
@@ -578,7 +581,7 @@ impl<'a> Db<'a> {
     }
 }
 
-fn db_glob(pattern: &str) -> String {
+pub(in crate::project_tools::impact_map_manifest) fn db_glob(pattern: &str) -> String {
     let mut expression = String::from(r"\A");
     let mut chars = pattern.chars().peekable();
     while let Some(ch) = chars.next() {

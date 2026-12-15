@@ -22,8 +22,8 @@ use crate::project_tools::runner::{
     QueryMapReason, QueryResult, QueryRow, QueryTargetKind,
 };
 
-mod gates;
-mod rows;
+pub(in crate::project_tools::impact_map_manifest) mod gates;
+pub(in crate::project_tools::impact_map_manifest) mod rows;
 
 #[cfg(any(target_os = "macos", windows))]
 mod activity;

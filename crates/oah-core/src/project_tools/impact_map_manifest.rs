@@ -18,6 +18,8 @@ pub use super::impact_map_validate::Decision;
 use super::impact_map_validate::{ExpectedManifest, Judgment, ManifestKind, MapRead, validate};
 use super::wiki_source_rules::lower_hex;
 
+mod build_data;
+pub use build_data::build_data;
 pub(crate) mod desktop;
 mod git;
 mod ledger;
@@ -129,6 +131,11 @@ pub struct Manifest {
 pub struct Current {
     pub manifest: Manifest,
     pub inputs: BTreeMap<String, String>,
+    #[serde(skip)]
+    admin_stamp: git::AdminStamp,
+    #[cfg(any(target_os = "macos", windows))]
+    #[serde(skip)]
+    pub(super) graph_file: String,
 }
 
 #[derive(Debug)]
@@ -240,15 +247,15 @@ fn acquire<T>(
     let state = worktree.state()?;
     let prefix = state.prefix(&worktree.root)?;
     let git = git::Git::open(&gate, ctx.session.env())?;
-    let first = sample(&gate, &git, prefix.as_deref(), generator)?;
+    let (first, first_settings, _) = sample(&gate, &git, prefix.as_deref(), generator, false)?;
     let saved = acquire_saved(&state)?;
-    let second = sample(&gate, &git, prefix.as_deref(), generator)?;
+    let (second, settings, _) = sample(&gate, &git, prefix.as_deref(), generator, false)?;
     state.check(&worktree.state()?)?;
     gate.check()?;
-    if first != second {
+    if first != second || first_settings != settings {
         return Err(Error::ChangedDuringCapture);
     }
-    Ok((second.0, second.2, saved))
+    Ok((second, settings, saved))
 }
 
 fn sample(
@@ -256,7 +263,8 @@ fn sample(
     git: &git::Git<'_>,
     state: Option<&Path>,
     generator: Generator,
-) -> Result<(Current, git::AdminStamp, settings::Settings), Error> {
+    history: bool,
+) -> Result<(Current, settings::Settings, Vec<u8>), Error> {
     gate.check()?;
     let root = &gate.worktree.folder;
     let mut budget = Budget {
@@ -271,7 +279,7 @@ fn sample(
     };
     let config_digest = config.as_deref().map(file_key);
     let settings = settings::read(config.unwrap_or_default(), generator)?;
-    let observed = git.observe(settings.timeout)?;
+    let observed = git.observe(settings.timeout, history.then_some(settings.history_limit))?;
     let keep = |path: &str| !state.is_some_and(|prefix| Path::new(path).starts_with(prefix));
 
     let mut inputs = index_inputs(&observed.index, observed.head.len(), keep)?;
@@ -330,7 +338,17 @@ fn sample(
         config: config_digest,
         tool: settings.tool.clone(),
     };
-    Ok((Current { manifest, inputs }, observed.admin_stamp, settings))
+    Ok((
+        Current {
+            manifest,
+            inputs,
+            admin_stamp: observed.admin_stamp,
+            #[cfg(any(target_os = "macos", windows))]
+            graph_file: settings.graph_file.clone(),
+        },
+        settings,
+        observed.history,
+    ))
 }
 
 struct Budget<'a> {

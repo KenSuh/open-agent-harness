@@ -36,6 +36,8 @@ pub struct RefreshResult {
     pub changed: usize,
     pub reason: String,
     pub stored: Value,
+    #[cfg(any(target_os = "macos", windows))]
+    pub(in crate::project_tools) graph_file: String,
 }
 
 pub struct Prior<'a> {
@@ -116,10 +118,32 @@ pub fn refresh<E>(
 ) -> Result<RefreshResult, RefreshError<E>> {
     check_cancel(ctx)?;
     let worktree = Worktree::open(ctx.session, project_id)?;
-    let wait = lock_wait(&worktree).map_err(RefreshError::Capture)?;
+    refresh_worktree(
+        ctx,
+        project_id,
+        &worktree,
+        generator,
+        force,
+        |root, current, prior| build(root, current, prior).map_err(RefreshError::Build),
+    )
+}
+
+pub(in crate::project_tools) fn refresh_worktree<E>(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    worktree: &Worktree<'_>,
+    generator: Generator,
+    force: bool,
+    mut build: impl FnMut(
+        &Path,
+        &Current,
+        Option<Prior<'_>>,
+    ) -> Result<Map<String, Value>, RefreshError<E>>,
+) -> Result<RefreshResult, RefreshError<E>> {
+    let wait = lock_wait(worktree).map_err(RefreshError::Capture)?;
     check_cancel(ctx)?;
     worktree.check()?;
-    let state = files::ensure_state(&worktree)?;
+    let state = files::ensure_state(worktree)?;
     let impact = files::ensure_child(state.folder.as_ref().expect("materialized state"), "impact")?;
     let lock = files::Lock::acquire(&impact, wait, || {
         worktree.check_selection()?;
@@ -175,6 +199,8 @@ pub fn refresh<E>(
                         changed: 0,
                         reason,
                         stored: judgment.stored.expect("validated map"),
+                        #[cfg(any(target_os = "macos", windows))]
+                        graph_file: current.graph_file,
                     });
                 }
             } else {
@@ -198,7 +224,10 @@ pub fn refresh<E>(
                     .count()
         });
         check()?;
-        let mut data = build(&worktree.root, &current, prior).map_err(RefreshError::Build)?;
+        let mut data = match build(&worktree.root, &current, prior) {
+            Err(RefreshError::InputsMoved) => continue,
+            result => result?,
+        };
         drop(judgment);
         check()?;
         data.insert(
@@ -264,6 +293,8 @@ pub fn refresh<E>(
             changed,
             reason,
             stored,
+            #[cfg(any(target_os = "macos", windows))]
+            graph_file: current.graph_file,
         });
     }
     Err(RefreshError::InputsMoved)

@@ -10,6 +10,8 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 mod refresh;
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use refresh::refresh_worktree;
 pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh};
 
 pub const MAP_LIMIT: usize = 64 << 20;
