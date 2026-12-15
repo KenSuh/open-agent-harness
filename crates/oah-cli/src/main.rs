@@ -8,8 +8,8 @@ use std::process::ExitCode;
 /// The command line (CONTRACTS C5, C15): `oah --version`, `oah doctor [--json]`, `oah sections show [--json]`,
 /// `oah rules check|sync [--json]`, `oah project-tools status [--json]`,
 /// `oah skills review --github OWNER/REPO --path FOLDER [--json]`, `oah status [--json]` and the hidden legacy `oah hook`.
-fn cli() -> Command {
-    Command::new("oah")
+fn cli(root_help: bool) -> Command {
+    let command = Command::new("oah")
         .about("Open Agent Harness")
         .disable_version_flag(true)
         .arg(
@@ -41,7 +41,12 @@ fn cli() -> Command {
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
         .subcommand(cmd::wiki::command())
-        .subcommand(cmd::hook::command())
+        .subcommand(cmd::hook::command());
+    if root_help {
+        command.subcommand(cmd::capabilities::command())
+    } else {
+        command
+    }
 }
 
 fn main() -> ExitCode {
@@ -64,6 +69,9 @@ fn main() -> ExitCode {
         help.push("--help".into());
         let (action, placement) = cmd::models::route(&help).expect("models help");
         return cmd::models::run(action, placement, &help[1..]);
+    }
+    if let Some(status) = cmd::capabilities::dispatch(&args[1..]) {
+        return status;
     }
     if let Some(status) = cmd::impact::dispatch(&args[1..]) {
         return status;
@@ -94,7 +102,8 @@ fn main() -> ExitCode {
     cmd::renew::normalize_args(&mut args);
     cmd::start::normalize_args(&mut args);
     let is_status = args.get(1).is_some_and(|arg| arg == "status");
-    let matches = match cli().try_get_matches_from(&args) {
+    let root_help = args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help" | "help"));
+    let matches = match cli(root_help).try_get_matches_from(&args) {
         // Clap consumes a trailing separator even though status has no positionals.
         Ok(_) if is_status && args.last().is_some_and(|arg| arg == "--") => {
             return cmd::status::reject_separator();
