@@ -142,8 +142,13 @@ fn matches_the_pinned_reader_and_public_status() {
 
     let sandbox = tempfile::tempdir().unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/intent_replay/source_oracle.py");
+    let python = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3.14"
+    };
     let run = |inventory| {
-        let mut command = Command::new("python3.14");
+        let mut command = Command::new(python);
         command
             .args(["-I", "-S", "-B"])
             .arg(&script)
@@ -151,7 +156,9 @@ fn matches_the_pinned_reader_and_public_status() {
         if inventory {
             command.arg("--inventory");
         }
-        let output = command.output().expect("run the Intent source oracle");
+        let output = command.output().unwrap_or_else(|error| {
+            panic!("run the Intent source oracle with {python} on PATH: {error}")
+        });
         assert!(
             output.status.success(),
             "oracle exited with {}\n{}",
@@ -202,8 +209,8 @@ fn matches_the_pinned_reader_and_public_status() {
         },
     )
     .unwrap();
-    assert_eq!(rendered, baseline["status_text"].as_str().unwrap());
     assert_eq!(run(true), baseline["inventory"]);
+    assert_eq!(rendered, baseline["status_text"].as_str().unwrap());
     println!(
         "intent_source {} {} reads={}/{} judgments={}/{} status_text=equal inventory=unchanged ({})",
         baseline["release"],

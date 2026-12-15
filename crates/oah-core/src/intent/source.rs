@@ -120,6 +120,13 @@ pub(super) fn missing_entry(error: &io::Error) -> bool {
     )
 }
 
+pub(super) fn source_metadata(path: &Path) -> io::Result<Metadata> {
+    let metadata = fs::symlink_metadata(path);
+    #[cfg(windows)]
+    let metadata = metadata.map_err(|error| windows::metadata_error(path, error));
+    metadata
+}
+
 fn is_link_loop(_error: &io::Error) -> bool {
     #[cfg(unix)]
     return _error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
@@ -135,7 +142,14 @@ pub(super) fn io_description(error: &io::Error, filename: Option<&Path>) -> Stri
     let message = text
         .strip_suffix(&format!(" (os error {number})"))
         .unwrap_or(&text);
-    let family = if cfg!(windows) { "WinError" } else { "Errno" };
+    let (family, message) = if cfg!(windows) {
+        (
+            "WinError",
+            message.trim_end_matches(|c| c <= ' ' || c == '.'),
+        )
+    } else {
+        ("Errno", message)
+    };
     let mut detail = format!("[{family} {number}] {message}");
     if let Some(filename) = filename {
         detail.push_str(": ");
@@ -146,7 +160,7 @@ pub(super) fn io_description(error: &io::Error, filename: Option<&Path>) -> Stri
 
 #[cfg(unix)]
 fn inspect(path: &Path) -> io::Result<Entry> {
-    observe_metadata(&fs::symlink_metadata(path)?)
+    observe_metadata(&source_metadata(path)?)
 }
 
 #[cfg(unix)]
