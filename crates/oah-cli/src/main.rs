@@ -1,6 +1,7 @@
 // oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, status, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
 mod cmd;
 mod source_compat;
+mod wait;
 
 use clap::{Arg, ArgAction, Command};
 use std::process::ExitCode;
@@ -43,6 +44,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
+        .subcommand(wait::command())
         .subcommand(cmd::wiki::command())
         .subcommand(cmd::hooks::command())
         .subcommand(cmd::hook::command());
@@ -56,6 +58,7 @@ fn cli(root_help: bool) -> Command {
 }
 
 fn main() -> ExitCode {
+    let entered = std::time::Instant::now();
     let mut args: Vec<_> = std::env::args_os().collect();
     if let Some(status) = cmd::eval::dispatch(&args[1..]) {
         return status;
@@ -174,6 +177,7 @@ fn main() -> ExitCode {
         Some(("skills", matches)) => cmd::skills::run(matches),
         Some(("start", matches)) => cmd::start::run(matches),
         Some(("status", matches)) => cmd::status::run(matches),
+        Some(("wait", matches)) => wait::run(matches, entered),
         Some(("hook", matches)) => cmd::hook::run(matches),
         _ => {
             println!("oah {}", oah_core::VERSION);

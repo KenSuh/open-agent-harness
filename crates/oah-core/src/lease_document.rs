@@ -17,7 +17,9 @@ mod journal;
 mod json;
 pub(crate) use json::core_decode_reason;
 pub(crate) use json::source_decode_reason;
-pub(crate) use json::{ordered_wtf8_members, string as source_string, tokens as json_tokens};
+pub(crate) use json::{
+    ordered_wtf8_members, sort_object_keys, string as source_string, tokens as json_tokens,
+};
 mod log;
 mod mutation;
 mod release;

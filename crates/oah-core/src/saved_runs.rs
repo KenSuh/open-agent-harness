@@ -1,5 +1,8 @@
+mod publication;
+mod wait_command;
 mod wait_report;
 
+pub use wait_command::{WAIT_LIMIT, wait};
 pub use wait_report::{TerminalStatus, WaitReport, WaitState};
 
 use crate::Coded;
@@ -42,6 +45,7 @@ pub enum WaitErrorKind {
     Corrupt,
     Storage,
     Deadline,
+    Environment(&'static str),
 }
 
 #[derive(Debug)]
@@ -60,6 +64,7 @@ impl Coded for WaitError {
             WaitErrorKind::Corrupt => "OAH_RUN_CORRUPT",
             WaitErrorKind::Storage => "OAH_STATE_IO",
             WaitErrorKind::Deadline => "OAH_WAIT_TIMEOUT",
+            WaitErrorKind::Environment(code) => code,
         }
     }
 
@@ -79,6 +84,20 @@ impl std::error::Error for WaitError {}
 impl WaitError {
     fn new(kind: WaitErrorKind, message: String) -> Self {
         Self { kind, message }
+    }
+
+    fn timeout(id: &str) -> Self {
+        Self::new(
+            WaitErrorKind::Deadline,
+            format!("the wait budget expired; call `oah wait {id}` again"),
+        )
+    }
+
+    fn check_deadline(id: &str, deadline: Option<Instant>) -> Result<(), Self> {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(Self::timeout(id));
+        }
+        Ok(())
     }
 
     fn corrupt(detail: &str) -> Self {
@@ -115,6 +134,15 @@ impl WaitError {
 
 /// Finds a unique matching directory. Record contents do not participate in lookup.
 pub fn find_run(state_dir: &Path, run_id: &str) -> Result<SavedRun, WaitError> {
+    find_run_until(state_dir, run_id, None)
+}
+
+fn find_run_until(
+    state_dir: &Path,
+    run_id: &str,
+    deadline: Option<Instant>,
+) -> Result<SavedRun, WaitError> {
+    WaitError::check_deadline(run_id, deadline)?;
     static RUN_ID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\Ar[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\z").unwrap());
     if !RUN_ID.is_match(run_id) {
@@ -134,15 +162,21 @@ pub fn find_run(state_dir: &Path, run_id: &str) -> Result<SavedRun, WaitError> {
     let mut duplicate = false;
     if directory(&runs, &root)? {
         let entries = fs::read_dir(&runs).map_err(|error| WaitError::storage(&runs, error))?;
-        let mut parents = entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<Vec<_>>>()
-            .map_err(|error| WaitError::storage(&runs, error))?;
+        let mut parents = Vec::new();
+        for entry in entries {
+            WaitError::check_deadline(run_id, deadline)?;
+            parents.push(
+                entry
+                    .map_err(|error| WaitError::storage(&runs, error))?
+                    .path(),
+            );
+        }
         #[cfg(windows)]
         parents.sort_by_cached_key(|path| path.to_string_lossy().to_lowercase());
         #[cfg(not(windows))]
         parents.sort_unstable();
         for parent in parents {
+            WaitError::check_deadline(run_id, deadline)?;
             if !directory(&parent, &root)? {
                 continue;
             }
@@ -165,6 +199,7 @@ pub fn find_run(state_dir: &Path, run_id: &str) -> Result<SavedRun, WaitError> {
             }
         }
     }
+    WaitError::check_deadline(run_id, deadline)?;
     match found {
         Some((task, path)) if !duplicate => Ok(SavedRun {
             id: run_id.into(),
@@ -222,12 +257,7 @@ impl SavedRun {
         let retry_until = Instant::now() + RETRY_LIMIT;
         let stop = deadline.map_or(retry_until, |deadline| deadline.min(retry_until));
         let bytes = loop {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Err(WaitError::new(
-                    WaitErrorKind::Deadline,
-                    format!("the wait budget expired; call `oah wait {}` again", self.id),
-                ));
-            }
+            WaitError::check_deadline(&self.id, deadline)?;
             match self.read_bytes(&path) {
                 Ok(bytes) => break bytes,
                 Err(ReadFailure::LinkedAncestor) => {
@@ -246,7 +276,11 @@ impl SavedRun {
                 Err(ReadFailure::Io(error)) => return Err(record_io(&path, error)),
             }
         };
-        let text = std::str::from_utf8(&bytes).map_err(|_| WaitError::corrupt("is not UTF-8"))?;
+        self.parse(&bytes)
+    }
+
+    fn parse(&self, bytes: &[u8]) -> Result<RunRecord, WaitError> {
+        let text = std::str::from_utf8(bytes).map_err(|_| WaitError::corrupt("is not UTF-8"))?;
         if let Some(reason) = source_decode_reason(text) {
             let reason: String = reason.chars().take(80).collect();
             return Err(WaitError::corrupt(&format!("is not valid JSON ({reason})")));
@@ -270,14 +304,7 @@ impl SavedRun {
         if !metadata.is_file() || is_link(&metadata) {
             return Err(ReadFailure::Io(io::ErrorKind::InvalidData.into()));
         }
-        let runs = self.root.join("runs");
-        let parent = runs.join(&self.task);
-        for ancestor in [&runs, &parent, &self.path] {
-            let metadata = fs::symlink_metadata(ancestor).map_err(ReadFailure::Io)?;
-            if is_link(&metadata) {
-                return Err(ReadFailure::LinkedAncestor);
-            }
-        }
+        self.check_parents()?;
         let (mut file, _) = open_regular(path).map_err(|error| match error {
             RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => {
                 ReadFailure::Io(error)
@@ -287,6 +314,21 @@ impl SavedRun {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).map_err(ReadFailure::Io)?;
         Ok(bytes)
+    }
+
+    fn check_parents(&self) -> Result<(), ReadFailure> {
+        for ancestor in [
+            self.root.as_path(),
+            &self.root.join("runs"),
+            &self.root.join("runs").join(&self.task),
+            self.path.as_path(),
+        ] {
+            let metadata = fs::symlink_metadata(ancestor).map_err(ReadFailure::Io)?;
+            if is_link(&metadata) {
+                return Err(ReadFailure::LinkedAncestor);
+            }
+        }
+        Ok(())
     }
 }
 
