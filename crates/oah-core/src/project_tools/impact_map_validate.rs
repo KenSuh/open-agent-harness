@@ -85,8 +85,8 @@ pub(super) enum MapRead<'a> {
     Bytes(&'a [u8]),
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Decision {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
     Missing,
     Unreadable,
     OlderFormat,
@@ -98,7 +98,7 @@ pub(super) enum Decision {
 }
 
 impl Decision {
-    pub(super) fn reason(&self) -> &str {
+    pub fn reason(&self) -> &str {
         match self {
             Self::Missing => "missing",
             Self::Unreadable => "unreadable",

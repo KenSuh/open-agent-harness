@@ -25,7 +25,7 @@ pub(super) struct Exclusions {
 }
 
 #[derive(Debug)]
-enum Component {
+pub(super) enum Component {
     AnyDepth,
     Literal(String),
     Name(Regex),
@@ -95,7 +95,7 @@ fn spread(pattern: &[Component], reached: &mut [bool]) {
     }
 }
 
-fn compile(pattern: &str) -> Result<Component, ()> {
+pub(super) fn compile(pattern: &str) -> Result<Component, ()> {
     if pattern == "**" {
         return Ok(Component::AnyDepth);
     }

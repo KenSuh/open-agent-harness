@@ -1,0 +1,160 @@
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use crate::config::{SourceConfig, SourceTable, SourceValue, Value as ConfigValue};
+
+use super::super::canonical_json::{canonical, sha256_hex};
+use super::{Error, Generator};
+
+const RELEASE: &str = "1.7.14";
+// The sorted *.py names and CRLF-normalized bytes at a02ace8a61a86562eced2d32a093739584f47150.
+const RELEASE_SOURCE: &str = "f3fe17d14dafb6b984e9cbc80d526e20de9e71274de3fd1e00ebf89e600af0a4";
+const MAP_KEYS: &[&str] = &[
+    "history_limit",
+    "min_needle",
+    "kinds",
+    "db_globs",
+    "sql_dialect",
+    "ledger_globs",
+];
+
+pub(super) struct Settings {
+    pub(super) ledger_globs: Vec<String>,
+    pub(super) timeout: Duration,
+    pub(super) tool: String,
+}
+
+fn defaults() -> SourceTable {
+    let raw = json!({
+        "history_limit": 500, "cochange_commits": 20, "cochange_max_files": 50,
+        "min_needle": 3, "max_ambiguity": 3, "limit": 50,
+        "wiki_dirs": ["docs/wiki"], "graph_file": "graphify-out/graph.json",
+        "db_globs": ["**/*.sql"], "sql_dialect": "standard",
+        "ledger_globs": [".oah/tasks/*/GATES.md"], "rerank": false,
+        "fallback_checks": [], "refresh_default_branch": true,
+        "git_timeout": 300.0, "lock_timeout": 120.0,
+        "kinds": [
+            ["workflow", [".github/workflows/**", ".gitlab-ci.yml", ".circleci/**",
+                "azure-pipelines.yml", "Jenkinsfile", "Makefile", "justfile", "noxfile.py", "tox.ini"]],
+            ["migration", ["**/migrations/**", "**/migrate/**", "**/*.sql"]],
+            ["test", ["tests/**", "test/**", "**/tests/**", "**/test_*.py", "**/*_test.*",
+                "**/*.test.*", "**/*.spec.*"]],
+            ["manifest", ["pyproject.toml", "setup.py", "setup.cfg", "uv.lock",
+                "**/package.json", "**/package-lock.json", "**/Cargo.toml", "**/go.mod",
+                "**/requirements*.txt", "**/Gemfile", "**/pom.xml", "**/build.gradle*", "**/*.lock"]],
+            ["config", ["**/*.toml", "**/*.ini", "**/*.cfg", "**/*.yaml", "**/*.yml",
+                "**/*.json", "**/.*rc", "**/*.conf"]],
+            ["doc", ["**/*.md", "**/*.rst", "**/*.txt", "**/*.adoc", "docs/**"]]
+        ]
+    });
+    let mut table = SourceTable::new();
+    for (key, item) in raw.as_object().expect("Impact defaults are a table") {
+        table.insert(key, config_value(item).into());
+    }
+    table
+}
+
+fn config_value(value: &Value) -> ConfigValue {
+    match value {
+        Value::Number(n) => n.as_i64().map_or_else(
+            || ConfigValue::Float(n.as_f64().expect("Impact timeout default is finite")),
+            ConfigValue::Integer,
+        ),
+        Value::String(s) => ConfigValue::String(s.clone()),
+        Value::Bool(b) => ConfigValue::Boolean(*b),
+        Value::Array(items) => ConfigValue::Array(items.iter().map(config_value).collect()),
+        _ => unreachable!("Impact defaults contain only scalars and arrays"),
+    }
+}
+
+fn json_value(value: &ConfigValue) -> Result<Value, Error> {
+    match value {
+        ConfigValue::Integer(n) => Ok(json!(n)),
+        ConfigValue::String(s) => Ok(json!(s)),
+        ConfigValue::Array(items) => items.iter().map(json_value).collect(),
+        _ => Err(Error::Config),
+    }
+}
+
+fn strings(value: &ConfigValue) -> Result<Vec<String>, Error> {
+    value
+        .as_array()
+        .ok_or(Error::Config)?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned).ok_or(Error::Config))
+        .collect()
+}
+
+pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Error> {
+    let source = SourceConfig::parse(bytes, None, None).map_err(|_| Error::Config)?;
+    let data = source
+        .impact_section(&defaults())
+        .map_err(|_| Error::Config)?;
+    let get = |key| match data.get(key) {
+        Some(SourceValue::Value(leaf)) => Ok(leaf.value()),
+        _ => Err(Error::Config),
+    };
+    for key in [
+        "history_limit",
+        "cochange_commits",
+        "cochange_max_files",
+        "min_needle",
+        "max_ambiguity",
+        "limit",
+    ] {
+        let minimum = i64::from(key != "limit");
+        if get(key)?.as_integer().is_none_or(|n| n < minimum) {
+            return Err(Error::Config);
+        }
+    }
+    let seconds = |key| {
+        let value = get(key)?;
+        let n = match value {
+            ConfigValue::Integer(n) => *n as f64,
+            ConfigValue::Float(n) => *n,
+            _ => return Err(Error::Config),
+        };
+        if n.is_nan() || n <= 0.0 {
+            return Err(Error::Config);
+        }
+        Ok(n)
+    };
+    let timeout = Duration::from_secs_f64(seconds("git_timeout")?.min(900.0));
+    seconds("lock_timeout")?;
+    for key in ["wiki_dirs", "db_globs", "fallback_checks"] {
+        strings(get(key)?)?;
+    }
+    let ledger_globs = strings(get("ledger_globs")?)?;
+    if !matches!(
+        get("sql_dialect")?.as_str(),
+        Some("standard" | "postgres" | "mysql" | "sqlite")
+    ) {
+        return Err(Error::Config);
+    }
+    for pair in get("kinds")?.as_array().ok_or(Error::Config)? {
+        let Some([kind, patterns]) = pair.as_array() else {
+            return Err(Error::Config);
+        };
+        kind.as_str().ok_or(Error::Config)?;
+        strings(patterns)?;
+    }
+    let settings = MAP_KEYS
+        .iter()
+        .map(|&key| Ok((key.to_owned(), json_value(get(key)?)?)))
+        .collect::<Result<Map<_, _>, Error>>()?;
+    let identity = match generator {
+        Generator::Oah1_7_14 => json!({
+            "version": RELEASE, "schema": 2, "source": RELEASE_SOURCE, "settings": settings,
+        }),
+        Generator::Rust { revision } if !revision.is_empty() && revision.len() <= 256 => json!({
+            "generator": "rust", "revision": revision, "schema": 2, "settings": settings,
+        }),
+        Generator::Rust { .. } => return Err(Error::Config),
+    };
+    Ok(Settings {
+        ledger_globs,
+        timeout,
+        tool: sha256_hex(canonical(&identity).as_bytes()),
+    })
+}

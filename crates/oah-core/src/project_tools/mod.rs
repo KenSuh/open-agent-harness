@@ -3,7 +3,17 @@
 
 pub(crate) mod graph;
 #[cfg(any(target_os = "macos", windows))]
+use crate::review::json as canonical_json;
+#[cfg(any(target_os = "macos", windows))]
+pub mod impact_map_manifest;
+#[cfg(any(target_os = "macos", windows))]
 pub mod impact_map_store;
+#[cfg(any(target_os = "macos", windows))]
+#[allow(
+    dead_code,
+    reason = "Default-branch and projection consumers are not routed yet"
+)]
+mod impact_map_validate;
 pub mod jev_device_keys;
 pub mod jev_probe;
 pub mod runner;

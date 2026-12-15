@@ -88,55 +88,168 @@ pub struct Acquired {
 /// Acquire one bounded snapshot of the selected worktree's map. The request ID
 /// guards the selection. The opened project and session environment supply the paths.
 pub fn read(session: &Session, project_id: &str) -> Result<Acquired, Error> {
-    let held = session.project_pin().ok_or(Error::NoProject)?;
-    if held.project_id != project_id {
-        return Err(Error::ProjectChanged);
+    let worktree = Worktree::open(session, project_id)?;
+    let result = worktree
+        .state()
+        .and_then(|state| state.read(&worktree.digest));
+    worktree.check()?;
+    result
+}
+
+pub(super) struct Worktree<'a> {
+    session: &'a Session,
+    project_id: &'a str,
+    selection: u64,
+    pub(super) root: PathBuf,
+    pub(super) folder: Folder,
+    pub(super) common_path: PathBuf,
+    pub(super) common: Folder,
+    linked: Option<String>,
+    pub(super) digest: String,
+}
+
+impl<'a> Worktree<'a> {
+    pub(super) fn open(session: &'a Session, project_id: &'a str) -> Result<Self, Error> {
+        let held = session.project_pin().ok_or(Error::NoProject)?;
+        if held.project_id != project_id {
+            return Err(Error::ProjectChanged);
+        }
+        let opened = session.project().ok_or(Error::ProjectChanged)?;
+        if opened.id != held.project_id || opened.project.root != held.root {
+            return Err(Error::ProjectChanged);
+        }
+        let ProjectKind::Git { common_dir } = opened.project.kind else {
+            return Err(Error::GitLayout);
+        };
+        let root_folder = held
+            .pin
+            .map_err(|_| Error::RootInvalid)?
+            .folder()
+            .map_err(|_| Error::ProjectChanged)?;
+        if !session.holds_selection(held.selection, project_id) {
+            return Err(Error::ProjectChanged);
+        }
+        let root = paths::canonical_folder(&held.root).map_err(|_| Error::RootInvalid)?;
+        if paths::folder_id(&root) != project_id {
+            return Err(Error::ProjectChanged);
+        }
+        let worktree = native_spelling(&held.root, &root).ok_or(Error::RootInvalid)?;
+        let digest = Fingerprint::of(worktree.as_bytes()).to_hex();
+
+        let common_path = pointer_path(Path::new(""), &common_dir).ok_or(Error::RootMismatch)?;
+        let linked = linked_admin(&root_folder, &root, &common_path)?;
+        let common = Folder::open_checked(&common_path).map_err(|_| Error::GitLayout)?;
+        let worktree = Self {
+            session,
+            project_id,
+            selection: held.selection,
+            root,
+            folder: root_folder,
+            common_path,
+            common,
+            linked,
+            digest,
+        };
+        worktree.check()?;
+        Ok(worktree)
     }
-    let opened = session.project().ok_or(Error::ProjectChanged)?;
-    if opened.id != held.project_id || opened.project.root != held.root {
-        return Err(Error::ProjectChanged);
+
+    pub(super) fn check(&self) -> Result<(), Error> {
+        self.check_selection()?;
+        if linked_admin(&self.folder, &self.root, &self.common_path)? != self.linked {
+            return Err(Error::GitLayout);
+        }
+        self.common.check().map_err(|_| Error::GitLayout)?;
+        check_layout(
+            &self.root,
+            &self.common_path,
+            &self.common,
+            self.linked.as_deref(),
+        )?;
+        self.check_selection()
     }
-    let ProjectKind::Git { common_dir } = opened.project.kind else {
-        return Err(Error::GitLayout);
-    };
-    let root_folder = held
-        .pin
-        .map_err(|_| Error::RootInvalid)?
-        .folder()
-        .map_err(|_| Error::ProjectChanged)?;
-    let check_selection = || {
-        if !session.holds_selection(held.selection, project_id) || root_folder.check().is_err() {
+
+    pub(super) fn check_selection(&self) -> Result<(), Error> {
+        if !self
+            .session
+            .holds_selection(self.selection, self.project_id)
+            || self.folder.check().is_err()
+        {
             return Err(Error::ProjectChanged);
         }
         Ok(())
-    };
-    check_selection()?;
-    let root = paths::canonical_folder(&held.root).map_err(|_| Error::RootInvalid)?;
-    if paths::folder_id(&root) != project_id {
-        return Err(Error::ProjectChanged);
     }
-    let worktree = native_spelling(&held.root, &root).ok_or(Error::RootInvalid)?;
-    let worktree_digest = Fingerprint::of(worktree.as_bytes()).to_hex();
 
-    let common_path = pointer_path(Path::new(""), &common_dir).ok_or(Error::RootMismatch)?;
-    let linked = linked_admin(&root_folder, &root, &common_path)?;
-    let common = Folder::open_checked(&common_path).map_err(|_| Error::GitLayout)?;
-    check_layout(&root, &common_path, &common, linked.as_deref())?;
-
-    let result = acquire(
-        &common_path,
-        &common,
-        session.env().non_empty(STATE_ENV).map(Path::new),
-        worktree_digest,
-    );
-    check_selection()?;
-    if linked_admin(&root_folder, &root, &common_path)? != linked {
-        return Err(Error::GitLayout);
+    pub(super) fn admin(&self) -> Result<Folder, Error> {
+        match &self.linked {
+            Some(name) => self
+                .common
+                .git_worktree_admin(name)
+                .map_err(|_| Error::GitLayout),
+            None => Ok(self.common.clone()),
+        }
     }
-    common.check().map_err(|_| Error::GitLayout)?;
-    check_layout(&root, &common_path, &common, linked.as_deref())?;
-    check_selection()?;
-    result
+
+    pub(super) fn state(&self) -> Result<State, Error> {
+        let (path, folder, source) = match self.session.env().non_empty(STATE_ENV) {
+            Some(raw) => {
+                let (path, folder) = resolve_override(Path::new(raw))?;
+                (path, folder, StoreSource::Environment)
+            }
+            None => (
+                self.common_path.join("oah"),
+                child(&self.common, "oah")?,
+                StoreSource::GitCommonDir,
+            ),
+        };
+        Ok(State {
+            path,
+            folder,
+            source,
+        })
+    }
+}
+
+pub(super) struct State {
+    pub(super) path: PathBuf,
+    folder: Option<Folder>,
+    source: StoreSource,
+}
+
+impl State {
+    pub(super) fn prefix(&self, root: &Path) -> Result<Option<PathBuf>, Error> {
+        let path = lexical_path(&self.path).ok_or(Error::UnsafeStore)?;
+        let root = lexical_path(root).ok_or(Error::RootInvalid)?;
+        Ok(path
+            .strip_prefix(root)
+            .ok()
+            .filter(|prefix| !prefix.as_os_str().is_empty())
+            .map(Path::to_owned))
+    }
+
+    pub(super) fn check(&self, now: &Self) -> Result<(), Error> {
+        if self.path != now.path || self.folder.is_some() != now.folder.is_some() {
+            return Err(Error::UnsafeStore);
+        }
+        if let Some(folder) = &self.folder {
+            folder.check().map_err(store_error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(&self, worktree_digest: &str) -> Result<Acquired, Error> {
+        let name = format!("{}.json", &worktree_digest[..16]);
+        let observation = match &self.folder {
+            Some(state) => read_store(state, &name)?,
+            None => Observation::Missing,
+        };
+        Ok(Acquired {
+            path: self.path.join("impact").join("maps").join(name),
+            source: self.source,
+            worktree_digest: worktree_digest.to_owned(),
+            observation,
+        })
+    }
 }
 
 fn linked_admin(root_folder: &Folder, root: &Path, common: &Path) -> Result<Option<String>, Error> {
@@ -212,37 +325,6 @@ fn pointer_text(content: Result<Content, PublishError>) -> Result<String, Error>
         return Err(Error::GitLayout);
     }
     Ok(text.to_owned())
-}
-
-fn acquire(
-    common_path: &Path,
-    common: &Folder,
-    override_path: Option<&Path>,
-    worktree_digest: String,
-) -> Result<Acquired, Error> {
-    let (base, state, source) = match override_path {
-        Some(raw) => {
-            let (base, state) = resolve_override(raw)?;
-            (base, state, StoreSource::Environment)
-        }
-        None => (
-            common_path.join("oah"),
-            child(common, "oah")?,
-            StoreSource::GitCommonDir,
-        ),
-    };
-    let name = format!("{}.json", &worktree_digest[..16]);
-    let path = base.join("impact").join("maps").join(&name);
-    let observation = match state {
-        Some(state) => read_store(&state, &name)?,
-        None => Observation::Missing,
-    };
-    Ok(Acquired {
-        path,
-        source,
-        worktree_digest,
-        observation,
-    })
 }
 
 fn read_store(state: &Folder, name: &str) -> Result<Observation, Error> {
