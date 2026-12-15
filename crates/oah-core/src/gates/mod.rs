@@ -1,6 +1,7 @@
 mod activity;
 pub mod binding;
 pub mod check;
+pub mod guard;
 mod inputs;
 pub mod ledger;
 pub mod status;

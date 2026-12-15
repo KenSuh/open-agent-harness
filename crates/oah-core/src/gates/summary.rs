@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::binding::{
     BindingStore, Freshness, declared_ledgers, lease_gates, ledger_key, project_freshness,
@@ -19,6 +19,12 @@ use crate::paths::ProjectKind;
 pub enum Summary {
     NoLedger,
     Written(PathBuf),
+}
+
+pub(super) const HEADER: &str = "# oah gates summary v1\nverified: unlazy\n";
+
+pub(super) fn path(root: &Path, task: &str) -> PathBuf {
+    super::default_ledger(root, task).with_file_name("GATES.summary.md")
 }
 
 pub(super) fn write(check: &Check<'_>) -> Result<Summary, ToolError> {
@@ -128,17 +134,16 @@ pub(super) fn write(check: &Check<'_>) -> Result<Summary, ToolError> {
             ),
         ));
     }
-    let mut text = String::from("# oah gates summary v1\nverified: unlazy\n");
+    let mut text = String::from(HEADER);
     for (path, key, raw, ledger) in &ledgers {
         if fs::read(path).map_err(storage)? != *raw {
             return Err(inputs::uncovered(
                 "a declared gate ledger changed while assessing the summary; run oah gates check again",
             ));
         }
-        writeln!(text, "ledger: {}", Fingerprint::of(raw).to_hex()).expect("write to String");
-        render(&mut text, ledger, bindings.entries(key))?;
+        render_ledger(&mut text, raw, ledger, bindings.entries(key))?;
     }
-    let path = fallback.with_file_name("GATES.summary.md");
+    let path = path(root, task);
     let folder = path.parent().expect("task directory");
     for directory in folder.ancestors().take(3) {
         safe_directory(directory)?;
@@ -152,7 +157,7 @@ pub(super) fn write(check: &Check<'_>) -> Result<Summary, ToolError> {
     ))
 }
 
-fn label(key: &str, id: &str, many: bool) -> String {
+pub(super) fn label(key: &str, id: &str, many: bool) -> String {
     if many {
         format!("{key}:{id}")
     } else {
@@ -160,11 +165,13 @@ fn label(key: &str, id: &str, many: bool) -> String {
     }
 }
 
-fn render(
+pub(super) fn render_ledger(
     text: &mut String,
+    raw: &[u8],
     ledger: &Ledger,
     bindings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), ToolError> {
+    writeln!(text, "ledger: {}", Fingerprint::of(raw).to_hex()).expect("write to String");
     let reject = |reason: &str| ToolError::new("OAH_SUMMARY_FIELD_REJECTED", reason);
     for gate in &ledger.gates {
         if !gate.id.strip_prefix('G').is_some_and(|number| {
