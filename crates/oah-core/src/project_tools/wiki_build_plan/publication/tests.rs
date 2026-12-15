@@ -213,6 +213,91 @@ fn interrupted_progress_resumes_beside_current_and_then_publishes() {
 }
 
 #[test]
+fn private_location_is_shared_by_build_resume_publication_and_query() {
+    use crate::app::{Session, project_open};
+    use crate::project_tools::{
+        wiki_build_lock,
+        wiki_state::{self, Location},
+        wiki_state_acquisition::{INDEX_FOLDER, query::QueryLock},
+    };
+
+    let f = Fixture::new();
+    let source = f.snapshot(&[]);
+    let legacy = Location::for_build(&f.session, &f.id).unwrap();
+    let legacy_pointer = legacy
+        .state_path()
+        .join(INDEX_FOLDER)
+        .join(legacy.index_id())
+        .join(CURRENT);
+    #[cfg(target_os = "macos")]
+    fs::write(&legacy_pointer, b"{").unwrap();
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        crate::fsx::create_test_private_file(&legacy_pointer)
+            .unwrap()
+            .write_all(b"{")
+            .unwrap();
+    }
+    drop(legacy);
+
+    let model = model();
+    let location = Location::for_build(&f.session, &f.id).unwrap();
+    let lock = wiki_build_lock::acquire(location.state(), location.index_id()).unwrap();
+    let plan = super::super::prepare(&lock, &location.state_path(), &source, &model, true).unwrap();
+    let mut writer = Writer::open(plan, when(1)).unwrap();
+    writer.note(Phase::Mirror, when(1)).unwrap();
+    let prepared = mirror(&f, &writer, &source);
+    writer.note(Phase::Brain, when(2)).unwrap();
+    let generation_path = writer.checked_path().unwrap().to_owned();
+    drop(writer);
+    drop(lock);
+    drop(location);
+
+    let session = Session::new(f.session.env().clone());
+    let cancel = CancelToken::new();
+    let id = project_open(&session.ctx(&cancel, &NoProgress), &source.worktree)
+        .unwrap()
+        .id;
+    let saved = wiki_state::read_for_status(&session, &id).unwrap();
+    assert!(saved.current.is_none());
+    assert_eq!(saved.record_views().unwrap().1.unwrap()["phase"], "brain");
+    let location = Location::for_build(&session, &id).unwrap();
+    let lock = wiki_build_lock::acquire(location.state(), location.index_id()).unwrap();
+    let plan = super::super::prepare(&lock, &location.state_path(), &source, &model, true).unwrap();
+    let mut writer = Writer::open(plan, when(3)).unwrap();
+    assert_eq!(writer.resume_at(), Phase::Brain);
+    assert_eq!(writer.checked_path().unwrap(), generation_path);
+    note_to_verify(&mut writer);
+    let evidence = writer.generation(prepared.directory()).unwrap();
+    assert!(matches!(
+        writer.publish(
+            &evidence,
+            completion(&prepared, &model, &command(&source)),
+            &cancel
+        ),
+        Ok(PendingCleanup::Removed)
+    ));
+    location.check().unwrap();
+    drop(lock);
+
+    let saved = wiki_state::with_selected_state(&session, &id, |root, state, index_id| {
+        assert_eq!(root, location.state_path());
+        QueryLock::acquire(state, index_id, &cancel)
+            .map_err(|_| StateError::Refused)?
+            .read()
+    })
+    .unwrap();
+    let (current, pending) = saved.record_views().unwrap();
+    assert_eq!(
+        current.unwrap()["generation"],
+        generation_path.file_name().unwrap().to_str().unwrap()
+    );
+    assert!(pending.is_none());
+    assert_eq!(fs::read(&legacy_pointer).unwrap(), b"{");
+}
+
+#[test]
 fn explicit_rebuild_publishes_beside_incomplete_generations_then_reuses() {
     let f = Fixture::new();
     let source = f.snapshot(&[]);

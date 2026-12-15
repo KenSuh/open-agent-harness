@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use windows_sys::Win32::Foundation::{
-    STATUS_DELETE_PENDING, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_ACCESS_DENIED, STATUS_DELETE_PENDING, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -20,10 +20,20 @@ pub(super) fn child(parent: &File, name: impl AsRef<OsStr>, directory: bool) -> 
     } else {
         (FILE_GENERIC_READ, FILE_SHARE_READ)
     };
-    windows_handle::open_child(parent, name.as_ref(), access, share).map_err(|error| match error {
+    child_with_access(parent, name.as_ref(), access, share)
+}
+
+pub(super) fn child_with_access(
+    parent: &File,
+    name: &OsStr,
+    access: u32,
+    share: u32,
+) -> Result<File> {
+    windows_handle::open_child(parent, name, access, share).map_err(|error| match error {
         ChildOpenError::Status(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_NO_SUCH_FILE) => {
             Error::Missing
         }
+        ChildOpenError::Status(STATUS_ACCESS_DENIED) => Error::AccessDenied,
         ChildOpenError::Status(STATUS_DELETE_PENDING) => Error::Changed,
         ChildOpenError::Status(STATUS_SHARING_VIOLATION) => Error::Io(error.into_io().kind()),
         ChildOpenError::Invalid | ChildOpenError::Status(_) => Error::Refused,

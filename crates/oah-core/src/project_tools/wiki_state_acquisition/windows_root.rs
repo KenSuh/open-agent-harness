@@ -34,6 +34,14 @@ pub(crate) fn released_id(root: &Path, canonical: &Path) -> String {
 }
 
 pub(crate) fn open_state(path: &Path) -> Result<File> {
+    open_state_path(path, true)
+}
+
+pub(crate) fn open_state_ancestor(path: &Path) -> Result<File> {
+    open_state_path(path, false)
+}
+
+fn open_state_path(path: &Path, owned: bool) -> Result<File> {
     let mut parts = path.components();
     let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) = (parts.next(), parts.next())
     else {
@@ -64,18 +72,22 @@ pub(crate) fn open_state(path: &Path) -> Result<File> {
             return Err(Error::Refused);
         };
         validate_name(name)?;
-        let child = open::child(&parent, name, true)?;
+        let child = open::child(&parent, name, true).map_err(Error::reader_refusal)?;
         if Stamp::read(&child, true)?.volume != volume || !same_name(&child, name)? {
             return Err(Error::Refused);
         }
-        if parts.peek().is_none() {
+        if owned && parts.peek().is_none() {
             check_root(&child, StatePolicy::OwnedAncestor)?;
             return Ok(child);
         }
         private(&child, Policy::Ancestor { volume_root: false })?;
         parent = child;
     }
-    Err(Error::Refused)
+    if owned {
+        Err(Error::Refused)
+    } else {
+        Ok(parent)
+    }
 }
 
 fn validate_name(name: &OsStr) -> Result<()> {

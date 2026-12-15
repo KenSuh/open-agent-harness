@@ -100,6 +100,15 @@ fn same_identity(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn same_directory(held: &File, named: &File) -> Result<()> {
+    let held = fs::fstat(held).map_err(native_error)?;
+    let named = fs::fstat(named).map_err(native_error)?;
+    same_identity(&held, &named)
+        .then_some(())
+        .ok_or(Error::Changed)
+}
+
 fn same(a: &Stat, b: &Stat) -> bool {
     same_identity(a, b)
         && a.st_gid == b.st_gid

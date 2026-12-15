@@ -23,7 +23,10 @@ pub(super) fn acquire(
 pub use native::*;
 
 #[cfg(windows)]
-pub(super) use platform::{open_state, released_id};
+pub(super) use platform::{open_state, open_state_ancestor, released_id};
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use platform::same_directory;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "wiki_state_acquisition/posix.rs"]
@@ -46,11 +49,21 @@ mod native {
 
     use super::platform::{Pin, check_absent, check_root};
 
+    pub(crate) const INDEX_FOLDER: &str = "wiki-index";
+
+    #[cfg(any(target_os = "macos", windows))]
+    const BUILD_LOCK: &str = "build.lock";
+
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn open_private_generation(parent: &File, name: &str) -> Result<File> {
         if !super::super::wiki_active_generation::valid_generation_name(name) {
             return Err(Error::Refused);
         }
+        open_private_directory(parent, name)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn open_private_directory(parent: &File, name: &str) -> Result<File> {
         Pin::directory(parent, name).map(|pin| pin.file)
     }
 
@@ -87,12 +100,32 @@ mod native {
     pub enum Error {
         Missing,
         Refused,
+        #[cfg(windows)]
+        AccessDenied,
         /// A proven group-owner mismatch says nothing about the writer or DACL safety.
         #[cfg(windows)]
         OwnedByAdministrators,
         TooLarge,
         Changed,
         Io(io::ErrorKind),
+    }
+
+    impl Error {
+        #[cfg(windows)]
+        pub(crate) fn reader_refusal(self) -> Self {
+            match self {
+                Self::AccessDenied => Self::Refused,
+                other => other,
+            }
+        }
+
+        #[cfg(any(target_os = "macos", windows))]
+        pub(crate) fn changed_if_missing(self) -> Self {
+            match self {
+                Self::Missing => Self::Changed,
+                other => other,
+            }
+        }
     }
 
     pub(super) type Result<T> = std::result::Result<T, Error>;
@@ -125,6 +158,16 @@ mod native {
         OwnedAncestor,
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn check_private_state(directory: &File) -> Result<()> {
+        check_root(directory, StatePolicy::Private)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn check_owned_state(directory: &File) -> Result<()> {
+        check_root(directory, StatePolicy::OwnedAncestor)
+    }
+
     pub(crate) struct Acquisition<'a> {
         root: &'a File,
         state_policy: StatePolicy,
@@ -140,45 +183,35 @@ mod native {
     #[allow(dead_code, reason = "Native Build routing is a later step")]
     pub(crate) struct BuildIndex<'a> {
         root: &'a File,
-        indexes: Pin,
         index_id: &'a str,
-        index: Pin,
+        folders: IndexFolders,
     }
 
     #[cfg(any(target_os = "macos", windows))]
     #[allow(dead_code, reason = "Native Build routing is a later step")]
     impl<'a> BuildIndex<'a> {
-        const LOCK_NAME: &'static str = "build.lock";
-
         pub(crate) fn open(root: &'a File, index_id: &'a str) -> Result<Self> {
-            let (indexes, index) = open_index(
-                root,
-                index_id,
-                StatePolicy::OwnedAncestor,
-                Pin::build_directory,
-            )?;
             Ok(Self {
                 root,
-                indexes,
                 index_id,
-                index,
+                folders: IndexFolders::open(root, index_id)?,
             })
         }
 
         pub(crate) fn open_lock(&self) -> io::Result<File> {
-            super::platform::open_lock(&self.index.file, Self::LOCK_NAME)
+            super::platform::open_lock(&self.folders.index.file, BUILD_LOCK)
         }
 
         pub(crate) fn directory(&self) -> (&str, &File) {
-            (self.index_id, &self.index.file)
+            (self.index_id, &self.folders.index.file)
         }
 
         pub(crate) fn generations(&self) -> Result<File> {
-            Pin::build_directory(&self.index.file, "generations").map(|pin| pin.file)
+            Pin::build_directory(&self.folders.index.file, "generations").map(|pin| pin.file)
         }
 
         pub(crate) fn records(&self) -> Result<BuildRecords<'_>> {
-            let index = &self.index.file;
+            let index = &self.folders.index.file;
             Ok(BuildRecords {
                 index,
                 current: Record::optional(index, "current.json")?,
@@ -187,10 +220,11 @@ mod native {
         }
 
         pub(crate) fn current_record(&self) -> Result<Option<ObservedRecord>> {
+            let index = &self.folders.index.file;
             BuildRecords::checked_record(
-                &self.index.file,
+                index,
                 "current.json",
-                Record::optional(&self.index.file, "current.json")?,
+                Record::optional(index, "current.json")?,
             )
         }
 
@@ -199,12 +233,147 @@ mod native {
         }
 
         pub(crate) fn check(&self, lock: &File) -> Result<()> {
-            check_root(self.root, StatePolicy::OwnedAncestor)?;
-            self.indexes
-                .check_directory_identity(self.root, "wiki-index")?;
+            self.folders.check(self.root, self.index_id)?;
+            super::platform::check_lock(&self.folders.index.file, BUILD_LOCK, lock)
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) struct IndexFolders {
+        indexes: Pin,
+        index: Pin,
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    impl IndexFolders {
+        pub(crate) fn open(root: &File, index_id: &str) -> Result<Self> {
+            Self::open_with(root, index_id, Pin::build_directory)
+        }
+
+        fn open_with(
+            root: &File,
+            index_id: &str,
+            open_directory: fn(&File, &str) -> Result<Pin>,
+        ) -> Result<Self> {
+            let (indexes, index) =
+                open_index(root, index_id, StatePolicy::OwnedAncestor, open_directory)?;
+            Ok(Self { indexes, index })
+        }
+
+        pub(crate) fn check(&self, root: &File, index_id: &str) -> Result<()> {
+            check_root(root, StatePolicy::OwnedAncestor)?;
+            self.indexes.check_directory_identity(root, INDEX_FOLDER)?;
             self.index
-                .check_directory_identity(&self.indexes.file, self.index_id)?;
-            super::platform::check_lock(&self.index.file, Self::LOCK_NAME, lock)
+                .check_directory_identity(&self.indexes.file, index_id)
+        }
+
+        pub(crate) fn confirm_created(&self, indexes: &File, index: &File) -> Result<()> {
+            super::platform::same_directory(&self.indexes.file, indexes)?;
+            super::platform::same_directory(&self.index.file, index)
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn probe_released_index(
+        root: &File,
+        index_id: &str,
+    ) -> Result<(IndexFolders, bool)> {
+        #[cfg(target_os = "macos")]
+        let (directory, record) = (Pin::build_directory, Pin::record);
+        #[cfg(windows)]
+        let (directory, record) = (Pin::legacy_directory, Pin::legacy_record);
+
+        let folders = IndexFolders::open_with(root, index_id, directory)?;
+        let index = &folders.index.file;
+        #[cfg(windows)]
+        let lock = Pin::probe_build_lock(index, BUILD_LOCK);
+        #[cfg(target_os = "macos")]
+        let lock = record(index, BUILD_LOCK).map(drop);
+        match lock {
+            Ok(()) => {}
+            Err(Error::Missing) => check_absent(index, BUILD_LOCK)?,
+            Err(err) => return Err(err),
+        }
+
+        let generations = match directory(index, "generations") {
+            Ok(pin) => Some(pin),
+            Err(Error::Missing) => None,
+            Err(err) => return Err(err),
+        };
+        let (current, bad_current) = probe_pointer(index, "current.json", record)?;
+        let (pending, bad_pending) = probe_pointer(index, "pending.json", record)?;
+        let mut rebuild = bad_current || bad_pending;
+        let selected = select_records(current.as_ref(), pending.as_ref(), |_| true);
+        if let Some(generations) = generations {
+            for entry in [selected.active, selected.pending].into_iter().flatten() {
+                let name = entry["generation"].as_str().ok_or(Error::Refused)?;
+                let generation = match directory(&generations.file, name) {
+                    Ok(pin) => pin,
+                    Err(Error::Missing) => {
+                        check_absent(&generations.file, name)?;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                match record(&generation.file, "manifest.json") {
+                    Ok((pin, len)) => {
+                        pin.check(&generation.file, "manifest.json")
+                            .map_err(probe_handoff)?;
+                        rebuild |= len > MANIFEST_LIMIT;
+                    }
+                    Err(Error::Missing) => check_absent(&generation.file, "manifest.json")?,
+                    Err(err) => return Err(err),
+                }
+                generation
+                    .check_directory_identity(&generations.file, name)
+                    .map_err(probe_handoff)?;
+            }
+            generations
+                .check_directory_identity(index, "generations")
+                .map_err(probe_handoff)?;
+        } else {
+            check_absent(index, "generations")?;
+        }
+        folders.check(root, index_id).map_err(probe_handoff)?;
+        Ok((folders, rebuild))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn probe_pointer(
+        index: &File,
+        name: &str,
+        open_record: fn(&File, &str) -> Result<(Pin, usize)>,
+    ) -> Result<(Option<serde_json::Value>, bool)> {
+        let (pin, len) = match open_record(index, name) {
+            Ok(opened) => opened,
+            Err(Error::Missing) => {
+                check_absent(index, name)?;
+                return Ok((None, false));
+            }
+            Err(err) => return Err(err),
+        };
+        let bytes = (len <= RECORD_LIMIT)
+            .then(|| Record::read_bytes(&pin, len, RECORD_LIMIT))
+            .transpose()
+            .map_err(|err| {
+                if err == Error::TooLarge {
+                    Error::Changed
+                } else {
+                    err
+                }
+            })?;
+        pin.check(index, name).map_err(probe_handoff)?;
+        let value = bytes.and_then(|bytes| decode_state_record(&bytes, RECORD_LIMIT).ok());
+        let rebuild = value.is_none();
+        Ok((value, rebuild))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn probe_handoff(error: Error) -> Error {
+        match error {
+            #[cfg(windows)]
+            Error::OwnedByAdministrators | Error::AccessDenied => Error::Changed,
+            other => other.changed_if_missing(),
         }
     }
 
@@ -342,7 +511,7 @@ mod native {
             return Err(Error::Refused);
         }
         check_root(trusted_state, state_policy)?;
-        let indexes = open_directory(trusted_state, "wiki-index")?;
+        let indexes = open_directory(trusted_state, INDEX_FOLDER)?;
         let index = open_directory(&indexes.file, index_id)?;
         Ok((indexes, index))
     }
@@ -447,7 +616,7 @@ mod native {
     impl Acquisition<'_> {
         pub(crate) fn handoff(self) -> Result<State> {
             check_root(self.root, self.state_policy)?;
-            self.indexes.check(self.root, "wiki-index")?;
+            self.indexes.check(self.root, INDEX_FOLDER)?;
             self.index.check(&self.indexes.file, self.index_id)?;
             let generation = self.generation.handoff(&self.index.file)?;
             let pending = Record::handoff(self.pending, &self.index.file, "pending.json")?;
@@ -475,6 +644,11 @@ mod native {
 
         fn read(parent: &File, name: &str, limit: usize) -> Result<Self> {
             let (pin, len) = Pin::record(parent, name)?;
+            let bytes = Self::read_bytes(&pin, len, limit)?;
+            Ok(Self { pin, bytes })
+        }
+
+        fn read_bytes(pin: &Pin, len: usize, limit: usize) -> Result<Vec<u8>> {
             if len > limit {
                 return Err(Error::TooLarge);
             }
@@ -489,7 +663,7 @@ mod native {
             if bytes.len() != len {
                 return Err(Error::Changed);
             }
-            Ok(Self { pin, bytes })
+            Ok(bytes)
         }
 
         #[cfg(any(target_os = "macos", windows))]
@@ -508,7 +682,7 @@ mod native {
         }
     }
 
-    pub(super) fn io_error(err: io::Error) -> Error {
+    pub(crate) fn io_error(err: io::Error) -> Error {
         match err.kind() {
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported => Error::Refused,
             kind => Error::Io(kind),

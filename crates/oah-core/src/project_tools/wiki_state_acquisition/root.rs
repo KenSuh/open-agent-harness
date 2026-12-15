@@ -2,17 +2,21 @@
 //! paths. Neither the project configuration nor its shared Git state selects a root.
 
 use std::fs::File;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-use crate::app::Session;
+use crate::app::{ProjectPin, Session};
+use crate::fsx::skill_publish::Folder;
 use crate::paths::{self, ProjectKind};
 
 use super::wiki_active_generation::select_records;
 pub use super::wiki_state_acquisition::{Error, Generation, State};
-use super::wiki_state_acquisition::{
-    RECORD_LIMIT, acquire_for_status, acquire_from_owned_state, decode_for_status,
-};
+use super::wiki_state_acquisition::{RECORD_LIMIT, decode_for_status};
 use super::wiki_state_decode::decode_state_record;
+
+#[path = "index_location.rs"]
+mod location;
+pub(super) use location::Location;
+use location::LocationError;
 
 type Record = serde_json::Map<String, serde_json::Value>;
 
@@ -62,14 +66,9 @@ pub(super) fn read_for_status(session: &Session, project_id: &str) -> Result<Sta
 }
 
 fn read_selected(session: &Session, project_id: &str, describe: bool) -> Result<State, Error> {
-    with_selected_state(session, project_id, |_, state, index_id| {
-        let acquire = if describe {
-            acquire_for_status
-        } else {
-            acquire_from_owned_state
-        };
-        acquire(state, index_id)?.handoff()
-    })
+    Location::for_read(session, project_id)
+        .and_then(|location| location.read(describe))
+        .map_err(LocationError::into_state)
 }
 
 pub(super) fn with_selected_state<T, E: From<Error>>(
@@ -77,31 +76,64 @@ pub(super) fn with_selected_state<T, E: From<Error>>(
     project_id: &str,
     run: impl FnOnce(&Path, &File, &str) -> Result<T, E>,
 ) -> Result<T, E> {
+    let location = Location::for_read(session, project_id).map_err(LocationError::into_state)?;
+    let result = run(
+        &location.state_path(),
+        location.state(),
+        location.index_id(),
+    );
+    location.check().map_err(LocationError::into_state)?;
+    result
+}
+
+struct Selected<'a> {
+    session: &'a Session,
+    held: ProjectPin,
+    folder: Folder,
+    released_id: String,
+}
+
+impl Selected<'_> {
+    fn check(&self) -> Result<(), Error> {
+        check_selection(self.session, &self.held, &self.folder)
+    }
+}
+
+fn check_selection(session: &Session, held: &ProjectPin, folder: &Folder) -> Result<(), Error> {
+    if !session.holds_selection(held.selection, &held.project_id) || folder.check().is_err() {
+        return Err(Error::Changed);
+    }
+    git_marker(&held.root).map(drop)
+}
+
+fn select<'a>(session: &'a Session, project_id: &str) -> Result<Selected<'a>, Error> {
     let held = session.project_pin().ok_or(Error::Refused)?;
     if held.project_id != project_id {
-        return Err(Error::Changed.into());
+        return Err(Error::Changed);
     }
     let opened = session.project().ok_or(Error::Changed)?;
     if !matches!(opened.project.kind, ProjectKind::Git { .. }) {
-        return Err(Error::Refused.into());
+        return Err(Error::Refused);
     }
-    let pin = held.pin.map_err(|_| Error::Refused)?;
+    let pin = held.pin.as_ref().map_err(|_| Error::Refused)?;
     let folder = pin.folder().map_err(|_| Error::Changed)?;
-    let check_selection = || {
-        if !session.holds_selection(held.selection, project_id) || folder.check().is_err() {
-            return Err(Error::Changed);
-        }
-        git_marker(&held.root).map(drop)
-    };
-    check_selection()?;
+    check_selection(session, &held, &folder)?;
     let canonical = paths::canonical_folder(&held.root).map_err(|_| Error::Changed)?;
     let selected_id = paths::folder_id(&canonical);
     if selected_id != held.project_id {
-        return Err(Error::Changed.into());
+        return Err(Error::Changed);
     }
     #[cfg(windows)]
     let selected_id = released_id(&held.root, &canonical);
+    Ok(Selected {
+        session,
+        held,
+        folder,
+        released_id: selected_id,
+    })
+}
 
+fn user_state_path(session: &Session) -> Result<PathBuf, Error> {
     #[cfg(windows)]
     if let Some(raw) = session.env().var("OAH_HOME").map(Path::new)
         && (raw.components().any(|c| c == Component::ParentDir)
@@ -111,17 +143,13 @@ pub(super) fn with_selected_state<T, E: From<Error>>(
                     Some(Component::Prefix(_) | Component::RootDir)
                 )))
     {
-        return Err(Error::Refused.into());
+        return Err(Error::Refused);
     }
     let root = paths::user_state_dir(session.env()).map_err(|_| Error::Refused)?;
     if !root.is_absolute() || root.components().any(|c| c == Component::ParentDir) {
-        return Err(Error::Refused.into());
+        return Err(Error::Refused);
     }
-    let result = open_state(&root)
-        .map_err(E::from)
-        .and_then(|state| run(&root, &state, &selected_id));
-    check_selection()?;
-    result
+    Ok(root)
 }
 
 pub(super) fn git_marker(root: &Path) -> Result<std::fs::Metadata, Error> {
@@ -160,4 +188,9 @@ pub(super) fn open_state(root: &Path) -> Result<File, Error> {
 #[cfg(windows)]
 pub(super) use super::wiki_state_acquisition::open_state;
 #[cfg(windows)]
+use super::wiki_state_acquisition::open_state_ancestor;
+#[cfg(windows)]
 use super::wiki_state_acquisition::released_id;
+
+#[cfg(target_os = "macos")]
+use self::open_state as open_state_ancestor;

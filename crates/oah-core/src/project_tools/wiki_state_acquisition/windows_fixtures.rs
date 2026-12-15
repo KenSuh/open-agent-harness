@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -50,6 +51,11 @@ fn create_with_owner<T>(
     create: impl FnOnce(*const u16, &SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> T {
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    with_security_attributes(sddl, |attributes| create(wide.as_ptr(), attributes))
+        .unwrap_or_else(|error| panic!("{path:?}: {error}"))
+}
+
+fn with_security_attributes<T>(sddl: &str, apply: impl FnOnce(&SECURITY_ATTRIBUTES) -> T) -> T {
     let descriptor: Vec<_> = sddl.encode_utf16().chain([0]).collect();
     let mut raw = null_mut();
     // SAFETY: the terminated SDDL and output pointer live through the conversion.
@@ -67,10 +73,22 @@ fn create_with_owner<T>(
         lpSecurityDescriptor: raw,
         bInheritHandle: 0,
     };
-    let result = create(wide.as_ptr(), &attributes);
+    let result = apply(&attributes);
     // SAFETY: the synchronous creation call has finished with the descriptor.
     unsafe { LocalFree(raw) };
-    result.unwrap_or_else(|error| panic!("{path:?}: {error}"))
+    result
+}
+
+pub(crate) fn open_or_create_private_lock_at(parent: &File, name: &OsStr) -> io::Result<File> {
+    use crate::fsx::windows_handle::{self, ChildOpenError};
+
+    with_security_attributes(&user_sddl("D:P(A;;FA;;;OW)"), |attributes| {
+        // SAFETY: with_security_attributes retains the live descriptor through the call.
+        unsafe {
+            windows_handle::open_or_create_file(parent, name, attributes.lpSecurityDescriptor)
+        }
+        .map_err(ChildOpenError::into_io)
+    })
 }
 
 fn create_directory(path: &Path, sddl: &str) {
@@ -160,6 +178,31 @@ pub(super) fn assert_directory(held: &File, path: &Path) {
         (info.volume_serial_number(), info.file_index())
     };
     assert_eq!(identity(held), identity(&directory(path)));
+}
+
+#[test]
+fn relative_private_directory_creation_reuses_no_existing_entry() {
+    use crate::fsx::windows_handle::{self, ChildOpenError};
+
+    let fixture = Fixture::empty();
+    let path = fixture.state.join("relative");
+    let create = || {
+        create_with_owner(&path, &user_sddl("D:P(A;OICI;FA;;;OW)"), |_, attrs| {
+            // SAFETY: create_with_owner retains the security descriptor for the synchronous call.
+            Ok(unsafe {
+                windows_handle::create_directory(
+                    &fixture.root,
+                    std::ffi::OsStr::new("relative"),
+                    attrs.lpSecurityDescriptor,
+                )
+            }
+            .map_err(ChildOpenError::into_io))
+        })
+    };
+    let created = create().unwrap();
+    assert_directory(&created, &path);
+    assert_eq!(create().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_directory(&created, &path);
 }
 
 #[test]
