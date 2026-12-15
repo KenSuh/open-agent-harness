@@ -42,6 +42,7 @@ pub fn project_activity(
     })
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 fn root(ctx: &Ctx<'_>, project_id: &str) -> Result<PathBuf, Error> {
     let (folder, pin) = {
         let selected = lock(&ctx.session.project);
