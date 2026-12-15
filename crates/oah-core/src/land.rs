@@ -116,7 +116,7 @@ pub fn ci_item(input: &CiInput, head: &str, position: usize) -> Option<CiResult>
 }
 
 fn valid_id(id: Option<u64>) -> Option<u64> {
-    id.filter(|value| *value > 0 && *value <= i64::MAX as u64)
+    id.filter(|value| *value > 0)
 }
 
 pub fn latest(results: &[CiResult]) -> Vec<CiResult> {
@@ -198,18 +198,23 @@ pub fn ci_digest(results: &[CiResult]) -> String {
 }
 
 fn python_ascii_object(value: &serde_json::Value) -> String {
-    let mut rendered = String::from("{");
     let object = value.as_object().expect("result object");
-    for (index, (key, value)) in object.iter().enumerate() {
-        if index > 0 {
-            rendered.push_str(", ");
-        }
-        rendered.push_str(&serde_json::to_string(key).expect("key serializes"));
-        rendered.push_str(": ");
-        rendered.push_str(&python_ascii_value(value));
-    }
-    rendered.push('}');
-    rendered
+    let sorted: BTreeMap<&str, &serde_json::Value> = object
+        .iter()
+        .map(|(key, value)| (key.as_str(), value))
+        .collect();
+    let fields = sorted
+        .into_iter()
+        .map(|(key, value)| {
+            format!(
+                "{}: {}",
+                serde_json::to_string(key).expect("key serializes"),
+                python_ascii_value(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{{{fields}}}")
 }
 
 fn python_ascii_value(value: &serde_json::Value) -> String {
@@ -357,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_check_names_are_valid_and_invalid_ids_are_unnamed() {
+    fn empty_check_names_are_valid_and_ids_cover_full_u64() {
         let empty = CiInput::CheckRun {
             id: Some(u64::MAX),
             name: Some(String::new()),
@@ -367,7 +372,7 @@ mod tests {
         };
         let parsed = ci_item(&empty, "h", 1).unwrap();
         assert_eq!(parsed.name.as_deref(), Some(""));
-        assert_eq!(parsed.id, None);
+        assert_eq!(parsed.id, Some(u64::MAX));
         let result = ci_item(&empty, "h", 1).unwrap();
         assert_eq!(latest(&[result]).len(), 1);
     }
