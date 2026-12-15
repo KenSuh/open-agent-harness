@@ -50,6 +50,9 @@ pub mod rules;
 pub mod scope;
 pub mod skills;
 pub mod tasks;
+pub mod worker_effort;
+pub mod worker_model;
+pub mod worker_scoring;
 pub mod worker_tier;
 pub mod workflow;
 
