@@ -106,6 +106,10 @@ def replay(root, source_repo, native):
         expected = run([*reference, "impact", *args], cwd, python_vars)
         actual = run([native, "impact", *args], cwd, native_vars)
         assert actual == expected and actual[0] == code, (name, expected, actual)
+        if name == "unknown setting":
+            native_config = os.fsencode(repo / ".oah" / "config.toml")
+            assert b"OAH_CONFIG_UNKNOWN_KEY" in actual[2], actual
+            assert native_config in actual[2], (native_config, actual[2])
         if read_only:
             assert before == [inventory(ref_dir), inventory(state), inventory(index)], name
         cases.append(name)

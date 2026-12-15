@@ -294,7 +294,7 @@ fn sample(
     let config_digest = config.as_deref().map(file_key);
     let config_path = config
         .as_ref()
-        .map(|_| gate.worktree.root.join(".oah/config.toml"));
+        .map(|_| gate.worktree.root.join(".oah").join("config.toml"));
     let settings = settings::read(
         config.unwrap_or_default(),
         generator,
