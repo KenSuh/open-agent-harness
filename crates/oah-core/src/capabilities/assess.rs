@@ -1,6 +1,5 @@
-use super::select::{
-    self, Advice, AdviceRequest, PublicSnapshotField, RELAY_EFFECTS, permits_relay,
-};
+use super::relay::{RELAY_MAX_BYTES, policy_digest};
+use super::select::{self, Advice, AdviceRequest, PublicSnapshotField, permits_relay};
 use super::{CLASSES, Engine, Entry, Inventory, ParentInventory, check_id, digest, qualified};
 use crate::lease_document::{LeaseExpiryError, aware_timestamp};
 use crate::review::json::{canonical, sha256_hex};
@@ -13,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry as Slot};
 use std::fmt;
 
 const MAX_ROUNDS: usize = 3;
-const RELAY_MAX_BYTES: usize = 65_536;
 const DEPENDENCY: &str = "OAH_CAPABILITY_DEPENDENCY_UNSATISFIED";
 const UNAVAILABLE: &str = "OAH_CAPABILITY_UNAVAILABLE";
 const UNSUPPORTED: &str = "OAH_CAPABILITY_UNSUPPORTED";
@@ -380,12 +378,6 @@ fn child_match<'a>(capability: &str, child: &BTreeMap<&str, &'a Entry>) -> Optio
         let server = server_of(capability)?;
         child.get(format!("mcp:{server}/*").as_str()).copied()
     })
-}
-
-fn policy_digest() -> String {
-    digest(
-        json!({"policy": "oah-capability-plan/v1", "relay_effects": RELAY_EFFECTS, "max_bytes": RELAY_MAX_BYTES}),
-    )
 }
 
 type Record = BTreeMap<String, Box<RawValue>>;

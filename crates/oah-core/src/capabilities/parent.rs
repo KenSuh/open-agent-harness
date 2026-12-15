@@ -360,7 +360,7 @@ fn time(value: &Value, what: &str) -> Result<i64, String> {
     Ok(stamp)
 }
 
-fn json_repr(value: &Value) -> String {
+pub(super) fn json_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),

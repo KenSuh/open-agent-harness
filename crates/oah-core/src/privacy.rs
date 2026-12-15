@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::intent::python_space;
 
-pub(super) fn screen_hit(text: &str) -> Option<&'static str> {
+pub(crate) fn screen_hit(text: &str) -> Option<&'static str> {
     static RULES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
             ("home-path", r#"(?:^|[^A-Za-z0-9_])/(?:Users|home)/[\p{L}\p{N}_.-]+|(?i:(?:^|[^A-Za-z0-9])[A-Z]:\\{1,2}Users\\{1,2}[^\\/\s\x1c-\x1f"'<>]+)"#),

@@ -1,6 +1,7 @@
 pub mod assess;
 mod configured;
 mod parent;
+pub mod relay;
 pub mod select;
 
 pub use parent::{ParentInventory, ParentInventoryError, parse_parent, read_parent};
