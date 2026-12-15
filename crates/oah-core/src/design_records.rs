@@ -3,6 +3,7 @@
 
 mod authority;
 mod budget;
+mod journal;
 mod model;
 pub(crate) mod pages;
 mod resolution;
@@ -13,6 +14,10 @@ mod worktree;
 pub use authority::{AuthorityError, GitRefReader};
 #[doc(hidden)]
 pub use budget::HistoryBudget;
+pub use journal::{
+    DesignJournal, JournalError, JournalFile, JournalKind, JournalLog, JournalPage, JournalPointer,
+    JournalPointerRole, PointerState, RebuiltJournal,
+};
 pub use model::{
     AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
 };

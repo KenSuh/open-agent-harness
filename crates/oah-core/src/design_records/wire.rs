@@ -291,6 +291,19 @@ pub(super) struct Fields<'a> {
 
 impl<'a> Fields<'a> {
     pub fn record(text: &'a str, path: &'a str, kind: &str) -> Result<Self, DesignError> {
+        let wrong_record = || format!("not a version-1 {kind} record");
+        let fields = Self::parse(text, path, wrong_record)?;
+        if !fields.version_one() || fields.get::<String>("kind").as_deref() != Some(kind) {
+            return Err(fields.error(wrong_record()));
+        }
+        Ok(fields)
+    }
+
+    pub(super) fn parse(
+        text: &'a str,
+        path: &'a str,
+        wrong_record: impl FnOnce() -> String,
+    ) -> Result<Self, DesignError> {
         let raw: &RawValue = serde_json::from_str(text).map_err(|error| {
             let reason = if text.starts_with('\u{feff}') {
                 crate::lease_document::source_decode_reason(text)
@@ -299,26 +312,22 @@ impl<'a> Fields<'a> {
             };
             invalid_json(path, reason.unwrap_or_else(|| error.to_string()))
         })?;
-        let wrong_record = || DesignError::corrupt(path, format!("not a version-1 {kind} record"));
         if !raw.get().starts_with('{') {
-            return Err(wrong_record());
+            return Err(DesignError::corrupt(path, wrong_record()));
         }
         let members = serde_json::from_str(raw.get()).map_err(|error| invalid_json(path, error))?;
-        let fields = Self { path, members };
-        let version = fields.raw("version");
-        if !version.is_some_and(version_one)
-            || fields.get::<String>("kind").as_deref() != Some(kind)
-        {
-            return Err(wrong_record());
-        }
-        Ok(fields)
+        Ok(Self { path, members })
     }
 
-    fn raw(&self, key: &str) -> Option<&'a str> {
+    pub(super) fn version_one(&self) -> bool {
+        self.raw("version").is_some_and(version_one)
+    }
+
+    pub(super) fn raw(&self, key: &str) -> Option<&'a str> {
         self.members.get(key.as_bytes()).map(|v| v.get())
     }
 
-    fn get<T: Deserialize<'a>>(&self, key: &str) -> Option<T> {
+    pub(super) fn get<T: Deserialize<'a>>(&self, key: &str) -> Option<T> {
         serde_json::from_str(self.raw(key)?).ok()
     }
 
