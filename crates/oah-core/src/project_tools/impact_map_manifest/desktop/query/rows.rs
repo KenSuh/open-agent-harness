@@ -146,7 +146,13 @@ impl<'a> Rows<'a> {
             target_needles.iter().map(|&(needle, _)| needle),
         )?;
         let settings = QuerySettings::from(settings);
-        self.lexical_with_owners(data, files, settings, target_needles, &owners)?;
+        self.lexical_with_owners(
+            |needle| &data["hits"][needle],
+            files,
+            settings,
+            target_needles,
+            &owners,
+        )?;
         Ok(target_needles
             .iter()
             .filter_map(|&(needle, via)| {
@@ -180,9 +186,9 @@ impl<'a> Rows<'a> {
         Ok(owners)
     }
 
-    pub(in crate::project_tools::impact_map_manifest) fn lexical_with_owners(
+    pub(in crate::project_tools::impact_map_manifest) fn lexical_with_owners<'h>(
         &mut self,
-        data: &Value,
+        hits: impl Fn(&str) -> &'h Value,
         files: &Map<String, Value>,
         settings: QuerySettings<'_>,
         target_needles: &[(&str, Via)],
@@ -199,7 +205,7 @@ impl<'a> Rows<'a> {
             if via != Via::Path && owners[needle] > settings.max_ambiguity {
                 continue;
             }
-            for hit in array(&data["hits"][needle])? {
+            for hit in array(hits(needle))? {
                 self.check()?;
                 let (source, line, flag) =
                     <(&str, u64, &str)>::deserialize(hit).map_err(|_| Error::Io)?;

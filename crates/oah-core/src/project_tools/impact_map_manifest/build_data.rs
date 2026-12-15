@@ -14,10 +14,14 @@ use super::{
     file_key, git, locate, lower_hex, records, sample, selected,
 };
 
-mod scan;
+pub(super) mod scan;
 
 const SQL_LIMIT: usize = 4 << 20;
 const GIT_BINARY_PREFIX: usize = 8000;
+
+pub(super) fn is_text(bytes: &[u8]) -> bool {
+    !bytes[..bytes.len().min(GIT_BINARY_PREFIX)].contains(&0)
+}
 
 /// Build publication data for the captured worktree without writing state.
 /// Prior data and input keys must come from the same worktree and generator
@@ -145,7 +149,7 @@ impl<'a> Data<'a> {
             self.sql
                 .insert(path.to_owned(), String::from_utf8_lossy(bytes).into_owned());
         }
-        if !bytes[..bytes.len().min(GIT_BINARY_PREFIX)].contains(&0) {
+        if is_text(bytes) {
             self.contents
                 .insert(path, String::from_utf8_lossy(bytes).into_owned());
         }

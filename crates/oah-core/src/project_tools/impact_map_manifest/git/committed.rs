@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::time::Duration;
 
 use super::{
     EntryKind, Error, Folder, Git, META_LIMIT, OUTPUT_LIMIT, Path, checked_oid, config_pair, fs,
@@ -159,12 +160,12 @@ impl<'a> Committed<'a> {
     pub(in crate::project_tools::impact_map_manifest) fn tree(
         &self,
         head: &str,
-        settings: &Settings,
+        timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
         let tree = self.git.repo_command(
             &self.prefix,
             &["ls-tree", "-r", "-z", "--full-tree", head],
-            settings.timeout,
+            timeout,
             &self.object_env,
         )?;
         self.git.check_objects(&self.objects)?;
@@ -174,20 +175,16 @@ impl<'a> Committed<'a> {
     pub(in crate::project_tools::impact_map_manifest) fn blobs(
         &self,
         input: &[u8],
-        settings: &Settings,
+        timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
         if input.is_empty() {
             return Ok(Vec::new());
         }
         let mut args = self.prefix.clone();
         args.extend(["cat-file", "--batch"].map(OsString::from));
-        let blobs = self.git.run(
-            &args,
-            &self.object_env,
-            input,
-            settings.timeout,
-            BATCH_OUTPUT_LIMIT,
-        )?;
+        let blobs = self
+            .git
+            .run(&args, &self.object_env, input, timeout, BATCH_OUTPUT_LIMIT)?;
         self.git.check_objects(&self.objects)?;
         Ok(blobs)
     }

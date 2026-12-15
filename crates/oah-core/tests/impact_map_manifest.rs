@@ -19,6 +19,8 @@ mod build_data;
 mod compatibility;
 #[path = "impact_map_manifest/default_branch.rs"]
 mod default_branch;
+#[path = "impact_map_manifest/live_query.rs"]
+mod live_query;
 #[path = "impact_map_manifest/revision.rs"]
 mod revision;
 

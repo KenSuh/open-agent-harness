@@ -115,6 +115,17 @@ pub fn query(
     cancel: &CancelToken,
     deadline: Instant,
 ) -> Result<Vec<Row>, QueryError> {
+    query_with_hits(data, targets, options, cancel, deadline, &Map::new())
+}
+
+pub(super) fn query_with_hits(
+    data: &Value,
+    targets: &[impl AsRef<str>],
+    options: QueryOptions<'_>,
+    cancel: &CancelToken,
+    deadline: Instant,
+    hits: &Map<String, Value>,
+) -> Result<Vec<Row>, QueryError> {
     let QueryOptions {
         settings,
         gates,
@@ -164,7 +175,13 @@ pub fn query(
                 &gate.expect,
             )?;
         }
-        rows.lexical_with_owners(data, files, settings, needles, &owners)?;
+        rows.lexical_with_owners(
+            |needle| hits.get(needle).unwrap_or_else(|| &data["hits"][needle]),
+            files,
+            settings,
+            needles,
+            &owners,
+        )?;
         rows.db_path(data, settings)?;
         if let Some(graph) = graph {
             rows.normalized_graph(graph, files)?;
