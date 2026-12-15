@@ -30,6 +30,29 @@ pub struct LeaseStatusEntry<'document, 'raw> {
     raw: &'raw str,
 }
 
+pub(crate) struct LeaseIntentBinding<'raw> {
+    pub source: String,
+    pub id: String,
+    pub revision_decimal: &'raw str,
+    pub digest: String,
+    pub acs: Vec<String>,
+}
+
+impl LeaseIntentBinding<'_> {
+    pub(crate) fn judgment(&self, worktree: &Path) -> Option<(&'static str, String)> {
+        explain_binding(
+            Some(Binding {
+                source: &self.source,
+                id: &self.id,
+                revision_decimal: self.revision_decimal,
+                digest: &self.digest,
+                acs: &self.acs,
+            }),
+            worktree,
+        )
+    }
+}
+
 /// Project a document from [super::read_lease_document] in its original record order.
 ///
 /// Expiries at or before `now` are stale. Missing and empty documents have no
@@ -80,29 +103,38 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
     /// record contains a path or revision outside the native reader's supported profile.
     #[doc(hidden)]
     pub fn intent_judgment(&self) -> Option<(&'static str, String)> {
-        let Some(value) = self.non_null_field("intent") else {
+        let Some(binding) = self.intent_binding().ok()? else {
             return explain_binding(None, Path::new("."));
         };
-        let value = json::object(value).ok()?;
-        let source = value.string("source")?;
-        let id = value.string("id")?;
-        let digest = value.string("digest")?;
         let worktree = self.worktree();
+        binding.judgment(Path::new(std::str::from_utf8(&worktree).ok()?))
+    }
+
+    pub(crate) fn intent_binding(&self) -> Result<Option<LeaseIntentBinding<'raw>>, ()> {
+        let Some(value) = self.non_null_field("intent") else {
+            return Ok(None);
+        };
+        if intent_exceeds_depth_limit(value) {
+            return Err(());
+        }
+        Self::decode_intent(value).map(Some).ok_or(())
+    }
+
+    fn decode_intent(value: &'raw str) -> Option<LeaseIntentBinding<'raw>> {
+        let value = json::object(value).ok()?;
+        let string = |name| String::from_utf8(value.string(name)?.into_owned()).ok();
         let acs = value.get("acs")?;
         let acs = json::array(acs)
             .ok()?
             .map(|span| String::from_utf8(json::string(&acs[span.ok()?])?.into_owned()).ok())
             .collect::<Option<Vec<_>>>()?;
-        explain_binding(
-            Some(Binding {
-                source: std::str::from_utf8(&source).ok()?,
-                id: std::str::from_utf8(&id).ok()?,
-                digest: std::str::from_utf8(&digest).ok()?,
-                revision_decimal: value.get("revision")?,
-                acs: &acs,
-            }),
-            Path::new(std::str::from_utf8(&worktree).ok()?),
-        )
+        Some(LeaseIntentBinding {
+            source: string("source")?,
+            id: string("id")?,
+            revision_decimal: value.get("revision")?,
+            digest: string("digest")?,
+            acs,
+        })
     }
 
     pub fn text(&self, intent_state: &str, design_state: &str) -> String {

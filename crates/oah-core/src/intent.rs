@@ -25,6 +25,8 @@ use std::{
 use unicode_general_category::{GeneralCategory, get_general_category};
 
 mod binding;
+#[doc(hidden)]
+pub mod read;
 mod source;
 
 pub(crate) use binding::{Binding, explain_binding};
@@ -382,7 +384,7 @@ fn field_value(raw: &str) -> &str {
     value.trim_matches(python_space)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id

@@ -46,6 +46,10 @@ pub(super) fn read(state: &Path, task: &[u8]) -> Result<History, &'static str> {
 }
 
 impl History {
+    pub(super) fn has_record(&self) -> bool {
+        self.record_digest.is_some()
+    }
+
     fn note(&mut self, kind: String) {
         if self.origins.len() < 3 && !self.origins.contains(&kind) {
             self.origins.push(kind);

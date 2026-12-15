@@ -17,7 +17,7 @@ use super::{DOCUMENT_LIMIT, DesignField, LeaseDocumentV1, LeaseStatusEntry};
 use crate::design_records::{DesignFreshness, ResolvedDesign};
 use crate::fsx::{Fingerprint, links, open_regular};
 use crate::intent::python_space;
-use crate::paths::{Env, ProjectKind, canonical_folder, locate_project, verify_lease_worktree};
+use crate::paths::{Env, canonical_folder, verify_lease_worktree};
 
 type Judgment = (&'static str, String);
 
@@ -32,13 +32,91 @@ fn required(detail: &str) -> Judgment {
     )
 }
 
+pub(crate) fn intent_design_line(
+    env: &Env,
+    common_dir: &Path,
+    state: &Path,
+    document: &LeaseDocumentV1<'_>,
+    task: &str,
+    entry: Option<&LeaseStatusEntry<'_, '_>>,
+) -> Option<String> {
+    let Some(entry) = entry else {
+        let (verdict, reason) = match design_events::read(state, task.as_bytes()) {
+            Err(kind) => unknown(format!(
+                "whether this task follows a design is unknown: the event log cannot be read ({kind})"
+            )),
+            Ok(history) if history.has_record() => {
+                return Some(
+                    "design=unknown (closed design records are outside the native profile)".into(),
+                );
+            }
+            Ok(history) => match history.problem {
+                Some(problem) => required(&problem),
+                None if !history.origins.is_empty() => required(&format!(
+                    "its events record a design ({})",
+                    history.origins.join(", ")
+                )),
+                None => return None,
+            },
+        };
+        return design_line(verdict, &reason, "no design binding");
+    };
+    let (verdict, reason) = entry.design_judgment(env, common_dir, state, document);
+    let named = match &entry.record.design {
+        DesignField::Valid { span } => document
+            .raw
+            .and_then(|raw| raw.get(span.clone()))
+            .and_then(|raw| serde_json::from_slice::<Task>(raw).ok())
+            .map(|task| {
+                let b = task.binding;
+                format!(
+                    "DESIGN {}/{}@r{} {}",
+                    b.project, b.design, b.revision, b.digest
+                )
+            }),
+        _ => None,
+    };
+    let named = if reason.starts_with("whether this task follows a design is unknown:")
+        || reason.contains("but has no design binding")
+    {
+        None
+    } else {
+        named
+    };
+    design_line(
+        verdict,
+        &reason,
+        named.as_deref().unwrap_or("no design binding"),
+    )
+}
+
+fn design_line(verdict: &str, reason: &str, named: &str) -> Option<String> {
+    match verdict {
+        "unbound" => None,
+        "unknown" => {
+            let code = if reason.starts_with("whether this task follows a design is unknown:") {
+                "OAH_DESIGN_ORIGIN_UNKNOWN"
+            } else if reason.starts_with("an interrupted design write is pending") {
+                "OAH_DESIGN_RECOVERY_PENDING"
+            } else {
+                "OAH_DESIGN_FRESHNESS_UNKNOWN"
+            };
+            Some(format!(
+                "design=unknown {named} code={code}: {reason}; next: make the authority branch and the state folder readable (or run oah design recover when a write is pending), then retry"
+            ))
+        }
+        _ => Some(format!("design={verdict} {named}")),
+    }
+}
+
 impl LeaseStatusEntry<'_, '_> {
-    /// Supply the same document and state directory as in with_lease_status_entries.
-    /// No lookup of the lease by task, and no second clock sample.
+    /// Use the invocation's checked Git common directory and the state and document
+    /// captured by the status adapter.
     #[doc(hidden)]
     pub fn design_judgment(
         &self,
         env: &Env,
+        common_dir: &Path,
         state: &Path,
         document: &LeaseDocumentV1<'_>,
     ) -> (&'static str, String) {
@@ -99,17 +177,13 @@ impl LeaseStatusEntry<'_, '_> {
         let Ok(root) = std::str::from_utf8(&worktree).map(Path::new) else {
             return unknown("the recorded worktree cannot be verified");
         };
-        let Ok(ProjectKind::Git { common_dir }) = locate_project(env, env.cwd()).map(|p| p.kind)
-        else {
-            return unknown("the repository of the open lease cannot be identified");
-        };
-        if !root.is_absolute() || verify_lease_worktree(env, root, &common_dir).is_err() {
+        if !root.is_absolute() || verify_lease_worktree(env, root, common_dir).is_err() {
             return unknown("the recorded worktree cannot be verified against this repository");
         }
         if task.task_identity.task_id.as_bytes() != self.record.task.as_ref() {
             return unknown("the design record names another task");
         }
-        if repo_identity(&common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
+        if repo_identity(common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
             return unknown("the design record cannot be verified against this repository");
         }
         let Ok(intent) =

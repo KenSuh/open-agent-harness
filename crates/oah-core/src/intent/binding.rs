@@ -84,7 +84,7 @@ pub(crate) fn explain_binding(
     })
 }
 
-fn source_path(source: &Path, worktree: &Path) -> Option<PathBuf> {
+pub(super) fn source_path(source: &Path, worktree: &Path) -> Option<PathBuf> {
     if !supported(source) || (!source.is_absolute() && !supported(worktree)) {
         return None;
     }
