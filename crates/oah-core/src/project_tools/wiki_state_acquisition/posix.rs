@@ -23,16 +23,26 @@ pub(super) struct Pin {
 
 impl Pin {
     pub(super) fn record(parent: &File, name: &str) -> Result<(Self, usize)> {
-        let pin = Self::open(parent, name, FileType::RegularFile)?;
+        let pin = Self::open(parent, name, FileType::RegularFile, same)?;
         let len = usize::try_from(pin.stat.st_size).map_err(|_| Error::TooLarge)?;
         Ok((pin, len))
     }
 
     pub(super) fn directory(parent: &File, name: &str) -> Result<Self> {
-        Self::open(parent, name, FileType::Directory)
+        Self::open(parent, name, FileType::Directory, same)
     }
 
-    fn open(parent: &File, name: &str, kind: FileType) -> Result<Self> {
+    #[cfg(target_os = "macos")]
+    pub(super) fn build_directory(parent: &File, name: &str) -> Result<Self> {
+        Self::open(parent, name, FileType::Directory, same_identity)
+    }
+
+    fn open(
+        parent: &File,
+        name: &str,
+        kind: FileType,
+        matches: fn(&Stat, &Stat) -> bool,
+    ) -> Result<Self> {
         let named = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
             if err == Errno::NOENT {
                 Error::Missing
@@ -52,36 +62,79 @@ impl Pin {
         let file =
             File::from(fs::openat(parent, name, flags, Mode::empty()).map_err(native_error)?);
         let stat = fs::fstat(&file).map_err(native_error)?;
-        if !same(&named, &stat) {
+        if !matches(&named, &stat) {
             return Err(Error::Changed);
         }
+        validate(&stat, kind, StatePolicy::Private)?;
         let pin = Self { file, stat };
-        pin.check(parent, name)?;
+        pin.check_named(parent, name, matches)?;
         Ok(pin)
     }
 
     pub(super) fn check(&self, parent: &File, name: &str) -> Result<()> {
+        self.check_named(parent, name, same)
+    }
+
+    fn check_named(
+        &self,
+        parent: &File,
+        name: &str,
+        matches: fn(&Stat, &Stat) -> bool,
+    ) -> Result<()> {
         no_acl(&self.file, &self.stat)?;
         let named = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(native_error)?;
-        if !same(&self.stat, &named) {
+        if !matches(&self.stat, &named) {
             return Err(Error::Changed);
         }
         Ok(())
     }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_directory_identity(&self, parent: &File, name: &str) -> Result<()> {
+        check_root(&self.file, StatePolicy::Private)?;
+        self.check_named(parent, name, same_identity)
+    }
+}
+
+fn same_identity(a: &Stat, b: &Stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
 }
 
 fn same(a: &Stat, b: &Stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_uid == b.st_uid
+    same_identity(a, b)
         && a.st_gid == b.st_gid
-        && a.st_mode == b.st_mode
         && a.st_nlink == b.st_nlink
         && a.st_size == b.st_size
         && a.st_mtime == b.st_mtime
         && a.st_mtime_nsec == b.st_mtime_nsec
         && a.st_ctime == b.st_ctime
         && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_lock(parent: &File, name: &str) -> io::Result<File> {
+    let flags = OFlags::RDWR
+        | OFlags::CREATE
+        | OFlags::CLOEXEC
+        | OFlags::NOFOLLOW
+        | OFlags::NOCTTY
+        | OFlags::NONBLOCK;
+    Ok(fs::openat(parent, name, flags, Mode::RUSR | Mode::WUSR)?.into())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn check_lock(parent: &File, name: &str, lock: &File) -> Result<()> {
+    let held = fs::fstat(lock).map_err(native_error)?;
+    validate(&held, FileType::RegularFile, StatePolicy::Private)?;
+    if held.st_dev != fs::fstat(parent).map_err(native_error)?.st_dev {
+        return Err(Error::Refused);
+    }
+    no_acl(lock, &held)?;
+    let named = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(native_error)?;
+    if !same_identity(&held, &named) || named.st_nlink != 1 {
+        return Err(Error::Changed);
+    }
+    Ok(())
 }
 
 pub(super) fn check_root(root: &File, policy: StatePolicy) -> Result<()> {
