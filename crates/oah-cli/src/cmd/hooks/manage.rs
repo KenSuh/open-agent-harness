@@ -243,7 +243,7 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
 }
 
 fn runtime_available(kind: &str) -> bool {
-    matches!(kind, "session-start" | "pre-commit" | "stop")
+    matches!(kind, "session-start" | "pre-commit" | "pre-push" | "stop")
         || (cfg!(any(target_os = "macos", windows)) && matches!(kind, "post-commit" | "post-merge"))
 }
 

@@ -38,6 +38,7 @@ pub mod eval;
 pub mod fsx;
 pub mod gates;
 pub mod graph;
+pub mod hook_pre_push;
 pub mod impact_calls;
 pub mod impact_order;
 mod impact_rows;
