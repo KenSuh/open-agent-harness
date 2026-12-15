@@ -34,5 +34,6 @@ pub use sync::{
     DriftLine, FileWrite, RulesSnapshot, SyncInput, SyncPlan, SyncResult, apply_sync,
     apply_sync_with, check_sync, plan_sync, target_path, write_file,
 };
+pub(crate) use text::eol_of;
 pub use text::{Eol, split_lines};
 pub use thin::{ThinFilePlan, ThinFileTrigger, ThinInput, plan_thin};

@@ -607,7 +607,7 @@ fn index_lines(data: &[u8], task: &str) -> usize {
         .count()
 }
 
-pub(super) fn add_to_index(data: &[u8], label: &str, item: &str) -> Result<String, WikiError> {
+pub(crate) fn add_to_index(data: &[u8], label: &str, item: &str) -> Result<String, WikiError> {
     let text = std::str::from_utf8(data).map_err(|error| {
         WikiError::refused(
             "OAH_WIKI_INDEX_INVALID",

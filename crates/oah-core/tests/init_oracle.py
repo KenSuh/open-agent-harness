@@ -1,4 +1,5 @@
 import datetime
+import dataclasses
 import io
 import json
 import os
@@ -12,6 +13,68 @@ from unittest.mock import patch
 
 PIN = "a02ace8a61a86562eced2d32a093739584f47150"
 TREE = "0e531d129f81cfdb063115d017f23a641cbbd966"
+
+
+def run_file_plan_case(init, case, root):
+    def as_bytes(data):
+        return data.encode("utf-8") if isinstance(data, str) else bytes(data)
+
+    def put(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    for name, data in case["files"].items():
+        put(root / name, as_bytes(data))
+    for name in case["directories"]:
+        (root / name).mkdir(parents=True)
+    for source, alias, *options in case["aliases"]:
+        target, link = root / source, root / alias
+        target.mkdir(parents=True, exist_ok=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            cmd = pathlib.Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+            subprocess.run([str(cmd), "/d", "/c", "mklink", "/J", str(link), str(target)],
+                           check=True, capture_output=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        if options == ["dangling"]:
+            target.rmdir()
+
+    def snapshot(path):
+        if init._is_link(path):
+            return os.readlink(path)
+        stamp = path.stat().st_mtime_ns
+        if path.is_dir():
+            return stamp, {child.name: snapshot(child) for child in path.iterdir()}
+        return stamp, path.read_bytes()
+
+    def plan():
+        before = snapshot(root)
+        try:
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("file planning must stay offline")):
+                return init.plan_files(
+                    root, config=as_bytes(case["config"]), wiki_dir=case["wiki_dir"],
+                    agents={name: as_bytes(data) for name, data in case["agents"]},
+                    graph=case["graph"], unlazy_copy=case["unlazy"], force=case["force"],
+                    today=datetime.date.fromisoformat(case["date"]),
+                )
+        finally:
+            assert snapshot(root) == before, "Python planning changed the fixture"
+
+    try:
+        first = plan()
+    except init.InitError as error:
+        return {"error": [error.code, error.exit_code, str(error)]}
+    runs = [first]
+    if case["repeat"]:
+        for change in first:
+            if change.action in init.WRITES:
+                put(root / change.target, change.data)
+        runs.append(plan())
+
+    return [[{key: list(value) if isinstance(value, bytes) else value
+              for key, value in dataclasses.asdict(change).items()}
+             for change in changes] for changes in runs]
 
 
 def run_agents_case(init, case, root):
@@ -131,6 +194,8 @@ def run_case(init, case, root):
         ):
             plan = init._rules_plan(root, lang=case.get("lang"))
         return [plan.lang, list(plan.agents_after), list(plan.claude_after), plan.block_bytes]
+    if op == "plan_files":
+        return run_file_plan_case(init, case, root)
     return run_agents_case(init, case, root)
 
 
@@ -148,11 +213,13 @@ def main():
             archive.extractall(root, filter="data")
         sys.path.insert(0, str(root / "src"))
         profile = str(root / "profile")
-        env = dict.fromkeys(
+        env: dict[str, str] = dict.fromkeys(
             ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
              "XDG_CACHE_HOME", "XDG_DATA_HOME", "OAH_HOME"),
             profile,
         )
+        if os.name == "nt":
+            env["SystemRoot"] = os.environ["SystemRoot"]
         cases = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         results = []
         with patch.dict(os.environ, env, clear=True):

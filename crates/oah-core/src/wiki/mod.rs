@@ -10,6 +10,7 @@ mod rollover;
 pub use lint::{Kind, Problem, Report};
 pub(crate) use log::parse_log;
 pub use log::{LogDate, LogEntry, parse_date};
+pub(crate) use maintain::add_to_index;
 pub use maintain::{
     LeaseWikiMaintenance, MaintenanceCheck, MaintenanceStep, check_lease_wiki_maintenance,
     maintenance_output_paths, verify_maintenance,
