@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -102,6 +103,10 @@ def framed(body: str) -> str:
     return "## Materials\nThe local catalog fixture.\n```oah-materials\n" + body + "\n```\n"
 
 
+def wire_text(text: str, windows_client: bool) -> str:
+    return text.replace("\n", "\r\n") if windows_client else text
+
+
 def compare_readouts(repo: Path, setup, git_run, write, packet, capture, clients) -> dict[str, dict[str, object]]:
     original = b"Synthetic public catalog entry.\n" * 6500
     short = framed(canonical(materials(b"A public notice.\n")))
@@ -197,7 +202,14 @@ def compare_readouts(repo: Path, setup, git_run, write, packet, capture, clients
                 raw = capture(command, cwd=repo, env=env)
                 assert raw["code"] == 0 and raw["stderr"] == "", (name, raw)
                 suffix = context["block"] or f"OAH_DESIGN_CONTEXT_NOT_DELIVERED: {context['plan']}\n"
-                assert raw["stdout"].endswith(suffix), name
+                windows_client = os.name == "nt" or env.get("OS") == "Windows_NT"
+                expected_wire_suffix = wire_text(suffix, windows_client)
+                actual = raw["stdout"]
+                assert actual.endswith(expected_wire_suffix), (
+                    name, binary, "Windows" if windows_client else "POSIX",
+                    f"actual tail={actual[-700:]!r}",
+                    f"expected suffix={expected_wire_suffix[-700:]!r}",
+                )
                 if shared:
                     info = context["record"]
                     ack = info["task"]["draft_ack"]

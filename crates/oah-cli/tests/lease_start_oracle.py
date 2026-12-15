@@ -85,7 +85,7 @@ def scenario(root, source, native):
     def write(name, text):
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_bytes(text.encode("utf-8"))
 
     git_run(home, "init", "-q", "-b", "main", str(repo))
     write("src/staged.txt", "before\n")
