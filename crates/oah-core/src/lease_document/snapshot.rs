@@ -57,11 +57,20 @@ impl LeaseSnapshotError {
 
     pub(super) fn status_diagnostic(mut self, state_override: Option<&Path>) -> String {
         if let Some(dir) = state_override {
-            let dir: PathBuf = dir
+            let normalized: PathBuf = dir
                 .components()
                 .filter(|c| *c != std::path::Component::CurDir)
                 .collect();
-            self.path = dir.join(self.path.file_name().expect("state file"));
+            self.path = normalized.join(self.path.file_name().expect("state file"));
+            #[cfg(unix)]
+            {
+                let bytes = dir.as_os_str().as_encoded_bytes();
+                if bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
+                    let mut displayed = std::ffi::OsString::from("/");
+                    displayed.push(self.path.as_os_str());
+                    self.path = displayed.into();
+                }
+            }
         }
         let path = self.path.display();
         let reason = match self.kind {

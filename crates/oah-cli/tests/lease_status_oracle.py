@@ -199,6 +199,14 @@ def run_fixtures(root, source, native):
     bad = nested / "bad state"
     leases(bad, record("first", repo), dict(record("second", repo), scope=[]))
     observe("malformed-second-relative", nested, "bad state", bad, code=69, diagnostic=malformed(Path("bad state")))
+    if os.name != "nt":
+        for name, override, state in (
+            ("override-double-slash", f"//{bad.as_posix().lstrip('/')}", bad),
+            ("override-triple-slash", f"///{bad.as_posix().lstrip('/')}", bad),
+            ("override-absolute-trailing", f"{bad}//./", bad),
+            ("override-relative-trailing", "./bad state/../bad state/./", nested / "bad state/../bad state"),
+        ):
+            observe(name, nested, override, state, code=69, diagnostic=malformed(Path(override)))
     duplicate = record("same", repo)
     for name, raw, reason in (
         ("duplicate-tasks", json.dumps(dict(version=1, leases=[duplicate, duplicate])).encode(),
@@ -218,7 +226,10 @@ def run_fixtures(root, source, native):
     # The binding accepts extra members. Their order and values survive, but their spelling does not.
     intent = {"source": "missing.md", "id": "nested", "revision": 10**23, "digest": "sha256:" + "a" * 64,
               "acs": ["AC2", "AC1"], "z": [{"\ud800": "\udfff", "a": ["\\udfff", {}, None, True, False]}],
-              "a": [-0.0, 1e-5, 1e16, 2.5]}
+              "a": [-0.0, 0.0, 2**-24, -(2**-24), 2**-25, 2**-791, 1e-4, 1e-5, 1e-6, 1.25e-5,
+                    -1.25e-5, 1125899906842624.25, -1125899906842624.25, 1e15,
+                    9999999999999998.0, 1e16, 1e23, 1e100, 5e-324,
+                    1.7976931348623157e308, 2.5]}
     item = dict(record("nested", repo), branch="\ud801", note="café 🐈\x7f\n\r\t\b\f\x00\"\\/\udc80",
                 gates=["z", "a\ud800", "\\ud800"], intent=intent)
     raw = json.dumps({"version": 1, "leases": [item]}, separators=(",", ":"))

@@ -115,24 +115,60 @@ fn push_float(out: &mut String, value: f64) {
         });
         return;
     }
-    let shortest = format!("{value:e}");
-    let (mantissa, exponent) = shortest.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
-    let precision = mantissa.bytes().filter(u8::is_ascii_digit).count() - 1;
-    if (-4..16).contains(&exponent) {
-        let places = (precision as i32 - exponent).max(1) as usize;
-        write!(out, "{value:.places$}").unwrap();
+    // Use serde_json's shortest digits (ties to even). Its fixed range starts at
+    // exponent -5, one lower than CPython's. Move the point without rounding.
+    let shortest = serde_json::to_string(&value).expect("finite JSON number");
+    if let Some((mantissa, exponent)) = shortest.split_once('e') {
+        let exponent: i32 = exponent.parse().unwrap();
+        write!(out, "{mantissa}e{exponent:+03}").unwrap();
+    } else if let Some(digits) = shortest.trim_start_matches('-').strip_prefix("0.0000") {
+        if value.is_sign_negative() {
+            out.push('-');
+        }
+        let (first, rest) = digits.split_at(1);
+        out.push_str(first);
+        if !rest.is_empty() {
+            out.push('.');
+            out.push_str(rest);
+        }
+        out.push_str("e-05");
     } else {
-        let rounded = format!("{value:.precision$e}");
-        let (digits, _) = rounded.split_once('e').unwrap();
-        write!(out, "{digits}e{exponent:+03}").unwrap();
+        out.push_str(&shortest);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pretty, render_json, status_line};
+    use super::{pretty, push_float, render_json, status_line};
     use serde_json::value::RawValue;
+
+    #[test]
+    fn floats_use_cpython_shortest_digits() {
+        let power = f64::from_bits(0x3e70_0000_0000_0000);
+        let scientific_midpoint = f64::from_bits(0x3e60_0000_0000_0000);
+        let midpoint = f64::from_bits(0x4310_0000_0000_0001);
+        for (value, expected) in [
+            (power, "5.960464477539063e-08"),
+            (-power, "-5.960464477539063e-08"),
+            (scientific_midpoint, "2.9802322387695312e-08"),
+            (midpoint, "1125899906842624.2"),
+            (-midpoint, "-1125899906842624.2"),
+            (-0.0, "-0.0"),
+            (1e-4, "0.0001"),
+            (1.25e-5, "1.25e-05"),
+            (-1e-5, "-1e-05"),
+            (1e-6, "1e-06"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1e100, "1e+100"),
+            (f64::from_bits(1), "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+        ] {
+            let mut actual = String::new();
+            push_float(&mut actual, value);
+            assert_eq!(actual, expected, "{:#018x}", value.to_bits());
+        }
+    }
 
     #[test]
     fn saved_values_are_rendered_in_order_on_both_platforms() {
