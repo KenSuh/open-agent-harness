@@ -82,6 +82,9 @@ fn desktop_search_matches_the_public_1_7_14_runner() {
 }
 
 fn exercise(oracle: Option<&Path>) {
+    if std::env::var_os("OAH_WIKI_SEARCH_FORBID_RUNNER").is_some() {
+        assert_project_tools_sidecar_absent();
+    }
     let provider = OllamaFixture::start(Serve::Ready, MODEL, MODEL);
     let mut fixture = Fixture::new(
         if oracle.is_some() { "oracle" } else { "parity" },

@@ -13,6 +13,7 @@ use crate::project_tools::{
 };
 use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
+#[cfg(not(any(target_os = "macos", windows)))]
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", windows))]
@@ -21,7 +22,7 @@ mod activity;
 pub fn project_activity(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<ActivityInput>,
-    _runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ActivityReply, Error> {
     ctx.cancel.check()?;
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
@@ -33,7 +34,7 @@ pub fn project_activity(
     #[cfg(any(target_os = "macos", windows))]
     let report = activity::run(ctx, &held, pin, &request.input)?;
     #[cfg(not(any(target_os = "macos", windows)))]
-    let report = ProjectTools::new(_runner()).activity(ctx, &held.root, &request.input)?;
+    let report = ProjectTools::new(runner()).activity(ctx, &held.root, &request.input)?;
     ctx.cancel.check()?;
     pin.verify_selection()?;
     if !ctx
@@ -103,18 +104,13 @@ fn project_jev_action_with(
     })
 }
 
-pub fn device_jev_action(
-    ctx: &Ctx<'_>,
-    input: &JevInput,
-    runner: impl FnOnce() -> PathBuf,
-) -> Result<JevDeviceReply, Error> {
-    device_jev_action_with(ctx, input, runner, device_key_action)
+pub fn device_jev_action(ctx: &Ctx<'_>, input: &JevInput) -> Result<JevDeviceReply, Error> {
+    device_jev_action_with(ctx, input, device_key_action)
 }
 
 fn device_jev_action_with(
     ctx: &Ctx<'_>,
     input: &JevInput,
-    _runner: impl FnOnce() -> PathBuf,
     key_action: impl FnOnce(&Env, &CancelToken, &JevInput) -> Result<JevDeviceReply, Error>,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
@@ -164,7 +160,7 @@ pub fn wiki_index_key(
 pub fn project_wiki_index(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<WikiIndexInput>,
-    _runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<WikiIndexReply, Error> {
     ctx.cancel.check()?;
     #[cfg(any(target_os = "macos", windows))]
@@ -173,7 +169,7 @@ pub fn project_wiki_index(
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        wiki_index_runner(ctx, request, _runner)
+        wiki_index_runner(ctx, request, runner)
     }
 }
 

@@ -36,7 +36,7 @@ fn device_keys_use_the_native_reply_without_a_project_or_sidecar() {
             native["key_state"] = json!({ "environment": true, "device": device });
             expected["key_state"] = json!({ "environment": false, "device": device });
         }
-        let reply = device_jev_action_with(&ctx, &input, unexpected_runner, |_, _, input| {
+        let reply = device_jev_action_with(&ctx, &input, |_, _, input| {
             Ok(JevDeviceReply {
                 action: input.action(),
                 result: serde_json::from_value::<JevResult>(native).unwrap(),
@@ -51,12 +51,8 @@ fn unexpected_key_store(_: &Env, _: &CancelToken, _: &JevInput) -> Result<JevDev
     panic!("reached the key store outside an authorized device key action");
 }
 
-fn unexpected_runner() -> PathBuf {
-    panic!("resolved the absent runner");
-}
-
 fn device_without_runner_or_keys(ctx: &Ctx<'_>, input: &JevInput) -> Result<JevDeviceReply, Error> {
-    device_jev_action_with(ctx, input, unexpected_runner, unexpected_key_store)
+    device_jev_action_with(ctx, input, unexpected_key_store)
 }
 
 #[test]

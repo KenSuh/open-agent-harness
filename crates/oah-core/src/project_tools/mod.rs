@@ -49,6 +49,7 @@ pub(crate) mod wiki_index_status;
 pub(crate) mod wiki_lexical_search;
 pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
+
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_result_projection;
 #[cfg(any(target_os = "macos", windows))]
@@ -78,3 +79,15 @@ mod wiki_manifest;
 mod wiki_mirror_content;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_mirror_reader;
+
+fn is_relative_note(file: &str) -> bool {
+    file.len() <= 1024
+        && !file.contains(['\\', ':'])
+        && !file.chars().any(char::is_control)
+        && std::path::Path::new(file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        && file
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}

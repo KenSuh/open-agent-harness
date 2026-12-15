@@ -273,7 +273,7 @@ pub fn probe_on_focus(app: &AppHandle) {
     drop(outcome);
 }
 
-fn emit_scan_changed(app: &AppHandle) {
+fn emit_scan_changed<R: tauri::Runtime>(app: &AppHandle<R>) {
     graph::selection_changed(app);
     let _ = app.emit(SCAN_CHANGED, ScanChanged::all());
 }

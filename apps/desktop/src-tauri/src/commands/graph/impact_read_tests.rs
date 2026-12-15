@@ -471,18 +471,14 @@ fn impact_reads_use_native_desktop_ipc() {
         },
     };
     assert!(
-        app::run_impact_map(&ctx, status_req, || panic!("resolved runner"))
+        app::run_impact_map(&ctx, status_req)
             .unwrap_err()
             .is_cancelled()
     );
     assert!(
-        app::graph::project_database_graph(
-            &ctx,
-            &GraphProject::current(&session).unwrap(),
-            || panic!("resolved runner")
-        )
-        .unwrap_err()
-        .is_cancelled()
+        app::graph::project_database_graph(&ctx, &GraphProject::current(&session).unwrap())
+            .unwrap_err()
+            .is_cancelled()
     );
     assert_eq!(inventory(&fixture.0), before);
 }
@@ -998,7 +994,7 @@ fn impact_queries_use_native_desktop_ipc() {
     });
     let ctx = session.ctx(&cancel, &progress);
     assert!(
-        app::project_impact_query(&ctx, make_req(), || panic!("resolved runner"))
+        app::project_impact_query(&ctx, make_req())
             .unwrap_err()
             .is_cancelled()
     );
@@ -1010,7 +1006,7 @@ fn impact_queries_use_native_desktop_ipc() {
     });
     let ctx = session.ctx(&token, &progress);
     assert_eq!(
-        app::project_impact_query(&ctx, make_req(), || panic!("resolved runner"))
+        app::project_impact_query(&ctx, make_req())
             .unwrap_err()
             .code(),
         "OAH_PROJECT_CHANGED"

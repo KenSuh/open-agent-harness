@@ -171,7 +171,6 @@ impl Desktop {
                 project_id: self.id.clone(),
                 input: WikiIndexInput::Status,
             },
-            || panic!("status must not locate a runner"),
         )
         .unwrap();
         serde_json::to_value(reply).unwrap()

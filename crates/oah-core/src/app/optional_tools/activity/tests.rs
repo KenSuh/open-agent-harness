@@ -114,7 +114,6 @@ impl Fixture {
                 project_id: id.to_owned(),
                 input,
             },
-            || panic!("Activity resolved a runner"),
         )
         .map(|result| serde_json::to_value(result).unwrap())
     }
