@@ -70,6 +70,34 @@ def single(group, name, raw):
     emit(group, name, {group: raw}, expected)
 
 
+def version_cases(source):
+    raw = model.canonical(source)
+    tokens = {
+        "long exponent truncated to one": "1" + "0" * 70_000 + "e-700000",
+        "long exponent cancels integer": "1" + "0" * 700_000 + "e-700000",
+        "long exponent cancels fraction": "0." + "0" * 700_000 + "1e700001",
+        "long exponent with leading zeros": "10e-" + "0" * 70_000 + "1",
+        "positive exponent overflow": "1e9223372036854775808",
+        "negative exponent overflow": "1e-9223372036854775809",
+        "small cancelling negative exponent": "10e-1",
+        "small cancelling positive exponent": "0.1e1",
+        "exponent uppercase and signed": "1E+0",
+        "false version": "false",
+        "negative version": "-1",
+        "null version": "null",
+        "array version": "[1]",
+        "object version": '{"1":1}',
+        "integer version digit limit": "9" * 4301,
+    }
+    scale = 10**54
+    for edge, units in (("lower", scale - 5**54), ("upper", scale + 2 * 5**54)):
+        for offset in (-1, 0, 1):
+            whole, fraction = divmod(units + offset, scale)
+            tokens[f"{edge} rounding edge {offset:+d}"] = f"{whole}.{fraction:054d}00"
+    for name, token in tokens.items():
+        single("project", name, raw.replace(b'"version":1', b'"version":' + token.encode(), 1))
+
+
 def models():
     for group, path in (("project", PROJECT), ("pointer", POINTER), ("revision", R3), ("acceptance", A7)):
         source = BASE[path]
@@ -138,6 +166,40 @@ def models():
         for key, values in cases.items():
             for index, value in enumerate(values):
                 single(group, f"{key} {index}", json.dumps({**source, key: value}).encode())
+        surrogate_order = {
+            "project": [
+                ("uid", {"title": ""}),
+                ("uid", {"created_at": ""}),
+                ("authority", {"created_at": ""}),
+                ("authority", {"uid": "bad"}),
+                ("event", {"id": "other"}),
+                ("event", {"uid": "bad"}),
+            ],
+            "pointer": [
+                ("uid", {"id": "!"}),
+                ("uid", {"current": dict(BASE[POINTER]["current"], revision=0)}),
+            ],
+            "revision": [
+                ("uid", {"reason": ""}),
+                ("uid", {"digest": "bad"}),
+                ("event", {"at": ""}),
+            ],
+            "acceptance": [
+                ("uid", {"sequence": 0}),
+                ("event", {"at": ""}),
+            ],
+        }[group]
+        for key, other in surrogate_order:
+            label = f"surrogate {key} and bad {next(iter(other))}"
+            value = "refs/heads/\ud800" if key == "authority" else "\ud800"
+            single(group, label, json.dumps({**source, key: value, **other}).encode())
+
+    project = BASE[PROJECT]
+    version_cases(project)
+    single("project", "paired surrogate authority",
+           json.dumps(dict(project, authority="refs/heads/\ud83d\ude80")).encode())
+    single("project", "non-string uid and bad title",
+           json.dumps(dict(project, uid=None, title="")).encode())
     revision = BASE[R3]
     single("revision", "overwrite part", model.canonical(revision).replace(
         b'"parts":{', b'"parts":{"design":"bad",'))
