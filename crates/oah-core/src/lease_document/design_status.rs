@@ -1,11 +1,15 @@
 //! Read-only Design judgment for a captured, open lease (including an expired one).
 mod design_context;
 mod design_events;
+mod finish;
+#[cfg(test)]
+mod finish_tests;
 mod outputs;
 mod start;
 #[cfg(test)]
 mod tests;
 
+pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
 };
@@ -124,17 +128,20 @@ fn finished_evidence_keys(
 }
 
 fn evidence_keys(record: &Value) -> BTreeSet<String> {
-    let binding = &record["binding"];
-    std::iter::once(gate_design_key(record, binding))
-        .chain(
-            record["carried"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|decision| decision["basis"] == record["basis"])
-                .map(|decision| gate_design_key(record, &decision["from"])),
-        )
+    held_bindings(record)
+        .map(|binding| gate_design_key(record, binding))
         .collect()
+}
+
+fn held_bindings(record: &Value) -> impl Iterator<Item = &Value> {
+    std::iter::once(&record["binding"]).chain(
+        record["carried"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|decision| decision["basis"] == record["basis"])
+            .map(|decision| &decision["from"]),
+    )
 }
 
 fn gate_design_key(record: &Value, reference: &Value) -> String {
@@ -245,12 +252,28 @@ impl LeaseStatusEntry<'_, '_> {
         state: &Path,
         document: &LeaseDocumentV1<'_>,
     ) -> (&'static str, String) {
+        self.design_decision(env, common_dir, state, document, || None, |_| ())
+            .0
+    }
+
+    fn design_decision(
+        &self,
+        env: &Env,
+        common_dir: &Path,
+        state: &Path,
+        document: &LeaseDocumentV1<'_>,
+        packet_origin: impl FnOnce() -> Option<Judgment>,
+        inspect_context: impl FnOnce(&ResolvedDesign<'_>),
+    ) -> (Judgment, Option<&'static str>) {
         let history = match design_events::read(state, &self.record.task) {
             Ok(history) => history,
             Err(kind) => {
-                return unknown(format!(
-                    "whether this task follows a design is unknown: the event log cannot be read ({kind})"
-                ));
+                return (
+                    unknown(format!(
+                        "whether this task follows a design is unknown: the event log cannot be read ({kind})"
+                    )),
+                    Some("OAH_DESIGN_ORIGIN_UNKNOWN"),
+                );
             }
         };
         if !document
@@ -258,7 +281,10 @@ impl LeaseStatusEntry<'_, '_> {
             .iter()
             .any(|r| std::ptr::eq(r, self.record))
         {
-            return unknown("the lease and its captured document do not match");
+            return (
+                unknown("the lease and its captured document do not match"),
+                None,
+            );
         }
         if let DesignField::Invalid(field) = &self.record.design {
             let code = String::from_utf8_lossy(&field.code);
@@ -269,26 +295,38 @@ impl LeaseStatusEntry<'_, '_> {
                 .or_else(|| document.sha256.as_deref().map(Into::into))
                 .expect("captured document");
             let spans: Vec<_> = field.spans.iter().map(|s| (s.start, s.len())).collect();
-            return ("invalid", format!("{code} document {hash} spans {spans:?}"));
+            return (
+                ("invalid", format!("{code} document {hash} spans {spans:?}")),
+                Some("OAH_DESIGN_RECORD_INVALID"),
+            );
         }
         if let Some(problem) = history.problem {
-            return required(&problem);
+            return (required(&problem), Some("OAH_DESIGN_ORIGIN_INVALID"));
         }
         let DesignField::Valid { span } = &self.record.design else {
+            if let Some(origin) = packet_origin() {
+                return (origin, None);
+            }
             return if history.origins.is_empty() {
-                ("unbound", "no design is bound to this task".into())
+                (("unbound", "no design is bound to this task".into()), None)
             } else {
-                required(&format!(
-                    "its events record a design ({})",
-                    history.origins.join(", ")
-                ))
+                (
+                    required(&format!(
+                        "its events record a design ({})",
+                        history.origins.join(", ")
+                    )),
+                    None,
+                )
             };
         };
         if self.stale {
             return (
-                "required",
-                "the task's execution lease expired; resume it before using design authority"
-                    .into(),
+                (
+                    "required",
+                    "the task's execution lease expired; resume it before using design authority"
+                        .into(),
+                ),
+                Some("OAH_DESIGN_CHANGED"),
             );
         }
         let Some(task) = document
@@ -296,25 +334,31 @@ impl LeaseStatusEntry<'_, '_> {
             .and_then(|bytes| bytes.get(span.clone()))
             .and_then(|raw| serde_json::from_slice::<Task>(raw).ok())
         else {
-            return unknown("the design binding cannot be decoded");
+            return (unknown("the design binding cannot be decoded"), None);
         };
         let worktree = self.worktree();
         let Ok(root) = std::str::from_utf8(&worktree).map(Path::new) else {
-            return unknown("the recorded worktree cannot be verified");
+            return (unknown("the recorded worktree cannot be verified"), None);
         };
         if !root.is_absolute() || verify_lease_worktree(env, root, common_dir).is_err() {
-            return unknown("the recorded worktree cannot be verified against this repository");
+            return (
+                unknown("the recorded worktree cannot be verified against this repository"),
+                None,
+            );
         }
         if task.task_identity.task_id.as_bytes() != self.record.task.as_ref() {
-            return unknown("the design record names another task");
+            return (unknown("the design record names another task"), None);
         }
         if repo_identity(common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
-            return unknown("the design record cannot be verified against this repository");
+            return (
+                unknown("the design record cannot be verified against this repository"),
+                None,
+            );
         }
         let Ok(intent) =
             serde_json::from_str::<Option<Value>>(self.core_field("intent").unwrap_or("null"))
         else {
-            return unknown("the actual task intent cannot be checked");
+            return (unknown("the actual task intent cannot be checked"), None);
         };
         if let Some(intent) = &intent
             && !plain_path(
@@ -322,28 +366,48 @@ impl LeaseStatusEntry<'_, '_> {
                 Path::new(intent["source"].as_str().unwrap_or_default()),
             )
         {
-            return unknown("the bound intent source is not a verified worktree path");
+            return (
+                unknown("the bound intent source is not a verified worktree path"),
+                None,
+            );
         }
+        let inputs_changed = Some("OAH_DESIGN_TASK_INPUTS_CHANGED");
         match self.intent_judgment() {
             Some(("current", _)) => {}
             Some((state, reason)) => {
                 return (
-                    "stale",
-                    format!("the actual task intent is {state}: {reason}"),
+                    (
+                        "stale",
+                        format!("the actual task intent is {state}: {reason}"),
+                    ),
+                    inputs_changed,
                 );
             }
-            None => return unknown("the actual task intent cannot be checked"),
+            None => return (unknown("the actual task intent cannot be checked"), None),
         }
-        let verdict = design_context::read(env, root, state, &task);
+        let b = &task.binding;
+        let verdict = match design_context::with_context(
+            env,
+            root,
+            state,
+            &b.project,
+            &b.design,
+            |resolved, _, edited, _, _| {
+                inspect_context(resolved);
+                judge(&task, resolved, edited)
+            },
+        ) {
+            Ok(result) | Err(result) => result,
+        };
         if matches!(verdict.0, "current" | "needs-review") {
             let Some(basis) = basis(self, &task, intent) else {
-                return unknown("the execution inputs cannot be checked");
+                return (unknown("the execution inputs cannot be checked"), None);
             };
             if basis != task.basis {
-                return ("stale", "the task's intent, scope or gates are not the ones its design binding was made for".into());
+                return (("stale", "the task's intent, scope or gates are not the ones its design binding was made for".into()), inputs_changed);
             }
         }
-        verdict
+        (verdict, None)
     }
 }
 
