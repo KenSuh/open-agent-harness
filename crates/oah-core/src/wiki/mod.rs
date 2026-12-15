@@ -11,7 +11,8 @@ pub use lint::{Kind, Problem, Report};
 pub(crate) use log::parse_log;
 pub use log::{LogDate, LogEntry, parse_date};
 pub use maintain::{
-    MaintenanceCheck, MaintenanceStep, maintenance_output_paths, verify_maintenance,
+    LeaseWikiMaintenance, MaintenanceCheck, MaintenanceStep, check_lease_wiki_maintenance,
+    maintenance_output_paths, verify_maintenance,
 };
 pub use new::NoteKind;
 pub use rollover::RolloverResult;
@@ -257,7 +258,10 @@ pub struct FinishScan {
 
 impl Wiki {
     pub fn open(env: &Env) -> Result<Self, WikiError> {
-        let cwd = env.cwd();
+        Self::open_from(env, env.cwd())
+    }
+
+    fn open_from(env: &Env, cwd: &Path) -> Result<Self, WikiError> {
         let root = git_path(env, cwd, &["rev-parse", "--show-toplevel"])?.ok_or_else(|| {
             WikiError::environment(
                 "OAH_NOT_A_REPO",
@@ -319,7 +323,7 @@ impl Wiki {
 
     pub fn hygiene(&self) -> Result<String, WikiError> {
         let session = self.session()?;
-        let mut scan = session.summaries(SystemTime::now())?;
+        let mut scan = self.summaries(&session.state, SystemTime::now())?;
         scan.baseline["at"] = Json::String(stamp(SystemTime::now()));
         session.publish(BASELINE, &scan.baseline)?;
         Ok(scan.finish.hygiene)
@@ -363,6 +367,28 @@ impl Wiki {
     }
 
     fn open_session(&self, recovering: bool) -> Result<WikiSession<'_>, WikiError> {
+        let state = self.checked_state()?;
+        let lock = self.state.join(LOCK);
+        fs::create_dir_all(&state)
+            .map_err(|error| WikiError::storage(&lock, os_error(&error, &lock)))?;
+        let guard = StateLock::acquire_named(&state, OsStr::new(LOCK), self.lock_options).map_err(|error| {
+            if crate::Coded::code(&error) == "OAH_STATE_LOCK_TIMEOUT" {
+                WikiError { code: "OAH_WIKI_BUSY", message: format!("another oah wiki command held {} for {}s; nothing was changed. Wait for it to finish, then retry.", lock.display(), self.lock_options.wait.as_secs_f64()), exit: 1 }
+            } else {
+                WikiError::storage(&lock, crate::Coded::message(&error))
+            }
+        })?;
+        if !recovering {
+            self.check_wiki_ready(&state)?;
+        }
+        Ok(WikiSession {
+            wiki: self,
+            state,
+            guard,
+        })
+    }
+
+    fn checked_state(&self) -> Result<PathBuf, WikiError> {
         let requested = self.env.cwd().join(&self.state);
         let lock = self.state.join(LOCK);
         let state =
@@ -376,17 +402,12 @@ impl Wiki {
         if fs::symlink_metadata(&requested).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(WikiError::storage(&lock, "wiki state directory is a link"));
         }
-        fs::create_dir_all(&state)
-            .map_err(|error| WikiError::storage(&lock, os_error(&error, &lock)))?;
-        let guard = StateLock::acquire_named(&state, OsStr::new(LOCK), self.lock_options).map_err(|error| {
-            if crate::Coded::code(&error) == "OAH_STATE_LOCK_TIMEOUT" {
-                WikiError { code: "OAH_WIKI_BUSY", message: format!("another oah wiki command held {} for {}s; nothing was changed. Wait for it to finish, then retry.", lock.display(), self.lock_options.wait.as_secs_f64()), exit: 1 }
-            } else {
-                WikiError::storage(&lock, crate::Coded::message(&error))
-            }
-        })?;
+        Ok(state)
+    }
+
+    fn check_wiki_ready(&self, state: &Path) -> Result<(), WikiError> {
         let journal = self.state.join(JOURNAL);
-        if !recovering && let Some(bytes) = read_state(&state.join(JOURNAL), &journal)? {
+        if let Some(bytes) = read_state(&state.join(JOURNAL), &journal)? {
             let data = serde_json::from_slice::<Json>(&bytes).ok();
             let reason = match data.as_ref().and_then(Json::as_object) {
                 Some(data) => {
@@ -407,7 +428,7 @@ impl Wiki {
                 ),
             ));
         }
-        if !recovering && !self.dir.is_dir() {
+        if !self.dir.is_dir() {
             return Err(WikiError::environment(
                 "OAH_WIKI_MISSING",
                 format!(
@@ -416,11 +437,7 @@ impl Wiki {
                 ),
             ));
         }
-        Ok(WikiSession {
-            wiki: self,
-            state,
-            guard,
-        })
+        Ok(())
     }
 }
 
@@ -443,13 +460,15 @@ impl WikiSession<'_> {
     }
 
     pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
-        self.require_task_pages()?;
-        Ok(self.summaries(now)?.finish)
+        self.wiki.require_task_pages()?;
+        Ok(self.wiki.summaries(&self.state, now)?.finish)
     }
+}
 
+impl Wiki {
     fn require_task_pages(&self) -> Result<(), WikiError> {
         for name in ["log.md", "index.md"] {
-            let path = self.wiki.dir.join(name);
+            let path = self.dir.join(name);
             if !path.is_file() {
                 return Err(WikiError::environment(
                     "OAH_WIKI_MISSING",
@@ -463,14 +482,14 @@ impl WikiSession<'_> {
         Ok(())
     }
 
-    fn summaries(&self, now: SystemTime) -> Result<Summaries, WikiError> {
-        let normal = lint::scan(self.wiki, epoch_seconds(now))?;
+    fn summaries(&self, state: &Path, now: SystemTime) -> Result<Summaries, WikiError> {
+        let normal = lint::scan(self, epoch_seconds(now))?;
         let lint = normal.summary();
         let mut counts = normal.counts();
-        let index = lint::scan_index(self.wiki, normal)?;
+        let index = lint::scan_index(self, normal)?;
         counts.add_index(&index.counts());
-        let config = json!(&self.wiki.settings);
-        let previous = read_state(&self.state.join(BASELINE), &self.wiki.state.join(BASELINE))
+        let config = json!(&self.settings);
+        let previous = read_state(&state.join(BASELINE), &self.state.join(BASELINE))
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok());
@@ -497,7 +516,9 @@ impl WikiSession<'_> {
             baseline: json!({ "version": 1, "config": config, "counts": counts }),
         })
     }
+}
 
+impl WikiSession<'_> {
     fn publish(&self, name: &str, value: &Json) -> Result<(), WikiError> {
         let path = self.state.join(name);
         let display = self.wiki.state.join(name);

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, TryLockError};
+use std::io;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -9,9 +11,14 @@ use super::log::{archive_digits, parse_log, utf8_reason, validate_title};
 use super::markdown::{FenceTracker, strip_eol};
 use super::recovery::JsonLine;
 use super::rollover::{FileSnapshot, archives, publish_new, read_bytes, sha};
-use super::{LogDate, Wiki, WikiError, WikiSession, fsx, fsx_error, stamp};
+use super::{
+    LOCK, LintConfig, LogDate, Wiki, WikiError, WikiSession, fsx, fsx_error, resolve_dir, stamp,
+};
+use crate::Coded;
+use crate::intent::read::read_only_env;
 use crate::intent::{python_repr, python_space, valid_id};
-use crate::paths::Env;
+use crate::lease_document::{lease_path_existed_at_start, resolve_with_missing};
+use crate::paths::{Env, canonical_folder};
 
 const RECORDS: &str = "maintenance.jsonl";
 const LOG: &str = "log.md";
@@ -101,9 +108,18 @@ pub fn verify_maintenance(
     task: &str,
     now: Option<SystemTime>,
 ) -> Result<MaintenanceCheck, WikiError> {
+    verify_maintenance_at(env, env.cwd(), task, now)
+}
+
+fn verify_maintenance_at(
+    env: &Env,
+    worktree: &Path,
+    task: &str,
+    now: Option<SystemTime>,
+) -> Result<MaintenanceCheck, WikiError> {
     check_task(task)?;
     Ok(
-        match Wiki::open(env).and_then(|wiki| wiki.verify_task(task, now)) {
+        match Wiki::open_from(env, worktree).and_then(|wiki| wiki.verify_task(task, now)) {
             Ok(check) => check,
             Err(error) => MaintenanceCheck {
                 ok: false,
@@ -116,6 +132,90 @@ pub fn verify_maintenance(
             },
         },
     )
+}
+
+#[derive(Debug, Default)]
+pub struct LeaseWikiMaintenance {
+    pub exempt: BTreeSet<String>,
+    pub report: Option<Json>,
+}
+
+/// Check exemptions and prepare the finish event's `wiki_maintenance` field. The caller supplies
+/// the lease's recorded Git worktree and starting HEAD, independent of its own checkout.
+pub fn check_lease_wiki_maintenance(
+    env: &Env,
+    recorded_worktree: &Path,
+    task: &str,
+    head_at_start: Option<&str>,
+    allow_missing: bool,
+) -> Result<LeaseWikiMaintenance, WikiError> {
+    let root = env.cwd().join(recorded_worktree);
+    let settings = LintConfig::load(&root)?;
+    let root = resolve_with_missing(&root).map_err(|error| WikiError::storage(&root, error))?;
+    let (dir, _) = resolve_dir(&root, &settings.dir)?;
+    if !dir.is_dir() {
+        return Ok(LeaseWikiMaintenance::default());
+    }
+
+    let env = read_only_env(env);
+    let check = verify_maintenance_at(&env, &root, task, None)?;
+    let missing = |problems: Vec<String>, advice: &str| {
+        if allow_missing {
+            return Ok(LeaseWikiMaintenance {
+                exempt: BTreeSet::new(),
+                report: Some(json!({"task": task, "override": true, "problems": problems})),
+            });
+        }
+        let problem = if problems.is_empty() {
+            "wiki maintenance was not run for this task".into()
+        } else {
+            problems.join("; ")
+        };
+        Err(WikiError::refused(
+            "OAH_WIKI_MAINTENANCE_MISSING",
+            format!(
+                "{problem}. Run oah wiki maintain --task {task} {advice} --allow-missing-wiki-maintenance (recorded)"
+            ),
+        ))
+    };
+    if !check.ok {
+        return missing(
+            check.problems,
+            "before you commit, run the gates and ask for review; or pass",
+        );
+    }
+    let Some(outputs) = check.outputs() else {
+        return missing(
+            vec![format!(
+                "the wiki maintenance record for {task} has no readable outputs"
+            )],
+            "again before you commit, or pass",
+        );
+    };
+    let fixed = maintenance_output_paths(&check.wiki_dir, [], []);
+    let mut exempt = BTreeSet::new();
+    let mut reported = Vec::new();
+    for (path, digest) in outputs {
+        let name = path.rsplit('/').next().unwrap();
+        if !maintenance_output_paths(&check.wiki_dir, [name], []).contains(path) {
+            continue;
+        }
+        if !matches!(read_bytes(&root.join(path)), Ok(Some(bytes)) if sha(&bytes) == digest) {
+            continue;
+        }
+        if !fixed.contains(path)
+            && lease_path_existed_at_start(&env, &root, head_at_start, path)
+                .map_err(|error| WikiError::environment(error.code(), error.message()))?
+        {
+            continue;
+        }
+        exempt.insert(path.to_owned());
+        reported.push([path, digest]);
+    }
+    Ok(LeaseWikiMaintenance {
+        exempt,
+        report: Some(json!({"task": task, "exempt": reported})),
+    })
 }
 
 impl Wiki {
@@ -138,7 +238,7 @@ impl Wiki {
                 .unwrap_or(&default_title),
         )?;
         let session = self.session()?;
-        session.require_task_pages()?;
+        self.require_task_pages()?;
         let index_line = steps
             .contains(&Index)
             .then(|| index_line(task, title, self.settings.index_line_limit))
@@ -189,14 +289,68 @@ impl Wiki {
         now: Option<SystemTime>,
     ) -> Result<MaintenanceCheck, WikiError> {
         check_task(task)?;
-        let session = self.session()?;
-        session.require_task_pages()?;
-        session.verify_folder(&self.dir)?;
-        let task_pages = session.task_pages(task)?;
+        let state = self.checked_state()?;
+        if let Some(_guard) = self.maintenance_read_lock(&state)? {
+            return self.verify_task_contents(&state, task, now);
+        }
+        let check = self.verify_task_contents(&state, task, now);
+        match self.maintenance_read_lock(&state)? {
+            Some(_guard) => self.verify_task_contents(&state, task, now),
+            None => check,
+        }
+    }
+
+    fn maintenance_read_lock(&self, state: &Path) -> Result<Option<File>, WikiError> {
+        let display = self.state.join(LOCK);
+        let lock = match fsx::open_regular(&state.join(LOCK)) {
+            Ok((lock, _)) => lock,
+            Err(fsx::RegularOpenError::Inspect(error) | fsx::RegularOpenError::Open(error))
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(None);
+            }
+            Err(fsx::RegularOpenError::Inspect(error) | fsx::RegularOpenError::Open(error)) => {
+                return Err(WikiError::storage(&display, error));
+            }
+        };
+        let start = Instant::now();
+        loop {
+            match lock.try_lock_shared() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(TryLockError::Error(error)) => return Err(WikiError::storage(&display, error)),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let remaining = self.lock_options.wait.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(WikiError::refused(
+                    "OAH_WIKI_BUSY",
+                    format!(
+                        "another oah wiki command held {} for {}s; nothing was changed. Wait for it to finish, then retry.",
+                        display.display(),
+                        self.lock_options.wait.as_secs_f64()
+                    ),
+                ));
+            }
+            std::thread::sleep(self.lock_options.poll.min(remaining));
+        }
+    }
+
+    fn verify_task_contents(
+        &self,
+        state: &Path,
+        task: &str,
+        now: Option<SystemTime>,
+    ) -> Result<MaintenanceCheck, WikiError> {
+        self.check_wiki_ready(state)?;
+        self.require_task_pages()?;
+        if canonical_folder(&self.dir).ok().as_ref() != Some(&self.dir) {
+            return Err(WikiError::storage(&self.dir, "wiki directory changed"));
+        }
+        let task_pages = self.task_pages(task)?;
         let hint = format!("run `oah wiki maintain --task {task}`");
         let index = required_bytes(&self.dir.join(INDEX))?;
         let worktree = self.root.to_string_lossy();
-        let (history, _) = session.maintenance_history()?;
+        let (history, _) = self.maintenance_history(state)?;
         let record = history.into_iter().rfind(|row| {
             row.get("task").and_then(Json::as_str) == Some(task)
                 && row.get("worktree").and_then(Json::as_str) == Some(worktree.as_ref())
@@ -236,8 +390,8 @@ impl Wiki {
         } else {
             problems.push(format!("OAH_WIKI_MAINTENANCE_STALE: the maintenance record for task {task} has malformed outputs; {hint} again"));
         }
-        let scan = session
-            .summaries(now.unwrap_or_else(SystemTime::now))?
+        let scan = self
+            .summaries(state, now.unwrap_or_else(SystemTime::now))?
             .finish;
         check.lint = Some(scan.lint);
         check.hygiene = Some(scan.hygiene);
@@ -245,12 +399,9 @@ impl Wiki {
         check.problems = problems;
         Ok(check)
     }
-}
 
-impl WikiSession<'_> {
     fn task_pages(&self, task: &str) -> Result<Vec<String>, WikiError> {
-        let folder = &self.wiki.dir;
-        self.verify_folder(folder)?;
+        let folder = &self.dir;
         let older: BTreeMap<_, _> = archives(folder)?.into_values().collect();
         let log = required_bytes(&folder.join(LOG))?;
         let marker = marker(task);
@@ -273,63 +424,13 @@ impl WikiSession<'_> {
         Ok(found)
     }
 
-    fn update_task_index(&self, task: &str, line: &str) -> Result<&'static str, WikiError> {
-        let path = self.wiki.dir.join(INDEX);
-        let before = FileSnapshot::read(&path)?.ok_or_else(|| missing_page(&path))?;
-        if index_lines(&before.data, task) != 0 {
-            return Ok("present");
-        }
-        let updated = add_to_index(&before.data, "Tasks:", line)?;
-        self.verify_folder(&self.wiki.dir)?;
-        fsx::write_atomic_preserving_access(&path, updated.as_bytes(), (&before.data, before.file))
-            .map_err(|error| fsx_error(&path, &error))?;
-        Ok("added")
-    }
-
-    fn record_task(&self, task: &str, archive: Option<&str>, steps: Json) -> Result<(), WikiError> {
-        let pages = self.task_pages(task)?;
-        let mut outputs = BTreeMap::new();
-        for rel in maintenance_output_paths(
-            self.wiki.relative_dir(),
-            archive,
-            pages.iter().map(String::as_str),
-        ) {
-            let name = rel.rsplit('/').next().unwrap();
-            let digest = sha(&required_bytes(&self.wiki.dir.join(name))?);
-            outputs.insert(rel, digest);
-        }
-        let record = json!({"at": stamp(SystemTime::now()), "outputs": outputs, "steps": steps,
-            "task": task, "version": 1, "worktree": self.wiki.root.to_string_lossy()});
-        let (_, before) = self.maintenance_history()?;
-        let path = self.state.join(RECORDS);
-        let display = self.wiki.state.join(RECORDS);
-        let mut bytes = before
-            .as_ref()
-            .map(|snapshot| snapshot.data.clone())
-            .unwrap_or_default();
-        record
-            .serialize(&mut serde_json::Serializer::with_formatter(
-                &mut bytes, JsonLine,
-            ))
-            .expect("maintenance records are JSON-serializable");
-        bytes.push(b'\n');
-        self.verify_folder(&self.state)?;
-        if let Some(before) = before {
-            fsx::write_atomic_preserving_access(&path, &bytes, (&before.data, before.file))
-                .map_err(|error| fsx_error(&display, &error))?;
-        } else if !publish_new(&path, &bytes)? {
-            return Err(WikiError::storage(
-                &display,
-                "maintenance history appeared during publication",
-            ));
-        }
-        Ok(())
-    }
-
-    fn maintenance_history(&self) -> Result<(Vec<Json>, Option<FileSnapshot>), WikiError> {
-        let path = self.state.join(RECORDS);
+    fn maintenance_history(
+        &self,
+        state: &Path,
+    ) -> Result<(Vec<Json>, Option<FileSnapshot>), WikiError> {
+        let path = state.join(RECORDS);
         let snapshot = FileSnapshot::read(&path)?;
-        let display = self.wiki.state.join(RECORDS);
+        let display = self.state.join(RECORDS);
         let bytes = snapshot
             .as_ref()
             .map(|snapshot| snapshot.data.as_slice())
@@ -364,6 +465,66 @@ impl WikiSession<'_> {
             }
         }
         Ok((records, snapshot))
+    }
+}
+
+impl WikiSession<'_> {
+    fn task_pages(&self, task: &str) -> Result<Vec<String>, WikiError> {
+        self.verify_folder(&self.wiki.dir)?;
+        self.wiki.task_pages(task)
+    }
+
+    fn update_task_index(&self, task: &str, line: &str) -> Result<&'static str, WikiError> {
+        let path = self.wiki.dir.join(INDEX);
+        let before = FileSnapshot::read(&path)?.ok_or_else(|| missing_page(&path))?;
+        if index_lines(&before.data, task) != 0 {
+            return Ok("present");
+        }
+        let updated = add_to_index(&before.data, "Tasks:", line)?;
+        self.verify_folder(&self.wiki.dir)?;
+        fsx::write_atomic_preserving_access(&path, updated.as_bytes(), (&before.data, before.file))
+            .map_err(|error| fsx_error(&path, &error))?;
+        Ok("added")
+    }
+
+    fn record_task(&self, task: &str, archive: Option<&str>, steps: Json) -> Result<(), WikiError> {
+        let pages = self.task_pages(task)?;
+        let mut outputs = BTreeMap::new();
+        for rel in maintenance_output_paths(
+            self.wiki.relative_dir(),
+            archive,
+            pages.iter().map(String::as_str),
+        ) {
+            let name = rel.rsplit('/').next().unwrap();
+            let digest = sha(&required_bytes(&self.wiki.dir.join(name))?);
+            outputs.insert(rel, digest);
+        }
+        let record = json!({"at": stamp(SystemTime::now()), "outputs": outputs, "steps": steps,
+            "task": task, "version": 1, "worktree": self.wiki.root.to_string_lossy()});
+        let (_, before) = self.wiki.maintenance_history(&self.state)?;
+        let path = self.state.join(RECORDS);
+        let display = self.wiki.state.join(RECORDS);
+        let mut bytes = before
+            .as_ref()
+            .map(|snapshot| snapshot.data.clone())
+            .unwrap_or_default();
+        record
+            .serialize(&mut serde_json::Serializer::with_formatter(
+                &mut bytes, JsonLine,
+            ))
+            .expect("maintenance records are JSON-serializable");
+        bytes.push(b'\n');
+        self.verify_folder(&self.state)?;
+        if let Some(before) = before {
+            fsx::write_atomic_preserving_access(&path, &bytes, (&before.data, before.file))
+                .map_err(|error| fsx_error(&display, &error))?;
+        } else if !publish_new(&path, &bytes)? {
+            return Err(WikiError::storage(
+                &display,
+                "maintenance history appeared during publication",
+            ));
+        }
+        Ok(())
     }
 }
 
