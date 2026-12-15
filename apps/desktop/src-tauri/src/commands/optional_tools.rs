@@ -18,7 +18,7 @@ pub async fn project_activity(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::project_activity(ctx, req, bundled::project_tools_source()))
+        shell.call(|ctx| app::project_activity(ctx, req, bundled::project_tools_source))
     })
     .await
     .map_err(|_| ErrorDto {

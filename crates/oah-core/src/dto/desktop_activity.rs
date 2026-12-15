@@ -60,7 +60,7 @@ pub enum ActivityImpactState {
     Unavailable,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivitySession {
     pub id: String,
@@ -76,7 +76,7 @@ pub struct ActivitySession {
     pub overlaps: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ActivitySessionState {
     Active,

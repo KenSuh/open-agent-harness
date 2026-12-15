@@ -20,6 +20,8 @@ pub use log::{LeaseLogError, append_lease_note};
 pub use mutation::LeaseWriteError;
 pub use release::release_lease;
 pub use renew::{LeaseRenewal, RenewedLease, renew_lease};
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use snapshot::with_desktop_lease_entries;
 #[doc(hidden)]
 pub use snapshot::with_lease_status_entries;
 pub use snapshot::{

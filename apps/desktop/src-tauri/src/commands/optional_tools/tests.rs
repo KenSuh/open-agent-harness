@@ -15,6 +15,7 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{WebviewWindow, WebviewWindowBuilder};
 
+mod activity_ipc;
 mod build;
 mod probe;
 mod search;
