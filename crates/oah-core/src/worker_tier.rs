@@ -1,7 +1,8 @@
-use oah_core::Coded;
-use std::{ascii, fmt};
+use oah_core::{Coded, intent::python_repr};
+use serde::Serialize;
+use std::fmt;
 
-const KIND_SCORES: &[(&str, u8)] = &[
+pub const KIND_SCORES: &[(&str, u8)] = &[
     ("quick", 1),
     ("docs", 1),
     ("research", 1),
@@ -16,17 +17,18 @@ const KIND_SCORES: &[(&str, u8)] = &[
     ("high-risk-review", 3),
     ("design", 3),
 ];
-const INTENSITY_SCORES: &[(&str, u8)] = &[("low", 0), ("medium", 1), ("high", 2), ("max", 3)];
-const REASONING_SCORES: &[(&str, u8)] = &[
+pub const INTENSITY_SCORES: &[(&str, u8)] = &[("low", 0), ("medium", 1), ("high", 2), ("max", 3)];
+pub const REASONING_SCORES: &[(&str, u8)] = &[
     ("low", 0),
     ("medium", 1),
     ("high", 2),
     ("xhigh", 3),
     ("max", 4),
 ];
-const RISK_SCORES: &[(&str, u8)] = &[("low", 0), ("normal", 0), ("high", 2), ("critical", 4)];
+pub const RISK_SCORES: &[(&str, u8)] = &[("low", 0), ("normal", 0), ("high", 2), ("critical", 4)];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tier {
     Low,
     Medium,
@@ -45,7 +47,7 @@ impl Tier {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct Axes<'a> {
     pub kind: &'a str,
     pub intensity: &'a str,
@@ -77,7 +79,7 @@ impl Coded for InvalidAxis {
         format!(
             "{} {} is not a known value; use one of: {}",
             self.flag,
-            argument_label(&self.value),
+            python_repr(&self.value),
             self.choices.join(", ")
         )
     }
@@ -90,33 +92,6 @@ impl fmt::Display for InvalidAxis {
 }
 
 impl std::error::Error for InvalidAxis {}
-
-fn argument_label(value: &str) -> String {
-    // shortcut: ASCII repr parity, match Python's Unicode profile before public recommend uses this error.
-    if !value.is_ascii() {
-        return format!("{value:?}");
-    }
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut label = String::from(quote);
-    for byte in value.bytes() {
-        let character = char::from(byte);
-        match character {
-            '\'' | '"' => {
-                if character == quote {
-                    label.push('\\');
-                }
-                label.push(character);
-            }
-            _ => label.extend(ascii::escape_default(byte).map(char::from)),
-        }
-    }
-    label.push(quote);
-    label
-}
 
 fn axis_score(
     flag: &'static str,

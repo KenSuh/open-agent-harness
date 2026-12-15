@@ -50,6 +50,7 @@ pub mod rules;
 pub mod scope;
 pub mod skills;
 pub mod tasks;
+pub mod worker_tier;
 pub mod workflow;
 
 pub use error::{Coded, Error, ErrorDto, hint_for};
