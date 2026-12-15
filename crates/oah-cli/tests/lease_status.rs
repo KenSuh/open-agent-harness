@@ -176,8 +176,10 @@ fn compare_pinned_status_projection() {
             )
             .unwrap_or_else(|| panic!("{name}: unsupported fixture"));
             assert_eq!(result.code, expected.code, "{name} json={as_json} exit");
+            let mut stdout = Vec::new();
+            result.write_stdout(&mut stdout).unwrap();
             assert_eq!(
-                result.stdout.as_bytes(),
+                stdout,
                 expected.stdout.as_bytes(),
                 "{name} json={as_json} stdout"
             );

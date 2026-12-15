@@ -1,19 +1,23 @@
 //! Staleness projection for the read-only status path.
 
 use std::borrow::Cow;
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::status_render::{push_text, render_json, status_line};
+use super::status_render::{StatusJson, push_text, status_line};
 use super::{
     DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, LeaseStatusSnapshotError, json,
     lease_expired, with_lease_status_entries,
 };
 use crate::intent::{Binding, explain_binding};
 use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug)]
 pub struct LeaseStatusEntry<'document, 'raw> {
@@ -206,22 +210,40 @@ fn raw_value(raw: &str) -> &RawValue {
 #[derive(Debug)]
 pub struct LeaseStatusOutput {
     pub code: u8,
-    pub stdout: String,
+    stdout: StatusStdout,
     pub stderr: String,
+}
+
+#[derive(Debug)]
+enum StatusStdout {
+    Text(String),
+    Json(StatusJson),
 }
 
 impl LeaseStatusOutput {
     fn unavailable(message: String) -> Self {
         Self {
             code: 69,
-            stdout: String::new(),
+            stdout: StatusStdout::Text(String::new()),
             stderr: status_line(message, cfg!(windows)),
         }
+    }
+
+    /// Write the prepared stdout bytes, including platform line endings, then flush the writer.
+    ///
+    /// # Errors
+    /// Returns the I/O error if writing or flushing fails. The writer may have received a prefix.
+    pub fn write_stdout(&self, out: &mut impl Write) -> io::Result<()> {
+        match &self.stdout {
+            StatusStdout::Text(text) => out.write_all(text.as_bytes())?,
+            StatusStdout::Json(json) => json.write(out, cfg!(windows))?,
+        }
+        out.flush()
     }
 }
 
 /// Private read-only adapter. Design judgments belong to the caller. None means a
-/// timestamp, binding or expanded JSON output is outside the native profile.
+/// timestamp, binding or projected JSON value is outside the native profile.
 #[doc(hidden)]
 pub fn lease_status_call<T: AsRef<[u8]>>(
     env: &Env,
@@ -259,14 +281,15 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
                     entry.json((intent, reason), (state, why))
                 })
                 .collect();
-            render_json(leases, cfg!(windows))
-        } else if entries.is_empty() {
-            Some(empty_lease_status_text())
+            StatusJson::prepare(leases).map(StatusStdout::Json)
         } else {
-            Some(
+            let text = if entries.is_empty() {
+                empty_lease_status_text()
+            } else {
                 rows.map(|((entry, (intent, _)), (state, _))| entry.text(intent, state))
-                    .collect(),
-            )
+                    .collect()
+            };
+            Some(StatusStdout::Text(text))
         }
     });
     match result {
