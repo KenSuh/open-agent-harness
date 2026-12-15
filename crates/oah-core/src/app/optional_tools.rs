@@ -126,14 +126,18 @@ pub fn wiki_index_key(
 pub fn project_wiki_index(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<WikiIndexInput>,
-    runner: PathBuf,
+    runner: impl FnOnce() -> PathBuf,
 ) -> Result<WikiIndexReply, Error> {
     ctx.cancel.check()?;
+    #[cfg(any(target_os = "macos", windows))]
+    if matches!(request.input, WikiIndexInput::Status) {
+        return wiki_index_status(ctx, &request.project_id);
+    }
     let folder = root(ctx, &request.project_id)?;
     let binding = ToolsBinding::new(request.project_id.clone(), folder.clone());
     let plan = plan_tools_save(&binding, &[])?;
     let machine = UserSettings::read(&crate::paths::settings_file(ctx.env)?)?;
-    let runner = ProjectTools::new(runner);
+    let runner = ProjectTools::new(runner());
     let result = runner.wiki_index(
         ctx,
         &folder,
@@ -145,6 +149,54 @@ pub fn project_wiki_index(
         project_id: request.project_id,
         action: request.input.action(),
         result,
+    })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn wiki_index_status(ctx: &Ctx<'_>, project_id: &str) -> Result<WikiIndexReply, Error> {
+    use crate::project_tools::wiki_index_status;
+    use crate::tasks::Progress;
+
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let pin = held.pin?;
+    let check = || -> Result<(), Error> {
+        ctx.cancel.check()?;
+        if !ctx.session.holds_selection(held.selection, project_id) {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        pin.verify_selection()?;
+        Ok(())
+    };
+    let progress = |done| {
+        ctx.progress.progress(Progress {
+            phase: "wiki-index",
+            done,
+            total: Some(2),
+        })
+    };
+    progress(0);
+    check()?;
+    let binding = ToolsBinding::new(project_id, held.root.clone());
+    let plan = plan_tools_save(&binding, &[])?;
+    let machine = UserSettings::read(&crate::paths::settings_file(ctx.env)?)?;
+    progress(1);
+    check()?;
+    let result = wiki_index_status::read(
+        ctx,
+        project_id,
+        &held.root,
+        plan.tools(),
+        &machine.values().wiki_index,
+    );
+    progress(2);
+    check()?;
+    Ok(WikiIndexReply {
+        project_id: project_id.to_owned(),
+        action: "status",
+        result: result?,
     })
 }
 

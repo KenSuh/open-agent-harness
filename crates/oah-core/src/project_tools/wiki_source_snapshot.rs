@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use super::wiki_source_rules::{
 
 mod exclusions;
 mod git;
+#[cfg(test)]
 mod tests;
 
 use exclusions::Exclusions;
@@ -81,11 +83,15 @@ pub(crate) struct Entry {
 
 #[derive(Debug)]
 pub(crate) struct Snapshot {
+    #[cfg(test)]
     pub(crate) worktree: PathBuf,
+    #[cfg(test)]
     pub(crate) head: String,
     pub(crate) commit: String,
+    #[cfg(test)]
     pub(crate) tree: String,
     pub(crate) wiki_dir: String,
+    #[cfg(test)]
     pub(crate) object_format: &'static str,
     pub(crate) entries: Vec<Entry>,
     pub(crate) digest: String,
@@ -128,6 +134,7 @@ pub(crate) fn read(
     let git = Git::open(ctx.env, &root, &common_dir, ctx.cancel, deadline)?;
     let result = snapshot(
         &git,
+        #[cfg(test)]
         root.clone(),
         selection,
         commit,
@@ -145,7 +152,7 @@ pub(crate) fn read(
 
 fn snapshot(
     git: &Git<'_>,
-    worktree: PathBuf,
+    #[cfg(test)] worktree: PathBuf,
     selection: &Selection,
     requested: Option<&str>,
     limits: Limits,
@@ -157,13 +164,17 @@ fn snapshot(
     let tree = git.tree(&commit)?;
     let prefix = format!("{}/", selection.wiki_dir);
     let bytes = git.list(&tree, &prefix, TREE_LIMIT)?;
-    let object_format = git_format(&commit).ok_or(Error::GitOutput)?;
+    let _object_format = git_format(&commit).ok_or(Error::GitOutput)?;
     let mut snapshot = Snapshot {
+        #[cfg(test)]
         worktree,
+        #[cfg(test)]
         head,
+        #[cfg(test)]
         tree,
         wiki_dir: selection.wiki_dir.clone(),
-        object_format,
+        #[cfg(test)]
+        object_format: _object_format,
         entries: Vec::new(),
         digest: String::new(),
         total_bytes: 0,

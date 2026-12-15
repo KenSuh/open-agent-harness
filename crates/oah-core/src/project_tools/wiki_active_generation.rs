@@ -104,14 +104,7 @@ fn view(record: &Record, keys: &[&str]) -> Record {
     keys.iter()
         .map(|&key| {
             let value = if key == "exclude" {
-                let strings = record
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|item| item.is_string())
-                    .cloned()
-                    .collect();
+                let strings = stored_exclude(record).map(Value::from).collect();
                 Value::Array(strings)
             } else {
                 record.get(key).cloned().unwrap_or(Value::Null)
@@ -119,4 +112,13 @@ fn view(record: &Record, keys: &[&str]) -> Record {
             (key.to_owned(), value)
         })
         .collect()
+}
+
+pub(super) fn stored_exclude(record: &Record) -> impl Iterator<Item = &str> {
+    record
+        .get("exclude")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }

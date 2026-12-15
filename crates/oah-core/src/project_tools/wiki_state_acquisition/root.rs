@@ -10,7 +10,9 @@ use crate::paths::{self, ProjectKind};
 
 use super::wiki_active_generation::select_records;
 pub use super::wiki_state_acquisition::{Error, Generation, State};
-use super::wiki_state_acquisition::{RECORD_LIMIT, acquire_from_owned_state};
+use super::wiki_state_acquisition::{
+    RECORD_LIMIT, acquire_for_status, acquire_from_owned_state, decode_for_status,
+};
 use super::wiki_state_decode::decode_state_record;
 
 type Record = serde_json::Map<String, serde_json::Value>;
@@ -38,6 +40,29 @@ impl State {
 /// Read through the original project pin and a newly authenticated state handle.
 /// The request ID is only a selection guard. It is never used as a path component.
 pub fn read(session: &Session, project_id: &str) -> Result<State, Error> {
+    read_selected(session, project_id, false)
+}
+
+impl State {
+    pub(super) fn status_records(
+        &self,
+    ) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), Error> {
+        let decode = |record: &Option<Vec<u8>>| {
+            record
+                .as_deref()
+                .map(decode_for_status)
+                .transpose()
+                .map(Option::flatten)
+        };
+        Ok((decode(&self.current)?, decode(&self.pending)?))
+    }
+}
+
+pub(super) fn read_for_status(session: &Session, project_id: &str) -> Result<State, Error> {
+    read_selected(session, project_id, true)
+}
+
+fn read_selected(session: &Session, project_id: &str, describe: bool) -> Result<State, Error> {
     let held = session.project_pin().ok_or(Error::Refused)?;
     if held.project_id != project_id {
         return Err(Error::Changed);
@@ -78,8 +103,14 @@ pub fn read(session: &Session, project_id: &str) -> Result<State, Error> {
     if !root.is_absolute() || root.components().any(|c| c == Component::ParentDir) {
         return Err(Error::Refused);
     }
-    let result = open_state(&root)
-        .and_then(|state| acquire_from_owned_state(&state, &selected_id)?.handoff());
+    let result = open_state(&root).and_then(|state| {
+        let acquire = if describe {
+            acquire_for_status
+        } else {
+            acquire_from_owned_state
+        };
+        acquire(&state, &selected_id)?.handoff()
+    });
     check_selection()?;
     result
 }

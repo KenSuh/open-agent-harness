@@ -757,7 +757,7 @@ fn tool_env(env: &Env, root: &Path, with_path: bool) -> Vec<(OsString, OsString)
 
 /// `path` with only its absolute entries outside the project, in their order; `None` when none is left. The tool
 /// looks for `git` there and checks again what it finds.
-fn path_outside(path: &OsStr, root: &Path) -> Option<OsString> {
+pub(super) fn path_outside(path: &OsStr, root: &Path) -> Option<OsString> {
     let real_root = fs::canonicalize(root).ok();
     let inside = |entry: &Path| {
         entry.starts_with(root)
