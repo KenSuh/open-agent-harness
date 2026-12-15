@@ -1,5 +1,6 @@
 //! Bounded, byte-preserving reads of version-1 lease documents.
 
+mod design_status;
 mod journal;
 mod json;
 mod snapshot;

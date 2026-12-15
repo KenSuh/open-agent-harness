@@ -222,11 +222,11 @@ fn design_revision(text: &str) -> bool {
         .is_ok_and(|revision| (1..=999_999_999).contains(&revision))
 }
 
-fn task_id(text: &[u8]) -> bool {
+pub(super) fn task_id(text: &[u8]) -> bool {
     text.first().is_some_and(u8::is_ascii_alphanumeric) && named(text, 64)
 }
 
-fn named(text: &[u8], limit: usize) -> bool {
+pub(super) fn named(text: &[u8], limit: usize) -> bool {
     !text.is_empty()
         && text.len() <= limit
         && text
@@ -234,7 +234,7 @@ fn named(text: &[u8], limit: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn design_id(text: &[u8]) -> bool {
+pub(super) fn design_id(text: &[u8]) -> bool {
     text.len() <= 40
         && text.split(|byte| *byte == b'-').all(|part| {
             !part.is_empty()
@@ -253,7 +253,7 @@ fn design_id(text: &[u8]) -> bool {
         )
 }
 
-fn reason(bytes: &[u8]) -> bool {
+pub(super) fn reason(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -264,7 +264,7 @@ fn reason(bytes: &[u8]) -> bool {
         && !trimmed.bytes().any(|byte| matches!(byte, 0..=0x1f | 0x7f))
 }
 
-fn decision_time(time: &[u8]) -> bool {
+pub(super) fn decision_time(time: &[u8]) -> bool {
     let time = time.strip_suffix(b"Z").unwrap_or(time);
     if let [a, b, c, d, b'-', e, f, b'-', g, h, b'T', rest @ ..] = time {
         [a, b, c, d, e, f, g, h].into_iter().all(u8::is_ascii_digit)
@@ -277,12 +277,12 @@ fn decision_time(time: &[u8]) -> bool {
     }
 }
 
-fn digest(text: &[u8]) -> bool {
+pub(super) fn digest(text: &[u8]) -> bool {
     text.strip_prefix(b"sha256:")
         .is_some_and(|hex| lower_hex(hex, 64))
 }
 
-fn lower_hex(text: &[u8], width: usize) -> bool {
+pub(super) fn lower_hex(text: &[u8], width: usize) -> bool {
     text.len() == width
         && text
             .iter()
