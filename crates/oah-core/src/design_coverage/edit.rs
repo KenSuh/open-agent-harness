@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use num_bigint::BigUint;
@@ -78,7 +78,8 @@ pub struct CoverageEditV1(Value);
 
 impl CoverageEditV1 {
     pub fn from_file(path: &Path) -> Result<Self, CoverageError> {
-        let raw = read_source(path).map_err(|error| invalid(error.to_string()))?;
+        let native_path: PathBuf = path.components().collect();
+        let raw = read_source(&native_path).map_err(|error| invalid(error.to_string()))?;
         Self::parse_input(&raw)
     }
 
