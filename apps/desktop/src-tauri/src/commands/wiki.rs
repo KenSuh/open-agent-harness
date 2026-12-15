@@ -79,10 +79,7 @@ pub async fn project_wiki_import(
     shell: State<'_, Shell>,
 ) -> Result<WikiImportDto, ErrorDto> {
     let applying = matches!(&req.input, WikiImportReq::Apply { approved: true, .. });
-    let result = read(shell, move |ctx| {
-        app::project_wiki_import_with_runner(ctx, req, crate::bundled::project_tools_source())
-    })
-    .await;
+    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await;
     if applying
         && match &result {
             Ok(dto) => matches!(dto.reply, WikiImportReply::Apply { changed: true, .. }),
@@ -118,7 +115,7 @@ pub fn start_project_wiki_import(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 let state = app::run_task(&session, handle, |ctx| {
-                    app::run_project_wiki_import(ctx, req, crate::bundled::project_tools_source())
+                    app::run_project_wiki_import_native(ctx, req)
                 });
                 if matches!(state, TaskState::Done | TaskState::Failed) {
                     emit_scan_changed(&app);

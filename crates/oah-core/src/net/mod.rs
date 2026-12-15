@@ -122,7 +122,7 @@ impl fmt::Debug for Token {
     }
 }
 
-/// One GET request or the fixed Jev probe POST.
+/// One GET request or a dedicated Jev POST.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub row: Row,
@@ -133,7 +133,7 @@ pub struct Request {
     pub limit: u64,
     /// The whole call, from the connection to the last body byte.
     pub deadline: Duration,
-    body: Option<&'static [u8]>,
+    body: Option<jev_probe::PostBody>,
 }
 
 impl Request {
@@ -152,9 +152,9 @@ impl Request {
         }
     }
 
-    /// The fixed POST body, or `None` for a GET.
-    pub fn body(&self) -> Option<&'static [u8]> {
-        self.body
+    /// The POST body, or `None` for a GET.
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_ref().map(jev_probe::PostBody::bytes)
     }
 
     /// Adds a header; its name is kept in lowercase.
@@ -417,7 +417,7 @@ impl<'a> Client<'a> {
     }
 
     /// Checks and sends the request. GET accepts only identity-encoded bodies and converts rate-limit
-    /// answers to [`NetError::RateLimited`]. The probe validates its own response bytes and status.
+    /// answers to [`NetError::RateLimited`]. Jev callers validate their own response bytes and status.
     pub fn send(&self, request: &Request) -> Result<Response, NetError> {
         check(request)?;
         let mut response = self.transport.send(request)?;
@@ -542,10 +542,10 @@ pub fn check(request: &Request) -> Result<(), NetError> {
             format!("row {} never carries a token", row.number),
         ));
     }
-    if (row == jev_probe::ROW || request.body.is_some()) && !jev_probe::is_fixed_request(request) {
+    if (row == jev_probe::ROW || request.body.is_some()) && !jev_probe::is_jev_request(request) {
         return Err(refused(
             "attempt-failed",
-            "only the fixed Jev connection probe is allowed",
+            "only Jev connection checks and wiki judgments are allowed for POST",
         ));
     }
     if row == CLAUDE_RELEASES

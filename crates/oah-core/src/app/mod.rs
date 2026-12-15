@@ -33,7 +33,7 @@ mod trending;
 pub use crate::project_tools::wiki_actions::{
     WIKI_APPLY, project_wiki_apply, project_wiki_import, project_wiki_import_with_runner,
     project_wiki_note, project_wiki_overview, project_wiki_plan, project_wiki_search,
-    run_project_wiki_import, wiki_apply_key, wiki_import_key,
+    run_project_wiki_import, run_project_wiki_import_native, wiki_apply_key, wiki_import_key,
 };
 pub use crate::workflow::{
     preset_apply, project_tools_apply, project_tools_apply_in, project_tools_plan,

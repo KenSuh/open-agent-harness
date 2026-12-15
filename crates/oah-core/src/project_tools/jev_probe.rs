@@ -154,19 +154,31 @@ fn http_status(status: u16) -> String {
 }
 
 fn valid_response(body: &[u8]) -> bool {
-    fn noul(body: &[u8]) -> Option<f64> {
-        type Fields<'a> = HashMap<String, &'a RawValue>;
-        let raw: &RawValue = serde_json::from_slice(body).ok()?;
-        strict_members(raw).then_some(())?;
-        let root: Fields<'_> = serde_json::from_str(raw.get()).ok()?;
-        let answers: Fields<'_> = serde_json::from_str(root.get("answers")?.get()).ok()?;
-        (answers.len() == 1).then_some(())?;
-        let check: Fields<'_> = serde_json::from_str(answers.get("check")?.get()).ok()?;
-        let kind: String = serde_json::from_str(check.get("type")?.get()).ok()?;
-        (kind == "noul").then_some(())?;
-        check.get("noul")?.get().parse().ok()
+    answer_fields(body).is_some_and(|answers| {
+        answers.len() == 1
+            && answers
+                .get("check")
+                .is_some_and(|answer| noul_probability(answer, false).is_some())
+    })
+}
+
+type Fields<'a> = HashMap<String, &'a RawValue>;
+
+pub(super) fn answer_fields(body: &[u8]) -> Option<Fields<'_>> {
+    let raw: &RawValue = serde_json::from_slice(body).ok()?;
+    strict_members(raw).then_some(())?;
+    let root: Fields<'_> = serde_json::from_str(raw.get()).ok()?;
+    serde_json::from_str(root.get("answers")?.get()).ok()
+}
+
+pub(super) fn noul_probability(answer: &RawValue, exact_fields: bool) -> Option<f64> {
+    let fields: Fields<'_> = serde_json::from_str(answer.get()).ok()?;
+    let kind: String = serde_json::from_str(fields.get("type")?.get()).ok()?;
+    if kind != "noul" || (exact_fields && fields.len() != 2) {
+        return None;
     }
-    noul(body).is_some_and(|value| (0.0..=1.0).contains(&value))
+    let value = fields.get("noul")?.get().parse().ok()?;
+    (0.0..=1.0).contains(&value).then_some(value)
 }
 
 fn strict_members(raw: &RawValue) -> bool {

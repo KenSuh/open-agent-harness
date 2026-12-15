@@ -31,7 +31,6 @@
 mod extensions;
 #[cfg(any(target_os = "macos", windows))]
 pub(super) use extensions::is_relative_note;
-pub(crate) use extensions::{WikiJevDocument, WikiJevState};
 
 #[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
 use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};

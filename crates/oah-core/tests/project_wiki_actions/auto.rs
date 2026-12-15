@@ -264,11 +264,8 @@ fn automatic_import_runs_the_entire_selection_and_reports_real_progress() {
         events: Mutex::default(),
         cancel_prompt: Some(&cancel),
     };
-    let cancelled = app::run_project_wiki_import(
-        &fixture.session.ctx(&cancel, &stop),
-        request(),
-        runner.clone(),
-    );
+    let cancelled =
+        app::run_project_wiki_import_native(&fixture.session.ctx(&cancel, &stop), request());
     assert_eq!(code(cancelled), "OAH_TASK_CANCELLED");
     assert_eq!(tree(&fixture.project), initial);
     let progress = ProgressLog {
@@ -437,29 +434,25 @@ printf '{"type":"turn.completed"}\n'
         matches!(unsupported.reply, WikiImportReply::Options { agents, .. } if agents.is_empty())
     );
     executable(&agent, CODEX_FIXTURE);
-    let options = app::project_wiki_import_with_runner(
-        &ctx,
-        fixture.req(WikiImportReq::Options {}),
-        runner.clone(),
-    )
-    .unwrap();
+    assert!(!runner.exists());
+    let options = app::project_wiki_import(&ctx, fixture.req(WikiImportReq::Options {})).unwrap();
     assert!(
-        matches!(options.reply, WikiImportReply::Options { agents, .. } if agents.iter().any(|agent| agent.id.0 == AgentId::Codex))
+        matches!(options.reply, WikiImportReply::Options { agents, jev: WikiImportJevAvailability::Off } if agents.iter().any(|agent| agent.id.0 == AgentId::Codex))
     );
     let selected = "documents/routing.md";
     let original = fs::read(fixture.project.join(selected)).unwrap();
-    let reply = app::run_project_wiki_import(
+    let reply = app::run_project_wiki_import_native(
         &ctx,
         fixture.req(WikiImportRunReq {
             folder: None,
             paths: vec![selected.to_owned()],
             agent: AgentIdDto(AgentId::Codex),
-            jev: WikiImportJevAvailability::Off,
+            jev: WikiImportJevAvailability::Ready,
             approved: true,
         }),
-        runner,
     )
     .unwrap();
+    assert_eq!(reply.jev, WikiImportJevResult::Unavailable);
     assert_eq!(reply.saved.len(), 1);
     assert_eq!(fs::read(fixture.project.join(selected)).unwrap(), original);
 }
