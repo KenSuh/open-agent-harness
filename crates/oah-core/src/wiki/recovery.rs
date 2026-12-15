@@ -519,7 +519,7 @@ impl WikiSession<'_> {
     }
 }
 
-pub(super) struct JsonLine;
+pub(crate) struct JsonLine;
 
 impl serde_json::ser::Formatter for JsonLine {
     fn begin_array_value<W: Write + ?Sized>(

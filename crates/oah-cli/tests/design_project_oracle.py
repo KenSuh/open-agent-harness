@@ -111,7 +111,7 @@ def replay(root, source, native):
             result[record_path] = result[record_path].replace(record["event"].encode(), b"<event>")
         return result
 
-    def compare(label, *args, changed=(), code=0, registered=None, worker=False, recovery=False, cwd=repo):
+    def compare(label, *args, changed=(), code=0, registered=None, worker=False, cwd=repo):
         before = inventory()
         expected = capture([*oracle, "design", *args], cwd=cwd,
                            env=dict(oracle_env, **({"OAH_WORKER": "1"} if worker else {})))
@@ -127,12 +127,6 @@ def replay(root, source, native):
         if registered:
             reference = normalize_registration(reference, registered, auto_event="--event" not in args)
             live = normalize_registration(live, registered, auto_event="--event" not in args)
-        if recovery:
-            for data in reference, live:
-                journal = json.loads(data[JOURNAL])
-                date = datetime.fromisoformat(journal.pop("created_at"))
-                assert date.utcoffset() == timedelta(0)
-                data[JOURNAL] = canonical(journal)
         assert live == reference, (label, change(reference, live))
         cases.append((label, actual[0], sorted(changed)))
         return actual
@@ -256,8 +250,26 @@ for design in ('clean', 'edited', 'foreign'):
     pages.rename(backup)
     pages.write_bytes(b"Fixture blocks publication after the metadata pointer")
     interrupted = ("project", "rename", "empty", "--title", "Interrupted", "--event", "interrupted")
-    compare("pointer published before interrupted page publication", *interrupted,
-            changed=(empty_record, JOURNAL), code=69, recovery=True)
+    pinned = root / "pinned-interruption"
+    for name in ("repo", "state"):
+        shutil.copytree(root / name, pinned / name)
+    pinned_env = dict(oracle_env, OAH_STATE_DIR=str(pinned / "state"))
+    prior = inventory()
+    expected = capture([*oracle, "design", *interrupted], cwd=pinned / "repo", env=pinned_env)
+    actual = capture([native, "design", *interrupted], cwd=repo, env=native_env)
+    assert actual == (expected[0], *(text.replace(str(pinned), str(root)) for text in expected[1:]))
+    assert actual[0] == 69 and change(prior, inventory()) == {empty_record, JOURNAL}
+    cases.append(("pointer published before interrupted page publication", 69, [empty_record, JOURNAL]))
+    assert (root / empty_record).read_bytes() == (pinned / empty_record).read_bytes()
+    pending = []
+    for fixture in (root, pinned):
+        data = json.loads((fixture / JOURNAL).read_bytes())
+        date = datetime.fromisoformat(data.pop("created_at"))
+        assert date.utcoffset() == timedelta(0)
+        for key in ("root", "common_dir"):
+            data[key] = Path(data[key]).relative_to(fixture).as_posix()
+        pending.append(data)
+    assert pending[0] == pending[1]
     assert json.loads((root / empty_record).read_bytes())["title"] == "Interrupted"
     journal_before = journal.read_bytes()
     pages.unlink()
@@ -265,10 +277,18 @@ for design in ('clean', 'edited', 'foreign'):
     compare("retry refuses after pointer publication", *interrupted, code=69)
     assert journal.read_bytes() == journal_before
     prior = inventory()
-    checked([*oracle, "design", "recover"], cwd=repo, env=oracle_env)
+    recovered = checked([native, "design", "recover"], cwd=repo, env=native_env)
+    assert recovered.startswith("OAH_DESIGN_RECOVERED renamed empty/-:"), recovered
     assert change(prior, inventory()) == {empty_page, INDEX, LOG, JOURNAL}
+    pinned_pages = pinned / PAGES
+    pinned_pages.unlink()
+    pinned_pages.with_name("designs-backup").rename(pinned_pages)
+    assert recovered == checked([*oracle, "design", "recover"], cwd=pinned / "repo", env=pinned_env)
+    assert not (pinned / JOURNAL).exists()
+    for name in (empty_page, INDEX, LOG):
+        assert (root / name).read_bytes() == (pinned / name).read_bytes(), name
     assert (root / LOG).read_bytes().count(b"Design project empty renamed") == 1
-    compare("repeat after pinned recovery", *interrupted)
+    compare("repeat after native recovery of native project write", *interrupted)
     return cases
 
 

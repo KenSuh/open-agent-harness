@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::{DesignProjectEdit, DesignProjectPlan, DesignProjectPlanError, PlanResult, refused};
 use crate::design_records::{
@@ -22,82 +23,105 @@ pub(super) fn plan<S: RecordSource>(
     source: &S,
     project: &ProjectRecord,
     current_page: Option<&[u8]>,
-    index_path: String,
-    index: &[u8],
+    index: (String, &[u8]),
     limit: usize,
+    strict: bool,
 ) -> PlanResult<()>
 where
     DesignProjectPlanError: From<S::Error>,
 {
-    let (old_rows, tail, eol) = match current_page {
-        None => ("", b"".as_slice(), "\n"),
-        Some(data) => {
-            if data.len() > MAX_RECORD_BYTES {
-                return Err(super::DesignProjectPlanError::new(
-                    "OAH_DESIGN_PATH_INVALID",
-                    format!(
-                        "{} is {} bytes, over the {MAX_RECORD_BYTES}-byte limit",
-                        plan.page,
-                        data.len()
-                    ),
-                    69,
-                ));
-            }
-            let (state, rows, tail, eol) = pages::project_page_block(data);
-            match state {
-                "marked" => (rows, tail, eol),
-                "foreign" => {
-                    return Err(refused(
-                        "OAH_DESIGN_PAGE_FOREIGN",
-                        format!(
-                            "{} has no `oah: design-project` mark, so oah leaves it alone; move it away, then retry",
-                            plan.page
-                        ),
-                    ));
-                }
-                _ => {
-                    return Err(refused(
-                        "OAH_WIKI_INDEX_INVALID",
-                        format!(
-                            "{} needs exactly one {} line followed by one {} line; fix the markers by hand, then retry",
-                            plan.page,
-                            pages::LIST_BEGIN,
-                            pages::LIST_END
-                        ),
-                    ));
-                }
-            }
+    let (index_path, index) = index;
+    let block = match project_block(&plan.page, current_page) {
+        Ok(block) => Some(block),
+        Err(error) if strict => return Err(error),
+        Err(error) => {
+            plan.diagnostics.push(DesignDiagnostic::warning(
+                error.code,
+                error.message,
+                Some(plan.page.clone()),
+            ));
+            None
         }
     };
     let names = heads(source, project)?;
-    let mut preserved = BTreeMap::new();
-    let prefix = format!("- [[{}--", project.id);
-    for row in old_rows.split_inclusive('\n').map(strip_eol) {
-        if let Some(suffix) = row.strip_prefix(&prefix) {
-            preserved.entry(target(suffix)).or_insert(row);
+    if let Some((old_rows, tail, eol)) = block {
+        let mut preserved = BTreeMap::new();
+        let prefix = format!("- [[{}--", project.id);
+        for row in old_rows.split_inclusive('\n').map(strip_eol) {
+            if let Some(suffix) = row.strip_prefix(&prefix) {
+                preserved.entry(target(suffix)).or_insert(row);
+            }
         }
-    }
-    let mut rows = Vec::new();
-    for (design, head) in &names {
-        match head {
-            Some(head) => rows.push(head.row.clone()),
-            None => {
-                keep_warning(&mut plan.diagnostics, &project.id, design, "list");
-                if let Some(row) = preserved.get(design.as_str()) {
-                    rows.push((*row).into());
+        let mut rows = Vec::new();
+        for (design, head) in &names {
+            match head {
+                Some(head) => rows.push(head.row.clone()),
+                None => {
+                    keep_warning(&mut plan.diagnostics, &project.id, design, "list");
+                    if let Some(row) = preserved.get(design.as_str()) {
+                        rows.push((*row).into());
+                    }
                 }
             }
         }
+        edit(
+            &mut plan.edits,
+            plan.page.clone(),
+            current_page,
+            pages::render_project_page(project, &rows, tail, eol),
+        );
     }
-    edit(
-        &mut plan.edits,
-        plan.page.clone(),
-        current_page,
-        pages::render_project_page(project, &rows, tail, eol),
-    );
-    let after = build_index(index, limit, source, project, &names, &mut plan.diagnostics)?;
-    edit(&mut plan.edits, index_path, Some(index), after);
+    match build_index(index, limit, source, project, &names, &mut plan.diagnostics) {
+        Ok(after) => edit(&mut plan.edits, index_path, Some(index), after),
+        Err(error)
+            if !strict && matches!(error.code, "OAH_WIKI_INDEX_INVALID" | "OAH_CONFIG_INVALID") =>
+        {
+            plan.diagnostics.push(DesignDiagnostic::warning(
+                error.code,
+                error.message,
+                Some(index_path),
+            ));
+        }
+        Err(error) => return Err(error),
+    }
     Ok(())
+}
+
+fn project_block<'a>(
+    path: &str,
+    bytes: Option<&'a [u8]>,
+) -> PlanResult<(&'a str, &'a [u8], &'static str)> {
+    let Some(data) = bytes else {
+        return Ok(("", b"", "\n"));
+    };
+    if data.len() > MAX_RECORD_BYTES {
+        return Err(DesignProjectPlanError::new(
+            "OAH_DESIGN_PATH_INVALID",
+            format!(
+                "{path} is {} bytes, over the {MAX_RECORD_BYTES}-byte limit",
+                data.len()
+            ),
+            69,
+        ));
+    }
+    let (state, rows, tail, eol) = pages::project_page_block(data);
+    match state {
+        "marked" => Ok((rows, tail, eol)),
+        "foreign" => Err(refused(
+            "OAH_DESIGN_PAGE_FOREIGN",
+            format!(
+                "{path} has no `oah: design-project` mark, so oah leaves it alone; move it away, then retry"
+            ),
+        )),
+        _ => Err(refused(
+            "OAH_WIKI_INDEX_INVALID",
+            format!(
+                "{path} needs exactly one {} line followed by one {} line; fix the markers by hand, then retry",
+                pages::LIST_BEGIN,
+                pages::LIST_END
+            ),
+        )),
+    }
 }
 
 pub(super) fn edit(
@@ -221,13 +245,7 @@ fn build_index<S: RecordSource>(
 where
     DesignProjectPlanError: From<S::Error>,
 {
-    let invalid = |message| refused("OAH_WIKI_INDEX_INVALID", message);
-    let text = std::str::from_utf8(bytes).map_err(|error| {
-        invalid(format!(
-            "index.md is not valid UTF-8 ({}); fix its encoding and retry",
-            crate::error::python_utf8_error(bytes, error)
-        ))
-    })?;
+    let (text, span) = read_index(bytes)?;
     let eol = if text
         .split_inclusive('\n')
         .next()
@@ -237,30 +255,9 @@ where
     } else {
         "\n"
     };
-    let mut begins = Vec::new();
-    let mut ends = Vec::new();
-    let mut fences = FenceTracker::default();
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let span = offset..offset + line.len();
-        offset = span.end;
-        if !fences.feed(line) {
-            match strip_eol(line).trim_end_matches(python_space) {
-                INDEX_BEGIN => begins.push(span),
-                INDEX_END => ends.push(span),
-                _ => (),
-            }
-        }
-    }
-    let span = match (begins.as_slice(), ends.as_slice()) {
-        ([], []) if fences.is_open() => return Err(invalid("index.md ends inside a code fence; close it before oah appends the design block. Nothing was written.".into())),
-        ([], []) => None,
-        ([begin], [end]) if begin.start < end.start => Some((begin, end)),
-        _ => return Err(invalid(format!("index.md needs exactly one {INDEX_BEGIN} line followed by one {INDEX_END} line, or neither; it has {} and {}. Nothing was written. Fix the markers by hand, then retry", begins.len(), ends.len()))),
-    };
     let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut group = None;
-    if let Some((begin, end)) = span {
+    if let Some((begin, end)) = &span {
         for row in text[begin.end..end.start]
             .split_inclusive('\n')
             .map(strip_eol)
@@ -335,6 +332,40 @@ where
             Ok(output.into_bytes())
         }
     }
+}
+
+type IndexSpan = (Range<usize>, Range<usize>);
+
+pub(super) fn read_index(bytes: &[u8]) -> PlanResult<(&str, Option<IndexSpan>)> {
+    let invalid = |message| refused("OAH_WIKI_INDEX_INVALID", message);
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        invalid(format!(
+            "index.md is not valid UTF-8 ({}); fix its encoding and retry",
+            crate::error::python_utf8_error(bytes, error)
+        ))
+    })?;
+    let mut begins = Vec::new();
+    let mut ends = Vec::new();
+    let mut fences = FenceTracker::default();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let span = offset..offset + line.len();
+        offset = span.end;
+        if !fences.feed(line) {
+            match strip_eol(line).trim_end_matches(python_space) {
+                INDEX_BEGIN => begins.push(span),
+                INDEX_END => ends.push(span),
+                _ => (),
+            }
+        }
+    }
+    let span = match (begins.as_slice(), ends.as_slice()) {
+        ([], []) if fences.is_open() => return Err(invalid("index.md ends inside a code fence; close it before oah appends the design block. Nothing was written.".into())),
+        ([], []) => None,
+        ([begin], [end]) if begin.start < end.start => Some((begin.clone(), end.clone())),
+        _ => return Err(invalid(format!("index.md needs exactly one {INDEX_BEGIN} line followed by one {INDEX_END} line, or neither; it has {} and {}. Nothing was written. Fix the markers by hand, then retry", begins.len(), ends.len()))),
+    };
+    Ok((text, span))
 }
 
 fn index_rows(

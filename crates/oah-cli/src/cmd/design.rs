@@ -6,7 +6,8 @@ use num_bigint::BigInt;
 use oah_core::design_records::DesignReadError;
 use oah_core::intent::python_repr;
 use oah_core::lease_document::{
-    read_design_context, read_design_revision, read_design_status, write_design_project,
+    read_design_context, read_design_revision, read_design_status, recover_design,
+    write_design_project,
 };
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
 use std::ffi::OsString;
@@ -49,6 +50,12 @@ const STATUS_USAGE: &str = "usage: oah design status [-h] [--json] [project] [de
 const SHOW_USAGE: &str =
     "usage: oah design show [-h] [--revision REVISION] [--part PART] project design";
 const CONTEXT_USAGE: &str = "usage: oah design context [-h] project design";
+const RECOVER_USAGE: &str = "usage: oah design recover [-h] [--resolved]";
+const RECOVER_HELP: &str = "
+options:
+  -h, --help  show this help message and exit
+  --resolved  after fixing a recovery conflict by hand: keep the journal aside
+              and go on\n";
 const CHECK_USAGE: &str = "usage: oah design check [-h] --revision REVISION --digest DIGEST [--accepted]\n                        project design";
 const ACTIONS: &str = "project, new, save, accept, status, show, context, check, coverage, reconcile, recover, task, carry";
 const GROUP_HELP: &str = "\n\
@@ -181,6 +188,16 @@ pub fn command() -> Command {
         )
         .subcommand(action("context"))
         .subcommand(
+            Command::new("recover")
+                .infer_long_args(true)
+                .args_override_self(true)
+                .arg(
+                    Arg::new("resolved")
+                        .long("resolved")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
             action("check")
                 .arg(revision.required(true))
                 .arg(Arg::new("digest").long("digest").required(true))
@@ -234,9 +251,7 @@ pub fn handles(args: &[OsString]) -> bool {
     design_args(args).is_some_and(|(tail, _)| {
         !matches!(
             tail.first().and_then(|arg| arg.to_str()),
-            Some(
-                "new" | "save" | "accept" | "coverage" | "reconcile" | "recover" | "task" | "carry"
-            )
+            Some("new" | "save" | "accept" | "coverage" | "reconcile" | "task" | "carry")
         )
     })
 }
@@ -250,6 +265,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         Some("status") => (STATUS_USAGE, STATUS_HELP, "oah design status", 1),
         Some("show") => (SHOW_USAGE, SHOW_HELP, "oah design show", 1),
         Some("context") => (CONTEXT_USAGE, CONTEXT_HELP, "oah design context", 1),
+        Some("recover") => (RECOVER_USAGE, RECOVER_HELP, "oah design recover", 1),
         Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check", 1),
         Some("project") => match tail.get(1).and_then(|arg| arg.to_str()) {
             Some("add") => (ADD_USAGE, ADD_HELP, "oah design project add", 2),
@@ -388,8 +404,15 @@ fn run(matches: &ArgMatches) -> ExitCode {
 fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     let environment = |message: String| (super::ENVIRONMENT, message);
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
-    if action == "project" && env.var("OAH_WORKER").is_some_and(|value| value == "1") {
-        return Err((1, "OAH_DESIGN_WORKER_REFUSED: dispatched workers do not run oah design project; nothing was changed. Return your work to the dispatcher, who changes, accepts and carries designs".into()));
+    if matches!(action, "project" | "recover")
+        && env.var("OAH_WORKER").is_some_and(|value| value == "1")
+    {
+        return Err((
+            1,
+            format!(
+                "OAH_DESIGN_WORKER_REFUSED: dispatched workers do not run oah design {action}; nothing was changed. Return your work to the dispatcher, who changes, accepts and carries designs"
+            ),
+        ));
     }
     let not_a_repo = || {
         environment(format!(
@@ -406,6 +429,10 @@ fn execute(action: &str, args: &ArgMatches) -> Result<String, (u8, String)> {
     })?;
     if !matches!(project.kind, ProjectKind::Git { .. }) {
         return Err(not_a_repo());
+    }
+    if action == "recover" {
+        return recover_design(&env, &project, args.get_flag("resolved"))
+            .map_err(|error| (error.exit_code(), error.to_string()));
     }
     if action == "project" {
         let (verb, args) = args.subcommand().expect("required project command");
