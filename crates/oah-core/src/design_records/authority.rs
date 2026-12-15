@@ -1,7 +1,8 @@
+mod batch;
 mod git;
 
 use super::wire::valid_branch;
-use super::{DesignError, MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, RecordSource};
+use super::{DesignError, HistoryBudget, MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, RecordSource};
 use crate::paths::Env;
 use git::Git;
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,19 +106,19 @@ impl GitRefReader {
             METADATA_LIMIT,
             Some(request.as_bytes()),
         )?;
-        let not_blob = || self.git.unavailable(format!("{path} is not a file"));
-        let mut fields = std::str::from_utf8(&info)
-            .map_err(|_| not_blob())?
-            .split_ascii_whitespace();
-        let (Some(actual), Some("blob"), Some(size), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            return Err(not_blob());
-        };
-        if actual != oid {
-            return Err(not_blob());
+        let size = self.blob_size(path, oid, &info)?;
+        let data = self
+            .git
+            .run(&["cat-file", "blob", oid], size.max(METADATA_LIMIT), None)?;
+        if data.len() != size {
+            return Err(self.unexpected_size(path));
         }
-        let size: u64 = size.parse().map_err(|_| not_blob())?;
+        Ok(data)
+    }
+
+    fn blob_size(&self, path: &str, oid: &str, header: &[u8]) -> Result<usize, AuthorityError> {
+        let not_blob = || self.git.unavailable(format!("{path} is not a file"));
+        let size = parse_blob_size(oid, header).ok_or_else(not_blob)?;
         if size > MAX_RECORD_BYTES as u64 {
             return Err(self
                 .path_error(
@@ -126,16 +127,12 @@ impl GitRefReader {
                 )
                 .into());
         }
-        let size = usize::try_from(size).map_err(|_| not_blob())?;
-        let data = self
-            .git
-            .run(&["cat-file", "blob", oid], size.max(METADATA_LIMIT), None)?;
-        if data.len() != size {
-            return Err(self
-                .git
-                .unavailable(format!("{path} has an unexpected blob size")));
-        }
-        Ok(data)
+        usize::try_from(size).map_err(|_| not_blob())
+    }
+
+    fn unexpected_size(&self, path: &str) -> AuthorityError {
+        self.git
+            .unavailable(format!("{path} has an unexpected blob size"))
     }
 }
 
@@ -144,10 +141,9 @@ impl RecordSource for GitRefReader {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, Self::Error> {
         let entry = self.regular_entry(path)?;
-        // The released line-delimited blob reader checks the mode but skips LF names.
         entry
-            .filter(|_| !path.contains('\n'))
-            .map(|entry| self.blob(path, &entry.oid))
+            .and_then(|entry| entry.readable_oid(path))
+            .map(|oid| self.blob(path, oid))
             .transpose()
     }
 
@@ -178,11 +174,34 @@ impl RecordSource for GitRefReader {
         }
         Ok(())
     }
+
+    fn read_history(
+        &self,
+        paths: &[String],
+        budget: &mut HistoryBudget,
+    ) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        self.history(paths, budget)
+    }
 }
 
 struct Entry {
     oid: String,
     regular: bool,
+}
+
+impl Entry {
+    fn readable_oid(&self, path: &str) -> Option<&str> {
+        // The released line-delimited blob reader checks the mode but skips LF names.
+        (!path.contains('\n')).then_some(&self.oid)
+    }
+}
+
+fn parse_blob_size(oid: &str, header: &[u8]) -> Option<u64> {
+    let mut fields = std::str::from_utf8(header).ok()?.split_ascii_whitespace();
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some(actual), Some("blob"), Some(size), None) if actual == oid => size.parse().ok(),
+        _ => None,
+    }
 }
 
 fn parse_listing(listing: &[u8]) -> Option<BTreeMap<Vec<u8>, Entry>> {

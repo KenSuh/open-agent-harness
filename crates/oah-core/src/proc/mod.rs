@@ -1,9 +1,9 @@
 // 프로세스 실행: 절대 경로 하나를 셸 없이 인자 벡터로 실행하고, 마감 시간과 출력 상한을 넘으면 멈춘다.
 //! Runs one program by absolute path, without a shell, with a deadline and an output limit (CONTRACTS C1).
 //!
-//! Crate-private. The child gets exactly the session's environment (`Env`), no standard input, and piped output.
-//! Two short-lived reader threads drain stdout and stderr; the caller waits at most the deadline in total, even
-//! when a grandchild keeps the pipes open, and a child that is still running then is killed.
+//! Crate-private. The child gets exactly the session's environment (`Env`) and piped output.
+//! Reader threads drain stdout and stderr. Buffered input has its own writer so blocking on stdin
+//! cannot hide a deadline or output overflow from the caller, which kills and reaps the owned child.
 
 pub(crate) mod resolve;
 pub(crate) mod tree;
@@ -64,7 +64,22 @@ enum Stream {
     Err,
 }
 
-type Drained = (Stream, Result<Vec<u8>, ProcError>);
+enum Completed {
+    Output(Stream, Vec<u8>),
+    Input(io::Result<()>),
+}
+
+enum Input<'a> {
+    Absent,
+    Small(&'a [u8]),
+    Buffered(Vec<u8>),
+}
+
+const BUFFERED_INPUT_LIMIT: usize = 128 * 1024;
+const BUFFERED_STDERR_LIMIT: usize = 4096;
+
+#[cfg(test)]
+mod buffered_input_tests;
 
 #[cfg(all(test, windows))]
 mod tests;
@@ -118,18 +133,62 @@ pub(crate) fn run_args_in<A: AsRef<std::ffi::OsStr>>(
         )));
     }
     let deadline = Instant::now() + deadline;
+    let command = configured_command(env, program, args, directory);
+    let input = input.map_or(Input::Absent, Input::Small);
+    capture(command, deadline, [limit, limit], input)
+}
+
+/// Runs with a bounded request while draining both output streams. `run.limit` applies to stdout.
+pub(crate) fn run_buffered_input(
+    env: &Env,
+    run: &Run<'_>,
+    directory: &Path,
+    input: Vec<u8>,
+) -> Result<Output, ProcError> {
+    if !run.program.is_absolute() {
+        return Err(ProcError::NotAbsolute);
+    }
+    if input.len() > BUFFERED_INPUT_LIMIT {
+        return Err(ProcError::Wait(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "buffered request is too large",
+        )));
+    }
+    let deadline = Instant::now() + run.deadline;
+    let command = configured_command(env, run.program, run.args, Some(directory));
+    capture(
+        command,
+        deadline,
+        [run.limit, BUFFERED_STDERR_LIMIT],
+        Input::Buffered(input),
+    )
+}
+
+fn configured_command(
+    env: &Env,
+    program: &Path,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    directory: Option<&Path>,
+) -> Command {
     let mut command = background_command(program);
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
+    command.args(args).env_clear().envs(env.vars());
+    command
+}
+
+fn capture(
+    mut command: Command,
+    deadline: Instant,
+    [stdout_limit, stderr_limit]: [usize; 2],
+    input: Input<'_>,
+) -> Result<Output, ProcError> {
     let mut child = command
-        .args(args)
-        .env_clear()
-        .envs(env.vars())
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
+        .stdin(if matches!(input, Input::Absent) {
             Stdio::null()
+        } else {
+            Stdio::piped()
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -137,24 +196,58 @@ pub(crate) fn run_args_in<A: AsRef<std::ffi::OsStr>>(
         .map_err(ProcError::Spawn)?;
     let (sender, receiver) = mpsc::channel();
     let readers = [
-        drain(child.stdout.take(), Stream::Out, limit, sender.clone()),
-        drain(child.stderr.take(), Stream::Err, limit, sender),
+        drain(
+            child.stdout.take(),
+            Stream::Out,
+            stdout_limit,
+            sender.clone(),
+        ),
+        drain(
+            child.stderr.take(),
+            Stream::Err,
+            stderr_limit,
+            sender.clone(),
+        ),
     ];
     if let Some(error) = readers.into_iter().find_map(Result::err) {
         return Err(stop(&mut child, ProcError::Spawn(error)));
     }
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take())
-        && let Err(error) = stdin.write_all(bytes)
-    {
-        return Err(stop(&mut child, ProcError::Wait(error)));
+    let mut pending_input = false;
+    match (input, child.stdin.take()) {
+        (Input::Small(bytes), Some(mut stdin)) => stdin
+            .write_all(bytes)
+            .map_err(|error| stop(&mut child, ProcError::Wait(error)))?,
+        (Input::Buffered(bytes), Some(mut stdin)) => {
+            let writer = sender.clone();
+            std::thread::Builder::new()
+                .name(String::from("oah-proc-input"))
+                .spawn(move || {
+                    let result = stdin.write_all(&bytes);
+                    drop(stdin);
+                    let _ = writer.send(Ok(Completed::Input(result)));
+                })
+                .map_err(|error| stop(&mut child, ProcError::Spawn(error)))?;
+            pending_input = true;
+        }
+        _ => {}
     }
+    drop(sender);
     let (mut stdout, mut stderr) = (None, None);
-    while stdout.is_none() || stderr.is_none() {
+    let mut broken_pipe = None;
+    while pending_input || stdout.is_none() || stderr.is_none() {
         let left = deadline.saturating_duration_since(Instant::now());
         match receiver.recv_timeout(left) {
-            Ok((Stream::Out, Ok(bytes))) => stdout = Some(bytes),
-            Ok((Stream::Err, Ok(bytes))) => stderr = Some(bytes),
-            Ok((_, Err(error))) => return Err(stop(&mut child, error)),
+            Ok(Ok(Completed::Output(Stream::Out, bytes))) => stdout = Some(bytes),
+            Ok(Ok(Completed::Output(Stream::Err, bytes))) => stderr = Some(bytes),
+            Ok(Ok(Completed::Input(Ok(())))) => pending_input = false,
+            Ok(Ok(Completed::Input(Err(error)))) if error.kind() == io::ErrorKind::BrokenPipe => {
+                broken_pipe = Some(error);
+                pending_input = false;
+            }
+            Ok(Ok(Completed::Input(Err(error)))) => {
+                return Err(stop(&mut child, ProcError::Wait(error)));
+            }
+            Ok(Err(error)) => return Err(stop(&mut child, error)),
             Err(RecvTimeoutError::Timeout) => return Err(stop(&mut child, ProcError::Timeout)),
             Err(RecvTimeoutError::Disconnected) => {
                 let error = io::Error::other("an output reader stopped");
@@ -165,6 +258,11 @@ pub(crate) fn run_args_in<A: AsRef<std::ffi::OsStr>>(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                if status.success()
+                    && let Some(error) = broken_pipe
+                {
+                    return Err(ProcError::Wait(error));
+                }
                 return Ok(Output {
                     status,
                     stdout: stdout.unwrap_or_default(),
@@ -191,7 +289,7 @@ fn drain(
     source: Option<impl Read + Send + 'static>,
     stream: Stream,
     limit: usize,
-    sender: Sender<Drained>,
+    sender: Sender<Result<Completed, ProcError>>,
 ) -> io::Result<()> {
     std::thread::Builder::new()
         .name(String::from("oah-proc-output"))
@@ -200,7 +298,7 @@ fn drain(
                 Some(mut source) => read_bounded(&mut source, limit),
                 None => Ok(Vec::new()),
             };
-            let _ = sender.send((stream, result));
+            let _ = sender.send(result.map(|bytes| Completed::Output(stream, bytes)));
         })
         .map(|_| ())
 }

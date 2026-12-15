@@ -2,9 +2,10 @@ use super::{AuthorityError, unavailable};
 use crate::paths::Env;
 use crate::{proc, registry};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GLOBAL_ARGS: [&str; 2] = ["--no-pager", "--literal-pathspecs"];
 
 pub(super) struct Git {
     program: PathBuf,
@@ -39,7 +40,7 @@ impl Git {
         limit: usize,
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>, AuthorityError> {
-        let mut argv = vec!["--no-pager", "--literal-pathspecs"];
+        let mut argv = Vec::from(GLOBAL_ARGS);
         argv.extend_from_slice(args);
         let operation = args.first().copied().unwrap_or("plumbing");
         let out = proc::run_args_in(
@@ -50,8 +51,50 @@ impl Git {
             limit,
             Some(&self.root),
             input,
-        )
-        .map_err(|error| self.unavailable(format!("git {operation}: {error}")))?;
+        );
+        self.checked_output(operation, out)
+    }
+
+    pub(super) fn cat_batch<'a>(
+        &self,
+        mode: &str,
+        oids: impl Iterator<Item = &'a str>,
+        limit: usize,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, AuthorityError> {
+        let mut input = Vec::new();
+        for oid in oids {
+            input.extend_from_slice(oid.as_bytes());
+            input.push(b'\n');
+        }
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        if time_left.is_zero() {
+            return self.checked_output("cat-file", Err(proc::ProcError::Timeout));
+        }
+        let [pager, pathspecs] = GLOBAL_ARGS;
+        let out = proc::run_buffered_input(
+            &self.env,
+            &proc::Run {
+                program: &self.program,
+                args: &[pager, pathspecs, "cat-file", mode, "--buffer"],
+                deadline: time_left,
+                limit,
+            },
+            &self.root,
+            input,
+        );
+        self.checked_output("cat-file", out)
+    }
+
+    fn checked_output(
+        &self,
+        operation: &str,
+        result: Result<proc::Output, proc::ProcError>,
+    ) -> Result<Vec<u8>, AuthorityError> {
+        let out = result.map_err(|error| self.unavailable(format!("git {operation}: {error}")))?;
         if !out.status.success() {
             let detail = String::from_utf8_lossy(&out.stderr);
             return Err(self.unavailable(format!("git {operation} failed: {}", detail.trim())));

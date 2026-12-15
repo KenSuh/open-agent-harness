@@ -242,6 +242,9 @@ fn directory_count_and_tree_output_are_bounded() {
 #[path = "design_records_replay/authority_replay.rs"]
 mod replay;
 
+#[path = "design_records_replay/authority_history.rs"]
+mod history;
+
 #[cfg(unix)]
 #[path = "design_records_replay/authority_pinning.rs"]
 mod pinning;
