@@ -244,7 +244,7 @@ fn the_record_limit_does_not_replace_the_page_limit() {
     );
     path_error(
         reader.read_page(RECORD_AT_LIMIT).unwrap_err(),
-        "is not a design path",
+        &format!("{RECORD_AT_LIMIT} is not below {PAGES}"),
     );
 }
 
@@ -280,6 +280,10 @@ fn path_guards_refuse_links_and_allow_internal_aliases_above_the_guard() {
         "is not a design path",
     );
     path_error(unconfigured.read(PAGE).unwrap_err(), "is not a design path");
+    path_error(
+        unconfigured.read_page(PAGE).unwrap_err(),
+        "is not a design path",
+    );
     path_error(reader.read(REGISTRY).unwrap_err(), "is not a regular file");
     path_error(
         reader.list_names(".oah/designs/internal-link").unwrap_err(),
@@ -335,16 +339,12 @@ fn dangling_links_and_special_files_are_refused_without_opening_them() {
 
 #[cfg(windows)]
 #[test]
-fn windows_long_reads_and_sharing_refusals() {
+fn windows_path_syntax_and_sharing_refusals() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let wiki = format!("{}/{}", "x".repeat(150), "y".repeat(150));
-    let page = format!("{wiki}/designs/page.md");
-    write(dir.path(), &page, b"long path\r\n");
     write(dir.path(), PROJECT, b"held by another handle");
-    let reader = WorktreeReader::new(dir.path(), Some(&wiki)).unwrap();
-    assert_eq!(reader.read_page(&page).unwrap().unwrap(), b"long path\r\n");
+    let reader = WorktreeReader::new(dir.path(), Some(WIKI)).unwrap();
     path_error(
         reader
             .read(".oah/designs/acme/project.json:stream")
@@ -409,6 +409,12 @@ fn replay_against_release() {
     let root = dir.path().join("worktree");
     populate(&root);
     write_limits(&root);
+    let long_dir = format!("{PAGES}/{}/{}", "x".repeat(150), "y".repeat(150));
+    let long_page = format!("{long_dir}/page.md");
+    let long_missing = format!("{long_dir}/missing.md");
+    #[cfg(windows)]
+    assert!(root.is_absolute() && !root.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+    write(&root, &long_page, b"long path\r\n");
     let queries = [
         ("read", PROJECT),
         ("read", POINTER),
@@ -432,7 +438,14 @@ fn replay_against_release() {
         ("list", PROJECT),
         ("list", ".oah/designs/internal-link"),
         ("list", "notes/handbook/designs/external-link"),
+        ("list", &long_dir),
+        ("list", &long_missing),
         ("page", PAGE),
+        ("page", PROJECT),
+        ("page", "/notes/handbook/designs/acme/acme--booking.md"),
+        ("page", &long_page),
+        ("page", &long_missing),
+        ("read", &long_page),
         ("page", PAGE_AT_LIMIT),
         ("page", PAGE_OVERSIZE),
         ("page", "notes/handbook/designs/absent.md"),
@@ -465,7 +478,7 @@ fn replay_against_release() {
         .arg(std::env::var_os("OAH_DESIGN_REFERENCE").expect("pinned 1.7.14 checkout"))
         .arg(&root)
         .arg(WIKI)
-        .arg(serde_json::to_string(&queries).unwrap())
+        .arg(serde_json::to_string(queries.as_slice()).unwrap())
         .output()
         .expect("run the published WorktreeReader oracle");
     assert!(

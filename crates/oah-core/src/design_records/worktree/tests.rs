@@ -109,6 +109,94 @@ fn a_link_substituted_between_inspect_and_open_is_refused() {
     assert!(error.message().ends_with("became a link while it was read"));
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn a_persistent_guard_link_after_acquisition_is_refused() {
+    use crate::fsx::links::{NativeLinker, SystemLinker};
+
+    for list in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let guard = root.join(REGISTRY);
+        let rel = ".oah/designs/record";
+        let path = root.join(rel);
+        fs::create_dir_all(&guard).unwrap();
+        fs::write(&path, b"old").unwrap();
+        let before = FileState::named(&path).unwrap();
+        let reader = WorktreeReader::new(root, None).unwrap();
+        assert_eq!(reader.read(rel).unwrap().unwrap(), b"old");
+        assert_eq!(reader.list_names(REGISTRY).unwrap().unwrap(), ["record"]);
+
+        let query = if list { REGISTRY } else { rel };
+        let error = reader
+            .acquire(query, false, |target| {
+                if list {
+                    assert_eq!(list_once(target)?.unwrap(), ["record"]);
+                } else {
+                    let bytes = retry_read(target, || read_once(target, RECORD_LIMIT))?;
+                    assert_eq!(bytes.unwrap(), b"old");
+                }
+
+                let previous = guard.with_file_name("previous");
+                fs::rename(&guard, &previous).unwrap();
+                SystemLinker.link(&previous, &guard, &previous).unwrap();
+                assert!(before.matches_regular(&FileState::named(&path).unwrap()));
+                Ok(Some(()))
+            })
+            .unwrap_err();
+        assert_eq!(
+            (error.code(), error.exit_code()),
+            ("OAH_DESIGN_PATH_INVALID", 69)
+        );
+        assert!(
+            error
+                .message()
+                .starts_with(".oah/designs is a link or junction;")
+        );
+        assert!(is_link(&fs::symlink_metadata(&guard).unwrap()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_long_path_policy_preserves_enabled_reads_and_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = format!("{REGISTRY}/{}/{}", "x".repeat(150), "y".repeat(150));
+    let page = format!("{folder}/page.md");
+    let short = format!("{REGISTRY}/short");
+    let absent = format!("{REGISTRY}/absent");
+    fs::create_dir_all(dir.path().join(&folder)).unwrap();
+    fs::write(dir.path().join(&page), b"long").unwrap();
+    fs::write(dir.path().join(&short), b"short").unwrap();
+    let mut reader = WorktreeReader::new(dir.path(), Some(".oah")).unwrap();
+    for enabled in [false, true] {
+        reader.long_paths_enabled = enabled;
+        assert_eq!(reader.read(&short).unwrap().unwrap(), b"short");
+        assert_eq!(reader.read(&absent).unwrap(), None);
+        assert_eq!(reader.list_names(&absent).unwrap(), None);
+        assert_eq!(
+            reader.read(&page).unwrap(),
+            enabled.then(|| b"long".to_vec())
+        );
+        assert_eq!(
+            reader.read_page(&page).unwrap(),
+            enabled.then(|| b"long".to_vec())
+        );
+        assert_eq!(
+            reader.list_names(&folder).unwrap(),
+            enabled.then(|| vec!["page.md".into()])
+        );
+    }
+
+    let boundary = format!(r"C:\{}\{}x", "a".repeat(150), "𐐀".repeat(52));
+    assert!(!exceeds_legacy_path_limit(Path::new(&boundary), false).unwrap());
+    let over = format!("{boundary}x");
+    assert!(exceeds_legacy_path_limit(Path::new(&over), false).unwrap());
+    assert!(!exceeds_legacy_path_limit(Path::new(&over), true).unwrap());
+    let verbatim = format!(r"\\?\{over}");
+    assert!(!exceeds_legacy_path_limit(Path::new(&verbatim), false).unwrap());
+}
+
 #[test]
 fn retries_only_changes_and_reports_busy_after_twenty_attempts() {
     let path = Path::new("record");

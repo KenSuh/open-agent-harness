@@ -81,10 +81,13 @@ impl std::error::Error for WorktreeError {
 pub struct WorktreeReader {
     root: PathBuf,
     pages: Option<String>,
+    #[cfg(windows)]
+    long_paths_enabled: bool,
 }
 
 impl WorktreeReader {
-    /// `wiki_dir` is the repository-relative wiki directory from the resolved settings.
+    /// Pass the verified worktree root and the repository-relative wiki directory from
+    /// `WikiSettings.for_root(root).dir`, when available.
     pub fn new(root: impl Into<PathBuf>, wiki_dir: Option<&str>) -> Result<Self, WorktreeError> {
         let pages = match wiki_dir {
             Some(path) if path.starts_with('/') || parts(path).any(invalid_component) => {
@@ -98,10 +101,13 @@ impl WorktreeReader {
         Ok(Self {
             root: root.into(),
             pages,
+            #[cfg(windows)]
+            long_paths_enabled: windows_long_paths_enabled(),
         })
     }
 
     /// Reads a file under the configured pages directory with the released page limit.
+    /// The released public caller skips page lookup when the wiki is unavailable.
     pub fn read_page(&self, rel: &str) -> Result<Option<Vec<u8>>, WorktreeError> {
         self.read_file(rel, true, PAGE_LIMIT)
     }
@@ -109,36 +115,7 @@ impl WorktreeReader {
     /// Lists immediate names in sorted order. An absent entry or a plain non-directory is `None`.
     /// Names outside UTF-8 are shown lossily because record paths are strings.
     pub fn list_names(&self, rel: &str) -> Result<Option<Vec<String>>, WorktreeError> {
-        let path = self.guarded_path(rel, false)?;
-        let Some(info) = inspect(&path)? else {
-            return Ok(None);
-        };
-        if is_link(&info) {
-            return Err(WorktreeError::PathInvalid(format!(
-                "{} is a link or junction; replace it with a plain folder",
-                path.display()
-            )));
-        }
-        if !info.is_dir() {
-            return Ok(None);
-        }
-
-        let mut names = Vec::new();
-        let entries =
-            fs::read_dir(&path).map_err(|error| WorktreeError::io(&path, "list", error))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| WorktreeError::io(&path, "list", error))?;
-            if names.len() == MAX_DIRECTORY_ENTRIES {
-                return Err(WorktreeError::PathInvalid(format!(
-                    "{} has more than {MAX_DIRECTORY_ENTRIES} entries",
-                    path.display()
-                )));
-            }
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
-        self.guarded_path(rel, false)?;
-        names.sort_unstable();
-        Ok(Some(names))
+        self.acquire(rel, false, list_once)
     }
 
     fn read_file(
@@ -147,8 +124,25 @@ impl WorktreeReader {
         pages_only: bool,
         limit: usize,
     ) -> Result<Option<Vec<u8>>, WorktreeError> {
+        self.acquire(rel, pages_only, |path| {
+            retry_read(path, || read_once(path, limit))
+        })
+    }
+
+    fn acquire<T>(
+        &self,
+        rel: &str,
+        pages_only: bool,
+        acquire: impl FnOnce(&Path) -> Result<Option<T>, WorktreeError>,
+    ) -> Result<Option<T>, WorktreeError> {
         let path = self.guarded_path(rel, pages_only)?;
-        let data = retry_read(&path, || read_once(&path, limit))?;
+        #[cfg(windows)]
+        if exceeds_legacy_path_limit(&path, self.long_paths_enabled)
+            .map_err(|error| WorktreeError::io(&path, "inspect", error))?
+        {
+            return Ok(None);
+        }
+        let data = acquire(&path)?;
         self.guarded_path(rel, pages_only)?;
         Ok(data)
     }
@@ -165,9 +159,11 @@ impl WorktreeReader {
                 .eq(prefix)
         });
         let Some(guard) = guard.filter(|_| !rel.starts_with('/')) else {
-            return Err(WorktreeError::PathInvalid(format!(
-                "{rel} is not a design path"
-            )));
+            let message = match (pages_only, self.pages.as_deref()) {
+                (true, Some(pages)) => format!("{rel} is not below {pages}"),
+                _ => format!("{rel} is not a design path"),
+            };
+            return Err(WorktreeError::PathInvalid(message));
         };
         if components.iter().copied().any(invalid_component) {
             return Err(WorktreeError::PathInvalid(format!(
@@ -216,6 +212,50 @@ impl RecordSource for WorktreeReader {
     fn list_dir(&self, rel: &str) -> Result<Vec<String>, WorktreeError> {
         Ok(self.list_names(rel)?.unwrap_or_default())
     }
+}
+
+#[cfg(windows)]
+fn windows_long_paths_enabled() -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
+
+    let key: Vec<_> = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let name: Vec<_> = "LongPathsEnabled".encode_utf16().chain([0]).collect();
+    let mut value = 0u32;
+    let mut len = size_of::<u32>() as u32;
+    // SAFETY: Both names are NUL-terminated and value and len are writable DWORDs.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    status == ERROR_SUCCESS && value == 1
+}
+
+#[cfg(windows)]
+fn exceeds_legacy_path_limit(path: &Path, long_paths_enabled: bool) -> io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::MAX_PATH;
+
+    // Rust inserts verbatim prefixes itself. Apply the ordinary path limit of longPathAware CPython.
+    if (long_paths_enabled && path.is_absolute())
+        || matches!(path.components().next(), Some(Component::Prefix(p)) if p.kind().is_verbatim())
+    {
+        return Ok(false);
+    }
+    let absolute = std::path::absolute(path)?;
+    Ok(absolute.as_os_str().encode_wide().count() >= MAX_PATH as usize)
 }
 
 fn parts(path: &str) -> impl Iterator<Item = &str> + Clone {
@@ -290,6 +330,36 @@ fn is_link(metadata: &Metadata) -> bool {
         }
     }
     metadata.is_symlink()
+}
+
+fn list_once(path: &Path) -> Result<Option<Vec<String>>, WorktreeError> {
+    let Some(info) = inspect(path)? else {
+        return Ok(None);
+    };
+    if is_link(&info) {
+        return Err(WorktreeError::PathInvalid(format!(
+            "{} is a link or junction; replace it with a plain folder",
+            path.display()
+        )));
+    }
+    if !info.is_dir() {
+        return Ok(None);
+    }
+
+    let mut names = Vec::new();
+    let entries = fs::read_dir(path).map_err(|error| WorktreeError::io(path, "list", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| WorktreeError::io(path, "list", error))?;
+        if names.len() == MAX_DIRECTORY_ENTRIES {
+            return Err(WorktreeError::PathInvalid(format!(
+                "{} has more than {MAX_DIRECTORY_ENTRIES} entries",
+                path.display()
+            )));
+        }
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort_unstable();
+    Ok(Some(names))
 }
 
 enum ReadAttempt {
