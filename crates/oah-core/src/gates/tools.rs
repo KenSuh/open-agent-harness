@@ -102,8 +102,8 @@ impl GateTools {
                 .flatten()
                 .flat_map(|base| {
                     [
-                        base.join(".agents/skills/unlazy"),
-                        base.join(".claude/skills/unlazy"),
+                        base.join(".agents").join("skills").join("unlazy"),
+                        base.join(".claude").join("skills").join("unlazy"),
                     ]
                 })
                 .collect()
@@ -115,7 +115,9 @@ impl GateTools {
             let target = home
                 .as_deref()
                 .unwrap_or(Path::new("~"))
-                .join(".agents/skills/unlazy");
+                .join(".agents")
+                .join("skills")
+                .join("unlazy");
             let reason = if configured.is_some() {
                 "OAH_UNLAZY_DIR has no scripts/gate-check.mjs"
             } else {
