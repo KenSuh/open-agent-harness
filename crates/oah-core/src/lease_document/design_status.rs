@@ -1,0 +1,345 @@
+//! Read-only Design judgment for a captured, open lease (including an expired one).
+mod design_context;
+mod design_events;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Component, Path};
+
+use caseless::Caseless;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
+
+use super::{DOCUMENT_LIMIT, DesignField, LeaseDocumentV1, LeaseStatusEntry};
+use crate::design_records::{DesignFreshness, ResolvedDesign};
+use crate::fsx::{Fingerprint, links, open_regular};
+use crate::intent::python_space;
+use crate::paths::{Env, ProjectKind, canonical_folder, locate_project, verify_lease_worktree};
+
+type Judgment = (&'static str, String);
+
+fn unknown(reason: impl Into<String>) -> Judgment {
+    ("unknown", reason.into())
+}
+
+fn required(detail: &str) -> Judgment {
+    (
+        "required",
+        format!("the task follows a design ({detail}) but has no design binding"),
+    )
+}
+
+impl LeaseStatusEntry<'_, '_> {
+    /// Supply the same document and state directory as in with_lease_status_entries.
+    /// No lookup of the lease by task, and no second clock sample.
+    #[doc(hidden)]
+    pub fn design_judgment(
+        &self,
+        env: &Env,
+        state: &Path,
+        document: &LeaseDocumentV1<'_>,
+    ) -> (&'static str, String) {
+        let history = match design_events::read(state, &self.record.task) {
+            Ok(history) => history,
+            Err(kind) => {
+                return unknown(format!(
+                    "whether this task follows a design is unknown: the event log cannot be read ({kind})"
+                ));
+            }
+        };
+        if !document
+            .records
+            .iter()
+            .any(|r| std::ptr::eq(r, self.record))
+        {
+            return unknown("the lease and its captured document do not match");
+        }
+        if let DesignField::Invalid(field) = &self.record.design {
+            let code = String::from_utf8_lossy(&field.code);
+            let hash = field
+                .preserved_document_sha256
+                .as_deref()
+                .map(String::from_utf8_lossy)
+                .or_else(|| document.sha256.as_deref().map(Into::into))
+                .expect("captured document");
+            let spans: Vec<_> = field.spans.iter().map(|s| (s.start, s.len())).collect();
+            return ("invalid", format!("{code} document {hash} spans {spans:?}"));
+        }
+        if let Some(problem) = history.problem {
+            return required(&problem);
+        }
+        let DesignField::Valid { span } = &self.record.design else {
+            return if history.origins.is_empty() {
+                ("unbound", "no design is bound to this task".into())
+            } else {
+                required(&format!(
+                    "its events record a design ({})",
+                    history.origins.join(", ")
+                ))
+            };
+        };
+        if self.stale {
+            return (
+                "required",
+                "the task's execution lease expired; resume it before using design authority"
+                    .into(),
+            );
+        }
+        let Some(task) = document
+            .raw
+            .and_then(|bytes| bytes.get(span.clone()))
+            .and_then(|raw| serde_json::from_slice::<Task>(raw).ok())
+        else {
+            return unknown("the design binding cannot be decoded");
+        };
+        let worktree = self.worktree();
+        let Ok(root) = std::str::from_utf8(&worktree).map(Path::new) else {
+            return unknown("the recorded worktree cannot be verified");
+        };
+        let Ok(ProjectKind::Git { common_dir }) = locate_project(env, env.cwd()).map(|p| p.kind)
+        else {
+            return unknown("the repository of the open lease cannot be identified");
+        };
+        if !root.is_absolute() || verify_lease_worktree(env, root, &common_dir).is_err() {
+            return unknown("the recorded worktree cannot be verified against this repository");
+        }
+        if task.task_identity.task_id.as_bytes() != self.record.task.as_ref() {
+            return unknown("the design record names another task");
+        }
+        if repo_identity(&common_dir).as_deref() != Some(&task.task_identity.repo_common_identity) {
+            return unknown("the design record cannot be verified against this repository");
+        }
+        let Ok(intent) =
+            serde_json::from_str::<Option<Value>>(self.core_field("intent").unwrap_or("null"))
+        else {
+            return unknown("the actual task intent cannot be checked");
+        };
+        if let Some(intent) = &intent
+            && !plain_path(
+                root,
+                Path::new(intent["source"].as_str().unwrap_or_default()),
+            )
+        {
+            return unknown("the bound intent source is not a verified worktree path");
+        }
+        match self.intent_judgment() {
+            Some(("current", _)) => {}
+            Some((state, reason)) => {
+                return (
+                    "stale",
+                    format!("the actual task intent is {state}: {reason}"),
+                );
+            }
+            None => return unknown("the actual task intent cannot be checked"),
+        }
+        let verdict = design_context::read(env, root, state, &task);
+        if matches!(verdict.0, "current" | "needs-review") {
+            let Some(basis) = basis(self, &task, intent) else {
+                return unknown("the execution inputs cannot be checked");
+            };
+            if basis != task.basis {
+                return ("stale", "the task's intent, scope or gates are not the ones its design binding was made for".into());
+            }
+        }
+        verdict
+    }
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Identity {
+    repo_common_identity: String,
+    task_id: String,
+    task_instance_id: String,
+}
+
+#[derive(Deserialize)]
+struct Binding {
+    project: String,
+    uid: String,
+    design: String,
+    revision: u32,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+struct Task {
+    task_identity: Identity,
+    basis: String,
+    binding: Binding,
+    draft_ack: Option<Value>,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("sha256:{}", Fingerprint::of(bytes).to_hex())
+}
+
+fn repo_identity(common_dir: &Path) -> Option<String> {
+    let path = canonical_folder(common_dir).ok()?;
+    let text = path.to_str()?;
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    Some(digest(text.nfc().collect::<String>().as_bytes()))
+}
+
+fn canonical_digest(mut value: Value) -> String {
+    value.sort_all_objects();
+    digest(&serde_json::to_vec(&value).expect("JSON value"))
+}
+
+fn basis(entry: &LeaseStatusEntry<'_, '_>, task: &Task, intent: Option<Value>) -> Option<String> {
+    let paths = |name| {
+        let entries: Option<Vec<String>> =
+            serde_json::from_str(entry.core_field(name).unwrap_or("null")).ok()?;
+        Some(
+            entries
+                .unwrap_or_default()
+                .iter()
+                .map(|path| path.nfc().default_case_fold().collect::<String>())
+                .collect::<BTreeSet<_>>(),
+        )
+    };
+    Some(canonical_digest(json!({
+        "version": 2, "task_identity": task.task_identity, "project_uid": task.binding.uid,
+        "design_id": task.binding.design, "intent": intent.unwrap_or_else(|| json!({})),
+        "scope": paths("scope")?, "gates": paths("gates")?
+    })))
+}
+
+fn judge(task: &Task, resolved: &ResolvedDesign<'_>, edited: Option<String>) -> Judgment {
+    let record = &resolved.record;
+    let b = &task.binding;
+    if b.uid != record.project.uid {
+        return (
+            "invalid",
+            format!(
+                "the binding names project uid {}, but {} here has uid {}: another project with the same ID",
+                b.uid, b.project, record.project.uid
+            ),
+        );
+    }
+    if resolved.freshness == DesignFreshness::Unknown {
+        return unknown("the authority copy cannot be read, so whether this is current is unknown");
+    }
+    let revision = b.revision.into();
+    let target = record.accepted();
+    if target.is_none_or(|a| a.revision != revision) {
+        if record
+            .revision(&revision)
+            .is_none_or(|r| r.digest != b.digest)
+        {
+            return (
+                "invalid",
+                format!("revision {revision} with that digest is not in the history"),
+            );
+        }
+        return (
+            "stale",
+            target.map_or_else(
+                || "no revision is accepted".into(),
+                |a| {
+                    format!(
+                        "the design moved from revision {revision} to revision {}",
+                        a.revision
+                    )
+                },
+            ),
+        );
+    }
+    let accepted = target.expect("matching revision");
+    if b.digest != accepted.digest {
+        return (
+            "invalid",
+            format!(
+                "revision {revision} has digest {} here, not {}: its bytes changed under the same revision, or the binding comes from another copy",
+                accepted.digest, b.digest
+            ),
+        );
+    }
+    if let Some(page) = edited {
+        return (
+            "edited",
+            format!(
+                "{page} was edited after oah wrote it (or cannot be checked); the human copy may say something else than the record"
+            ),
+        );
+    }
+    let reason = format!(
+        "matches DESIGN {}/{}@r{revision} {}",
+        b.project, b.design, b.digest
+    );
+    let working = record.current();
+    if working.revision > revision {
+        let newer = &working.revision;
+        if let Some(ack) = &task.draft_ack
+            && ack["basis"] == task.basis
+            && ack["to"] == json!({"revision": b.revision, "digest": b.digest})
+            && ack["viewed"]["working"]["revision"]
+                .as_u64()
+                .is_some_and(|n| newer == &n.into())
+            && ack["viewed"]["working"]["digest"] == working.digest
+            && let Some(why) = ack["reason"].as_str()
+        {
+            return (
+                "current",
+                format!(
+                    "{reason}; the newer draft r{newer} was acknowledged ({})",
+                    why.trim_matches(python_space)
+                ),
+            );
+        }
+        return (
+            "needs-review",
+            format!(
+                "revision {newer} ({}) is a newer draft than the accepted revision {revision}, and nobody has recorded for these task inputs whether it changes this task",
+                working.digest
+            ),
+        );
+    }
+    ("current", reason)
+}
+
+// Keep absence distinct from an unreadable, redirected or oversized file.
+fn plain_path(root: &Path, path: &Path) -> bool {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let mut current = root.to_path_buf();
+    let mut missing = false;
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        if !missing {
+            match links::inspect(&current) {
+                Ok(links::Entry::Missing) => missing = true,
+                Ok(links::Entry::Directory | links::Entry::File) => (),
+                _ => return false,
+            }
+        }
+    }
+    !relative.as_os_str().is_empty()
+}
+
+fn optional(root: &Path, relative: &str, limit: usize) -> Result<Option<Vec<u8>>, ()> {
+    if !plain_path(root, Path::new(relative)) {
+        return Err(());
+    }
+    let path = root.join(relative);
+    if matches!(links::inspect(&path), Ok(links::Entry::Missing)) {
+        return Ok(None);
+    }
+    let (file, meta) = open_regular(&path).map_err(|_| ())?;
+    if meta.len() > limit as u64 {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.len() != meta.len() as usize {
+        return Err(());
+    }
+    Ok(Some(bytes))
+}
