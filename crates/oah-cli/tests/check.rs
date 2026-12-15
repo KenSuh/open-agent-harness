@@ -13,6 +13,66 @@ fn run(root: &Path, argv: &[&str]) -> Output {
         .unwrap()
 }
 
+#[test]
+fn check_and_help_ignore_invalid_explicit_source_python() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::write(root.join("present"), "needle").unwrap();
+    fs::write(root.join("data.json"), r#"{"answer":42}"#).unwrap();
+
+    for argv in [
+        vec!["check", "exists", "present"],
+        vec!["check", "contains", "present", "needle"],
+        vec!["check", "absent", "present", "missing"],
+        vec![
+            "check",
+            "json",
+            "data.json",
+            "--key",
+            "answer",
+            "--equals",
+            "42",
+        ],
+        vec!["check", "exists", "missing"],
+        vec!["help", "check"],
+        vec!["help", "check", "exists"],
+        vec!["help", "check", "contains"],
+        vec!["help", "check", "absent"],
+        vec!["help", "check", "json"],
+    ] {
+        let run = |invalid_python: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
+            command
+                .args(&argv)
+                .current_dir(root)
+                .env_remove("_OAH_PYTHON_HANDOFF");
+            if invalid_python {
+                command.env("OPEN_AGENT_HARNESS_PYTHON", "/no/such/python3");
+            } else {
+                command.env_remove("OPEN_AGENT_HARNESS_PYTHON");
+            }
+            command.output().unwrap()
+        };
+        let without = run(false);
+        let with_invalid = run(true);
+        assert_eq!(
+            with_invalid.status.code(),
+            without.status.code(),
+            "{argv:?}"
+        );
+        assert_eq!(with_invalid.stdout, without.stdout, "{argv:?}");
+        assert_eq!(with_invalid.stderr, without.stderr, "{argv:?}");
+        assert!(
+            !with_invalid
+                .stderr
+                .windows(b"OAH_SOURCE_PYTHON_INVALID".len())
+                .any(|window| window == b"OAH_SOURCE_PYTHON_INVALID"),
+            "{argv:?}: {:?}",
+            with_invalid.stderr
+        );
+    }
+}
+
 fn success(root: &Path, argv: &[&str], detail: &str) {
     let out = run(root, argv);
     assert_eq!(out.status.code(), Some(0), "{argv:?}: {:?}", out);

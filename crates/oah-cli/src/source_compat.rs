@@ -29,10 +29,11 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             || command == "renew"
             || command == "start"
             || command == "status"
+            || command == "check"
             || (command == "help"
-                && args
-                    .next()
-                    .is_some_and(|arg| arg == "status" || arg == "doctor" || arg == "start"))
+                && args.next().is_some_and(|arg| {
+                    arg == "status" || arg == "doctor" || arg == "start" || arg == "check"
+                }))
             || (command == "packet" && args.next().is_some_and(|action| action == "check")))
     {
         return None;
