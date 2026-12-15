@@ -2,6 +2,7 @@ from importlib import import_module
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -42,8 +43,12 @@ def replay(root, source_repo, native):
         if without_git:
             vars_ref = dict(ref_env, PATH=str(root / "no-git"))
             vars_native = dict(native_env, PATH=str(root / "no-git"))
-        expected = oracle.run([*reference, *args], cwd, vars_ref)
-        actual = oracle.run([native, *args], cwd, vars_native)
+        results = []
+        for command, command_env in ((reference, vars_ref), ([native], vars_native)):
+            output = subprocess.run([*command, *args], cwd=cwd, env=command_env,
+                                    input=b"", capture_output=True, timeout=45)
+            results.append((output.returncode, output.stdout, output.stderr))
+        expected, actual = results
         assert actual == expected and actual[0] == code, (label, expected, actual)
         after = [oracle.inventory(path) for path in watched]
         assert after[-1] == before[-1], label
@@ -85,14 +90,14 @@ def replay(root, source_repo, native):
     assert b"hooks" in root_commands and b"hook" not in root_commands
     compare("native session-start routing", ["hook", "session-start", "--sentinel"])
     compare("native pre-commit routing", ["hook", "pre-commit", "--sentinel"])
-    for name in ("pre-push", "stop"):
-        args = [native, "hook", name, "--sentinel"]
-        assert oracle.run(args, repo, env) == (
-            0, b"", f'oah: the 0.4 hook "{name}" did not run; OAH 1.0 does not run 0.4 hooks\n'.encode(),
-        )
-        refusal = oracle.run(args, repo, native_env)
-        assert refusal[0] == 69 and refusal[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:")
-    print("PASS root help and existing routing for the unavailable hooks", flush=True)
+    compare("native Stop routing without a lease", ["hook", "stop", "--sentinel"])
+    args = [native, "hook", "pre-push", "--sentinel"]
+    assert oracle.run(args, repo, env) == (
+        0, b"", b'oah: the 0.4 hook "pre-push" did not run; OAH 1.0 does not run 0.4 hooks\n',
+    )
+    refusal = oracle.run(args, repo, native_env)
+    assert refusal[0] == 69 and refusal[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:")
+    print("PASS root help and existing pre-push routing", flush=True)
 
     config_bytes = b"[impact]\nsql_dialect = 'mysql'\ndb_globs = ['schema/*.ddl']\n"
     config = oracle.write(repo, ".oah/config.toml", config_bytes)

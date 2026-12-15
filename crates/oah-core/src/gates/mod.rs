@@ -5,6 +5,7 @@ pub mod guard;
 mod inputs;
 pub mod ledger;
 pub mod status;
+pub mod stop;
 mod summary;
 pub mod tools;
 

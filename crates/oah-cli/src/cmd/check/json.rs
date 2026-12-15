@@ -142,6 +142,39 @@ impl<'a> Node<'a> {
             _ => None,
         }
     }
+
+    pub(in crate::cmd) fn truthy(self) -> bool {
+        match self.value() {
+            Value::Null => false,
+            Value::Bool(value) => *value,
+            Value::Integer(value) => value.bits() != 0,
+            Value::Float(value) => *value != 0.0,
+            Value::String(value) => !value.is_empty(),
+            Value::Array(value) => !value.is_empty(),
+            Value::Object(value) => !value.is_empty(),
+        }
+    }
+
+    pub(in crate::cmd) fn type_name(self) -> &'static str {
+        match self.value() {
+            Value::Null => "NoneType",
+            Value::Bool(_) => "bool",
+            Value::Integer(_) => "int",
+            Value::Float(_) => "float",
+            Value::String(_) => "str",
+            Value::Array(_) => "list",
+            Value::Object(_) => "dict",
+        }
+    }
+
+    pub(in crate::cmd) fn python_text(self) -> Option<String> {
+        if let Some(units) = self.string_units() {
+            return String::from_utf16(units).ok();
+        }
+        let mut text = String::new();
+        self.document.write_python_repr(self.index, 0, &mut text)?;
+        Some(text)
+    }
 }
 
 enum Value {
@@ -223,15 +256,22 @@ impl Document {
         omitted: &HashSet<usize>,
     ) -> Result<String, String> {
         let mut output = String::new();
-        self.write_pretty(ROOT, omitted, 0, &mut output)?;
+        self.write_json(ROOT, Some(omitted), false, 0, &mut output)?;
         output.push('\n');
         Ok(output)
     }
 
-    fn write_pretty(
+    pub(in crate::cmd) fn compact(&self, ascii: bool) -> Result<String, String> {
+        let mut output = String::new();
+        self.write_json(ROOT, None, ascii, 0, &mut output)?;
+        Ok(output)
+    }
+
+    fn write_json(
         &self,
         node: usize,
-        omitted: &HashSet<usize>,
+        omitted: Option<&HashSet<usize>>,
+        ascii: bool,
         depth: usize,
         output: &mut String,
     ) -> Result<(), String> {
@@ -258,6 +298,7 @@ impl Document {
                     Value::Bool(flag) => write!(output, "{flag}").unwrap(),
                     Value::Integer(number) => write!(output, "{number}").unwrap(),
                     Value::Float(number) => write_float(*number, output),
+                    Value::String(text) if ascii => write_string(text, output, usize::MAX),
                     Value::String(text) => write_unicode_string(text, output)?,
                     _ => unreachable!("containers have entries"),
                 }
@@ -268,26 +309,75 @@ impl Document {
         let mut first = true;
         for (key, item) in entries
             .into_iter()
-            .filter(|(_, item)| !omitted.contains(item))
+            .filter(|(_, item)| omitted.is_none_or(|omitted| !omitted.contains(item)))
         {
             if !first {
                 output.push(',');
+                if omitted.is_none() {
+                    output.push(' ');
+                }
             }
             first = false;
-            output.push('\n');
-            output.extend(std::iter::repeat_n(' ', 2 * (depth + 1)));
+            if omitted.is_some() {
+                output.push('\n');
+                output.extend(std::iter::repeat_n(' ', 2 * (depth + 1)));
+            }
             if let Some(key) = key {
-                write_unicode_string(key, output)?;
+                if ascii {
+                    write_string(key, output, usize::MAX);
+                } else {
+                    write_unicode_string(key, output)?;
+                }
                 output.push_str(": ");
             }
-            self.write_pretty(item, omitted, depth + 1, output)?;
+            self.write_json(item, omitted, ascii, depth + 1, output)?;
         }
-        if !first {
+        if !first && omitted.is_some() {
             output.push('\n');
             output.extend(std::iter::repeat_n(' ', 2 * depth));
         }
         output.push(close);
         Ok(())
+    }
+
+    fn write_python_repr(&self, node: usize, depth: usize, text: &mut String) -> Option<()> {
+        if depth >= 1000 {
+            return None;
+        }
+        match &self.values[node] {
+            Value::Null => text.push_str("None"),
+            Value::Bool(value) => text.push_str(if *value { "True" } else { "False" }),
+            Value::Integer(value) => write!(text, "{value}").unwrap(),
+            Value::Float(value) if value.is_nan() => text.push_str("nan"),
+            Value::Float(value) if value.is_infinite() => write!(text, "{value}").unwrap(),
+            Value::Float(value) => write_float(*value, text),
+            Value::String(units) => text.push_str(&repr(&String::from_utf16(units).ok()?)),
+            Value::Array(items) => {
+                text.push('[');
+                for (position, &item) in items.iter().enumerate() {
+                    if position > 0 {
+                        text.push_str(", ");
+                    }
+                    self.write_python_repr(item, depth + 1, text)?;
+                }
+                text.push(']');
+            }
+            Value::Object(fields) => {
+                let mut fields: Vec<_> = fields.iter().collect();
+                fields.sort_unstable_by_key(|(_, member)| member.position);
+                text.push('{');
+                for (position, (name, member)) in fields.into_iter().enumerate() {
+                    if position > 0 {
+                        text.push_str(", ");
+                    }
+                    text.push_str(&repr(&String::from_utf16(name).ok()?));
+                    text.push_str(": ");
+                    self.write_python_repr(member.node, depth + 1, text)?;
+                }
+                text.push('}');
+            }
+        }
+        Some(())
     }
 
     fn child(&self, node: usize, part: &str) -> Option<usize> {
@@ -376,7 +466,7 @@ impl Document {
             Value::Bool(flag) => output.push_str(if *flag { "true" } else { "false" }),
             Value::Integer(number) => write!(output, "{number}").unwrap(),
             Value::Float(number) => write_float(*number, output),
-            Value::String(text) => write_string(text, output),
+            Value::String(text) => write_string(text, output, PREVIEW_LEN),
             Value::Array(items) => {
                 output.push('[');
                 for (i, &item) in items.iter().enumerate() {
@@ -405,7 +495,7 @@ impl Document {
                     if i != 0 {
                         output.push_str(", ");
                     }
-                    write_string(name, output);
+                    write_string(name, output, PREVIEW_LEN);
                     output.push_str(": ");
                     self.write_preview(item, output);
                 }
@@ -422,10 +512,10 @@ fn write_unicode_string(text: &[u16], output: &mut String) -> Result<(), String>
     Ok(())
 }
 
-fn write_string(text: &[u16], output: &mut String) {
+fn write_string(text: &[u16], output: &mut String, budget: usize) {
     output.push('"');
     for &unit in text {
-        if output.len() >= PREVIEW_LEN {
+        if output.len() >= budget {
             break;
         }
         match unit {

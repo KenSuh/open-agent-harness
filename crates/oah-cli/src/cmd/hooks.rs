@@ -1,5 +1,6 @@
 mod manage;
 mod settings;
+pub(super) use settings::has_unlazy_stop;
 
 use clap::Command;
 use oah_core::intent::python_repr;

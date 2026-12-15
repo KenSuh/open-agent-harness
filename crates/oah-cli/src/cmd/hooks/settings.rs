@@ -14,6 +14,41 @@ pub(super) fn path(root: &Path, shared: bool) -> PathBuf {
     })
 }
 
+pub(in crate::cmd) fn has_unlazy_stop(root: &Path, home: Option<&Path>) -> bool {
+    [
+        Some(path(root, false)),
+        Some(path(root, true)),
+        home.map(|home| path(home, true)),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|file| unlazy_stop_in(&file) == Some(true))
+}
+
+fn unlazy_stop_in(path: &Path) -> Option<bool> {
+    let text = read_text(path).ok()??;
+    let doc = json::parse(&text).ok()?;
+    let groups = doc.root().get("hooks")?.get("Stop")?.items()?;
+    let mut found = false;
+    for group in groups {
+        let _ = group.members()?;
+        let Some(hooks) = group.get("hooks") else {
+            continue;
+        };
+        if !hooks.truthy() && (hooks.members().is_some() || hooks.string_units().is_some()) {
+            continue;
+        }
+        for hook in hooks.items()? {
+            let _ = hook.members()?;
+            found |= hook
+                .get("command")
+                .and_then(Node::python_text)
+                .is_some_and(|command| command.contains("stop-hook.mjs"));
+        }
+    }
+    Some(found)
+}
+
 pub(super) fn load(path: &Path) -> Result<Option<(String, Document)>, StatusError> {
     let Some(text) = read_text(path)? else {
         return Ok(None);

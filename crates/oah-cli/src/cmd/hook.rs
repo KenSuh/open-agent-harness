@@ -1,4 +1,5 @@
-// 옛 hook 답: v0.4 훅이 부르는 oah hook <kind> 에 아무것도 읽거나 쓰지 않고 0 으로 끝내며, 그 훅이 돌지 않았다고 표준 오류에 한 줄 쓴다.
+mod stop;
+
 use clap::{Arg, ArgMatches, Command, value_parser};
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
@@ -89,7 +90,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         Some("session-start") => return Some(run_session_start()),
         Some("pre-commit") => return Some(run_pre_commit()),
-        Some("post-commit" | "post-merge" | "pre-push" | "stop") => return None,
+        Some("stop") => return Some(stop::run()),
+        Some("post-commit" | "post-merge" | "pre-push") => return None,
         Some(name) => emit(
             io::stderr(),
             format_args!(
