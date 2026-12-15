@@ -55,6 +55,8 @@ mod windows_rules;
 
 #[cfg(unix)]
 use unix as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::open_state_directory;
 #[cfg(windows)]
 use windows as platform;
 #[cfg(windows)]

@@ -4,15 +4,18 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_TOKEN, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_NO_TOKEN, GENERIC_EXECUTE, GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
     GetSecurityDescriptorControl, GetTokenInformation, INHERIT_ONLY_ACE, IsValidAcl, IsValidSid,
     IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED,
-    TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
-    WinLocalSystemSid,
+    TOKEN_QUERY, TOKEN_USER, TokenUser, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
+    WinCreatorOwnerRightsSid, WinLocalSystemSid,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ADD_SUBDIRECTORY, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
@@ -20,7 +23,10 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{Error, Result};
 
+#[derive(Clone, Copy)]
 pub(super) enum Policy {
+    Ancestor { volume_root: bool },
+    OwnedAncestor,
     Root,
     Child,
     // Python's mkdtemp can add SYSTEM and Administrators to the generation and its children.
@@ -50,7 +56,7 @@ pub(super) fn private(file: &File, policy: Policy) -> Result<()> {
     let result = unsafe {
         if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
             Err(Error::Refused)
-        } else if let Err(reason) = check_owner(owner) {
+        } else if let Err(reason) = check_owner(owner, policy) {
             Err(reason)
         } else if control & SE_DACL_PRESENT != 0
             && (!matches!(policy, Policy::Root) || control & SE_DACL_PROTECTED != 0)
@@ -69,7 +75,7 @@ pub(super) fn private(file: &File, policy: Policy) -> Result<()> {
     result
 }
 
-unsafe fn check_owner(owner: PSID) -> Result<()> {
+unsafe fn check_owner(owner: PSID, policy: Policy) -> Result<()> {
     // SAFETY: the caller keeps the backing storage for a non-null SID live.
     if owner.is_null() || !owner.cast::<u32>().is_aligned() || unsafe { IsValidSid(owner) } == 0 {
         return Err(Error::Refused);
@@ -118,7 +124,9 @@ unsafe fn check_owner(owner: PSID) -> Result<()> {
     }
     // SAFETY: both SIDs are valid and live. Only a proven mismatch can be diagnosed.
     unsafe {
-        if EqualSid(owner, sid) != 0 {
+        if EqualSid(owner, sid) != 0
+            || (matches!(policy, Policy::Ancestor { .. }) && system_owner(owner))
+        {
             Ok(())
         } else if IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 {
             Err(Error::OwnedByAdministrators)
@@ -128,10 +136,45 @@ unsafe fn check_owner(owner: PSID) -> Result<()> {
     }
 }
 
+unsafe fn system_owner(sid: PSID) -> bool {
+    // TrustedInstaller's service SID (S-1-5-80-...), also trusted by 1.7.14
+    // above state. Neither this identity nor a group may own the state root.
+    const INSTALLER: [u32; 8] = [
+        0x601, 0x05000000, 80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
+    ];
+    // SAFETY: sid passed IsValidSid. INSTALLER is an aligned, complete little-endian SID.
+    unsafe {
+        IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+            || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+            || EqualSid(sid, INSTALLER.as_ptr().cast_mut().cast()) != 0
+    }
+}
+
+unsafe fn ancestor_grant(sid: PSID, mask: u32, volume_root: bool) -> bool {
+    const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+    if mask & !READ == 0 {
+        return true;
+    }
+    // The stock volume root allows Authenticated Users to create a directory,
+    // never replace one. Every existing child must independently prove ownership.
+    // SAFETY: the caller validated the complete SID within this live ACE.
+    unsafe {
+        (volume_root
+            && mask & !READ == FILE_ADD_SUBDIRECTORY
+            && IsWellKnownSid(sid, WinAuthenticatedUserSid) != 0)
+            || check_owner(sid, Policy::Ancestor { volume_root }).is_ok()
+    }
+}
+
 unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
     // SAFETY: the caller holds a live ACL checked by IsValidAcl.
     let header = unsafe { acl.read_unaligned() };
     let end = acl.addr() + usize::from(header.AclSize);
+    let ancestor = match policy {
+        Policy::Ancestor { volume_root } => Some(volume_root),
+        Policy::OwnedAncestor => Some(false),
+        _ => None,
+    };
     let mut granted = false;
     for index in 0..header.AceCount {
         let mut ace = null_mut();
@@ -164,6 +207,13 @@ unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
             }
             if EqualSid(owner, sid) != 0 || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 {
                 granted |= u32::from(entry.AceFlags) & INHERIT_ONLY_ACE == 0;
+            } else if let Some(volume_root) = ancestor {
+                let mask = (&raw const (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask).read_unaligned();
+                if u32::from(entry.AceFlags) & INHERIT_ONLY_ACE == 0
+                    && !ancestor_grant(sid, mask, volume_root)
+                {
+                    return false;
+                }
             } else if !matches!(policy, Policy::Generation)
                 || (IsWellKnownSid(sid, WinLocalSystemSid) == 0
                     && IsWellKnownSid(sid, WinBuiltinAdministratorsSid) == 0)
@@ -172,7 +222,7 @@ unsafe fn private_acl(acl: *const ACL, owner: PSID, policy: Policy) -> bool {
             }
         }
     }
-    granted
+    granted || ancestor.is_some()
 }
 
 unsafe fn checked_sid(sid: PSID, end: usize) -> bool {
@@ -192,7 +242,10 @@ fn only_the_builtin_administrators_sid_gets_a_distinct_owner_refusal() {
     };
 
     // SAFETY: check_owner rejects a missing SID before dereferencing it.
-    assert_eq!(unsafe { check_owner(null_mut()) }, Err(Error::Refused));
+    assert_eq!(
+        unsafe { check_owner(null_mut(), Policy::Child) },
+        Err(Error::Refused)
+    );
     for (kind, expected) in [
         (WinBuiltinAdministratorsSid, Error::OwnedByAdministrators),
         (WinBuiltinUsersSid, Error::Refused),
@@ -203,7 +256,30 @@ fn only_the_builtin_administrators_sid_gets_a_distinct_owner_refusal() {
         // SAFETY: the aligned buffer holds a maximum-size SID and outlives both calls.
         unsafe {
             assert_ne!(CreateWellKnownSid(kind, null_mut(), owner, &mut len), 0);
-            assert_eq!(check_owner(owner), Err(expected));
+            assert_eq!(check_owner(owner, Policy::Child), Err(expected));
+        }
+    }
+}
+
+#[test]
+fn creation_at_a_volume_root_never_grants_replacement_along_the_walk() {
+    use windows_sys::Win32::Security::{CreateWellKnownSid, SECURITY_MAX_SID_SIZE};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DELETE_CHILD, WRITE_DAC};
+
+    let mut storage = [0u32; SECURITY_MAX_SID_SIZE as usize / 4];
+    let mut len = size_of_val(&storage) as u32;
+    let sid = storage.as_mut_ptr().cast();
+    // SAFETY: successful construction gives a valid SID in this aligned live buffer.
+    unsafe {
+        assert_ne!(
+            CreateWellKnownSid(WinAuthenticatedUserSid, null_mut(), sid, &mut len),
+            0
+        );
+        assert!(ancestor_grant(sid, FILE_GENERIC_READ, false));
+        assert!(ancestor_grant(sid, FILE_ADD_SUBDIRECTORY, true));
+        assert!(!ancestor_grant(sid, FILE_ADD_SUBDIRECTORY, false));
+        for mask in [DELETE, FILE_DELETE_CHILD, WRITE_DAC] {
+            assert!(!ancestor_grant(sid, mask | FILE_ADD_SUBDIRECTORY, true));
         }
     }
 }

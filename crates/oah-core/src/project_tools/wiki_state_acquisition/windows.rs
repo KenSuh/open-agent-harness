@@ -1,6 +1,7 @@
 //! Only a caller-authenticated directory on fixed local NTFS can anchor a read.
-//! Require a protected root DACL and check every descendant, including inherited
-//! grants. Directory pins deny delete sharing and record pins also deny writers.
+//! Strict acquisition requires a protected root DACL. Both entry points check
+//! every descendant, including inherited grants. Directory pins deny delete
+//! sharing and record pins also deny writers.
 //! Reopen each single name at handoff to detect even POSIX-style replacements.
 
 use std::fs::File;
@@ -12,17 +13,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileBasicInfo, GetFileInformationByHandleEx,
 };
 
-use super::native::{Error, Result};
+use super::native::{Error, Result, StatePolicy};
 #[path = "windows_open.rs"]
 mod open;
+#[path = "windows_root.rs"]
+mod root;
 #[path = "windows_security.rs"]
 mod security;
+pub(crate) use root::{open_state, released_id};
 use security::{Policy, private};
 
-pub(super) fn check_root(root: &File) -> Result<()> {
+pub(super) fn check_root(root: &File, state_policy: StatePolicy) -> Result<()> {
     Stamp::read(root, true)?;
-    open::fixed_ntfs(root)?;
-    private(root, Policy::Root).map_err(|err| match err {
+    open::fixed_ntfs(root, false)?;
+    let policy = match state_policy {
+        StatePolicy::Private => Policy::Root,
+        StatePolicy::OwnedAncestor => Policy::OwnedAncestor,
+    };
+    private(root, policy).map_err(|err| match err {
         Error::OwnedByAdministrators => Error::Refused,
         other => other,
     })

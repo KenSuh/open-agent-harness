@@ -69,26 +69,58 @@ fn open_location(raw: &Path) -> Result<Location, FsxError> {
     }
     let canonical = std::fs::canonicalize(raw)
         .map_err(|error| io_error(raw, "cannot resolve the private check location", error))?;
+    walk_location(&canonical, verify_location)
+}
+
+/// Unlike the OS temporary location, an environment-selected path may not resolve
+/// through a link. Check the filesystem of every opened directory, including
+/// nested mounts. The reader separately verifies current-user ownership of state.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_state_directory(path: &Path) -> Result<File, FsxError> {
+    if !path.is_absolute() || rustix::process::getuid() != rustix::process::geteuid() {
+        return Err(refuse(path, "unverified user state location"));
+    }
+    let location = walk_location(path, |fd, path, user| {
+        let volume = rx::fstatfs(fd)
+            .map_err(|err| io_error(path, "cannot inspect the state volume", err.into()))?;
+        if volume.f_fstypename.get(..5) != Some(&b"apfs\0".map(u8::cast_signed))
+            || volume.f_flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32
+                != libc::MNT_LOCAL as u32
+        {
+            return Err(refuse(
+                path,
+                "state needs local APFS with ownership enabled",
+            ));
+        }
+        verify_location(fd, path, user)
+    })?;
+    Ok(location.fd.into())
+}
+
+fn walk_location(
+    path: &Path,
+    verify: impl Fn(&OwnedFd, &Path, u32) -> Result<(), FsxError>,
+) -> Result<Location, FsxError> {
     let user = rustix::process::geteuid().as_raw();
     let mut walked = PathBuf::from("/");
     let mut base =
         rx::open(&walked, DIRECTORY, Mode::empty()).map_err(|err| open_error(&walked, err))?;
-    verify_location(&base, &walked, user)?;
-    for component in canonical.components() {
+    verify(&base, &walked, user)?;
+    for component in path.components() {
         match component {
             Component::RootDir => {}
             Component::Normal(name) => {
                 walked.push(name);
                 base = rx::openat(&base, name, DIRECTORY, Mode::empty())
                     .map_err(|err| open_error(&walked, err))?;
-                verify_location(&base, &walked, user)?;
+                verify(&base, &walked, user)?;
             }
-            _ => return Err(refuse(&canonical, "the location is not a canonical path")),
+            _ => return Err(refuse(path, "the location is not a canonical path")),
         }
     }
     Ok(Location {
         fd: base,
-        path: canonical,
+        path: path.to_path_buf(),
         user,
     })
 }

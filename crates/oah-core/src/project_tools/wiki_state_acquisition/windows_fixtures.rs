@@ -20,6 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TRAVERSE,
 };
 
+use super::root_fixtures::Desktop;
 use super::state_fixtures::populate_index;
 use super::{CURRENT, Error, Fixture, GENERATION, MANIFEST, PENDING, acquire};
 use crate::windows_context::ProcessContext;
@@ -125,6 +126,30 @@ pub(super) fn inventory_item(path: &Path, meta: &fs::Metadata) -> (u64, u32) {
     )
 }
 
+pub(super) fn security(path: &Path) -> Vec<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, OWNER_SECURITY_INFORMATION,
+    };
+
+    let file = directory(path);
+    let mut descriptor = vec![0u32; 32_768];
+    let mut len = 0;
+    // SAFETY: the opened fixture and aligned output storage outlive this read.
+    let ok = unsafe {
+        GetKernelObjectSecurity(
+            file.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+            size_of_val(descriptor.as_slice()) as u32,
+            &mut len,
+        )
+    };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    descriptor.truncate((len as usize).div_ceil(4));
+    descriptor
+}
+
 pub(super) fn link_directory(target: &Path, path: &Path) {
     junction::create(target, path).unwrap();
 }
@@ -217,25 +242,103 @@ fn a_root_handle_without_read_control_cannot_prove_ownership() {
 }
 
 #[test]
+fn long_drive_paths_keep_the_released_utf16_identity() {
+    use super::state_fixtures::reference_id;
+    use crate::wiki_state_acquisition::released_id;
+
+    let ordinary = PathBuf::from(format!(r"C:\tree\{}", "한글-🗂".repeat(66)));
+    let extended = PathBuf::from(format!(r"\\?\{}", ordinary.display()));
+    let selected = reference_id(&extended);
+    assert_ne!(reference_id(&ordinary), selected);
+    assert_eq!(released_id(&ordinary, &extended), reference_id(&ordinary));
+    assert_eq!(released_id(&extended, &extended), selected);
+    let short = Path::new(r"\\?\C:\tree");
+    assert_eq!(
+        released_id(short, Path::new(r"C:\tree")),
+        reference_id(short)
+    );
+}
+
+#[test]
 #[ignore = "requires a Windows token allowed to assign BUILTIN\\Administrators ownership"]
 fn administrators_owned_trusted_root_is_refused_generically() {
-    let scratch = tempfile::tempdir().unwrap();
     let user = ProcessContext::read().unwrap().user_sid;
-    let dacl = format!("D:P(A;OICI;FA;;;{user})");
-    for (name, owner) in [("user", user.as_str()), ("administrators", "BA")] {
-        let state = scratch.path().join(name);
-        create_directory(&state, &format!("O:{owner}{dacl}"));
-        populate_index(&state.join("wiki-index").join(OWNER_PROBE_INDEX_ID));
-        let root = directory(&state);
-        let result = acquire(&root, OWNER_PROBE_INDEX_ID);
+    root_owner_pair(&user, &format!("D:P(A;OICI;FA;;;{user})"));
+    root_owner_pair(&user, "D:P(A;OICI;FA;;;OW)");
+}
+
+fn root_owner_pair(user: &str, dacl: &str) {
+    use oah_core::project_tools::wiki_state::Error as ReadError;
+    for owner in [user, "BA"] {
+        let f = Desktop::new(None);
+        private(&f.home);
+        create_directory(&f.state, &format!("O:{owner}{dacl}"));
+        populate_index(&f.index);
+        let root = directory(&f.state);
+        let walked = crate::wiki_state_acquisition::open_state(&f.state);
+        let result = acquire(&root, &f.id);
         if owner == "BA" {
+            assert_eq!(walked.err(), Some(Error::Refused));
             assert_eq!(result.err(), Some(Error::Refused));
+            f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::Refused)));
         } else {
+            assert_directory(&walked.unwrap(), &f.state);
             assert_eq!(
                 result.unwrap().handoff().unwrap().current.as_deref(),
                 Some(CURRENT)
             );
+            f.unchanged(|| assert_eq!(f.read().unwrap().current.as_deref(), Some(CURRENT)));
         }
+    }
+}
+
+#[test]
+fn inherited_user_state_observes_absence_and_reads_a_private_legacy_cache() {
+    use oah_core::project_tools::wiki_state::Error as ReadError;
+    let f = Desktop::new(Some("absolute"));
+    let user = ProcessContext::read().unwrap().user_sid;
+    create_directory(
+        &f.home,
+        &format!("O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+    );
+    create_directory(&f.state, &user_sddl(""));
+    f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::Missing)));
+
+    populate_index(&f.index);
+    let root = directory(&f.state);
+    f.unchanged(|| {
+        assert_eq!(acquire(&root, &f.id).err(), Some(Error::Refused));
+        let saved = f.read().unwrap();
+        assert_eq!(saved.current.as_deref(), Some(CURRENT));
+        assert_eq!(saved.pending.as_deref(), Some(PENDING));
+        let held = saved.generation.unwrap();
+        assert_eq!(held.manifest, b"manifest bytes");
+        assert_directory(&held.directory, &f.index.join(GENERATION));
+    });
+    f.unchanged(|| {
+        let held = crate::wiki_state_acquisition::acquire_from_owned_state(&root, &f.id).unwrap();
+        assert!(fs::rename(f.index.parent().unwrap(), f.scratch.join("moved")).is_err());
+        assert_eq!(held.handoff().unwrap().current.as_deref(), Some(CURRENT));
+    });
+}
+
+#[test]
+fn desktop_refuses_foreign_writes_to_home_or_state_without_changing_acls() {
+    use oah_core::project_tools::wiki_state::Error as ReadError;
+    let private_dacl = "D:P(A;OICI;FA;;;OW)";
+    let writable_dacl = "D:P(A;OICI;FA;;;OW)(A;;FW;;;WD)";
+    for (home_dacl, state_dacl) in [(writable_dacl, private_dacl), (private_dacl, writable_dacl)] {
+        let f = Desktop::new(Some("absolute"));
+        create_directory(&f.home, &user_sddl(home_dacl));
+        create_directory(&f.state, &user_sddl(state_dacl));
+        populate_index(&f.index);
+        f.unchanged(|| {
+            if state_dacl == private_dacl {
+                let root = directory(&f.state);
+                assert!(acquire(&root, &f.id).unwrap().handoff().is_ok());
+            }
+            assert_eq!(f.read().err(), Some(ReadError::Refused));
+        });
     }
 }
 
@@ -256,14 +359,18 @@ fn create_legacy_entry(index: &Path, name: &str) {
 #[test]
 #[ignore = "requires a Windows token allowed to assign BUILTIN\\Administrators ownership"]
 fn administrators_owned_legacy_state_is_refused_at_acquisition() {
+    use oah_core::project_tools::wiki_state::Error as ReadError;
     for (_, name) in LEGACY_CASES {
-        let f = Fixture::populated();
-        assert_eq!(f.inspect().unwrap().current.as_deref(), Some(CURRENT));
+        let f = Desktop::new(None);
+        f.populate();
+        assert_eq!(f.read().unwrap().current.as_deref(), Some(CURRENT));
         let path = f.index.join(name);
-        fs::rename(&path, f.dir.path().join("saved")).unwrap();
+        fs::rename(&path, f.scratch.join("saved")).unwrap();
         create_legacy_entry(&f.index, name);
+        let root = directory(&f.state);
+        f.unchanged(|| assert_eq!(f.read().err(), Some(ReadError::OwnedByAdministrators)));
         assert_eq!(
-            acquire(&f.root, &f.index_id).err(),
+            acquire(&root, &f.id).err(),
             Some(Error::OwnedByAdministrators),
             "{name}"
         );
@@ -275,7 +382,7 @@ fn administrators_owned_legacy_state_is_refused_at_acquisition() {
                 .set_len(super::RECORD_LIMIT as u64 + 1)
                 .unwrap();
             assert_eq!(
-                acquire(&f.root, &f.index_id).err(),
+                acquire(&root, &f.id).err(),
                 Some(Error::OwnedByAdministrators)
             );
         }
@@ -335,7 +442,7 @@ fn medium_integrity_distinguishes_denied_open_from_proved_owner() {
         std::env::var_os("OAH_WIKI_OWNER_PROBE_DIR")
             .expect("set the path printed by elevated setup"),
     );
-    let root = directory(&scratch.join("control"));
+    let root = crate::wiki_state_acquisition::open_state(&scratch.join("control")).unwrap();
     assert_eq!(
         acquire(&root, OWNER_PROBE_INDEX_ID)
             .unwrap()
@@ -368,7 +475,8 @@ fn medium_integrity_distinguishes_denied_open_from_proved_owner() {
             );
             ("access denied", Error::Refused)
         };
-        let outcome = acquire(&directory(&state), OWNER_PROBE_INDEX_ID)
+        let verified = crate::wiki_state_acquisition::open_state(&state).unwrap();
+        let outcome = acquire(&verified, OWNER_PROBE_INDEX_ID)
             .err()
             .expect("fixture unexpectedly acquired");
         assert_eq!(outcome, expected, "{case}");
