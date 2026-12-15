@@ -2469,8 +2469,10 @@ dependencies = [
 name = "oah-core"
 version = "1.7.14"
 dependencies = [
+ "base64 0.23.1",
  "caseless",
  "cc",
+ "chrono",
  "dom_query 0.29.0",
  "getrandom 0.4.3",
  "jsonc-parser",
