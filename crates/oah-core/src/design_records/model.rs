@@ -37,6 +37,29 @@ pub struct ProjectRecord {
 }
 
 impl ProjectRecord {
+    pub(crate) fn registered(
+        id: &str,
+        uid: &str,
+        title: &str,
+        authority: &str,
+        at: &str,
+        event: &str,
+    ) -> Self {
+        Self {
+            authority: authority.into(),
+            created_at: at.into(),
+            event: event.into(),
+            former_titles: Vec::new(),
+            id: id.into(),
+            kind: PROJECT,
+            title: title.into(),
+            title_revision: 1u8.into(),
+            uid: uid.into(),
+            version: 1,
+            record_bytes: Vec::new(),
+        }
+    }
+
     pub fn decode(data: &[u8], path: &str, project: &str) -> Result<Self, DesignError> {
         let text = record_text(data, path)?;
         let fields = Fields::record(&text, path, PROJECT)?;

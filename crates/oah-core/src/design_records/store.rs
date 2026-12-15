@@ -164,7 +164,7 @@ pub(crate) fn checked_part(
         })
 }
 
-pub(super) fn read_texts<S: RecordSource>(
+pub(crate) fn read_texts<S: RecordSource>(
     source: &S,
     info: &RevisionInfo,
     budget: &mut HistoryBudget,
@@ -190,11 +190,11 @@ pub(super) fn read_texts<S: RecordSource>(
         .collect()
 }
 
-pub(super) fn project_record_path(project: &str) -> String {
+pub(crate) fn project_record_path(project: &str) -> String {
     format!(".oah/designs/{project}/project.json")
 }
 
-pub(super) fn pointer_path(project: &str, design: &str) -> String {
+pub(crate) fn pointer_path(project: &str, design: &str) -> String {
     format!(".oah/designs/{project}/{design}/design.json")
 }
 

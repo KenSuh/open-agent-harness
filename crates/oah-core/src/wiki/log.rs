@@ -260,7 +260,7 @@ pub(super) fn validate_title(title: &str) -> Result<&str, WikiError> {
     Ok(title)
 }
 
-pub(super) fn add_entry(
+pub(crate) fn add_entry(
     data: &[u8],
     title: &str,
     body: &str,

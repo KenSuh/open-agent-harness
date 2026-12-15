@@ -29,11 +29,11 @@ pub(crate) fn valid_digest(value: &str) -> bool {
         .is_some()
 }
 
-pub(super) fn valid_uid(uid: &str) -> bool {
+pub(crate) fn valid_uid(uid: &str) -> bool {
     uid.len() == 32 && uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(super) fn valid_event(event: &str) -> bool {
+pub(crate) fn valid_event(event: &str) -> bool {
     event.len() <= 64
         && event
             .as_bytes()
@@ -111,7 +111,7 @@ pub(super) fn quoted(text: &str) -> String {
     result
 }
 
-pub(super) fn valid_branch(value: &str) -> bool {
+pub(crate) fn valid_branch(value: &str) -> bool {
     value.starts_with("refs/heads/")
         && !value.bytes().any(|b| {
             matches!(

@@ -7,8 +7,8 @@ use crate::wiki::{
     notes::{Field, parse_frontmatter},
 };
 
-const LIST_BEGIN: &str = "<!-- OAH:DESIGN_LIST:BEGIN -->";
-const LIST_END: &str = "<!-- OAH:DESIGN_LIST:END -->";
+pub(crate) const LIST_BEGIN: &str = "<!-- OAH:DESIGN_LIST:BEGIN -->";
+pub(crate) const LIST_END: &str = "<!-- OAH:DESIGN_LIST:END -->";
 
 pub(crate) fn normal(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -30,7 +30,7 @@ pub(crate) fn part_order(info: &RevisionInfo) -> impl Iterator<Item = &str> {
     )
 }
 
-fn clean(text: &str, fallback: &str) -> String {
+pub(crate) fn clean(text: &str, fallback: &str) -> String {
     let text = text.replace(['[', ']', '|'], "");
     let cleaned = text
         .split(python_space)
@@ -99,14 +99,19 @@ pub(crate) fn render_design_parts<E>(
 }
 
 pub(crate) fn read_project_page(data: &[u8]) -> (&'static str, &[u8], &'static str) {
+    let (state, _, tail, eol) = project_page_block(data);
+    (state, tail, eol)
+}
+
+pub(crate) fn project_page_block(data: &[u8]) -> (&'static str, &str, &[u8], &'static str) {
     let Some(metadata) = normal(data) else {
-        return ("foreign", b"", "\n");
+        return ("foreign", "", b"", "\n");
     };
     let marked = parse_frontmatter(&metadata).is_some_and(
         |meta| matches!(meta.get("oah"), Some(Field::Scalar(value)) if value == "design-project"),
     );
     if !marked {
-        return ("foreign", b"", "\n");
+        return ("foreign", "", b"", "\n");
     }
     let text = std::str::from_utf8(data).expect("UTF-8 checked above");
     let eol = if text
@@ -119,8 +124,8 @@ pub(crate) fn read_project_page(data: &[u8]) -> (&'static str, &[u8], &'static s
         "\n"
     };
     let mut fences = FenceTracker::default();
-    let mut begin = false;
-    let mut tail = None;
+    let mut begin = None;
+    let mut block = None;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         offset += line.len();
@@ -128,13 +133,17 @@ pub(crate) fn read_project_page(data: &[u8]) -> (&'static str, &[u8], &'static s
             continue;
         }
         match strip_eol(line).trim_end_matches(python_space) {
-            LIST_BEGIN if !begin => begin = true,
-            LIST_END if begin && tail.is_none() => tail = Some(&data[offset..]),
-            LIST_BEGIN | LIST_END => return ("unreadable", b"", eol),
+            LIST_BEGIN if begin.is_none() => begin = Some(offset),
+            LIST_END if begin.is_some() && block.is_none() => {
+                block = begin.map(|start| (&text[start..offset - line.len()], &data[offset..]));
+            }
+            LIST_BEGIN | LIST_END => return ("unreadable", "", b"", eol),
             _ => {}
         }
     }
-    tail.map_or(("unreadable", b"", eol), |tail| ("marked", tail, eol))
+    block.map_or(("unreadable", "", b"", eol), |(rows, tail)| {
+        ("marked", rows, tail, eol)
+    })
 }
 
 pub(crate) fn list_line(record: &DesignRecord<'_>) -> String {
