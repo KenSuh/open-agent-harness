@@ -2,6 +2,7 @@
 
 mod agent_files;
 mod plan_files;
+pub mod render;
 
 pub(crate) use agent_files::agent_path;
 pub use agent_files::{

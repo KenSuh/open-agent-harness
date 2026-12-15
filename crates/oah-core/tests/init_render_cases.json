@@ -1,0 +1,210 @@
+[
+  {
+    "name": "no changes or options",
+    "op": "render",
+    "root": "/fixture/한글",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["unchanged","AGENTS.md",null,null],
+      ["unchanged","CLAUDE.md",null,null]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["fresh",""],
+    "outcomes": [
+      [0,[],"fresh"],
+      [0,[],"unavailable"],
+      [0,[],"built"],
+      [0,[],"refreshed"],
+      [2,[],"unavailable"],
+      [0,["aside"],"fresh"],
+      [3,["pre-push","ci"],"refreshed"]
+    ]
+  },
+  {
+    "name": "all plan sections with a Windows root",
+    "op": "render",
+    "root": "C:\\fixture\\한글 project",
+    "windows": true,
+    "answers": [
+      ["agents",true,"flag"],
+      ["hooks",true,"asked"],
+      ["unlazy",true,"default"],
+      ["graph",false,"default"],
+      ["ci",true,"flag"],
+      ["orca",true,"asked"],
+      ["aside",true,"asked"],
+      ["jev",true,"config"],
+      ["skill_updates",true,"config"],
+      ["tool_updates",true,"config"]
+    ],
+    "notes": ["one\tnote","another note"],
+    "branch": ["feature/한글\tline","HEAD\r\nexample"],
+    "map": ["fresh","tracked\tmap"],
+    "tools": [
+      ["fixture-git","required","read history","fixture tool\r\nnext","","one\tstep",false],
+      ["fixture-ui","optional","open project","","https://example.test/ui","",true]
+    ],
+    "sign_ins": [
+      ["fixture-git",["fixture","auth","status"],"fixture auth login"]
+    ],
+    "files": [
+      ["update","gitignore",".gitignore","","old\n","old\n.env\n",""],
+      ["create","config",".oah/config.toml","",null,"new\n",""],
+      ["keep","wiki","notes/old.md","",null,null,"kept\tby choice"],
+      ["replace","wiki","notes/a\nb.md","notes/new.md","one\r\nlast","one\r\nlast\n",""],
+      ["blocked","wiki","notes/blocked.md","",null,null,"unsafe location"]
+    ],
+    "rules": [
+      ["update","shared/rules.md","before\n","after\n"],
+      ["unchanged","shared/rules.md","before\n","after\n"]
+    ],
+    "aside": [
+      ["create","config",".oah/rules.local.md","",null,"new",""],
+      "update",
+      "create",
+      73
+    ],
+    "hooks": [
+      ["install","stop",".claude/settings.local.json","alias/settings.json",[255],"new\n","safe\tnote","one\r\n\nnext\n"],
+      ["unavailable","session-start","","",null,null,"missing",""],
+      ["installed","post-merge",".git/hooks/post-merge","","same","same","","canonical\n"],
+      ["install","pre-commit",".git/hooks/pre-commit","","old","new","","canonical must be hidden\n"],
+      ["install","pre-push",".git/hooks/pre-push","",null,"new","","new hook\n"]
+    ],
+    "unlazy": ["replace","legacy\tnote","prior","fixture",["fixture\tcommand"]],
+    "ci": ["replace","alias/oah-ci.yml","one\nold\n","one\nnew\n","change\tnote"],
+    "apps": ["orca","aside"],
+    "companions": [
+      ["orca-cli","orca","Enable CLI",false,null,"use the\tmenu","https://example.test/orca",["unused"],null],
+      ["orca-skills","orca","Add skills",true,"fixture\r\n\nnext\n","","fixture source",["fixture","with space"],null],
+      ["orca-project","orca","Add project",false,"fixture project","","fixture source",["fixture","--project","demo\tapp","C:\\fixture\\한글 project"],"demo\tapp"],
+      ["aside-cli","aside","Add CLI",true,"line one\nline two\n","","fixture source",null,null]
+    ]
+  },
+  {
+    "name": "first map and CI creation",
+    "op": "render",
+    "root": "/fixture/한글",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["unchanged","AGENTS.md",null,null],
+      ["unchanged","CLAUDE.md",null,null]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["missing",""],
+    "ci": ["create",".github/workflows/oah-ci.yml",null,"one\r\n\ntwo\n",""],
+    "unlazy": ["install","first copy","","",["fixture"]]
+  },
+  {
+    "name": "map unavailable despite changes",
+    "op": "render",
+    "root": "/fixture/한글",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["unchanged","AGENTS.md",null,null],
+      ["unchanged","CLAUDE.md",null,null]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["unavailable","fixture\treason."],
+    "ci": ["skipped","",null,"","fixture reason"],
+    "files": [
+      ["create","wiki","notes/new.md","",null,"fixture",""]
+    ],
+    "unlazy": ["blocked","already exists","","",[]]
+  },
+  {
+    "name": "refresh stale map without writes",
+    "op": "render",
+    "root": "/fixture/한글",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["unchanged","AGENTS.md",null,null],
+      ["unchanged","CLAUDE.md",null,null]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["stale","tracked changes"]
+  },
+  {
+    "name": "manual setup and unchanged conditional rules do not refresh",
+    "op": "render",
+    "root": "/fixture/한글",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["update","AGENTS.md","base\n","base rules\n"],
+      ["unchanged","CLAUDE.md",null,null]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["fresh",""],
+    "apps": ["aside"],
+    "tools": [
+      ["fixture-ui","optional","open project","","https://example.test/ui","",true]
+    ],
+    "companions": [
+      ["aside-cli","aside","Add CLI",true,"line one\nline two\n","","fixture source",null,null]
+    ],
+    "aside": [
+      ["unchanged","config",".oah/rules.local.md","",null,null,""],
+      "unchanged",
+      "unchanged",
+      18
+    ],
+    "ci": ["keep",".github/workflows/oah-ci.yml","old\n","new\n","use --force"],
+    "hooks": []
+  },
+  {
+    "name": "unified diff and privacy boundaries",
+    "op": "render",
+    "root": "/home/fixture/work",
+    "answers": [
+      ["hooks",false,"default"],
+      ["jev",false,"config"],
+      ["skill_updates",false,"config"],
+      ["tool_updates",false,"config"]
+    ],
+    "rules": [
+      ["unchanged","AGENTS.md",null,null],
+      ["update","CLAUDE.md","old\n","@AGENTS.md\n"]
+    ],
+    "branch": ["main","symbolic HEAD"],
+    "map": ["fresh",""],
+    "files": [
+      ["replace","wiki","notes/two hunks.md","","alpha\na\nb\nc\nd\ne\nf\ng\nomega\n","first\na\nb\nc\nd\ne\nf\ng\nlast\n",""],
+      ["replace","wiki","notes/tie.md","","a\nb\na\nc\n","b\na\nb\nc\n",""],
+      ["replace","wiki","notes/insert.md","","","added\n",""],
+      ["replace","wiki","notes/delete.md","","removed\r","",""],
+      ["replace","wiki","notes/legacy.md","","left\rright\r","left\rchanged\r",""],
+      ["replace","wiki","notes/binary.md","",[97,0,98],"new",""],
+      ["replace","wiki","notes/address.md","","old","no-reply@fixture.invalid.com",""],
+      ["replace","wiki","notes/example.md","","old","fixture@example.test",""],
+      ["replace","wiki","notes/token.md","","old","synthetic abcdefghijklmnopqrst012345",""],
+      ["replace","wiki","notes/assignment.md","","password: dummy","new",""],
+      ["replace","wiki","notes/unicode\u00a0space.md","","old","new",""],
+      ["replace","wiki","notes/low-entropy.md","","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n","new",""]
+    ]
+  }
+]

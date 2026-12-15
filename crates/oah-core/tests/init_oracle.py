@@ -1,5 +1,6 @@
-import datetime
 import dataclasses
+import datetime
+import importlib
 import io
 import json
 import os
@@ -196,6 +197,8 @@ def run_case(init, case, root):
         return [plan.lang, list(plan.agents_after), list(plan.claude_after), plan.block_bytes]
     if op == "plan_files":
         return run_file_plan_case(init, case, root)
+    if op == "render":
+        return importlib.import_module("init_render_oracle").run_render_case(init, case)
     return run_agents_case(init, case, root)
 
 
@@ -211,6 +214,7 @@ def main():
         root = pathlib.Path(folder)
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             archive.extractall(root, filter="data")
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         sys.path.insert(0, str(root / "src"))
         profile = str(root / "profile")
         env: dict[str, str] = dict.fromkeys(
