@@ -22,6 +22,7 @@ mod advisory;
 
 pub use advisory::advise_stage;
 pub use catalog::WantedQuery;
+pub(crate) use catalog::{QUERY_TEMPLATES, query_templates};
 pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
 pub use evaluate::{
     Confirmation, CoverageReport, ReportedNeed, SeedView, SkillView, StageAdvice, StageAdvisor,
@@ -233,6 +234,14 @@ fn invalid(detail: impl Into<String>) -> CoverageError {
 pub struct CoverageRecord(Value);
 
 impl CoverageRecord {
+    pub(crate) fn as_value(&self) -> &Value {
+        &self.0
+    }
+
+    pub(crate) fn condition_holds(&self, condition: &str) -> Option<bool> {
+        catalog::condition(&self.0, condition).0
+    }
+
     pub fn set_language(&mut self, lang: &str) -> Result<(), CoverageError> {
         if !matches!(lang, "en" | "ko") {
             return Err(invalid("coverage language is en or ko"));
@@ -378,6 +387,10 @@ fn stage(id: &str) -> Option<&'static Stage> {
     STAGES.iter().find(|stage| stage.id == id)
 }
 
+pub(crate) fn stage_has_check(id: &str, check: Option<&str>) -> bool {
+    stage(id).is_some_and(|stage| check.is_none_or(|check| stage.checks.contains(&check)))
+}
+
 fn stage_of(value: &Value, what: &str) -> Result<&'static Stage, CoverageError> {
     value
         .as_str()
@@ -437,9 +450,15 @@ fn answer_ref(value: &Value, what: &str) -> Result<(), CoverageError> {
     hash(&reference["sha256"], &format!("{what} sha256"))
 }
 
-fn tech_values(label: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn tech_values(label: &str) -> Option<&'static [&'static str]> {
     TECH.iter()
         .find_map(|(name, values)| (*name == label).then_some(*values))
+}
+
+pub(crate) fn is_local_tech_value(value: &str) -> bool {
+    value
+        .strip_prefix("other:")
+        .is_some_and(|word| words(word, &['-']))
 }
 
 fn tech_value(label: &str, value: &Value) -> Result<(), CoverageError> {

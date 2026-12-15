@@ -7,6 +7,7 @@ pub mod inventory;
 mod link_plan;
 pub mod roots;
 pub mod selection;
+pub mod task_needs;
 pub mod toolkit;
 
 pub use hash::computed_hash;
