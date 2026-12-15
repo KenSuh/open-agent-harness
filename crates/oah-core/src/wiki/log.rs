@@ -320,7 +320,7 @@ pub(super) fn archive_digits(name: &str) -> Option<&str> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
 }
 
-fn archive_name(number: &BigUint) -> String {
+pub(super) fn archive_name(number: &BigUint) -> String {
     format!("{ARCHIVE_PREFIX}{number:02}.md")
 }
 

@@ -4,6 +4,7 @@ mod maintain;
 pub(crate) mod markdown;
 mod new;
 pub(crate) mod notes;
+pub mod pre_commit;
 mod recovery;
 mod rollover;
 
@@ -109,6 +110,8 @@ struct LintConfig {
     index_line_limit: u64,
     stale_days: u64,
     #[serde(skip)]
+    block_new_broken_links: bool,
+    #[serde(skip)]
     rollover_trigger_bytes: BigUint,
     #[serde(skip)]
     rollover_target_bytes: BigUint,
@@ -187,10 +190,8 @@ impl LintConfig {
         let stale_days = number("stale_days");
         number("rollover_trigger_bytes");
         number("rollover_target_bytes");
-        if !matches!(
-            field("new_broken_links").as_str().unwrap(),
-            "warn" | "block"
-        ) {
+        let new_broken_links = field("new_broken_links").as_str().unwrap();
+        if !matches!(new_broken_links, "warn" | "block") {
             problems.push("new_broken_links must be \"warn\" or \"block\"".into());
         }
         let roots = field("link_roots").as_array().unwrap();
@@ -221,8 +222,25 @@ impl LintConfig {
             link_roots,
             index_line_limit,
             stale_days,
+            block_new_broken_links: new_broken_links == "block",
             rollover_trigger_bytes: rollover_size("rollover_trigger_bytes"),
             rollover_target_bytes: rollover_size("rollover_target_bytes"),
+        })
+    }
+
+    fn link_roots<'a>(
+        &'a self,
+        root: &'a Path,
+        env: &'a Env,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
+        self.link_roots.iter().map(|value| {
+            let path = Path::new(value);
+            if path.starts_with("~")
+                && let Ok(home) = paths::user_home(env)
+            {
+                return home.join(path.strip_prefix("~").unwrap());
+            }
+            root.join(path)
         })
     }
 }
@@ -388,15 +406,7 @@ impl Wiki {
     }
 
     fn link_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.settings.link_roots.iter().map(|value| {
-            let path = Path::new(value);
-            if path.starts_with("~")
-                && let Ok(home) = paths::user_home(&self.env)
-            {
-                return home.join(path.strip_prefix("~").unwrap());
-            }
-            self.root.join(path)
-        })
+        self.settings.link_roots(&self.root, &self.env)
     }
 
     fn read_page(&self, path: &Path) -> Result<String, WikiError> {

@@ -18,6 +18,7 @@ LOCAL = "project/.claude/settings.local.json"
 SHARED = "project/.claude/settings.json"
 POST = "project/.git/hooks/post-commit"
 MERGE = "project/.git/hooks/post-merge"
+PRE = "project/.git/hooks/pre-commit"
 BACKUP = ".oah.bak"
 FOREIGN = b"#!/bin/sh\r\n# user's hook, without a final newline"
 POST_AVAILABLE = sys.platform in {"darwin", "win32"}
@@ -153,7 +154,7 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "post-commit"), code=69, without_git=True),
             Step(("uninstall", "--dr", "--sh", "--", "post-commit")))
 
-    kinds = ["stop", "pre-commit", "pre-push"]
+    kinds = ["stop", "pre-push"]
     if not POST_AVAILABLE:
         kinds.extend(("post-commit", "post-merge"))
     compare("runtime availability",
@@ -163,6 +164,21 @@ def run(root: Path, git: str, native: Path) -> None:
             Step(("install", "--shared", "stop"), changed=(SHARED,), unavailable="stop"),
             Step(("install", "--force", "pre-push"), changed=("project/.git/hooks/pre-push",),
                  unavailable="pre-push"))
+
+    compare("pre-commit opt-in, dry runs and idempotence",
+            Step(("status",)), Step(("install", "--dry-run", "pre-commit")), Step(("status",)),
+            Step(("install", "pre-commit"), changed=(PRE,), executable=(PRE,)), Step(("status",)),
+            Step(("install", "pre-commit")), Step(("uninstall", "pre-commit", "--dry-run")),
+            Step(("uninstall", "pre-commit"), changed=(PRE,)), Step(("uninstall", "pre-commit")),
+            Step(("status",)))
+    compare("pre-commit force and restore in a configured hooks directory",
+            Step(("install", "pre-commit"), code=1),
+            Step(("install", "--force", "pre-commit"),
+                 changed=("project/custom hooks/pre-commit", "project/custom hooks/pre-commit" + BACKUP)),
+            Step(("uninstall", "--dry-run", "pre-commit")),
+            Step(("uninstall", "pre-commit"),
+                 changed=("project/custom hooks/pre-commit", "project/custom hooks/pre-commit" + BACKUP)),
+            files={"project/custom hooks/pre-commit": FOREIGN}, hooks_path="custom hooks")
 
     compare("session-start opt-in, local settings and idempotence",
             Step(("status",)), Step(("install", "--dry-run", "session-start")),
