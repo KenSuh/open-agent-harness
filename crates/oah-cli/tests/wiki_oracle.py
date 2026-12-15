@@ -41,7 +41,7 @@ def write(folder, name, data):
     path.write_bytes(data.encode() if isinstance(data, str) else data)
 
 
-def replay(folder, source_repo, native):
+def replay(folder, source_repo, native, *, new_only=False):
     git = shutil.which("git")
     assert git
     home = folder / "home"
@@ -57,6 +57,12 @@ def replay(folder, source_repo, native):
     reference_env = dict(env, PYTHONPATH=str(folder / "release/src"))
     reference = [sys.executable, "-B", "-m", "oah"]
     assert checked([*reference, "--version"], folder, reference_env).strip().split()[-1] == b"1.7.14"
+    if new_only:
+        cases = replay_new(folder, git, native, reference, env, reference_env)
+        print(f"v1.7.14 {RELEASE}: {len(cases)} wiki new checks")
+        for case in cases:
+            print(f"PASS {case}")
+        return
     repo = folder / "work tree"
     repo.mkdir()
     checked([git, "init", "-q"], repo, env)
@@ -227,6 +233,150 @@ def replay(folder, source_repo, native):
     print(f"v1.7.14 {RELEASE}: {len(cases)} exact CLI comparisons")
     for case in cases:
         print(f"PASS {case}")
+
+
+def replay_new(folder, git, native, reference, env, reference_env):
+    repo = folder / "new work tree"
+    repo.mkdir()
+    checked([git, "init", "-q"], repo, env)
+    state_root = folder / "new wiki state"
+    state = state_root / "wiki"
+    native_env = dict(env, OAH_STATE_DIR=str(state_root), TZ="UTC",
+                      OPEN_AGENT_HARNESS_PYTHON="invalid-python-path")
+    reference_env = dict(reference_env, OAH_STATE_DIR=str(state_root), TZ="UTC")
+    index = Path("docs/wiki/index.md")
+    cases = []
+
+    def compare(name, args, code, *, created=None):
+        before = inventory(repo)
+        old_state = inventory(state)
+        allowed = {index, Path(created)} if created is not None else set()
+        source = run([*reference, "wiki", "new", *args], repo, reference_env)
+        after_source = inventory(repo)
+        source_state = inventory(state)
+        assert (source_state == old_state or source_state == {**old_state, Path(".lock"): b""}), name
+        assert {path for path in before.keys() | after_source.keys()
+                if before.get(path) != after_source.get(path)} == allowed, name
+        for path in allowed:
+            if path in before:
+                write(repo, path, before[path])
+            else:
+                (repo / path).unlink()
+        if created is not None:
+            parent = (repo / created).parent
+            if not any(parent.iterdir()):
+                parent.rmdir()
+        result = run([native, "wiki", "new", *args], repo, native_env)
+        assert source == result and result[0] == code, (name, source, result)
+        actual = inventory(repo)
+        assert after_source == actual, (name, [str(path) for path in after_source.keys() | actual.keys()
+                                              if after_source.get(path) != actual.get(path)])
+        assert inventory(state) == source_state, name
+        cases.append(name)
+
+    compare("new help", ["--help"], 0)
+    compare("new missing title", ["--tag=a"], 2)
+    compare("new invalid kind", ["test", "--kind=Design"], 2)
+    compare("new missing option value", ["test", "--source", "--tag=other"], 2)
+    compare("new unexpected arguments", ["test", "--unknown", "extra"], 2)
+    assert not state.exists()
+    compare("new missing wiki", ["test"], 69)
+    write(repo, "docs/wiki/log.md", "# Log\n")
+    compare("new missing index", ["test"], 69)
+    design = (b"<!-- OAH:DESIGN_INDEX:BEGIN -->\r\nDesigns:\r\n"
+              b"- [[designs/shop-a|Shop]]\r\n<!-- OAH:DESIGN_INDEX:END -->\r\n")
+    initial = (b"# Wiki\r\n\r\n```md\r\nNotes:\r\n- [[example]]\r\n```\r\n"
+               b"\r\nNotes:  \r\n- [[first]]\n   +\t[[next]]\r\n\r\nNotes:\r\n\r\n") + design
+    write(repo, index, initial)
+    compare("new embedded Unicode note uses the first unfenced marker and preserves Design bytes",
+            [' [CAFE\u0301] -- 한글 | "Guide" '], 0, created="docs/wiki/café-한글-guide.md")
+    assert (repo / index).read_bytes() == initial.replace(
+        b"\r\n\r\nNotes:\r\n",
+        '\r\n- [[café-한글-guide|CAFE\u0301 -- 한글  "Guide"]]\r\n\r\nNotes:\r\n'.encode(),
+    )
+    compare("new rejects a duplicate slug across note kinds", ["café 한글 guide", "--kind=decision"], 1)
+    assert not (repo / "docs/wiki/decisions").exists()
+    write(repo, index, b"Notes:\r\n- \xff\r\n")
+    compare("new malformed index leaves no note or decision folder", ["Bad index", "--kind=decision"], 1)
+    assert not (repo / "docs/wiki/decisions").exists()
+    journal = state / "rollover-journal.json"
+    write(state, journal.name, '{"phase":"archive-written","reason":"fixture"}')
+    compare("new refuses pending recovery before parsing the index", ["Bad index"], 69)
+    journal.unlink()
+    write(repo, index, initial)
+    write(repo, "docs/wiki/nested/Straße.MD", "some contents\n")
+    compare("new finds casefolded uppercase extensions in subdirectories", ["STRASSE"], 1)
+    compare("new numeric title and abbreviated repeatable options",
+            ["--t=ref", "-8", "--s=", "--s=-10"], 0, created="docs/wiki/8.md")
+    compare("new empty title", ["\u3000 \t"], 1)
+    compare("new control in title", ["line\nbreak"], 1)
+    compare("new slug needs a word", ["--- [|] ..."], 1)
+    compare("new enforces the title limit", ["한" * 201], 1)
+    compare("new caps Unicode slug by character count", ["é" * 85], 0,
+            created=f"docs/wiki/{'é' * 80}.md")
+    compare("new portable reserved basename", ["CON", "--kind", "decision"], 0,
+            created="docs/wiki/decisions/con-note.md")
+    write(repo, index, b"Notes:\r\nDecisions:")
+    write(repo, "docs/wiki/templates/decision.md",
+          '\ufeff---\r\ntitle: \'{{title}}\'\r\ndate: {{date}}\r\nsources:\r\n'
+          '  - previous\r\ntags: [decision, seed, seed]\r\n...\r\n# {{title}}\r\n')
+    compare("new custom CRLF decision merges tags and replaces its source block",
+            ['Custom "decision"', "--k=decision", "--tag", "seed", "--tag=ใหม่", "--tag=ใหม่",
+             "--source=one", "--source", "https://example.invalid/a?b=c", "--source=one"], 0,
+            created="docs/wiki/decisions/custom-decision.md")
+    assert (repo / index).read_bytes() == b'Notes:\r\nDecisions:\r\n- [[custom-decision|Custom "decision"]]\r\n'
+    assert b'tags: ["decision", "seed", "' in (repo / "docs/wiki/decisions/custom-decision.md").read_bytes()
+    write(repo, "docs/wiki/templates/note.md", "---\nmissing the close\n# {{title}} {{date}}")
+    compare("new preserves malformed custom frontmatter and body endings",
+            ["--source=ignored", "--tag=ignored", "--", "-custom"], 0,
+            created="docs/wiki/custom.md")
+    write(repo, ".oah/config.toml", '[wiki]\ndir="placeholder/../other wiki"\n')
+    index = Path("other wiki/index.md")
+    write(repo, index, b"# Custom index")
+    (repo / "other wiki/.hidden").mkdir()
+    write(repo, "other wiki/.hidden/configured.md", "hidden\n")
+    compare("new normalized settings, hidden duplicates and missing category marker", ["configured"], 0,
+            created="other wiki/configured.md")
+    assert (repo / index).read_bytes() == b"# Custom index\n\nNotes:\n- [[configured]]\n"
+    (repo / "other wiki/taken.md").mkdir()
+    compare("new leaves an occupied destination alone", ["Taken"], 1)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        argv = [native, "wiki", "new", "Concurrent note", "--source=fixture"]
+        attempts = [pool.submit(run, argv, repo, native_env) for _ in range(2)]
+        created, duplicate = sorted(attempt.result() for attempt in attempts)
+    assert created[0] == 0 and duplicate[0] == 1 and b"OAH_WIKI_NOTE_EXISTS" in duplicate[2]
+    assert (repo / index).read_bytes().count(b"[[concurrent-note|Concurrent note]]") == 1
+    assert (repo / "other wiki/concurrent-note.md").is_file()
+    cases.append("new serializes concurrent duplicate creation")
+
+    def native_refuses(name, args, code, diagnostic, extra=None):
+        folders = [repo, state] if extra is None else [repo, state, extra]
+        before = [inventory(root) for root in folders]
+        result = run([native, "wiki", "new", *args], repo, native_env)
+        assert result[0] == code and diagnostic in result[2], (name, result)
+        assert [inventory(root) for root in folders] == before, name
+        cases.append(name)
+
+    write(repo, "other wiki/templates/note.md", b"invalid template \xff\n")
+    before = inventory(repo), inventory(state)
+    legacy = run([*reference, "wiki", "new", "Bad template"], repo, reference_env)
+    assert legacy[0] == 1 and not legacy[1] and b"UnicodeDecodeError:" in legacy[2]
+    assert (inventory(repo), inventory(state)) == before
+    native_refuses("new rejects a non-UTF-8 custom template before writes", ["Bad template"],
+                   1, b"OAH_WIKI_TEMPLATE_INVALID")
+    if os.name != "nt":
+        target = folder / "untouched"
+        target.mkdir()
+        write(target, "index.md", "Notes:\n")
+        (repo / "other wiki/decisions").symlink_to(target, target_is_directory=True)
+        native_refuses("new refuses a linked decision directory", ["Linked directory", "--kind=decision"],
+                       69, b"OAH_STATE_IO", target)
+        (repo / "other wiki/decisions").unlink()
+        (repo / index).unlink()
+        (repo / index).symlink_to(target / "index.md")
+        native_refuses("new refuses a linked index", ["Linked index"], 69, b"OAH_STATE_IO", target)
+    return cases
 
 
 def replay_log(folder, git, native, reference, base_env, base_reference_env):
@@ -501,6 +651,8 @@ def replay_log(folder, git, native, reference, base_env, base_reference_env):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--new-only", action="store_true", help="replay just wiki new")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="oah-wiki-oracle-") as folder:
-        replay(Path(folder).resolve(), Path(__file__).resolve().parents[3], args.native.resolve())
+        replay(Path(folder).resolve(), Path(__file__).resolve().parents[3], args.native.resolve(),
+               new_only=args.new_only)

@@ -99,8 +99,12 @@ fn implemented_actions_and_help_bypass_source_compat() {
     assert!(hygiene.status.success(), "{}", text(&hygiene.stderr));
     assert!(state.join("hygiene.json").is_file());
     let result = f.cli(&["wiki", "new"]);
-    assert_eq!(result.status.code(), Some(69));
-    assert!(text(&result.stderr).contains("OAH_SOURCE_PYTHON_INVALID"));
+    assert_eq!(result.status.code(), Some(2));
+    assert!(text(&result.stderr).contains("the following arguments are required: title"));
+    let created = f.cli(&["wiki", "new", "example", "--source=fixture"]);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    assert!(text(&created.stdout).contains("OAH_WIKI_NOTE_CREATED docs/wiki/example.md"));
+    assert!(f.root.join("docs/wiki/example.md").is_file());
     let maintain = f.cli(&["wiki", "maintain"]);
     assert_eq!(maintain.status.code(), Some(2));
     assert!(text(&maintain.stderr).contains("the following arguments are required: --task"));

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
-use oah_core::wiki::{MaintenanceStep, Wiki, WikiError, parse_date};
+use oah_core::wiki::{MaintenanceStep, NoteKind, Wiki, WikiError, parse_date};
 
 const ACTIONS: [&str; 7] = [
     "new", "log", "lint", "rollover", "recover", "hygiene", "maintain",
@@ -13,6 +13,17 @@ const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const WIKI_USAGE: &str = "usage: oah wiki [-h] <wiki command> ...";
 const LINT_USAGE: &str = "usage: oah wiki lint [-h] [--index] [--json]";
 const HYGIENE_USAGE: &str = "usage: oah wiki hygiene [-h]";
+const NEW_USAGE: &str = "usage: oah wiki new [-h] [--kind {note,decision}] [--source SOURCE]\n                    [--tag TAG]\n                    title";
+const NEW_HELP: &str = "
+positional arguments:
+  title
+
+options:
+  -h, --help            show this help message and exit
+  --kind {note,decision}
+  --source SOURCE       a file path with a commit, a URL or a packet; repeat
+                        for more
+  --tag TAG";
 const LOG_USAGE: &str = "usage: oah wiki log [-h] [--body BODY] [--date DATE] title";
 const ROLLOVER_USAGE: &str = "usage: oah wiki rollover [-h] [--apply]";
 const RECOVER_USAGE: &str = "usage: oah wiki recover [-h] [--resolved]";
@@ -81,6 +92,7 @@ pub fn command() -> clap::Command {
     clap::Command::new("wiki")
         .about("keep the project wiki (docs/wiki) linked, sourced and tidy")
         .subcommand_required(true)
+        .subcommand(clap::Command::new("new"))
         .subcommand(clap::Command::new("lint"))
         .subcommand(clap::Command::new("hygiene"))
         .subcommand(clap::Command::new("log"))
@@ -122,10 +134,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return match arg.as_ref() {
             "lint" => Some(run_action(true, &args[index + 1..], unknown)),
             "hygiene" => Some(run_action(false, &args[index + 1..], unknown)),
-            "log" | "rollover" | "recover" | "maintain" => {
-                Some(run_log_action(arg, &args[index + 1..], unknown))
+            "new" | "log" | "rollover" | "recover" | "maintain" => {
+                Some(run_write_action(arg, &args[index + 1..], unknown))
             }
-            action if ACTIONS.contains(&action) => None,
             action => Some(usage(
                 WIKI_USAGE,
                 "wiki",
@@ -144,12 +155,13 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     ))
 }
 
-fn run_log_action<'a>(
+fn run_write_action<'a>(
     action: &str,
     args: &'a [std::borrow::Cow<'_, str>],
     mut unknown: Vec<&'a str>,
 ) -> ExitCode {
     let (usage_line, help_body, options): (_, _, &[_]) = match action {
+        "new" => (NEW_USAGE, NEW_HELP, &["--kind", "--source", "--tag"]),
         "log" => (LOG_USAGE, LOG_HELP, &["--body", "--date"]),
         "rollover" => (ROLLOVER_USAGE, ROLLOVER_HELP, &["--apply"]),
         "recover" => (RECOVER_USAGE, RECOVER_HELP, &["--resolved"]),
@@ -162,16 +174,29 @@ fn run_log_action<'a>(
     };
     let command = format!("wiki {action}");
     let maintain = action == "maintain";
+    let titled = matches!(action, "new" | "log");
+    let is_option = |arg| {
+        if matches!(action, "new" | "maintain") {
+            argparse_option(arg, options)
+        } else {
+            log_option(arg)
+        }
+    };
     let mut title = None;
     let mut task = None;
     let mut body = "";
     let mut date = None;
     let mut flag = false;
+    let mut kind = NoteKind::Note;
+    let mut sources = Vec::new();
+    let mut tags = Vec::new();
     let mut terminated = false;
     let mut args = args.iter().map(|arg| arg.as_ref()).peekable();
     while let Some(arg) = args.next() {
         if !terminated {
-            if maintain && let Some(message) = maintain_option_error(arg, options) {
+            if matches!(action, "new" | "maintain")
+                && let Some(message) = argparse_option_error(arg, options)
+            {
                 return usage(usage_line, &command, &message);
             }
             match option(arg, false) {
@@ -181,7 +206,7 @@ fn run_log_action<'a>(
             }
             if arg == "--" {
                 terminated = true;
-                if action != "log" || title.is_some() {
+                if !titled || title.is_some() {
                     unknown.push(arg);
                 }
                 continue;
@@ -194,15 +219,13 @@ fn run_log_action<'a>(
                 .copied()
                 .find(|option| name.starts_with("--") && option.starts_with(name));
             match selected {
-                Some(option @ ("--body" | "--date" | "--task" | "--title")) => {
+                Some(
+                    option @ ("--body" | "--date" | "--task" | "--title" | "--kind" | "--source"
+                    | "--tag"),
+                ) => {
                     let value = inline.or_else(|| {
                         let next = *args.peek()?;
-                        let is_option = if maintain {
-                            maintain_option(next, options)
-                        } else {
-                            log_option(next)
-                        };
-                        (!is_option).then(|| args.next().unwrap())
+                        (!is_option(next)).then(|| args.next().unwrap())
                     });
                     let Some(value) = value else {
                         return usage(
@@ -215,6 +238,24 @@ fn run_log_action<'a>(
                         "--body" => body = value,
                         "--task" => task = Some(value),
                         "--title" => title = Some(value),
+                        "--source" => sources.push(value),
+                        "--tag" => tags.push(value),
+                        "--kind" => {
+                            kind = match value {
+                                "note" => NoteKind::Note,
+                                "decision" => NoteKind::Decision,
+                                _ => {
+                                    return usage(
+                                        usage_line,
+                                        &command,
+                                        &format!(
+                                            "argument --kind: invalid choice: {} (choose from note, decision)",
+                                            python_repr(value)
+                                        ),
+                                    );
+                                }
+                            };
+                        }
                         _ => {
                             date = parse_date(value);
                             if date.is_none() {
@@ -248,13 +289,13 @@ fn run_log_action<'a>(
                 None => {}
             }
         }
-        if action == "log" && title.is_none() && (terminated || !log_option(arg)) {
+        if titled && title.is_none() && (terminated || !is_option(arg)) {
             title = Some(arg);
         } else {
             unknown.push(arg);
         }
     }
-    if action == "log" && title.is_none() {
+    if titled && title.is_none() {
         return usage(
             usage_line,
             &command,
@@ -277,6 +318,19 @@ fn run_log_action<'a>(
     }
     with_wiki(|wiki| {
         let line = match action {
+            "new" => {
+                let path = wiki.new_note(title.unwrap(), kind, &sources, &tags)?;
+                emit(io::stdout(), format_args!("OAH_WIKI_NOTE_CREATED {path}\n"));
+                if sources.is_empty() {
+                    emit(
+                        io::stdout(),
+                        format_args!(
+                            "Next: add a source under sources: in its frontmatter (a file path with a commit, a URL or a packet); oah wiki lint reports notes without one.\n"
+                        ),
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             "log" => {
                 let entry = wiki.log(title.unwrap(), body, date)?;
                 format!("OAH_WIKI_LOGGED {} {}", entry.date, entry.title)
@@ -293,7 +347,7 @@ fn run_log_action<'a>(
     })
 }
 
-fn maintain_option(arg: &str, options: &[&str]) -> bool {
+fn argparse_option(arg: &str, options: &[&str]) -> bool {
     let Some(rest) = arg.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
         return false;
     };
@@ -312,7 +366,7 @@ fn maintain_option(arg: &str, options: &[&str]) -> bool {
             .any(|option| option.starts_with(name))
 }
 
-fn maintain_option_error(arg: &str, options: &[&str]) -> Option<String> {
+fn argparse_option_error(arg: &str, options: &[&str]) -> Option<String> {
     if let Some(tail) = arg
         .strip_prefix("-h")
         .map(|rest| rest.trim_start_matches('h'))
