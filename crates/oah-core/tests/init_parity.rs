@@ -1,5 +1,6 @@
 mod init_agent_files;
 mod init_file_plans;
+mod init_render;
 
 use chrono::NaiveDate;
 use oah_core::config::SourceConfig;
@@ -135,6 +136,7 @@ fn run_case(case: &Value) -> Value {
             ])
         }
         "plan_files" => init_file_plans::run_case(case),
+        "render" => init_render::run_case(case),
         other => init_agent_files::run_case(other, case),
     }
 }
@@ -304,12 +306,22 @@ fn output_bytes_and_idempotence_work_without_an_oracle() {
 #[test]
 #[ignore = "requires pinned v1.7.14 Git objects and OAH_INIT_ORACLE_PYTHON"]
 fn pinned_python_init_parity() {
-    let python = std::env::var_os("OAH_INIT_ORACLE_PYTHON")
-        .expect("set OAH_INIT_ORACLE_PYTHON to Python 3.11+");
-    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut cases = cases();
     cases.extend(init_agent_files::cases());
     cases.extend(init_file_plans::cases());
+    assert_pinned_cases(&cases);
+}
+
+#[test]
+#[ignore = "requires pinned v1.7.14 Git objects and OAH_INIT_ORACLE_PYTHON"]
+fn pinned_python_init_render_parity() {
+    assert_pinned_cases(&init_render::cases());
+}
+
+fn assert_pinned_cases(cases: &[Value]) {
+    let python = std::env::var_os("OAH_INIT_ORACLE_PYTHON")
+        .expect("set OAH_INIT_ORACLE_PYTHON to Python 3.11+");
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut child = Command::new(python)
         .current_dir(crate_root.join("../.."))
         .args(["-I", "-B", "-S", "-X", "utf8"])
@@ -323,7 +335,7 @@ fn pinned_python_init_parity() {
         .stdin
         .take()
         .unwrap()
-        .write_all(&serde_json::to_vec(&cases).unwrap())
+        .write_all(&serde_json::to_vec(cases).unwrap())
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(
@@ -334,7 +346,21 @@ fn pinned_python_init_parity() {
     let reference: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(cases.len(), reference.len());
     for (index, (case, expected)) in cases.iter().zip(reference).enumerate() {
-        assert_eq!(run_case(case), expected, "case {index}: {case}");
+        let actual = run_case(case);
+        if case["op"] == "render" {
+            let name = &case["name"];
+            for key in ["changes", "map_action", "outcomes"] {
+                assert_eq!(actual[key], expected[key], "{name}: {key}");
+            }
+            let actual = actual["lines"].as_array().unwrap();
+            let expected = expected["lines"].as_array().unwrap();
+            for (line, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                assert_eq!(actual, expected, "{name}: line {}", line + 1);
+            }
+            assert_eq!(actual.len(), expected.len(), "{name}: line count");
+        } else {
+            assert_eq!(actual, expected, "case {index}: {case}");
+        }
     }
     eprintln!("{} synthetic cases matched pinned v1.7.14", cases.len());
 }
