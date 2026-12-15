@@ -1,7 +1,7 @@
 // 프로젝트 안 실제 폴더 핸들: 링크·정션을 따라가지 않고 나열·읽기·새 폴더·새 파일 게시만 한다.
 //! A real folder inside a selected project, held open.
 //!
-//! [`ProjectRoot::folder`] gives the project folder; [`Folder::folder`] steps into a child. Every name is one
+//! [`ProjectRoot::folder`] gives the project folder; [`Folder::folder`] steps into a child. Public methods take one
 //! portable component resolved against the open handle, so a symbolic link, a junction, another reparse point, a
 //! hard-linked file or a different volume is refused instead of followed.
 
@@ -154,6 +154,76 @@ impl Folder {
         #[cfg(windows)]
         let dir = dir.bind_file(super::os::open_staging_dir(&dir)?)?;
         Ok(Self { dir })
+    }
+
+    /// Opens a qualified absolute directory without following links in its path.
+    pub(crate) fn open_checked(path: &std::path::Path) -> Result<Self> {
+        Ok(Self {
+            dir: native::Dir::open(path)?,
+        })
+    }
+
+    /// Inspects one name without following it or opening its contents.
+    pub(crate) fn entry_kind(&self, name: &str) -> Result<Option<EntryKind>> {
+        if name != ".git" {
+            leaf(name)?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use rustix::fs::{AtFlags, FileType, statat};
+            use rustix::io::Errno;
+            match statat(self.dir.file(), name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => Ok(Some(match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::Directory => EntryKind::Folder,
+                    FileType::RegularFile => EntryKind::File,
+                    _ => EntryKind::Other,
+                })),
+                Err(Errno::NOENT) => Ok(None),
+                Err(err) => Err(std::io::Error::from(err).into()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            // The pinned Windows directory and its ancestors deny delete sharing.
+            match self.dir.path().join(name).symlink_metadata() {
+                Ok(meta) => Ok(Some(
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        EntryKind::Other
+                    } else if meta.is_dir() {
+                        EntryKind::Folder
+                    } else if meta.is_file() {
+                        EntryKind::File
+                    } else {
+                        EntryKind::Other
+                    },
+                )),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(err.into()),
+            }
+        }
+    }
+
+    pub(crate) fn read_git_pointer(&self, limit: u64) -> Result<Content> {
+        self.read_regular(".git", limit)
+    }
+
+    pub(crate) fn git_worktree_admin(&self, name: &str) -> Result<Self> {
+        let worktrees = self.folder("worktrees")?;
+        #[cfg(target_os = "macos")]
+        {
+            if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
+                return Err(PublishError::UnsafePath);
+            }
+            Ok(Self {
+                dir: worktrees.dir.child(name)?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            worktrees.folder(name)
+        }
     }
 
     /// A digest of the identity of this folder and of every folder above it. It changes when any of them is
