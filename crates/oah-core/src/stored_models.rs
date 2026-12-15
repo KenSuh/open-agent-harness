@@ -21,8 +21,8 @@ pub use crate::{worker_scoring::Profile, worker_tier::Tier};
 pub use preview::{ModelPreview, recommend_model};
 pub use report::{CatalogReport, model_catalog};
 use serde::Serialize;
-pub use settings::{SelectionSettings, SettingsError};
 pub(crate) use settings::stage_settings;
+pub use settings::{SelectionSettings, SettingsError};
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
