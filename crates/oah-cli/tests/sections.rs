@@ -52,6 +52,10 @@ impl Machine {
             .env_clear()
             .env("PATH", self.root.join("bin"))
             .env("HOME", self.root.join("home"))
+            .env(
+                "OPEN_AGENT_HARNESS_PYTHON",
+                self.root.join("missing-python"),
+            )
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .current_dir(self.work())
@@ -98,11 +102,16 @@ fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
         "# v0.4 fixture\n[stages]\ninitial = \"claude\"\nreview = \"codex\"\ncorrection = \"codex\"\n\n[wiki]\ndir = \"docs/notes\"\n\n[impact]\nwiki_dirs = [\"docs/notes\"]\nrerank = true\n\n[rerank]\nenabled = true\nprovider = \"typesafe\"\n\n{unrelated}"
     );
     fs::write(&config, &legacy).unwrap();
-    assert!(machine.oah(&["rules", "sync"]).status.success());
+    assert!(machine.oah(&["rules", "sync", "--json"]).status.success());
     let before = json(&machine.oah(&["sections", "show", "--json"]));
     assert_eq!(before["config_format"], "legacy");
     assert_eq!(before["rules"]["synced"], true);
     let hash = before["config_sha256"].as_str().unwrap();
+    let settled = tree(&machine.work());
+    let refused = machine.oah(&["rules", "sync", "--approve-upgrade", &"0".repeat(64)]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("OAH_CONFIG_CHANGED"));
+    assert_eq!(tree(&machine.work()), settled);
     let tools = json(&machine.oah(&["project-tools", "plan", "--json"]));
 
     let migrated = machine.oah(&["rules", "sync", "--approve-upgrade", hash, "--json"]);
@@ -141,7 +150,7 @@ fn rules_sync_converts_legacy_settings_with_approval_even_when_rules_match() {
         tools["settings"]
     );
     let tree_after = tree(&machine.work());
-    assert!(machine.oah(&["rules", "sync"]).status.success());
+    assert!(machine.oah(&["rules", "sync", "--json"]).status.success());
     let retry = machine.oah(&["rules", "sync", "--approve-upgrade", hash, "--json"]);
     assert!(retry.status.success(), "{:?}", retry);
     let retry = json(&retry);
@@ -225,20 +234,20 @@ fn rules_check_writes_nothing_and_rules_sync_makes_it_clean() {
     )
     .unwrap();
     let before = tree(&machine.work());
-    let check = machine.oah(&["rules", "check"]);
+    let check = machine.oah(&["rules", "check", "--json"]);
     assert_eq!(check.status.code(), Some(1), "drift exits 1");
     assert_eq!(tree(&machine.work()), before, "rules check writes nothing");
-    let text = String::from_utf8(check.stdout).unwrap();
+    let state = json(&check);
     assert!(
-        text.contains("OAH_RULES_DRIFT: the managed block in AGENTS.md is missing or differs"),
-        "{text}"
+        state["drift"][0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the managed block in AGENTS.md is missing or differs")
     );
-    assert!(
-        text.contains("OAH_RULES_DRIFT: CLAUDE.md is missing"),
-        "{text}"
-    );
+    assert_eq!(state["drift"][0]["code"], "OAH_RULES_DRIFT");
+    assert_eq!(state["drift"][1]["code"], "OAH_RULES_DRIFT");
+    assert_eq!(state["drift"][1]["message"], "CLAUDE.md is missing");
 
-    let state = json(&machine.oah(&["rules", "check", "--json"]));
     assert_eq!(state["synced"], false);
     let writes: Vec<&str> = state["writes"]
         .as_array()
@@ -268,14 +277,12 @@ fn rules_check_writes_nothing_and_rules_sync_makes_it_clean() {
         b"@AGENTS.md\n"
     );
 
-    let clean = machine.oah(&["rules", "check"]);
+    let clean = machine.oah(&["rules", "check", "--json"]);
     assert_eq!(clean.status.code(), Some(0));
-    assert_eq!(String::from_utf8(clean.stdout).unwrap(), "Rules: in sync\n");
-    let again = machine.oah(&["rules", "sync"]);
-    assert_eq!(
-        String::from_utf8(again.stdout).unwrap(),
-        "Rules: already in sync\n"
-    );
+    assert_eq!(json(&clean)["synced"], true);
+    let again = machine.oah(&["rules", "sync", "--json"]);
+    assert_eq!(again.status.code(), Some(0));
+    assert_eq!(json(&again)["written"], serde_json::json!([]));
 
     // A hand edit inside the block is drift again, and the check still writes nothing.
     fs::write(
@@ -284,7 +291,10 @@ fn rules_check_writes_nothing_and_rules_sync_makes_it_clean() {
     )
     .unwrap();
     let edited = tree(&machine.work());
-    assert_eq!(machine.oah(&["rules", "check"]).status.code(), Some(1));
+    assert_eq!(
+        machine.oah(&["rules", "check", "--json"]).status.code(),
+        Some(1)
+    );
     assert_eq!(tree(&machine.work()), edited);
 }
 
@@ -301,8 +311,12 @@ fn source_and_native_korean_blocks_are_checked_by_both_clis() {
         Command::new(&python3)
             .args(["-B", "-m", "oah", "rules"])
             .args(args)
+            .env_clear()
             .env("PYTHONPATH", &source)
             .env("PATH", machine.root.join("bin"))
+            .env("HOME", machine.root.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &machine.root)
             .current_dir(&work)
             .output()
             .unwrap_or_else(|error| {
@@ -318,6 +332,9 @@ fn source_and_native_korean_blocks_are_checked_by_both_clis() {
     };
     checked(
         Command::new(machine.root.join("bin/git"))
+            .env_clear()
+            .env("HOME", machine.root.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(["init", "-q"])
             .current_dir(&work)
             .output()
@@ -334,7 +351,7 @@ fn source_and_native_korean_blocks_are_checked_by_both_clis() {
     .unwrap();
     fs::write(work.join(".oah/config.toml"),
         "[sections]\norder = ['plan', 'verify', 'build']\n[sections.plan]\nskills = ['plan-skill']\n[sections.verify]\nlabel = '검증 | 검토'\nindependent_of = ['build']\n[stages]\nplan = 'codex'\nverify = 'gemini'\n").unwrap();
-    checked(machine.oah(&["rules", "sync"]));
+    checked(machine.oah(&["rules", "sync", "--json"]));
     checked(python(&["check"]));
     let path = work.join("AGENTS.md");
     let native = fs::read_to_string(&path).unwrap();

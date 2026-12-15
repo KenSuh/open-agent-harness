@@ -1,5 +1,6 @@
 // oah rules check|sync: 앱과 같은 핵심 작업으로 AGENTS.md 블록과 얇은 파일의 어긋남을 보이거나(쓰지 않음) 다시 맞춘다.
 use super::refuse;
+mod public;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
 use oah_core::app::{self, Session};
@@ -8,6 +9,7 @@ use oah_core::paths::Env;
 use oah_core::rules::{LANGS, Lang};
 use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::workflow::{rules_check_with_lang, rules_sync_with_lang};
+pub use public::dispatch;
 use serde::Serialize;
 use std::process::ExitCode;
 

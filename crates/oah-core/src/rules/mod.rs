@@ -17,6 +17,7 @@ mod error;
 pub mod input;
 mod markers;
 mod plan;
+mod public;
 pub mod sync;
 mod text;
 pub mod thin;
@@ -28,6 +29,7 @@ pub use markers::{BEGIN, END, VERSION, find_block};
 pub use plan::{
     AGENTS_BUDGET, BLOCK_LIMIT, BlockBodies, LANGS, Lang, RulesInput, RulesPlan, plan, render_block,
 };
+pub use public::plan_public_sync;
 pub use sync::{
     DriftLine, FileWrite, RulesSnapshot, SyncInput, SyncPlan, SyncResult, apply_sync,
     apply_sync_with, check_sync, plan_sync, target_path, write_file,

@@ -91,7 +91,7 @@ def replay(folder: Path, source_repo: Path, native: Path, timeout_native: Path) 
     reference = [sys.executable, "-B", "-m", "oah"]
     assert checked([*reference, "--version"], outside, ref_env).strip() == b"oah 1.7.14"
     assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
-    fallback = run([native, "rules", "--help"], outside, native_env)
+    fallback = run([native, "oah-unknown-oracle-command"], outside, native_env)
     assert fallback[0] == 69 and fallback[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), fallback
 
     cases: list[str] = []

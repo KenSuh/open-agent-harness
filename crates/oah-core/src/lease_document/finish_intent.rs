@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::str::Utf8Error;
 
 use serde::{Serialize, Serializer};
 
@@ -135,8 +134,12 @@ fn read_return(
     if data.starts_with(b"\xef\xbb\xbf") {
         data.drain(..3);
     }
-    String::from_utf8(data)
-        .map_err(|error| invalid(decode_error(error.as_bytes(), error.utf8_error())))
+    String::from_utf8(data).map_err(|error| {
+        invalid(crate::error::python_utf8_error(
+            error.as_bytes(),
+            error.utf8_error(),
+        ))
+    })
 }
 
 fn open_error(error: &io::Error, path: &Path) -> String {
@@ -167,20 +170,4 @@ fn directory_error(path: &Path) -> String {
         "[Errno 21] Is a directory"
     };
     format!("{detail}: {}", python_repr(&path.to_string_lossy()))
-}
-
-fn decode_error(data: &[u8], error: Utf8Error) -> String {
-    let start = error.valid_up_to();
-    let byte = data[start];
-    let (length, reason) = match error.error_len() {
-        None => (data.len() - start, "unexpected end of data"),
-        Some(1) if !(0xc2..=0xf4).contains(&byte) => (1, "invalid start byte"),
-        Some(length) => (length, "invalid continuation byte"),
-    };
-    let location = if length == 1 {
-        format!("byte 0x{byte:02x} in position {start}")
-    } else {
-        format!("bytes in position {start}-{}", start + length - 1)
-    };
-    format!("'utf-8' codec can't decode {location}: {reason}")
 }
