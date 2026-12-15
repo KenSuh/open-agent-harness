@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -55,6 +56,8 @@ options:
   --top COUNT           with --call-sites: show up to COUNT locations (default
                         40; 0 for all)";
 const GENERATOR: Generator = Generator::Oah1_7_14;
+
+mod query;
 
 const OPTIONS: &[(&str, &str, bool)] = &[
     ("--help", "-h/--help", false),
@@ -182,8 +185,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                     };
                     top = Some(count);
                 }
-                "--changed-since" => changed_since = Some(value),
-                "--task" => task = Some(value),
+                "--changed-since" | "--c" => changed_since = Some(value),
+                "--task" | "--t" => task = Some(value),
                 "--kind" => kinds.push(value),
                 _ => unreachable!("unexpected impact option taking a value"),
             }
@@ -260,7 +263,20 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     {
         return Some(run(action, json));
     }
-    None
+    cfg!(any(target_os = "macos", windows)).then(|| {
+        query::run(query::Args {
+            targets: &targets,
+            revision,
+            changed_since,
+            strong_only,
+            no_refresh,
+            offline,
+            no_rerank,
+            task,
+            kinds: &kinds,
+            json,
+        })
+    })
 }
 
 fn looks_like_option(arg: &str) -> bool {
@@ -384,7 +400,7 @@ fn refresh_diagnostic(
     }
 }
 
-fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
+fn environment() -> Result<(Env, Option<PathBuf>), Diagnostic> {
     let mut env =
         Env::from_process().map_err(|error| (error.code(), error.message().to_owned()))?;
     let state_override = env
@@ -396,9 +412,10 @@ fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
     {
         env.set("OAH_STATE_DIR", env.cwd().join(path));
     }
-    let session = Session::new(env);
-    let cancel = CancelToken::new();
-    let ctx = session.ctx(&cancel, &NoProgress);
+    Ok((env, state_override))
+}
+
+fn open_project(ctx: &app::Ctx<'_>) -> Result<oah_core::dto::ProjectDto, Diagnostic> {
     let cwd = ctx.env.cwd();
     let not_repo = || {
         (
@@ -406,7 +423,7 @@ fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
             format!("{} is not inside a git repository", cwd.display()),
         )
     };
-    let project = app::project_open(&ctx, cwd).map_err(|error| match &error {
+    let project = app::project_open(ctx, cwd).map_err(|error| match &error {
         oah_core::Error::Paths(err) if err.kind() == PathsErrorKind::GitMissing => {
             ("OAH_GIT_MISSING", "git was not found on PATH".to_owned())
         }
@@ -416,6 +433,15 @@ fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
     if project.kind != ProjectKindDto::Git {
         return Err(not_repo());
     }
+    Ok(project)
+}
+
+fn run_action(action: &str, json: bool) -> Result<(), Diagnostic> {
+    let (env, state_override) = environment()?;
+    let session = Session::new(env);
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let project = open_project(&ctx)?;
     if action == "status" {
         let (decision, stored) = manifest::read_status(&ctx, &project.id, GENERATOR)
             .map_err(|error| capture_diagnostic(&error))?;
@@ -499,7 +525,7 @@ struct Status<'a> {
 #[derive(Serialize)]
 struct MapInfo<'a> {
     commit: &'a str,
-    manifest: &'a str,
+    manifest: Cow<'a, str>,
     tool: &'a str,
     result: &'a str,
     action: &'a str,
@@ -516,7 +542,7 @@ impl MapInfo<'_> {
         format!(
             "commit={} manifest={} tool={} result={}",
             self.commit,
-            prefix(self.manifest),
+            prefix(&self.manifest),
             prefix(self.tool),
             prefix(self.result)
         )
@@ -595,7 +621,7 @@ fn map_info<'a>(
     }
     let mut info = MapInfo {
         commit: stored["manifest"]["head"].as_str().ok_or_else(invalid)?,
-        manifest: stored["manifest_digest"].as_str().ok_or_else(invalid)?,
+        manifest: Cow::Borrowed(stored["manifest_digest"].as_str().ok_or_else(invalid)?),
         tool: stored["tool"].as_str().ok_or_else(invalid)?,
         result: stored["result"].as_str().ok_or_else(invalid)?,
         action,

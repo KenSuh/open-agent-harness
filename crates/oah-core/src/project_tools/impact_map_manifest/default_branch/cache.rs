@@ -13,7 +13,7 @@ use super::super::super::impact_map_store::{MAP_LIMIT, RefreshError};
 use super::super::super::impact_map_validate::canonical_digest;
 use super::super::super::wiki_state_decode::decode_state_record;
 use super::super::{Error, RevisionMap, lower_hex};
-use super::{DefaultBranch, State, valid_ref};
+use super::{DefaultBranch, MapChange, State, valid_ref};
 
 const SETTLED: &str = "oah-settled";
 const NATIVE_PREFIX: &str = "rust-";
@@ -110,7 +110,63 @@ pub(super) fn saved(bytes: &[u8], digest: &str) -> Option<DefaultBranch> {
         generation: name.map(str::to_owned),
         source: None,
         map: Some(record),
+        map_change: Some(MapChange {
+            action: "stale",
+            changed: 0,
+            reason: String::new(),
+        }),
     })
+}
+
+pub(super) fn map_change(prior: Option<&Value>, record: &Value) -> MapChange {
+    let built = |reason: &str| MapChange {
+        action: "built",
+        changed: record["inputs"]
+            .as_object()
+            .map_or(0, |inputs| inputs.len()),
+        reason: reason.into(),
+    };
+    let Some(prior) = prior else {
+        return built("missing");
+    };
+    if prior["tool"] != record["tool"] {
+        return built("tool changed");
+    }
+    let (Some(before), Some(after)) = (prior["inputs"].as_object(), record["inputs"].as_object())
+    else {
+        return built("older map format");
+    };
+    let old = &prior["manifest"];
+    let new = &record["manifest"];
+    let reason = if old["ref"] != new["ref"] {
+        "default branch changed".to_owned()
+    } else if old["head"] != new["head"] {
+        let old = old["head"].as_str().expect("validated prior commit");
+        let new = new["head"].as_str().expect("recorded commit");
+        format!(
+            "default branch moved (map {}, fetched {})",
+            &old[..12],
+            &new[..12]
+        )
+    } else {
+        return MapChange {
+            action: "fresh",
+            changed: 0,
+            reason: String::new(),
+        };
+    };
+    MapChange {
+        action: "refreshed",
+        changed: before
+            .keys()
+            .filter(|path| before.get(*path) != after.get(*path))
+            .count()
+            + after
+                .keys()
+                .filter(|path| !before.contains_key(*path))
+                .count(),
+        reason,
+    }
 }
 
 pub(super) fn source(

@@ -391,7 +391,19 @@ pub fn gather(
         .filter(|rev| !rev.is_empty())
         .map(|rev| resolve_revision(env, root, rev))
         .transpose()?;
-    let requested: Vec<_> = request
+    prepare(env, root, request)?.select(env, root, since, primary, default_branch)
+}
+
+pub struct Prepared<'a> {
+    requested: Vec<String>,
+    scope: Option<Vec<String>>,
+    kinds: &'a [&'a str],
+    ref_commit: Option<&'a str>,
+}
+
+pub fn prepare<'a>(env: &Env, root: &Path, request: &Request<'a>) -> Result<Prepared<'a>, Error> {
+    request.validate()?;
+    let requested = request
         .targets
         .iter()
         .map(|raw| normalize_entity(raw).map_or_else(|| relative(raw, root, env.cwd()), Ok))
@@ -401,55 +413,73 @@ pub fn gather(
         .filter(|task| !task.is_empty())
         .map(|task| task_scope(env, root, task))
         .transpose()?;
-    let mut targets = Vec::new();
-    let mut seen = HashSet::new();
-    let mut add = |target: &str| {
-        if seen.insert(target.to_owned()) {
-            targets.push(target.to_owned());
-        }
-    };
-    for target in &requested {
-        if normalize_entity(target).is_some() {
-            add(target);
-            continue;
-        }
-        let mut paths = std::iter::once(primary)
-            .chain(default_branch)
-            .flat_map(|files| expand(target, files))
-            .peekable();
-        if paths.peek().is_none() {
-            add(target);
-        }
-        paths.for_each(&mut add);
-    }
-    let mut warnings = Vec::new();
-    if let Some(scope) = scope {
-        let scope: Vec<_> = scope.iter().map(String::as_str).collect();
-        let merged;
-        let files = if let Some(branch) = default_branch {
-            merged = branch
-                .iter()
-                .chain(primary)
-                .map(|(path, kind)| (path.clone(), kind.clone()))
-                .collect();
-            &merged
-        } else {
-            primary
-        };
-        let (selected, notes) = select_scope(&scope, files, request.kinds);
-        selected.into_iter().for_each(&mut add);
-        warnings = notes;
-    }
-    let changed = since
-        .as_deref()
-        .map(|rev| changed(env, root, rev, request.ref_commit))
-        .transpose()?
-        .unwrap_or_default();
-    changed.iter().map(String::as_str).for_each(add);
-    Ok(Selection {
-        targets,
-        since,
-        changed,
-        warnings,
+    Ok(Prepared {
+        requested,
+        scope,
+        kinds: request.kinds,
+        ref_commit: request.ref_commit,
     })
+}
+
+impl Prepared<'_> {
+    pub fn select(
+        self,
+        env: &Env,
+        root: &Path,
+        since: Option<String>,
+        primary: &Map<String, Value>,
+        default_branch: Option<&Map<String, Value>>,
+    ) -> Result<Selection, Error> {
+        let mut targets = Vec::new();
+        let mut seen = HashSet::new();
+        let mut add = |target: &str| {
+            if seen.insert(target.to_owned()) {
+                targets.push(target.to_owned());
+            }
+        };
+        for target in &self.requested {
+            if normalize_entity(target).is_some() {
+                add(target);
+                continue;
+            }
+            let mut paths = std::iter::once(primary)
+                .chain(default_branch)
+                .flat_map(|files| expand(target, files))
+                .peekable();
+            if paths.peek().is_none() {
+                add(target);
+            }
+            paths.for_each(&mut add);
+        }
+        let mut warnings = Vec::new();
+        if let Some(scope) = self.scope {
+            let scope: Vec<_> = scope.iter().map(String::as_str).collect();
+            let merged;
+            let files = if let Some(branch) = default_branch {
+                merged = branch
+                    .iter()
+                    .chain(primary)
+                    .map(|(path, kind)| (path.clone(), kind.clone()))
+                    .collect();
+                &merged
+            } else {
+                primary
+            };
+            let (selected, notes) = select_scope(&scope, files, self.kinds);
+            selected.into_iter().for_each(&mut add);
+            warnings = notes;
+        }
+        let changed = since
+            .as_deref()
+            .map(|rev| changed(env, root, rev, self.ref_commit))
+            .transpose()?
+            .unwrap_or_default();
+        changed.iter().map(String::as_str).for_each(add);
+        Ok(Selection {
+            targets,
+            since,
+            changed,
+            warnings,
+        })
+    }
 }

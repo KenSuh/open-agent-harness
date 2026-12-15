@@ -14,35 +14,67 @@ pub(super) fn read(
     patterns: &[String],
     budget: &mut Budget<'_>,
 ) -> Result<BTreeMap<String, String>, Error> {
-    if patterns.len() > MAX_PATTERNS {
-        return Err(Error::Limit);
-    }
     let mut found = BTreeMap::new();
-    for pattern in patterns {
-        let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
-        let parts = pattern.split('/').collect::<Vec<_>>();
-        if pattern.len() > MAX_PATH_BYTES || parts.len() > MAX_PATH_DEPTH {
-            return Err(Error::Limit);
-        }
-        if parts.iter().any(|part| {
-            part.is_empty() || *part == "." || *part == ".." || part.contains(['\\', ':', '\0'])
-        }) || parts.last() == Some(&"**")
-        {
-            return Err(Error::Config);
-        }
-        let selectors = parts
-            .iter()
-            .map(|part| {
-                if part.contains(['*', '?', '[']) {
-                    compile(&fold(part)).map_err(|()| Error::Config)
-                } else {
-                    Ok(Component::Literal((*part).to_owned()))
-                }
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+    for selectors in selectors(patterns)? {
         walk(root, "", &selectors, budget, &mut found, 0)?;
     }
     Ok(found)
+}
+
+pub(super) fn selectors(patterns: &[String]) -> Result<Vec<Vec<Component>>, Error> {
+    if patterns.len() > MAX_PATTERNS {
+        return Err(Error::Limit);
+    }
+    patterns
+        .iter()
+        .map(|pattern| {
+            let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+            let parts = pattern.split('/').collect::<Vec<_>>();
+            if pattern.len() > MAX_PATH_BYTES || parts.len() > MAX_PATH_DEPTH {
+                return Err(Error::Limit);
+            }
+            if parts.iter().any(|part| {
+                part.is_empty() || *part == "." || *part == ".." || part.contains(['\\', ':', '\0'])
+            }) || parts.last() == Some(&"**")
+            {
+                return Err(Error::Config);
+            }
+            parts
+                .iter()
+                .map(|part| {
+                    if part.contains(['*', '?', '[']) {
+                        compile(&fold(part)).map_err(|()| Error::Config)
+                    } else {
+                        Ok(Component::Literal((*part).to_owned()))
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub(super) fn matches(selectors: &[Component], path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').map(fold).collect();
+    let mut ends = vec![false; parts.len() + 1];
+    ends[0] = true;
+    for selector in selectors {
+        if matches!(selector, Component::AnyDepth) {
+            for end in 1..ends.len() {
+                ends[end] |= ends[end - 1];
+            }
+            continue;
+        }
+        for (index, part) in parts.iter().enumerate().rev() {
+            ends[index + 1] = ends[index]
+                && match selector {
+                    Component::Literal(literal) => *part == fold(literal),
+                    Component::Name(regex) => regex.is_match(part),
+                    Component::AnyDepth => unreachable!(),
+                };
+        }
+        ends[0] = false;
+    }
+    ends[parts.len()]
 }
 
 fn fold(text: &str) -> String {

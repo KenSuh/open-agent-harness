@@ -54,7 +54,8 @@ def payload(path):
 
 def pinned_reference(root, source_repo, git, env):
     assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], source_repo, env).decode().strip() == TREE
-    archive = checked([git, "archive", RELEASE, "src/oah"], source_repo, env)
+    archive = checked([git, "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                       "archive", RELEASE, "src/oah"], source_repo, env)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(root / "release", filter="data")
     reference = [sys.executable, "-B", "-m", "oah"]
@@ -138,12 +139,9 @@ def replay(root, source_repo, native):
     print(f"PASS {cases[-1]}", flush=True)
     compare("unborn status", ["status"], 69)
     compare("unborn build leaves no map or lock", ["build"], 69)
-    for args in (["src/app.py"], ["build", "status"]):
-        forwarded = run([native, "impact", *args], repo, dict(
-            native_env, OPEN_AGENT_HARNESS_PYTHON=str(root / "absent-python")))
-        assert forwarded[0] == 69 and forwarded[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), forwarded
-    cases.append("regular queries still reach compatibility routing")
-    print(f"PASS {cases[-1]}", flush=True)
+    compare("one target routes to a native query", ["src/app.py"], 69, poisoned_python=True)
+    compare("action words with another target route to a native query", ["build", "status"],
+            69, poisoned_python=True)
     compare("call-sites takes precedence over status without Python",
             ["status", "--call-sites", "fixture"], 1, poisoned_python=True)
 
