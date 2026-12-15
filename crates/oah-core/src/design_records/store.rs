@@ -14,6 +14,12 @@ pub trait RecordSource {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, Self::Error>;
     fn list_dir(&self, path: &str) -> Result<Vec<String>, Self::Error>;
+
+    /// Check the entries of a history group before any of its contents are acquired.
+    /// Sources without a separate entry table keep their sequential read behavior.
+    fn preflight_batch(&self, _paths: &[String]) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -343,7 +349,10 @@ impl<S: RecordSource> Reads<'_, S> {
     }
 
     fn batch(&mut self, paths: impl Iterator<Item = String>) -> Result<Batch, S::Error> {
+        let paths: Vec<_> = paths.collect();
+        self.source.preflight_batch(&paths)?;
         paths
+            .into_iter()
             .map(|path| self.read(&path).map(|data| (path, data)))
             .collect()
     }
