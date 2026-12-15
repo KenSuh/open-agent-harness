@@ -1,4 +1,4 @@
-mod json;
+pub(super) mod json;
 mod python_regex;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
