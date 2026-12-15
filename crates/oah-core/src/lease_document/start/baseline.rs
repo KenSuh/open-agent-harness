@@ -15,8 +15,9 @@ use crate::{proc, scope};
 
 const GIT_LIMIT: usize = 32 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
-const UNKNOWN: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-const DIFF: &[&str] = &[
+pub(in crate::lease_document) const UNKNOWN: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+pub(in crate::lease_document) const DIFF: &[&str] = &[
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -26,7 +27,7 @@ const DIFF: &[&str] = &[
     "-z",
 ];
 
-pub(super) struct Git<'a> {
+pub(in crate::lease_document) struct Git<'a> {
     env: &'a Env,
     program: PathBuf,
 }
@@ -45,13 +46,13 @@ struct IndexEntry {
 type Snapshot = BTreeMap<String, String>;
 
 impl<'a> Git<'a> {
-    pub(super) fn new(env: &'a Env) -> Result<Self, LeaseWriteError> {
+    pub(in crate::lease_document) fn new(env: &'a Env) -> Result<Self, LeaseWriteError> {
         let program = find_git(env)
             .map_err(|_| LeaseWriteError::new("OAH_GIT_MISSING", "git was not found on PATH"))?;
         Ok(Self { env, program })
     }
 
-    fn run(
+    pub(in crate::lease_document) fn run(
         &self,
         root: &Path,
         args: &[&str],
@@ -75,7 +76,11 @@ impl<'a> Git<'a> {
         })
     }
 
-    fn inventory(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, LeaseWriteError> {
+    pub(in crate::lease_document) fn inventory(
+        &self,
+        root: &Path,
+        args: &[&str],
+    ) -> Result<Vec<u8>, LeaseWriteError> {
         let out = self.run(root, args, GIT_LIMIT)?;
         if out.status.success() {
             return Ok(out.stdout);
@@ -90,7 +95,10 @@ impl<'a> Git<'a> {
         ))
     }
 
-    pub(super) fn head(&self, root: &Path) -> Result<Option<String>, LeaseWriteError> {
+    pub(in crate::lease_document) fn head(
+        &self,
+        root: &Path,
+    ) -> Result<Option<String>, LeaseWriteError> {
         self.name(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
     }
 
@@ -124,11 +132,8 @@ impl<'a> Git<'a> {
         head: Option<&str>,
         scope: &[String],
     ) -> Result<Snapshot, LeaseWriteError> {
-        let mut budget = Budget {
-            read_time: Duration::from_secs(5),
-            paths: validation::BASELINE_PATHS_LIMIT,
-        };
-        let entries = self.snapshot(root, scope, &mut budget, 4)?.ok_or_else(|| LeaseWriteError::new(
+        let (_, snapshot) = self.snapshot_paths(root, None, scope)?;
+        let entries = snapshot.ok_or_else(|| LeaseWriteError::new(
             "OAH_LEASE_BASELINE_LIMIT",
             "too many preexisting paths to record safely; commit or set aside existing changes, then retry oah start",
         ))?;
@@ -141,24 +146,54 @@ impl<'a> Git<'a> {
         Ok(entries)
     }
 
-    fn snapshot(
+    pub(in crate::lease_document) fn dirty_paths(
         &self,
         root: &Path,
-        scopes: &[String],
-        budget: &mut Budget,
-        depth: usize,
-    ) -> Result<Option<Snapshot>, LeaseWriteError> {
+    ) -> Result<Vec<String>, LeaseWriteError> {
         let staged = [DIFF, &["--cached", "--"]].concat();
         let unstaged = [DIFF, &["--"]].concat();
-        let mut names = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
         for args in [
             staged.as_slice(),
             &unstaged,
             &["ls-files", "--others", "--exclude-standard", "-z"],
         ] {
             let bytes = self.inventory(root, args)?;
-            names.extend(nul(&bytes).map(|name| String::from_utf8_lossy(name).into_owned()));
+            for name in path_names(&bytes) {
+                if seen.insert(name.clone()) {
+                    paths.push(name);
+                }
+            }
         }
+        Ok(paths)
+    }
+
+    pub(in crate::lease_document) fn snapshot_paths(
+        &self,
+        root: &Path,
+        requested: Option<&[String]>,
+        scopes: &[String],
+    ) -> Result<(Vec<String>, Option<Snapshot>), LeaseWriteError> {
+        let mut budget = Budget {
+            read_time: Duration::from_secs(5),
+            paths: validation::BASELINE_PATHS_LIMIT,
+        };
+        self.snapshot(root, requested, scopes, &mut budget, 4)
+    }
+
+    fn snapshot(
+        &self,
+        root: &Path,
+        requested: Option<&[String]>,
+        scopes: &[String],
+        budget: &mut Budget,
+        depth: usize,
+    ) -> Result<(Vec<String>, Option<Snapshot>), LeaseWriteError> {
+        let mut candidates = self.dirty_paths(root)?;
+        let mut seen: HashSet<_> = candidates.iter().cloned().collect();
+        let selected =
+            requested.map(|paths| paths.iter().map(String::as_str).collect::<HashSet<_>>());
         let mut index = BTreeMap::<String, IndexEntry>::new();
         let staged = self.inventory(root, &["ls-files", "-v", "--stage", "-z"])?;
         for row in nul(&staged) {
@@ -170,10 +205,13 @@ impl<'a> Git<'a> {
             let gitlink = meta
                 .get(2..)
                 .is_some_and(|meta| meta.starts_with(b"160000 "));
-            if gitlink {
-                names.insert(name.to_string());
+            if gitlink && seen.insert(name.to_string()) {
+                candidates.push(name.to_string());
             }
-            if gitlink || names.contains(name.as_ref()) {
+            if selected.as_ref().map_or_else(
+                || seen.contains(name.as_ref()),
+                |paths| paths.contains(name.as_ref()),
+            ) {
                 let entry = index.entry(name.into_owned()).or_default();
                 if gitlink {
                     entry.gitlink = Some(meta.starts_with(b"H ") && meta.ends_with(b" 0"));
@@ -181,19 +219,21 @@ impl<'a> Git<'a> {
                 entry.stage.push(meta[2..].to_vec());
             }
         }
-        if names.len() > budget.paths
-            || names.iter().map(String::len).sum::<usize>() > validation::BASELINE_BYTES_LIMIT
+        let requested = requested.unwrap_or(&candidates);
+        if requested.len() > budget.paths
+            || requested.iter().map(String::len).sum::<usize>() > validation::BASELINE_BYTES_LIMIT
         {
-            return Ok(None);
+            return Ok((candidates, None));
         }
-        budget.paths -= names.len();
+        budget.paths -= requested.len();
 
         let scope_words: Vec<_> = scopes.iter().map(String::as_str).collect();
-        let outside: HashSet<_> = scope::outside(&scope_words, names.iter().map(String::as_str))
-            .into_iter()
-            .collect();
+        let outside: HashSet<_> =
+            scope::outside(&scope_words, requested.iter().map(String::as_str))
+                .into_iter()
+                .collect();
         let hint_deadline = Instant::now() + GIT_TIMEOUT;
-        let mut ordered: Vec<_> = names
+        let mut ordered: Vec<_> = requested
             .iter()
             .map(|name| {
                 (
@@ -242,7 +282,7 @@ impl<'a> Git<'a> {
             };
             snapshot.insert(name.clone(), digest);
         }
-        Ok(Some(snapshot))
+        Ok((candidates, Some(snapshot)))
     }
 
     #[cfg(unix)]
@@ -259,7 +299,8 @@ impl<'a> Git<'a> {
         if !matches!(head.len(), 40 | 64) || !head.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
-        let paths = self.snapshot(root, &[], budget, depth - 1).ok()??;
+        let (_, paths) = self.snapshot(root, None, &[], budget, depth - 1).ok()?;
+        let paths = paths?;
         if paths.values().any(|value| value == UNKNOWN)
             || revision != self.inventory(root, &args).ok()?
         {
@@ -279,6 +320,10 @@ impl<'a> Git<'a> {
         }
         Some([b"gitlink\0", head, b"\0", ascii.as_bytes()].concat())
     }
+}
+
+pub(in crate::lease_document) fn path_names(bytes: &[u8]) -> impl Iterator<Item = String> {
+    nul(bytes).map(|name| String::from_utf8_lossy(name).into_owned())
 }
 
 fn nul(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
