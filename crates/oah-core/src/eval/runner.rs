@@ -2,7 +2,8 @@ mod source;
 mod workspace;
 
 use super::{
-    Failure, channels, decode_json, file_error, grade, inputs, resolved, scratch, snapshot,
+    Failure, channels, decode_json, file_error, grade, inputs, local_path_display, resolved,
+    scratch, snapshot,
 };
 use crate::{
     fsx::{open_regular, rename_new, write_atomic},
@@ -116,7 +117,7 @@ fn prepare<'a>(env: &Env, source: &'a Source, timeout: f64) -> Result<Vec<Prepar
                     format!(
                         "variant {}: {} changed since preregistration; restore it or preregister again",
                         entry.variant.name,
-                        path.display(),
+                        local_path_display(&path),
                     ),
                 ));
             }
