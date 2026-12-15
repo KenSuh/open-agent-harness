@@ -447,3 +447,29 @@ fn slice_prefix(text: &str, end: isize) -> &str {
         .unwrap_or_else(|_| text.chars().count().saturating_sub(end.unsigned_abs()));
     char_prefix(text, count)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{best_line, find_passage, query_terms, unmatched_snippet};
+
+    #[test]
+    fn semantic_passage_prefers_matching_anchors_and_ranks_lines() {
+        let lines = [
+            "The first anchor",
+            "An unrelated line",
+            "The first anchor",
+            "The second anchor includes Straße",
+        ];
+        let passage = "The first anchor\nThe second anchor includes Straße";
+        let (first, length) = find_passage(&lines, passage).unwrap();
+        assert_eq!((first, length), (2, 2));
+
+        let terms = query_terms("STRASSE strasse a first");
+        assert_eq!(terms, ["strasse", "first"]);
+        assert_eq!(best_line(&lines, first, length, &terms[..1]), 3);
+
+        let unmatched = "  없는\t문장\n더 ";
+        assert_eq!(find_passage(&lines, unmatched), None);
+        assert_eq!(unmatched_snippet(unmatched, 5), "없는 문장");
+    }
+}

@@ -10,20 +10,18 @@ use crate::paths::{ProjectKind, canonical_folder, folder_id};
 use crate::tasks::CancelToken;
 
 pub(crate) use super::wiki_source_rules::Limits;
-use super::wiki_source_rules::{
-    MAX_EXCLUDES, SourceDigest, git_format, lower_hex, note_skip, valid_glob, valid_wiki_dir,
-};
+use super::wiki_source_rules::{SourceDigest, git_format, lower_hex, note_skip};
+use super::wiki_source_selection::{Exclusions, wiki_dir};
 
-mod exclusions;
 mod git;
 #[cfg(test)]
 mod tests;
 
-use exclusions::Exclusions;
 use git::{Git, TREE_LIMIT};
 
 const DEADLINE: Duration = Duration::from_secs(120);
 const WIKI_DIR_LIMIT: usize = 4096;
+const MAX_INPUT_PATTERNS: usize = 4096;
 const RECORD_LIMIT: usize = 16 << 10;
 
 pub(crate) const RELEASED_LIMITS: Limits = Limits {
@@ -55,21 +53,13 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
-    pub(crate) fn new(wiki_dir: &str, exclude: &[String]) -> Result<Self, Error> {
-        if wiki_dir.len() > WIKI_DIR_LIMIT
-            || wiki_dir.trim().is_empty()
-            || wiki_dir.starts_with(['/', '\\'])
-        {
-            return Err(Error::Selection);
-        }
-        let wiki_dir = wiki_dir.replace('\\', "/");
-        let wiki_dir = wiki_dir.trim_end_matches('/');
-        if !valid_wiki_dir(wiki_dir) {
+    pub(crate) fn new(directory: &str, exclude: &[String]) -> Result<Self, Error> {
+        if directory.len() > WIKI_DIR_LIMIT || exclude.len() > MAX_INPUT_PATTERNS {
             return Err(Error::Selection);
         }
         Ok(Self {
-            wiki_dir: wiki_dir.to_owned(),
-            exclude: Exclusions::new(exclude)?,
+            wiki_dir: wiki_dir(directory).ok_or(Error::Selection)?,
+            exclude: Exclusions::new(exclude).map_err(|()| Error::Selection)?,
         })
     }
 }

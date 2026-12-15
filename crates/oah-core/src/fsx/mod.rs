@@ -24,6 +24,8 @@ mod selfwrite;
 pub mod skill_publish;
 mod staging;
 mod validation;
+#[cfg(all(test, windows))]
+pub(crate) mod windows_path;
 
 pub use atomic::{
     Fingerprint, WriteReceipt, publish_executable, publish_new, read_optional, write_atomic,

@@ -10,10 +10,16 @@ pub mod wiki_actions;
 mod wiki_active_generation;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_index_status;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+pub(crate) mod wiki_lexical_search;
 pub mod wiki_ollama_http;
 pub mod wiki_ollama_metadata;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod wiki_semantic_passage;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_source_rules;
+#[cfg(any(target_os = "macos", windows))]
+mod wiki_source_selection;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_source_snapshot;
 #[cfg(any(target_os = "macos", windows))]
