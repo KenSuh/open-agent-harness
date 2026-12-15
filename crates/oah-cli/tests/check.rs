@@ -405,13 +405,13 @@ fn json_paths_and_equality_follow_python_value_types() {
 fn check_dash_leading_arguments_follow_released_argparse() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    let text = "- [x] done\n-1 failed\n-.5\n--> arrow\n-x y\n-1e5\n-١x\n";
-    for path in ["f", "-1abc", "-v x", "-١path", "--unknown", "--"] {
+    let text = "- [x] done\n-1 failed\n-.5\n--> arrow\n-x y\n-1e5\n-١x\n-x=a b\n-1=x y\n- = y\n";
+    for path in ["f", "-1abc", "-v x", "-١path", "--unknown", "--", "-=a b"] {
         fs::write(root.join(path), text).unwrap();
     }
     fs::write(
         root.join("-1json"),
-        r#"{"-actual key":1,"-1":1,"--unknown key":-1000.0}"#,
+        r#"{"-actual key":1,"-1":1,"--unknown key":-1000.0,"-=a b":1}"#,
     )
     .unwrap();
 
@@ -436,6 +436,20 @@ fn check_dash_leading_arguments_follow_released_argparse() {
     );
     failure(root, &["absent", "f", "-x y"], 1, "still contains");
     failure(root, &["contains", "f", "-- x"], 1, "does not contain");
+    failure(root, &["absent", "f", "-= y"], 2, "error:");
+    failure(root, &["exists", "-=a b"], 2, "error:");
+    failure(root, &["contains", "f", "-=x y"], 2, "error:");
+    for pattern in ["-x=a b", "-1=x y", "- = y"] {
+        success(root, &["contains", "f", pattern], "contains f");
+    }
+    success(root, &["exists", "--", "-=a b"], "exists 1 path(s)");
+    success(root, &["absent", "f", "--", "-= y"], "absent '-= y' in f");
+    failure(
+        root,
+        &["contains", "f", "--", "-=x y"],
+        1,
+        "does not contain",
+    );
     success(root, &["absent", "-.5missing"], "absent -.5missing");
     success(
         root,
@@ -485,6 +499,12 @@ fn check_dash_leading_arguments_follow_released_argparse() {
         "--unknown",
     );
     failure(root, &["json", "-1json", "--key", "--", "-1"], 2, "--key");
+    failure(root, &["json", "-1json", "--key", "-=a b"], 2, "error:");
+    success(
+        root,
+        &["json", "-1json", "--key=-=a b"],
+        "json -1json -=a b",
+    );
     success(
         root,
         &[

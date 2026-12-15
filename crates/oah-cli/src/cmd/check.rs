@@ -40,6 +40,7 @@ pub fn normalize_args(args: &mut Vec<OsString>) {
                 .chain(value_options)
                 .any(|option| option.starts_with(name));
         !arg.starts_with("-h")
+            && !arg.starts_with("-=")
             && !matches_long_option
             && (arg.contains(' ') || NEGATIVE_PREFIX.is_match(arg.as_ref()).unwrap_or(false))
     };
