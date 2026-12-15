@@ -1,17 +1,18 @@
-use std::fmt::Write;
 use std::path::Path;
 
+use num_bigint::BigUint;
 use serde_json::Value;
 
-use super::{DOCUMENT_LIMIT, Judgment, Task, digest, judge, optional, python_space, unknown};
+use super::{DOCUMENT_LIMIT, Judgment, Task, judge, optional, unknown};
 use crate::Coded;
 use crate::config::{DEFAULT_WIKI_DIR, Portable, SourceConfig, portable_problem};
-use crate::design_records::pages::{normal, part_order};
+use crate::design_records::pages::{normal, part_order, render_design_header, render_design_parts};
 use crate::design_records::{
-    DesignError, DesignErrorKind, DesignReadError, DesignSource, RecordSource, ResolvedDesign,
-    RevisionInfo, WorktreeReader, resolve_project,
+    DesignReadError, DesignSource, MAX_DIGITS, RecordSource, ResolvedDesign, RevisionInfo,
+    WorktreeReader, checked_part, resolve_project,
 };
 use crate::paths::Env;
+use crate::wiki::notes::{Field, parse_frontmatter};
 
 pub(super) fn read(env: &Env, root: &Path, state: &Path, task: &Task) -> Judgment {
     let b = &task.binding;
@@ -41,38 +42,69 @@ pub(super) fn with_context<T>(
         &str,
     ) -> T,
 ) -> Result<T, Judgment> {
-    let Ok(wiki) = wiki_dir(root) else {
-        return Err(unknown("the repository wiki settings cannot be verified"));
-    };
-    let reader = match WorktreeReader::new(root, Some(&wiki)) {
-        Ok(reader) => reader,
-        Err(error) => return Err(diagnostic(error.into())),
-    };
+    read_consistently(
+        env,
+        root,
+        project_id,
+        design,
+        |resolved, reader, wiki| {
+            for name in part_order(resolved.record.current()) {
+                part_text(resolved.source, resolved.record.current(), name)?;
+            }
+            if let Some(accepted) = resolved.record.accepted()
+                && accepted.revision != resolved.record.current().revision
+            {
+                let info = resolved
+                    .record
+                    .revision(&accepted.revision)
+                    .expect("verified acceptance");
+                for name in part_order(info) {
+                    part_text(resolved.source, info, name)?;
+                }
+            }
+            let page = verify_page(resolved, reader, wiki)?;
+            Ok((page, pending(state, project_id, design)))
+        },
+        |resolved, reader, wiki, (page, recovery)| {
+            if recovery {
+                return Err(unknown(
+                    "an interrupted design write is pending; run oah design recover",
+                ));
+            }
+            let edited = matches!(page.state, "edited" | "foreign");
+            Ok(use_context(
+                resolved,
+                reader,
+                edited.then_some(page.path),
+                if edited { "edited" } else { page.state },
+                wiki,
+            ))
+        },
+    )
+    .map_err(diagnostic)?
+}
+
+pub(super) fn read_consistently<T, U>(
+    env: &Env,
+    root: &Path,
+    project_id: &str,
+    design: &str,
+    read: impl Fn(&ResolvedDesign<'_>, &WorktreeReader, &str) -> Result<T, DesignReadError>,
+    finish: impl FnOnce(&ResolvedDesign<'_>, &WorktreeReader, &str, T) -> U,
+) -> Result<U, DesignReadError> {
+    let wiki = wiki_dir(root).map_err(|()| {
+        DesignReadError::unknown("the repository wiki settings cannot be verified".into())
+    })?;
+    let reader = WorktreeReader::new(root, Some(&wiki))?;
     for _ in 0..3 {
-        let project = match resolve_project(env, &reader, project_id) {
-            Ok(project) => project,
-            Err(error) => return Err(diagnostic(error)),
-        };
-        let resolved = match project.resolve_design(design) {
-            Ok(resolved) => resolved,
-            Err(error) => return Err(diagnostic(error)),
-        };
-        let page = verify_contents(&resolved, &reader, &wiki);
-        let recovery = pending(state, project_id, design);
-        match resolved.local_unchanged() {
-            Err(error) => return Err(diagnostic(error.into())),
-            Ok(false) => continue,
-            Ok(true) => {}
+        let project = resolve_project(env, &reader, project_id)?;
+        let resolved = project.resolve_design(design)?;
+        let contents = read(&resolved, &reader, &wiki);
+        if resolved.local_unchanged()? {
+            return contents.map(|contents| finish(&resolved, &reader, &wiki, contents));
         }
-        return match page {
-            Err(error) => Err(diagnostic(error)),
-            Ok(_) if recovery => Err(unknown(
-                "an interrupted design write is pending; run oah design recover",
-            )),
-            Ok((edited, present)) => Ok(use_context(&resolved, &reader, edited, present, &wiki)),
-        };
     }
-    Err(unknown(format!(
+    Err(DesignReadError::unknown(format!(
         "{project_id}/{design} changed repeatedly while oah read its records and page; retry the read",
     )))
 }
@@ -135,23 +167,6 @@ fn wiki_dir(root: &Path) -> Result<String, ()> {
     Ok(dir.trim_end_matches('/').into())
 }
 
-fn parts(
-    source: DesignSource<'_>,
-    info: &RevisionInfo,
-    mut page: Option<&mut String>,
-) -> Result<(), DesignReadError> {
-    for (pos, name) in part_order(info).enumerate() {
-        let text = part_text(source, info, name)?;
-        if let Some(out) = page.as_mut() {
-            if pos != 0 {
-                out.push('\n');
-            }
-            write!(out, "<!-- OAH:DESIGN_PART {name} -->\n\n{text}").unwrap();
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn part_text(
     source: DesignSource<'_>,
     info: &RevisionInfo,
@@ -161,117 +176,90 @@ pub(super) fn part_text(
         ".oah/designs/{}/{}/revisions/r{}/{name}.md",
         info.project, info.design, info.revision
     );
-    let corrupt = |problem: &str| DesignError {
-        kind: DesignErrorKind::Corrupt,
-        path: path.clone(),
-        problem: problem.into(),
-    };
     let bytes = match source {
         DesignSource::Authority(reader) => reader.read(&path)?,
         DesignSource::Worktree(reader) => reader.read(&path)?,
-    }
-    .ok_or_else(|| corrupt("is missing, but its revision names it"))?;
-    normal(&bytes)
-        .filter(|text| digest(text.as_bytes()) == info.parts[name])
-        .ok_or_else(|| corrupt("does not match the digest its revision recorded").into())
+    };
+    Ok(checked_part(&path, bytes, &info.parts[name])?)
 }
 
-fn verify_contents(
+pub(super) struct Page {
+    pub path: String,
+    pub state: &'static str,
+    pub revision: Option<BigUint>,
+}
+
+pub(super) fn verify_page(
     resolved: &ResolvedDesign<'_>,
     reader: &WorktreeReader,
     wiki: &str,
-) -> Result<(Option<String>, &'static str), DesignReadError> {
-    let record = &resolved.record;
-    let current = record.current();
-    parts(resolved.source, current, None)?;
-    if let Some(accepted) = record.accepted()
-        && accepted.revision != current.revision
+) -> Result<Page, DesignReadError> {
+    let current = resolved.record.current();
+    let (project, design) = (&current.project, &current.design);
+    let mut page = Page {
+        path: format!("{wiki}/designs/{project}/{project}--{design}.md"),
+        state: "missing",
+        revision: None,
+    };
+    let Some(bytes) = reader.read_page(&page.path)? else {
+        return Ok(page);
+    };
+    page.state = "foreign";
+    let Some(text) = normal(&bytes) else {
+        return Ok(page);
+    };
+    if !parse_frontmatter(&text).is_some_and(|meta| {
+        matches!(meta.get("oah"),
+        Some(Field::Scalar(value)) if value == "design-page")
+    }) {
+        return Ok(page);
+    }
+    page.state = "edited";
+    let mut markers = text.split('\n').filter_map(|line| {
+        let (revision, rest) = line
+            .strip_prefix("<!-- OAH:DESIGN revision=")?
+            .split_once(" digest=")?;
+        let digest = rest.strip_suffix(" format=1 -->")?;
+        if !crate::design_records::valid_digest(digest)
+            || revision.is_empty()
+            || revision.len() > MAX_DIGITS
+            || !revision.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        Some((revision.parse::<BigUint>().ok()?, digest))
+    });
+    let Some((revision, digest)) = markers.next() else {
+        return Ok(page);
+    };
+    if markers.next().is_some() {
+        return Ok(page);
+    }
+    let local = resolved.local_record();
+    let info = local.and_then(|record| record.revision(&revision));
+    page.revision = Some(revision);
+    let (Some(local), Some(info)) = (local, info.filter(|info| info.digest == digest)) else {
+        return Ok(page);
+    };
+    let project = local.project;
+    for (position, title) in std::iter::once(&project.title)
+        .chain(project.former_titles.iter().rev())
+        .enumerate()
     {
-        parts(
-            resolved.source,
-            record
-                .revision(&accepted.revision)
-                .expect("verified acceptance"),
-            None,
-        )?;
+        let mut expected = render_design_header(project, title, info);
+        if text.starts_with(&expected) {
+            render_design_parts(&mut expected, info, |name| {
+                part_text(DesignSource::Worktree(reader), info, name)
+            })?;
+            if expected == text {
+                page.state = if position == 0 && info.revision == local.current().revision {
+                    "clean"
+                } else {
+                    "stale"
+                };
+            }
+            break;
+        }
     }
-    let project = &current.project;
-    let design = &current.design;
-    let path = format!("{wiki}/designs/{project}/{project}--{design}.md");
-    let Some(bytes) = reader.read_page(&path)? else {
-        return Ok((None, "missing"));
-    };
-    let (Some(page), Some(local)) = (normal(&bytes), resolved.local_record()) else {
-        return Ok((Some(path), "edited"));
-    };
-    let mut markers = page
-        .lines()
-        .filter_map(|line| line.strip_prefix("<!-- OAH:DESIGN revision="));
-    let Some(info) = markers
-        .next()
-        .and_then(|line| line.split_once(' '))
-        .and_then(|(revision, _)| revision.parse::<u32>().ok())
-        .and_then(|revision| local.revision(&revision.into()))
-    else {
-        return Ok((Some(path), "edited"));
-    };
-    let marker = format!(
-        "<!-- OAH:DESIGN revision={} digest={} format=1 -->\n",
-        info.revision, info.digest
-    );
-    let Some((head, body)) = page.split_once(&marker) else {
-        return Ok((Some(path), "edited"));
-    };
-    let current_title = head == page_header(info, &local.project.title);
-    if markers.next().is_some()
-        || !(current_title
-            || local
-                .project
-                .former_titles
-                .iter()
-                .any(|title| head == page_header(info, title)))
-    {
-        return Ok((Some(path), "edited"));
-    }
-    let mut expected = String::new();
-    parts(DesignSource::Worktree(reader), info, Some(&mut expected))?;
-    if body != expected {
-        return Ok((Some(path), "edited"));
-    }
-    Ok((
-        None,
-        if current_title && info.revision == local.current().revision {
-            "clean"
-        } else {
-            "stale"
-        },
-    ))
-}
-
-fn clean(text: &str, fallback: &str) -> String {
-    let text = text.replace(['[', ']', '|'], "");
-    let cleaned = text
-        .split(python_space)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if cleaned.is_empty() {
-        fallback.into()
-    } else {
-        cleaned
-    }
-}
-
-fn page_header(info: &RevisionInfo, project_title: &str) -> String {
-    let project = &info.project;
-    let design = &info.design;
-    let title = clean(&info.title, design);
-    let alias = clean(project_title, project);
-    let reason = clean(&info.reason, "saved");
-    let date: String = info.at.chars().take(10).collect();
-    let revision = &info.revision;
-    let quoted = Value::String(format!("{title} (design {project}/{design})"));
-    format!(
-        "---\ntitle: {quoted}\ndate: {date}\nsources: [\".oah/designs/{project}/{design}/revisions/r{revision}/revision.json\"]\ntags: [design]\noah: design-page\n---\n# {title}\n\nDesign `{project}/{design}` of [[designs/{project}|{alias}]], revision {revision}, saved {date}: {reason}\noah writes this page from the design record. Edit the text below the markers, then ask the AI to save it as a new revision. The project page shows whether it is accepted.\n\n"
-    )
+    Ok(page)
 }

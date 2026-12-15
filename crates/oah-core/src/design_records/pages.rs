@@ -50,13 +50,23 @@ fn quoted(text: &str) -> String {
 pub(crate) fn render_design_page<E>(
     project: &ProjectRecord,
     info: &RevisionInfo,
-    mut text: impl FnMut(&str) -> Result<String, E>,
+    text: impl FnMut(&str) -> Result<String, E>,
 ) -> Result<String, E> {
+    let mut page = render_design_header(project, &project.title, info);
+    render_design_parts(&mut page, info, text)?;
+    Ok(page)
+}
+
+pub(crate) fn render_design_header(
+    project: &ProjectRecord,
+    project_title: &str,
+    info: &RevisionInfo,
+) -> String {
     let project_id = &project.id;
     let design = &info.design;
     let revision = &info.revision;
     let title = clean(&info.title, design);
-    let alias = clean(&project.title, project_id);
+    let alias = clean(project_title, project_id);
     let reason = clean(&info.reason, "saved");
     let date = &info.at[..10];
     let heading = quoted(&format!("{title} (design {project_id}/{design})"));
@@ -64,21 +74,28 @@ pub(crate) fn render_design_page<E>(
         ".oah/designs/{project_id}/{design}/revisions/r{revision}/revision.json"
     ));
     let digest = &info.digest;
-    let mut page = format!(
+    format!(
         "---\ntitle: {heading}\ndate: {date}\nsources: [{manifest}]\ntags: [design]\n\
          oah: design-page\n---\n# {title}\n\n\
          Design `{project_id}/{design}` of [[designs/{project_id}|{alias}]], revision {revision}, saved {date}: {reason}\n\
          oah writes this page from the design record. Edit the text below the markers, then ask the AI to \
          save it as a new revision. The project page shows whether it is accepted.\n\n\
          <!-- OAH:DESIGN revision={revision} digest={digest} format=1 -->\n",
-    );
+    )
+}
+
+pub(crate) fn render_design_parts<E>(
+    page: &mut String,
+    info: &RevisionInfo,
+    mut text: impl FnMut(&str) -> Result<String, E>,
+) -> Result<(), E> {
     for (position, name) in part_order(info).enumerate() {
         if position > 0 {
             page.push('\n');
         }
         write!(page, "<!-- OAH:DESIGN_PART {name} -->\n\n{}", text(name)?).unwrap();
     }
-    Ok(page)
+    Ok(())
 }
 
 pub(crate) fn read_project_page(data: &[u8]) -> (&'static str, &[u8], &'static str) {

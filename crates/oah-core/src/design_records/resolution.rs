@@ -1,11 +1,12 @@
 use super::authority::{REGISTRY, head_ref, local_branches};
-use super::store::{check_id, pointer_path, project_record_path, verify_context_parts};
+use super::store::{check_id, check_part, pointer_path, project_record_path, verify_context_parts};
 use super::{
     AuthorityError, DesignError, DesignErrorKind, DesignRecord, FRESHNESS_UNKNOWN_CODE,
-    GitRefReader, ProjectRecord, RecordSource, WorktreeError, WorktreeReader, load_design,
-    load_project,
+    GitRefReader, HistoryBudget, ProjectRecord, RecordSource, RevisionInfo, WorktreeError,
+    WorktreeReader, load_design, load_project,
 };
 use crate::{Coded, paths::Env};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -42,6 +43,18 @@ impl Coded for DesignReadError {
 }
 
 impl DesignReadError {
+    pub(crate) fn refusal(code: &'static str, message: String) -> Self {
+        Self::Resolution {
+            code,
+            message,
+            exit_code: 1,
+        }
+    }
+
+    pub(crate) fn unknown(message: String) -> Self {
+        unknown(message)
+    }
+
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Worktree(error) => error.exit_code(),
@@ -111,6 +124,26 @@ impl DesignSource<'_> {
             Self::Authority(_) => "authority",
         }
     }
+
+    pub(crate) fn read_texts(
+        self,
+        info: &RevisionInfo,
+        budget: &mut HistoryBudget,
+    ) -> Result<BTreeMap<String, String>, DesignReadError> {
+        match self {
+            Self::Worktree(reader) => Ok(super::store::read_texts(reader, info, budget)?),
+            Self::Authority(reader) => Ok(super::store::read_texts(reader, info, budget)?),
+        }
+    }
+}
+
+pub(crate) fn validate_part(part: &str) -> Result<(), DesignReadError> {
+    Ok(check_part(part)?)
+}
+
+pub(crate) fn validate_ids(project: &str, design: &str) -> Result<(), DesignReadError> {
+    check_id(project, "project")?;
+    Ok(check_id(design, "design")?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

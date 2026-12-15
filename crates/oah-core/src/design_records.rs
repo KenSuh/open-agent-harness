@@ -20,7 +20,10 @@ pub use resolution::{
     DesignFreshness, DesignReadDiagnostic, DesignReadError, DesignSource, ResolvedDesign,
     ResolvedProject, resolve_project,
 };
+pub(crate) use resolution::{validate_ids, validate_part};
+pub(crate) use store::checked_part;
 pub use store::{DesignRecord, RecordSource, load_design, load_project};
+pub(crate) use wire::{MAX_DIGITS, decimal, valid_digest};
 pub use worktree::{WorktreeError, WorktreeReader};
 
 use crate::Coded;

@@ -5,6 +5,7 @@ mod finish;
 #[cfg(test)]
 mod finish_tests;
 mod outputs;
+mod public_read;
 mod start;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
 };
+pub use public_read::{DesignContext, DesignDiagnostic, read_design_context, read_design_revision};
 pub(super) use start::{
     StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,
 };

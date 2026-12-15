@@ -128,18 +128,66 @@ pub(super) fn verify_context_parts<S: RecordSource>(
 }
 
 pub(super) fn check_id(id: &str, what: &str) -> Result<(), DesignError> {
-    if !valid_id(id, 40) {
+    check_id_with_limit(id, what, 40)
+}
+
+pub(super) fn check_part(id: &str) -> Result<(), DesignError> {
+    check_id_with_limit(id, "part", 32)
+}
+
+fn check_id_with_limit(id: &str, what: &str, limit: usize) -> Result<(), DesignError> {
+    if !valid_id(id, limit) {
         return Err(DesignError::new(
             DesignErrorKind::InvalidId,
             "",
             format!(
-                "{what} ID {}: use lowercase letters and digits joined by single hyphens, up to 40 \
+                "{what} ID {}: use lowercase letters and digits joined by single hyphens, up to {limit} \
                  characters, such as academy-booking (not a Windows device name such as con or nul)",
                 quoted(id)
             ),
         ));
     }
     Ok(())
+}
+
+pub(crate) fn checked_part(
+    path: &str,
+    bytes: Option<Vec<u8>>,
+    expected: &str,
+) -> Result<String, DesignError> {
+    let bytes =
+        bytes.ok_or_else(|| DesignError::corrupt(path, "is missing, but its revision names it"))?;
+    super::pages::normal(&bytes)
+        .filter(|text| crate::intent::digest_of(text) == expected)
+        .ok_or_else(|| {
+            DesignError::corrupt(path, "does not match the digest its revision recorded")
+        })
+}
+
+pub(super) fn read_texts<S: RecordSource>(
+    source: &S,
+    info: &RevisionInfo,
+    budget: &mut HistoryBudget,
+) -> Result<BTreeMap<String, String>, S::Error> {
+    let paths: Vec<_> = info
+        .parts
+        .keys()
+        .map(|part| {
+            format!(
+                ".oah/designs/{}/{}/revisions/r{}/{part}.md",
+                info.project, info.design, info.revision
+            )
+        })
+        .collect();
+    source.preflight_batch(&paths)?;
+    let bytes = source.read_history(&paths, budget)?;
+    info.parts
+        .iter()
+        .zip(paths.iter().zip(bytes))
+        .map(|((name, digest), (path, bytes))| {
+            Ok((name.clone(), checked_part(path, bytes, digest)?))
+        })
+        .collect()
 }
 
 pub(super) fn project_record_path(project: &str) -> String {
