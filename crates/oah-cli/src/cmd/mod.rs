@@ -18,6 +18,7 @@ pub mod sections;
 pub mod skills;
 pub mod start;
 pub mod status;
+pub mod wiki;
 
 use oah_core::paths::Env;
 use oah_core::{Error, ErrorDto};

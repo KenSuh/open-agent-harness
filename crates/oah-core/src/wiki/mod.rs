@@ -1,0 +1,567 @@
+mod lint;
+mod markdown;
+mod notes;
+
+pub use lint::{Kind, Problem, Report};
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
+use serde::Serialize;
+use serde_json::{Value as Json, json};
+
+use crate::config::{SourceConfig, SourceTable, SourceValue, Value};
+use crate::dto::rfc3339_utc;
+use crate::fsx::{self, LockOptions};
+use crate::intent::python_space;
+use crate::lease_document::{StateLock, resolve_with_missing};
+use crate::paths::{self, Env};
+use crate::proc::{self, Output};
+
+const LOCK: &str = ".lock";
+const CANDIDATES: &str = "index-candidates.json";
+const BASELINE: &str = "hygiene.json";
+
+#[derive(Debug)]
+pub struct WikiError {
+    code: &'static str,
+    message: String,
+    exit: u8,
+}
+
+impl WikiError {
+    pub fn exit_code(&self) -> u8 {
+        self.exit
+    }
+
+    fn environment(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            exit: 69,
+        }
+    }
+
+    fn storage(path: &Path, error: impl fmt::Display) -> Self {
+        Self::environment(
+            "OAH_STATE_IO",
+            format!(
+                "cannot access {}: {error}. Check permissions and free disk space, then retry.",
+                path.display()
+            ),
+        )
+    }
+}
+
+impl fmt::Display for WikiError {
+    fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(fmt, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for WikiError {}
+
+#[derive(Serialize)]
+struct LintConfig {
+    dir: String,
+    link_roots: Vec<String>,
+    index_line_limit: u64,
+    stale_days: u64,
+}
+
+impl LintConfig {
+    fn load(root: &Path) -> Result<Self, WikiError> {
+        let path = root.join(".oah").join("config.toml");
+        let data = match fs::read(&path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => {
+                return Err(WikiError::environment(
+                    "OAH_CONFIG_INVALID",
+                    format!(
+                        "{} cannot be read ({}); make it a readable file or remove it to use the defaults",
+                        path.display(),
+                        os_message(&error)
+                    ),
+                ));
+            }
+        };
+        let mut defaults = SourceTable::new();
+        for (name, value) in [
+            ("dir", Value::from("docs/wiki")),
+            ("link_roots", Value::Array(Vec::new())),
+            ("index_line_limit", Value::Integer(120)),
+            ("stale_days", Value::Integer(180)),
+            ("rollover_trigger_bytes", Value::Integer(512_000)),
+            ("rollover_target_bytes", Value::Integer(409_600)),
+            ("new_broken_links", Value::from("warn")),
+        ] {
+            defaults.insert(name, value.into());
+        }
+        let values = SourceConfig::parse(data, Some(&path), None)
+            .and_then(|config| config.section("wiki", &defaults))
+            .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))?;
+        let field = |key| match values
+            .get(key)
+            .expect("validated wiki fields have defaults")
+        {
+            SourceValue::Value(leaf) => leaf.value(),
+            _ => unreachable!("the validated Wiki defaults consist of leaves"),
+        };
+        let dir = field("dir").as_str().unwrap();
+        let mut problems = Vec::new();
+        if dir.trim_matches(python_space).is_empty() {
+            problems.push("dir must be a folder path".to_owned());
+        }
+        let mut number = |key| {
+            let value = match field(key) {
+                Value::WideInteger(value) if value.get() > &BigInt::ZERO => {
+                    Some(value.get().to_u64().unwrap_or(u64::MAX))
+                }
+                value => value
+                    .as_integer()
+                    .and_then(|number| u64::try_from(number).ok())
+                    .filter(|number| *number != 0),
+            };
+            if value.is_none() {
+                problems.push(format!("{key} must be a positive whole number"));
+            }
+            value.unwrap_or_default()
+        };
+        let index_line_limit = number("index_line_limit");
+        let stale_days = number("stale_days");
+        number("rollover_trigger_bytes");
+        number("rollover_target_bytes");
+        if !matches!(
+            field("new_broken_links").as_str().unwrap(),
+            "warn" | "block"
+        ) {
+            problems.push("new_broken_links must be \"warn\" or \"block\"".into());
+        }
+        let roots = field("link_roots").as_array().unwrap();
+        let link_roots: Vec<_> = roots
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if roots.len() != link_roots.len() {
+            problems.push("link_roots must be a list of folder paths".into());
+        }
+        if !problems.is_empty() {
+            return Err(WikiError::environment(
+                "OAH_CONFIG_INVALID",
+                format!(
+                    "[wiki] {}. Fix .oah/config.toml and retry.",
+                    problems.join("; ")
+                ),
+            ));
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            link_roots,
+            index_line_limit,
+            stale_days,
+        })
+    }
+}
+
+pub struct Wiki {
+    env: Env,
+    root: PathBuf,
+    dir: PathBuf,
+    state: PathBuf,
+    lock_options: LockOptions,
+    settings: LintConfig,
+}
+
+pub struct FinishScan {
+    pub lint: String,
+    pub hygiene: String,
+}
+
+impl Wiki {
+    pub fn open(env: &Env) -> Result<Self, WikiError> {
+        let cwd = env.cwd();
+        let root = git_path(env, cwd, &["rev-parse", "--show-toplevel"])?.ok_or_else(|| {
+            WikiError::environment(
+                "OAH_NOT_A_REPO",
+                format!("{} is not inside a git repository", cwd.display()),
+            )
+        })?;
+        let common = git_path(
+            env,
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?
+        .ok_or_else(|| {
+            WikiError::environment(
+                "OAH_NOT_A_REPO",
+                format!("cannot find the git common directory of {}", root.display()),
+            )
+        })?;
+        let mut settings = LintConfig::load(&root)?;
+        let root = paths::canonical_folder(&root)
+            .map_err(|error| WikiError::environment(error.code(), error.message()))?;
+        let requested = root.join(&settings.dir);
+        let dir = resolve_with_missing(&requested)
+            .map_err(|error| WikiError::storage(&requested, error))?;
+        let relative = dir.strip_prefix(&root).map_err(|_| WikiError::environment("OAH_WIKI_MISSING", "[wiki] dir is outside this repository. Set [wiki] dir in .oah/config.toml to a folder inside the repository, then retry."))?;
+        settings.dir = if relative.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            posix(relative)
+        };
+        let state = env
+            .var("OAH_STATE_DIR")
+            .filter(|value| !value.is_empty())
+            .map_or_else(
+                || common.join("oah"),
+                |value| Path::new(value).components().collect::<PathBuf>(),
+            )
+            .join("wiki");
+        Ok(Self {
+            env: env.clone(),
+            root,
+            dir,
+            state,
+            lock_options: LockOptions::default(),
+            settings,
+        })
+    }
+
+    pub fn relative_dir(&self) -> &str {
+        &self.settings.dir
+    }
+
+    pub fn candidates_path(&self) -> PathBuf {
+        self.state.join(CANDIDATES)
+    }
+
+    pub fn lint(&self, index: bool) -> Result<Report, WikiError> {
+        let session = self.session()?;
+        let report = lint::scan(self, epoch_seconds(SystemTime::now()))?;
+        if !index {
+            return Ok(report);
+        }
+        let report = lint::scan_index(self, report)?;
+        session.publish(CANDIDATES, &json!({ "version": 1, "wiki": self.dir, "generated_at": stamp(SystemTime::now()), "candidates": report.problems }))?;
+        Ok(report)
+    }
+
+    pub fn hygiene(&self) -> Result<String, WikiError> {
+        let session = self.session()?;
+        let mut scan = session.summaries(SystemTime::now())?;
+        scan.baseline["at"] = Json::String(stamp(SystemTime::now()));
+        session.publish(BASELINE, &scan.baseline)?;
+        Ok(scan.finish.hygiene)
+    }
+
+    /// Scans under the wiki lock without publishing lint state. Finish can call the session method
+    /// to hold that same lock across its maintenance-record checks and this scan.
+    pub fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
+        self.session()?.scan_for_finish(now)
+    }
+
+    fn link_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.settings.link_roots.iter().map(|value| {
+            let path = Path::new(value);
+            if path.starts_with("~")
+                && let Ok(home) = paths::user_home(&self.env)
+            {
+                return home.join(path.strip_prefix("~").unwrap());
+            }
+            self.root.join(path)
+        })
+    }
+
+    fn read_page(&self, path: &Path) -> Result<String, WikiError> {
+        let resolved = resolve_with_missing(path)
+            .map_err(|error| WikiError::storage(path, os_error(&error, path)))?;
+        if !resolved.starts_with(&self.root) {
+            return Err(WikiError::storage(
+                path,
+                "wiki page resolves outside this repository",
+            ));
+        }
+        let (bytes, _) = fsx::read_regular_optional(&resolved)
+            .map_err(|error| fsx_error(path, &error))?
+            .ok_or_else(|| WikiError::storage(path, "wiki page disappeared"))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub(crate) fn session(&self) -> Result<WikiSession<'_>, WikiError> {
+        let requested = self.env.cwd().join(&self.state);
+        let lock = self.state.join(LOCK);
+        let state =
+            resolve_with_missing(&requested).map_err(|error| WikiError::storage(&lock, error))?;
+        let inside_wiki = state
+            .strip_prefix(&self.dir)
+            .is_ok_and(|relative| self.dir != self.root || !relative.starts_with(".git"));
+        if inside_wiki {
+            return Err(WikiError::storage(&lock, "wiki state is inside the wiki"));
+        }
+        if fs::symlink_metadata(&requested).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(WikiError::storage(&lock, "wiki state directory is a link"));
+        }
+        fs::create_dir_all(&state)
+            .map_err(|error| WikiError::storage(&lock, os_error(&error, &lock)))?;
+        let guard = StateLock::acquire_named(&state, OsStr::new(LOCK), self.lock_options).map_err(|error| {
+            if crate::Coded::code(&error) == "OAH_STATE_LOCK_TIMEOUT" {
+                WikiError { code: "OAH_WIKI_BUSY", message: format!("another oah wiki command held {} for {}s; nothing was changed. Wait for it to finish, then retry.", lock.display(), self.lock_options.wait.as_secs_f64()), exit: 1 }
+            } else {
+                WikiError::storage(&lock, crate::Coded::message(&error))
+            }
+        })?;
+        let journal = self.state.join("rollover-journal.json");
+        if let Some(bytes) = read_state(&state.join("rollover-journal.json"), &journal)? {
+            let data = serde_json::from_slice::<Json>(&bytes).ok();
+            let reason = match data.as_ref().and_then(Json::as_object) {
+                Some(data) => {
+                    let phase = data.get("phase").map_or_else(|| "?".into(), json_str);
+                    let mut description = format!("phase {phase}");
+                    if let Some(reason) = data.get("reason").filter(|value| json_truth(value)) {
+                        description.push_str(&format!(", reason {}", json_str(reason)));
+                    }
+                    description
+                }
+                None => "unreadable".into(),
+            };
+            return Err(WikiError::environment(
+                "OAH_WIKI_RECOVERY_PENDING",
+                format!(
+                    "an interrupted rollover left {} ({reason}). Nothing was read or changed. Run `oah wiki recover` to finish it, then retry.",
+                    journal.display()
+                ),
+            ));
+        }
+        if !self.dir.is_dir() {
+            return Err(WikiError::environment(
+                "OAH_WIKI_MISSING",
+                format!(
+                    "{} does not exist. Run `oah init` to create the wiki, or set [wiki] dir in .oah/config.toml.",
+                    self.dir.display()
+                ),
+            ));
+        }
+        Ok(WikiSession {
+            wiki: self,
+            state,
+            guard,
+        })
+    }
+}
+
+pub(crate) struct WikiSession<'a> {
+    wiki: &'a Wiki,
+    state: PathBuf,
+    guard: StateLock,
+}
+
+struct Summaries {
+    finish: FinishScan,
+    baseline: Json,
+}
+
+impl WikiSession<'_> {
+    pub(crate) fn scan_for_finish(&self, now: SystemTime) -> Result<FinishScan, WikiError> {
+        for name in ["log.md", "index.md"] {
+            let path = self.wiki.dir.join(name);
+            if !path.is_file() {
+                return Err(WikiError::environment(
+                    "OAH_WIKI_MISSING",
+                    format!(
+                        "{} does not exist. Run `oah init` to scaffold the wiki files, then retry.",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        Ok(self.summaries(now)?.finish)
+    }
+
+    fn summaries(&self, now: SystemTime) -> Result<Summaries, WikiError> {
+        let normal = lint::scan(self.wiki, epoch_seconds(now))?;
+        let lint = normal.summary();
+        let mut counts = normal.counts();
+        let index = lint::scan_index(self.wiki, normal)?;
+        counts.add_index(&index.counts());
+        let config = json!(&self.wiki.settings);
+        let previous = read_state(&self.state.join(BASELINE), &self.wiki.state.join(BASELINE))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok());
+        let previous = previous
+            .as_ref()
+            .filter(|value| value.get("config") == Some(&config))
+            .and_then(|value| value.get("counts"));
+        let mut parts = Vec::new();
+        for (name, count) in counts.iter() {
+            let delta = previous
+                .and_then(|value| value.get(name))
+                .and_then(json_integer)
+                .map_or_else(
+                    || "n/a".into(),
+                    |before| format!("{:+}", count as i128 - before),
+                );
+            parts.push(format!("{name}={count}({delta})"));
+        }
+        Ok(Summaries {
+            finish: FinishScan {
+                lint,
+                hygiene: format!("OAH_WIKI_HYGIENE {}", parts.join(" ")),
+            },
+            baseline: json!({ "version": 1, "config": config, "counts": counts }),
+        })
+    }
+
+    fn publish(&self, name: &str, value: &Json) -> Result<(), WikiError> {
+        let path = self.state.join(name);
+        let display = self.wiki.state.join(name);
+        self.guard
+            .verify_named(&self.state, OsStr::new(LOCK))
+            .map_err(|error| WikiError::storage(&display, error))?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+                return Err(WikiError::storage(
+                    &display,
+                    "expected a regular wiki state file",
+                ));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(WikiError::storage(&display, os_error(&error, &display)));
+            }
+            _ => {}
+        }
+        let mut bytes =
+            serde_json::to_vec_pretty(value).expect("wiki state contains only JSON values");
+        bytes.push(b'\n');
+        fsx::write_atomic(&path, &bytes).map_err(|error| fsx_error(&display, &error))?;
+        Ok(())
+    }
+}
+
+fn posix(path: &Path) -> String {
+    path.iter()
+        .map(OsStr::to_string_lossy)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn git(env: &Env, cwd: &Path, args: &[&str]) -> Result<Output, WikiError> {
+    let git = paths::find_git(env)
+        .map_err(|_| WikiError::environment("OAH_GIT_MISSING", "git was not found on PATH"))?;
+    proc::run_args_in(
+        env,
+        &git,
+        args,
+        Duration::from_secs(30),
+        64 * 1024 * 1024,
+        Some(cwd),
+        None,
+    )
+    .map_err(|error| {
+        WikiError::environment(
+            "OAH_GIT_FAILED",
+            format!(
+                "git {} failed in {}: {error}. Check the repository, then retry.",
+                args[0],
+                cwd.display()
+            ),
+        )
+    })
+}
+
+fn git_path(env: &Env, cwd: &Path, args: &[&str]) -> Result<Option<PathBuf>, WikiError> {
+    let result = git(env, cwd, args)?;
+    let path = result.stdout.trim_ascii();
+    if !result.status.success() || path.is_empty() {
+        return Ok(None);
+    }
+    paths::native_git_path(path)
+        .map(Some)
+        .map_err(|error| WikiError::environment(error.code(), error.message()))
+}
+
+fn os_message(error: &io::Error) -> String {
+    let text = error.to_string();
+    if let Some((message, _)) = text.rsplit_once(" (os error ") {
+        message.into()
+    } else {
+        text
+    }
+}
+
+fn os_error(error: &io::Error, path: &Path) -> String {
+    error.raw_os_error().map_or_else(
+        || error.to_string(),
+        |number| {
+            format!(
+                "[Errno {number}] {}: {}",
+                os_message(error),
+                crate::intent::python_repr(&path.to_string_lossy())
+            )
+        },
+    )
+}
+
+fn fsx_error(path: &Path, error: &fsx::FsxError) -> WikiError {
+    WikiError::storage(
+        path,
+        error
+            .io_error()
+            .map_or_else(|| error.detail().into(), |error| os_error(error, path)),
+    )
+}
+
+fn read_state(path: &Path, display: &Path) -> Result<Option<Vec<u8>>, WikiError> {
+    fsx::read_regular_optional(path)
+        .map(|entry| entry.map(|(bytes, _)| bytes))
+        .map_err(|error| fsx_error(display, &error))
+}
+
+fn epoch_seconds(now: SystemTime) -> f64 {
+    now.duration_since(UNIX_EPOCH).map_or_else(
+        |error| -error.duration().as_secs_f64(),
+        |duration| duration.as_secs_f64(),
+    )
+}
+
+fn stamp(now: SystemTime) -> String {
+    rfc3339_utc(now).replace('Z', "+00:00")
+}
+
+fn json_integer(value: &Json) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+        .or_else(|| value.as_bool().map(i128::from))
+}
+
+fn json_truth(value: &Json) -> bool {
+    match value {
+        Json::Null => false,
+        Json::Bool(value) => *value,
+        Json::String(value) => !value.is_empty(),
+        Json::Number(value) => value.as_f64().is_some_and(|n| n != 0.0),
+        Json::Array(value) => !value.is_empty(),
+        Json::Object(value) => !value.is_empty(),
+    }
+}
+
+fn json_str(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.to_owned(),
+        Json::Null => "None".into(),
+        Json::Bool(true) => "True".into(),
+        Json::Bool(false) => "False".into(),
+        _ => value.to_string(),
+    }
+}

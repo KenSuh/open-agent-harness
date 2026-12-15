@@ -53,6 +53,7 @@ pub mod scope;
 pub mod skills;
 pub mod stored_models;
 pub mod tasks;
+pub mod wiki;
 pub mod worker_admission;
 pub mod worker_effort;
 pub mod worker_model;
