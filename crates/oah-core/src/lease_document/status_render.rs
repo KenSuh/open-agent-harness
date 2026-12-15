@@ -1,8 +1,10 @@
-use std::fmt::Write;
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::io::{self, Write};
 
 use serde::Serialize;
 
-use super::{DOCUMENT_LIMIT, json};
+use super::json;
 
 pub(super) fn status_line(mut text: String, windows: bool) -> String {
     text.push('\n');
@@ -17,18 +19,44 @@ pub(super) fn push_text(output: &mut String, text: &[u8]) {
     push_decoded(output, text, String::push_str);
 }
 
-pub(super) fn push_decoded(output: &mut String, mut text: &[u8], push: impl Fn(&mut String, &str)) {
-    while let Err(error) = std::str::from_utf8(text) {
-        let (valid, remaining) = text.split_at(error.valid_up_to());
-        push(output, std::str::from_utf8(valid).unwrap());
-        let [0xed, middle @ 0xa0..=0xbf, low @ 0x80..=0xbf, rest @ ..] = remaining else {
-            unreachable!("lease text is UTF-8 with escaped surrogates preserved");
-        };
-        let unit = 0xd000 | (u16::from(middle & 0x3f) << 6) | u16::from(low & 0x3f);
-        write!(output, "\\u{unit:04x}").unwrap();
-        text = rest;
+pub(super) fn push_decoded(output: &mut String, text: &[u8], push: impl Fn(&mut String, &str)) {
+    for part in decoded_parts(text) {
+        match part {
+            Decoded::Text(text) => push(output, text),
+            Decoded::Surrogate(unit) => write!(output, "\\u{unit:04x}").unwrap(),
+        }
     }
-    push(output, std::str::from_utf8(text).unwrap());
+}
+
+enum Decoded<'a> {
+    Text(&'a str),
+    Surrogate(u16),
+}
+
+fn decoded_parts(mut bytes: &[u8]) -> impl Iterator<Item = Decoded<'_>> {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        Some(match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                bytes = &[];
+                Decoded::Text(text)
+            }
+            Err(error) if error.valid_up_to() > 0 => {
+                let (valid, rest) = bytes.split_at(error.valid_up_to());
+                bytes = rest;
+                Decoded::Text(std::str::from_utf8(valid).expect("valid UTF-8 prefix"))
+            }
+            Err(_) => {
+                let [0xed, middle @ 0xa0..=0xbf, low @ 0x80..=0xbf, rest @ ..] = bytes else {
+                    unreachable!("lease text is UTF-8 with escaped surrogates preserved");
+                };
+                bytes = rest;
+                Decoded::Surrogate(0xd000 | (u16::from(middle & 0x3f) << 6) | u16::from(low & 0x3f))
+            }
+        })
+    })
 }
 
 #[derive(Serialize)]
@@ -36,110 +64,155 @@ struct Status<T> {
     leases: Vec<T>,
 }
 
-pub(super) fn render_json(leases: Vec<impl Serialize>, windows: bool) -> Option<String> {
-    let projected = serde_json::to_string(&Status { leases }).expect("validated lease projection");
-    pretty(&projected, DOCUMENT_LIMIT * 8).map(|text| status_line(text, windows))
+#[derive(Debug)]
+pub(super) struct StatusJson(String);
+
+impl StatusJson {
+    pub(super) fn prepare(leases: Vec<impl Serialize>) -> Option<Self> {
+        let projected =
+            serde_json::to_string(&Status { leases }).expect("validated lease projection");
+        // RawValue bypasses serde's pretty printer. Check its tokens before any output so
+        // the caller can decide whether to fall back without emitting a partial response.
+        let supported = json::tokens(&projected).all(|token| Token::parse(token).is_some());
+        supported.then_some(Self(projected))
+    }
+
+    pub(super) fn write(&self, out: &mut impl Write, windows: bool) -> io::Result<()> {
+        let newline: &[u8] = if windows { b"\r\n" } else { b"\n" };
+        let mut depth = 0;
+        let mut tokens = json::tokens(&self.0).peekable();
+        while let Some(token) = tokens.next() {
+            match Token::parse(token).expect("prevalidated status JSON token") {
+                Token::Raw(open @ ("[" | "{")) => {
+                    out.write_all(open.as_bytes())?;
+                    let close = if open == "[" { "]" } else { "}" };
+                    if tokens.next_if_eq(&close).is_some() {
+                        out.write_all(close.as_bytes())?;
+                    } else {
+                        depth += 1;
+                        indent(out, depth, newline)?;
+                    }
+                }
+                Token::Raw(close @ ("]" | "}")) => {
+                    depth -= 1;
+                    indent(out, depth, newline)?;
+                    out.write_all(close.as_bytes())?;
+                }
+                Token::Raw(",") => {
+                    out.write_all(b",")?;
+                    indent(out, depth, newline)?;
+                }
+                Token::Raw(":") => out.write_all(b": ")?,
+                Token::Raw("-0") => out.write_all(b"0")?,
+                Token::Raw(token) => out.write_all(token.as_bytes())?,
+                Token::String(text) => write_string(out, &text)?,
+                Token::Float(value) => write_float(out, value)?,
+            }
+        }
+        out.write_all(newline)
+    }
 }
 
-// RawValue bypasses serde's pretty printer. Walk the validated tokens in order, including
-// saved object keys that may contain lone surrogates and integers wider than u64.
-fn pretty(projected: &str, limit: usize) -> Option<String> {
-    let mut out = String::with_capacity(projected.len());
-    let mut depth = 0;
-    let mut tokens = json::tokens(projected).peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            "[" | "{" => {
-                out.push_str(token);
-                let close = if token == "[" { "]" } else { "}" };
-                if tokens.next_if_eq(&close).is_some() {
-                    out.push_str(close);
-                } else {
-                    depth += 1;
-                    indent(&mut out, depth);
+enum Token<'a> {
+    Raw(&'a str),
+    String(Cow<'a, [u8]>),
+    Float(f64),
+}
+
+impl<'a> Token<'a> {
+    fn parse(token: &'a str) -> Option<Self> {
+        Some(match token.as_bytes().first() {
+            Some(b'"') => Self::String(json::string(token)?),
+            Some(b'-' | b'0'..=b'9') if token.contains(['.', 'e', 'E']) => {
+                Self::Float(token.parse().ok()?)
+            }
+            _ => Self::Raw(token),
+        })
+    }
+}
+
+fn indent(out: &mut impl Write, depth: usize, newline: &[u8]) -> io::Result<()> {
+    const SPACES: [u8; 1024] = [b' '; 1024];
+    out.write_all(newline)?;
+    let mut remaining = depth * 2;
+    while remaining > 0 {
+        let chunk = remaining.min(SPACES.len());
+        out.write_all(&SPACES[..chunk])?;
+        remaining -= chunk;
+    }
+    Ok(())
+}
+
+fn write_string(out: &mut impl Write, text: &[u8]) -> io::Result<()> {
+    out.write_all(b"\"")?;
+    for part in decoded_parts(text) {
+        match part {
+            Decoded::Text(text) => write_ascii(out, text)?,
+            Decoded::Surrogate(unit) => write!(out, "\\u{unit:04x}")?,
+        }
+    }
+    out.write_all(b"\"")
+}
+
+fn write_ascii(out: &mut impl Write, text: &str) -> io::Result<()> {
+    let mut start = 0;
+    for (index, ch) in text.char_indices() {
+        if ch.is_ascii() && !ch.is_ascii_control() && !matches!(ch, '"' | '\\') {
+            continue;
+        }
+        out.write_all(&text.as_bytes()[start..index])?;
+        match ch {
+            '"' => out.write_all(b"\\\"")?,
+            '\\' => out.write_all(b"\\\\")?,
+            '\x08' => out.write_all(b"\\b")?,
+            '\x0c' => out.write_all(b"\\f")?,
+            '\n' => out.write_all(b"\\n")?,
+            '\r' => out.write_all(b"\\r")?,
+            '\t' => out.write_all(b"\\t")?,
+            _ => {
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    write!(out, "\\u{unit:04x}")?;
                 }
             }
-            "]" | "}" => {
-                depth -= 1;
-                indent(&mut out, depth);
-                out.push_str(token);
-            }
-            "," => {
-                out.push(',');
-                indent(&mut out, depth);
-            }
-            ":" => out.push_str(": "),
-            _ if token.starts_with('"') => {
-                out.push('"');
-                push_decoded(&mut out, &json::string(token)?, push_ascii);
-                out.push('"');
-            }
-            "-0" => out.push('0'),
-            "true" | "false" | "null" => out.push_str(token),
-            _ if token.contains(['.', 'e', 'E']) => push_float(&mut out, token.parse().ok()?),
-            _ => out.push_str(token),
         }
-        // Bound indentation expansion of deeply nested, otherwise valid extension data.
-        if out.len() > limit {
-            return None;
-        }
+        start = index + ch.len_utf8();
     }
-    Some(out)
+    out.write_all(&text.as_bytes()[start..])
 }
 
-fn indent(out: &mut String, depth: usize) {
-    out.push('\n');
-    out.extend(std::iter::repeat_n(' ', depth * 2));
-}
-
-fn push_ascii(out: &mut String, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let quoted = serde_json::to_string(text).expect("JSON string");
-    for unit in quoted[1..quoted.len() - 1].encode_utf16() {
-        if unit < 0x7f {
-            out.push(unit as u8 as char);
-        } else {
-            write!(out, "\\u{unit:04x}").unwrap();
-        }
-    }
-}
-
-fn push_float(out: &mut String, value: f64) {
+fn write_float(out: &mut impl Write, value: f64) -> io::Result<()> {
     if value.is_infinite() {
-        out.push_str(if value.is_sign_negative() {
-            "-Infinity"
+        return out.write_all(if value.is_sign_negative() {
+            b"-Infinity"
         } else {
-            "Infinity"
+            b"Infinity"
         });
-        return;
     }
     // Use serde_json's shortest digits (ties to even). Its fixed range starts at
     // exponent -5, one lower than CPython's. Move the point without rounding.
     let shortest = serde_json::to_string(&value).expect("finite JSON number");
     if let Some((mantissa, exponent)) = shortest.split_once('e') {
         let exponent: i32 = exponent.parse().unwrap();
-        write!(out, "{mantissa}e{exponent:+03}").unwrap();
+        write!(out, "{mantissa}e{exponent:+03}")
     } else if let Some(digits) = shortest.trim_start_matches('-').strip_prefix("0.0000") {
         if value.is_sign_negative() {
-            out.push('-');
+            out.write_all(b"-")?;
         }
         let (first, rest) = digits.split_at(1);
-        out.push_str(first);
+        out.write_all(first.as_bytes())?;
         if !rest.is_empty() {
-            out.push('.');
-            out.push_str(rest);
+            out.write_all(b".")?;
+            out.write_all(rest.as_bytes())?;
         }
-        out.push_str("e-05");
+        out.write_all(b"e-05")
     } else {
-        out.push_str(&shortest);
+        out.write_all(shortest.as_bytes())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pretty, push_float, render_json, status_line};
+    use super::{StatusJson, status_line, write_float};
     use serde_json::value::RawValue;
 
     #[test]
@@ -163,10 +236,12 @@ mod tests {
             (1e100, "1e+100"),
             (f64::from_bits(1), "5e-324"),
             (f64::MAX, "1.7976931348623157e+308"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
         ] {
-            let mut actual = String::new();
-            push_float(&mut actual, value);
-            assert_eq!(actual, expected, "{:#018x}", value.to_bits());
+            let mut actual = Vec::new();
+            write_float(&mut actual, value).unwrap();
+            assert_eq!(actual, expected.as_bytes(), "{:#018x}", value.to_bits());
         }
     }
 
@@ -199,25 +274,22 @@ mod tests {
   ]
 }
 "#;
-        assert_eq!(render_json(vec![row], false).unwrap(), expected);
-        assert_eq!(
-            render_json(vec![row], true).unwrap(),
-            expected.replace('\n', "\r\n")
-        );
-        assert_eq!(
-            render_json(Vec::<&RawValue>::new(), true).unwrap(),
-            "{\r\n  \"leases\": []\r\n}\r\n"
-        );
+        let json = StatusJson::prepare(vec![row]).unwrap();
+        let mut actual = Vec::new();
+        json.write(&mut actual, false).unwrap();
+        assert_eq!(actual, expected.as_bytes());
+        actual.clear();
+        json.write(&mut actual, true).unwrap();
+        assert_eq!(actual, expected.replace('\n', "\r\n").as_bytes());
+        actual.clear();
+        StatusJson::prepare(Vec::<&RawValue>::new())
+            .unwrap()
+            .write(&mut actual, true)
+            .unwrap();
+        assert_eq!(actual, b"{\r\n  \"leases\": []\r\n}\r\n");
         assert_eq!(
             status_line("reason\nnext".into(), true),
             "reason\r\nnext\r\n"
         );
-    }
-
-    #[test]
-    fn expanded_json_over_the_limit_is_never_truncated() {
-        let expected = "[\n  \"\\u00e9\"\n]";
-        assert_eq!(pretty("[\"é\"]", expected.len()).unwrap(), expected);
-        assert_eq!(pretty("[\"é\"]", expected.len() - 1), None);
     }
 }

@@ -1,19 +1,27 @@
 //! Staleness projection for the read-only status path.
 
 use std::borrow::Cow;
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use super::status_render::{push_text, render_json, status_line};
+use super::status_render::{StatusJson, push_text, status_line};
 use super::{
     DesignField, LeaseDocumentV1, LeaseExpiryError, LeaseRecordV1, LeaseStatusSnapshotError, json,
     lease_expired, with_lease_status_entries,
 };
 use crate::intent::{Binding, explain_binding};
 use crate::paths::{Env, PathsError, PathsErrorKind, ProjectKind, locate_project};
+
+#[cfg(test)]
+mod tests;
+
+// Count arrays and objects, including the binding object. This conservative native
+// limit leaves room for the released reader's recursive copy and its caller frames.
+const INTENT_DEPTH_LIMIT: usize = 400;
 
 #[derive(Debug)]
 pub struct LeaseStatusEntry<'document, 'raw> {
@@ -203,25 +211,61 @@ fn raw_value(raw: &str) -> &RawValue {
     serde_json::from_str(raw).expect("validated lease JSON span")
 }
 
+fn intent_exceeds_depth_limit(raw: &str) -> bool {
+    let mut depth = 0;
+    for token in json::tokens(raw) {
+        match token {
+            "[" | "{" => {
+                depth += 1;
+                if depth > INTENT_DEPTH_LIMIT {
+                    return true;
+                }
+            }
+            "]" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[derive(Debug)]
 pub struct LeaseStatusOutput {
     pub code: u8,
-    pub stdout: String,
+    stdout: StatusStdout,
     pub stderr: String,
+}
+
+#[derive(Debug)]
+enum StatusStdout {
+    Text(String),
+    Json(StatusJson),
 }
 
 impl LeaseStatusOutput {
     fn unavailable(message: String) -> Self {
         Self {
             code: 69,
-            stdout: String::new(),
+            stdout: StatusStdout::Text(String::new()),
             stderr: status_line(message, cfg!(windows)),
         }
+    }
+
+    /// Write the prepared stdout bytes, including platform line endings, then flush the writer.
+    ///
+    /// # Errors
+    /// Returns the I/O error if writing or flushing fails. The writer may have received a prefix.
+    pub fn write_stdout(&self, out: &mut impl Write) -> io::Result<()> {
+        match &self.stdout {
+            StatusStdout::Text(text) => out.write_all(text.as_bytes())?,
+            StatusStdout::Json(json) => json.write(out, cfg!(windows))?,
+        }
+        out.flush()
     }
 }
 
 /// Private read-only adapter. Design judgments belong to the caller. None means a
-/// timestamp, binding or expanded JSON output is outside the native profile.
+/// timestamp, binding or projected JSON value is outside the native profile.
+/// An over-depth Intent binding returns an unavailable response in both modes.
 #[doc(hidden)]
 pub fn lease_status_call<T: AsRef<[u8]>>(
     env: &Env,
@@ -247,34 +291,45 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
         }
     };
     let result = with_lease_status_entries(&state, now, |_, entries| {
+        if entries.iter().any(|entry| {
+            entry
+                .non_null_field("intent")
+                .is_some_and(intent_exceeds_depth_limit)
+        }) {
+            return Some(LeaseStatusOutput::unavailable(format!(
+                "OAH_STATE_UNSUPPORTED: lease status supports at most {INTENT_DEPTH_LIMIT} container levels in an Intent binding"
+            )));
+        }
         let intents = entries
             .iter()
             .map(LeaseStatusEntry::intent_judgment)
             .collect::<Option<Vec<_>>>()?;
         let designs: Vec<_> = entries.iter().map(&mut design).collect();
         let rows = entries.iter().zip(&intents).zip(&designs);
-        if as_json {
+        let stdout = if as_json {
             let leases = rows
                 .map(|((entry, (intent, reason)), (state, why))| {
                     entry.json((intent, reason), (state, why))
                 })
                 .collect();
-            render_json(leases, cfg!(windows))
-        } else if entries.is_empty() {
-            Some(empty_lease_status_text())
+            StatusJson::prepare(leases).map(StatusStdout::Json)
         } else {
-            Some(
+            let text = if entries.is_empty() {
+                empty_lease_status_text()
+            } else {
                 rows.map(|((entry, (intent, _)), (state, _))| entry.text(intent, state))
-                    .collect(),
-            )
-        }
+                    .collect()
+            };
+            Some(StatusStdout::Text(text))
+        }?;
+        Some(LeaseStatusOutput {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
     });
     match result {
-        Ok(stdout) => Some(LeaseStatusOutput {
-            code: 0,
-            stdout: stdout?,
-            stderr: String::new(),
-        }),
+        Ok(output) => output,
         Err(LeaseStatusSnapshotError::Storage(error)) => {
             let dir = env.non_empty("OAH_STATE_DIR").map(Path::new);
             Some(LeaseStatusOutput::unavailable(error.status_diagnostic(dir)))
