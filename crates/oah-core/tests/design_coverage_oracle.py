@@ -1,11 +1,21 @@
 import copy
 import hashlib
+import io
 import json
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 
-SOURCE = Path(sys.argv[1]).resolve() / "src"
+REFERENCE = "a02ace8a61a86562eced2d32a093739584f47150"
+ARCHIVE = tempfile.TemporaryDirectory(prefix="oah-coverage-")
+archive = subprocess.run(["git", "archive", "--format=tar", REFERENCE, "src/oah"],
+                         cwd=Path(__file__).resolve().parents[3], check=True, stdout=subprocess.PIPE).stdout
+with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as files:
+    files.extractall(ARCHIVE.name, filter="data")
+SOURCE = Path(ARCHIVE.name) / "src"
 PINS = {
     "design/coverage.py": "0c09ec8e91a8e701ccd2b8df22407d1e1d935c05708234366bfa0a2e41a2943e",
     "design/stages.py": "73c838bb074dd31653d1a934055c8fa498f0a07dfd1803e77972bf9c2c43008e",
@@ -22,7 +32,7 @@ for name, digest in PINS.items():
     if hashlib.sha256((SOURCE / "oah" / name).read_bytes()).hexdigest() != digest:
         raise RuntimeError(f"unexpected pinned Python input: {name}")
 sys.path.insert(0, str(SOURCE))
-from oah.design import coverage, stages
+from oah.design import coverage, materials, stages
 
 
 HASH = "sha256:" + "a" * 64
@@ -223,6 +233,198 @@ def cases(lang):
         emit(name, lang, "envelope", dict(envelope, ops=ops), BAD)
 
 
+def reviewed(link, *, commit=None, eligibility="eligible"):
+    pin = link["pin"]
+    return dict(
+        version=1, candidate=dict(provider=None, query_id=None, hit=None, seed=None),
+        source=dict(provider="local", source_id="synthetic", spec_digest=HASH, locator=pin["locator"],
+                    commit=commit or pin["commit"], tree=None, path=pin["path"], snapshot=HASH, skill_sha256=pin["sha256"],
+                    skill_lf_sha256=pin["lf_sha256"], files=[], references=[]),
+        frontmatter=dict(name=link["skill"], description="Synthetic 검토", model_invocable=True, user_invocable=True,
+                         allowed_tools=None),
+        license=dict(verdict="recognized", expression="MIT", form="single", eligibility=eligibility, governing=[]),
+        compatibility=dict(hosts=["codex"], requires_tools=[], scripts_present=False, problems=[]),
+        screening=dict(flags=[], marker_collision=False), status="reviewed", reason=None,
+        checked_at=AT, policy_digest=HASH, id=link["review"],
+    )
+
+
+class FixtureEvidence(coverage.Evidence):
+    def __init__(self, reviews, sources):
+        self.reviews = reviews
+        self.sources = sources
+
+    def review(self, digest):
+        return self.reviews.get(digest)
+
+    def source(self, digest):
+        return self.sources.get(digest)
+
+
+ADVICE = [
+    dict(status="accepted", applied=True, choice="o1"),
+    dict(status="unknown-choice", applied=True, choice="quality", reason="opaque ID required"),
+    dict(status="refused", applied=False, choice="o1", reason=""),
+]
+
+
+def emit_evaluation(name, lang, record, texts, *, reviews=None, sources=None, advice=(), refs=()):
+    stored = coverage.render(record)
+    record = coverage.parse(stored)
+    reviews, sources = reviews or {}, sources or {}
+    evidence = FixtureEvidence(reviews, sources)
+    report = coverage.evaluate(record, texts, evidence=evidence)
+    fresh = coverage.digests(record, texts, evidence=evidence)
+    picks, offered = [coverage.choose_stage(report)], []
+    for mock in advice:
+        def advise(options):
+            offered.append(list(options.items()))
+            return mock
+        picks.append(coverage.choose_stage(report, advise=advise))
+    links = coverage.links(record, evidence=evidence)
+    expected = dict(report=report, digests=fresh, digests_order=list(fresh), report_order=list(report),
+                    stage_order=list(report["stages"][0]), choice_order=list(picks[0]), picks=picks, offered=offered,
+                    basis={stage: coverage.basis(stage, fresh) for stage in stages.STAGE_IDS},
+                    required={row["id"]: coverage._required_checks(record, row) for row in record["stages"]},
+                    projection=coverage.materials_projection(texts), needs=coverage.needs(record, texts, evidence=evidence),
+                    links=links, refs=[coverage.resolve_ref(texts, ref) for ref in refs])
+    expected["nested_order"] = {name: [list(item) for row in report["stages"] for item in row[name]]
+                                for name in ("skills", "needs")}
+    expected["nested_order"]["confirmation"] = [list(row["confirmation"]) for row in report["stages"]
+                                                if row["confirmation"] is not None]
+    expected["nested_order"]["links"] = [list(link) for link in links]
+    data = dict(record=stored, texts=texts, reviews=reviews, sources=sources, advice=advice, refs=refs)
+    print(json.dumps(dict(name=name, lang=lang, operation="evaluate", input=data, expected=expected), ensure_ascii=False))
+    return report
+
+
+def evaluated_materials(variant="authored"):
+    ident = "local-notes"
+    subject = "Synthetic 자료 🧪"
+    src = materials._authored_source(dict(kind="authored", origin="Synthetic 설계", revision="", author="",
+                                          at=None, limitations=["Scope 한정"], evidence=[], text="본문 🧪"), ident, None)
+    material = dict(id=ident, decision="runtime", choice="selected", **materials._authored_facts(src),
+                    package=None, integration=materials._integration(None, ident, None), services=[],
+                    unverified=[], notes="Projection ignores these notes")
+    envelopes = []
+    if variant == "authored-changed":
+        material.update(source=dict(src, text="본문 🧪 Changed"))
+    elif variant == "notes":
+        material.update(notes="Projection ignores these notes 수정")
+    elif variant in ("portable", "missing-envelope"):
+        envelope = {"kind": "synthetic-portable-evidence"}
+        envelopes.append(envelope)
+        material.update(
+            source=dict(id=ident, provider="github", locator="example.test/demo/fixture", track="branch",
+                        tag_prefix="", channel="", ref="main", paths=[], manifest_path=None, release_order=None,
+                        selection_policy=None, verification_policy="default"),
+            observation="verified",
+            portable_evidence_id=coverage._digest(envelope) if variant == "portable" else HASH,
+        )
+    decision_ref = dict(project="demo", uid="synthetic", design="design", revision=99999999999999999999, digest=HASH)
+    input_basis = dict(version=1, project="demo", uid="synthetic", design="design", title=subject,
+                       parts={"design": HASH}, decision_inputs_digest=HASH)
+    decision = dict(id="runtime", need=subject, status="selected", chosen=ident, alternatives=[ident], reason="",
+                    based_on=decision_ref, unverified=[], input_basis=input_basis, supported_bases=[HASH], resolutions=[])
+    stack = materials._stack(dict(id="base", languages=["Rust"], materials=[ident]), {ident: material}, None)
+    return dict(version=2, lang="ko", narrative=subject,
+                decision_inputs=dict(runtime=materials._decision_inputs(dict(need=subject), "runtime")),
+                decisions=[decision], materials=[material], stacks=[stack], portable_evidence=envelopes)
+
+
+def evaluation_cases(lang):
+    authored = "Intro\r\n### [decision:purpose.terms]\r\n한국어 🧪\r\n### [decision:data.entities]\rend"
+    texts = {"design-main": authored, "empty-region": "### [decision:purpose.terms]",
+             "duplicate": "### [decision:purpose.terms]\n내용\n### [decision:purpose.terms]\n"}
+    term_ref = dict(part="design-main", region="purpose.terms", sha256=HASH)
+    term_hash = coverage.resolve_ref(texts, term_ref)
+    assert term_hash is not None
+    term_ref["sha256"] = term_hash
+    refs = [term_ref, dict(term_ref, region="whole"), dict(term_ref, region="purpose.users"),
+            dict(term_ref, part="empty-region"), dict(term_ref, part="duplicate"),
+            dict(term_ref, part="materials", region="whole"), dict(term_ref, part="missing")]
+    empty = coverage.empty(lang)
+    report = emit_evaluation("open and unresolved applicability", lang, empty, texts, advice=ADVICE, refs=refs)
+    assert report["frontier"] == ["purpose"]
+
+    full = coverage.empty(lang)
+    full["tech"] = {name: dict(value=value, decision=None, note=None) for name, value in
+                    dict(ui="web", database="postgresql", auth="passkey", platform="supabase", hosting="serverless",
+                         runtime="rust", **{"payment-provider": "stripe", "durable-workflow": "temporal"}).items()}
+    for row in full["stages"]:
+        row["applicability"] = "applies"
+        for check in row["checks"]:
+            check.update(status="answered", answer_refs=[term_ref])
+    material_record = evaluated_materials()
+    texts["materials"] = materials.render(material_record)
+    fresh = coverage.digests(full, texts)
+    for row in full["stages"]:
+        row["confirmation"] = dict(revision=99999999999999999999 if row["id"] == "confirm" else 7,
+                                   basis=coverage.basis(row["id"], fresh), at=AT)
+    report = emit_evaluation("complete with authored v2 materials and wide revision", lang, full, texts, advice=ADVICE)
+    assert report["complete"] and not report["frontier"]
+    report = emit_evaluation("answers changed", lang, full, dict(texts, **{"design-main": authored.replace("한국어", "개정")}))
+    assert all(stage["recheck"] for stage in report["stages"])
+    emit_evaluation("duplicate target heading", lang, full, dict(texts, **{"design-main": texts["duplicate"]}))
+    emit_evaluation("malformed materials", lang, full, dict(texts, materials="No data block"))
+
+    emit_evaluation("malformed authored facts", lang, full,
+                    dict(texts, materials=material_text(evaluated_materials("authored-changed"))))
+    report = emit_evaluation("nonsemantic materials change", lang, full,
+                             dict(texts, materials=material_text(evaluated_materials("notes"))))
+    assert report["complete"]
+    emit_evaluation("portable v2 projection", lang, full,
+                    dict(texts, materials=material_text(evaluated_materials("portable"))))
+    emit_evaluation("portable v2 missing envelope", lang, full,
+                    dict(texts, materials=material_text(evaluated_materials("missing-envelope"))))
+    legacy = dict(version=1, decisions=[dict(id="legacy", chosen="fixture", status="selected")],
+                  decision_inputs={"fixture": {"value": 34.602416548150995, "text": "재료",
+                                               "number": -99999999999999999999}}, stacks=[],
+                  materials=[dict(id="fixture", decision="legacy", choice="selected", spec_digest=HASH, snapshot=HASH,
+                                  source=dict(id="local", description="검토", count=99999999999999999999))])
+    emit_evaluation("legacy projection", lang, full,
+                    dict(texts, materials="## Materials\r\n```oah-materials\r\n" + json.dumps(legacy) + "\r\n```\r\n"))
+    emit_evaluation("duplicate materials JSON key", lang, full,
+                    dict(texts, materials='```oah-materials\n{"version":1,"version":2}\n```\n'))
+
+    frontier = copy.deepcopy(full)
+    frontier["stages"][2:] = copy.deepcopy(empty["stages"][2:])
+    report = emit_evaluation("parallel frontier and mock advice", lang, frontier, texts, advice=ADVICE)
+    assert report["frontier"] == ["data", "quality"]
+    deferred = copy.deepcopy(full)
+    deferred["stages"][-1]["deferral"] = dict(reason="Wait 보류", resolve_by="before-release", impact="minor")
+    emit_evaluation("blocked with no frontier", lang, deferred, texts, advice=ADVICE)
+
+    record = populated(lang)
+    purpose, _, _, _, _, _, _, _, _ = record["stages"]
+    link = purpose["skills"][0]
+    skill = purpose["needs"][0]
+    review = reviewed(link)
+    link["condition"] = skill["condition"] = "always"
+    link["need_id"] = skill["id"] = coverage.need_id(skill)
+    inputs = dict(texts, materials=materials.render(material_record))
+    verified = {HASH: review}
+    source = {HASH: dict(verified=True, name="source 근거", confidence=0.000001)}
+    emit_evaluation("linked skill and verified gap", lang, record, inputs, reviews=verified, sources=source)
+    emit_evaluation("gap falls back to typed review", lang, record, inputs, reviews=verified, sources={HASH: {}})
+    emit_evaluation("review and gap source missing", lang, record, inputs)
+    disputed = reviewed(link, commit="cd" * 20)
+    emit_evaluation("review pin disputed", lang, record, inputs, reviews={HASH: disputed}, sources=source)
+    disputed = reviewed(link, eligibility="eligible-by-choice")
+    emit_evaluation("review license disputed", lang, record, inputs, reviews={HASH: disputed}, sources=source)
+    link["condition"] = skill["condition"] = "tech:database=postgresql AND check:data.entities!=not-applicable"
+    link["need_id"] = skill["id"] = coverage.need_id(skill)
+    emit_evaluation("required link condition unknown", lang, record, inputs, reviews=verified, sources=source)
+    link["condition"] = skill["condition"] = "applies:access AND tech:database=postgresql"
+    link["need_id"] = skill["id"] = coverage.need_id(skill)
+    emit_evaluation("not applicable link condition", lang, record, inputs, reviews=verified, sources=source)
+
+
+def material_text(record):
+    return "```oah-materials\n" + materials.canonical_json(record) + "\n```\n"
+
+
 for lang in ("en", "ko"):
     cases(lang)
+    evaluation_cases(lang)
 emit("invalid language", "ja", "empty", None, BAD)
