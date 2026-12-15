@@ -195,6 +195,8 @@ fn python_314_regex_matches_and_misses_are_complementary() {
         ("", r"^(a)?(?(1))$", true),
         ("bb", r"^(?(1)a|b)(b)$", true),
         ("ab", r"^(?(1)a|b)(b)$", false),
+        ("ba", r"^((?(1)a|b))+$", true),
+        ("b", r"^(?P<n>(?(n)a|b))$", true),
         ("aab", r"(?P<á>a)(?P=á)(?(á)b|c)", true),
         ("aa", r"(?P<한글>a)(?P=한글)", true),
         ("ıİα", r"(?i)(ı)\1", false),
@@ -222,6 +224,9 @@ fn python_314_regex_matches_and_misses_are_complementary() {
         ("a", r"(?:(?=a))+", true),
         ("b", r"(?i)(?:(?=a)){0}b", true),
         ("aa", r"(?=(a)){2,3}\1", true),
+        ("aa", r"^(?=(?(1)b|a)(a?)){2}", false),
+        ("aa", r"^(?=(?(2)(a)|(a)))+(?(1)a|b)", true),
+        ("aa", r"^(?=(?(2)(a)|(a)))*(?(1)a|b)", false),
         ("aa", r"(?x) (?=a) (?#check) + a", true),
         ("ab", r"(a)(?<=\1)b", true),
     ] {
@@ -257,6 +262,12 @@ fn regex_limits_do_not_turn_evaluation_errors_into_absence() {
         failure(
             root,
             &[verb, "text", r"a{10000000}", "--regex"],
+            2,
+            "OAH_CHECK_USAGE:",
+        );
+        failure(
+            root,
+            &[verb, "text", r"(?=(?=(a)){1000}){1000}", "--regex"],
             2,
             "OAH_CHECK_USAGE:",
         );

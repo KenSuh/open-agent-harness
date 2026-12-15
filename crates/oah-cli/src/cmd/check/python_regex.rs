@@ -9,6 +9,7 @@ const WORD: &str = r"\pL\pN_";
 const ASCII_WORD: &str = "A-Za-z0-9_";
 const I_FOLD: &str = "Iiİı";
 const MAX_GROUP_DEPTH: usize = 64;
+const MAX_PROGRAM_SIZE: usize = 100_000;
 
 pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
     let usage = |error: &dyn std::fmt::Display| {
@@ -28,7 +29,7 @@ pub(super) fn found(text: &str, pattern: &str) -> Result<bool, CheckError> {
         .multi_line(true)
         .ignore_numbered_groups_when_named_groups_exist(false)
         .delegate_size_limit(10 * 1024 * 1024)
-        .max_prog_size(100_000)
+        .max_prog_size(MAX_PROGRAM_SIZE)
         .build()
         .map_err(|error| usage(&error))?;
     regex.is_match(subject.as_ref()).map_err(|error| {
@@ -188,9 +189,15 @@ struct Scope {
 
 enum GroupKind {
     Ordinary,
-    Lookaround(usize),
+    Lookaround(Assertion),
     Wrapper { start: usize, body: usize },
     Conditional { has_else: bool },
+}
+
+struct Assertion {
+    start: usize,
+    captures_before: usize,
+    work_before: usize,
 }
 
 struct Translator<'a> {
@@ -203,7 +210,8 @@ struct Translator<'a> {
     names: HashMap<&'a str, usize>,
     started: bool,
     repeatable: bool,
-    assertion: Option<usize>,
+    assertion: Option<Assertion>,
+    assertion_work: usize,
     backrefs: Backrefs,
 }
 
@@ -233,6 +241,7 @@ impl<'a> Translator<'a> {
             started: false,
             repeatable: false,
             assertion: None,
+            assertion_work: 0,
             backrefs: Backrefs::default(),
         }
     }
@@ -272,10 +281,12 @@ impl<'a> Translator<'a> {
                         self.captures[capture] = true;
                     }
                     self.assertion = match scope.kind {
-                        GroupKind::Lookaround(start) => Some(start),
-                        GroupKind::Wrapper { start, body } if self.assertion == Some(body) => {
-                            Some(start)
-                        }
+                        GroupKind::Lookaround(assertion) => Some(assertion),
+                        GroupKind::Wrapper { start, body } => self
+                            .assertion
+                            .take()
+                            .filter(|inner| inner.start == body)
+                            .map(|inner| Assertion { start, ..inner }),
                         _ => None,
                     };
                     self.output.push(')');
@@ -416,15 +427,15 @@ impl<'a> Translator<'a> {
                     .get(target)
                     .ok_or("unknown conditional group name")?
             };
-            if index >= self.captures.len()
-                && !self
+            if index == 0
+                || self
                     .scopes
                     .iter()
                     .any(|scope| scope.lookbehind_start.is_some())
             {
-                self.forward_condition = self.forward_condition.max(index);
-            } else {
                 self.check_reference(index)?;
+            } else {
+                self.forward_condition = self.forward_condition.max(index);
             }
             // A bare (?(n)) tests participation in fancy-regex. Python's empty
             // branches both succeed, so make the true branch explicitly zero-width.
@@ -474,7 +485,11 @@ impl<'a> Translator<'a> {
         let lookbehind_start = matches!(syntax, "(?<=" | "(?<!").then_some(self.captures.len());
         self.output.push_str(syntax);
         if matches!(syntax, "(?=" | "(?!" | "(?<=" | "(?<!") {
-            kind = GroupKind::Lookaround(start);
+            kind = GroupKind::Lookaround(Assertion {
+                start,
+                captures_before: self.captures.len(),
+                work_before: self.assertion_work,
+            });
         } else if matches!(syntax, "(?:" | "") && matches!(kind, GroupKind::Ordinary) {
             kind = GroupKind::Wrapper {
                 start,
@@ -612,12 +627,26 @@ impl<'a> Translator<'a> {
         if !self.repeatable {
             return Err("nothing to repeat");
         }
-        let bounds = if let Some(start) = self.assertion.take() {
-            // A lookaround is atomic and consumes nothing. Wrapping it permits
-            // a quantifier without a new capture or a counted zero-width loop.
-            self.output.insert_str(start, "(?>");
+        let bounds = if let Some(assertion) = self.assertion.take() {
+            self.output.insert_str(assertion.start, "(?>");
             self.output.push(')');
-            bounds.map(|(low, high)| (low.min(1), Some(high.unwrap_or(1).min(1))))
+            let (low, high) = bounds.unwrap_or((u32::from(c == '+'), None));
+            // CPython stops a zero-width repeat after at most one optional
+            // iteration. Mandatory iterations may read earlier captures.
+            let high = high.unwrap_or(low + 1).min(low + 1);
+            if self.captures.len() == assertion.captures_before {
+                Some((low.min(1), Some(high.min(1))))
+            } else {
+                let nested = self.assertion_work - assertion.work_before;
+                let cost = nested + self.output.len() - assertion.start;
+                self.assertion_work = self
+                    .assertion_work
+                    .saturating_add(cost.saturating_mul(high.saturating_sub(1) as usize));
+                if self.assertion_work > MAX_PROGRAM_SIZE {
+                    return Err("repeated assertion exceeds the regular expression budget");
+                }
+                Some((low, Some(high)))
+            }
         } else {
             bounds
         };
