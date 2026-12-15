@@ -36,6 +36,12 @@ pub(super) struct Location {
     user: User,
 }
 
+pub(crate) fn verify_user_skill_directory(file: &File, path: &Path) -> Result<(), FsxError> {
+    let user = User::current().map_err(|error| io_error(path, "cannot read this user", error))?;
+    let security = acl::read_security(file, path, &user)?;
+    super::rules::trusted_user_skill_directory_rule(&security).map_err(|why| refuse(path, why))
+}
+
 impl Location {
     pub(super) fn path(&self) -> &Path {
         &self.path

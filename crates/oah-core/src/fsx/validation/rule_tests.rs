@@ -1,7 +1,7 @@
 // 비공개 확인의 순수 규칙 단위 시험: 위치·정리·Windows FFI 버퍼 경계·고정 드라이브 정규화 규칙을 모든 플랫폼에서 검증한다.
 use super::rules::{
     ALLOW_ACE_TYPE, CleanupCheck, Entry, Security, Who, location_rule, may_cleanup,
-    private_folder_rule, trusted_location_rule,
+    private_folder_rule, trusted_location_rule, trusted_user_skill_directory_rule,
 };
 use super::windows_rules::{
     DescriptorTarget, SID_HEADER_BYTES, SID_MAX_SUB_AUTHORITIES, SID_REVISION, private_sddl_str,
@@ -80,6 +80,26 @@ fn security(owner: Who, protected: bool, entries: &[(u8, bool, Who)]) -> Securit
         dacl_present: true,
         protected,
         entries: entries.collect(),
+    }
+}
+
+#[test]
+fn user_skill_dacl_refuses_foreign_owners_null_lists_and_inheritable_grants() {
+    let trusted = [
+        (ALLOW_ACE_TYPE, false, Who::User),
+        (ALLOW_ACE_TYPE, true, Who::Trusted),
+        (0x01, false, Who::Other),
+    ];
+    for owner in [Who::User, Who::Trusted] {
+        assert!(trusted_user_skill_directory_rule(&security(owner, false, &trusted)).is_ok());
+    }
+    assert!(trusted_user_skill_directory_rule(&security(Who::Other, true, &trusted)).is_err());
+    let mut null_dacl = security(Who::User, true, &[]);
+    null_dacl.dacl_present = false;
+    assert!(trusted_user_skill_directory_rule(&null_dacl).is_err());
+    for inherit_only in [true, false] {
+        let foreign = [(ALLOW_ACE_TYPE, inherit_only, Who::Other)];
+        assert!(trusted_user_skill_directory_rule(&security(Who::User, true, &foreign)).is_err());
     }
 }
 

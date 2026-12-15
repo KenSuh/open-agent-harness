@@ -79,6 +79,11 @@ pub(super) fn open_dir(dir: &Dir, name: &OsStr) -> Result<File> {
         .map_err(native)
 }
 
+pub(super) fn verify_user_skill_directory(dir: &Dir, above_home: bool) -> Result<()> {
+    crate::fsx::validation::verify_user_skill_directory(dir.file(), dir.path(), above_home)
+        .map_err(PublishError::UntrustedDirectory)
+}
+
 pub(super) fn names(dir: &Dir) -> Result<Vec<OsString>> {
     let entries = rx::Dir::read_from(dir.file()).map_err(native)?;
     let mut names = Vec::new();

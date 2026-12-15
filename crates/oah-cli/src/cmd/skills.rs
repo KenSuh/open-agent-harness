@@ -17,9 +17,10 @@ use oah_core::{Error, ErrorDto};
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-const SOURCE_CLI_HELP: &str = "Manage toolkit skills from your project with the full Python CLI:
+const SOURCE_CLI_HELP: &str =
+    "Use the full source CLI for project toolkit installs, complete packs, and toolkit updates:
   oah skills install NAME
-  oah skills install NAME --global
+  oah skills install mattpocock-skills --global
   oah skills update --check
   oah skills update --project
   oah skills update --global
@@ -31,7 +32,7 @@ Use the absolute path to your OAH source checkout or unpacked source archive.";
 
 pub fn command() -> Command {
     Command::new("skills")
-        .about("List and review skills, check for updates, or apply stored reviews")
+        .about("List, install and review skills, check for updates, or apply stored reviews")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -39,10 +40,60 @@ pub fn command() -> Command {
                 .about("List installed skills in the current project and user skill folders")
                 .after_help(SOURCE_CLI_HELP)
                 .arg(
+                    Arg::new("global")
+                        .long("global")
+                        .visible_alias("user")
+                        .action(ArgAction::SetTrue)
+                        .help("List user skill folders without discovering a project or running Git"),
+                )
+                .arg(
                     Arg::new("json")
                         .long("json")
                         .action(ArgAction::SetTrue)
                         .help("Print the installed inventory as JSON"),
+                ),
+        )
+        .subcommand(
+            Command::new("install")
+                .about("Install a named bundled starter skill in your user skill folders")
+                .after_help(SOURCE_CLI_HELP)
+                .arg(
+                    Arg::new("name").required(true).value_name("NAME").help(
+                        "diagnosing-bugs, tdd, code-review, or writing-for-agents",
+                    ),
+                )
+                .arg(
+                    Arg::new("global")
+                        .long("global")
+                        .visible_alias("user")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("project")
+                        .help("Select user skill folders, with no project required"),
+                )
+                .arg(
+                    Arg::new("project")
+                        .long("project")
+                        .action(ArgAction::SetTrue)
+                        .help("Project toolkit installs require the source CLI"),
+                )
+                .arg(
+                    Arg::new("target")
+                        .long("target")
+                        .value_parser(["claude", "codex", "both"])
+                        .default_value("both")
+                        .help("Choose the user skill folder"),
+                )
+                .arg(
+                    Arg::new("dry-run")
+                        .long("dry-run")
+                        .action(ArgAction::SetTrue)
+                        .help("Print the plan without writing or prompting"),
+                )
+                .arg(
+                    Arg::new("yes")
+                        .long("yes")
+                        .action(ArgAction::SetTrue)
+                        .help("Consent to installing in your user skill folders"),
                 ),
         )
         .subcommand(
@@ -192,7 +243,7 @@ pub struct Printed {
 pub fn run(matches: &ArgMatches) -> ExitCode {
     let json = matches
         .subcommand()
-        .is_some_and(|(_, subcommand)| subcommand.get_flag("json"));
+        .is_some_and(|(name, subcommand)| name != "install" && subcommand.get_flag("json"));
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
@@ -202,15 +253,122 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             return ExitCode::from(ENVIRONMENT);
         }
     };
-    let printed = execute(&Session::new(env), matches);
+    let session = Session::new(env);
+    let printed = match matches.subcommand() {
+        Some(("install", install)) => install_bundled(&session, install),
+        _ => execute(&session, matches),
+    };
     print!("{}", printed.stdout);
     eprint!("{}", printed.stderr);
     ExitCode::from(printed.code)
 }
 
+fn install_bundled(session: &Session, matches: &ArgMatches) -> Printed {
+    let refusal = |code: &str, message: &str| {
+        failed_dto(
+            REFUSED,
+            &ErrorDto {
+                code: code.into(),
+                message: message.into(),
+                hint: None,
+            },
+            false,
+        )
+    };
+    if !matches.get_flag("global") {
+        return refusal(
+            "OAH_SKILLS_SOURCE_REQUIRED",
+            "Project toolkit installs require the source CLI in a Git worktree. Use --global for a bundled user install.",
+        );
+    }
+    let name = matches.get_one::<String>("name").expect("required name");
+    let Some(skill) = app::BundledSkill::named(name) else {
+        return refusal(
+            "OAH_SKILLS_NOT_BUNDLED",
+            "This binary installs diagnosing-bugs, tdd, code-review, and writing-for-agents by name. Use the source CLI for other toolkit entries.",
+        );
+    };
+    let engines = match matches.get_one::<String>("target").map(String::as_str) {
+        Some("claude") => &[Engine::Claude][..],
+        Some("codex") => &[Engine::Codex][..],
+        _ => &[Engine::Claude, Engine::Codex][..],
+    };
+    let cancel = CancelToken::new();
+    let ctx = session.ctx(&cancel, &NoProgress);
+    let plan = match skill.plan(&ctx, engines) {
+        Ok(plan) => plan,
+        Err(error) => return failed(session, &error, false),
+    };
+    let mut report = String::from("Plan:\n");
+    for (engine, path) in plan.destinations() {
+        use std::fmt::Write as _;
+        let agent = match engine {
+            Engine::Claude => "claude",
+            Engine::Codex => "codex",
+        };
+        let path = terminal_text(&path.display().to_string());
+        let _ = writeln!(
+            report,
+            "  install  mattpocock-skills/{name} -> {path} [{agent}, user]"
+        );
+    }
+    report.push_str("  source   ");
+    report.push_str(&app::BundledSkill::source());
+    report.push('\n');
+    if io::stdout()
+        .write_all(report.as_bytes())
+        .and_then(|()| io::stdout().flush())
+        .is_err()
+    {
+        return failed_dto(
+            ENVIRONMENT,
+            &ErrorDto {
+                code: "OAH_SKILLS_IO".into(),
+                message: "Could not print the install plan.".into(),
+                hint: None,
+            },
+            false,
+        );
+    }
+    if matches.get_flag("dry-run") {
+        return Printed {
+            code: 0,
+            stdout: "OAH_SKILLS_DRY_RUN nothing was written\n".into(),
+            stderr: String::new(),
+        };
+    }
+    if !matches.get_flag("yes")
+        && let Err(error) =
+            confirm_apply("Install the bundled skill in the user folders shown above?")
+    {
+        return failed_dto(REFUSED, &error, false);
+    }
+    let mut stdout = String::new();
+    let result = plan.apply(&ctx, |path| {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            stdout,
+            "OAH_SKILL_INSTALLED {}",
+            terminal_text(&path.display().to_string())
+        );
+    });
+    match result {
+        Ok(()) => Printed {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        },
+        Err(error) => {
+            let mut printed = failed(session, &error, false);
+            printed.stdout = stdout;
+            printed
+        }
+    }
+}
+
 pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
     match matches.subcommand() {
-        Some(("list", list)) => installed(session, list.get_flag("json")),
+        Some(("list", list)) => installed(session, list),
         Some(("review", review)) => review_skill(session, review),
         Some(("check-update", check)) => check_update(session, check),
         Some(("install-reviewed", install)) => install_reviewed(session, install),
@@ -223,11 +381,15 @@ pub fn execute(session: &Session, matches: &ArgMatches) -> Printed {
     }
 }
 
-fn installed(session: &Session, json: bool) -> Printed {
+fn installed(session: &Session, matches: &ArgMatches) -> Printed {
+    let json = matches.get_flag("json");
     let cancel = CancelToken::new();
     let ctx = session.ctx(&cancel, &NoProgress);
-    let skills =
-        app::project_open(&ctx, ctx.env.cwd()).and_then(|_| app::skills_installed(&ctx, Empty {}));
+    let skills = if matches.get_flag("global") {
+        app::user_skills_installed(&ctx)
+    } else {
+        app::project_open(&ctx, ctx.env.cwd()).and_then(|_| app::skills_installed(&ctx, Empty {}))
+    };
     match skills {
         Ok(skills) => Printed {
             code: 0,

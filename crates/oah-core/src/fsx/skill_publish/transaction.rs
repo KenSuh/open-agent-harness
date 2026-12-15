@@ -2,7 +2,7 @@ use super::inventory::{Payload, validate};
 use super::native::{Dir, FileAccess};
 use super::{
     Acquisition, Engine, Fingerprint, LocalSkill, ObjectId, PublishError, PublishStatus,
-    ReviewBinding, SkillLeaf, StarterSkillStatus, os,
+    ReviewBinding, SkillLeaf, os,
 };
 use crate::review::identity::portable_component_key;
 use decision::Decision;
@@ -24,10 +24,7 @@ pub(super) const USER_STATE: [&str; 2] = [".oah", "user-skills-v1"];
 
 /// The folder under a root that holds an engine's native `skills` folder.
 fn engine_folder(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Claude => ".claude",
-        Engine::Codex => ".agents",
-    }
+    engine.skill_folder()
 }
 
 fn below(dir: &Dir, parts: &[&str], create: bool) -> Result<Option<Dir>> {
@@ -632,69 +629,6 @@ pub(super) fn occupied(root: &Dir, engine: Engine, leaf: &SkillLeaf) -> Result<b
         Some(live) => live.contains(&leaf.0),
         None => Ok(false),
     }
-}
-
-pub(super) fn starter_status(
-    root: &Dir,
-    engine: Engine,
-    leaf: &SkillLeaf,
-) -> Result<StarterSkillStatus> {
-    let Some(live) = below(root, &[engine_folder(engine), "skills"], false)? else {
-        return Ok(StarterSkillStatus::Missing);
-    };
-    match live.contains(&leaf.0) {
-        Ok(false) => Ok(StarterSkillStatus::Missing),
-        Ok(true)
-            if live
-                .child(&leaf.0)
-                .and_then(|dir| dir.regular("SKILL.md", FileAccess::Read))
-                .is_ok() =>
-        {
-            Ok(StarterSkillStatus::Present)
-        }
-        Ok(true) | Err(PublishError::UnsafePath) => Ok(StarterSkillStatus::Occupied),
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) fn install_starter(
-    root: &Dir,
-    engine: Engine,
-    leaf: &SkillLeaf,
-    files: &[(&str, &[u8])],
-) -> Result<()> {
-    if starter_status(root, engine, leaf)? != StarterSkillStatus::Missing {
-        return Ok(());
-    }
-    let state = below(root, &USER_STATE, true)?.ok_or(PublishError::Changed)?;
-    state.with_lock(|| {
-        if starter_status(root, engine, leaf)? != StarterSkillStatus::Missing {
-            return Ok(());
-        }
-        let live =
-            below(root, &[engine_folder(engine), "skills"], true)?.ok_or(PublishError::Changed)?;
-        state.check()?;
-        let temp = tempfile::tempdir_in(state.path())?;
-        let name = temp
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(PublishError::UnsafePath)?;
-        let staging = state.child(name)?;
-        for (path, bytes) in files {
-            let mut parts = path.split('/').collect::<Vec<_>>();
-            let file = parts.pop().ok_or(PublishError::InvalidPayload)?;
-            let dir = below(&staging, &parts, true)?.ok_or(PublishError::Changed)?;
-            dir.write_new(file, bytes)?;
-        }
-        staging.sync()?;
-        let id = staging.id().clone();
-        drop(staging);
-        match state.move_new(name, &live, &leaf.0, &id) {
-            Ok(()) | Err(PublishError::Occupied) => Ok(()),
-            Err(error) => Err(error),
-        }
-    })
 }
 
 fn private_state_ignored(state: &Dir) -> Result<bool> {

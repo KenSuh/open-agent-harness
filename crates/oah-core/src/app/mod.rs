@@ -52,7 +52,7 @@ pub use doctor::{
     doctor_with, doctor_with_options,
 };
 pub use impact_map::{impact_map_key, project_impact_query, run_impact_map};
-pub use installed::skills_installed;
+pub use installed::{skills_installed, user_skills_installed};
 pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,
 };
@@ -75,7 +75,8 @@ pub use skill_apply::{
 };
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 pub use starter_skills::{
-    InstallStarterSkillsReq, StarterSkillGroup, install_starter_skills, starter_skills_status,
+    BundledSkill, BundledSkillPlan, InstallStarterSkillsReq, StarterSkillGroup,
+    install_starter_skills, starter_skills_status,
 };
 pub use trending::github_trending;
 

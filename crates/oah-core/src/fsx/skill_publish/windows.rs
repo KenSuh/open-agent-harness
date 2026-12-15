@@ -21,7 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, GetDriveTypeW,
-    GetVolumeInformationByHandleW, SetFileInformationByHandle,
+    GetVolumeInformationByHandleW, READ_CONTROL, SetFileInformationByHandle,
 };
 
 type Result<T> = std::result::Result<T, PublishError>;
@@ -130,6 +130,18 @@ pub(super) fn open_dir(dir: &Dir, name: &OsStr) -> Result<File> {
 pub(super) fn check_named(_parent: &Dir, dir: &Dir) -> Result<()> {
     // All ancestor handles deny delete sharing, including on the source's path while it is renamed.
     plain(dir.file(), true)
+}
+
+pub(super) fn verify_user_skill_directory(dir: &Dir, above_home: bool) -> Result<()> {
+    if above_home {
+        return plain(dir.file(), true);
+    }
+    let file = open_directory(dir.path(), READ_CONTROL)?;
+    if &identity(&file)? != dir.id() {
+        return Err(PublishError::Changed);
+    }
+    crate::fsx::validation::verify_user_skill_directory(&file, dir.path())
+        .map_err(PublishError::UntrustedDirectory)
 }
 
 pub(super) fn names(dir: &Dir) -> Result<Vec<std::ffi::OsString>> {
