@@ -10,7 +10,7 @@ static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([A-Za-z_][\p{L}\p{N}_.-]*)[ \t]*:(?:[ \t]+(.*))?$").unwrap());
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*-(?:[ \t]+(.*))?$").unwrap());
 
-pub(super) enum Field {
+pub(crate) enum Field {
     Scalar(String),
     List(Vec<String>),
 }
@@ -95,7 +95,7 @@ fn flow_list(value: &str) -> Vec<String> {
     items
 }
 
-pub(super) fn parse_frontmatter(text: &str) -> Option<HashMap<&str, Field>> {
+pub(crate) fn parse_frontmatter(text: &str) -> Option<HashMap<&str, Field>> {
     let lines: Vec<_> = text.split('\n').collect();
     let end = frontmatter_end(&lines)?;
     let mut fields = HashMap::new();

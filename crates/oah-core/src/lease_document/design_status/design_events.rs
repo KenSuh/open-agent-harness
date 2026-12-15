@@ -10,6 +10,7 @@ pub(super) struct History {
     pub problem: Option<String>,
     pub(super) identity: Option<Value>,
     pub(super) epoch: Option<Value>,
+    pub(super) output_baseline: Option<Value>,
     pub(super) ended: Option<(&'static str, Value)>,
     closing: Option<(Value, Value)>,
     pub(super) finished_inputs: Option<Value>,
@@ -75,6 +76,12 @@ impl History {
 
     fn apply(&mut self, kind: &str, event: &mut Value) -> Result<(), String> {
         let schema = event["design_schema"].as_f64() == Some(2.0);
+        let take_baseline = |event: &mut Value| {
+            event
+                .get_mut("design_output_baseline")
+                .map(Value::take)
+                .filter(|value| !value.is_null())
+        };
         match kind {
             "design_origin" => {
                 let origin = &event["origin"];
@@ -96,6 +103,7 @@ impl History {
             }
             "lease_started" => {
                 self.epoch = Some(event["lease_id"].take());
+                self.output_baseline = take_baseline(event);
                 self.closing = None;
                 self.finished_inputs = None;
                 self.ended = None;
@@ -109,6 +117,10 @@ impl History {
                 }
             }
             "intent_bound" | "intent_rebound" | "lease_renewed" => {
+                if self.epoch.as_ref() == Some(&event["lease_id"]) && self.output_baseline.is_none()
+                {
+                    self.output_baseline = take_baseline(event);
+                }
                 if schema {
                     self.set_record(event["design"].take())?;
                 } else if self.record_digest.is_some()

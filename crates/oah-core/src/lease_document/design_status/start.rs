@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::design_records::{RecordSource, ResolvedDesign, WorktreeReader};
+use crate::design_records::{RecordSource, ResolvedDesign, WorktreeReader, pages};
 use crate::fsx::Fingerprint;
 use crate::intent::python_repr;
 use crate::packet_design::{self, PacketDesign};
@@ -249,7 +249,13 @@ pub(in crate::lease_document) fn for_start(
                 {
                     bound.fields.insert(
                         "design_output_baseline",
-                        raw_value(&output_baseline(reader, wiki, section, head.as_deref())),
+                        raw_value(&output_baseline(
+                            &root,
+                            reader,
+                            wiki,
+                            section,
+                            head.as_deref(),
+                        )),
                     );
                 }
                 if let Some(resumed) = &resumed {
@@ -608,6 +614,7 @@ fn judgment_error(
 }
 
 fn output_baseline(
+    root: &Path,
     reader: &WorktreeReader,
     wiki: &str,
     binding: &PacketDesign,
@@ -615,15 +622,16 @@ fn output_baseline(
 ) -> Value {
     let project = &binding.project;
     let path = format!("{wiki}/designs/{project}.md");
-    let (Ok(record), Ok(page)) = (
+    let (Ok(record), Ok(page), Ok(wiki)) = (
         reader.read(&format!(".oah/designs/{project}/project.json")),
         reader.read_page(&path),
+        crate::wiki::relative_configured_dir(root, wiki),
     ) else {
         return json!({"version": 1, "reliable": false, "problem": "StorageError"});
     };
     let (state, tail, eol) = match page.as_deref() {
-        None => ("missing", "", "\n"),
-        Some(bytes) => project_page(bytes),
+        None => ("missing", &b""[..], "\n"),
+        Some(bytes) => pages::read_project_page(bytes),
     };
     let sha = |data: &[u8]| Fingerprint::of(data).to_hex();
     json!({
@@ -631,73 +639,9 @@ fn output_baseline(
         "project": project, "design": binding.design, "project_json_sha256": record.as_deref().map(sha),
         "wiki_dir": wiki, "head_at_start": head, "project_page": {
             "state": state, "sha256": page.as_deref().map(sha), "tail_bytes": tail.len(),
-            "tail_sha256": sha(tail.as_bytes()), "eol": eol
+            "tail_sha256": sha(tail), "eol": eol
         }
     })
-}
-
-fn project_page(bytes: &[u8]) -> (&'static str, &str, &'static str) {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return ("foreign", "", "\n");
-    };
-    if crate::review::frontmatter::parse_frontmatter(
-        text.trim_start_matches('\u{feff}')
-            .replace("\r\n", "\n")
-            .as_str(),
-    )
-    .get("oah")
-    .is_none_or(|value| value != "design-project")
-    {
-        return ("foreign", "", "\n");
-    }
-    let eol = if text
-        .find('\n')
-        .is_some_and(|n| text.as_bytes().get(n.wrapping_sub(1)) == Some(&b'\r'))
-    {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut begin = false;
-    let mut tail = None;
-    let mut offset = 0;
-    let mut fence = None::<(char, usize)>;
-    for line in text.split_inclusive('\n') {
-        offset += line.len();
-        let candidate = line.trim_end_matches(python_space).trim_start_matches(' ');
-        let clock = candidate
-            .chars()
-            .next()
-            .filter(|ch| matches!(ch, '`' | '~'));
-        if let Some(ch) = clock {
-            let count = candidate.chars().take_while(|item| *item == ch).count();
-            if line.len() - line.trim_start_matches(' ').len() < 4 {
-                match fence {
-                    Some((mark, width))
-                        if ch == mark && count >= width && candidate[count..].trim().is_empty() =>
-                    {
-                        fence = None
-                    }
-                    None if count >= 3 => fence = Some((ch, count)),
-                    _ => {}
-                }
-            }
-        }
-        if fence.is_some() {
-            continue;
-        }
-        match line.trim_end_matches(python_space) {
-            "<!-- OAH:DESIGN_LIST:BEGIN -->" if !begin => begin = true,
-            "<!-- OAH:DESIGN_LIST:END -->" if begin && tail.is_none() => {
-                tail = Some(&text[offset..])
-            }
-            "<!-- OAH:DESIGN_LIST:BEGIN -->" | "<!-- OAH:DESIGN_LIST:END -->" => {
-                return ("unreadable", "", eol);
-            }
-            _ => {}
-        }
-    }
-    tail.map_or(("unreadable", "", eol), |tail| ("marked", tail, eol))
 }
 
 fn error(code: &'static str, message: impl Into<String>) -> LeaseWriteError {

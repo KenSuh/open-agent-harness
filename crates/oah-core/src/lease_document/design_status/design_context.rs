@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::{DOCUMENT_LIMIT, Judgment, Task, digest, judge, optional, python_space, unknown};
 use crate::Coded;
 use crate::config::{DEFAULT_WIKI_DIR, Portable, SourceConfig, portable_problem};
+use crate::design_records::pages::{normal, part_order};
 use crate::design_records::{
     DesignError, DesignErrorKind, DesignReadError, DesignSource, RecordSource, ResolvedDesign,
     RevisionInfo, WorktreeReader, resolve_project,
@@ -134,29 +135,12 @@ fn wiki_dir(root: &Path) -> Result<String, ()> {
     Ok(dir.trim_end_matches('/').into())
 }
 
-fn normal(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut result = text
-        .trim_end_matches(['\n', '\r'])
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    result.push('\n');
-    Some(result)
-}
-
 fn parts(
     source: DesignSource<'_>,
     info: &RevisionInfo,
     mut page: Option<&mut String>,
 ) -> Result<(), DesignReadError> {
-    let names = std::iter::once("design").chain(
-        info.parts
-            .keys()
-            .map(String::as_str)
-            .filter(|name| *name != "design"),
-    );
-    for (pos, name) in names.enumerate() {
+    for (pos, name) in part_order(info).enumerate() {
         let text = part_text(source, info, name)?;
         if let Some(out) = page.as_mut() {
             if pos != 0 {

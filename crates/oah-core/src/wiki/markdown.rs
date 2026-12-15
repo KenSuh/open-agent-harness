@@ -47,7 +47,7 @@ pattern!(
 );
 pattern!(REFERENCE, r"^\[(?:\\.|[^\[\]\\])*(?:\]:|$)");
 
-pub(super) fn strip_eol(line: &str) -> &str {
+pub(crate) fn strip_eol(line: &str) -> &str {
     let line = line.strip_suffix('\n').unwrap_or(line);
     line.strip_suffix('\r').unwrap_or(line)
 }
@@ -118,7 +118,7 @@ impl Fence {
 }
 
 #[derive(Default)]
-pub(super) struct FenceTracker(Option<Fence>);
+pub(crate) struct FenceTracker(Option<Fence>);
 
 impl FenceTracker {
     pub fn feed(&mut self, line: &str) -> bool {
