@@ -5,6 +5,8 @@ import { parseJevDeviceReply, type JevDeviceInput, type JevDeviceKey, type JevDe
 import type { Transport } from "./transport/types";
 
 const KEY_MAX_LENGTH = 1024;
+/** Official TypeSafe key page, pinned from https://docs.typesafe.ai/introduction/quickstart. Must match JEV_KEY_URL in install_links.rs. */
+const TYPESAFE_KEYS_URL = "https://console.typesafe.ai/keys";
 
 const KEY_STATUS: Record<JevDeviceKey, MessageId> = {
   present: "API key saved on this device",
@@ -160,6 +162,25 @@ export function JevKeySettings({ transport }: { transport: Transport }) {
             <strong>{view.key ? t(KEY_STATUS[view.key]) : busy ? t("Reading the device key store…") : t("Key status unavailable")}</strong>
           </p>
           <p className="settings-row-detail" id="jev-key-help">{t("Save one key for all OAH projects on this device. Each project asks for approval before sending results to Jev.")}</p>
+          {view.key === "missing" ? (
+            <p className="settings-row-detail" data-jev-key-signup>
+              {t("Sign up or sign in, create an API key, paste it here, save it, then use Check connection.")}
+              <br />
+              <a className="install-url" href={TYPESAFE_KEYS_URL} rel="noopener noreferrer" translate="no"
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                    event.preventDefault();
+                    event.currentTarget.click();
+                  }
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    event.currentTarget.click();
+                  }
+                }}>{TYPESAFE_KEYS_URL}</a>
+            </p>
+          ) : null}
         </div>
         {!showEntry && !view.preview && !view.removing ? (
           <div className="settings-row-action tool-actions">
