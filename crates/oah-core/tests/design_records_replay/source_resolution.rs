@@ -51,7 +51,7 @@ fn authority_worktree_reads_uncommitted_project_and_design() {
     assert_eq!(design.record.chain().len(), 3);
     assert_eq!(design.freshness, DesignFreshness::Current);
     assert!(design.local_unchanged().unwrap());
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn discovery_keeps_the_listed_commit_when_authority_moves() {
     let worktree = WorktreeReader::new(repo.path(), None).unwrap();
     let project = resolve_project(&env, &worktree, "acme").unwrap();
     assert_eq!(source_commit(project.source()), Some(current.as_str()));
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 
     repo.point(SOURCE_REF, &earlier);
     let before = snapshot(repo.path());
@@ -91,7 +91,7 @@ fn discovery_keeps_the_listed_commit_when_authority_moves() {
     assert_eq!(source_commit(fresh.source), Some(earlier.as_str()));
     assert_eq!(fresh.record.current().revision.to_string(), "1");
     assert!(old.local_unchanged().unwrap());
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 }
 
 #[test]
@@ -102,31 +102,43 @@ fn local_evidence_includes_missing_and_corrupt_pointers_and_exact_project_bytes(
     repo.git(&["symbolic-ref", "HEAD", TASK_REF], &[]);
     let records = booking();
     let env = Env::from_process().unwrap();
+    let before = snapshot(repo.path());
     let worktree = WorktreeReader::new(repo.path(), None).unwrap();
     let project = resolve_project(&env, &worktree, "acme").unwrap();
     let design = project.resolve_design("booking").unwrap();
     assert!(design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
     write_record(repo.path(), POINTER, &json!({ "version": 99 }));
+    let before = snapshot(repo.path());
     assert!(!design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
 
     write_record(repo.path(), PROJECT, &records[PROJECT]);
+    let before = snapshot(repo.path());
     let project = resolve_project(&env, &worktree, "acme").unwrap();
     let design = project.resolve_design("booking").unwrap();
     assert!(design.local_record().is_none());
     assert!(design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
     write_record(repo.path(), POINTER, &records[POINTER]);
+    let before = snapshot(repo.path());
     assert!(!design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
 
     for (path, record) in &records {
         write_record(repo.path(), path, record);
     }
+    let before = snapshot(repo.path());
     let project = resolve_project(&env, &worktree, "acme").unwrap();
     let design = project.resolve_design("booking").unwrap();
     assert_eq!(design.freshness, DesignFreshness::Current);
     assert!(design.local_record().is_some());
     assert!(design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
     repo.write_worktree_file(PROJECT, &serde_json::to_vec(&records[PROJECT]).unwrap());
+    let before = snapshot(repo.path());
     assert!(!design.local_unchanged().unwrap());
+    assert_unchanged(repo.path(), &before);
 }
 
 #[test]
@@ -147,14 +159,14 @@ fn branch_limit_refuses_an_incomplete_catalog_but_keeps_the_authority_worktree()
     let error = resolve_project(&env, &worktree, "acme").unwrap_err();
     assert_eq!(error.code(), "OAH_DESIGN_FRESHNESS_UNKNOWN");
     assert!(error.message().contains("more than 256 local branches"));
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 
     repo.git(&["symbolic-ref", "HEAD", SOURCE_REF], &[]);
     write_record(repo.path(), PROJECT, &booking()[PROJECT]);
     let before = snapshot(repo.path());
     let project = resolve_project(&env, &worktree, "acme").unwrap();
     assert!(matches!(project.source(), DesignSource::Worktree(_)));
-    assert_eq!(snapshot(repo.path()), before);
+    assert_unchanged(repo.path(), &before);
 }
 
 fn source_commit(source: DesignSource<'_>) -> Option<&str> {
@@ -242,13 +254,10 @@ fn native(root: &Path, project: &str, design: &str) -> Value {
 }
 
 fn replay(repo: &Repo, root: &Path, case: &str, project: &str, design: &str) {
+    println!("Checking {case}");
     let before = snapshot(repo.path());
     let actual = native(root, project, design);
-    assert_eq!(
-        snapshot(repo.path()),
-        before,
-        "{case}: native repository writes"
-    );
+    assert_unchanged(repo.path(), &before);
 
     let oracle = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/design_records_replay/design_resolution_oracle.py");
@@ -267,11 +276,7 @@ fn replay(repo: &Repo, root: &Path, case: &str, project: &str, design: &str) {
     );
     let released: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(actual, released, "{case}");
-    assert_eq!(
-        snapshot(repo.path()),
-        before,
-        "{case}: released repository writes"
-    );
+    assert_unchanged(repo.path(), &before);
     println!("{case} matched the release and both readers left the repository unchanged");
 }
 
