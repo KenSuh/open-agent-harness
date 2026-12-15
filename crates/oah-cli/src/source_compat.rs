@@ -8,10 +8,17 @@ use std::process::{Command, ExitCode};
 /// None selects the existing Desktop parser. Never retry there after a Python refusal or failure.
 pub fn dispatch() -> Option<ExitCode> {
     let python = env::var_os("OPEN_AGENT_HARNESS_PYTHON")?;
-    // Bridge comes back here from Python. Only these three families are exclusively native.
-    if env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "bridge" || arg == "sections" || arg == "project-tools")
+    let mut args = env::args_os().skip(1);
+    if let Some(command) = args.next()
+        && (command == "bridge"
+            || command == "sections"
+            || command == "project-tools"
+            || (command == "doctor"
+                && args.take_while(|arg| arg != "--").any(|arg| {
+                    arg == "--scratch-only"
+                        || arg == "--scratch-path"
+                        || arg.as_encoded_bytes().starts_with(b"--scratch-path=")
+                })))
     {
         return None;
     }

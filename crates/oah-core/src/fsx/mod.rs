@@ -20,10 +20,13 @@ mod identity;
 pub mod links;
 mod lock;
 mod ownership;
+pub mod scratch;
 mod selfwrite;
 pub mod skill_publish;
 mod staging;
 mod validation;
+#[cfg(windows)]
+pub(crate) mod windows_handle;
 #[cfg(all(test, windows))]
 pub(crate) mod windows_path;
 

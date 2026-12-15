@@ -61,6 +61,14 @@ pub(super) enum Who {
     User,
     /// SYSTEM or the Administrators group, both outside the guarantee.
     Trusted,
+    #[cfg(windows)]
+    TokenOwner,
+    #[cfg(windows)]
+    Installer,
+    #[cfg(windows)]
+    OwnerRights,
+    #[cfg(windows)]
+    AuthenticatedUsers,
     Other,
 }
 
@@ -72,6 +80,8 @@ pub(super) struct Entry {
     pub kind: u8,
     pub inherit_only: bool,
     pub who: Who,
+    #[cfg(windows)]
+    pub mask: u32,
 }
 
 /// A Windows folder's owner and access list, read through its handle.
@@ -111,7 +121,7 @@ pub(super) fn private_folder_rule(security: &Security) -> Result<(), &'static st
 /// itself. Entries that only pass to new children do not matter, since the private folder inherits nothing.
 #[cfg(any(windows, test))]
 pub(super) fn trusted_location_rule(security: &Security) -> Result<(), &'static str> {
-    if security.owner == Who::Other {
+    if !matches!(security.owner, Who::User | Who::Trusted) {
         return Err("it is not owned by this user, SYSTEM or Administrators");
     }
     allows_only(security, &[Who::User, Who::Trusted], true)
@@ -124,7 +134,7 @@ pub(super) fn trusted_user_skill_directory_rule(security: &Security) -> Result<(
 }
 
 #[cfg(any(windows, test))]
-fn allows_only(
+pub(super) fn allows_only(
     security: &Security,
     allowed: &[Who],
     skip_inherit_only: bool,

@@ -4,6 +4,137 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+#[test]
+fn bundled_windows_tools_use_and_clean_the_explicit_root_and_refuse_a_shared_ancestor() {
+    use std::process::Command;
+
+    let system = std::env::var_os("SystemRoot").unwrap();
+    let powershell = Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let git = crate::paths::find_git(&Env::from_process().unwrap()).unwrap();
+    let fixture = tempfile::tempdir_in(std::env::var_os("USERPROFILE").unwrap()).unwrap();
+    let clean = fixture.path().join("Owned Scratch");
+    let shared = fixture.path().join("Shared");
+    let refused = shared.join("Owned Scratch");
+    fs::create_dir(&clean).unwrap();
+    fs::create_dir_all(&refused).unwrap();
+
+    let setup = Command::new(&powershell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+                $ErrorActionPreference = 'Stop'
+                $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+                foreach ($folder in @($env:OWNED, $env:SHARED, $env:REFUSED)) {
+                    $acl = New-Object Security.AccessControl.DirectorySecurity
+                    $acl.SetOwner($user)
+                    $acl.SetAccessRuleProtection($true, $false)
+                    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                        $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+                    if ($folder -eq $env:SHARED) {
+                        $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+                        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                            $everyone, 'Modify', 'None', 'None', 'Allow'))
+                    }
+                    Set-Acl -LiteralPath $folder -AclObject $acl
+                }
+            "#,
+        ])
+        .env("OWNED", &clean)
+        .env("SHARED", &shared)
+        .env("REFUSED", &refused)
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+
+    let marker = fixture.path().join("started");
+    let child = r#"
+        $ErrorActionPreference = 'Stop'
+        function Invoke-Git($arguments) {
+            $info = [Diagnostics.ProcessStartInfo]::new($env:OAH_TEST_GIT, $arguments)
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $git = [Diagnostics.Process]::Start($info)
+            $output = $git.StandardOutput.ReadToEnd().Trim()
+            $errorText = $git.StandardError.ReadToEnd().Trim()
+            $git.WaitForExit()
+            if ($git.ExitCode -ne 0) { throw "Git exited $($git.ExitCode): $errorText" }
+            $git.Dispose()
+            return $output
+        }
+        [IO.File]::WriteAllText('started', 'yes')
+        if ($env:TEMP -ne $env:TMP -or $env:OAH_SCRATCH_DIR) { exit 3 }
+        [Console]::WriteLine($env:TEMP)
+        [Console]::WriteLine((Invoke-Git '--version'))
+        [void](Invoke-Git ('init --bare --quiet --template= "{0}/payload/repo.git"' -f $env:TEMP))
+        $bare = Invoke-Git ('-C "{0}/payload/repo.git" rev-parse --is-bare-repository' -f $env:TMP)
+        if ($bare -ne 'true') { exit 4 }
+    "#;
+    let args = ["-NoProfile", "-NonInteractive", "-Command", child].map(OsStr::new);
+    let start = |selected: &Path| {
+        let env = Env::new(fixture.path())
+            .unwrap()
+            .with("SystemRoot", &system)
+            .with("GIT_CONFIG_NOSYSTEM", "1")
+            .with("GIT_CONFIG_GLOBAL", fixture.path().join("empty-gitconfig"))
+            .with("TEMP", fixture.path())
+            .with("TMP", fixture.path())
+            .with(OVERRIDE, selected);
+        let mut vars = tool_env(&env, fixture.path(), false);
+        vars.push(("OAH_TEST_GIT".into(), git.as_os_str().to_owned()));
+        run_bundled(
+            &TreeRun {
+                program: &powershell,
+                args: &args,
+                env: &vars,
+                cwd: fixture.path(),
+                deadline: Duration::from_secs(15),
+                stdout_limit: 4096,
+                stderr_limit: STDERR_LIMIT,
+                grace: STOP_GRACE,
+            },
+            &CancelToken::new(),
+            &[],
+        )
+    };
+    let Ok(output) = start(&clean) else {
+        panic!("the verified scratch fixture must allow the tool to run");
+    };
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{}: {stdout:?}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut lines = stdout.lines();
+    let used = Path::new(lines.next().unwrap());
+    let expected_parent = clean.canonicalize().unwrap();
+    let expected_parent = expected_parent
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .unwrap();
+    assert_eq!(used.parent(), Some(Path::new(expected_parent)), "{used:?}");
+    assert!(
+        lines.next().unwrap().starts_with("git version "),
+        "{stdout:?}"
+    );
+    assert_eq!(fs::read_dir(&clean).unwrap().count(), 0);
+    fs::remove_file(&marker).unwrap();
+
+    let blocked = start(&refused).unwrap_err();
+    assert_eq!(
+        RunnerError::from_run(blocked, false).code(),
+        "OAH_SCRATCH_UNSAFE"
+    );
+    assert!(!marker.exists());
+    assert_eq!(fs::read_dir(&refused).unwrap().count(), 0);
+}
+
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// An exit status with `code`, as a finished tool would have.

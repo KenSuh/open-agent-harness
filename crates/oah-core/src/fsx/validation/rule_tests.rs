@@ -74,6 +74,8 @@ fn security(owner: Who, protected: bool, entries: &[(u8, bool, Who)]) -> Securit
         kind,
         inherit_only,
         who,
+        #[cfg(windows)]
+        mask: 0,
     });
     Security {
         owner,
