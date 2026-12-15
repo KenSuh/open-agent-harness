@@ -108,6 +108,10 @@ impl WorktreeReader {
         })
     }
 
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Reads a file under the configured pages directory with the released page limit.
     /// The released public caller skips page lookup when the wiki is unavailable.
     pub fn read_page(&self, rel: &str) -> Result<Option<Vec<u8>>, WorktreeError> {

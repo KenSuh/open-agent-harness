@@ -1,5 +1,7 @@
 #[path = "design_records_replay/authority_fixture.rs"]
 mod authority_fixture;
+#[path = "design_records_replay/source_resolution.rs"]
+mod source_resolution;
 
 use authority_fixture::{A2, A7, AUTHORITY, R1, R3, Repo, add_booking, bad_histories, large_blobs};
 use oah_core::Coded;

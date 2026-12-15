@@ -1,10 +1,10 @@
-//! Read-only verification of the version-1 Design store. The caller selects
-//! one worktree or authority snapshot and supplies all bytes and entry names.
+//! Read-only source selection and verification of the version-1 Design store.
 //! Only records are verified here. Part files and page freshness are separate.
 
 mod authority;
 mod budget;
 mod model;
+mod resolution;
 mod store;
 mod wire;
 mod worktree;
@@ -15,11 +15,17 @@ pub use budget::HistoryBudget;
 pub use model::{
     AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
 };
+pub use resolution::{
+    DesignFreshness, DesignReadDiagnostic, DesignReadError, DesignSource, ResolvedDesign,
+    ResolvedProject, resolve_project,
+};
 pub use store::{DesignRecord, RecordSource, load_design, load_project};
 pub use worktree::{WorktreeError, WorktreeReader};
 
 use crate::Coded;
 use std::fmt;
+
+const FRESHNESS_UNKNOWN_CODE: &str = "OAH_DESIGN_FRESHNESS_UNKNOWN";
 
 /// Largest input allowed by the released authority reader. A worktree
 /// adapter must enforce its smaller 4 MiB limit before returning bytes.
