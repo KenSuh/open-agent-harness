@@ -56,7 +56,7 @@ pub(super) fn read(project: &Project, home: Option<&Path>) -> Vec<Notice> {
             "tool updates are off: .oah/config.toml has no after_finish under [updates]. Set it to true to keep Claude Code, Codex and Claude Code plugins up to date after your work finishes (oah update then runs a pass now), or to false to keep them off and stop this notice".into(),
         )],
     };
-    let Some(path) = home.map(|home| home.join(".oah/updates/state.json")) else {
+    let Some(path) = home.map(|home| home.join(".oah").join("updates").join("state.json")) else {
         return notices;
     };
     let state = match read_record(&path, RECORD_LIMIT) {
