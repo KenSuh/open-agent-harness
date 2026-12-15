@@ -31,7 +31,7 @@ mod status_projection;
 pub(crate) mod status_render;
 pub(crate) use status_render::write_float as write_python_json_float;
 mod timestamp;
-pub(crate) use timestamp::{aware_timestamp, utc_date};
+pub(crate) use timestamp::{aware_timestamp, iso_aware_timestamp, utc_date};
 mod transaction;
 pub(crate) use renew::paths::{
     posix as path_to_posix, relative_to as relative_path, resolve as resolve_with_missing,
