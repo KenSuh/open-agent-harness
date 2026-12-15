@@ -80,21 +80,27 @@ impl Ipc {
 
     pub(super) fn result(&self, fixture: &Fixture) -> Value {
         let before = inventory(&fixture.area.0);
+        let reply = self.query();
+        assert!(
+            before == inventory(&fixture.area.0),
+            "Search changed the fixture"
+        );
+        reply
+    }
+
+    fn query(&self) -> Value {
         assert!(self.start(&self.id, QUERY).unwrap().is_string());
         let event = self.terminal();
         assert_eq!(event["event"], "done", "{event}");
         let mut fields = event["data"].as_object().unwrap().clone();
         assert_eq!(fields.remove("project_id").unwrap(), self.id);
         assert_eq!(fields.remove("action").unwrap(), "search");
-        assert!(
-            before == inventory(&fixture.area.0),
-            "Search changed the fixture"
-        );
         Value::Object(fields)
     }
 }
 
 pub(super) fn check_query_lock(fixture: &Fixture, ipc: &Ipc, checkout: &Path) {
+    let before = inventory(&fixture.area.0);
     let python = std::env::var_os("OAH_WIKI_STATUS_PYTHON").unwrap_or_else(|| "python3.14".into());
     let mut child = Command::new(python)
         .args([
@@ -124,9 +130,14 @@ with StateLock(Path(sys.argv[2])):
         .read_line(&mut line)
         .unwrap();
     assert_eq!(line.trim_end(), "held");
-    let reply = ipc.result(fixture);
-    assert_eq!(reply["mode"], "text");
-    assert_eq!(reply["code"], "OAH_WIKI_INDEX_BUSY");
+    // Windows locks the bytes exclusively. Snapshot the fixture outside the held lock.
+    let reply = ipc.query();
     pipe.write_all(b"x").unwrap();
     assert!(child.wait().unwrap().success());
+    assert_eq!(reply["mode"], "text");
+    assert_eq!(reply["code"], "OAH_WIKI_INDEX_BUSY");
+    assert!(
+        before == inventory(&fixture.area.0),
+        "Search changed the fixture"
+    );
 }

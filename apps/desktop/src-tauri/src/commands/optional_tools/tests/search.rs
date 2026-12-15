@@ -87,6 +87,12 @@ fn exercise(oracle: Option<&Path>) {
         if oracle.is_some() { "oracle" } else { "parity" },
         provider.port,
     );
+    #[cfg(windows)]
+    if oracle.is_some() {
+        fixture
+            .env
+            .set("OAH_HOME", fixture.oah.with_file_name(".OAH"));
+    }
     let ipc = Ipc::open(&fixture);
     assert_eq!(
         ipc.start("wrong-selection", QUERY).unwrap_err()["code"],

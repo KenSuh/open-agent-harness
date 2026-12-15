@@ -125,8 +125,12 @@ impl Search<'_> {
                 .map_err(|_| STATE)?;
                 let directory = Folder::open_bound(&generation_path, generation.directory)
                     .map_err(|_| STATE)?;
-                let mirror = directory.folder("mirror").map_err(|_| STATE)?;
-                let home = directory.folder("home").map_err(|_| STATE)?;
+                let mirror = directory
+                    .folder_for_security_check("mirror")
+                    .map_err(|_| STATE)?;
+                let home = directory
+                    .folder_for_security_check("home")
+                    .map_err(|_| STATE)?;
                 let home_path = generation_path.join("home");
                 check_generation_child(mirror.handle())?;
                 check_generation_child(home.handle())?;

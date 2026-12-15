@@ -42,7 +42,19 @@ pub(super) fn check(home: &Folder, home_path: &Path, model: &Value) -> Result<()
         .as_str()
         .map(Path::new)
         .ok_or(NOT_LOCAL)?;
-    let relative = database.strip_prefix(home_path).map_err(|_| NOT_LOCAL)?;
+    let relative = database.strip_prefix(home_path).ok();
+    #[cfg(windows)]
+    let relative = relative.or_else(|| {
+        // The released runner can store the resolved spelling of an aliased OAH_HOME.
+        let canonical = home_path.canonicalize().ok()?;
+        let relative = database
+            .strip_prefix(&canonical)
+            .or_else(|_| database.strip_prefix(crate::paths::simplify_verbatim(canonical.clone())))
+            .ok()?;
+        Folder::open_bound(&canonical, home.handle().try_clone().ok()?).ok()?;
+        Some(relative)
+    });
+    let relative = relative.ok_or(NOT_LOCAL)?;
     if relative.as_os_str().is_empty() {
         return Err(NOT_LOCAL);
     }

@@ -160,6 +160,10 @@ impl Fixture {
         ] {
             private_base(dir);
         }
+        #[cfg(windows)]
+        for dir in [generation.parent().unwrap(), &generation.join("tmp")] {
+            private_base(dir);
+        }
         fs::write(generation.join("gitconfig"), b"[gc]\n  auto = 0\n").unwrap();
         fs::write(index.join("query.lock"), b"").unwrap();
         let mut entries = Vec::new();
