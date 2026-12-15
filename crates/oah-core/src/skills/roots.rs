@@ -122,9 +122,8 @@ pub fn kit_roots(
     let catalog = match catalog {
         Some(catalog) => catalog,
         None => {
-            let Ok(parsed) = serde_json::from_str::<Catalog>(include_str!(
-                "../../../../src/oah/templates/toolkit/upstreams.json"
-            )) else {
+            let Ok(parsed) = serde_json::from_str::<Catalog>(super::toolkit::SHIPPED_CATALOG)
+            else {
                 return Vec::new();
             };
             shipped = parsed;
@@ -139,7 +138,7 @@ pub fn kit_roots(
         };
         cwd.join(state_dir)
     };
-    let cache = state.join("toolkit").join("cache");
+    let cache = super::toolkit::cache_dir(&state);
     let pins: Vec<_> = pins.iter().map(|pin| casefold(pin)).collect();
     let mut roots = Vec::new();
     for entry in catalog {
@@ -153,10 +152,9 @@ pub fn kit_roots(
         {
             continue;
         }
-        let item = cache.join(&entry.name);
-        if !item.join("UPSTREAM.json").is_file() {
+        let Some(item) = super::toolkit::published_item(&cache, &entry.name) else {
             continue;
-        }
+        };
         let folders = entry.skills.iter().filter_map(|relative| {
             if relative == "." {
                 return Some(item.clone());
