@@ -49,6 +49,7 @@ fn native_status_bypasses_source_compatibility() {
             .any(|line| line.trim_start().starts_with("status "))
     );
     let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    let usage = format!("Usage: oah{} status", std::env::consts::EXE_SUFFIX);
     for configured in [false, true] {
         let text = oah(&["status"], configured);
         assert!(text.status.success());
@@ -78,7 +79,7 @@ fn native_status_bypasses_source_compatibility() {
             assert!(out.status.success());
             assert!(out.stderr.is_empty());
             let help = String::from_utf8(out.stdout).unwrap();
-            assert!(help.contains("Usage: oah status"));
+            assert!(help.contains(&usage));
             assert!(help.contains("--json"));
             assert!(help.ends_with(newline));
         }
