@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const REPO: &str = "repo";
 
-fn key(path: &str) -> String {
+pub(crate) fn key(path: &str) -> String {
     path.nfc().default_case_fold().collect()
 }
 

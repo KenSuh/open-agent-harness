@@ -1,4 +1,4 @@
-//! Bounded, byte-preserving reads and note publication for version-1 lease documents.
+//! Bounded, byte-preserving reads and guarded mutations for version-1 lease documents.
 
 mod design_status;
 pub(crate) use design_status::intent_design_line;
@@ -7,6 +7,7 @@ mod json;
 mod log;
 mod mutation;
 mod release;
+mod renew;
 mod snapshot;
 mod status_projection;
 mod status_render;
@@ -18,6 +19,7 @@ pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_j
 pub use log::{LeaseLogError, append_lease_note};
 pub use mutation::LeaseWriteError;
 pub use release::release_lease;
+pub use renew::{LeaseRenewal, RenewedLease, renew_lease};
 #[doc(hidden)]
 pub use snapshot::with_lease_status_entries;
 pub use snapshot::{

@@ -16,6 +16,7 @@ pub fn dispatch() -> Option<ExitCode> {
             || command == "sections"
             || command == "project-tools"
             || command == "release"
+            || command == "renew"
             || command == "status"
             || (command == "help" && args.next().is_some_and(|arg| arg == "status"))
             || (command == "packet" && args.next().is_some_and(|action| action == "check"))

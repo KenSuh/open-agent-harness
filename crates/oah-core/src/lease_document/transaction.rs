@@ -144,10 +144,12 @@ pub(super) fn transact_with<E: From<Error>, Record: Serialize>(
     let guard = platform::Guard::acquire(dir, options)?;
     let pending = read_bounded(&journal, JOURNAL_LIMIT)?;
     let pending = read_lease_journal(pending.as_deref()).map_err(Error::Journal)?;
+    if pending.is_none() {
+        check_log(&dir.join("events.jsonl"), None)?;
+    }
     let live = read_bounded(&dir.join("leases.json"), DOCUMENT_LIMIT)?;
     let document = read_lease_document(live.as_deref()).map_err(Error::Document)?;
     let recovered;
-    let had_pending = pending.is_some();
     let document = if let Some(found) = pending {
         recovered = publish(dir, &guard, found, &mut boundary)?;
         read_lease_document(Some(&recovered)).map_err(Error::Document)?
@@ -163,8 +165,6 @@ pub(super) fn transact_with<E: From<Error>, Record: Serialize>(
             .map_err(Error::Journal)?
             .ok_or(Error::Journal(LeaseJournalError::Envelope))?;
         publish(dir, &guard, found, &mut boundary)?;
-    } else if !had_pending {
-        check_log(&dir.join("events.jsonl"), None)?;
     }
     Ok(())
 }
