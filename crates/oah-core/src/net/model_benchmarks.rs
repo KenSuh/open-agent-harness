@@ -61,7 +61,7 @@ mod tests {
     fn network_row_numbers_are_unique_and_stable() {
         assert_eq!(
             ROWS.map(|row| row.number),
-            [2, 3, 6, 7, 8, 9, 10, 11, 12, 13]
+            [2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
     }
 

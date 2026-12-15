@@ -5,7 +5,7 @@
 //! leaves the machine: the row is one this build declares, the URL is `https://` with exactly the row's host (no
 //! port, user or other host), a row without tokens carries no `Authorization`, and the call has a byte limit and a
 //! deadline. A [`Transport`] then sends it: [`HttpsTransport`] over ureq and rustls with the operating system's
-//! trust store, no proxy from the environment and no redirects, or [`RecordingTransport`], which answers from
+//! trust store and no redirects, or [`RecordingTransport`], which answers from
 //! memory and records each request. Only a 2xx answer's body is read, uncompressed (`Accept-Encoding: identity`)
 //! and within the limit. Other statuses are answers without bodies. The Jev probe interprets its own HTTP statuses.
 //!
@@ -68,7 +68,13 @@ const GITHUB_TRENDING: Row = Row {
 };
 
 /// Every row this build sends requests for; [`Client::send`] refuses any other.
-pub const ROWS: [Row; 10] = [
+pub(crate) const NPM_REGISTRY: Row = Row {
+    number: 14,
+    host: "registry.npmjs.org",
+    token: false,
+};
+
+pub const ROWS: [Row; 11] = [
     GITHUB_API,
     GITHUB_RAW,
     CLAUDE_RELEASES,
@@ -79,6 +85,7 @@ pub const ROWS: [Row; 10] = [
     jev_difficulty::ROW,
     model_benchmarks::AA,
     model_benchmarks::EPOCH,
+    NPM_REGISTRY,
 ];
 
 pub(crate) fn claude_release_channel(stable: bool) -> Request {
@@ -431,7 +438,8 @@ impl<'a> Client<'a> {
         let host = request.row.host;
         if !(200..300).contains(&response.status) {
             response.body.clear();
-            if !jev_probe::is_jev_row(request.row)
+            if request.row != NPM_REGISTRY
+                && !jev_probe::is_jev_row(request.row)
                 && model_benchmarks::policy(request.row).is_none()
                 && let Some(limited) = rate_limit(host, &response)
             {

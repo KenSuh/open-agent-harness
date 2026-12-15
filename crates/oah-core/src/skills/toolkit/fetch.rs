@@ -372,7 +372,7 @@ fn check_deadline(deadline: Option<Instant>) -> Result<(), FetchError> {
     }
 }
 
-fn git_env(env: &Env) -> Result<Env, FetchError> {
+pub(super) fn git_env(env: &Env) -> Result<Env, FetchError> {
     let mut clean = env.clone();
     for (name, value) in env.vars() {
         let key = name.to_string_lossy().to_ascii_uppercase();

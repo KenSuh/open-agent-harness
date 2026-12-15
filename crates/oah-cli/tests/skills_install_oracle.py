@@ -326,10 +326,39 @@ def replay(native, git, root, source):
     starter_args = ["skills", "install", "tdd", "--global", "--dry-run"]
     assert capture([native, *starter_args, "--toolkit"], repo, native_env) == capture(
         [*ref, *starter_args], repo, reference_env)
-    write(settings, "[skills]\nauto_update = true\n")
-    due = capture([native, "skills", "install", "superpowers"], repo, native_env)
-    assert due[0] == 0 and b"OAH_SKILL_LINKED superpowers" in due[1], due
-    assert b"OAH_SKILLS_AUTO_UPDATE skipped: native toolkit cache refresh is unavailable" in due[2], due
+    def due_settings():
+        pins = json.dumps([entry["name"] for entry in catalog["bundled"]])
+        write(settings, f"[skills]\nauto_update = true\npins = {pins}\n")
+
+    def due_record(outcome, toolkit=cache.parent):
+        record = json.loads((toolkit / "updates.json").read_bytes())
+        assert record["why"] == "automatic"
+        assert datetime.fromisoformat(record["last_check"]).tzinfo is not None
+        assert [r["status"] for r in record["results"]] == (
+            ["pinned"] * len(catalog["bundled"]) + ["unused(offline)"] * len(catalog["mcp"])
+        )
+        rows = [json.loads(line) for line in (toolkit / "updates.jsonl").read_bytes().splitlines()]
+        assert rows == [r | {"ts": record["last_check"], "why": "automatic"} for r in record["results"]]
+        assert b"OAH_SKILLS_AUTO_UPDATE kit cache checked" in outcome[1]
+        assert b"OAH_SKILL_LINKED superpowers" in outcome[1]
+        assert outcome[2] == b""
+
+    compare("due automatic cache records held pins and offline MCP", ["superpowers"],
+            no_change=False, prepare=due_settings, inspect=due_record,
+            extra={"HTTPS_PROXY": "http://synthetic-user@127.0.0.1:9"})
+    relative_state = Path("override/nested/state")
+    compare("due automatic cache honors a relative state directory", ["superpowers"],
+            no_change=False, prepare=due_settings,
+            inspect=lambda outcome: due_record(outcome, repo / relative_state / "toolkit"),
+            extra={"HTTPS_PROXY": "http://synthetic-user@127.0.0.1:9", "OAH_STATE_DIR": str(relative_state)})
+
+    def recent_record():
+        due_settings()
+        stamp = datetime.now(timezone.utc).isoformat()
+        write(cache.parent / "updates.json", json.dumps({"last_check": stamp}))
+
+    compare("recent automatic cache record is reused", ["superpowers"],
+            prepare=recent_record, extra={"HTTPS_PROXY": "http://synthetic-user@127.0.0.1:9"})
     print(f"PASS {len(outcomes)} pinned install CLI comparisons with isolated filesystem and bytes")
 
 

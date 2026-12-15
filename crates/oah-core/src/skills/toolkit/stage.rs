@@ -40,7 +40,7 @@ pub(super) fn fetch_item(
     stage_item(item, &tree, fetched)
 }
 
-fn validate_pin(item: &Bundled) -> Result<(), InstallError> {
+pub(super) fn validate_pin(item: &Bundled) -> Result<(), InstallError> {
     let pin = &item.pin;
     let valid_path = |path: &str| {
         !path.contains(['\\', ':']) && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
@@ -83,6 +83,20 @@ pub(super) fn stage_item(
             "{} resolved to {commit}; expected pinned commit {}",
             item.repository, item.commit
         )));
+    }
+    stage_tracked(item, tree, fetched)
+}
+
+pub(super) fn stage_tracked(
+    item: &Bundled,
+    tree: &fetch::Tree,
+    fetched: NaiveDate,
+) -> Result<Payload, InstallError> {
+    let commit = tree.commit();
+    if !full_commit(commit) {
+        return Err(refused(
+            "the toolkit upstream did not resolve to a 40-character commit id",
+        ));
     }
     let pin = &item.pin;
     let entries = tree.entries("").map_err(fetch_error)?;
