@@ -135,6 +135,13 @@ impl<'a> Node<'a> {
     pub(in crate::cmd) fn is_string(self, expected: &str) -> bool {
         matches!(self.value(), Value::String(units) if units.iter().copied().eq(expected.encode_utf16()))
     }
+
+    pub(in crate::cmd) fn string_units(self) -> Option<&'a [u16]> {
+        match self.value() {
+            Value::String(units) => Some(units),
+            _ => None,
+        }
+    }
 }
 
 enum Value {
@@ -168,6 +175,40 @@ impl Document {
 
     pub(in crate::cmd) fn same_value(&self, other: &Self) -> bool {
         self.equal(ROOT, other)
+    }
+
+    pub(in crate::cmd) fn append_entry(&mut self, path: &[&str], entry: &str) -> Result<(), String> {
+        let member = Parser {
+            input: entry,
+            offset: 0,
+        }
+        .append_to(&mut self.values)?;
+        let mut index = ROOT;
+        for (offset, key) in path.iter().enumerate() {
+            let key: Vec<_> = key.encode_utf16().collect();
+            let child = self.values.len();
+            let Value::Object(fields) = &mut self.values[index] else {
+                return Err("expected a settings object".into());
+            };
+            let position = fields.len();
+            index = fields
+                .entry(key)
+                .or_insert(Member { position, node: child })
+                .node;
+            if index == child {
+                let value = if offset + 1 == path.len() {
+                    Value::Array(Vec::new())
+                } else {
+                    Value::Object(BTreeMap::new())
+                };
+                self.values.push(value);
+            }
+        }
+        let Value::Array(entries) = &mut self.values[index] else {
+            return Err("expected a settings array".into());
+        };
+        entries.push(member);
+        Ok(())
     }
 
     pub(in crate::cmd) fn pretty_omitting(
@@ -442,16 +483,23 @@ pub(in crate::cmd) fn parse(input: &str) -> Result<Document, String> {
 }
 
 impl Parser<'_> {
-    fn document(mut self) -> Result<Document, String> {
+    fn document(self) -> Result<Document, String> {
+        let mut values = Vec::new();
+        self.append_to(&mut values)?;
+        Ok(Document { values })
+    }
+
+    fn append_to(mut self, values: &mut Vec<Value>) -> Result<usize, String> {
         if self.input.starts_with('\u{feff}') {
             return Err(self.error(0, "Unexpected UTF-8 BOM (decode using utf-8-sig)"));
         }
         let root = self.value()?;
+        let root_index = values.len();
         let mut open = Vec::new();
         if root.is_container() {
-            open.push(ROOT);
+            open.push(root_index);
         }
-        let mut values = vec![root];
+        values.push(root);
         while let Some(&parent) = open.last() {
             let (end, has_entries) = match &values[parent] {
                 Value::Array(items) => (b']', !items.is_empty()),
@@ -508,7 +556,7 @@ impl Parser<'_> {
         if self.offset != self.input.len() {
             return Err(self.error(self.offset, "Extra data"));
         }
-        Ok(Document { values })
+        Ok(root_index)
     }
 
     fn value(&mut self) -> Result<Value, String> {

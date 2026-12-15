@@ -18,7 +18,7 @@ pub(super) fn metadata(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn preview_text(data: &[u8]) -> Option<&str> {
+pub(in crate::init) fn preview_text(data: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(data).ok()?;
     (text
         .chars()

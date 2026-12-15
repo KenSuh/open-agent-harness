@@ -1,6 +1,6 @@
 mod diff;
 mod facts;
-mod preview;
+pub(super) mod preview;
 mod sections;
 
 pub use facts::{
