@@ -68,7 +68,7 @@ fn seed_views(
     })
 }
 
-fn requirements(
+pub(super) fn requirements(
     record: &Value,
     row: &Value,
     id: &str,

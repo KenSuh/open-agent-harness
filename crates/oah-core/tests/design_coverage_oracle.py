@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -33,7 +34,7 @@ for name, digest in PINS.items():
     if hashlib.sha256((SOURCE / "oah" / name).read_bytes()).hexdigest() != digest:
         raise RuntimeError(f"unexpected pinned Python input: {name}")
 sys.path.insert(0, str(SOURCE))
-from oah.design import coverage, materials, stages
+from oah.design import coverage, materials, model, stages
 
 
 HASH = "sha256:" + "a" * 64
@@ -425,7 +426,210 @@ def material_text(record):
     return "```oah-materials\n" + materials.canonical_json(record) + "\n```\n"
 
 
+EDIT_REF = dict(project="synthetic", design="demo", revision=7, digest=HASH)
+
+
+def emit_edit(name, lang, record, ops, *, texts, reviews=None, sources=None, ref=EDIT_REF,
+              built_from=None, code=None, compare_message=True):
+    reviews, sources = reviews or {}, sources or {}
+    edit_expected = built_from if built_from is not None else ref
+    envelope = dict(version=1, expected=edit_expected, ops=ops)
+    revision = edit_expected["revision"]
+    stored = coverage.render(record)
+    data = dict(record=stored, envelope=json.dumps(envelope), ref=dict(ref, revision=str(ref["revision"])),
+                texts=texts, reviews=reviews, sources=sources, at=AT,
+                wide=isinstance(revision, int) and revision >= 2**64)
+    expected = {}
+    try:
+        coverage.check_envelope(envelope)
+        expected["summary"] = coverage.summary(envelope)
+        updated = coverage.apply(
+            record, envelope, texts=texts, ref=ref, evidence=FixtureEvidence(reviews, sources),
+            now=datetime.fromisoformat(AT),
+        )
+        assert code is None, (name, code)
+        expected["result"] = project(updated)
+    except (coverage.CoverageError, model.DesignError) as err:
+        assert err.code == code, (name, code, str(err))
+        expected["result"] = dict(code=err.code)
+        if compare_message:
+            expected["result"]["error"] = str(err)
+        updated = None
+    if updated is not None:
+        try:
+            coverage.parse(coverage.render(updated))
+        except coverage.CoverageError as err:
+            expected["read_error"] = err.code
+    assert coverage.render(record) == stored, name
+    print(json.dumps(dict(name=name, lang=lang, operation="edit", input=data, expected=expected)))
+    return updated
+
+
+def edit_op(op, stage, **fields):
+    return dict(op=op, stage=stage, **fields)
+
+
+def edit_check(stage, check, **fields):
+    base = dict(status="not-applicable", reason="Outside this decision", impact=None, note=None,
+                decision=None, resolve_by=None, answer_refs=[])
+    return edit_op("set-check", stage, check=check, **(base | fields))
+
+
+def edit_confirm(stage, confirmed: bool | int = True):
+    return edit_op("confirm-stage", stage, user_confirmation=dict(source_ref=HASH, confirmed=confirmed))
+
+
+def edit_cases(lang):
+    record = coverage.empty(lang)
+    texts = {"design-main": "### [decision:purpose.terms]\r\n용어 🧪\r\n",
+             "materials": materials.render(evaluated_materials())}
+    answer = dict(part="design-main", region="purpose.terms", sha256=None)
+    answer["sha256"] = coverage.resolve_ref(texts, answer)
+    set_answer = edit_check("purpose", "terms", status="answered", reason=None, answer_refs=[answer])
+    reviewed_need = need("purpose", "terms", resolution="skill", review=HASH, host=["codex"])
+    link = dict(populated(lang)["stages"][0]["skills"][0], need_id=reviewed_need["id"], seed=None,
+                condition="always", invocation=dict(model=True, user_only=False))
+    review = reviewed(link)
+    add_link = edit_op("link-skill", "purpose", need=reviewed_need, link=link)
+    unlink = edit_op("unlink-skill", "purpose", need_id=reviewed_need["id"], skill=link["skill"], reason="Replaced")
+    gap = edit_op("add-gap", "purpose", need_id=reviewed_need["id"], check="terms",
+                  handled_by="official-docs", note="Source verified 🧪", source_refs=[HASH], decision_ref=answer)
+    tech = dict(op="set-tech", label="ui", value="cli", decision="stack", note="Local tool")
+    defer = edit_op("defer-stage", "purpose", deferral=dict(reason="Later", resolve_by="behavior", impact="minor"))
+    clear = edit_op("clear-recheck", "purpose")
+    purpose = [edit_check("purpose", check) for check in stages.all_checks("purpose") if check != "terms"]
+    behavior = [edit_check("behavior", check) for check in stages.all_checks("behavior")]
+    verified = {HASH: review}
+
+    emit_edit("empty edit", lang, record, [], texts=texts)
+    emit_edit("shape pass before value checks", lang, record, [dict(tech, value=False)], texts=texts,
+              code=BAD, compare_message=False)
+    emit_edit("clear without confirm", lang, record, [clear], texts=texts, code=BAD)
+    emit_edit("wrong op keys", lang, record, [dict(tech, extra=True)], texts=texts,
+              code=BAD, compare_message=False)
+    emit_edit("unknown op before stale", lang, record, [dict(tech, op="n/a")], texts=texts,
+              built_from=dict(EDIT_REF, digest="sha256:" + "b" * 64), code=BAD)
+    for field, change in (("project", "another"), ("design", "another"), ("revision", 6),
+                          ("digest", "sha256:" + "b" * 64)):
+        emit_edit("stale " + field, lang, record, [], texts=texts, built_from=dict(EDIT_REF, **{field: change}),
+                  code=model.CONTEXT_STALE_CODE)
+    emit_edit("boolean revision", lang, record, [], texts=texts, built_from=dict(EDIT_REF, revision=True), code=BAD)
+    emit_edit("operation limit", lang, record, [tech] * 257, texts=texts, code=BAD)
+    emit_edit("at operation limit", lang, record, [tech] * 256, texts=texts)
+
+    confirmed = emit_edit(
+        "multi-edit, replace skill with gap, and confirm", lang, record,
+        [tech, dict(tech, value="undecided"), tech, defer, *purpose, set_answer, add_link, unlink, add_link, gap,
+         dict(defer, deferral=None), clear, edit_confirm("purpose"), *behavior, edit_confirm("behavior")],
+        texts=texts, reviews=verified,
+    )
+    assert confirmed is not None
+    emit_edit("source without review can back a gap", lang, confirmed,
+              [dict(gap, source_refs=["sha256:" + "b" * 64])], texts=texts,
+              sources={"sha256:" + "b" * 64: {"verified": True}})
+    emit_edit("questions gap without refs and relink", lang, confirmed,
+              [dict(gap, handled_by="oah-questions", source_refs=[]), add_link], texts=texts, reviews=verified)
+    emit_edit("unknown source", lang, confirmed, [gap], texts=texts, code=BAD)
+    emit_edit("source required for official docs", lang, confirmed, [dict(gap, source_refs=[])],
+              texts=texts, code=BAD)
+    emit_edit("gap check does not own need", lang, confirmed, [dict(gap, check="users")], texts=texts, code=BAD)
+    emit_edit("stale gap decision", lang, confirmed, [dict(gap, decision_ref=dict(answer, sha256=HASH))],
+              texts=texts, reviews=verified, code=BAD)
+    emit_edit("late op rolls back", lang, record, [tech, add_link, unlink, unlink], texts=texts,
+              reviews=verified, code=BAD)
+    emit_edit("old answer digest", lang, record, [tech, dict(set_answer, answer_refs=[dict(answer, sha256=HASH)])],
+              texts=texts, code=BAD)
+    duplicate = dict(texts, **{"design-main": texts["design-main"] * 2})
+    emit_edit("duplicate region", lang, record, [set_answer], texts=duplicate, code=BAD)
+    emit_edit("missing answer during confirmation", lang, confirmed, [edit_confirm("purpose")],
+              texts={"materials": texts["materials"]}, code=BAD)
+    changed = dict(texts, **{"design-main": texts["design-main"] + "New text\n"})
+    emit_edit("confirmation refreshes authored hashes", lang, confirmed, [edit_confirm("purpose"), clear],
+              texts=changed, reviews=verified)
+    conditional = dict(reviewed_need, condition="tech:runtime=rust")
+    conditional["id"] = coverage.need_id(conditional)
+    legacy_link = dict(add_link, need=conditional, link=dict(
+        link, need_id=conditional["id"], condition=conditional["condition"], required=1.0,
+    ))
+    emit_edit("numeric link required affects the confirmation basis", lang, confirmed,
+              [legacy_link, edit_confirm("behavior")], texts=texts, reviews=verified)
+    emit_edit("confirmation needs known upstream inputs", lang, confirmed,
+              [edit_confirm("behavior")], texts={"materials": texts["materials"]}, code=BAD)
+    emit_edit("confirmation needs explicit yes", lang, record, [edit_confirm("purpose", 1)], texts=texts, code=BAD)
+    emit_edit("cannot confirm open checks", lang, record, [edit_confirm("purpose")], texts=texts, code=BAD)
+    emit_edit("cannot confirm a deferral", lang, record, [defer, edit_confirm("purpose")], texts=texts, code=BAD)
+    emit_edit("cannot confirm inapplicable stage", lang, record,
+              [edit_op("set-applicability", "access", value="not-applicable", reason="Local"),
+               edit_confirm("access")], texts=texts, code=BAD)
+
+    change = edit_check("purpose", "users", reason="Different scope")
+    emit_edit("change adds downstream rechecks and skips same edit confirmation", lang, confirmed,
+              [change, edit_confirm("purpose")], texts=texts, reviews=verified)
+    capped = copy.deepcopy(confirmed)
+    capped["stages"][1]["recheck"] = [dict(because=f"History {i}", **{"from": None, "to": "z"}, noted_at=AT)
+                                    for i in range(64)]
+    emit_edit("rechecks keep the last 64", lang, capped, [change], texts=texts, reviews=verified)
+    reapplied = emit_edit("initial recheck", lang, confirmed, [change], texts=texts, reviews=verified)
+    assert reapplied is not None
+    duplicate_recheck = copy.deepcopy(confirmed)
+    duplicate_recheck["stages"][1]["recheck"] = reapplied["stages"][1]["recheck"]
+    emit_edit("duplicate recheck cause and destination", lang, duplicate_recheck, [change],
+              texts=texts, reviews=verified)
+
+    wide_number = 99_999_999_999_999_999_999
+    wide = dict(EDIT_REF, revision=wide_number)
+    wide_record = emit_edit("wide confirmation revision", lang, record, [*purpose, set_answer, edit_confirm("purpose")],
+                            texts=texts, ref=wide)
+    emit_edit("edit preserves a previously stored wide revision", lang, wide_record, [tech], texts=texts)
+    huge_number = int("1" + "7" * 350)
+    huge = dict(EDIT_REF, revision=huge_number)
+    emit_edit("pure edits preserve very wide revisions", lang, record, [*purpose, set_answer, edit_confirm("purpose")],
+              texts=texts, ref=huge)
+    emit_edit("distinct wide revisions are stale", lang, record, [], texts=texts, ref=huge,
+              built_from=dict(huge, revision=huge_number + 1), code=model.CONTEXT_STALE_CODE)
+
+    final_checks = [edit_check("confirm", check) for check in stages.all_checks("confirm")]
+    emit_edit("final confirmation waits on other stages", lang, confirmed, [*final_checks, edit_confirm("confirm")],
+              texts=texts, reviews=verified, code=BAD)
+    other_stages = [
+        edit_op("set-applicability", stage, value="not-applicable", reason="Local") if stage in ("payment", "access", "server")
+        else edit_op("defer-stage", stage, deferral=dict(reason="Can wait", resolve_by="before-release", impact="minor"))
+        for stage in ("data", "access", "server", "payment", "quality", "materials")
+    ]
+    emit_edit("final confirmation accepts minor deferrals", lang, confirmed,
+              [*other_stages, *final_checks, edit_confirm("confirm")], texts=texts, reviews=verified)
+
+    emit_edit("link needs a review", lang, record, [add_link], texts=texts, code=BAD)
+    emit_edit("link pin must match", lang, record, [add_link], texts=texts,
+              reviews={HASH: reviewed(link, commit="cd" * 20)}, code=BAD)
+    emit_edit("link license must match", lang, record, [add_link], texts=texts,
+              reviews={HASH: reviewed(link, eligibility="excluded")}, code=BAD)
+    ineligible = reviewed(link, eligibility="excluded")
+    emit_edit("link license must be eligible", lang, record, [dict(add_link, link=dict(
+              link, license=dict(expression="MIT", eligibility="excluded")))], texts=texts,
+              reviews={HASH: ineligible}, code=BAD)
+    compatibility = review["compatibility"]
+    frontmatter = review["frontmatter"]
+    assert isinstance(compatibility, dict) and isinstance(frontmatter, dict)
+    emit_edit("link host unavailable", lang, record, [add_link], texts=texts,
+              reviews={HASH: review | {"compatibility": compatibility | {"hosts": []}}}, code=BAD)
+    emit_edit("link model invocation unavailable", lang, record, [add_link], texts=texts,
+              reviews={HASH: review | {"frontmatter": frontmatter | {"model_invocable": False}}}, code=BAD)
+
+    def scoped_link(i, scope, stage="purpose"):
+        item = dict(reviewed_need, design_stage=stage, check=None, scope=[f"{i}/{entry}" for entry in scope])
+        item["id"] = coverage.need_id(item)
+        return dict(add_link, stage=stage, need=item, link=dict(link, need_id=item["id"]))
+
+    emit_edit("global need limit", lang, record,
+              [scoped_link(i, ["scope"], "purpose" if i < 64 else "behavior") for i in range(65)],
+              texts=texts, reviews=verified, code=BAD)
+    emit_edit("rendered UTF-8 byte limit", lang, record, [scoped_link(i, ["가" * 500] * 4) for i in range(23)],
+              texts=texts, reviews=verified, code=BAD)
+
+
 for lang in ("en", "ko"):
     cases(lang)
     evaluation_cases(lang)
+    edit_cases(lang)
 emit("invalid language", "ja", "empty", None, BAD)

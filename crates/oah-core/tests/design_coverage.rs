@@ -70,6 +70,45 @@ fn malformed_members_are_refused_without_panicking() {
     );
 }
 
+#[test]
+fn edit_rolls_back_after_a_valid_operation() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let reference = coverage::CoverageEditRef {
+        project: "synthetic",
+        design: "demo",
+        revision: &1u32.into(),
+        digest: &digest,
+    };
+    let record = coverage::empty("en").unwrap();
+    let mut envelope = json!({
+        "version": 1, "expected": {"project": "synthetic", "design": "demo", "revision": 1, "digest": digest},
+        "ops": [
+            {"op": "set-tech", "label": "ui", "value": "cli", "decision": null, "note": null},
+            {"op": "set-applicability", "stage": "purpose", "value": "not-applicable", "reason": "Local"},
+        ],
+    });
+    let apply = |edit: &Value| {
+        coverage::apply(
+            &record,
+            edit,
+            &BTreeMap::new(),
+            &reference,
+            &coverage::Evidence::default(),
+            "2026-01-02T03:04:05.123456Z".parse().unwrap(),
+        )
+    };
+    assert!(coverage::check_envelope(&envelope).is_ok());
+    assert_eq!(apply(&envelope).unwrap_err().code(), coverage::INVALID_CODE);
+    assert_eq!(record, coverage::empty("en").unwrap());
+    envelope["ops"].as_array_mut().unwrap().pop();
+    let edited = apply(&envelope).unwrap();
+    let value: Value = serde_json::from_str(&coverage::canonical_json(&edited)).unwrap();
+    assert_eq!(value["tech"]["ui"]["value"], "cli");
+    assert_eq!(coverage::summary(&envelope), "Coverage: set-tech ui");
+    envelope["ops"][0]["label"] = Value::Null;
+    assert_eq!(apply(&envelope).unwrap_err().code(), coverage::INVALID_CODE);
+}
+
 fn project(record: &coverage::CoverageRecord) -> Value {
     json!({"canonical": coverage::canonical_json(record), "render": coverage::render(record)})
 }
@@ -236,6 +275,64 @@ fn replay_evaluation(input: &Value, expected: &Value, name: &str) {
     }
 }
 
+fn replay_edit(input: &Value, expected: &Value, name: &str) {
+    let record = coverage::parse(input["record"].as_str().unwrap()).unwrap();
+    let texts = serde_json::from_value(input["texts"].clone()).unwrap();
+    let evidence = coverage::Evidence {
+        reviews: serde_json::from_value(input["reviews"].clone()).unwrap(),
+        sources: serde_json::from_value(input["sources"].clone()).unwrap(),
+    };
+    let reference = &input["ref"];
+    let revision = reference["revision"].as_str().unwrap().parse().unwrap();
+    let reference = coverage::CoverageEditRef {
+        project: reference["project"].as_str().unwrap(),
+        design: reference["design"].as_str().unwrap(),
+        revision: &revision,
+        digest: reference["digest"].as_str().unwrap(),
+    };
+    let now = input["at"].as_str().unwrap().parse().unwrap();
+    let wire = input["envelope"].as_str().unwrap();
+    let project_result =
+        |result: Result<coverage::CoverageRecord, coverage::CoverageError>| match result {
+            Ok(record) => {
+                let rendered = coverage::render(&record);
+                let parsed = coverage::parse(&rendered);
+                if let Some(code) = expected["read_error"].as_str() {
+                    assert_eq!(parsed.unwrap_err().code(), code, "{name}: read limit");
+                } else {
+                    assert_eq!(parsed.unwrap(), record, "{name}: round trip");
+                }
+                project(&record)
+            }
+            Err(error) if expected["result"].get("error").is_some() => {
+                json!({"code": error.code(), "error": error.to_string()})
+            }
+            Err(error) => json!({"code": error.code()}),
+        };
+    let edit = coverage::CoverageEditV1::parse(wire);
+    assert_eq!(
+        edit.is_ok(),
+        expected.get("summary").is_some(),
+        "{name}: shape"
+    );
+    let actual = edit.and_then(|edit| {
+        assert_eq!(edit.summary(), expected["summary"], "{name}: summary");
+        edit.apply(&record, &texts, &reference, &evidence, now)
+    });
+    assert_eq!(project_result(actual), expected["result"], "{name}: wire");
+    if input["wide"] != true {
+        let value = serde_json::from_str::<Value>(wire).unwrap();
+        assert_eq!(
+            coverage::check_envelope(&value).is_ok(),
+            expected.get("summary").is_some(),
+            "{name}: value shape",
+        );
+        let actual = coverage::apply(&record, &value, &texts, &reference, &evidence, now);
+        assert_eq!(project_result(actual), expected["result"], "{name}: value");
+    }
+    assert_eq!(coverage::render(&record), input["record"], "{name}: atomic");
+}
+
 #[test]
 #[ignore = "requires CPython 3.14 and the pinned v1.7.14 Git object"]
 fn replay_coverage_against_pinned_python() {
@@ -259,6 +356,7 @@ fn replay_coverage_against_pinned_python() {
     );
     let mut count = 0;
     let mut evaluations = 0;
+    let mut edits = 0;
     for line in std::str::from_utf8(&output.stdout).unwrap().lines() {
         let case: Value = serde_json::from_str(line).unwrap();
         let input = &case["input"];
@@ -268,6 +366,12 @@ fn replay_coverage_against_pinned_python() {
             let name = format!("{lang}/{}", case["name"].as_str().unwrap());
             replay_evaluation(input, &case["expected"], &name);
             evaluations += 1;
+            continue;
+        }
+        if operation == "edit" {
+            let name = format!("{lang}/{}", case["name"].as_str().unwrap());
+            replay_edit(input, &case["expected"], &name);
+            edits += 1;
             continue;
         }
         let actual = match operation {
@@ -294,7 +398,8 @@ fn replay_coverage_against_pinned_python() {
     }
     assert!(count >= 100, "only {count} oracle cases");
     assert!(evaluations >= 40, "only {evaluations} evaluation cases");
+    assert!(edits >= 90, "only {edits} edit cases");
     println!(
-        "compared {count} record cases and {evaluations} evaluation cases with the pinned Python oracle"
+        "compared {count} record cases, {evaluations} evaluation cases, and {edits} edit cases with the pinned Python oracle"
     );
 }
