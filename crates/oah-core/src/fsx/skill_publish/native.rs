@@ -10,6 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, PublishError>;
 
+mod observed;
+pub(crate) use observed::FileRevision;
+pub(super) use observed::{remove_observed, write_observed};
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum FileAccess {
     Read,
@@ -671,7 +675,7 @@ impl BoundFolder {
         if dir.contains(name)? {
             return Err(PublishError::Occupied);
         }
-        let (staged, file) = stage(dir, name, data, None)?;
+        let (staged, file) = stage(dir, name, data, None, false)?;
         if let Err(err) = os::install_file(dir, &staged, &file, name) {
             let _ = os::remove_file(dir, &staged, &file);
             return Err(err);
@@ -766,32 +770,58 @@ fn replace_bound_file(
     data: &[u8],
     preserve_permissions: bool,
 ) -> Result<()> {
+    commit_file::<PublishError>(
+        dir,
+        name,
+        FileWrite {
+            before: Some(before),
+            data,
+            private: preserve_permissions,
+        },
+        |_| Ok(()),
+    )
+    .map(drop)
+    .map_err(|error| match error {
+        PublishError::AtDestination { cause, .. } => *cause,
+        other => other,
+    })
+}
+
+struct FileWrite<'a> {
+    before: Option<BoundFile>,
+    data: &'a [u8],
+    private: bool,
+}
+
+fn commit_file<E: From<PublishError>>(
+    dir: &Dir,
+    name: &str,
+    mut write: FileWrite<'_>,
+    check: impl FnOnce(&File) -> std::result::Result<(), E>,
+) -> std::result::Result<ObjectId, E> {
     dir.check()?;
-    let BoundFile {
-        file: mut old,
-        bytes: expected,
-    } = before;
-    let (staged, new) = stage(dir, name, data, preserve_permissions.then_some(&old))?;
-    let aside = match os::exchange_file(dir, &staged, &new, name, &old) {
-        Ok(aside) => aside,
-        Err(err) => {
-            let _ = os::remove_file(dir, &staged, &new);
-            return Err(err);
-        }
+    let permissions = write.before.as_ref().filter(|_| write.private);
+    let (staged, new) = stage(
+        dir,
+        name,
+        write.data,
+        permissions.map(|old| &old.file),
+        write.private,
+    )?;
+    if let Err(err) = dir.check().map_err(E::from).and_then(|()| check(&new)) {
+        let _ = os::remove_file(dir, &staged, &new);
+        return Err(err);
+    }
+    let installed = match &mut write.before {
+        Some(old) => exchange_staged(dir, name, (&staged, &new), old),
+        None => os::install_file(dir, &staged, &new, name),
     };
-    if aside {
-        // The replaced file now sits under the staged name. Without a deny-write open (macOS) an edit in
-        // place could have landed just before the exchange, so its bytes are compared once more.
-        if !read_file(&mut old, Some(expected.len())).is_ok_and(|bytes| bytes == expected) {
-            os::revert_file(dir, &staged, &new, name, &old)?;
+    if let Err(err) = installed {
+        // On NTFS removal follows the handle. A rename with an uncertain outcome may have published it.
+        if !matches!(err, PublishError::MovedUnverified { .. }) {
             let _ = os::remove_file(dir, &staged, &new);
-            return Err(PublishError::Changed);
         }
-        if os::remove_file(dir, &staged, &old).is_err() {
-            return Err(PublishError::MovedUnverified {
-                path: dir.path().join(staged),
-            });
-        }
+        return Err(err.into());
     }
     // The identity is read from the open handle after the exchange, never before it: NTFS gives a file
     // renamed onto a name the creation time of the file that had the name (tunnelling), so an identity read
@@ -800,9 +830,32 @@ fn replace_bound_file(
         path: dir.path().join(name),
     })?;
     // On Windows a reader cannot open the name while this handle, which may delete, is open.
-    drop((new, old));
-    dir.sync()?;
-    verify(dir, name, &id, data)
+    drop((new, write.before));
+    dir.sync().map_err(|cause| PublishError::AtDestination {
+        path: dir.path().join(name),
+        cause: Box::new(cause),
+    })?;
+    verify(dir, name, &id, write.data)?;
+    Ok(id)
+}
+
+fn exchange_staged(
+    dir: &Dir,
+    name: &str,
+    (staged, new): (&str, &File),
+    old: &mut BoundFile,
+) -> Result<()> {
+    if os::exchange_file(dir, staged, new, name, &old.file)? {
+        // On APFS the displaced file is still available to catch a last-moment in-place edit.
+        if !read_file(&mut old.file, Some(old.bytes.len())).is_ok_and(|bytes| bytes == old.bytes) {
+            os::revert_file(dir, staged, new, name, &old.file)?;
+            return Err(PublishError::Changed);
+        }
+        os::remove_file(dir, staged, &old.file).map_err(|_| PublishError::MovedUnverified {
+            path: dir.path().join(staged),
+        })?;
+    }
+    Ok(())
 }
 
 /// Creates a uniquely named sibling of `name` holding `data`, flushed to disk.
@@ -811,6 +864,7 @@ fn stage(
     name: &str,
     data: &[u8],
     permissions_from: Option<&File>,
+    private: bool,
 ) -> Result<(String, File)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     for _ in 0..16 {
@@ -822,13 +876,21 @@ fn stage(
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
         );
-        let mut file = match os::stage(dir, &staged, permissions_from.is_some()) {
+        let mut file = match os::stage(dir, &staged, private) {
             Ok(file) => file,
             Err(PublishError::Occupied) => continue,
             Err(err) => return Err(err),
         };
-        let written = permissions_from
-            .map_or(Ok(()), |old| os::copy_permissions(old, &file))
+        let permissions = match permissions_from {
+            Some(old) => os::copy_permissions(old, &file),
+            #[cfg(target_os = "macos")]
+            None if private => {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            }
+            None => Ok(()),
+        };
+        let written = permissions
             .and_then(|()| file.write_all(data).and_then(|()| file.sync_all()))
             .map_err(PublishError::from)
             .and_then(|()| match os::identity(&file)?.volume == dir.id().volume {

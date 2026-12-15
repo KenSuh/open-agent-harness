@@ -146,6 +146,13 @@ pub(super) fn check_root(root: &File, policy: StatePolicy) -> Result<()> {
     no_acl(root, &stat)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn check_private_record(file: &File) -> Result<()> {
+    let stat = fs::fstat(file).map_err(native_error)?;
+    validate(&stat, FileType::RegularFile, StatePolicy::Private)?;
+    no_acl(file, &stat)
+}
+
 fn validate(stat: &Stat, kind: FileType, policy: StatePolicy) -> Result<()> {
     let mode = Mode::from_raw_mode(stat.st_mode);
     let compatible = match kind {
