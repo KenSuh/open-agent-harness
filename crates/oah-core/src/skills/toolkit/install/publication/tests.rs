@@ -23,7 +23,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let base = root.path().canonicalize().unwrap();
+        let base = root.path();
+        #[cfg(unix)]
+        let base = base.canonicalize().unwrap();
         let home = base.join("home");
         let repo = base.join("project");
         let upstream = base.join("upstream");
@@ -111,7 +113,7 @@ impl Fixture {
                 source_dirs: &[],
                 target: InstallTarget::Both,
                 level: InstallLevel::Project,
-                project_root: &self.repo,
+                project_root: &self.project.root,
                 home: &self.home,
             })
             .unwrap();
