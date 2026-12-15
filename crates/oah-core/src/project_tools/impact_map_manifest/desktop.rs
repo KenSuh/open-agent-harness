@@ -1,0 +1,359 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, de::IgnoredAny};
+use serde_json::Value;
+
+use super::super::graph::{EDGE_LIMIT, GraphData, GraphEdge, GraphNode, GraphState, NODE_LIMIT};
+use super::super::runner::{
+    GraphState as AttachmentState, GraphSummary, ImpactAction, ImpactReply, MapState, MapSummary,
+    Performed,
+};
+use super::{Ctx, Decision, Error, Generator, Located, compare_with, locate, store};
+use crate::fsx::skill_publish::{Content, Folder};
+use crate::intent::python_printable;
+
+const GENERATOR: Generator = Generator::Oah1_7_14;
+const DATA_LIMIT: usize = 4 << 20;
+const TEXT_LIMIT: usize = 512;
+
+pub(crate) fn status(ctx: &Ctx<'_>, project_id: &str) -> Result<ImpactReply, Error> {
+    let empty = |state| ImpactReply {
+        action: ImpactAction::Status,
+        state,
+        performed: Performed::None,
+        changed: 0,
+        head: None,
+        branch: None,
+        map: None,
+        graph: None,
+        refusal: None,
+    };
+    match compare_with(
+        ctx,
+        project_id,
+        GENERATOR,
+        |compared, judgment, root, name, _| {
+            let state = match compared.decision {
+                Decision::Fresh => MapState::Fresh,
+                _ if judgment.has_stored() => MapState::Stale,
+                _ => MapState::Missing,
+            };
+            let head = compared.current.manifest.head;
+            let graph = graph_attachment(root, name, &head);
+            let map = judgment.status_summary().map(|summary| MapSummary {
+                commit: summary.commit.to_owned(),
+                updated_at: summary.updated_at.map(str::to_owned),
+                files: summary.files.map(|count| count as u64),
+                dirty: summary.dirty as u64,
+                untracked: summary.untracked as u64,
+                includes_uncommitted: summary.includes_uncommitted,
+                excluded_total: summary.excluded_total as u64,
+                sql_unparsed: summary.sql_unparsed as u64,
+            });
+            ImpactReply {
+                head: Some(head),
+                map,
+                graph: Some(graph),
+                ..empty(state)
+            }
+        },
+    ) {
+        Err(Error::NoCommit) => Ok(empty(MapState::NoCommit)),
+        result => result,
+    }
+}
+
+fn graph_attachment(root: &Folder, name: &str, head: &str) -> GraphSummary {
+    let empty = |state| GraphSummary {
+        state,
+        nodes: 0,
+        edges: 0,
+    };
+    if !relative(name) {
+        return empty(AttachmentState::Unproven);
+    }
+    let normalized = name
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>();
+    let path = normalized.join("/");
+    match locate(root, &path) {
+        Ok(Located::Absent | Located::Blocked) => empty(AttachmentState::Absent),
+        Ok(Located::File(dir, file)) => {
+            let Ok(Content::Bytes(bytes)) = dir.read_working_file(file, store::MAP_LIMIT as u64)
+            else {
+                return empty(AttachmentState::Unproven);
+            };
+            graph_summary(&bytes, head).unwrap_or_else(|| empty(AttachmentState::Unproven))
+        }
+        _ => empty(AttachmentState::Unproven),
+    }
+}
+
+fn graph_summary(bytes: &[u8], head: &str) -> Option<GraphSummary> {
+    let graph: Value = serde_json::from_slice(bytes).ok()?;
+    let nodes = graph.get("nodes")?.as_array()?;
+    let edges = graph
+        .get("links")
+        .or_else(|| graph.get("edges"))?
+        .as_array()?;
+    let mut declared = BTreeSet::new();
+    let mut files = 0;
+    for node in nodes {
+        if !declared.insert(node["id"].as_str()?) {
+            return None;
+        }
+        let mut file = None;
+        for key in ["source_file", "file", "path"] {
+            if let Some(value) = node.get(key) {
+                let value = value.as_str()?;
+                if file.is_none() && (!value.is_empty() || key == "path") {
+                    file = Some(value);
+                }
+            }
+        }
+        if file.is_some_and(|path| relative(&path.replace('\\', "/"))) {
+            files += 1;
+        }
+    }
+    if edges.iter().any(|edge| {
+        ["source", "target"]
+            .iter()
+            .any(|key| !edge[*key].as_str().is_some_and(|id| declared.contains(id)))
+    }) {
+        return None;
+    }
+    let recorded = [&graph["commit"], &graph["graph"]["commit"]]
+        .into_iter()
+        .find(|value| match value {
+            Value::Null => false,
+            Value::Bool(value) => *value,
+            Value::Number(value) => value.as_f64() != Some(0.0),
+            Value::String(value) => !value.is_empty(),
+            Value::Object(value) => !value.is_empty(),
+            Value::Array(value) => !value.is_empty(),
+        })
+        .unwrap_or(&graph["built_at_commit"]);
+    let state = match recorded.as_str() {
+        Some(commit)
+            if matches!(commit.len(), 40 | 64)
+                && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            if commit.eq_ignore_ascii_case(head) {
+                AttachmentState::Available
+            } else {
+                AttachmentState::Stale
+            }
+        }
+        _ => AttachmentState::Unproven,
+    };
+    Some(GraphSummary {
+        state,
+        nodes: files,
+        edges: edges.len() as u64,
+    })
+}
+
+fn relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\0', '\\'])
+        && !path.starts_with('/')
+        && !matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+        && !path.split('/').any(|part| part == "..")
+}
+
+pub(crate) fn database_graph(ctx: &Ctx<'_>, project_id: &str) -> Result<GraphData, Error> {
+    let missing = || GraphData::unavailable(GraphState::Missing);
+    match compare_with(
+        ctx,
+        project_id,
+        GENERATOR,
+        |compared, judgment, _, _, oversized| {
+            if oversized {
+                return GraphData {
+                    truncated: true,
+                    ..GraphData::unavailable(GraphState::Stale)
+                };
+            }
+            judgment
+                .output()
+                .and_then(|stored| {
+                    let db = &stored["data"]["db"];
+                    let db = if db.is_null() {
+                        None
+                    } else {
+                        Some(Database::deserialize(db).ok()?)
+                    };
+                    Some(database_data(db, compared.decision != Decision::Fresh))
+                })
+                .unwrap_or_else(missing)
+        },
+    ) {
+        Err(Error::NoCommit) => Ok(missing()),
+        result => result,
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Database<'a> {
+    #[serde(borrow)]
+    entities: BTreeMap<&'a str, Entity<'a>>,
+    #[serde(borrow)]
+    links: Vec<DatabaseLink<'a>>,
+    #[serde(borrow)]
+    unparsed: Vec<Region<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Entity<'a> {
+    name: &'a str,
+    kind: &'a str,
+    #[serde(borrow)]
+    events: Vec<(&'a str, IgnoredAny, &'a str)>,
+}
+
+#[derive(Deserialize)]
+struct DatabaseLink<'a>(&'a str, &'a str, &'a str, &'a str, Value);
+
+#[derive(Deserialize)]
+struct Region<'a> {
+    file: &'a str,
+}
+
+fn database_data(db: Option<Database<'_>>, stale: bool) -> GraphData {
+    let Database {
+        entities,
+        links,
+        unparsed,
+    } = db.unwrap_or_default();
+    let ids: BTreeSet<_> = entities
+        .keys()
+        .copied()
+        .chain(links.iter().flat_map(|link| [link.0, link.1]))
+        .collect();
+    let sorted = |tables| {
+        ids.iter()
+            .copied()
+            .filter(move |id| id.starts_with("db_table:") == tables)
+    };
+    let mut budget = DATA_LIMIT;
+    let mut nodes = Vec::new();
+    for id in sorted(true).chain(sorted(false)) {
+        if nodes.len() == NODE_LIMIT {
+            break;
+        }
+        if !printable(id) {
+            continue;
+        }
+        let Some((_, suffix)) = id.split_once(':') else {
+            continue;
+        };
+        let entity = entities.get(id);
+        let (kind, name) = entity.map_or(("reference", suffix), |row| (row.kind, row.name));
+        if !printable(kind) || !printable(name) {
+            continue;
+        }
+        let mut group = kind;
+        let mut path = None;
+        if let Some(entity) = entity
+            && let Some(last) = entity.events.last()
+        {
+            let removed = last.2 == "drop" || last.2.starts_with("rename-to:");
+            let source = if removed {
+                group = "removed";
+                last
+            } else {
+                entity
+                    .events
+                    .iter()
+                    .find(|event| event.2 == "create")
+                    .unwrap_or(&entity.events[0])
+            };
+            path = evidence_path(source.0);
+        }
+        let row = GraphNode {
+            id: id.into(),
+            label: name.into(),
+            kind: kind.into(),
+            group: group.into(),
+            path,
+        };
+        if !append(&mut nodes, row, &mut budget) {
+            break;
+        }
+    }
+    let visible: BTreeSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let mut edges = Vec::new();
+    for &DatabaseLink(source, target, relation, path, ref line) in &links {
+        if edges.len() == EDGE_LIMIT {
+            break;
+        }
+        if !visible.contains(source) || !visible.contains(target) || !printable(relation) {
+            continue;
+        }
+        let path = evidence_path(path);
+        let line = path
+            .as_ref()
+            .and_then(|_| line.as_u64())
+            .filter(|line| *line != 0 && *line <= u64::from(u32::MAX))
+            .map(|line| line as usize);
+        let row = GraphEdge {
+            source: source.into(),
+            target: target.into(),
+            relation: relation.into(),
+            path,
+            line,
+        };
+        if !append(&mut edges, row, &mut budget) {
+            break;
+        }
+    }
+    let state = if stale {
+        GraphState::Stale
+    } else if nodes.is_empty() {
+        GraphState::Empty
+    } else {
+        GraphState::Ready
+    };
+    GraphData {
+        state,
+        truncated: nodes.len() < ids.len() || edges.len() < links.len(),
+        nodes,
+        edges,
+        total_nodes: Some(ids.len()),
+        total_edges: Some(links.len()),
+        unparsed_files: Some(
+            unparsed
+                .iter()
+                .map(|region| region.file)
+                .collect::<BTreeSet<_>>()
+                .len(),
+        ),
+        unresolved_links: None,
+    }
+}
+
+fn printable(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().take(TEXT_LIMIT + 1).count() <= TEXT_LIMIT
+        && text.chars().all(python_printable)
+}
+
+fn evidence_path(path: &str) -> Option<String> {
+    (printable(path) && relative(path) && !path.contains(':')).then(|| path.to_owned())
+}
+
+fn append<T: serde::Serialize>(rows: &mut Vec<T>, row: T, budget: &mut usize) -> bool {
+    let json =
+        serde_json::to_string(&row).expect("graph rows are JSON objects of strings and integers");
+    let ascii_json_length = json
+        .encode_utf16()
+        .map(|unit| if unit < 0x7f { 1 } else { 6 })
+        .sum::<usize>();
+    let Some(remaining) = budget.checked_sub(ascii_json_length + 1) else {
+        return false;
+    };
+    *budget = remaining;
+    rows.push(row);
+    true
+}

@@ -21,6 +21,7 @@ const MAP_KEYS: &[&str] = &[
 
 pub(super) struct Settings {
     pub(super) ledger_globs: Vec<String>,
+    pub(super) graph_file: String,
     pub(super) timeout: Duration,
     pub(super) tool: String,
 }
@@ -154,6 +155,7 @@ pub(super) fn read(bytes: Vec<u8>, generator: Generator) -> Result<Settings, Err
     };
     Ok(Settings {
         ledger_globs,
+        graph_file: get("graph_file")?.as_str().ok_or(Error::Config)?.to_owned(),
         timeout,
         tool: sha256_hex(canonical(&identity).as_bytes()),
     })

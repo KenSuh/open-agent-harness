@@ -6,9 +6,11 @@ use crate::dto::{
     ImpactMapSummaryDto, ImpactQueryDto, ImpactQueryReq, WorkflowProjectReq,
 };
 use crate::paths::ProjectKind;
+#[cfg(any(target_os = "macos", windows))]
+use crate::project_tools::impact_map_manifest::{self as manifest, desktop};
 use crate::project_tools::runner::{
-    GraphState, ImpactAction, ImpactRequest, MapState, Performed, ProjectTools, QUERY_TARGET_MAX,
-    QueryRequest,
+    GraphState, ImpactAction, ImpactReply, ImpactRequest, MapState, Performed, ProjectTools,
+    QUERY_TARGET_MAX, QueryRequest,
 };
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
@@ -44,10 +46,10 @@ pub fn impact_map_key(
 pub fn run_impact_map(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactMapRunReq>,
-    runner: PathBuf,
+    runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactMapRunDto, Error> {
     ctx.cancel.check()?;
-    let (root, pin) = {
+    let (root, pin, _selection) = {
         let selected = lock(&ctx.session.project);
         let held = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
         if held.opened.id != req.project_id {
@@ -64,14 +66,59 @@ pub fn run_impact_map(
                 graph_summary: None,
             });
         }
-        (held.opened.project.root.clone(), held.skill_root.clone()?)
+        (
+            held.opened.project.root.clone(),
+            held.skill_root.clone()?,
+            held.stamp.selection,
+        )
     };
     pin.verify_selection()?;
+    #[cfg(any(target_os = "macos", windows))]
+    if req.input.action == ImpactMapAction::Status {
+        use crate::error::Coded;
+        use crate::tasks::Progress;
+
+        let progress = |done| {
+            ctx.progress.progress(Progress {
+                phase: "impact-status",
+                done,
+                total: Some(2),
+            })
+        };
+        let check = || -> Result<(), Error> {
+            ctx.cancel.check()?;
+            if !ctx.session.holds_selection(_selection, &req.project_id) {
+                return Err(WorkflowError::ProjectChanged.into());
+            }
+            pin.verify_selection()?;
+            Ok(())
+        };
+        progress(0);
+        check()?;
+        progress(1);
+        check()?;
+        let result = match desktop::status(ctx, &req.project_id) {
+            Ok(reply) => run_dto(&req, reply),
+            Err(error) if selection_or_cancelled(&error) => return Err(read_error(error)),
+            Err(error) => ImpactMapRunDto {
+                project_id: req.project_id.clone(),
+                action: req.input.action,
+                changed: false,
+                graph: None,
+                refusal: Some(error.code().into()),
+                map: None,
+                graph_summary: None,
+            },
+        };
+        progress(2);
+        check()?;
+        return Ok(result);
+    }
     let action = match req.input.action {
         ImpactMapAction::Status => ImpactAction::Status,
         ImpactMapAction::Refresh => ImpactAction::Refresh,
     };
-    let runner = ProjectTools::new(runner);
+    let runner = ProjectTools::new(runner());
     let result = runner.impact(
         ctx,
         &ImpactRequest {
@@ -80,8 +127,12 @@ pub fn run_impact_map(
             git: None,
         },
     )?;
-    Ok(ImpactMapRunDto {
-        project_id: req.project_id,
+    Ok(run_dto(&req, result))
+}
+
+fn run_dto(req: &WorkflowProjectReq<ImpactMapRunReq>, result: ImpactReply) -> ImpactMapRunDto {
+    ImpactMapRunDto {
+        project_id: req.project_id.clone(),
         action: req.input.action,
         changed: matches!(result.performed, Performed::Built | Performed::Refreshed),
         graph: result.graph.map(|graph| match graph.state {
@@ -105,7 +156,7 @@ pub fn run_impact_map(
                 nodes: graph.nodes,
                 edges: graph.edges,
             }),
-    })
+    }
 }
 
 /// Whether core sends a query target to the tool: a `db_table:`, `db_routine:` or `db_grant:` entity, or a file
@@ -192,15 +243,51 @@ pub fn project_impact_query(
 pub fn project_database_graph(
     ctx: &Ctx<'_>,
     project: &GraphProject,
-    runner: PathBuf,
+    _runner: impl FnOnce() -> PathBuf,
 ) -> Result<GraphData, Error> {
+    ctx.cancel.check()?;
     let held = project.pin(ctx)?;
     if !project.is_git {
         return Ok(GraphData::unavailable(WindowGraphState::Missing));
     }
     let root = held.pin?;
     root.verify_selection()?;
-    let graph = ProjectTools::new(runner).database_graph(ctx, &held.root)?;
+    #[cfg(any(target_os = "macos", windows))]
+    let graph = desktop::database_graph(ctx, &held.project_id).map_err(read_error)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let graph = ProjectTools::new(_runner()).database_graph(ctx, &held.root)?;
     root.verify_selection()?;
+    if !ctx
+        .session
+        .holds_selection(held.selection, &held.project_id)
+    {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    ctx.cancel.check()?;
     Ok(graph)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn selection_or_cancelled(error: &manifest::Error) -> bool {
+    use crate::project_tools::impact_map_store::Error as Selection;
+    matches!(
+        error,
+        manifest::Error::Cancelled
+            | manifest::Error::Selection(Selection::NoProject | Selection::ProjectChanged)
+    )
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn read_error(error: manifest::Error) -> Error {
+    use crate::error::Coded;
+    use crate::project_tools::impact_map_store::Error as Selection;
+    use crate::project_tools::runner::{RunnerError, SidecarRefusal};
+    match error {
+        manifest::Error::Cancelled => crate::tasks::Cancelled.into(),
+        manifest::Error::Selection(Selection::NoProject) => WorkflowError::NoProject.into(),
+        manifest::Error::Selection(Selection::ProjectChanged) => {
+            WorkflowError::ProjectChanged.into()
+        }
+        _ => RunnerError::Refused(SidecarRefusal::native_impact(error.code())).into(),
+    }
 }

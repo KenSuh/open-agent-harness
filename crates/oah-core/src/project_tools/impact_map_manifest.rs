@@ -15,9 +15,10 @@ use crate::tasks::CancelToken;
 use super::canonical_json::sha256_hex;
 use super::impact_map_store::{self as store, Acquired, Observation, State, Worktree};
 pub use super::impact_map_validate::Decision;
-use super::impact_map_validate::{ExpectedManifest, ManifestKind, MapRead, validate};
+use super::impact_map_validate::{ExpectedManifest, Judgment, ManifestKind, MapRead, validate};
 use super::wiki_source_rules::lower_hex;
 
+pub(crate) mod desktop;
 mod git;
 mod ledger;
 mod settings;
@@ -139,15 +140,26 @@ pub struct Comparison {
 
 pub fn capture(ctx: &Ctx<'_>, project_id: &str, generator: Generator) -> Result<Current, Error> {
     let worktree = selected(ctx, project_id)?;
-    let (current, ()) = acquire(ctx, &worktree, generator, |_| Ok(()))?;
+    let (current, _, ()) = acquire(ctx, &worktree, generator, |_| Ok(()))?;
     Ok(current)
 }
 
 /// Judge the saved v2 map and current inputs under one held selection.
 pub fn compare(ctx: &Ctx<'_>, project_id: &str, generator: Generator) -> Result<Comparison, Error> {
+    compare_with(ctx, project_id, generator, |comparison, _, _, _, _| {
+        comparison
+    })
+}
+
+fn compare_with<T>(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    generator: Generator,
+    project: impl FnOnce(Comparison, Judgment, &Folder, &str, bool) -> T,
+) -> Result<T, Error> {
     let worktree = selected(ctx, project_id)?;
-    let (current, saved) = acquire(ctx, &worktree, generator, |state| {
-        state.read(&worktree.digest)
+    let (current, graph_file, (saved, oversized)) = acquire(ctx, &worktree, generator, |state| {
+        state.read_with_size(&worktree.digest)
     })?;
     let read = match &saved.observation {
         Observation::Missing => MapRead::Missing,
@@ -162,18 +174,24 @@ pub fn compare(ctx: &Ctx<'_>, project_id: &str, generator: Generator) -> Result<
         ManifestKind::Worktree,
     )
     .expect("current manifest has the v2 identity fields");
-    let decision = validate(read, expected, store::MAP_LIMIT)
-        .decision()
-        .clone();
+    let judgment = validate(read, expected, store::MAP_LIMIT);
+    let decision = judgment.decision().clone();
+    let result = project(
+        Comparison {
+            current,
+            saved,
+            decision,
+        },
+        judgment,
+        &worktree.folder,
+        &graph_file,
+        oversized,
+    );
     worktree.check()?;
     if ctx.cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    Ok(Comparison {
-        current,
-        saved,
-        decision,
-    })
+    Ok(result)
 }
 
 struct Gate<'a> {
@@ -212,7 +230,7 @@ fn acquire<T>(
     worktree: &Worktree<'_>,
     generator: Generator,
     acquire_saved: impl FnOnce(&State) -> Result<T, store::Error>,
-) -> Result<(Current, T), Error> {
+) -> Result<(Current, String, T), Error> {
     let deadline = Instant::now() + DEADLINE;
     let gate = Gate {
         worktree,
@@ -230,7 +248,7 @@ fn acquire<T>(
     if first != second {
         return Err(Error::ChangedDuringCapture);
     }
-    Ok((second.0, saved))
+    Ok((second.0, second.2, saved))
 }
 
 fn sample(
@@ -238,7 +256,7 @@ fn sample(
     git: &git::Git<'_>,
     state: Option<&Path>,
     generator: Generator,
-) -> Result<(Current, git::AdminStamp), Error> {
+) -> Result<(Current, git::AdminStamp, String), Error> {
     gate.check()?;
     let root = &gate.worktree.folder;
     let mut budget = Budget {
@@ -312,7 +330,11 @@ fn sample(
         config: config_digest,
         tool: settings.tool,
     };
-    Ok((Current { manifest, inputs }, observed.admin_stamp))
+    Ok((
+        Current { manifest, inputs },
+        observed.admin_stamp,
+        settings.graph_file,
+    ))
 }
 
 struct Budget<'a> {
