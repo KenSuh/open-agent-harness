@@ -161,6 +161,61 @@ fn document_errors_precede_comparison_and_a_late_transaction() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_status_io_reports_crt_permission_by_stage() {
+    use super::super::IoStage;
+    use crate::intent::io_description;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+
+    let path = Path::new(r"owner's café state\leases.json");
+    let diagnostic = |stage, code| {
+        let error = io::Error::from_raw_os_error(code as i32);
+        let mut snapshot = LeaseSnapshotError::at(path, SnapshotErrorKind::Io(error));
+        snapshot.io_stage = stage;
+        snapshot.status_diagnostic(None)
+    };
+    let message = |detail: &str| {
+        format!(
+            "OAH_STATE_IO: cannot access {}: {detail}. Check permissions and free disk space, then retry.",
+            path.display()
+        )
+    };
+    let permission = "[Errno 13] Permission denied";
+    let open = message(&format!(
+        r#"{permission}: "owner's café state\\leases.json""#
+    ));
+    for code in [
+        ERROR_ACCESS_DENIED,
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+    ] {
+        assert_eq!(diagnostic(IoStage::Open, code), open, "open {code}");
+        let error = io::Error::from_raw_os_error(code as i32);
+        assert_eq!(
+            diagnostic(IoStage::Metadata, code),
+            message(&io_description(&error, Some(path))),
+            "stat {code}"
+        );
+    }
+    for code in [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION] {
+        assert_eq!(
+            diagnostic(IoStage::Read, code),
+            message(permission),
+            "read {code}"
+        );
+    }
+    for code in [ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE] {
+        let error = io::Error::from_raw_os_error(code as i32);
+        assert_eq!(
+            diagnostic(IoStage::Read, code),
+            message(&io_description(&error, None))
+        );
+    }
+}
+
 #[test]
 fn comparison_errors_precede_a_late_transaction() {
     let legacy = std::str::from_utf8(MIXED)

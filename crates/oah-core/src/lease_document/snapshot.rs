@@ -115,11 +115,22 @@ impl LeaseSnapshotError {
 
 fn status_io_description(error: &io::Error, path: &Path, stage: IoStage) -> String {
     #[cfg(windows)]
-    if stage == IoStage::Open && retryable_permission(error) {
-        return format!(
-            "[Errno 13] Permission denied: {}",
-            python_repr(&path.to_string_lossy())
-        );
+    {
+        use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+
+        const CRT_PERMISSION_DENIED: &str = "[Errno 13] Permission denied";
+        match (stage, error.raw_os_error().map(|code| code as u32)) {
+            (IoStage::Open, _) if retryable_permission(error) => {
+                return format!(
+                    "{CRT_PERMISSION_DENIED}: {}",
+                    python_repr(&path.to_string_lossy())
+                );
+            }
+            (IoStage::Read, Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => {
+                return CRT_PERMISSION_DENIED.to_owned();
+            }
+            _ => {}
+        }
     }
 
     let filename =
