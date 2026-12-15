@@ -34,8 +34,7 @@ def replay(root, source_repo, native):
     index = repo / ".git" / "index"
     cases = 0
 
-    def compare(label, args, code=0, *, cwd=repo, changes_map=False, without_git=False,
-                known_syntax_gap=False):
+    def compare(label, args, code=0, *, cwd=repo, changes_map=False, without_git=False):
         nonlocal cases
         watched = [ref_state, native_state, index]
         before = [oracle.inventory(path) for path in watched]
@@ -45,13 +44,7 @@ def replay(root, source_repo, native):
             vars_native = dict(native_env, PATH=str(root / "no-git"))
         expected = oracle.run([*reference, *args], cwd, vars_ref)
         actual = oracle.run([native, *args], cwd, vars_native)
-        if known_syntax_gap and actual != expected:
-            translated = b"Invalid value (at line 2, column 17)"
-            fallback = os.linesep.join(('line 2, column 17: invalid string', """expected `"`, `'`""")).encode()
-            assert translated in expected[2], expected
-            assert actual == (code, expected[1], expected[2].replace(translated, fallback)), (expected, actual)
-        else:
-            assert actual == expected and actual[0] == code, (label, expected, actual)
+        assert actual == expected and actual[0] == code, (label, expected, actual)
         after = [oracle.inventory(path) for path in watched]
         assert after[-1] == before[-1], label
         if changes_map:
@@ -160,8 +153,8 @@ def replay(root, source_repo, native):
         config.write_bytes(contents)
         compare(f"invalid config: {label}", ["hook", "post-merge"], 69, cwd=app.parent)
     config.write_bytes(b"[impact]\nhistory_limit = @\n")
-    compare("shared TOML parser fallback wording for '@'", ["hook", "post-merge"], 69,
-            cwd=app.parent, known_syntax_gap=True)
+    compare("invalid TOML value token after equals", ["hook", "post-merge"], 69,
+            cwd=app.parent)
     config.write_bytes(config_bytes)
     assert not (repo / ".git" / "hooks").exists()
     print(f"{cases} byte-exact hook comparisons passed against v1.7.14 ({oracle.RELEASE})")

@@ -191,6 +191,8 @@ pub(super) fn invalid_toml(
         {
             "Unescaped '\\' in a string"
         }
+        Some("invalid string")
+            if rest.starts_with('@') && line.trim_end().ends_with('=') => "Invalid value",
         Some("invalid string") | None if end && line.ends_with('=') => "Invalid value",
         _ => return fallback(),
     };
