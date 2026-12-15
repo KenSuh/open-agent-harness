@@ -120,7 +120,7 @@ impl<'raw> LeaseStatusEntry<'_, 'raw> {
         Self::decode_intent(value).map(Some).ok_or(())
     }
 
-    fn decode_intent(value: &'raw str) -> Option<LeaseIntentBinding<'raw>> {
+    pub(super) fn decode_intent(value: &'raw str) -> Option<LeaseIntentBinding<'raw>> {
         let value = json::object(value).ok()?;
         let string = |name| String::from_utf8(value.string(name)?.into_owned()).ok();
         let acs = value.get("acs")?;

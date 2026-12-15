@@ -8,7 +8,9 @@ use std::path::Path;
 pub(super) struct History {
     pub origins: Vec<String>,
     pub problem: Option<String>,
-    epoch: Option<Value>,
+    pub(super) identity: Option<Value>,
+    pub(super) epoch: Option<Value>,
+    pub(super) ended: Option<(&'static str, Value)>,
     closing: Option<(Value, Value)>,
     pub(super) finished_inputs: Option<Value>,
     pub(super) current_record: Option<Value>,
@@ -54,8 +56,14 @@ impl History {
 
     fn set_record(&mut self, mut value: Value) -> Result<(), String> {
         record(&mut value)?;
-        self.record_digest = (!value.is_null()).then(|| canonical_digest(value.clone()));
-        self.current_record = (!value.is_null()).then_some(value);
+        if value.is_null() {
+            self.record_digest = None;
+            self.current_record = None;
+        } else {
+            self.identity = Some(value["task_identity"].clone());
+            self.record_digest = Some(canonical_digest(value.clone()));
+            self.current_record = Some(value);
+        }
         Ok(())
     }
 
@@ -83,12 +91,14 @@ impl History {
                 binding(&origin["packet_design"])?;
                 identity(&event["task_identity"])?;
                 self.note(format!("design_origin({status})"));
+                self.identity = Some(event["task_identity"].take());
                 return Ok(());
             }
             "lease_started" => {
                 self.epoch = Some(event["lease_id"].take());
                 self.closing = None;
                 self.finished_inputs = None;
+                self.ended = None;
                 self.set_record(if schema {
                     event["design"].take()
                 } else {
@@ -111,6 +121,9 @@ impl History {
             }
             "lease_finished" => {
                 self.finished_inputs = None;
+                if self.epoch.as_ref() == Some(&event["lease_id"]) {
+                    self.ended = Some(("finished", event["transaction_id"].clone()));
+                }
                 if schema {
                     self.set_record(event["design"].take())?;
                     self.closing = Some((event["lease_id"].take(), event["transaction_id"].take()));
@@ -123,6 +136,14 @@ impl History {
             "lease_released" | "lease_expired" => {
                 self.closing = None;
                 self.finished_inputs = None;
+                if self.epoch.as_ref() == Some(&event["lease_id"]) {
+                    let ending = if kind == "lease_released" {
+                        "released"
+                    } else {
+                        "expired"
+                    };
+                    self.ended = Some((ending, event["transaction_id"].clone()));
+                }
             }
             "design_carried" => {
                 if !schema {

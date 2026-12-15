@@ -9,7 +9,10 @@ use super::LeaseWriteError;
 use crate::intent::{python_repr, python_space};
 use crate::scope;
 
-pub(super) fn scope(root: &Path, raw: &[String]) -> Result<Vec<String>, LeaseWriteError> {
+pub(in crate::lease_document) fn scope(
+    root: &Path,
+    raw: &[String],
+) -> Result<Vec<String>, LeaseWriteError> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
@@ -52,7 +55,7 @@ pub(super) fn scope(root: &Path, raw: &[String]) -> Result<Vec<String>, LeaseWri
     Ok(entries)
 }
 
-pub(super) fn gates(
+pub(in crate::lease_document) fn gates(
     root: &Path,
     cwd: &Path,
     raw: &[String],
@@ -158,7 +161,7 @@ fn storage_error(error: io::Error) -> LeaseWriteError {
     LeaseWriteError::new("OAH_STATE_IO", error.to_string())
 }
 
-fn posix(path: &Path) -> Result<String, LeaseWriteError> {
+pub(in crate::lease_document) fn posix(path: &Path) -> Result<String, LeaseWriteError> {
     let entries = path
         .iter()
         .map(|part| {
@@ -174,12 +177,12 @@ fn posix(path: &Path) -> Result<String, LeaseWriteError> {
 }
 
 #[cfg(not(windows))]
-fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+pub(in crate::lease_document) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     path.strip_prefix(root).ok()
 }
 
 #[cfg(windows)]
-fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+pub(in crate::lease_document) fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     let mut parts = path.components();
     for part in root.components() {
         let candidate = parts.next()?;
@@ -193,7 +196,7 @@ fn relative_to<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     Some(parts.as_path())
 }
 
-fn lexical_path(path: &Path) -> PathBuf {
+pub(in crate::lease_document) fn lexical_path(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for part in path.components() {
         match part {
@@ -210,7 +213,7 @@ fn lexical_path(path: &Path) -> PathBuf {
     result
 }
 
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub(in crate::lease_document) fn resolve(path: &Path) -> io::Result<PathBuf> {
     #[cfg(windows)]
     let path = &std::path::absolute(path)?;
     walk(PathBuf::new(), path, 0)

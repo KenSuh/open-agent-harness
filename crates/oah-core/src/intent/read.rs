@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 mod head;
+pub(crate) use head::read_only_env;
 
 use super::{Intent, Problem, Status, binding::source_path, parse, read_source};
 use crate::dto::rfc3339_utc;

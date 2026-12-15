@@ -161,7 +161,7 @@ fn read_field<T: serde::de::DeserializeOwned>(
     })
 }
 
-fn without_lease(document: &LeaseDocumentV1<'_>, raw: &[u8], removed: usize) -> Vec<u8> {
+pub(super) fn without_lease(document: &LeaseDocumentV1<'_>, raw: &[u8], removed: usize) -> Vec<u8> {
     let mut state = b"{\n  \"leases\": [".to_vec();
     for (position, (_, record)) in document
         .records

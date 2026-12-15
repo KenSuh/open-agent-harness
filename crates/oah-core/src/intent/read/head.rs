@@ -9,7 +9,7 @@ use crate::proc;
 const METADATA_LIMIT: usize = 64 * 1024;
 const BLOB_LIMIT: usize = 1024 * 1024;
 
-pub(super) fn read_only_env(env: &Env) -> Env {
+pub(crate) fn read_only_env(env: &Env) -> Env {
     let mut env = env.clone();
     let trace_variables: Vec<_> = env
         .vars()

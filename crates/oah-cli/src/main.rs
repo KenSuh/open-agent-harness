@@ -34,6 +34,7 @@ fn cli() -> Command {
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
         .subcommand(cmd::skills::command())
+        .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
         .subcommand(cmd::hook::command())
 }
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
     cmd::check::normalize_args(&mut args);
     cmd::log::normalize_args(&mut args);
     cmd::renew::normalize_args(&mut args);
+    cmd::start::normalize_args(&mut args);
     let is_status = args.get(1).is_some_and(|arg| arg == "status");
     let matches = match cli().try_get_matches_from(&args) {
         // Clap consumes a trailing separator even though status has no positionals.
@@ -90,6 +92,7 @@ fn main() -> ExitCode {
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
+        Some(("start", matches)) => cmd::start::run(matches),
         Some(("status", matches)) => cmd::status::run(matches),
         Some(("hook", matches)) => cmd::hook::run(matches),
         _ => {

@@ -1,4 +1,4 @@
-mod paths;
+pub(super) mod paths;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -56,7 +56,7 @@ pub fn renew_lease(env: &Env, request: LeaseRenewal<'_>) -> Result<RenewedLease,
     Ok(renewed.expect("renewal prepared under the lock"))
 }
 
-fn renewal_duration(hours: f64) -> Result<Duration, LeaseWriteError> {
+pub(super) fn renewal_duration(hours: f64) -> Result<Duration, LeaseWriteError> {
     if !(hours > 0.0 && hours <= 168.0) {
         let text = format!("{hours:?}");
         let shown = match text.split_once('e') {
@@ -78,7 +78,7 @@ fn renewal_duration(hours: f64) -> Result<Duration, LeaseWriteError> {
     Ok(Duration::from_micros((whole + fractional).max(1)))
 }
 
-type Event = BTreeMap<&'static str, Box<RawValue>>;
+pub(super) type Event = BTreeMap<&'static str, Box<RawValue>>;
 
 fn prepare(
     document: &LeaseDocumentV1<'_>,
@@ -145,7 +145,7 @@ fn prepare(
     ))
 }
 
-fn check_conflicts(
+pub(super) fn check_conflicts(
     document: &LeaseDocumentV1<'_>,
     lease: &StoredLease<'_, '_>,
     scope: &[String],
@@ -171,13 +171,18 @@ fn check_conflicts(
     Ok(())
 }
 
-struct StoredLease<'a, 'raw> {
-    record: &'a LeaseRecordV1<'raw>,
-    raw: &'raw str,
+pub(super) struct StoredLease<'a, 'raw> {
+    pub(super) record: &'a LeaseRecordV1<'raw>,
+    pub(super) raw: &'raw str,
 }
 
 impl<'raw> StoredLease<'_, 'raw> {
     fn range(&self, key: &str) -> Option<Range<usize>> {
+        if key == "design"
+            && let DesignField::Valid { span } = &self.record.design
+        {
+            return Some(span.clone());
+        }
         self.record
             .core
             .iter()
@@ -185,17 +190,17 @@ impl<'raw> StoredLease<'_, 'raw> {
             .map(|member| member.value_span.clone())
     }
 
-    fn value(&self, key: &str) -> Option<&'raw str> {
+    pub(super) fn value(&self, key: &str) -> Option<&'raw str> {
         Some(&self.raw[self.range(key)?])
     }
 
-    fn text(&self, key: &str) -> Cow<'raw, [u8]> {
+    pub(super) fn text(&self, key: &str) -> Cow<'raw, [u8]> {
         self.value(key)
             .and_then(json::string)
             .expect("validated lease string")
     }
 
-    fn strings(&self, key: &str) -> Result<Vec<String>, LeaseWriteError> {
+    pub(super) fn strings(&self, key: &str) -> Result<Vec<String>, LeaseWriteError> {
         let value = self
             .value(key)
             .filter(|value| *value != "null")
@@ -210,7 +215,7 @@ impl<'raw> StoredLease<'_, 'raw> {
             .collect()
     }
 
-    fn describe(&self) -> Result<String, LeaseWriteError> {
+    pub(super) fn describe(&self) -> Result<String, LeaseWriteError> {
         Ok(format!(
             "task {} held by {} (scope {}; expires {}; worktree {})",
             utf8(&self.record.task)?,
@@ -223,6 +228,10 @@ impl<'raw> StoredLease<'_, 'raw> {
 
     fn expired(&self) -> Result<bool, LeaseWriteError> {
         let now = timestamp(SystemTime::now())?;
+        self.expired_at(&now)
+    }
+
+    pub(super) fn expired_at(&self, now: &str) -> Result<bool, LeaseWriteError> {
         lease_expired(&self.text("expires_at"), now.as_bytes())
             .map_err(|error| LeaseWriteError::new("OAH_STATE_CORRUPT", error.to_string()))
     }
@@ -243,6 +252,13 @@ impl<'raw> StoredLease<'_, 'raw> {
                 fields.push((key, raw_value(paths)));
             }
         }
+        self.update_fields(fields)
+    }
+
+    pub(super) fn update_fields(
+        &self,
+        fields: impl IntoIterator<Item = (&'static str, Box<RawValue>)>,
+    ) -> Result<Vec<u8>, LeaseWriteError> {
         let mut edits = Vec::new();
         let mut added = String::new();
         for (key, value) in fields {
@@ -289,6 +305,11 @@ impl<'raw> StoredLease<'_, 'raw> {
             ("generation", generation),
             ("transaction_id", raw_value(&mutation::transaction_id()?)),
         ]);
+        self.record_design(&mut event)?;
+        Ok(event)
+    }
+
+    pub(super) fn record_design(&self, event: &mut Event) -> Result<(), LeaseWriteError> {
         match &self.record.design {
             DesignField::Absent => {}
             DesignField::Valid { span } => {
@@ -308,11 +329,11 @@ impl<'raw> StoredLease<'_, 'raw> {
                 event.insert("design_problem_document", raw_value(utf8(digest)?));
             }
         }
-        Ok(event)
+        Ok(())
     }
 }
 
-fn next_generation(previous: &str) -> Box<RawValue> {
+pub(super) fn next_generation(previous: &str) -> Box<RawValue> {
     let previous: BigUint = previous
         .trim_start_matches('-')
         .parse()
@@ -320,11 +341,11 @@ fn next_generation(previous: &str) -> Box<RawValue> {
     RawValue::from_string((previous + 1_u32).to_string()).expect("JSON integer")
 }
 
-fn raw_value(value: &(impl Serialize + ?Sized)) -> Box<RawValue> {
+pub(super) fn raw_value(value: &(impl Serialize + ?Sized)) -> Box<RawValue> {
     to_raw_value(value).expect("JSON-serializable lease data")
 }
 
-fn utf8(bytes: &[u8]) -> Result<&str, LeaseWriteError> {
+pub(super) fn utf8(bytes: &[u8]) -> Result<&str, LeaseWriteError> {
     std::str::from_utf8(bytes).map_err(|_| {
         LeaseWriteError::new(
             "OAH_STATE_UNSUPPORTED",

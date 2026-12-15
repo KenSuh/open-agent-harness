@@ -44,7 +44,7 @@ pub fn command() -> Command {
         )
 }
 
-fn parse_hours(raw: &str) -> Result<f64, &'static str> {
+pub(super) fn parse_hours(raw: &str) -> Result<f64, &'static str> {
     let text: String = raw.trim().chars().map(ascii_decimal).collect();
     let bytes = text.as_bytes();
     for (index, byte) in bytes.iter().enumerate() {
@@ -61,7 +61,7 @@ fn parse_hours(raw: &str) -> Result<f64, &'static str> {
         .map_err(|_| "expected a number of hours")
 }
 
-fn ascii_decimal(ch: char) -> char {
+pub(super) fn ascii_decimal(ch: char) -> char {
     fn is_decimal(ch: char) -> bool {
         static DECIMAL: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\p{Nd}$").expect("Unicode decimal class"));
@@ -80,7 +80,16 @@ fn ascii_decimal(ch: char) -> char {
 }
 
 pub fn normalize_args(args: &mut Vec<OsString>) {
-    if args.get(1).is_none_or(|command| command != "renew") {
+    normalize_value_args(args, "renew", &OPTIONS, &[]);
+}
+
+pub(super) fn normalize_value_args(
+    args: &mut Vec<OsString>,
+    command: &str,
+    options: &[&str],
+    switches: &[&str],
+) {
+    if args.get(1).is_none_or(|arg| arg != command) {
         return;
     }
     let mut tail = args.split_off(2).into_iter().peekable();
@@ -91,11 +100,11 @@ pub fn normalize_args(args: &mut Vec<OsString>) {
             break;
         }
         if arg.to_str().is_some_and(|option| {
-            option.starts_with("--") && OPTIONS.iter().any(|known| known.starts_with(option))
+            option.starts_with("--") && options.iter().any(|known| known.starts_with(option))
         }) && tail
             .peek()
             .and_then(|value| value.to_str())
-            .is_some_and(dash_value)
+            .is_some_and(|value| dash_value(value, options, switches))
         {
             arg.push("=");
             arg.push(tail.next().expect("peeked value"));
@@ -104,7 +113,7 @@ pub fn normalize_args(args: &mut Vec<OsString>) {
     }
 }
 
-fn dash_value(value: &str) -> bool {
+fn dash_value(value: &str, options: &[&str], switches: &[&str]) -> bool {
     static NEGATIVE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^-\.?\p{Nd}").expect("decimal prefix"));
     let name = value.split('=').next().unwrap_or(value);
@@ -112,8 +121,9 @@ fn dash_value(value: &str) -> bool {
         || (value.starts_with('-')
             && !value.starts_with("-h")
             && !value.starts_with("-=")
-            && !OPTIONS
+            && !options
                 .iter()
+                .chain(switches)
                 .chain([&"--help"])
                 .any(|option| option.starts_with(name))
             && (value.contains(' ') || NEGATIVE.is_match(value).unwrap_or(false)))

@@ -15,6 +15,7 @@ pub mod renew;
 pub mod rules;
 pub mod sections;
 pub mod skills;
+pub mod start;
 pub mod status;
 
 use oah_core::paths::Env;

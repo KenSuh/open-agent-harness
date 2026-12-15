@@ -10,6 +10,7 @@ pub(crate) use platform::Guard as StateLock;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use event_history::{Expected, recorded};
@@ -131,6 +132,30 @@ pub(super) fn transact_with<E: From<Error>, Record: Serialize>(
     provision: bool,
     expected: Option<Option<&[u8]>>,
     update: impl FnOnce(LeaseDocumentV1<'_>) -> Result<Option<Publication<Record>>, E>,
+    boundary: impl FnMut(Boundary) -> io::Result<()>,
+) -> Result<(), E> {
+    let mut update = Some(update);
+    transact_steps(
+        project,
+        env,
+        options,
+        provision,
+        expected,
+        |document| update.take().expect("a one-shot transaction")(document).map(ControlFlow::Break),
+        boundary,
+    )
+}
+
+pub(super) fn transact_steps<E: From<Error>, Record: Serialize>(
+    project: &Project,
+    env: &Env,
+    options: LockOptions,
+    provision: bool,
+    mut expected: Option<Option<&[u8]>>,
+    mut update: impl FnMut(
+        LeaseDocumentV1<'_>,
+    )
+        -> Result<ControlFlow<Option<Publication<Record>>, Publication<Record>>, E>,
     mut boundary: impl FnMut(Boundary) -> io::Result<()>,
 ) -> Result<(), E> {
     let dir = lease_root(project)?;
@@ -148,26 +173,30 @@ pub(super) fn transact_with<E: From<Error>, Record: Serialize>(
     if pending.is_none() {
         check_log(&dir.join("events.jsonl"), None)?;
     }
-    let live = read_bounded(&dir.join("leases.json"), DOCUMENT_LIMIT)?;
-    let document = read_lease_document(live.as_deref()).map_err(Error::Document)?;
-    let recovered;
-    let document = if let Some(found) = pending {
-        recovered = publish(dir, &guard, found, &mut boundary)?;
-        read_lease_document(Some(&recovered)).map_err(Error::Document)?
-    } else {
-        document
-    };
-    if expected.is_some_and(|before| before != document.raw) {
-        return Err(Error::Stale.into());
+    let mut live = read_bounded(&dir.join("leases.json"), DOCUMENT_LIMIT)?;
+    if let Some(found) = pending {
+        read_lease_document(live.as_deref()).map_err(Error::Document)?;
+        live = Some(publish(dir, &guard, found, &mut boundary)?);
     }
-    if let Some(Publication { state, event }) = update(document)? {
+    loop {
+        let document = read_lease_document(live.as_deref()).map_err(Error::Document)?;
+        if expected.take().is_some_and(|before| before != document.raw) {
+            return Err(Error::Stale.into());
+        }
+        let (Publication { state, event }, again) = match update(document)? {
+            ControlFlow::Continue(publication) => (publication, true),
+            ControlFlow::Break(Some(publication)) => (publication, false),
+            ControlFlow::Break(None) => return Ok(()),
+        };
         let bytes = prepare(&state, &event)?;
         let found = read_lease_journal(Some(&bytes))
             .map_err(Error::Journal)?
             .ok_or(Error::Journal(LeaseJournalError::Envelope))?;
-        publish(dir, &guard, found, &mut boundary)?;
+        live = Some(publish(dir, &guard, found, &mut boundary)?);
+        if !again {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 fn open_optional(path: &Path) -> io::Result<Option<File>> {
