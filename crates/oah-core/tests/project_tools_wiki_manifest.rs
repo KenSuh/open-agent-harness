@@ -29,6 +29,12 @@ struct Fixture {
     manifest: Value,
 }
 
+#[derive(Deserialize)]
+struct OracleCases {
+    fresh: Vec<Fixture>,
+    resumed: Vec<(String, Fixture)>,
+}
+
 fn fixed(format: &str) -> Fixture {
     let (digest, first, second) = match format {
         "sha1" => (
@@ -64,6 +70,14 @@ fn fixed(format: &str) -> Fixture {
     }
 }
 
+fn resumed_vector(format: &str) -> Fixture {
+    let mut fixture = fixed(format);
+    let width = fixture.active["commit"].as_str().unwrap().len();
+    fixture.active["commit"] = json!("d".repeat(width));
+    fixture.active["exclude"] = json!(["**/old?.md", "drafts/**", "unused/**"]);
+    fixture
+}
+
 impl Fixture {
     fn check(&self, limits: Limits) -> Result<CheckedManifest<'_>, ManifestError> {
         let selected = select_records(Some(&self.active), None, |_| true);
@@ -74,9 +88,9 @@ impl Fixture {
         assert_eq!(self.check(EXACT).err(), Some(error));
     }
 
-    fn resolve_all(&self, wiki: &str, limits: Limits) {
+    fn resolve_all(&self, wiki: &str, limits: Limits) -> Result<(), ManifestError> {
         let selected = select_records(Some(&self.active), None, |_| true);
-        let checked = validate_manifest(&selected, &self.manifest, ROOT, wiki, limits).unwrap();
+        let checked = validate_manifest(&selected, &self.manifest, ROOT, wiki, limits)?;
         let entries = self.manifest["entries"].as_array().unwrap();
         let hits: Vec<_> = entries.iter().map(|e| json!({"slug": e["id"]})).collect();
         let response = serde_json::to_string(&hits).unwrap();
@@ -93,6 +107,7 @@ impl Fixture {
             assert_eq!(entry["path"], row.path);
             assert_eq!(entry["oid"].as_str(), row.oid);
         }
+        Ok(())
     }
 }
 
@@ -100,9 +115,16 @@ impl Fixture {
 fn writer_vectors_resolve_at_inclusive_limits_with_an_independent_mirror_format() {
     for format in ["sha1", "sha256"] {
         let mut fixture = fixed(format);
-        fixture.resolve_all(WIKI, EXACT);
+        fixture.resolve_all(WIKI, EXACT).unwrap();
         fixture.manifest["mirror_commit"] = json!("c".repeat(64));
-        fixture.resolve_all(WIKI, EXACT);
+        fixture.resolve_all(WIKI, EXACT).unwrap();
+    }
+}
+
+#[test]
+fn resolves_a_reused_mirror_with_distinct_publication_provenance() {
+    for format in ["sha1", "sha256"] {
+        resumed_vector(format).resolve_all(WIKI, EXACT).unwrap();
     }
 }
 
@@ -130,48 +152,48 @@ fn requires_the_selected_raw_record_and_integer_schema_and_rule() {
 }
 
 #[test]
-fn checks_both_records_against_the_caller_and_the_selected_commit() {
-    for (key, bad) in [
-        ("worktree", "/elsewhere"),
-        ("wiki_dir", "docs/other"),
-        ("commit", &"d".repeat(40)),
-    ] {
-        let mut f = fixed("sha1");
+fn requires_both_worktree_and_wiki_directory_claims_to_match_the_caller() {
+    for (key, bad) in [("worktree", "/elsewhere"), ("wiki_dir", "docs/other")] {
+        let mut f = resumed_vector("sha1");
         f.active[key] = json!(bad);
         f.refuses(ManifestError::Source);
-        if key != "commit" {
-            f.manifest["source"][key] = json!(bad);
-            f.refuses(ManifestError::Source);
-        }
-        let mut f = fixed("sha1");
+        f.manifest["source"][key] = json!(bad);
+        f.refuses(ManifestError::Source);
+        let mut f = resumed_vector("sha1");
         f.manifest["source"][key] = json!(bad);
         f.refuses(ManifestError::Source);
     }
-    for commit in [
-        "A".repeat(40),
-        "f".repeat(41),
-        "g".repeat(64),
-        "a".repeat(64),
+}
+
+#[test]
+fn requires_independently_valid_commits_in_the_declared_source_format() {
+    for bad in [
+        json!("A".repeat(40)),
+        json!("f".repeat(41)),
+        json!("g".repeat(64)),
+        json!("a".repeat(64)),
+        Value::Null,
     ] {
-        let mut f = fixed("sha1");
-        f.active["commit"] = json!(commit);
-        f.manifest["source"]["commit"] = json!(commit);
+        let mut f = resumed_vector("sha1");
+        f.active["commit"] = bad.clone();
+        f.refuses(ManifestError::Source);
+        let mut f = resumed_vector("sha1");
+        f.manifest["source"]["commit"] = bad;
         f.refuses(ManifestError::Source);
     }
     for bad in [json!("sha1"), json!("SHA256"), json!(false), Value::Null] {
-        let mut f = fixed("sha256");
+        let mut f = resumed_vector("sha256");
         f.manifest["source"]["object_format"] = bad;
         f.refuses(ManifestError::Source);
     }
 }
 
 #[test]
-fn requires_canonical_matching_exclusion_lists_even_for_legacy_records() {
-    let mut f = fixed("sha1");
-    f.active["exclude"] = json!(["**/old?.md", "drafts/**"]);
-    f.refuses(ManifestError::Source);
+fn requires_each_exclusion_list_to_be_present_and_canonical() {
+    let mut f = resumed_vector("sha1");
     f.active.as_object_mut().unwrap().remove("exclude");
     f.refuses(ManifestError::Source);
+    let mut f = resumed_vector("sha1");
     f.manifest["source"]
         .as_object_mut()
         .unwrap()
@@ -187,10 +209,14 @@ fn requires_canonical_matching_exclusion_lists_even_for_legacy_records() {
         json!(["a".repeat(513)]),
         json!((0..101).map(|i| i.to_string()).collect::<Vec<_>>()),
     ] {
+        let mut f = resumed_vector("sha1");
         f.active["exclude"] = bad.clone();
+        f.refuses(ManifestError::Source);
+        let mut f = resumed_vector("sha1");
         f.manifest["source"]["exclude"] = bad;
         f.refuses(ManifestError::Source);
     }
+    let mut f = resumed_vector("sha1");
     f.active["exclude"] = json!([]);
     f.manifest["source"]["exclude"] = json!([]);
     f.check(EXACT).unwrap();
@@ -198,21 +224,27 @@ fn requires_canonical_matching_exclusion_lists_even_for_legacy_records() {
 
 #[test]
 fn both_claims_must_match_the_recomputed_snapshot() {
-    let mut f = fixed("sha1");
+    let mut f = resumed_vector("sha1");
     f.manifest["entries"][0]["oid"] = json!("1".repeat(40));
     f.refuses(ManifestError::Digest);
+    let mut f = resumed_vector("sha1");
+    f.manifest["entries"][0]["path"] = json!("docs/wiki/B.md");
+    f.manifest["entries"][0]["id"] = json!("w4ea7a4c549bae0c8cabaf379");
+    f.refuses(ManifestError::Digest);
+
+    let reverse_order_digest = "fd12c13b8c299627e929175e4d3810dc40680176e566aaf81019b35a1f3aba61";
     for claim in [
-        json!("0".repeat(64)),
+        json!(reverse_order_digest),
         json!("A".repeat(64)),
         json!(""),
         Value::Null,
     ] {
-        let mut f = fixed("sha1");
+        let mut f = resumed_vector("sha1");
         f.manifest["digest"] = claim.clone();
         f.refuses(ManifestError::Digest);
         f.active["manifest_digest"] = claim.clone();
         assert!(f.check(EXACT).is_err());
-        let mut f = fixed("sha1");
+        let mut f = resumed_vector("sha1");
         f.active["manifest_digest"] = claim;
         assert!(f.check(EXACT).is_err());
     }
@@ -436,9 +468,9 @@ fn snapshots_and_mirror_ids_match_the_pinned_python_writers() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let cases: Vec<Fixture> = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(cases.len(), 66);
-    for (case, format) in cases.iter().zip(["sha1", "sha256"]) {
+    let OracleCases { fresh, resumed } = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(fresh.len(), 66);
+    for (case, format) in fresh.iter().zip(["sha1", "sha256"]) {
         assert_eq!(case.manifest, fixed(format).manifest);
     }
     let limits = Limits {
@@ -447,13 +479,28 @@ fn snapshots_and_mirror_ids_match_the_pinned_python_writers() {
         max_file_bytes: 1_048_576,
         max_total_bytes: 67_108_864,
     };
-    for case in &cases {
-        case.resolve_all(case.active["wiki_dir"].as_str().unwrap(), limits);
+    for case in &fresh {
+        case.resolve_all(case.active["wiki_dir"].as_str().unwrap(), limits)
+            .unwrap();
     }
     println!(
         "{} snapshots matched the pinned writer and resolved every ID",
-        cases.len()
+        fresh.len()
     );
+    assert_eq!(resumed.len(), 6);
+    let refused: Vec<_> = resumed
+        .iter()
+        .filter_map(|(name, case)| {
+            case.resolve_all(WIKI, EXACT)
+                .err()
+                .map(|error| (name, error))
+        })
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "pinned writer resumes refused: {refused:?}"
+    );
+    println!("{} published resumes resolved every ID", resumed.len());
 }
 
 const ORACLE: &str = r#"
@@ -487,58 +534,130 @@ def forbid_io(event, _):
 sys.addaudithook(forbid_io)
 
 class MemoryPath(PurePosixPath):
-    def mkdir(self, **kwargs):
-        pass
+    def mkdir(self, **kwargs) -> None:
+        directories.add(self)
 
-    def write_bytes(self, data):
-        written[self.name] = data
+    def is_dir(self) -> bool:
+        return self in directories
+
+    def is_file(self) -> bool:
+        return self in files
+
+    def write_bytes(self, data: bytes) -> None:
+        files[self] = data
+
+def make_generation(prefix: str, root: MemoryPath) -> MemoryPath:
+    path = root / (prefix + 'fixture')
+    path.mkdir()
+    return path
 
 def noop(*args):
     pass
 
-w._remove_tree = w._write_git_config = w._private = w.unlink_durable = w._prune = noop
+w._remove_tree = w._write_git_config = w._private = w._discard = w._prune = noop
 w._phase_brain = w._phase_sync = w._phase_embed = noop
 w._phase_verify = lambda run, manifest: (len(manifest['entries']), 1, None)
 w._version = lambda run: 'fixture'
 w._now = lambda: '2026-01-01T00:00:00Z'
-w._load_state = lambda path: (None, None)
-w.scratch.make = lambda prefix, root: root / (prefix + 'fixture')
-w.write_json_atomic = lambda path, value: records.update({path.name: value})
+w.scratch.make = make_generation
+w.write_json_atomic = lambda path, value: path.write_bytes(json.dumps(value).encode())
+w.read_json = lambda path, default: json.loads(files[path]) if path.is_file() else default
+w.unlink_durable = lambda path: files.pop(path, None)
 place = SimpleNamespace(root=MemoryPath('/fixture'))
 index = MemoryPath('/synthetic-index')
+generations = index / 'generations'
 model = w._Model('fixture', 'fixture', 'digest', 8)
-records, written = {}, {}
+files: dict[MemoryPath, bytes] = {}
+directories: set[MemoryPath] = set()
+exclusions = ('drafts/**', '**/old?.md')
+timeouts = w.Timeouts()
 
-def build(algorithm, notes, salt, wiki='docs/wiki', mirror_width=40):
-    records.clear()
-    written.clear()
+def run_build(snapshot: w._Snapshot) -> tuple[bool, bool]:
+    return w._build_locked(place, index, generations, snapshot, model,
+                           w._fingerprint(snapshot, model), ('fixture',), 'fixture', timeouts, None, False)
+
+def stop_after_mirror(run: w._Run, model: w._Model) -> None:
+    raise w.Refusal(w.CODE_TOOL_FAILED, 'fixture interruption after mirroring')
+
+def resume_build(before: w._Snapshot, after: w._Snapshot) -> None:
+    w._phase_brain = stop_after_mirror
+    try:
+        run_build(before)
+    except w.Refusal as error:
+        assert error.code == w.CODE_TOOL_FAILED
+    else:
+        raise AssertionError('the first build must stop before publication')
+    finally:
+        w._phase_brain = noop
+
+    assert not (index / 'current.json').is_file()
+    _, pending = w._load_state(index)
+    assert pending['done'] == ['mirror'] and pending['error']['code'] == w.CODE_TOOL_FAILED
+    original_path = generations / pending['generation'] / 'manifest.json'
+    original_bytes = files[original_path]
+    source = json.loads(original_bytes)['source']
+    assert (source['commit'], source['exclude']) == (before.commit, list(before.exclude))
+
+    # A second mirror build would write different bytes even for the control.
+    w.secrets.token_hex = lambda n: 'ffffffffffffffff'
+    assert before.digest == after.digest
+    assert run_build(after) == (True, True)
+    active, pending = w._load_state(index)
+    assert pending is None and not (index / 'pending.json').is_file()
+    assert generations / active['generation'] / 'manifest.json' == original_path
+    assert files[original_path] == original_bytes
+    assert (active['commit'], active['exclude']) == (after.commit, list(after.exclude))
+    assert active['manifest_digest'] == json.loads(original_bytes)['digest'] == after.digest
+    assert run_build(after) == (False, False)
+
+def build(algorithm, notes, salt, wiki='docs/wiki', mirror_width=40, resume=None):
+    files.clear()
+    directories.clear()
     commit = 'a' * (40 if algorithm == 'sha1' else 64)
-    selection = w._selection(place, {'wiki_dir': wiki, 'exclude': ['drafts/**', '**/old?.md']})
     blobs = {f'{wiki}/{name}': data for name, data in notes}
     tree = b''.join(
         f'100644 blob {w._blob_oid(data, algorithm)} {len(data)}\t{path}\0'.encode()
         for path, data in blobs.items()
     )
     w._git = lambda *a, **kw: SimpleNamespace(timed_out=False, returncode=0, stdout=tree.decode('latin1'))
-    snapshot = w._snapshot(place, commit, selection, w.Limits(), w.Timeouts())
+    def snapshot_at(commit: str, exclude: tuple[str, ...]) -> w._Snapshot:
+        selection = w._selection(place, {'wiki_dir': wiki, 'exclude': list(exclude)})
+        return w._snapshot(place, commit, selection, w.Limits(), timeouts)
+
+    snapshot = snapshot_at(commit, exclusions)
     assert len(snapshot.entries) == len(notes)
     w._read_blobs = lambda place, snap, timeouts: ((e, blobs[e.path]) for e in snap.entries)
     w._mirror_git = lambda *a: SimpleNamespace(stdout='b' * mirror_width + '\n')
     w.secrets.token_hex = lambda n: salt if n == 8 else None
-    w._build_locked(place, index, index / 'generations', snapshot, model,
-                    w._fingerprint(snapshot, model), ('fixture',), 'fixture', w.Timeouts(), None, False)
-    manifest = records['manifest.json']
-    assert written == {e['id'] + '.md': blobs[e['path']] for e in manifest['entries']}
-    return {'active': records['current.json'], 'manifest': manifest}
+    if resume is None:
+        assert run_build(snapshot) == (True, False)
+    else:
+        resume_build(snapshot, snapshot_at(*resume))
+    active, _ = w._load_state(index)
+    generation = generations / active['generation']
+    manifest = w.read_json(generation / 'manifest.json', None)
+    assert {path.name: data for path, data in files.items() if path.parent == generation / 'mirror'} == {
+        e['id'] + '.md': blobs[e['path']] for e in manifest['entries']}
+    return {'active': active, 'manifest': manifest}
 
 formats = ('sha1', 'sha256')
-cases = [build(fmt, [('é.MD', b'hello\n'), ('A.md', b'abc')], '0123456789abcdef') for fmt in formats]
+fixed_notes = [('é.MD', b'hello\n'), ('A.md', b'abc')]
+fresh = [build(fmt, fixed_notes, '0123456789abcdef') for fmt in formats]
 names = ['A.md', 'a.md', 'e\u0301.md', 'é.md', 'CON.md', 'a:b?.md', 'sub/index.md',
          'sub/Log.MD', 'x /space here.md', '한글/제목.MD', 'β/\U0001f4d6.md', 'a\u0085b.md']
 for fmt in formats:
     for i in range(32):
         notes = [(name, bytes([j, i]) * (i + 1)) for j, name in enumerate(names[:1 + i % len(names)])]
-        cases.append(build(fmt, notes[::-1], f'{0xabc0000000000000 + i:016x}',
+        fresh.append(build(fmt, notes[::-1], f'{0xabc0000000000000 + i:016x}',
                            f'글/Volume {i % 4}', 64 if i % 2 else 40))
-json.dump(cases, sys.stdout)
+
+resumed = []
+for fmt, width in zip(formats, (40, 64)):
+    for label, commit, exclude in (
+        ('same-input control', 'a' * width, exclusions),
+        ('later commit', 'c' * width, exclusions),
+        ('changed exclusions', 'a' * width, (*exclusions, 'unused/**')),
+    ):
+        resumed.append((f'{fmt} {label}', build(fmt, fixed_notes, '0123456789abcdef', resume=(commit, exclude))))
+json.dump({'fresh': fresh, 'resumed': resumed}, sys.stdout)
 "#;

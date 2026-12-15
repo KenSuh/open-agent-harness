@@ -1,21 +1,22 @@
 //! Check a selected, possibly historical wiki snapshot before resolving gbrain rows.
 //!
-//! This is stricter than the released search reader, which compares two recorded
-//! digest strings and skips malformed entries. Require the current writer's
-//! schema and rule, including both exclusion lists, salt, mirror commit and sizes.
-//! Exclusion strings must agree in order. Applying the current selection to hits
-//! remains the caller's job.
+//! In v1, `manifest.json` records the commit and exclusions used to write the
+//! mirror. `current.json` records them from the snapshot used at publication.
+//! Resuming with the same selected notes and model can reuse an earlier mirror,
+//! so each provenance record is validated on its own. Both must describe the
+//! expected worktree and wiki directory in the same source Git object format.
 //!
 //! The snapshot digest covers only the rule, wiki directory and ordered OID/path
 //! pairs. Sizes and totals are checked separately, as are IDs derived from the
-//! stored salt. Neither check authenticates the state. The digest does not bind
-//! sizes, salt, worktree root, source commit, mirror history, filesystem identity
-//! or ownership. No comparison with today's HEAD or files is made.
+//! stored salt. These checks establish consistency of the supplied records.
+//! Authenticity, ancestry, freshness and filesystem identity require separate
+//! evidence. Either provenance shape yields the same checked mirror lookup.
 //!
 //! The caller supplies bounded, decoded JSON, the exact expected worktree spelling
-//! and wiki directory, and the raw selection from select_records. Future I/O must
-//! bind the records and mirror handle to one trusted generation under the index
-//! lock and still verify the actual blob bytes and read limits.
+//! and wiki directory, and the raw selection from `select_records`. The caller
+//! binds the records and mirror handle to one trusted generation under the index
+//! lock, applies the effective wiki selection to hits, and verifies the actual
+//! mirror blob bytes against the source OIDs within the read limits.
 
 use std::collections::HashSet;
 
@@ -72,23 +73,24 @@ pub(super) fn validate_manifest<'a>(
         return Err(ManifestError::SchemaOrRule);
     }
 
-    let source = &manifest["source"];
-    let commit = active
+    let mirror_source = &manifest["source"];
+    let current_commit = active
         .get("commit")
         .and_then(Value::as_str)
         .ok_or(ManifestError::Source)?;
-    let format = git_format(commit).ok_or(ManifestError::Source)?;
+    let source_format = git_format(current_commit).ok_or(ManifestError::Source)?;
+    let mirror_source_format = mirror_source["commit"].as_str().and_then(git_format);
     if worktree.is_empty()
         || worktree.contains('\0')
         || !valid_wiki_dir(wiki_dir)
-        || source["worktree"].as_str() != Some(worktree)
-        || source["wiki_dir"].as_str() != Some(wiki_dir)
-        || source["commit"].as_str() != Some(commit)
-        || source["object_format"].as_str() != Some(format)
-        || !valid_exclusions(&source["exclude"])
-        || ["worktree", "wiki_dir", "exclude"]
-            .iter()
-            .any(|key| active.get(*key) != source.get(*key))
+        || active.get("worktree").and_then(Value::as_str) != Some(worktree)
+        || active.get("wiki_dir").and_then(Value::as_str) != Some(wiki_dir)
+        || !active.get("exclude").is_some_and(valid_exclusions)
+        || mirror_source["worktree"].as_str() != Some(worktree)
+        || mirror_source["wiki_dir"].as_str() != Some(wiki_dir)
+        || !valid_exclusions(&mirror_source["exclude"])
+        || mirror_source_format != Some(source_format)
+        || mirror_source["object_format"].as_str() != Some(source_format)
     {
         return Err(ManifestError::Source);
     }
@@ -136,7 +138,7 @@ pub(super) fn validate_manifest<'a>(
 
         let oid = entry["oid"]
             .as_str()
-            .filter(|oid| lower_hex(oid, commit.len()))
+            .filter(|oid| lower_hex(oid, current_commit.len()))
             .ok_or(ManifestError::Entry)?;
         let size = entry["size"]
             .as_u64()
