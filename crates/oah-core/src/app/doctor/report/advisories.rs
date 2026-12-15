@@ -1,30 +1,31 @@
-use super::{Project, ToolProbe, printable, read_record, updates, valid_timestamp};
+use super::model_choices::{ModelNotice, write_choices};
+use super::{Project, ToolProbe, agent_notices, printable, read_record, updates, valid_timestamp};
 use crate::agents::{Probe, Resolution};
 use crate::config::{SourceConfig, Table};
 use crate::error::codes::UNSUPPORTED_BATCH_SHIM;
 use crate::fsx;
+use crate::stored_models::{ModelChoices, SelectionSettings, StoredModels};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-const TIERS: [&str; 4] = ["low", "medium", "high", "max"];
-const BACKEND_UNAVAILABLE: &str = "native model selection is unavailable";
-const CATALOG_LIMIT: u64 = 2 * 1024 * 1024;
 const MCP_LOG_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Advisories {
     mcp: Vec<McpNotice>,
     models: Vec<ModelNotice>,
+    choices: Vec<ModelChoices>,
     model_error: Option<&'static str>,
+    agents: Vec<agent_notices::AgentNotice>,
     agent_error: Option<&'static str>,
     updates: Vec<updates::Notice>,
 }
@@ -40,24 +41,48 @@ impl Advisories {
             .ok()
             .and_then(mcp_notices)
             .unwrap_or_default();
-        let (models, model_error) = match model_notices(project) {
-            Ok((rows, have_choices)) => (rows, have_choices.then_some(BACKEND_UNAVAILABLE)),
+        let settings = project
+            .config
+            .as_ref()
+            .map_err(|_| "ConfigError")
+            .and_then(|config| {
+                SelectionSettings::from_config(config).map_err(|error| error.source_name())
+            });
+        let store = project
+            .state
+            .as_deref()
+            .map(StoredModels::read)
+            .map_err(|error| *error);
+        let (models, choices, model_error) = match (settings.as_ref(), store.as_ref()) {
+            (Ok(settings), Ok(store)) => {
+                match (store.unpooled(settings), store.choices(settings)) {
+                    (Ok(models), Ok(choices)) => (
+                        models.into_iter().map(ModelNotice::from).collect(),
+                        choices,
+                        None,
+                    ),
+                    (Err(error), _) | (_, Err(error)) => {
+                        (Vec::new(), Vec::new(), Some(error.source_name()))
+                    }
+                }
+            }
+            (Err(&error), _) | (_, Err(&error)) => (Vec::new(), Vec::new(), Some(error)),
+        };
+        let (agents, agent_error) = match agent_notices::read(
+            project,
+            settings.as_ref().map_err(|e| *e),
+            store.as_ref().map_err(|e| *e),
+        ) {
+            Ok(agents) => (agents, None),
             Err(error) => (Vec::new(), Some(error)),
         };
-        let agent_error = tier_files_present(&project.root).then(|| {
-            if project.config.is_err() {
-                "ConfigError"
-            } else if let Err(error) = project.state.as_ref() {
-                *error
-            } else {
-                BACKEND_UNAVAILABLE
-            }
-        });
         let updates = updates::read(project, home);
         Self {
             mcp,
             models,
+            choices,
             model_error,
+            agents,
             agent_error,
             updates,
         }
@@ -66,11 +91,15 @@ impl Advisories {
     pub(super) fn add_json(&self, report: &mut Value) {
         report["mcp_notices"] = json!(self.mcp);
         report["model_notices"] = json!(self.models);
+        report["model_choices"] = json!(self.choices);
         if let Some(error) = self.model_error {
             report["model_notices_error"] = json!(error);
         }
         if let Some(error) = self.agent_error {
             report["agent_notices_error"] = json!(error);
+        }
+        if !self.agents.is_empty() {
+            report["agent_notices"] = json!(self.agents);
         }
         if !self.updates.is_empty() {
             report["update_notices"] = json!(self.updates);
@@ -107,17 +136,15 @@ impl Advisories {
                 "      this includes every currently unpooled model, not only new ones\n",
             );
         }
-        if let Some(error) = self.agent_error {
+        write_choices(output, &self.choices);
+        if !self.agents.is_empty() || self.agent_error.is_some() {
             output.push_str("\nSubagent files (from the stored catalog, the stored or packaged scores and current config; no network used):\n");
-            write!(
-                output,
-                "  The subagent files could not be checked ({error})"
-            )
-            .unwrap();
-            if error != BACKEND_UNAVAILABLE {
-                output.push_str("; fix .oah/config.toml, then run oah doctor");
+            for notice in &self.agents {
+                writeln!(output, "  {}", notice.message).unwrap();
             }
-            output.push('\n');
+            if let Some(error) = self.agent_error {
+                writeln!(output, "  The subagent files could not be checked ({error}); fix .oah/config.toml, then run oah doctor").unwrap();
+            }
         }
         if !self.updates.is_empty() {
             output.push_str("\nTool updates (oah update status shows the last pass):\n");
@@ -128,22 +155,12 @@ impl Advisories {
     }
 
     pub(super) fn write_model_status(&self, output: &mut String) {
-        match self.model_error {
-            Some(BACKEND_UNAVAILABLE) => {
-                writeln!(
-                    output,
-                    "Model choices were not computed ({BACKEND_UNAVAILABLE})."
-                )
-                .unwrap();
-            }
-            Some(error) => {
-                writeln!(
-                    output,
-                    "Model notices could not be read ({error}); run oah models to see why."
-                )
-                .unwrap();
-            }
-            None => {}
+        if let Some(error) = self.model_error {
+            writeln!(
+                output,
+                "Model notices could not be read ({error}); run oah models to see why."
+            )
+            .unwrap();
         }
     }
 }
@@ -261,7 +278,7 @@ fn newer(candidate: &str, pinned: &str) -> bool {
     }
 }
 
-fn utc_stamp(value: &Value) -> Option<String> {
+pub(super) fn utc_stamp(value: &Value) -> Option<String> {
     let text = value.as_str()?;
     let utc = text
         .strip_suffix('Z')
@@ -274,75 +291,6 @@ fn utc_stamp(value: &Value) -> Option<String> {
         return None;
     }
     valid_timestamp(text).then(|| format!("{utc}Z"))
-}
-
-#[derive(Serialize)]
-struct ModelNotice {
-    code: &'static str,
-    engine: &'static str,
-    model: String,
-    date: String,
-    message: String,
-}
-
-fn model_notices(project: &Project) -> Result<(Vec<ModelNotice>, bool), &'static str> {
-    let config = project.config.as_ref().map_err(|_| "ConfigError")?;
-    let engines = [
-        ("claude", model_pool(config, "claude")?),
-        ("codex", model_pool(config, "codex")?),
-    ];
-    let state = project.state.as_ref().map_err(|error| *error)?;
-    let Some(raw) = read_record(&state.join("models/catalog.json"), CATALOG_LIMIT)
-        .ok()
-        .flatten()
-    else {
-        return Ok((Vec::new(), false));
-    };
-    let Ok(stored) = serde_json::from_slice::<Value>(&raw) else {
-        return Ok((Vec::new(), false));
-    };
-    let mut notices = Vec::new();
-    let mut have_choices = false;
-    for (engine, pool) in engines {
-        let Some(rows) = stored[engine]["models"].as_array() else {
-            continue;
-        };
-        let named = rows.iter().filter(|row| row["name"].is_string());
-        if named.clone().any(|row| !row["listed"].is_boolean()) {
-            continue;
-        }
-        have_choices = true;
-        let Some(pool) = pool else { continue };
-        let date = utc_stamp(&stored[engine]["checked_at"])
-            .map_or_else(String::new, |stamp| stamp[..10].to_owned());
-        let names: BTreeSet<_> = named
-            .filter(|row| row["listed"] == true)
-            .filter_map(|row| row["name"].as_str())
-            .filter(|model| plain_name(model) && !pool.contains(model))
-            .collect();
-        for model in names {
-            const CODE: &str = "OAH_MODEL_NEW_UNPOOLED";
-            notices.push(ModelNotice {
-                code: CODE,
-                engine,
-                model: model.to_owned(),
-                date: date.clone(),
-                message: format!("{CODE}: the {engine} CLI lists {model}, which is in no [engines.{engine}.tier_pools] entry, so the judge will not pick it. To qualify it, add the name to [engines.{engine}.tier_pools] in .oah/config.toml; oah will not add it for you"),
-            });
-        }
-    }
-    Ok((notices, have_choices))
-}
-
-fn plain_name(name: &str) -> bool {
-    name.len() <= 128
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 fn engine_table<'a>(
@@ -359,48 +307,6 @@ fn engine_table<'a>(
         .and_then(|table| table.get(engine))
         .map(|value| value.as_table().ok_or("ConfigError"))
         .transpose()
-}
-
-fn model_pool<'a>(
-    config: &'a SourceConfig,
-    engine: &str,
-) -> Result<Option<BTreeSet<&'a str>>, &'static str> {
-    let Some(pool) = engine_table(config, engine)?.and_then(|table| table.get("tier_pools")) else {
-        return Ok(None);
-    };
-    let pool = pool.as_table().ok_or("ConfigError")?;
-    let mut names = BTreeSet::new();
-    for (tier, entries) in pool.iter() {
-        if !TIERS.contains(&tier) {
-            return Err("EngineError");
-        }
-        for value in entries.as_array().ok_or("EngineError")? {
-            names.insert(
-                value
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .ok_or("EngineError")?,
-            );
-        }
-    }
-    Ok((!pool.is_empty()).then_some(names))
-}
-
-fn tier_files_present(root: &Path) -> bool {
-    let claude = root.join(".claude");
-    let agents = claude.join("agents");
-    let real_folder = |path: &Path| {
-        path.symlink_metadata()
-            .is_ok_and(|meta| meta.is_dir() && !meta.is_symlink())
-    };
-    real_folder(&claude)
-        && real_folder(&agents)
-        && TIERS.iter().any(|tier| {
-            agents
-                .join(format!("oah-{tier}.md"))
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.is_file())
-        })
 }
 
 pub(super) fn write_reviewer_pin(

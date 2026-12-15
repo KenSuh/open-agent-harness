@@ -11,22 +11,13 @@ import sys
 import tarfile
 import tempfile
 
+from doctor_selection_cases import STAMP, record, selection_cases, write
+
 RELEASE = "a02ace8a61a86562eced2d32a093739584f47150"
 RELEASE_TREE = "89878691b8ad537a55aadfacd137c7436c783d9e"
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = "import runpy,sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('oah', run_name='__main__')"
 SENTINEL = "private-sign-in-fixture"
-STAMP = "2026-01-02T14:03:00Z"
-MODEL_UNAVAILABLE = "native model selection is unavailable"
-
-
-def write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(data, encoding="utf-8")
-
-
-def record(path, data):
-    write(path, json.dumps(data) + "\n")
 
 
 def shell_stub(path, commands):
@@ -58,13 +49,6 @@ def text_parts(stdout):
     return lines[:title + 1], [row for row in rows if row[0] != "python"], lines[end:]
 
 
-def without_block(lines, heading):
-    start = next(i for i, line in enumerate(lines) if line.startswith(heading))
-    assert lines[start - 1] == ""
-    end = lines.index("", start + 1)
-    return lines[:start - 1] + lines[end:]
-
-
 class Fixture:
     def __init__(self, root, git, source, native):
         self.root = root
@@ -81,6 +65,12 @@ class Fixture:
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=str(root),
                         LC_ALL="C", OPEN_AGENT_HARNESS_PYTHON=str(root / "invalid-source-python"))
         self.git = git
+
+    def pinned_python(self, code):
+        run = "import sys; sys.path.insert(0, sys.argv[1]); " + code
+        status, stdout = invoke([*self.source[:5], run, self.source[-1]], self.cwd, self.env)
+        assert status == 0
+        return stdout
 
     def tools(self, *, node=False, signed_out=False):
         shell_stub(self.bin / "git", "if [ \"$*\" = --version ]; then echo 'git version 2.42.0'; exit 0; fi\n"
@@ -100,7 +90,7 @@ class Fixture:
         subprocess.run([self.git, "init", "-q", "-b", "main", self.cwd], env=self.env, check=True)
         write(self.cwd / ".oah/config.toml", config)
 
-    def compare(self, name, exit_code, *, cwd=None, native=None, model_gap=False, tier_file_gap=False):
+    def compare(self, name, exit_code, *, cwd=None, native=None):
         cwd = self.cwd if cwd is None else cwd
         native = self.native if native is None else native
         before = snapshot(self.root)
@@ -111,31 +101,12 @@ class Fixture:
         release["tools"] = [row for row in release["tools"] if row["name"] != "python"]
         assert len(actual["tools"]) == 13, actual
         assert actual["ok"] is (exit_code == 0), (name, actual["tools"])
-        if model_gap:
-            assert release["model_choices"] and not actual["model_choices"]
-            assert "model_notices_error" not in release
-            assert actual.pop("model_notices_error") == MODEL_UNAVAILABLE
-            release["model_choices"] = []
-        if tier_file_gap:
-            assert [row["code"] for row in release.pop("agent_notices")] == [
-                "OAH_AGENT_FILE_STALE", "OAH_AGENT_FILE_EDITED",
-            ]
-            assert actual.pop("agent_notices_error") == MODEL_UNAVAILABLE
         assert actual == release, (name, release, actual)
         source_text_code, source_text = invoke([*self.source, "doctor"], cwd, self.env)
         native_text_code, native_text = invoke([native, "doctor"], cwd, self.env)
         assert source_code == native_code == source_text_code == native_text_code == exit_code, name
         source_parts, native_parts = text_parts(source_text), text_parts(native_text)
-        assert source_parts[:2] == native_parts[:2], (name, source_text, native_text)
-        source_tail, native_tail = source_parts[2], native_parts[2]
-        if model_gap:
-            source_tail = without_block(source_tail, "Model choice (")
-            native_tail.remove(f"Model choices were not computed ({MODEL_UNAVAILABLE}).")
-        if tier_file_gap:
-            assert f"The subagent files could not be checked ({MODEL_UNAVAILABLE})" in native_text
-            source_tail = without_block(source_tail, "Subagent files (")
-            native_tail = without_block(native_tail, "Subagent files (")
-        assert source_tail == native_tail, (name, source_text, native_text)
+        assert source_parts == native_parts, (name, source_text, native_text)
         assert snapshot(self.root) == before, name
         print(f"{name}: exit {exit_code}, JSON and text checked against {RELEASE[:8]}, no file changes")
         return actual, native_text
@@ -213,27 +184,7 @@ def run(root, git, source, native):
     report, _ = bridge.compare("Desktop executable retains the Bridge PATH warning", 0, native=desktop)
     assert report["bridge"]["native_cli"] == str(desktop) and "warning" in report["bridge"]
 
-    stored = fixture("stored-model")
-    stored.tools()
-    stored.project('[engines.codex.tier_pools]\nlow = ["codex-current"]\n')
-    record(stored.state / "models/catalog.json", {"codex": dict(
-        cli_version="fixture", source="fixture", checked_at=STAMP,
-        models=[dict(name="codex-extra", listed=True, efforts=["low"], default=True)],
-    )})
-    report, _ = stored.compare("stored unpooled model and explicit model-choice difference", 0, model_gap=True)
-    assert report["model_notices"][0]["model"] == "codex-extra"
-
-    tier_files = fixture("tier-files")
-    tier_files.tools()
-    tier_files.project('[engines.claude.tiers.low]\nmodel = "claude-new"\n')
-    render = ("import sys; sys.path.insert(0, sys.argv[1]); from oah.init import agent_text; "
-              "sys.stdout.buffer.write(agent_text('low', 'claude-old', 'low'))")
-    code, previous = invoke([sys.executable, "-I", "-S", "-B", "-c", render, str(source)],
-                            tier_files.cwd, tier_files.env)
-    assert code == 0
-    write(tier_files.cwd / ".claude/agents/oah-low.md", previous)
-    write(tier_files.cwd / ".claude/agents/oah-medium.md", "Manually edited fixture\n")
-    tier_files.compare("generated tier files and explicit comparison difference", 0, tier_file_gap=True)
+    selection_cases(fixture)
 
 
 def main():

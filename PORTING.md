@@ -43,11 +43,17 @@ without creating the folder.
 
 The [Doctor oracle](crates/oah-cli/tests/doctor_oracle.py) compares the built
 binary with a clean 1.7.14 source export at `a02ace8a61a86562eced2d32a093739584f47150`,
-using temporary homes and tool stubs. The native report reads saved MCP, update,
-and unpooled-model notices, plus Bridge state. Its text includes the reviewer
-digest and Jev breaker. The [model advisories](crates/oah-core/src/app/doctor/report/advisories.rs)
-report when native model selection is unavailable. Stored model choices and the
-edited or stale classification for generated tier files still need that backend.
+using temporary homes and tool stubs. It compares the text and JSON from both
+runtimes and checks that each fixture stays unchanged. The native report reads
+saved MCP, update, and unpooled-model notices, plus Bridge state. Its text includes
+the reviewer digest and Jev breaker.
+The [stored selection backend](crates/oah-core/src/stored_models.rs) uses the local
+Claude and Codex catalog and the stored or packaged benchmarks to report tier
+choices. Doctor also classifies generated Claude tier files and checks whether
+the configured SessionStart hook will update a stale file. These checks are
+read-only and run offline. The backend exposes per-tier previews for later use by
+`models` and `recommend`. CLI registration and the full recommendation admission
+path are separate porting work.
 Native probes use the [bounded process runner](crates/oah-core/src/app/doctor/tools.rs).
 Injected child exits and launch failures are covered. Real launch boundaries,
 Windows execution and Desktop UI verification remain open.

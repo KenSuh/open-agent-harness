@@ -1,0 +1,267 @@
+mod benchmarks;
+mod catalog;
+mod families;
+mod prepared;
+mod scores;
+mod settings;
+
+use self::{
+    benchmarks::{PACKAGED, StoredBenchmarks},
+    catalog::Entry,
+    prepared::Prepared,
+};
+pub use crate::{worker_scoring::Profile, worker_tier::Tier};
+use serde::Serialize;
+pub use settings::{SelectionSettings, SettingsError};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+pub const TIERS: [Tier; 4] = [Tier::Low, Tier::Medium, Tier::High, Tier::Max];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Claude,
+    Codex,
+}
+
+impl Engine {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+impl fmt::Display for Engine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+pub struct StoredModels {
+    dir: PathBuf,
+    entries: [Result<Option<Entry>, ()>; 2],
+    benchmarks: OnceCell<StoredBenchmarks>,
+}
+
+pub struct UnpooledModel<'a> {
+    pub engine: Engine,
+    pub model: &'a str,
+    pub checked_at: Option<&'a str>,
+}
+
+impl StoredModels {
+    pub fn read(state: &Path) -> Self {
+        let dir = state.join("models");
+        Self {
+            entries: catalog::read(&dir),
+            dir,
+            benchmarks: OnceCell::new(),
+        }
+    }
+
+    pub fn unpooled(
+        &self,
+        settings: &SelectionSettings,
+    ) -> Result<Vec<UnpooledModel<'_>>, SettingsError> {
+        settings.validate_preview()?;
+        if self.entries.iter().any(Result::is_err) {
+            return Ok(Vec::new());
+        }
+        let mut rows = Vec::new();
+        for engine in Engine::ALL {
+            let config = &settings.engines[engine as usize];
+            let Some(entry) = self.entry(engine).filter(|_| !config.pools.is_empty()) else {
+                continue;
+            };
+            let mut models: Vec<_> = entry
+                .models
+                .iter()
+                .filter(|model| {
+                    model.listed
+                        && plain_name(&model.name)
+                        && !config
+                            .pools
+                            .values()
+                            .flatten()
+                            .flatten()
+                            .any(|pooled| pooled == &model.name)
+                })
+                .map(|model| model.name.as_str())
+                .collect();
+            models.sort_unstable();
+            models.dedup();
+            rows.extend(models.into_iter().map(|model| UnpooledModel {
+                engine,
+                model,
+                checked_at: entry.checked_at.as_deref(),
+            }));
+        }
+        Ok(rows)
+    }
+
+    pub fn choices(
+        &self,
+        settings: &SelectionSettings,
+    ) -> Result<Vec<ModelChoices>, SettingsError> {
+        settings.validate_preview()?;
+        if self.entries.iter().any(Result::is_err) {
+            return Ok(Vec::new());
+        }
+        Ok(Engine::ALL
+            .into_iter()
+            .filter_map(|engine| self.prepared(engine, settings))
+            .enumerate()
+            .map(|(index, prepared)| {
+                let notices = self
+                    .benchmarks
+                    .get()
+                    .filter(|_| index == 0 && settings.fetch_scores)
+                    .map_or_else(Vec::new, |data| data.notices.clone());
+                prepared.choices(notices)
+            })
+            .collect())
+    }
+
+    pub fn preview(
+        &self,
+        request: Preview,
+        settings: &SelectionSettings,
+    ) -> Result<Option<TierPreview>, SettingsError> {
+        settings.validate_preview()?;
+        Ok(self
+            .prepared(request.engine, settings)
+            .map(|prepared| prepared.preview(request.tier, request.floor)))
+    }
+
+    pub fn claude_agent_pairs(&self, settings: &SelectionSettings) -> [(String, String); 4] {
+        let engine = Engine::Claude;
+        let config = &settings.engines[engine as usize];
+        let profile = settings.profile.unwrap_or(Profile::Balanced);
+        let stored = self.prepared(engine, settings).filter(|view| {
+            view.entry.models.iter().any(|model| model.listed) && view.scores.scale.is_some()
+        });
+        let view = stored.unwrap_or_else(|| {
+            Prepared::new(
+                engine,
+                families::offline_claude(),
+                &PACKAGED,
+                config,
+                profile,
+            )
+        });
+        TIERS.map(|tier| {
+            let model = view
+                .select(tier, Tier::Low, None)
+                .map_or_else(|_| "inherit".to_owned(), |(model, _)| model);
+            (model, config.tiers[tier as usize].effort.clone())
+        })
+    }
+
+    fn entry(&self, engine: Engine) -> Option<&Entry> {
+        self.entries[engine as usize].as_ref().ok()?.as_ref()
+    }
+
+    fn prepared<'a>(
+        &'a self,
+        engine: Engine,
+        settings: &'a SelectionSettings,
+    ) -> Option<Prepared<'a>> {
+        let entry = self.entry(engine)?;
+        let data = if settings.fetch_scores {
+            let stored = self
+                .benchmarks
+                .get_or_init(|| StoredBenchmarks::read(&self.dir));
+            stored
+                .aa
+                .as_ref()
+                .filter(|data| families::covers(engine, entry, data))
+                .or(stored.epoch.as_ref())
+                .unwrap_or(&PACKAGED)
+        } else {
+            &PACKAGED
+        };
+        Some(Prepared::new(
+            engine,
+            entry,
+            data,
+            &settings.engines[engine as usize],
+            settings.profile.unwrap_or(Profile::Balanced),
+        ))
+    }
+}
+
+pub struct Preview {
+    pub engine: Engine,
+    pub tier: Tier,
+    pub floor: Tier,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum TierPreview {
+    Selected {
+        model: String,
+        source: &'static str,
+        #[serde(skip)]
+        effort: String,
+    },
+    Refused {
+        error: String,
+    },
+}
+
+#[derive(Serialize)]
+pub struct ModelChoices {
+    pub engine: Engine,
+    pub profile: &'static str,
+    pub scores: Option<ReportedScores>,
+    pub left_out: BTreeMap<String, String>,
+    pub tiers: BTreeMap<&'static str, TierPreview>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ReportedScores {
+    pub source: String,
+    pub date: String,
+    pub credit: String,
+    pub models: Vec<ReportedScore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ReportedScore {
+    pub model: String,
+    pub family: String,
+    pub score: f64,
+    pub cost: Option<f64>,
+}
+
+fn plain_name(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+pub(crate) fn shown(name: &str) -> &str {
+    if plain_name(name) {
+        name
+    } else {
+        "a named model"
+    }
+}

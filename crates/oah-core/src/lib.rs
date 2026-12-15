@@ -48,7 +48,12 @@ pub mod review;
 pub mod rules;
 pub mod scope;
 pub mod skills;
+pub mod stored_models;
 pub mod tasks;
+pub mod worker_effort;
+pub mod worker_model;
+pub mod worker_scoring;
+pub mod worker_tier;
 pub mod workflow;
 
 pub use error::{Coded, Error, ErrorDto, hint_for};
