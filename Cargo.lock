@@ -1091,6 +1091,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2435,6 +2446,8 @@ name = "oah-cli"
 version = "1.7.14"
 dependencies = [
  "clap",
+ "fancy-regex",
+ "num-bigint",
  "oah-core",
  "serde",
  "serde_json",
