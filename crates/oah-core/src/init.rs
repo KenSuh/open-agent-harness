@@ -381,7 +381,7 @@ fn table(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Table {
     table
 }
 
-fn skills_defaults() -> Table {
+pub(crate) fn skills_defaults() -> Table {
     let file_kinds = [
         ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx", ".md", ".mdx",
         ".sql", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".toml", ".json", ".yml", ".yaml", ".go",

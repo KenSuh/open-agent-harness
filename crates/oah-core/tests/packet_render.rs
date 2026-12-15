@@ -1,8 +1,12 @@
-use std::{env, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command, sync::Arc};
 
 use oah_core::{
+    app::Session,
+    net::RecordingTransport,
     packet_design::PacketDesign,
-    packet_render::{self, Skill, StagePlan, UnavailableSkill},
+    packet_render::{self, Skill, StagePlan, StagePlanOptions, UnavailableSkill, stage_plans},
+    paths::{Env, canonical_folder},
+    tasks::{CancelToken, NoProgress},
 };
 use serde_json::Value;
 
@@ -74,12 +78,11 @@ for task in ("", "-x", "a/b", "a b", "한", "a\n", "a" * 65):
 print(json.dumps(dict(rows=rows, scored=scored, no_stages=packet.plan_text([]), invalid=invalid)))
 "#;
 
-#[test]
-#[ignore = "requires the pinned Git commit and CPython 3.14 (OAH_PACKET_ORACLE_PYTHON)"]
-fn packet_drafts_match_the_pinned_python_bytes() {
-    let oracle = tempfile::tempdir().unwrap();
-    let archive = oracle.path().join("oracle.zip");
+fn oracle_matrix(base: &Path, script: &str) -> Value {
+    let archive = base.join("oracle.zip");
     let output = Command::new("git")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(["archive", "--format=zip", "--output"])
         .arg(&archive)
@@ -100,9 +103,15 @@ fn packet_drafts_match_the_pinned_python_bytes() {
         }
         .into()
     });
+    let safe_env = ["PATH", "SYSTEMROOT", "WINDIR"]
+        .into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)));
     let output = Command::new(python)
-        .args(["-I", "-S", "-B", "-c", ORACLE])
+        .env_clear()
+        .envs(safe_env)
+        .args(["-I", "-S", "-B", "-c", script])
         .arg(&archive)
+        .arg(base)
         .output()
         .expect("run the pinned Python oracle");
     assert!(
@@ -110,8 +119,14 @@ fn packet_drafts_match_the_pinned_python_bytes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let matrix: Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
 
+#[test]
+#[ignore = "requires the pinned Git commit and CPython 3.14 (OAH_PACKET_ORACLE_PYTHON)"]
+fn packet_drafts_match_the_pinned_python_bytes() {
+    let oracle = tempfile::tempdir().unwrap();
+    let matrix = oracle_matrix(oracle.path(), ORACLE);
     let design = PacketDesign {
         project: "acme".into(),
         uid: "1".repeat(32),
@@ -162,6 +177,110 @@ fn packet_drafts_match_the_pinned_python_bytes() {
         );
     }
     println!("packet draft replay matched 19 packets, 2 stage plans, and 7 task refusals");
+}
+
+#[test]
+#[ignore = "requires the pinned Git commit and CPython 3.14 (OAH_PACKET_ORACLE_PYTHON)"]
+fn packet_stage_plans_match_the_pinned_python_bytes_and_warnings() {
+    let fixture = tempfile::tempdir().unwrap();
+    let base = canonical_folder(fixture.path()).unwrap();
+    let home = base.join("home");
+    let expected = oracle_matrix(&base, include_str!("packet_stages_oracle.py"));
+    let rows = expected.as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let name = row["name"].as_str().unwrap();
+        let repo = base.join(name);
+        let state = repo.join(".git").join("oah");
+        let env = Env::new(&repo)
+            .unwrap()
+            .with("HOME", &home)
+            .with("USERPROFILE", &home)
+            .with("XDG_CONFIG_HOME", &home)
+            .with("LOCALAPPDATA", &home)
+            .with("OAH_HOME", home.join("oah"));
+        let transport = Arc::new(RecordingTransport::new());
+        let session = Session::with_transport(env, transport.clone());
+        let cancel = CancelToken::new();
+        let ctx = session.ctx(&cancel, &NoProgress);
+        let scope: Vec<String> = serde_json::from_value(row["scope"].clone()).unwrap();
+        let paths: Vec<_> = scope.iter().map(String::as_str).collect();
+        let args = &row["args"];
+        let options = StagePlanOptions {
+            kind: args["kind"].as_str(),
+            intensity: args["intensity"].as_str(),
+            reasoning: args["reasoning"].as_str(),
+            risk: args["risk"].as_str(),
+            no_rerank: args["no_rerank"].as_bool().unwrap(),
+        };
+        let config = repo.join(".oah/config.toml");
+        let telemetry = state.join("skills-telemetry.jsonl");
+        let existing_config = fs::read(&config).ok();
+        let existing_log = fs::read(&telemetry).unwrap_or_default();
+        assert_eq!(row["had_log"].as_bool().unwrap(), !existing_log.is_empty());
+        let actual = stage_plans(&ctx, &repo, &state, &paths, options, |notice| {
+            panic!("{name}: unexpected advice notice: {notice}")
+        })
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let plan = actual.plan_text();
+        assert_eq!(plan, row["plan"].as_str().unwrap(), "{name}: plan bytes");
+        assert_eq!(
+            packet_render::render("trial", Some(&plan), &scope, None).unwrap(),
+            row["packet"].as_str().unwrap(),
+            "{name}: packet bytes"
+        );
+        assert_eq!(
+            serde_json::json!(actual.warnings),
+            row["warnings"],
+            "{name}: stage settings warnings"
+        );
+        let order: Vec<_> = actual.stages.iter().map(|stage| stage.stage).collect();
+        assert_eq!(
+            serde_json::json!(order),
+            row["order"],
+            "{name}: stage order"
+        );
+        let warnings: Vec<_> = actual.stages.iter().map(|stage| &stage.warnings).collect();
+        assert_eq!(
+            serde_json::json!(warnings),
+            row["selection_warnings"],
+            "{name}: stage selection warnings"
+        );
+        assert!(
+            transport.requests().is_empty(),
+            "{name}: unexpected provider request"
+        );
+        assert_eq!(
+            fs::read(&config).ok(),
+            existing_config,
+            "{name}: config changed"
+        );
+        assert!(
+            !repo.join(".oah/tasks").exists(),
+            "{name}: packet published"
+        );
+
+        let recorded = fs::read(&telemetry).unwrap_or_default();
+        let added = recorded.strip_prefix(existing_log.as_slice()).unwrap();
+        let records: Vec<_> = std::str::from_utf8(added)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut record: Value = serde_json::from_str(line).unwrap();
+                assert!(record.as_object_mut().unwrap().remove("at").is_some());
+                record
+            })
+            .collect();
+        assert_eq!(
+            serde_json::json!(records),
+            row["telemetry"],
+            "{name}: telemetry"
+        );
+    }
+    println!(
+        "packet stage replay matched {} pinned plans and packets, including warnings and telemetry",
+        rows.len()
+    );
 }
 
 fn scored_plan() -> String {

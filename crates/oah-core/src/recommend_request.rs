@@ -4,11 +4,11 @@ mod tests;
 
 use crate::app::Ctx;
 use crate::config::{SourceConfig, SourceTable, SourceValue, Value};
-use crate::dto::rfc3339_utc;
+use crate::dto::{JevApprovalScope, rfc3339_utc};
 use crate::fsx;
 use crate::net::{Client, Token, jev_difficulty};
 use crate::paths::{PathsErrorKind, ProjectKind, locate_project};
-use crate::project_tools::jev_project::{DifficultyAdmission, admit_difficulty, rerank_settings};
+use crate::project_tools::jev_project::{RerankAdmission, admit_rerank, rerank_settings};
 use crate::worker_tier::{Axes, Recommendation, Tier, floor_tier, recommend};
 use regex::Regex;
 use serde::Serialize;
@@ -75,7 +75,7 @@ fn judge_with<'a>(
     ctx: &Ctx<'_>,
     request: Request<'a, '_>,
     notice: impl FnOnce(&str),
-    key: impl FnOnce(&DifficultyAdmission) -> Result<Token, &'static str>,
+    key: impl FnOnce(&RerankAdmission) -> Result<Token, &'static str>,
 ) -> Result<Judged<'a>, String> {
     let check_cancel = || {
         ctx.cancel
@@ -123,88 +123,16 @@ fn judge_with<'a>(
             "OAH_CONFIG_INVALID: .oah/config.toml: rerank.difficulty_min_confidence = {threshold} must be a number from 0 to 1, such as 0.6; change it, or remove it to use the default 0.6"
         )));
     }
-    let breaker = breaker::Breaker::new(state, &settings).map_err(config_error)?;
-    let work = Work::new(&text, &scope);
-    let mut warning = None;
-    let mut jev = 'advice: {
-        check_cancel()?;
-        let admission = match admit_difficulty(ctx, &project.root, &config, &settings) {
-            Ok(admission) => admission,
-            Err(reason) => break 'advice Jev::unused(reason, work.truncated),
-        };
-        if let Some(reason) = breaker.refusal() {
-            break 'advice Jev::unused(reason, work.truncated);
-        }
-        if work.text.is_empty() {
-            break 'advice Jev::unused("no-text", false);
-        }
-        if let Some(part) = work.secret {
-            warning = Some(format!(
-                "OAH_RERANK_SECRET: Jev was not asked how hard this task is: a privacy rule flagged {part} as holding a key or a private path, so nothing was sent and the rule tier runs. Remove that text from the request file, or keep the rule tier"
-            ));
-            break 'advice Jev::unused("secret", work.truncated);
-        }
-        check_cancel()?;
-        let key = key(&admission);
-        check_cancel()?;
-        let key = match key {
-            Ok(key) => key,
-            Err(reason) => break 'advice Jev::unused(reason, work.truncated),
-        };
-        if let Err(reason) = breaker.reserve() {
-            break 'advice Jev::unused(reason, work.truncated);
-        }
-        let marker = state.join("rerank-scope-notice");
-        let shown = bounded_state(&marker, 256)
-            .is_some_and(|bytes| bytes.starts_with(b"OAH_RERANK_SCOPE_WIDENED"));
-        if !shown {
-            notice(NOTICE);
-        }
-        let seconds = number(&settings, "timeout_seconds");
-        let deadline = if seconds > 0.0 && seconds <= 10.0 {
-            Duration::from_secs_f64(seconds).max(Duration::from_nanos(1))
-        } else {
-            Duration::from_secs(10)
-        };
-        let transport = ctx.session.transport();
-        check_cancel()?;
-        let reply = jev_difficulty::advise(
-            Client::new(transport.as_ref()),
-            &key,
-            &admission.model,
-            axes,
-            &work.text,
-            deadline,
-        );
-        drop(key);
-        check_cancel()?;
-        if !shown {
-            let _ = fs::create_dir_all(state).and_then(|()| {
-                fsx::write_private_atomic(&marker, NOTICE_MARKER.as_bytes())
-                    .map_err(std::io::Error::other)
-            });
-        }
-        match reply {
-            Ok(answer) => {
-                if answer
-                    .confidence
-                    .is_some_and(|confidence| confidence >= threshold)
-                {
-                    breaker.record(Ok(()));
-                }
-                Jev {
-                    status: "used".into(),
-                    tier: Some(answer.tier),
-                    confidence: answer.confidence,
-                    truncated: work.truncated,
-                }
-            }
-            Err(failure) => {
-                breaker.record(Err(&failure));
-                Jev::unused(&format!("error:{failure}"), work.truncated)
-            }
-        }
+    let probe = DifficultyProbe {
+        root: &project.root,
+        state,
+        config: &config,
+        settings: &settings,
+        breaker: breaker::Breaker::new(state, &settings).map_err(config_error)?,
+        work: Work::new(&text, &scope),
+        threshold,
     };
+    let (mut jev, warning) = probe.run(ctx, axes, notice, key)?;
     let (tier, used, reasons) = if let Some(advised) = jev.tier {
         if let Some(confidence) = jev.confidence.filter(|confidence| *confidence >= threshold) {
             let floor = floor_tier(request.kind);
@@ -252,6 +180,173 @@ fn judge_with<'a>(
         reasons,
         warning,
     })
+}
+
+pub(crate) struct DifficultyProbe<'a> {
+    root: &'a Path,
+    state: &'a Path,
+    config: &'a SourceConfig,
+    settings: &'a SourceTable,
+    breaker: breaker::Breaker<'a>,
+    work: Work,
+    threshold: f64,
+}
+
+impl<'a> DifficultyProbe<'a> {
+    pub(crate) fn for_scope(
+        root: &'a Path,
+        state: &'a Path,
+        config: &'a SourceConfig,
+        settings: &'a SourceTable,
+        breaker: breaker::Breaker<'a>,
+        scope: &[&str],
+    ) -> Self {
+        let scope = scope
+            .iter()
+            .copied()
+            .filter(|path| !path.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let secret = flagged(&scope).then_some("the Scope paths");
+        let text = if scope.is_empty() {
+            scope
+        } else {
+            format!("### Scope\n{scope}")
+        };
+        let threshold = number(settings, "difficulty_min_confidence");
+        Self {
+            root,
+            state,
+            config,
+            settings,
+            breaker,
+            work: Work::bounded(text, secret),
+            threshold: if (0.0..=1.0).contains(&threshold) {
+                threshold
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub(crate) fn advisory(
+        &self,
+        ctx: &Ctx<'_>,
+        axes: Axes<'_>,
+        notice: impl FnOnce(&str),
+    ) -> Result<String, String> {
+        let (jev, _) = self.run(ctx, axes, notice, |admission| admission.key(ctx))?;
+        Ok(match jev.tier {
+            Some(tier) => format!("{} tier={}", jev.status, tier.as_str()),
+            None if jev.status == "unused(not-enabled)" => "unused(not-configured)".into(),
+            None => jev.status,
+        })
+    }
+
+    fn run(
+        &self,
+        ctx: &Ctx<'_>,
+        axes: Axes<'_>,
+        notice: impl FnOnce(&str),
+        key: impl FnOnce(&RerankAdmission) -> Result<Token, &'static str>,
+    ) -> Result<(Jev, Option<String>), String> {
+        let Self {
+            root,
+            state,
+            config,
+            settings,
+            breaker,
+            work,
+            threshold,
+        } = self;
+        let check_cancel = || {
+            ctx.cancel
+                .check()
+                .map_err(|error| crate::Error::from(error).to_string())
+        };
+        let mut warning = None;
+        let jev = 'advice: {
+            check_cancel()?;
+            let admission =
+                match admit_rerank(ctx, root, config, settings, JevApprovalScope::Difficulty) {
+                    Ok(admission) => admission,
+                    Err(reason) => break 'advice Jev::unused(reason, work.truncated),
+                };
+            if let Some(reason) = breaker.refusal() {
+                break 'advice Jev::unused(reason, work.truncated);
+            }
+            if work.text.is_empty() {
+                break 'advice Jev::unused("no-text", false);
+            }
+            if let Some(part) = work.secret {
+                warning = Some(format!(
+                    "OAH_RERANK_SECRET: Jev was not asked how hard this task is: a privacy rule flagged {part} as holding a key or a private path, so nothing was sent and the rule tier runs. Remove that text from the request file, or keep the rule tier"
+                ));
+                break 'advice Jev::unused("secret", work.truncated);
+            }
+            check_cancel()?;
+            let key = key(&admission);
+            check_cancel()?;
+            let key = match key {
+                Ok(key) => key,
+                Err(reason) => break 'advice Jev::unused(reason, work.truncated),
+            };
+            if let Err(reason) = breaker.reserve() {
+                break 'advice Jev::unused(reason, work.truncated);
+            }
+            let marker = state.join("rerank-scope-notice");
+            let shown = bounded_state(&marker, 256)
+                .is_some_and(|bytes| bytes.starts_with(b"OAH_RERANK_SCOPE_WIDENED"));
+            if !shown {
+                notice(NOTICE);
+            }
+            let seconds = number(settings, "timeout_seconds");
+            let deadline = if seconds > 0.0 && seconds <= 10.0 {
+                Duration::from_secs_f64(seconds).max(Duration::from_nanos(1))
+            } else {
+                Duration::from_secs(10)
+            };
+            let transport = ctx.session.transport();
+            check_cancel()?;
+            let reply = jev_difficulty::advise(
+                Client::new(transport.as_ref()),
+                &key,
+                &admission.model,
+                axes,
+                &work.text,
+                deadline,
+            );
+            drop(key);
+            check_cancel()?;
+            if !shown {
+                let _ = fs::create_dir_all(state).and_then(|()| {
+                    fsx::write_private_atomic(&marker, NOTICE_MARKER.as_bytes())
+                        .map_err(std::io::Error::other)
+                });
+            }
+            match reply {
+                Ok(answer) => {
+                    if answer
+                        .confidence
+                        .is_some_and(|confidence| confidence >= *threshold)
+                    {
+                        breaker.record(Ok(()));
+                    }
+                    Jev {
+                        status: "used".into(),
+                        tier: Some(answer.tier),
+                        confidence: answer.confidence,
+                        truncated: work.truncated,
+                    }
+                }
+                Err(failure) => {
+                    breaker.record(Err(&failure));
+                    Jev::unused(&format!("error:{failure}"), work.truncated)
+                }
+            }
+        };
+        Ok((jev, warning))
+    }
 }
 
 fn request_axes<'a>(
@@ -503,15 +598,19 @@ impl Work {
                 work.push_str(&scope);
             }
         }
-        let cut = work
+        Self::bounded(work, secret)
+    }
+
+    fn bounded(mut text: String, secret: Option<&'static str>) -> Self {
+        let cut = text
             .char_indices()
             .nth(jev_difficulty::WORK_LIMIT)
             .map(|(offset, _)| offset);
         if let Some(offset) = cut {
-            work.truncate(offset);
+            text.truncate(offset);
         }
         Self {
-            text: work,
+            text,
             truncated: cut.is_some(),
             secret,
         }
