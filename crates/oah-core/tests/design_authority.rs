@@ -29,17 +29,41 @@ const NEW_BYTES: &[u8] = b"after ref update";
 fn basic_records(repo: &Repo) -> [String; 2] {
     repo.file(BINARY, OLD_BYTES);
     repo.file(EMPTY, b"");
-    repo.file(LF_NAME, b"not read via the released line-based protocol");
     repo.file(OUTSIDE, b"outside of .oah/designs");
     let executable = repo.blob(b"executable\n");
     let link = repo.blob(b"a-empty");
     repo.stage(EXECUTABLE, "100755", &executable);
     repo.stage(LINK, "120000", &link);
-    let initial = repo.commit();
+    let lf_blob = repo.blob(b"not read via the released line-based protocol");
+    let lf_leaf = LF_NAME.strip_prefix(".oah/designs/").unwrap();
+    let commit_with_lf = || {
+        let staged = repo.git(&["write-tree"], &[]);
+        let designs = repo.git(&["ls-tree", "-z", &format!("{staged}:.oah/designs")], &[]);
+        let designs = repo.git(
+            &["mktree", "-z"],
+            format!("{designs}100644 blob {lf_blob}\t{lf_leaf}\0").as_bytes(),
+        );
+        let outside = repo.git(&["rev-parse", &format!("{staged}:.oah/designs-other")], &[]);
+        let oah = repo.git(
+            &["mktree"],
+            format!("040000 tree {designs}\tdesigns\n040000 tree {outside}\tdesigns-other\n")
+                .as_bytes(),
+        );
+        let root = repo.git(&["mktree"], format!("040000 tree {oah}\t.oah\n").as_bytes());
+        let commit = repo.git(&["commit-tree", &root, "-m", "Design records"], &[]);
+        let entries = repo.git(&["ls-tree", "-r", "-z", &commit], &[]);
+        let expected = format!("100644 blob {lf_blob}\t{LF_NAME}");
+        assert!(
+            entries.split('\0').any(|entry| entry == expected),
+            "committed tree is missing the newline-bearing blob"
+        );
+        commit
+    };
+    let initial = commit_with_lf();
     repo.point(AUTHORITY, &initial);
     repo.file(BINARY, NEW_BYTES);
     repo.file(AFTER_MOVE, b"new leaf");
-    let moved = repo.commit();
+    let moved = commit_with_lf();
     repo.write_worktree_file(BINARY, b"dirty checkout");
     [initial, moved]
 }
