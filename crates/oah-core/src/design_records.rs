@@ -3,12 +3,15 @@
 //! Only records are verified here. Part files and page freshness are separate.
 
 mod authority;
+mod budget;
 mod model;
 mod store;
 mod wire;
 mod worktree;
 
 pub use authority::{AuthorityError, GitRefReader};
+#[doc(hidden)]
+pub use budget::HistoryBudget;
 pub use model::{
     AcceptanceInfo, Accepted, Current, Parent, Pointer, Previous, ProjectRecord, RevisionInfo,
 };
