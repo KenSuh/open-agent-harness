@@ -4,6 +4,7 @@ mod journal;
 mod json;
 mod snapshot;
 mod status_projection;
+mod status_render;
 mod timestamp;
 mod validation;
 
@@ -14,9 +15,9 @@ pub use snapshot::{
     LeaseSnapshot, LeaseSnapshotError, LeaseStatusSnapshot, LeaseStatusSnapshotEntry,
     LeaseStatusSnapshotError, read_lease_snapshot, read_lease_status_snapshot,
 };
-#[doc(hidden)]
-pub use status_projection::lease_status_state_dir;
 pub use status_projection::{LeaseStatusEntry, empty_lease_status_text, project_lease_status};
+#[doc(hidden)]
+pub use status_projection::{LeaseStatusOutput, lease_status_call, lease_status_state_dir};
 pub use timestamp::{LeaseExpiryError, lease_expired};
 
 use std::borrow::Cow;

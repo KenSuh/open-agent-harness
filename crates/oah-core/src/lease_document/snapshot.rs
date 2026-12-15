@@ -54,6 +54,38 @@ impl LeaseSnapshotError {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    pub(super) fn status_diagnostic(mut self, state_override: Option<&Path>) -> String {
+        if let Some(dir) = state_override {
+            let dir: PathBuf = dir
+                .components()
+                .filter(|c| *c != std::path::Component::CurDir)
+                .collect();
+            self.path = dir.join(self.path.file_name().expect("state file"));
+        }
+        let path = self.path.display();
+        let reason = match self.kind {
+            SnapshotErrorKind::Document(LeaseDocumentError::Record { .. }) => {
+                return format!(
+                    "{}: {path} holds a malformed lease record; repair the record before running the command again",
+                    self.code()
+                );
+            }
+            SnapshotErrorKind::Document(LeaseDocumentError::InvalidUtf8) => "not UTF-8",
+            SnapshotErrorKind::Document(LeaseDocumentError::Version) => {
+                "not a version-1 lease list"
+            }
+            _ => return self.to_string(),
+        };
+        format!("{}: {}", self.code(), unreadable_lease(&self.path, reason))
+    }
+}
+
+fn unreadable_lease(path: &Path, reason: &str) -> String {
+    format!(
+        "{} is not a readable version-1 lease file ({reason}); oah never resets it. Repair it by hand, then run the command again",
+        path.display()
+    )
 }
 
 impl Coded for LeaseSnapshotError {
@@ -76,10 +108,7 @@ impl Coded for LeaseSnapshotError {
             SnapshotErrorKind::TooLarge { limit } => {
                 format!("{path} is over the {limit}-byte limit; oah never truncates it")
             }
-            SnapshotErrorKind::Document(error) => format!(
-                "{path} is not a readable version-1 lease file ({}); oah never resets it. Repair it by hand, then run the command again",
-                error.message()
-            ),
+            SnapshotErrorKind::Document(error) => unreadable_lease(&self.path, &error.message()),
             SnapshotErrorKind::Journal(_) => format!("{path} is a malformed lease transaction"),
             SnapshotErrorKind::Io(error) => format!(
                 "cannot access {path}: {error}. Check permissions and free disk space, then retry."
