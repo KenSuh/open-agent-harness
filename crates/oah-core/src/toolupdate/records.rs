@@ -1,3 +1,4 @@
+use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
 use crate::intent::python_space;
 use crate::lease_document::{aware_timestamp, ordered_wtf8_members};
 use regex::{Captures, Regex};
@@ -7,6 +8,136 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+const DEFAULT_INTERVAL_HOURS: f64 = 24.0;
+const DEFAULT_TIMEOUT_SECONDS: f64 = 600.0;
+const MAX_TIMEOUT_SECONDS: f64 = 86_400.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub after_finish: bool,
+    pub interval_hours: f64,
+    pub timeout_seconds: f64,
+    pub explicit: bool,
+}
+
+pub fn read_settings(root: &Path) -> Result<Settings, ConfigError> {
+    let config = SourceConfig::load(root)?;
+    read_settings_config(&config)
+}
+
+pub(crate) fn read_settings_config(config: &SourceConfig) -> Result<Settings, ConfigError> {
+    let mut defaults = SourceTable::new();
+    for (key, value) in [
+        ("after_finish", Value::Boolean(false)),
+        ("interval_hours", Value::Float(DEFAULT_INTERVAL_HOURS)),
+        ("timeout_seconds", Value::Float(DEFAULT_TIMEOUT_SECONDS)),
+    ] {
+        defaults.insert(key, value.into());
+    }
+    let section = config.section("updates", &defaults)?;
+    let interval_hours = numeric_setting(&section, "interval_hours", None, config.where_())?;
+    let timeout_seconds = numeric_setting(
+        &section,
+        "timeout_seconds",
+        Some(MAX_TIMEOUT_SECONDS),
+        config.where_(),
+    )?;
+    let explicit = config
+        .file()
+        .values()
+        .get("updates")
+        .and_then(Value::as_table)
+        .and_then(|table| table.get("after_finish"))
+        .is_some();
+    let after_finish = section
+        .get("after_finish")
+        .and_then(|value| match value {
+            SourceValue::Value(value) => value.value().as_bool(),
+            _ => None,
+        })
+        .unwrap_or(false);
+    Ok(Settings {
+        after_finish,
+        interval_hours,
+        timeout_seconds,
+        explicit,
+    })
+}
+
+fn numeric_setting(
+    section: &SourceTable,
+    key: &str,
+    ceiling: Option<f64>,
+    where_: &str,
+) -> Result<f64, ConfigError> {
+    let value = match section.get(key) {
+        Some(SourceValue::Value(value)) => match value.value() {
+            Value::Float(value) => *value,
+            Value::Integer(value) => *value as f64,
+            _ => {
+                return Err(ConfigError::invalid(format!(
+                    "updates.{key} must be a number"
+                )));
+            }
+        },
+        _ => {
+            return Err(ConfigError::invalid(format!(
+                "updates.{key} must be a number"
+            )));
+        }
+    };
+    if !value.is_finite() || value <= 0.0 || ceiling.is_some_and(|limit| value > limit) {
+        let (unit, bound) = if let Some(limit) = ceiling {
+            ("seconds", format!(" and at most {limit:.0}"))
+        } else {
+            ("hours", String::new())
+        };
+        let default = if key == "interval_hours" {
+            DEFAULT_INTERVAL_HOURS
+        } else {
+            DEFAULT_TIMEOUT_SECONDS
+        };
+        return Err(ConfigError::invalid(format!(
+            "{where_}: updates.{key} must be a number of {unit} above 0{bound}, not {}; change it, or remove it to use {}",
+            python_float(value),
+            default as u64
+        )));
+    }
+    Ok(value)
+}
+
+fn python_float(value: f64) -> String {
+    if value.is_nan() {
+        "nan".into()
+    } else if value.is_infinite() {
+        if value.is_sign_negative() {
+            "-inf".into()
+        } else {
+            "inf".into()
+        }
+    } else {
+        crate::review::json::python_float(value).to_lowercase()
+    }
+}
+
+pub fn due(record: Option<&serde_json::Value>, settings: &Settings, now: &str) -> bool {
+    let Some(now) = aware_timestamp(now) else {
+        return true;
+    };
+    let last = record
+        .and_then(|record| record.get("last_started"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(aware_timestamp);
+    let Some(last) = last else {
+        return true;
+    };
+    if last > now {
+        return true;
+    }
+    let interval_micros = (settings.interval_hours * 3_600_000_000.0).round_ties_even() as i64;
+    now - last >= interval_micros
+}
 use std::{fs, io};
 
 const STATES: [&str; 7] = [
@@ -62,6 +193,12 @@ pub struct Component {
     pub settled_version: Option<String>,
     pub checked_at: String,
     pub next_step: String,
+}
+
+impl Component {
+    pub(crate) fn settled(&self) -> bool {
+        matches!(self.status, "updated" | "current")
+    }
 }
 
 #[derive(Debug)]

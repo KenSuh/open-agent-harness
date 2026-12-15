@@ -1,7 +1,6 @@
-use super::{Project, read_record, valid_timestamp};
-use crate::config::{SourceConfig, SourceTable, SourceValue, Value};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use super::{Project, read_record};
+use crate::toolupdate;
+use serde::Serialize;
 use std::path::Path;
 
 const RECORD_LIMIT: u64 = 2 * 1024 * 1024;
@@ -42,7 +41,11 @@ pub(super) fn read(project: &Project, home: Option<&Path>) -> Vec<Notice> {
         .config
         .as_ref()
         .map_err(|error| error.code())
-        .and_then(update_switch);
+        .and_then(|config| {
+            toolupdate::read_settings_config(config)
+                .map(|settings| settings.explicit)
+                .map_err(|error| error.code())
+        });
     let mut notices = match explicit {
         Err(code) => {
             return vec![Notice::settings(code, format!("[updates] cannot be read ({code}); fix .oah/config.toml"))];
@@ -58,20 +61,14 @@ pub(super) fn read(project: &Project, home: Option<&Path>) -> Vec<Notice> {
     };
     let state = match read_record(&path, RECORD_LIMIT) {
         Ok(None) => return notices,
-        Ok(Some(raw)) => serde_json::from_slice::<State>(&raw).map_err(|error| {
-            if error.is_data() {
-                "is not a tool-update state record"
-            } else {
-                "is not valid UTF-8 JSON"
-            }
-        }),
-        Err(_) => Err("cannot be read"),
+        Ok(Some(raw)) => toolupdate::decode_state(&raw),
+        Err(_) => Err("cannot be read".into()),
     };
-    match state.and_then(State::validated) {
+    match state {
         Ok(record) => {
-            let mut components: Vec<_> = record.components.into_iter().collect();
-            components.sort_by(|(a, _), (b, _)| (name(a).0, a).cmp(&(name(b).0, b)));
-            notices.extend(components.into_iter().filter_map(|(id, entry)| entry.notice(id)));
+            let mut components = record.pass.components;
+            components.sort_by(|a, b| (name(&a.name).0, &a.name).cmp(&(name(&b.name).0, &b.name)));
+            notices.extend(components.into_iter().filter_map(|entry| entry.notice()));
         }
         Err(reason) => notices.push(Notice::settings(
             "OAH_UPDATE_STATE_UNAVAILABLE",
@@ -79,112 +76,6 @@ pub(super) fn read(project: &Project, home: Option<&Path>) -> Vec<Notice> {
         )),
     }
     notices
-}
-
-fn update_switch(config: &SourceConfig) -> Result<bool, &'static str> {
-    let mut defaults = SourceTable::new();
-    for (key, value) in [
-        ("after_finish", Value::Boolean(false)),
-        ("interval_hours", Value::Float(24.0)),
-        ("timeout_seconds", Value::Float(600.0)),
-    ] {
-        defaults.insert(key, value.into());
-    }
-    let settings = config
-        .section("updates", &defaults)
-        .map_err(|error| error.code())?;
-    for (key, max) in [("interval_hours", f64::MAX), ("timeout_seconds", 86_400.0)] {
-        let value = match settings.get(key) {
-            Some(SourceValue::Value(leaf)) => match leaf.value() {
-                Value::Float(value) => *value,
-                Value::Integer(value) => *value as f64,
-                _ => return Err("OAH_CONFIG_INVALID"),
-            },
-            _ => return Err("OAH_CONFIG_INVALID"),
-        };
-        if !value.is_finite() || value <= 0.0 || value > max {
-            return Err("OAH_CONFIG_INVALID");
-        }
-    }
-    Ok(config
-        .file()
-        .values()
-        .get("updates")
-        .and_then(Value::as_table)
-        .is_some_and(|table| table.contains_key("after_finish")))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct State {
-    version: u64,
-    last_started: String,
-    trigger: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    last_finished: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    outcome: Option<String>,
-    components: BTreeMap<String, Component>,
-    models_refresh: Vec<String>,
-}
-
-impl State {
-    fn validated(self) -> Result<Self, &'static str> {
-        if self.version != 1 {
-            return Err("is not a version-1 record");
-        }
-        if !valid_timestamp(&self.last_started)
-            || !matches!(self.trigger.as_str(), "after-finish" | "manual")
-        {
-            return Err("holds no valid start time or trigger");
-        }
-        if self.last_finished.is_some() != self.outcome.is_some() {
-            return Err("holds a finish time and an outcome that disagree");
-        }
-        if self
-            .components
-            .iter()
-            .any(|(id, component)| !component.valid(id))
-        {
-            return Err("holds an invalid tool-update component");
-        }
-        if self
-            .models_refresh
-            .iter()
-            .any(|engine| !matches!(engine.as_str(), "claude" | "codex"))
-            || self
-                .models_refresh
-                .iter()
-                .enumerate()
-                .any(|(i, engine)| self.models_refresh[..i].contains(engine))
-        {
-            return Err("holds an invalid models_refresh list");
-        }
-        if let Some(finished) = &self.last_finished {
-            if !valid_timestamp(finished)
-                || !matches!(
-                    self.outcome.as_deref(),
-                    Some("complete" | "needs-attention")
-                )
-            {
-                return Err("holds no valid finish time or outcome");
-            }
-            if !ORDER[..4]
-                .iter()
-                .all(|(id, _)| self.components.contains_key(*id))
-            {
-                return Err("does not cover every tool-update component");
-            }
-            let complete = self
-                .components
-                .values()
-                .all(|item| item.settled() || item.status == "unsupported");
-            if complete != (self.outcome.as_deref() == Some("complete")) {
-                return Err("holds an outcome that contradicts its components");
-            }
-        }
-        Ok(self)
-    }
 }
 
 fn name(id: &str) -> (usize, String) {
@@ -206,64 +97,12 @@ fn name(id: &str) -> (usize, String) {
     (ORDER.len(), String::new())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Component {
-    status: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    before: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    after: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    settled_version: Option<String>,
-    checked_at: String,
-    next_step: String,
-}
-
-impl Component {
-    fn settled(&self) -> bool {
-        matches!(self.status.as_str(), "updated" | "current")
-    }
-
-    fn valid(&self, id: &str) -> bool {
-        let versions = [
-            self.before.as_deref(),
-            self.after.as_deref(),
-            self.settled_version.as_deref(),
-        ];
-        if name(id).0 == ORDER.len()
-            || !matches!(
-                self.status.as_str(),
-                "updated"
-                    | "current"
-                    | "unverified"
-                    | "needs-confirmation"
-                    | "unsupported"
-                    | "failed"
-            )
-            || !valid_timestamp(&self.checked_at)
-            || versions
-                .into_iter()
-                .flatten()
-                .chain([self.next_step.as_str()])
-                .any(|text| text.chars().count() > 600)
-        {
-            return false;
-        }
-        if !self.settled() {
-            return self.settled_version.is_none();
-        }
-        self.settled_version == self.after
-            && versions[..2].iter().all(|version| {
-                version.is_some_and(|text| !text.trim().is_empty() && !text.contains('�'))
-            })
-            && (self.before != self.after) == (self.status == "updated")
-    }
-
-    fn notice(self, id: String) -> Option<Notice> {
+impl toolupdate::Component {
+    fn notice(self) -> Option<Notice> {
         if self.settled() {
             return None;
         }
+        let id = self.name;
         let mut label = name(&id).1;
         if let Some(version) = self
             .after
@@ -287,7 +126,7 @@ impl Component {
             code: "OAH_UPDATE_UNSETTLED",
             message,
             component: Some(id),
-            status: Some(self.status),
+            status: Some(self.status.into()),
         })
     }
 }
