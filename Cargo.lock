@@ -2484,6 +2484,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.11.1",
+ "subtle",
  "tempfile",
  "tokio",
  "toml_edit 0.22.27",
@@ -2494,6 +2495,7 @@ dependencies = [
  "url",
  "winapi-util",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

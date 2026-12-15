@@ -227,6 +227,7 @@ mod tests {
     }
 }
 mod optional_tools;
+pub(crate) use optional_tools::{JevDeviceKey, JevKeyState};
 pub use optional_tools::{
     JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
 };

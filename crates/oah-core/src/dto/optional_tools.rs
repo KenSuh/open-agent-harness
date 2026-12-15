@@ -195,7 +195,7 @@ pub struct JevKeyState {
     pub device: JevDeviceKey,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevDeviceKey {
     Present,
