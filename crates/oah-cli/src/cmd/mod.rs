@@ -7,6 +7,7 @@ pub mod project_tools;
 pub mod rules;
 pub mod sections;
 pub mod skills;
+pub mod status;
 
 use oah_core::paths::Env;
 use oah_core::{Error, ErrorDto};

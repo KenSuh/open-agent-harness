@@ -27,6 +27,7 @@ fn cli() -> Command {
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
         .subcommand(cmd::skills::command())
+        .subcommand(cmd::status::command())
         .subcommand(cmd::hook::command())
 }
 
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
+        Some(("status", matches)) => cmd::status::run(matches),
         Some(("hook", matches)) => cmd::hook::run(matches),
         _ => {
             println!("oah {}", oah_core::VERSION);

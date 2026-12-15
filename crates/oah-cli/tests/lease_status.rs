@@ -11,10 +11,23 @@ use serde::Deserialize;
 const NOW: &str = "2026-01-01T12:00:00.123456Z";
 
 #[test]
-fn native_status_stays_unregistered() {
+fn native_status_bypasses_source_compatibility() {
     let repo = tempfile::tempdir().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success()
+    );
     let state = repo.path().join("missing state");
-    let oah = |args: &[&str], source: Option<PathBuf>| {
+    let invalid_python = repo.path().join(if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    });
+    let oah = |args: &[&str], configured: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
         command
             .current_dir(repo.path())
@@ -22,28 +35,47 @@ fn native_status_stays_unregistered() {
             .env_remove("OPEN_AGENT_HARNESS_PYTHON")
             .env("OAH_STATE_DIR", &state)
             .args(args);
-        if let Some(source) = source {
-            command.env("OPEN_AGENT_HARNESS_PYTHON", source);
+        if configured {
+            command.env("OPEN_AGENT_HARNESS_PYTHON", &invalid_python);
         }
         command.output().unwrap()
     };
-    let help = oah(&["--help"], None);
+    let help = oah(&["--help"], false);
     assert!(help.status.success());
+    assert!(help.stderr.is_empty());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(
         help.lines()
-            .all(|line| !line.trim_start().starts_with("status "))
+            .any(|line| line.trim_start().starts_with("status "))
     );
-    for args in [&["status"][..], &["status", "--json"]] {
-        let out = oah(args, None);
+    for configured in [false, true] {
+        let text = oah(&["status"], configured);
+        assert!(text.status.success());
+        assert_eq!(text.stdout, empty_lease_status_text().as_bytes());
+        assert!(text.stderr.is_empty());
+        let json = oah(&["status", "--json"], configured);
+        assert!(json.status.success());
+        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert_eq!(
+            json.stdout,
+            format!("{{{newline}  \"leases\": []{newline}}}{newline}").as_bytes()
+        );
+        assert!(json.stderr.is_empty());
+
+        for args in [["status", "--help"], ["help", "status"]] {
+            let out = oah(&args, configured);
+            assert!(out.status.success());
+            assert!(out.stderr.is_empty());
+            let help = String::from_utf8(out.stdout).unwrap();
+            assert!(help.contains("Usage: oah status"));
+            assert!(help.contains("--json"));
+        }
+        let out = oah(&["status", "--unknown"], configured);
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
-        assert!(String::from_utf8(out.stderr).unwrap().contains("status"));
+        assert!(String::from_utf8(out.stderr).unwrap().contains("--unknown"));
     }
-    let refused = oah(
-        &["status", "--json"],
-        Some(repo.path().join("missing-python")),
-    );
+    let refused = oah(&["--version"], true);
     assert_eq!(refused.status.code(), Some(69));
     assert!(refused.stdout.is_empty());
     assert!(refused.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
@@ -172,7 +204,7 @@ fn compare_pinned_status_projection() {
                 &context,
                 || NOW,
                 as_json,
-                |_| remaining.next().expect("unexpected extra lease").clone(),
+                |_, _, _, _| remaining.next().expect("unexpected extra lease").clone(),
             )
             .unwrap_or_else(|| panic!("{name}: unsupported fixture"));
             assert_eq!(result.code, expected.code, "{name} json={as_json} exit");

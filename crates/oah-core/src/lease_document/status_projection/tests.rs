@@ -86,7 +86,7 @@ fn deep_intent_json_matches_release_above_64_mib() {
         &env,
         || NOW,
         true,
-        |_| ("unbound".into(), "no design is bound to this task".into()),
+        |_, _, _, _| ("unbound".into(), "no design is bound to this task".into()),
     )
     .expect("valid deep Intent extension");
     assert_eq!(status.code, 0, "{}", status.stderr);
@@ -146,7 +146,7 @@ fn intent_depth_boundary_precedes_design_and_output() {
                 &env,
                 || NOW,
                 as_json,
-                |_| {
+                |_, _, _, _| {
                     assert_eq!(expected_code, 0, "over-depth Intent reached Design");
                     ("unbound".into(), "no design is bound to this task".into())
                 },
@@ -183,7 +183,7 @@ fn unsupported_timestamp_and_intent_prevent_a_response() {
                 &env,
                 || NOW,
                 as_json,
-                |_| panic!("unsupported lease reached Design acquisition"),
+                |_, _, _, _| panic!("unsupported lease reached Design acquisition"),
             );
             assert!(status.is_none());
         }
@@ -213,7 +213,7 @@ fn prepared_response_reports_write_and_flush_errors() {
     }
 
     let (_repo, env, _) = status_repo();
-    let status = lease_status_call(&env, || NOW, true, |_| unreachable!()).unwrap();
+    let status = lease_status_call(&env, || NOW, true, |_, _, _, _| unreachable!()).unwrap();
     assert_eq!(status.code, 0);
     let mut writer = FailingWriter { bytes: 0, limit: 5 };
     assert_eq!(

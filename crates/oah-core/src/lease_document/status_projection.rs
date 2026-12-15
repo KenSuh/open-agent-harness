@@ -266,15 +266,22 @@ impl LeaseStatusOutput {
 /// Private read-only adapter. Design judgments belong to the caller. None means a
 /// timestamp, binding or projected JSON value is outside the native profile.
 /// An over-depth Intent binding returns an unavailable response in both modes.
+/// The callback sees the checked Git common directory, authoritative lease state
+/// directory and captured document used for the entry.
 #[doc(hidden)]
 pub fn lease_status_call<T: AsRef<[u8]>>(
     env: &Env,
     now: impl FnOnce() -> T,
     as_json: bool,
-    mut design: impl FnMut(&LeaseStatusEntry<'_, '_>) -> (String, String),
+    mut design: impl FnMut(
+        &Path,
+        &Path,
+        &LeaseDocumentV1<'_>,
+        &LeaseStatusEntry<'_, '_>,
+    ) -> (String, String),
 ) -> Option<LeaseStatusOutput> {
-    let state = match lease_status_state_dir(env) {
-        Ok(Some(state)) => state,
+    let (common_dir, state) = match lease_status_location(env) {
+        Ok(Some(location)) => location,
         Err(error) if error.kind() == PathsErrorKind::GitMissing => {
             return Some(LeaseStatusOutput::unavailable(
                 "OAH_GIT_MISSING: git was not found on PATH".into(),
@@ -290,7 +297,7 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
             )));
         }
     };
-    let result = with_lease_status_entries(&state, now, |_, entries| {
+    let result = with_lease_status_entries(&state, now, |document, entries| {
         if entries.iter().any(|entry| {
             entry
                 .non_null_field("intent")
@@ -304,7 +311,10 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
             .iter()
             .map(LeaseStatusEntry::intent_judgment)
             .collect::<Option<Vec<_>>>()?;
-        let designs: Vec<_> = entries.iter().map(&mut design).collect();
+        let designs: Vec<_> = entries
+            .iter()
+            .map(|entry| design(&common_dir, &state, document, entry))
+            .collect();
         let rows = entries.iter().zip(&intents).zip(&designs);
         let stdout = if as_json {
             let leases = rows
@@ -340,6 +350,10 @@ pub fn lease_status_call<T: AsRef<[u8]>>(
 
 #[doc(hidden)]
 pub fn lease_status_state_dir(env: &Env) -> Result<Option<PathBuf>, PathsError> {
+    Ok(lease_status_location(env)?.map(|(_, state)| state))
+}
+
+fn lease_status_location(env: &Env) -> Result<Option<(PathBuf, PathBuf)>, PathsError> {
     let project = match locate_project(env, env.cwd()) {
         Err(error) if error.kind() == PathsErrorKind::HomeUnavailable => return Ok(None),
         result => result?,
@@ -351,5 +365,5 @@ pub fn lease_status_state_dir(env: &Env) -> Result<Option<PathBuf>, PathsError> 
         .var("OAH_STATE_DIR")
         .filter(|value| !value.is_empty())
         .map_or_else(|| common_dir.join("oah"), |value| env.cwd().join(value));
-    Ok(Some(state))
+    Ok(Some((common_dir, state)))
 }

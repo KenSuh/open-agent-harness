@@ -26,7 +26,7 @@ fn evaluate(root: &Path, state: &Path, lease: &Value) -> Judgment {
     let bytes = serde_json::to_vec(&json!({"version":1, "leases":[lease]})).unwrap();
     let doc = read_lease_document(Some(&bytes)).unwrap();
     let entries = project_lease_status(&doc, NOW.as_bytes()).unwrap();
-    entries[0].design_judgment(&env(root), state, &doc)
+    entries[0].design_judgment(&env(root), &root.join(".git"), state, &doc)
 }
 
 fn task() -> Value {
@@ -210,7 +210,7 @@ fn release_replay() {
         let raw = fs::read(state.join("leases.json")).unwrap();
         let doc = read_lease_document(Some(&raw)).unwrap();
         let entries = project_lease_status(&doc, NOW.as_bytes()).unwrap();
-        let actual = entries[0].design_judgment(&env(&root), &state, &doc);
+        let actual = entries[0].design_judgment(&env(&root), &root.join(".git"), &state, &doc);
         eprintln!("{} => {}: {}", case["name"], actual.0, actual.1);
         assert_eq!(json!(actual), case["expected"], "{}", case["name"]);
         writeln!(input, "checked").unwrap();

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -109,15 +110,16 @@ def run_fixtures(root, source, native):
     python = [sys.executable, "-S", "-B"]
     oah = [*python, "-m", "oah"]
     assert checked([*oah, "--version"], cwd=home, env=env).strip() == "oah 1.7.14"
-    interpreter = None
+    native_path = home
     if native:
-        venv = root / "trusted-python"
-        checked([*python, "-m", "venv", "--without-pip", str(venv)], cwd=home, env=env)
-        interpreter = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
-        site = Path(checked([str(interpreter), "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                            cwd=home, env=env).strip())
-        assert site.resolve().is_relative_to(venv.resolve()), site
-        (site / "pinned_oah.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
+        git_exe = shutil.which("git")
+        assert git_exe is not None
+        if os.name == "nt":
+            native_path = Path(git_exe).parent
+        else:
+            native_path = root / "git-only"
+            native_path.mkdir()
+            (native_path / "git").symlink_to(Path(git_exe).resolve())
 
     def git(repo, *args):
         return checked(["git", "-C", str(repo), *args], env=env)
@@ -135,6 +137,15 @@ def run_fixtures(root, source, native):
         write_json(state / "leases.json", dict(version=1, leases=records))
 
     cases = []
+    mismatches = []
+
+    def native_env(capture_env):
+        found = {key: value for key, value in capture_env.items() if not key.startswith("PYTHON")}
+        if found["PATH"] != str(home):
+            found["PATH"] = str(native_path)
+        for executable in ("python", "python3", "oah-project-tools"):
+            assert shutil.which(executable, path=found["PATH"]) is None, (executable, found["PATH"])
+        return found
 
     def observe(name, cwd, override, state, *, rows=(), code=0, diagnostic=None, no_git=False, unreadable=None):
         child_env = dict(env)
@@ -143,6 +154,7 @@ def run_fixtures(root, source, native):
         if no_git:
             child_env["PATH"] = str(home)
         modes = {}
+        native_modes = {}
         before = inventory(fixtures, unreadable)
         for mode, args in (("text", []), ("json", ["--json"])):
             result = capture([*oah, "status", *args], cwd=cwd, env=child_env)
@@ -152,11 +164,12 @@ def run_fixtures(root, source, native):
                 assert result["stderr"] == "", (name, mode, result)
             else:
                 assert result["stdout"] == "" and result["stderr"] == diagnostic + os.linesep, (name, mode, result)
-            if native is not None and interpreter is not None:
-                handed_off = capture([str(native), "status", *args], cwd=cwd,
-                                     env=dict(child_env, OPEN_AGENT_HARNESS_PYTHON=str(interpreter)))
-                assert handed_off == result, (name, mode, result, handed_off)
+            if native is not None:
+                actual = capture([str(native), "status", *args], cwd=cwd, env=native_env(child_env))
                 assert inventory(fixtures, unreadable) == before, (name, mode, "native entry point changed fixture state")
+                if actual != result:
+                    mismatches.append((name, mode, result, actual))
+                native_modes[mode] = actual
             modes[mode] = result
         designs = []
         if code == 0:
@@ -164,8 +177,11 @@ def run_fixtures(root, source, native):
             fields = ("task", "stale", "intent_state", "design_state")
             assert [tuple(row[key] for key in fields) for row in records] == list(rows), (name, modes)
             designs = [(row["design_state"], row["design_reason"]) for row in records]
-        cases.append(dict(name=name, cwd=str(cwd), home=str(home), override=override, no_git=no_git,
-                          state=None if state is None else str(state), designs=designs, **modes))
+        case: dict[str, object] = dict(name=name, cwd=str(cwd), home=str(home), override=override, no_git=no_git,
+                                      state=None if state is None else str(state), designs=designs, **modes)
+        if native is not None:
+            case["native"] = native_modes
+        cases.append(case)
 
     absent = git_repo("absent repo")
     (absent / "nested").mkdir()
@@ -375,7 +391,47 @@ def run_fixtures(root, source, native):
     invalid = fixtures / "invalid design"
     leases(invalid, dict(bound, design=None))
     observe("invalid-design", design_repo, str(invalid), invalid, rows=[("follow", False, "current", "invalid")])
-    return fixtures, cases, denied_file
+    assert not mismatches, mismatches
+    argv_cases = []
+    unsupported = []
+    if native is not None:
+        before = inventory(fixtures)
+        for args, code, stream, marker in [
+            (["--help"], 0, "stdout", "--json"),
+            (["--invalid-status-option"], 2, "stderr", "--invalid-status-option"),
+        ]:
+            released = capture([*oah, "status", *args], cwd=repo, env=env)
+            assert inventory(fixtures) == before
+            actual = capture([str(native), "status", *args], cwd=repo, env=native_env(env))
+            assert inventory(fixtures) == before
+            for result in (released, actual):
+                assert result["code"] == code and marker in result[stream], (args, result)
+                assert result["stderr" if stream == "stdout" else "stdout"] == "", (args, result)
+            argv_cases.append(dict(args=args, release=released, native=actual))
+
+        if os.name != "nt":
+            state = fixtures / "unsupported intent path"
+            state.mkdir()
+            binding = dict(source="\udc80.md", id="out-of-profile", revision=1,
+                           digest="sha256:" + "a" * 64, acs=["AC1"])
+            (state / "leases.json").write_bytes(json.dumps(dict(version=1, leases=[
+                record("ordinary-first-row", repo),
+                record("unsupported-intent", repo, intent=binding),
+            ])).encode("ascii"))
+            child_env = dict(env, OAH_STATE_DIR=str(state))
+            before = inventory(fixtures)
+            for args in ([], ["--json"]):
+                released = capture([*oah, "status", *args], cwd=repo, env=child_env)
+                assert inventory(fixtures) == before
+                assert released["code"] == 0 and not released["stderr"], released
+                assert "ordinary-first-row" in released["stdout"] and "unsupported-intent" in released["stdout"]
+                actual = capture([str(native), "status", *args], cwd=repo, env=native_env(child_env))
+                assert inventory(fixtures) == before
+                assert actual == dict(code=69, stdout="", stderr=(
+                    "OAH_STATE_UNSUPPORTED: lease status cannot represent this state\n"
+                )), actual
+                unsupported.append(dict(args=args, release=released, native=actual))
+    return fixtures, cases, denied_file, argv_cases, unsupported
 
 
 DESIGN_SETUP = """
@@ -405,8 +461,8 @@ def main():
     assert sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14), sys.version
     parser = argparse.ArgumentParser(description="Capture public v1.7.14 status in disposable Git repositories")
     parser.add_argument("--probe", type=Path, help="compiled lease_status Rust integration test binary")
-    parser.add_argument("--native", type=Path, help="Rust CLI binary to compare through its source compatibility path")
-    parser.add_argument("--output", type=Path, help="save the Python stdout, stderr and exit statuses")
+    parser.add_argument("--native", type=Path, help="Rust CLI binary to compare without a configured interpreter")
+    parser.add_argument("--output", type=Path, help="save stdout, stderr and exit statuses")
     args = parser.parse_args()
     # Keep the archive byte-identical to the pinned blobs on Git for Windows.
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
@@ -419,14 +475,18 @@ def main():
             tar.extractall(source, filter="data")
         assert hashlib.sha256((source / "src/oah/lease_cli.py").read_bytes()).digest() == hashlib.sha256(
             subprocess.check_output([*git, "show", f"{RELEASE}:src/oah/lease_cli.py"])).digest()
-        fixtures, cases, denied_file = run_fixtures(root, source, args.native.resolve() if args.native else None)
+        fixtures, cases, denied_file, argv_cases, unsupported = run_fixtures(
+            root, source, args.native.resolve() if args.native else None)
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, version="oah 1.7.14",
-                        file_effects="no paths, bytes, modes, inodes or mtimes changed during status", cases=cases)
+                        file_effects="no paths, bytes, modes, inodes or mtimes changed during status",
+                        cases=cases, argv_cases=argv_cases, unsupported=unsupported)
         if args.output:
             write_json(args.output, artifact)
         print(f"{len(cases)} fixtures, {len(cases) * 2} baseline CLI calls, file inventories unchanged", flush=True)
         if args.native:
-            print(f"{len(cases) * 2} invocations of the Rust CLI with trusted source matched stdout, stderr and exit code",
+            print(f"{len(cases) * 2} native invocations matched release stdout, stderr and exit code, "
+                  f"{len(argv_cases)} argv cases matched exit code and stream, "
+                  f"{len(unsupported)} unsupported calls refused without partial output",
                   flush=True)
         if args.probe:
             before = inventory(fixtures)
