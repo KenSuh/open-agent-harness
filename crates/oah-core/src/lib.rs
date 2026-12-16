@@ -30,6 +30,7 @@ pub mod capabilities;
 pub mod ci;
 pub mod config;
 pub mod design_coverage;
+pub mod design_materials;
 pub mod design_records;
 pub mod design_sources;
 pub mod dto;
