@@ -6,6 +6,7 @@ pub mod ci;
 pub mod design;
 pub mod doctor;
 pub mod eval;
+pub mod fix;
 pub mod gates;
 pub mod graph;
 pub mod hook;

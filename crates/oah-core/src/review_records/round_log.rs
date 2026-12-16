@@ -1,31 +1,30 @@
 use super::shape::{RECEIPT_OUTCOMES, count, is_digest, one_of, receipt_name, sha, text};
-use super::{Entry, Kind, jsonl, read_file};
+use super::{Entry, Kind, jsonl};
 use chrono::DateTime;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::LazyLock;
 
-const LOG: &str = "rounds.jsonl";
-static RUN_ID: LazyLock<Regex> =
+pub(super) const LOG: &str = "rounds.jsonl";
+pub(super) static RUN_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Ar[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\z").unwrap());
 
-pub(super) fn read(folder: &Path, task: &str) -> Result<Vec<Value>, String> {
-    let Some(bytes) = read_file(folder, LOG).map_err(|error| invalid(&error))? else {
+pub(super) fn parse(bytes: Option<&[u8]>, task: &str) -> Result<Vec<Value>, String> {
+    let Some(bytes) = bytes else {
         return Ok(Vec::new());
     };
-    let lines = jsonl(&bytes).map_err(|error| invalid(&error))?;
+    let lines = jsonl(bytes)?;
     if lines.is_empty() {
-        return Err(invalid("existing log is empty"));
+        return Err("existing log is empty".into());
     }
     if let Some(row) = lines.iter().position(|line| !valid(line, task)) {
-        return Err(invalid(&format!("invalid round event on line {}", row + 1)));
+        return Err(format!("invalid round event on line {}", row + 1));
     }
     Ok(lines)
 }
 
-fn invalid(detail: &str) -> String {
+pub(super) fn invalid(detail: &str) -> String {
     format!("OAH_REVIEW_STATE_INVALID: {LOG}: {detail}")
 }
 

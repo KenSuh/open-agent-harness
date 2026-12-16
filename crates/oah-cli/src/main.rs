@@ -53,6 +53,7 @@ fn cli(root_help: bool) -> Command {
         command
             .subcommand(cmd::capabilities::command())
             .subcommand(cmd::review_summary::group())
+            .subcommand(cmd::fix::group())
     } else {
         command
     }
@@ -120,6 +121,9 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = cmd::review_summary::dispatch(&args[1..]) {
+        return status;
+    }
+    if let Some(status) = cmd::fix::dispatch(&args[1..]) {
         return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {

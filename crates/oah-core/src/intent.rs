@@ -32,6 +32,7 @@ mod source;
 
 pub(crate) use binding::{Binding, explain_binding, explain_binding_with, source_path};
 pub(crate) use returned::{RETURN_INVALID, check_return};
+pub(crate) use source::committed_text;
 pub(crate) use source::io_description;
 pub(crate) use source::{inspect_source, inspection_error, read_source};
 

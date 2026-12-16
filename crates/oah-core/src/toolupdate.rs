@@ -13,6 +13,7 @@ pub use records::{
     Component, Finished, Pass, Run, RunHistory, Settings, State, StateUnavailable, decode_run,
     decode_state, due, read_runs, read_settings, read_state,
 };
+pub(crate) use run::credential_redactor;
 
 use crate::lease_document::aware_timestamp;
 use records::{COMPONENTS, STATUSES, component_key, history_problem};

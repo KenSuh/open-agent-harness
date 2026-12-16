@@ -361,7 +361,7 @@ fn log_line(log: &mut File, line: &str) -> io::Result<()> {
     log.flush()
 }
 
-fn credential_redactor(env: &Env) -> impl Fn(&str) -> String {
+pub(crate) fn credential_redactor(env: &Env) -> impl Fn(&str) -> String {
     use std::fmt::Write as _;
 
     let mut needles = env

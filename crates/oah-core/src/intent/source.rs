@@ -8,6 +8,14 @@ use crate::fsx::{RegularOpenError, open_regular_file, regular_file_metadata};
 use super::{Problem, python_repr};
 
 const MAX_BYTES: u64 = 1024 * 1024;
+
+pub(crate) fn committed_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 >= MAX_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+}
 const INVALID: &str = "OAH_INTENT_SOURCE_INVALID";
 const MISSING: &str = "OAH_INTENT_SOURCE_MISSING";
 const UNREADABLE: &str = "OAH_INTENT_SOURCE_UNREADABLE";

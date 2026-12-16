@@ -112,6 +112,23 @@ impl Guard {
         name: &OsStr,
         options: LockOptions,
     ) -> Result<Self, Error> {
+        Self::acquire_file(dir, name, options, true)
+    }
+
+    pub(crate) fn acquire_existing(
+        dir: &Path,
+        name: &OsStr,
+        options: LockOptions,
+    ) -> Result<Self, Error> {
+        Self::acquire_file(dir, name, options, false)
+    }
+
+    fn acquire_file(
+        dir: &Path,
+        name: &OsStr,
+        options: LockOptions,
+        create: bool,
+    ) -> Result<Self, Error> {
         debug_assert_eq!(Path::new(name).file_name(), Some(name));
         check_directory(dir).map_err(Error::StateRoot)?;
         let mut folder = OpenOptions::new();
@@ -127,7 +144,7 @@ impl Guard {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
         let directory = folder.open(dir).map_err(Error::StateRoot)?;
         let mut open = OpenOptions::new();
-        open.read(true).write(true).create(true).truncate(false);
+        open.read(true).write(true).create(create).truncate(false);
         #[cfg(unix)]
         open.mode(0o600);
         let lock = regular(&dir.join(name), &mut open)?;

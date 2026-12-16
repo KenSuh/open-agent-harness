@@ -42,7 +42,8 @@ pub(crate) use renew::paths::{
 };
 pub(crate) use timestamp::benchmark_time;
 pub(crate) use transaction::{
-    Error as StateLockError, StateLock, append_skill_telemetry, open_single_state_file,
+    Error as StateLockError, StateLock, append_skill_telemetry, check_pending,
+    open_single_state_file,
 };
 mod validation;
 
