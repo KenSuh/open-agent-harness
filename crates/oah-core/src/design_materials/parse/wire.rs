@@ -72,6 +72,15 @@ pub(super) fn validate_legacy(raw: &RawValue, record: &Fields<'_>) -> Result<()>
     Ok(())
 }
 
+pub(super) fn legacy_decisions(raw: &RawValue) -> Result<Vec<(Box<RawValue>, Box<RawValue>)>> {
+    let record = Fields::read(raw.get()).expect("validated legacy record");
+    json_value::<Vec<&RawValue>>(record.get("decisions"))?
+        .into_iter()
+        .filter_map(|item| Fields::read(item.get()))
+        .map(|item| Ok((json_value(item.get("id"))?, json_value(item.get("status"))?)))
+        .collect()
+}
+
 #[derive(Serialize)]
 struct Reference<'a> {
     locator: &'a RawValue,

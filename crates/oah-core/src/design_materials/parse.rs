@@ -54,7 +54,7 @@ pub(super) fn invalid(message: impl Into<String>) -> MaterialsInvalid {
 /// The returned JSON retains its original field values, including opaque
 /// legacy data that cannot be decoded into a serde_json::Value.
 pub fn parse(text: &str) -> Result<Box<RawValue>> {
-    parse_record(text, None)
+    parse_record(text, None).map(|(raw, _)| raw)
 }
 
 /// Collect recoverable material errors while parsing. Invalid material IDs or
@@ -64,13 +64,29 @@ pub fn parse_with_material_errors(
     text: &str,
     material_errors: &mut BTreeMap<String, String>,
 ) -> Result<Box<RawValue>> {
-    parse_record(text, Some(material_errors))
+    parse_record(text, Some(material_errors)).map(|(raw, _)| raw)
+}
+
+pub(super) enum CheckRecord {
+    Legacy(Vec<(Box<RawValue>, Box<RawValue>)>),
+    Current(Value),
+}
+
+pub(super) fn parse_for_check(
+    text: &str,
+    material_errors: &mut BTreeMap<String, String>,
+) -> Result<CheckRecord> {
+    let (raw, record) = parse_record(text, Some(material_errors))?;
+    match record {
+        Some(record) => Ok(CheckRecord::Current(record)),
+        None => Ok(CheckRecord::Legacy(wire::legacy_decisions(&raw)?)),
+    }
 }
 
 fn parse_record(
     text: &str,
     material_errors: Option<&mut BTreeMap<String, String>>,
-) -> Result<Box<RawValue>> {
+) -> Result<(Box<RawValue>, Option<Value>)> {
     if text.len() >= MAX_BYTES {
         return Err(invalid("the materials text must be under 1 MiB"));
     }
@@ -82,6 +98,7 @@ fn parse_record(
     let raw: &RawValue = json_value(body)?;
     if let Some(legacy) = wire::legacy(raw) {
         wire::validate_legacy(raw, &legacy)?;
+        Ok((raw.to_owned(), None))
     } else {
         let record = decode_value(raw, MAX_DEPTH)?;
         if !version(&record["version"], 2.0)
@@ -104,8 +121,8 @@ fn parse_record(
             ));
         }
         validate(&record, material_errors)?;
+        Ok((raw.to_owned(), Some(record)))
     }
-    Ok(raw.to_owned())
 }
 
 fn data_block(text: &str) -> Result<&str> {

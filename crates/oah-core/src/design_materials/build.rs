@@ -221,7 +221,7 @@ pub fn input_basis(
 }
 
 type Result<T, E = BuildError> = std::result::Result<T, E>;
-type Records<'a> = BTreeMap<&'a str, &'a Value>;
+pub(super) type Records<'a> = BTreeMap<&'a str, &'a Value>;
 
 fn sequence(value: &Value) -> Option<&[Value]> {
     if truthy(value) {
@@ -241,7 +241,7 @@ fn unknown_fields<'a>(item: &'a Map<String, Value>, allowed: &[&str]) -> Vec<&'a
     unknown
 }
 
-fn records(items: &Value) -> Records<'_> {
+pub(super) fn records(items: &Value) -> Records<'_> {
     super::array(items)
         .iter()
         .filter_map(|item| Some((item["id"].as_str()?, item)))
@@ -833,24 +833,31 @@ struct History<'a> {
     policy: String,
 }
 
+pub(super) fn dependencies(
+    decision: &Value,
+    materials: &Records<'_>,
+    heads: &BTreeMap<&str, SourceHeads>,
+) -> Value {
+    let Some((chosen, material)) = decision["chosen"]
+        .as_str()
+        .and_then(|chosen| materials.get(chosen).map(|material| (chosen, material)))
+    else {
+        return json!([]);
+    };
+    let source = material["source"]["id"]
+        .as_str()
+        .expect("validated source id");
+    let heads = heads.get(source);
+    json!([{
+        "material": chosen, "source": source, "spec_digest": material["spec_digest"],
+        "snapshot": material["snapshot"], "registered_spec": heads.and_then(|head| head.registered_spec.as_deref()),
+        "head": heads.and_then(|head| head.verified.as_deref()),
+    }])
+}
+
 impl History<'_> {
     fn dependencies(&self, decision: &Value) -> Value {
-        let Some((chosen, material)) = decision["chosen"].as_str().and_then(|chosen| {
-            self.materials
-                .get(chosen)
-                .map(|material| (chosen, material))
-        }) else {
-            return json!([]);
-        };
-        let source = material["source"]["id"]
-            .as_str()
-            .expect("validated source id");
-        let heads = self.heads.get(source);
-        json!([{
-            "material": chosen, "source": source, "spec_digest": material["spec_digest"],
-            "snapshot": material["snapshot"], "registered_spec": heads.and_then(|head| head.registered_spec.as_deref()),
-            "head": heads.and_then(|head| head.verified.as_deref()),
-        }])
+        dependencies(decision, self.materials, &self.heads)
     }
 
     fn record(
