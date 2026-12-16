@@ -12,6 +12,7 @@ import venv
 from .design_carry_oracle import AGENT, GENERATION, PACKET, SEED, TASK, encode_events, write_json
 from .design_read_oracle import RELEASE, SOURCE_TREE, inventory
 from .design_recovery_oracle import capture, checked, environments, git_run
+from .design_task_argument_cases import ORDERED_OPTION_CASES
 from .lease_start_oracle import packet
 from .lease_start_readout import canonical, framed, materials
 
@@ -32,22 +33,38 @@ def replay(fixtures, source, native, *, arguments_only=False):
     git_run(fixtures, source, "commit", "--allow-empty", "-qm", "Fixture")
     cases = []
 
-    def observe(label, *suffix, cwd=repo, code=0, contains=""):
+    environment = fixtures.parent / "legacy-runtime"
+    venv.EnvBuilder(with_pip=False).create(environment)
+    interpreter = environment / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python3")
+    purelib = Path(checked([interpreter, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                           cwd=home, env=reference).strip())
+    (purelib / "fixture-source.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
+    legacy_reference = dict(reference, OAH_WORKER="1")
+    legacy_env = dict(legacy_reference, OPEN_AGENT_HARNESS_PYTHON=str(interpreter))
+
+    def observe(label, *suffix, cwd=repo, code: int | None = 0, contains="", compatibility: bool = False):
         args = ("design", "task", *suffix)
         before = inventory(fixtures)
-        expect = capture([*oracle, *args], cwd=cwd, env=reference)
+        expect = capture([*oracle, *args], cwd=cwd, env=legacy_reference if compatibility else reference)
         assert inventory(fixtures) == before, (label, "pinned source changed the fixture")
-        actual = capture([native, *args], cwd=cwd, env=native_env)
+        actual = capture([native, *args], cwd=cwd, env=legacy_env if compatibility else native_env)
         assert inventory(fixtures) == before, (label, "native read changed the fixture")
         explicit = capture([native, *args], cwd=cwd, env=blocked)
         assert inventory(fixtures) == before, (label, "native read with explicit interpreter changed the fixture")
-        assert expect[0] == code and contains in expect[1] + expect[2], (label, expect[0], expect[2], expect[1][:900])
+        assert (code is None or expect[0] == code) and contains in expect[1] + expect[2], (label, expect[0], expect[2], expect[1][:900])
         assert actual[:1] == expect[:1] and actual[2] == expect[2], (label, expect[:1], actual[:1], expect[2], actual[2])
         wanted, found = expect[1], actual[1]
         assert wanted == found, (label, "".join(unified_diff(wanted.splitlines(True), found.splitlines(True)))[:8000])
-        assert explicit == actual, (label, explicit[0], explicit[2])
-        cases.append(dict(name=label, args=args, inventory="unchanged", code=actual[0],
-                          stdout=actual[1], stderr=actual[2], oracle_stdout=expect[1], oracle_stderr=expect[2]))
+        case: dict[str, str | int | tuple[str, ...]] = dict(
+            name=label, args=args, inventory="unchanged", code=actual[0],
+            stdout=actual[1], stderr=actual[2], oracle_stdout=expect[1], oracle_stderr=expect[2],
+        )
+        if compatibility:
+            assert explicit[0] == 69 and explicit[2].startswith("OAH_SOURCE_PYTHON_INVALID:"), (label, explicit)
+            case.update(blocked_code=explicit[0], blocked_stderr=explicit[2])
+        else:
+            assert explicit == actual, (label, explicit[0], explicit[2])
+        cases.append(case)
         return actual[1]
 
     def task(label, *flags, **kwargs):
@@ -71,6 +88,10 @@ def replay(fixtures, source, native, *, arguments_only=False):
     observe("end-of-options", "--", "--gate-history", code=1, contains="OAH_TASK_INVALID")
     task("end-of-options-after-option", "--json", "--", code=2, contains="unrecognized arguments: --")
     task("never-leased", "--check", code=1, contains="OAH_LEASE_NOT_FOUND")
+    for label, suffix, code, message in ORDERED_OPTION_CASES:
+        observe(label, *suffix, code=code, contains=message)
+    for spelling in ("--run", "--ru"):
+        task(f"inline-run-{spelling[2:]}", f"{spelling}=some run", compatibility=True, contains="run=some run")
     if arguments_only:
         return cases
 
@@ -209,31 +230,10 @@ print(new.digest)
     task("privacy-refusal", "--json", code=1, contains="privacy rule env-secret")
 
     selectors = (["--run=fixture"], ["--ru", "fixture", "--blob", "part"], ["--gate-h"],
-                 ["--run", "fixture", "--transport-cleanup"], ["--restore-gate-history=fixture"])
+                 ["--run", "fixture", "--transport-cleanup"], ["--restore-gate-history=fixture"],
+                 ["--gate-history", "--page", "fixture"])
     for suffix in selectors:
-        before = inventory(fixtures)
-        actual = capture([native, "design", "task", TASK, *suffix], cwd=repo, env=blocked)
-        assert actual[0] == 69 and actual[2].startswith("OAH_SOURCE_PYTHON_INVALID:"), (suffix, actual)
-        assert inventory(fixtures) == before, suffix
-        cases.append(dict(name="compatibility-selector", args=suffix, inventory="unchanged", code=actual[0],
-                          stdout=actual[1], stderr=actual[2]))
-
-    environment = fixtures.parent / "legacy-runtime"
-    venv.EnvBuilder(with_pip=False).create(environment)
-    interpreter = environment / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python3")
-    purelib = Path(checked([interpreter, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                           cwd=home, env=reference).strip())
-    (purelib / "fixture-source.pth").write_text(str(source / "src") + "\n", encoding="utf-8")
-    for suffix in (*selectors, ["--gate-history", "--page", "fixture"]):
-        before = inventory(fixtures)
-        args = ("design", "task", TASK, *suffix)
-        expected = capture([*oracle, *args], cwd=repo, env=dict(reference, OAH_WORKER="1"))
-        assert inventory(fixtures) == before, suffix
-        actual = capture([native, *args], cwd=repo,
-                         env=dict(reference, OPEN_AGENT_HARNESS_PYTHON=str(interpreter), OAH_WORKER="1"))
-        assert expected == actual and inventory(fixtures) == before, (suffix, expected, actual)
-        cases.append(dict(name="compatibility-read-or-refusal", args=args, inventory="unchanged", code=actual[0],
-                          stdout=actual[1], stderr=actual[2]))
+        task("compatibility-read-or-refusal", *suffix, code=None, compatibility=True)
     return cases
 
 
@@ -255,7 +255,8 @@ def main():
             tar.extractall(source, filter="data")
         cases = replay(root / "fixtures", source, args.native.resolve(), arguments_only=args.arguments_only)
     if args.output:
-        artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, platform=sys.platform, cases=cases)
+        artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, platform=sys.platform,
+                        python_version=sys.version, cases=cases)
         args.output.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"{len(cases)} task design cases passed with unchanged fixture inventories")
 

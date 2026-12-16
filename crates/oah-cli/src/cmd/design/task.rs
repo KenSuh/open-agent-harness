@@ -2,9 +2,11 @@ use std::ffi::OsString;
 use std::io;
 use std::process::ExitCode;
 
-use oah_core::{intent::python_repr, lease_document::read_task_design, paths::Env};
+use oah_core::{lease_document::read_task_design, paths::Env};
 
-use super::option_like;
+mod arguments;
+
+pub(super) use arguments::{Route, parse};
 
 const USAGE: &str = "usage: oah design task [-h] [--json] [--check] [--run RUN]
                        [--evidence-plan EVIDENCE_PLAN] [--blob BLOB]
@@ -57,164 +59,6 @@ options:
   --expect-current EXPECT_CURRENT
                         with --restore-gate-history: the live file's sha256
                         hex now, or 'absent'\n";
-
-pub(super) enum Route {
-    Help,
-    Legacy,
-    Usage(String),
-    Unknown(Vec<String>),
-    Read {
-        name: String,
-        json: bool,
-        check: bool,
-    },
-}
-
-const OPTIONS: &[&str] = &[
-    "--help",
-    "--json",
-    "--check",
-    "--run",
-    "--evidence-plan",
-    "--blob",
-    "--offset",
-    "--length",
-    "--transport-cleanup",
-    "--expect-origin",
-    "--expect-record",
-    "--expect-task-basis",
-    "--settle",
-    "--retain",
-    "--gate-history",
-    "--page",
-    "--restore-gate-history",
-    "--expect-current",
-];
-
-pub(super) fn parse(options: &[OsString], direct_help: bool) -> Route {
-    if direct_help && options.is_empty() {
-        return Route::Help;
-    }
-    let mut args = options.iter().map(|arg| arg.to_string_lossy()).peekable();
-    let mut name = None;
-    let mut json = false;
-    let mut check = false;
-    let mut legacy = false;
-    let mut terminated = false;
-    let mut just_read_task = false;
-    let mut unknown = Vec::new();
-    while let Some(arg) = args.next() {
-        let follows_task = std::mem::take(&mut just_read_task);
-        if !terminated && arg == "--" {
-            if name.is_some() && !follows_task {
-                unknown.push(arg.into_owned());
-            }
-            terminated = true;
-            continue;
-        }
-        if terminated || !option_like(&arg) {
-            if name.is_none() {
-                name = Some(arg.into_owned());
-                just_read_task = true;
-            } else {
-                unknown.push(arg.into_owned());
-            }
-            continue;
-        }
-        let (spelling, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_ref(), None), |(key, value)| (key, Some(value)));
-        let (key, inline) = if let Some(rest) = spelling.strip_prefix("-h") {
-            let rest = rest.trim_start_matches('h');
-            (
-                "--help",
-                if rest.starts_with('-') {
-                    Some(rest)
-                } else if rest.is_empty() {
-                    inline
-                } else {
-                    None
-                },
-            )
-        } else if OPTIONS.contains(&spelling) {
-            (spelling, inline)
-        } else if spelling.starts_with("--") {
-            let mut matches = OPTIONS
-                .iter()
-                .copied()
-                .filter(|option| option.starts_with(spelling));
-            match (matches.next(), matches.next()) {
-                (Some(_), Some(_)) => {
-                    let choices = OPTIONS
-                        .iter()
-                        .copied()
-                        .filter(|option| option.starts_with(spelling))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    return Route::Usage(format!("ambiguous option: {arg} could match {choices}"));
-                }
-                (Some(key), None) => (key, inline),
-                _ => {
-                    unknown.push(arg.into_owned());
-                    continue;
-                }
-            }
-        } else {
-            unknown.push(arg.into_owned());
-            continue;
-        };
-        if matches!(
-            key,
-            "--help" | "--json" | "--check" | "--transport-cleanup" | "--retain" | "--gate-history"
-        ) {
-            if let Some(value) = inline {
-                let option = if key == "--help" { "-h/--help" } else { key };
-                return Route::Usage(format!(
-                    "argument {option}: ignored explicit argument {}",
-                    python_repr(value)
-                ));
-            }
-            match key {
-                "--help" => return Route::Help,
-                "--json" => json = true,
-                "--check" => check = true,
-                "--gate-history" => legacy = true,
-                _ => (),
-            }
-            continue;
-        }
-        let value = if let Some(value) = inline {
-            value.into()
-        } else if args.peek().is_some_and(|value| !option_like(value)) {
-            args.next().expect("peeked value")
-        } else {
-            return Route::Usage(format!("argument {key}: expected one argument"));
-        };
-        if matches!(key, "--offset" | "--length")
-            && let Err(error) = super::parse_revision(&value)
-        {
-            return Route::Usage(format!("argument {key}: {error}"));
-        }
-        if key == "--settle" && !matches!(value.as_ref(), "failed" | "aborted") {
-            return Route::Usage(format!(
-                "argument --settle: invalid choice: {} (choose from failed, aborted)",
-                python_repr(&value)
-            ));
-        }
-        legacy |= matches!(key, "--run" | "--restore-gate-history");
-    }
-    let Some(name) = name else {
-        return Route::Usage("the following arguments are required: task".into());
-    };
-    if !unknown.is_empty() {
-        return Route::Unknown(unknown);
-    }
-    if legacy {
-        Route::Legacy
-    } else {
-        Route::Read { name, json, check }
-    }
-}
 
 pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode> {
     let code = match parse(args, direct_help) {
