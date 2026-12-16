@@ -58,7 +58,7 @@ pub(super) fn provision_directory(dir: &Path, common_dir: &Path) -> io::Result<(
 }
 
 /// Refuse redirected state, including aliases of a file we might append to or lock.
-pub(super) fn regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub(crate) fn regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]
     {
         use rustix::fs::OFlags;

@@ -6,6 +6,7 @@ mod event_history;
 #[path = "transaction/platform.rs"]
 mod platform;
 pub(crate) use platform::Guard as StateLock;
+pub(crate) use platform::regular as open_single_state_file;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};

@@ -1,6 +1,7 @@
 use oah_core::intent::python_repr;
-use oah_core::toolupdate;
-use std::ffi::OsString;
+use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
+use oah_core::toolupdate::{self, PassError, PassOutcome, PassTrigger};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,18 +23,30 @@ positional arguments:
 options:
   -h, --help  show this help message and exit\n";
 
+pub fn command() -> clap::Command {
+    clap::Command::new("update").about(
+        "update Claude Code, Codex and Claude Code plugins now; `status` shows the last pass",
+    )
+}
+
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
+    if args.iter().eq(["help", "update"]) {
+        return Some(emit(io::stdout(), &format!("{USAGE}\n{HELP}"), 0));
+    }
     let [command, args @ ..] = args else {
         return None;
     };
     if command != "update" {
         return None;
     }
-    let args: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
-    let mut args = args.iter().map(|arg| arg.as_ref()).peekable();
+    let raw = args;
+    let text: Vec<_> = raw.iter().map(|arg| arg.to_string_lossy()).collect();
+    let mut args = text.iter().map(|arg| arg.as_ref()).enumerate().peekable();
     let (mut status, mut separated, mut after_action) = (false, false, false);
+    let mut trigger = PassTrigger::Manual;
+    let mut repo = None;
     let mut extra = Vec::new();
-    while let Some(arg) = args.next() {
+    while let Some((index, arg)) = args.next() {
         if !separated {
             if arg == "--" {
                 separated = true;
@@ -64,10 +77,18 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 if let Some(value) = value {
                     return Some(explicit_argument("--after-finish", value));
                 }
+                trigger = PassTrigger::AfterFinish;
             } else if option == Some("--repo") {
-                if value.is_none() && args.next_if(|value| !option_like(value)).is_none() {
-                    return Some(argument_error("argument --repo: expected one argument"));
-                }
+                repo = Some(match value {
+                    Some(value) => inline_repo(&raw[index], flag, value),
+                    None => {
+                        let Some((index, _)) = args.next_if(|(_, value)| !option_like(value))
+                        else {
+                            return Some(argument_error("argument --repo: expected one argument"));
+                        };
+                        raw[index].as_os_str()
+                    }
+                });
             } else if option_like(arg) {
                 extra.push(arg);
             } else if !status && arg != "status" {
@@ -97,7 +118,25 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         );
         return Some(emit(io::stderr(), &message, super::USAGE));
     }
-    status.then(run_status)
+    Some(if status {
+        run_status()
+    } else {
+        run_pass(trigger, repo.map(Path::new))
+    })
+}
+
+fn inline_repo<'a>(argument: &'a OsStr, flag: &str, value: &'a str) -> &'a OsStr {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let _ = value;
+        OsStr::from_bytes(&argument.as_bytes()[flag.len() + 1..])
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (argument, flag);
+        value.as_ref()
+    }
 }
 
 fn option_like(arg: &str) -> bool {
@@ -174,6 +213,93 @@ fn home() -> Option<PathBuf> {
             }
         })
     }
+}
+
+fn run_pass(trigger: PassTrigger, repo: Option<&Path>) -> ExitCode {
+    let quiet = trigger == PassTrigger::AfterFinish;
+    let repository_error = |class, message: String| {
+        if quiet {
+            background_error(class)
+        } else {
+            emit(
+                io::stderr(),
+                &format!("{message}. Run oah update inside your project's git repository\n"),
+                super::ENVIRONMENT,
+            )
+        }
+    };
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(_) if quiet => return background_error("OSError"),
+        Err(error) => return emit(io::stderr(), &format!("{error}\n"), super::ENVIRONMENT),
+    };
+    let folder = if quiet {
+        repo.filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    } else {
+        env.cwd()
+    };
+    let not_repo = || {
+        repository_error(
+            "NotARepo",
+            format!(
+                "OAH_NOT_A_REPO: {} is not inside a git repository",
+                folder.display()
+            ),
+        )
+    };
+    let project = match locate_project(&env, folder) {
+        Ok(project) if matches!(project.kind, ProjectKind::Git { .. }) => project,
+        Err(error) if error.kind() == PathsErrorKind::GitMissing => {
+            return repository_error(
+                "GitMissing",
+                "OAH_GIT_MISSING: git was not found on PATH".into(),
+            );
+        }
+        _ => return not_repo(),
+    };
+    let Some(home) = home() else {
+        return if quiet {
+            background_error("RuntimeError")
+        } else {
+            emit(
+                io::stderr(),
+                "OAH_HOME_UNAVAILABLE: cannot determine the user home\n",
+                super::ENVIRONMENT,
+            )
+        };
+    };
+    let state = project
+        .state_dir
+        .parent()
+        .expect("Git project state includes v1");
+    let mut stdout = io::stdout().lock();
+    let outcome = toolupdate::run_pass(&project.root, state, &home, &env, trigger, |line| {
+        let eol = if cfg!(windows) { "\r\n" } else { "\n" };
+        stdout.write_all(line.as_bytes())?;
+        stdout.write_all(eol.as_bytes())?;
+        stdout.flush()
+    });
+    drop(stdout);
+    match outcome {
+        Err(error) if quiet => background_error(error.exception_name()),
+        Ok(_) if quiet => ExitCode::SUCCESS,
+        Ok(PassOutcome::Complete) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error @ PassError::InvalidRecord(_)) => emit(io::stderr(), &format!("{error}\n"), 1),
+        Err(error) => emit(io::stderr(), &format!("{error}\n"), super::ENVIRONMENT),
+    }
+}
+
+fn background_error(class: &str) -> ExitCode {
+    let _ = emit(
+        io::stdout(),
+        &format!(
+            "OAH_UPDATE_SKIPPED: the background pass stopped ({class}); run oah update to see why\n"
+        ),
+        0,
+    );
+    ExitCode::SUCCESS
 }
 
 fn emit(mut stream: impl Write, message: &str, code: u8) -> ExitCode {
