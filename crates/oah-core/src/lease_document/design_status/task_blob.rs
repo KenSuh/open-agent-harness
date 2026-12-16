@@ -101,6 +101,9 @@ pub fn read_task_design_blob(
         .read_checked(blob, size)
         .map_err(|err| member_error(blob, err))?;
     if payload.bytes.len() != size || digest(&payload.bytes) != full_sha256 {
+        #[cfg(windows)]
+        return Err(refused("the blob does not match its plan entry"));
+        #[cfg(target_os = "macos")]
         return Err(refused(format_args!(
             "blob {blob} does not match its plan entry"
         )));
