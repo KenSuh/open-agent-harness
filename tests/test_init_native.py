@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import io
 import json
 import os
@@ -108,6 +109,17 @@ class InitFixture(unittest.TestCase):
                     data = path.read_bytes()
                 result[path.relative_to(area).as_posix()] = (mode, data)
         return result
+
+    def project_result(self, root):
+        inventory = self.inventory(root)
+        project = {name: entry for name, entry in inventory.items() if name != ".git" and not name.startswith(".git/")}
+        maps = {}
+        for name, (_, data) in inventory.items():
+            if name.startswith(".git/oah/impact/maps/") and name.endswith(".json"):
+                saved = json.loads(data)
+                saved.pop("updated_at")
+                maps[name] = saved
+        return project, maps
 
     def run_cli(self, cmd, args, cwd, env):
         # CPython treats Windows NUL as a terminal. An empty pipe gives both CLIs noninteractive EOF.
@@ -338,20 +350,143 @@ class NativeInitParity(InitFixture):
         self.assertEqual(self.inventory(area), before)
 
 
+@unittest.skipUnless(NATIVE and sys.platform == "darwin", "native terminal Init uses macOS APFS")
+class NativeInitConsent(InitFixture):
+    def run_terminal(self, command: Sequence[str | Path], args: tuple[str, ...], root: Path,
+                     env: dict[str, str], reply: bytes | None = None) -> tuple[int, bytes]:
+        import errno
+        import pty
+        import select
+        import signal
+        import termios
+        import time
+
+        prompt = b"Apply this plan? [Y/n] "
+        area = root.parent
+        before = self.inventory(area)
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                settings = termios.tcgetattr(0)
+                settings[3] &= ~termios.ECHO
+                termios.tcsetattr(0, termios.TCSANOW, settings)
+                os.chdir(root)
+                os.execve(command[0], [*command, *args], env)
+            finally:
+                os._exit(127)
+
+        output = bytearray()
+        deadline = time.monotonic() + 30
+        try:
+            while True:
+                ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
+                self.assertTrue(ready, f"Terminal stalled with output {bytes(output)!r}")
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if reply is not None and prompt in output:
+                    self.assertTrue(output.endswith(b"End of plan.\r\n" + prompt), bytes(output))
+                    self.assertEqual(self.inventory(area), before, "Init wrote before approval")
+                    os.write(master, reply)
+                    reply = None
+        finally:
+            os.close(master)
+            if sys.exc_info()[0] is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            _, status = os.waitpid(pid, 0)
+        self.assertIsNone(reply, bytes(output))
+        return os.waitstatus_to_exitcode(status), bytes(output).replace(b"\r\n", b"\n")
+
+    def test_confirmation_matches_v1_7_14(self) -> None:
+        recorded = tuple(flag for flag in APPLY if flag != "--without-jev")
+        for name, args, reply, status, files in (
+            ("explicit yes", APPLY, b" \tYeS \n", 0, {}),
+            ("default yes with recorded answer", recorded, b"\n", 0,
+             {".oah/config.toml": b"[rerank]\nenabled = false\n"}),
+            ("no", APPLY, b"n\n", 1, {}),
+            ("invalid", APPLY, b"later\n", 1, {}),
+            ("EOF", APPLY, b"\x04", 1, {}),
+            ("--yes still prompts", (*APPLY, "--yes"), b"no\n", 1, {}),
+        ):
+            with self.subTest(name=name):
+                area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True, files=files)
+                original = area / "original"
+                shutil.copytree(root, original, symlinks=True)
+                python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+                before = self.inventory(area)
+                released = self.run_terminal(self.oracle, args, root, python_env, reply)
+                self.assertEqual(released[0], status, released[1])
+                if status == 1:
+                    self.assertEqual(self.inventory(area), before)
+                root.rename(area / "released")
+                original.rename(root)
+                before = self.inventory(area)
+                native = self.run_terminal([self.native], args, root, env, reply)
+                self.assertEqual(native, released)
+                if status == 1:
+                    self.assertEqual(self.inventory(area), before)
+                else:
+                    self.assertEqual(self.project_result(root), self.project_result(area / "released"))
+                    self.assertIn(b"OAH_INIT_DONE", native[1])
+                    self.assertIn(b"impact=built", native[1])
+                    unchanged = self.run_terminal([self.native], args, root, env)
+                    self.assertEqual(unchanged, self.run_terminal(self.oracle, args, root, python_env))
+                    self.assertIn(b"OAH_INIT_UNCHANGED impact=fresh", unchanged[1])
+                self.assertFalse((area / "unexpected-tool-execution").exists())
+
+    def test_interrupt_at_confirmation_leaves_project_unchanged(self) -> None:
+        import signal
+
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        before = self.inventory(area)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        released = self.run_terminal(self.oracle, APPLY, root, python_env, b"\x03")
+        self.assertEqual(released[0], 1, released[1])
+        self.assertIn(b"OAH_INIT_STOPPED:", released[1])
+        self.assertEqual(self.inventory(area), before)
+        native = self.run_terminal([self.native], APPLY, root, env, b"\x03")
+        self.assertEqual(native[0], -signal.SIGINT, native[1])
+        self.assertEqual(self.inventory(area), before)
+
+    def test_terminal_dry_run_and_compatibility_routes(self) -> None:
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        before = self.inventory(area)
+        args = (*APPLY, "--dry-run", "--yes")
+        native = self.run_terminal([self.native], args, root, env)
+        self.assertEqual(native, self.run_terminal(self.oracle, args, root, python_env))
+        self.assertEqual(native[0], 0, native[1])
+        self.assertEqual(self.inventory(area), before)
+
+        shim = area / "python3"
+        shim.write_text('#!/bin/sh\ntest -t 0 || exit 98\nshift 5\nprintf "compat <%s>\\n" "$@"\nexit 37\n')
+        shim.chmod(0o700)
+        env["OPEN_AGENT_HARNESS_PYTHON"] = str(shim)
+        before = self.inventory(area)
+        hooks = tuple("--with-hooks" if flag == "--without-hooks" else flag for flag in APPLY)
+        for args, environ in (
+            ((*APPLY[:-1], "--yes"), env),
+            (("--", *hooks, "--yes"), env),
+            ((*APPLY, "--yes"), dict(env, TMPDIR=str(root))),
+        ):
+            with self.subTest(args=args, tmpdir=environ.get("TMPDIR")):
+                expected = "".join(f"compat <{arg}>\n" for arg in args).encode()
+                self.assertEqual(self.run_terminal([self.native], args, root, environ), (37, expected))
+                self.assertEqual(self.inventory(area), before)
+
+
 @unittest.skipUnless(NATIVE and (sys.platform == "darwin" or (os.name == "nt" and WIN_SHIM)),
                      "native local apply uses macOS or Windows with OAH_TEST_INIT_WINDOWS_SHIM")
 class NativeInitApply(InitFixture):
-    def project_result(self, root):
-        inventory = self.inventory(root)
-        project = {name: entry for name, entry in inventory.items() if name != ".git" and not name.startswith(".git/")}
-        maps = {}
-        for name, (_, data) in inventory.items():
-            if name.startswith(".git/oah/impact/maps/") and name.endswith(".json"):
-                saved = json.loads(data)
-                saved.pop("updated_at")
-                maps[name] = saved
-        return project, maps
-
     maxDiff = None
 
     def compare_applies(self, args, *, repair=None, before_first=None, **fixture):
