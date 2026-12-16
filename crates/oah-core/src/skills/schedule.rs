@@ -19,8 +19,11 @@ const TOOL_LIMIT: usize = 256 * 1024;
 
 #[cfg(target_os = "macos")]
 mod interrupt;
+mod status;
 #[cfg(test)]
 mod tests;
+
+pub use status::{Inspection, OS_WAKEUP_SECONDS};
 
 #[derive(Clone, Copy)]
 pub enum Purpose {
@@ -432,12 +435,19 @@ impl Entry {
     }
 
     fn launchd_plist(&self) -> Vec<u8> {
+        self.launchd_plist_for(self.argv.iter().map(|arg| arg.to_string_lossy()))
+    }
+
+    fn launchd_plist_for<'a>(
+        &self,
+        argv: impl IntoIterator<Item = std::borrow::Cow<'a, str>>,
+    ) -> Vec<u8> {
         let label = &self.name;
         let plist_text = |text: &str| escape(&text.replace("\r\n", "\n").replace('\r', "\n"));
-        let [program, command, subcommand, flag] = self
-            .argv
-            .each_ref()
-            .map(|arg| plist_text(&arg.to_string_lossy()));
+        let arguments = argv
+            .into_iter()
+            .map(|arg| format!("\t\t<string>{}</string>\n", plist_text(&arg)))
+            .collect::<String>();
         let project = plist_text(&self.project_root.to_string_lossy());
         let log = plist_text(&self.log_path.to_string_lossy());
         format!(r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -450,11 +460,7 @@ impl Entry {
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>{program}</string>
-		<string>{command}</string>
-		<string>{subcommand}</string>
-		<string>{flag}</string>
-	</array>
+{arguments}	</array>
 	<key>RunAtLoad</key>
 	<false/>
 	<key>StandardErrorPath</key>

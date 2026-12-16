@@ -28,6 +28,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
 };
 
+pub(crate) fn current_user_sid() -> io::Result<String> {
+    String::from_utf16(&User::current()?.sid_units()?).map_err(io::Error::other)
+}
+
 /// Verified Windows location: retains the opened folder, its handle-resolved final path on a fixed local
 /// drive, its volume serial, and the current user.
 pub(super) struct Location {

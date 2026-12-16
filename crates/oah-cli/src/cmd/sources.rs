@@ -1,5 +1,6 @@
 mod materials;
 mod mutation;
+mod schedule;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -87,6 +88,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("diff") => Some(help_diff()),
                 Some("dismiss") => Some(mutation::help_dismiss()),
                 Some("materials") => Some(materials::help(None)),
+                Some("schedule") => Some(schedule::help()),
                 _ => None,
             };
         }
@@ -132,7 +134,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "diff" => Some(diff(&args[index + 1..], unknown)),
             "dismiss" => Some(mutation::dismiss(&args[index + 1..], unknown)),
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
-            "check" | "proposals" | "schedule" => None,
+            "schedule" => schedule::dispatch(&args[index + 1..], unknown),
+            "check" | "proposals" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",
