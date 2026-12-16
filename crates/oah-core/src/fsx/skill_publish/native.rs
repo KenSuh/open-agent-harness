@@ -839,13 +839,23 @@ pub(super) fn preflight_init_replacement(
     name: &str,
     expected: &[u8],
     scratch: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let old = open_init_replacement(dir, name, expected)?;
     let access = init_access(&old.file)?;
-    os::probe_init_stage(dir, scratch, &old.file, &access)?;
+    let verified = os::probe_init_stage(dir, scratch, &old.file, &access)?;
     if init_access(&old.file)? != access {
         return Err(PublishError::Changed);
     }
+    Ok(verified)
+}
+
+#[cfg(windows)]
+pub(super) fn check_init_handoff(path: &Path, expected: &[u8]) -> Result<()> {
+    let mut file = os::regular_at(path, FileAccess::Read)?;
+    if read_file(&mut file, Some(expected.len()))? != expected {
+        return Err(PublishError::Changed);
+    }
+    init_access(&file)?.check_init_handoff()?;
     Ok(())
 }
 
@@ -1110,7 +1120,7 @@ mod bound_tests {
         drop(unchanged);
 
         let scratch = tempfile::tempdir().unwrap();
-        preflight_init_replacement(&dir, NAME, b"old", scratch.path()).unwrap();
+        assert!(preflight_init_replacement(&dir, NAME, b"old", scratch.path()).unwrap());
         assert!(entries(scratch.path()).is_empty());
         assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
         assert_eq!(entries(&location), [NAME]);

@@ -164,6 +164,10 @@ pub(super) fn mkdir(dir: &Dir, name: &str) -> Result<()> {
 }
 
 pub(super) fn regular(dir: &Dir, name: &str, access: FileAccess) -> Result<File> {
+    regular_at(&dir.path().join(name), access)
+}
+
+pub(super) fn regular_at(path: &Path, access: FileAccess) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -185,7 +189,7 @@ pub(super) fn regular(dir: &Dir, name: &str, access: FileAccess) -> Result<File>
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
         }
     }
-    let file = opts.open(dir.path().join(name))?;
+    let file = opts.open(path)?;
     plain(&file, false)?;
     Ok(file)
 }
@@ -442,12 +446,14 @@ pub(super) fn stage_init(dir: &Dir, name: &str, old: Option<&File>) -> Result<Fi
     Ok(private)
 }
 
+/// Returns false when the scratch environment cannot model the destination's inheritance.
+/// Once the model is available, failures staging the file itself are replacement errors.
 pub(super) fn probe_init_stage(
     dir: &Dir,
     scratch: &Path,
     old: &File,
     access: &Access,
-) -> Result<()> {
+) -> Result<bool> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, WRITE_DAC};
 
     let source = open_directory(
@@ -458,9 +464,15 @@ pub(super) fn probe_init_stage(
         return Err(PublishError::Changed);
     }
     let parent_access = Access::read(&source)?;
-    let scratch = Dir::open(scratch)?;
-    let temp = tempfile::tempdir_in(scratch.path())?;
-    let probe = Dir::open(temp.path())?;
+    let Ok(scratch) = Dir::open(scratch) else {
+        return Ok(false);
+    };
+    let Ok(temp) = tempfile::tempdir_in(scratch.path()) else {
+        return Ok(false);
+    };
+    let Ok(probe) = Dir::open(temp.path()) else {
+        return Ok(false);
+    };
     let name = probe
         .path()
         .file_name()
@@ -469,30 +481,36 @@ pub(super) fn probe_init_stage(
         .to_owned();
     let _ = temp.keep();
     let result = (|| {
-        let handle = open_directory(
+        let Ok(handle) = open_directory(
             probe.path(),
             FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
-        )?;
+        ) else {
+            return Ok(false);
+        };
         if &identity(&handle)? != probe.id() {
             return Err(PublishError::Changed);
         }
-        let initial = Access::read(&handle)?;
+        let Ok(initial) = Access::read(&handle) else {
+            return Ok(false);
+        };
         if initial == parent_access {
-            return trial_init_stage(&probe, old, access);
+            return trial_init_stage(&probe, old, access).map(|()| true);
         }
-        parent_access.copy_probe_dacl(&handle)?;
-        let staged = parent_access
-            .prepare(&handle)
-            .map_err(|_| {
-                io::Error::other("cannot reproduce the destination folder's access protection")
-            })
-            .map_err(PublishError::from)
-            .and_then(|()| trial_init_stage(&probe, old, access));
-        staged.and(initial.copy_probe_dacl(&handle).map_err(PublishError::from))
+        if parent_access.copy_probe_dacl(&handle).is_err() {
+            return Ok(false);
+        }
+        let staged = if parent_access.prepare(&handle).is_ok() {
+            trial_init_stage(&probe, old, access).map(|()| true)
+        } else {
+            Ok(false)
+        };
+        let restored = initial.copy_probe_dacl(&handle).map_err(PublishError::from);
+        staged.and_then(|verified| restored.map(|()| verified))
     })();
     let id = probe.id().clone();
     drop(probe);
-    result.and(scratch.remove_empty(&name, &id))
+    let removed = scratch.remove_empty(&name, &id);
+    result.and_then(|verified| removed.map(|()| verified))
 }
 
 fn trial_init_stage(probe: &Dir, old: &File, access: &Access) -> Result<()> {

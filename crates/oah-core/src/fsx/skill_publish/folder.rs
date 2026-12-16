@@ -393,8 +393,13 @@ impl Folder {
         name: &str,
         before: &[u8],
         scratch: &std::path::Path,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         native::preflight_init_replacement(&self.dir, name, before, scratch)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_init_handoff(path: &std::path::Path, before: &[u8]) -> Result<()> {
+        native::check_init_handoff(path, before)
     }
 
     /// Reads the regular file spelled exactly `name` when it holds at most `limit` bytes. Other programs can keep

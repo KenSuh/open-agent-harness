@@ -69,9 +69,7 @@ pub fn apply_local(
             !path.starts_with(&root) && common.parent().is_none_or(|main| !path.starts_with(main))
         });
     #[cfg(target_os = "macos")]
-    if scratch.is_none() {
-        return None;
-    }
+    scratch.as_ref()?;
     let existing = match preview::project_config(&root, force) {
         Ok(config) => config,
         Err(error) => return local_refusal.then_some(Err(error)),
@@ -131,23 +129,11 @@ pub fn apply_local(
     }
     let folder = Folder::open_checked(&root);
     #[cfg(windows)]
-    for (target, before) in replacements(render) {
-        let Some(scratch) = scratch.as_deref() else {
-            let cause = io::Error::other("a temporary folder outside the project is required");
-            return Some(Err(replacement_error(target, &cause.into())));
-        };
-        let checked = match &folder {
-            Ok(folder) => destination(folder, target, false).and_then(|(parent, name)| {
-                parent.preflight_init_replacement(name, before, scratch)
-            }),
-            Err(error) => return Some(Err(replacement_error(target, error))),
-        };
-        if let Err(error) = checked {
-            return Some(Err(replacement_error(target, &error)));
-        }
+    match preflight_windows_replacements(&root, folder.as_ref(), scratch.as_deref(), render) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(error) => return Some(Err(error)),
     }
-    #[cfg(windows)]
-    scratch?;
     let mut impact_env = planning.clone();
     if let Some(value) = env.non_empty("OAH_STATE_DIR") {
         impact_env.set("OAH_STATE_DIR", env.cwd().join(value));
@@ -244,6 +230,37 @@ pub fn apply_local(
         out(&line);
     }
     Some(Ok(exit))
+}
+
+#[cfg(windows)]
+fn preflight_windows_replacements(
+    root: &Path,
+    folder: Result<&Folder, &PublishError>,
+    scratch: Option<&Path>,
+    render: &RenderPlan,
+) -> Result<bool, PreviewError> {
+    let mut native = folder.is_ok() && scratch.is_some();
+    for (target, before) in replacements(render) {
+        match (folder, scratch) {
+            (Err(PublishError::Unsupported), _) | (Ok(_), None) => {}
+            (Err(error), _) => return Err(replacement_error(target, error)),
+            (Ok(folder), Some(scratch)) => {
+                let verified = destination(folder, target, false)
+                    .and_then(|(parent, name)| {
+                        parent.preflight_init_replacement(name, before, scratch)
+                    })
+                    .map_err(|error| replacement_error(target, &error))?;
+                native &= verified;
+            }
+        }
+    }
+    if !native {
+        for (target, before) in replacements(render) {
+            Folder::check_init_handoff(&root.join(target), before)
+                .map_err(|error| replacement_error(target, &error))?;
+        }
+    }
+    Ok(native)
 }
 
 fn signed_in_tools(env: &Env) -> bool {

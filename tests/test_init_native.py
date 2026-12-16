@@ -424,6 +424,38 @@ class NativeInitApply(InitFixture):
         self.assertIn(b"OAH_INIT_UNCHANGED impact=unavailable", rerun[1])
 
     @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
+    def test_windows_ordinary_replacement_unsupported_scratch_handoff(self):
+        original = b"# Existing ignore rules\r\n"
+        area, root, env = self.fixture(files={".gitignore": original}, tools=LOCAL_TOOLS, signed_in=True)
+        scratch = root / "fixture temp"
+        scratch.mkdir()
+        env.update(TEMP=str(scratch), TMP=str(scratch))
+        before = self.inventory(area)
+        target = root / ".gitignore"
+        icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+
+        def effective_access():
+            return subprocess.check_output([icacls, target], timeout=10).replace(b"(I)", b"")
+
+        access = effective_access()
+
+        status, stdout, stderr = self.run_cli([self.native], APPLY, root, env)
+
+        self.assertEqual((status, stdout), (69, b""), stderr.decode())
+        self.assertIn(b"OAH_SOURCE_PYTHON_INVALID:", stderr)
+        self.assertEqual(self.inventory(area), before)
+        self.assertEqual(effective_access(), access)
+
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        status, stdout, stderr = self.run_cli(self.oracle, APPLY, root, python_env)
+        self.assertEqual((status, stderr), (0, b""), stdout.decode())
+        self.assertIn(b"OAH_INIT_DONE", stdout)
+        updated = target.read_bytes()
+        self.assertTrue(updated.startswith(original), updated)
+        self.assertGreater(len(updated), len(original))
+        self.assertEqual(effective_access(), access)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
     def test_windows_protected_replacement_preflight(self):
         for protection, diagnostic in (("stream", b"alternate data streams"),
                                        ("integrity", b"temporary file access protection differs")):
@@ -454,6 +486,20 @@ class NativeInitApply(InitFixture):
                 self.assertIn(b"OAH_INIT_REPLACEMENT_UNSAFE: ", stderr)
                 self.assertIn(b".gitignore", stderr)
                 self.assertIn(diagnostic, stderr)
+                self.assertEqual(self.inventory(area), before)
+                self.assertEqual(access(), descriptor)
+                if protection == "stream":
+                    self.assertEqual(stream.read_bytes(), b"attached data")
+
+                scratch = root / "fixture temp"
+                scratch.mkdir()
+                env.update(TEMP=str(scratch), TMP=str(scratch))
+                before = self.inventory(area)
+                status, stdout, stderr = self.run_cli([self.native], APPLY, root, env)
+                self.assertEqual((status, stdout), (69, b""), stderr.decode())
+                self.assertIn(b"OAH_INIT_REPLACEMENT_UNSAFE: ", stderr)
+                self.assertIn(b".gitignore", stderr)
+                self.assertIn(diagnostic if protection == "stream" else b"system access protection", stderr)
                 self.assertEqual(self.inventory(area), before)
                 self.assertEqual(access(), descriptor)
                 if protection == "stream":
