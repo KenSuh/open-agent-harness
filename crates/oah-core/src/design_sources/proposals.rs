@@ -1,4 +1,9 @@
+mod assess;
 mod recorded;
+
+pub use assess::{
+    AssessmentJudgement, AssessmentProvider, AssessmentProviderError, AssessmentRequest,
+};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};

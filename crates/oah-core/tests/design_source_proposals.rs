@@ -1,10 +1,19 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-use oah_core::{design_sources::SourceReader, paths::Env};
+use chrono::{DateTime, Utc};
+use oah_core::{
+    design_sources::{
+        AssessmentJudgement, AssessmentProvider, AssessmentProviderError, AssessmentRequest,
+        ProposalReport, ReadError, SourceReader,
+    },
+    paths::Env,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -285,28 +294,7 @@ fn recorded_assessments_match_v1_7_14() {
     };
     let python = std::env::var_os("OAH_SOURCE_PROPOSALS_ORACLE_PYTHON").unwrap();
     let f = Fixture::new();
-    let oracle = |case: &str| {
-        let reference = Command::new(&python)
-            .current_dir(f.env.cwd())
-            .env_clear()
-            .envs(f.env.vars())
-            .env("PYTHONPATH", &source)
-            .env("PYTHONIOENCODING", "utf-8")
-            .args([
-                "-B",
-                "-c",
-                include_str!("design_source_proposals_recorded.py"),
-                case,
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            reference.status.success(),
-            "{case}: {}",
-            String::from_utf8_lossy(&reference.stderr)
-        );
-        reference.stdout
-    };
+    let oracle = |case: &str| assessment_oracle(&f, &python, &source, &[case]);
     oracle("fixture");
     for (case, expected) in [
         ("valid", "yes"),
@@ -369,6 +357,239 @@ fn recorded_assessments_match_v1_7_14() {
             }
         }
         println!("v1.7.14 recorded assessments matched {case}");
+    }
+}
+
+fn assessment_oracle(f: &Fixture, python: &OsStr, source: &OsStr, args: &[&str]) -> Vec<u8> {
+    let reference = Command::new(python)
+        .current_dir(f.env.cwd())
+        .env_clear()
+        .envs(f.env.vars())
+        .env("PYTHONPATH", source)
+        .env("PYTHONIOENCODING", "utf-8")
+        .args([
+            "-B",
+            "-c",
+            include_str!("design_source_proposals_recorded.py"),
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        reference.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&reference.stderr)
+    );
+    reference.stdout
+}
+
+struct Adapter<F>(F);
+
+impl<F> AssessmentProvider for Adapter<F>
+where
+    F: FnMut(AssessmentRequest<'_>) -> Result<AssessmentJudgement, AssessmentProviderError>,
+{
+    fn judge(
+        &mut self,
+        request: AssessmentRequest<'_>,
+    ) -> Result<AssessmentJudgement, AssessmentProviderError> {
+        (self.0)(request)
+    }
+}
+
+fn synthetic_assessment(
+    requests: &mut Vec<Value>,
+    request: AssessmentRequest<'_>,
+    case: &str,
+) -> Result<AssessmentJudgement, AssessmentProviderError> {
+    assert_eq!(request.provider, "typesafe");
+    assert_eq!(request.requested_model, Some("jev-latest"));
+    requests.push(json!({
+        "state": {"purpose": request.purpose(), "fields": request.fields()
+            .map(|(role, text)| (role.into(), json!(text))).collect::<serde_json::Map<_, _>>()},
+        "questions": request.questions(),
+    }));
+    match case {
+        "denied" => Err(AssessmentProviderError::Denied),
+        "unavailable" => Err(AssessmentProviderError::Unavailable),
+        _ => Ok(AssessmentJudgement {
+            may_break_users: 0.7,
+            security_fix: 0.2,
+            drops_platform: 0.92,
+            urgency_score: 1.7,
+            urgency_confidence: 0.8,
+            urgency_probabilities: [0.1, 0.1, if case == "invalid-response" { 1.0 } else { 0.8 }],
+            answered_model: Some("jev-1.2.3".into()),
+        }),
+    }
+}
+
+fn report_json(report: Result<ProposalReport, ReadError>) -> Value {
+    match report {
+        Ok(report) => serde_json::to_value(report).unwrap(),
+        Err(error) => json!({"error": error.to_string()}),
+    }
+}
+
+fn state_bytes(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    inventory(root)
+        .into_iter()
+        .map(|(path, (_, bytes))| (path, bytes))
+        .collect()
+}
+
+#[test]
+fn explicit_assessments_match_v1_7_14_reports_requests_and_state() {
+    let Some(source) = std::env::var_os("OAH_SOURCE_PROPOSALS_ORACLE_SRC") else {
+        return;
+    };
+    let python = std::env::var_os("OAH_SOURCE_PROPOSALS_ORACLE_PYTHON").unwrap();
+    let f = Fixture::new();
+    let oracle = |args: &[&str]| assessment_oracle(&f, &python, &source, args);
+    oracle(&["fixture"]);
+    for (case, index, expected, expected_calls) in [
+        ("used", 0, "yes", 2),
+        ("used-retry", 0, "yes", 2),
+        ("denied", 0, "no(error:unauthorized)", 2),
+        ("unavailable", 0, "no(error:network)", 2),
+        ("invalid-response", 0, "no(error:bad-response)", 2),
+        ("no-adapter", 0, "no(no key)", 0),
+        ("disabled", 0, "no(not-enabled)", 0),
+        ("judgement-off", 0, "no(judgement-off)", 0),
+        ("insufficient-input", 0, "no(insufficient-input)", 0),
+        ("dismissed", 0, "no(dismissed)", 1),
+        ("source-not-fresh", 1, "no(source-not-fresh)", 2),
+        ("corrupt-index", 0, "is not a bounded assessment index", 1),
+        (
+            "corrupt-address",
+            0,
+            "holds other bytes than its name says",
+            1,
+        ),
+        (
+            "index-full",
+            0,
+            "assessment index is full; evidence is retained",
+            1,
+        ),
+        ("index-full-replace", 0, "yes", 1),
+        ("budget", 64, "no(budget)", 8),
+        ("concurrent-index", 0, "yes", 2),
+        ("concurrent-basis", 0, "no(stale-or-unknown)", 1),
+    ] {
+        oracle(&["assessment-fixture", case]);
+        let before = state_bytes(&f.state);
+        let expected_run: Value = serde_json::from_slice(&oracle(&["explicit", case])).unwrap();
+        let expected_state = state_bytes(&f.state);
+        oracle(&["assessment-fixture", case]);
+        assert!(
+            state_bytes(&f.state) == before,
+            "{case}: initial bytes differ"
+        );
+        let evidence = f.state.join("sources/assessments");
+        let evidence_before = inventory(&evidence);
+
+        let at = DateTime::parse_from_rfc3339(expected_run["at"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&Utc);
+        let reader = SourceReader::open(&f.env).unwrap();
+        let mut report = reader.proposals(None).unwrap();
+        if case == "budget" {
+            report.proposals.truncate(1);
+            for _ in 1..65 {
+                report
+                    .proposals
+                    .push(reader.proposals(None).unwrap().proposals.remove(0));
+            }
+        } else if matches!(
+            case,
+            "concurrent-index" | "concurrent-basis" | "index-full" | "index-full-replace"
+        ) {
+            report.proposals.truncate(1);
+        }
+        let ticks = Cell::new(0);
+        let now = || {
+            ticks.set(ticks.get() + 1);
+            if case == "concurrent-basis" && ticks.get() == 2 {
+                fs::remove_file(f.state.join("sources/designs.json")).unwrap();
+            }
+            at
+        };
+        let mut requests = Vec::new();
+        let mut adapter = Adapter(|request: AssessmentRequest<'_>| {
+            let answer = synthetic_assessment(&mut requests, request, case);
+            if case == "concurrent-index" && requests.len() == 1 {
+                let mut other = reader.proposals(None).unwrap();
+                other.proposals.remove(0);
+                let mut nested = Adapter(|request: AssessmentRequest<'_>| {
+                    synthetic_assessment(&mut requests, request, case)
+                });
+                let other = reader
+                    .assess_proposals(&f.env, other, Some(&mut nested), now)
+                    .unwrap();
+                assert_eq!(other.proposals[0].assessment["applied"], "yes");
+            }
+            answer
+        });
+        let provider =
+            (case != "no-adapter").then_some(&mut adapter as &mut dyn AssessmentProvider);
+        let native = report_json(reader.assess_proposals(&f.env, report, provider, now));
+        if case == "used-retry" {
+            assert_eq!(
+                inventory(&evidence),
+                evidence_before,
+                "the retry rewrote evidence"
+            );
+        }
+        let replay =
+            report_json(reader.recorded_assessments(&f.env, reader.proposals(None).unwrap()));
+        let actual_state = state_bytes(&f.state);
+        assert_eq!(
+            actual_state.keys().collect::<Vec<_>>(),
+            expected_state.keys().collect::<Vec<_>>(),
+            "{case}"
+        );
+        for (path, bytes) in actual_state {
+            assert!(
+                bytes == expected_state[&path],
+                "{case}: saved bytes differ for {}",
+                path.display()
+            );
+        }
+        assert_eq!(native, expected_run["report"], "{case}: explicit report");
+        assert_eq!(replay, expected_run["replay"], "{case}: replay");
+        assert_eq!(requests.len(), expected_calls, "{case}: request count");
+        assert_eq!(
+            json!(requests),
+            expected_run["requests"],
+            "{case}: provider input"
+        );
+        if let Some(error) = native["error"].as_str() {
+            assert!(error.contains(expected), "{case}: {error}");
+            assert!(expected_state == before, "{case}: error changed state");
+        } else {
+            assert_eq!(
+                native["proposals"][index]["assessment"]["applied"], expected,
+                "{case}"
+            );
+        }
+        if case == "budget" {
+            let rows = native["proposals"].as_array().unwrap();
+            assert_eq!(rows.len(), 65);
+            assert!(
+                rows[..8]
+                    .iter()
+                    .all(|row| row["assessment"]["applied"] == "yes")
+            );
+            assert!(
+                rows[8..64]
+                    .iter()
+                    .all(|row| row["assessment"]["applied"] == "no(budget)"
+                        && row["assessment"]["record"].is_string())
+            );
+            assert!(rows[64]["assessment"]["record"].is_null());
+        }
+        println!("v1.7.14 explicit assessments matched {case}");
     }
 }
 

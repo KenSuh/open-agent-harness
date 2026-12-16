@@ -163,9 +163,12 @@ impl State {
     }
 
     pub(super) fn put_observation(&self, record: &Value) -> Result<String, StateError> {
-        let bytes = record_bytes(record);
+        self.put_record("observations", &record_bytes(record))
+    }
+
+    pub(super) fn put_record(&self, kind: &str, bytes: &str) -> Result<String, StateError> {
         let hash = sha256_hex(bytes.as_bytes());
-        let rel = format!("observations/{}/{hash}.json", &hash[..2]);
+        let rel = format!("{kind}/{}/{hash}.json", &hash[..2]);
         let path = self.ensure_parent(&rel)?;
         match publish_new(&self.cwd.join(&path), bytes.as_bytes()) {
             Ok(_) => {}

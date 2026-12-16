@@ -21,7 +21,7 @@ mod semantic;
 mod advisory;
 
 pub use advisory::advise_stage;
-pub(crate) use advisory::judgement_identity_settings;
+pub(crate) use advisory::{judgement_identity_settings, scan_judgement_payload};
 pub use catalog::WantedQuery;
 pub use catalog::review_seed_source;
 pub(crate) use catalog::{QUERY_TEMPLATES, discovery_needs, discovery_seed, query_templates};

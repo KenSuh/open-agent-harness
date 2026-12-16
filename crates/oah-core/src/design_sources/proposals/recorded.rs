@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Number, Value, json, value::RawValue};
 
@@ -20,12 +21,15 @@ use super::{
     association_refs, designs, version_one,
 };
 
-const INDEX: &str = "assessment-index.json";
-const PURPOSE: &str = "source-change-impact";
+pub(super) const INDEX: &str = "assessment-index.json";
+pub(super) const INDEX_LIMIT: usize = 1 << 20;
+pub(super) const INDEX_ENTRIES: usize = 4096;
+pub(super) const ASSESSMENT_LIMIT: usize = 256 << 10;
+pub(super) const PURPOSE: &str = "source-change-impact";
 const RUBRIC: &str = "source-change-assessment/v1";
 const CONSTRUCTOR: &str = "judge-fields-v4";
 const THRESHOLDS: [&str; 4] = ["yes", "no", "choice_min", "level_min"];
-const LABELS: [(&str, &str); 3] = [
+pub(super) const LABELS: [(&str, &str); 3] = [
     (
         "may_break_users",
         "a compatibility change that may break existing users",
@@ -33,7 +37,7 @@ const LABELS: [(&str, &str); 3] = [
     ("security_fix", "a security vulnerability being fixed"),
     ("drops_platform", "support for a platform being removed"),
 ];
-const URGENCY: [&str; 3] = [
+pub(super) const URGENCY: [&str; 3] = [
     "Can wait for routine review",
     "Review before the next update",
     "Review now for a serious risk",
@@ -48,8 +52,23 @@ const DELTAS: [&str; 6] = [
     "metadata-only",
     "unknown",
 ];
-type Advice = (Vec<Value>, Option<&'static str>);
-type Applied = Result<Advice, String>;
+pub(super) struct Advice {
+    pub labels: Map<String, Value>,
+    pub urgency: Option<&'static str>,
+}
+
+impl Advice {
+    pub(super) fn outcome(&self) -> &'static str {
+        if self.urgency.is_some() || self.labels.values().any(|reading| reading == "yes") {
+            "matched"
+        } else {
+            "uncertain"
+        }
+    }
+}
+
+pub(super) type Applied = Result<Advice, String>;
+pub(super) type Fields = Vec<(Value, String)>;
 
 impl SourceReader {
     /// Replay saved advisory assessments against the current design and source state.
@@ -63,24 +82,28 @@ impl SourceReader {
         mut report: ProposalReport,
     ) -> Result<ProposalReport, ReadError> {
         let pointers = self.assessment_index()?;
-        let policy = digest(&json!({
-            "version": "license-policy-v1", "license_allow": self.license_allow,
-            "verification_policy": "source-verification-v1",
-        }));
+        let policy = self.assessment_policy();
         for proposal in &mut report.proposals {
             proposal.assessment = self.recorded_assessment(env, proposal, &pointers, &policy)?;
         }
         Ok(report)
     }
 
-    fn assessment_index(&self) -> Result<Map<String, Value>, StateError> {
-        let Some(mut index) = self.state.json(INDEX, 1 << 20)? else {
+    pub(super) fn assessment_policy(&self) -> String {
+        digest(&json!({
+            "version": "license-policy-v1", "license_allow": self.license_allow,
+            "verification_policy": "source-verification-v1",
+        }))
+    }
+
+    pub(super) fn assessment_index(&self) -> Result<Map<String, Value>, StateError> {
+        let Some(mut index) = self.state.json(INDEX, INDEX_LIMIT)? else {
             return Ok(Map::new());
         };
         if exact(&index, &["version", "assessments"])
             && version_one(&index["version"])
             && let Some(pointers) = index["assessments"].as_object_mut()
-            && pointers.len() <= 4096
+            && pointers.len() <= INDEX_ENTRIES
             && pointers
                 .iter()
                 .all(|(key, value)| hex(key, 64) && value.as_str().and_then(hex_digest).is_some())
@@ -103,7 +126,10 @@ impl SourceReader {
         let Some(address) = pointers.get(&proposal.key).and_then(Value::as_str) else {
             return Ok(unassessed("not-assessed"));
         };
-        let Some((rel, bytes)) = self.state.record_bytes("assessments", address, 256 << 10)? else {
+        let Some((rel, bytes)) =
+            self.state
+                .record_bytes("assessments", address, ASSESSMENT_LIMIT)?
+        else {
             return Ok(unassessed("not-assessed"));
         };
         let mut record = decode_record(&bytes, &rel)?;
@@ -131,6 +157,31 @@ impl SourceReader {
         {
             return Err(StateError::bad(INDEX, "assessment evidence has an unknown shape").into());
         }
+        Ok(self
+            .with_assessment_basis(env, proposal, policy, |basis, view, row, spec| {
+                let request = self.assessment_request(&row, view, &spec)?;
+                let judgement = &record["judgement"];
+                if judgement.get("status").is_none() {
+                    return Err(StateError::bad(INDEX, "assessment judgement has no status").into());
+                }
+                let applied = self.apply_assessment(judgement, &basis, &request, policy)?;
+                Ok(assessment_view(judgement, &applied, address))
+            })?
+            .unwrap_or_else(|| unavailable(address)))
+    }
+
+    pub(super) fn with_assessment_basis<T>(
+        &self,
+        env: &Env,
+        proposal: &Proposal,
+        policy: &str,
+        consume: impl FnOnce(
+            Value,
+            &DesignContext<'_, '_>,
+            Proposal,
+            SourceSpec,
+        ) -> Result<T, ReadError>,
+    ) -> Result<Option<T>, ReadError> {
         read_design_context(
             env,
             &self.root,
@@ -138,21 +189,13 @@ impl SourceReader {
             &proposal.project,
             &proposal.design,
             |view| {
-                if let Some((basis, spec)) = self.assessment_basis(proposal, &view, policy)? {
-                    let request = self.assessment_request(proposal, &view, &spec)?;
-                    let judgement = &record["judgement"];
-                    if judgement.get("status").is_none() {
-                        return Err(
-                            StateError::bad(INDEX, "assessment judgement has no status").into()
-                        );
-                    }
-                    let applied = self.apply_assessment(judgement, &basis, &request, policy)?;
-                    return Ok(assessment_view(judgement, applied, address));
+                if let Some((basis, row, spec)) = self.assessment_basis(proposal, &view, policy)? {
+                    return consume(basis, &view, row, spec).map(Some);
                 }
-                Ok(unavailable(address))
+                Ok(None)
             },
         )
-        .unwrap_or_else(|_| Ok(unavailable(address)))
+        .unwrap_or(Ok(None))
     }
 
     fn assessment_basis(
@@ -160,7 +203,7 @@ impl SourceReader {
         proposal: &Proposal,
         view: &DesignContext<'_, '_>,
         policy: &str,
-    ) -> Result<Option<(Value, SourceSpec)>, ReadError> {
+    ) -> Result<Option<(Value, Proposal, SourceSpec)>, ReadError> {
         let entries = designs(&self.state)?;
         let key = format!("{}/{}", proposal.uid, proposal.design);
         let Some(entry) = entries.get(&key) else {
@@ -173,24 +216,22 @@ impl SourceReader {
             return Ok(None);
         }
         let current = self.proposals(Some((&proposal.uid, &proposal.design)))?;
-        let Some(row) = current
-            .proposals
-            .into_iter()
-            .find(|row| row.key == proposal.key && row.status == "open")
-        else {
+        let Some(row) = current.proposals.into_iter().find(|row| {
+            row.key == proposal.key && row.status == "open" && row.status == proposal.status
+        }) else {
             return Ok(None);
         };
-        let Some(Some(spec)) = self.registry()?.remove(&proposal.source) else {
+        let Some(Some(spec)) = self.registry()?.remove(&row.source) else {
             return Ok(None);
         };
         let status = self.status(spec)?;
         if !status
             .head
-            .is_some_and(|head| head["verified"]["snapshot"] == proposal.to_snapshot)
+            .is_some_and(|head| head["verified"]["snapshot"] == row.to_snapshot)
         {
             return Ok(None);
         }
-        let mut fields = serde_json::to_value(row).expect("proposal is serializable");
+        let mut fields = serde_json::to_value(&row).expect("proposal is serializable");
         fields
             .as_object_mut()
             .expect("proposal is an object")
@@ -201,16 +242,17 @@ impl SourceReader {
                 "registration": status.source.registration, "spec_digest": status.source.spec_digest,
                 "policy": policy, "freshness": status.freshness,
             }),
+            row,
             status.source,
         )))
     }
 
-    fn assessment_request(
+    pub(super) fn assessment_request(
         &self,
         proposal: &Proposal,
         view: &DesignContext<'_, '_>,
         spec: &SourceSpec,
-    ) -> Result<Vec<(Value, String)>, ReadError> {
+    ) -> Result<Fields, ReadError> {
         let mut fields = Vec::new();
         let mut has_notes = false;
         for (snapshot, tag, notes) in [
@@ -344,7 +386,7 @@ impl SourceReader {
         Some(sha256_hex(text.as_bytes()))
     }
 
-    fn field_change(&self, field: &Value) -> Option<String> {
+    pub(super) fn field_change(&self, field: &Value) -> Option<String> {
         let reason = match field["tag"].as_str() {
             Some("public-snapshot") => match self.current_slice(field) {
                 Some(hash) if field["bytes_digest"] == hash => return None,
@@ -363,7 +405,13 @@ impl SourceReader {
         ))
     }
 
-    fn apply_assessment(
+    pub(super) fn assessment_config(&self) -> Result<SourceTable, ReadError> {
+        let config = SourceConfig::load(&self.root)
+            .map_err(|error| ReadError::environment(error.to_string()))?;
+        rerank_settings(&config).map_err(|error| ReadError::environment(error.to_string()))
+    }
+
+    pub(super) fn apply_assessment(
         &self,
         record: &Value,
         basis: &Value,
@@ -400,12 +448,8 @@ impl SourceReader {
         ) {
             return decline("admission");
         }
-        let config = SourceConfig::load(&self.root)
-            .map_err(|error| ReadError::environment(error.to_string()))?;
-        let config =
-            rerank_settings(&config).map_err(|error| ReadError::environment(error.to_string()))?;
-        if !matches!(config.get("enabled"), Some(SourceValue::Value(value)) if value.value().as_bool() == Some(true))
-        {
+        let config = self.assessment_config()?;
+        if !assessment_enabled(&config) {
             return decline("disabled");
         }
         if saved["constructor"] != CONSTRUCTOR {
@@ -414,29 +458,12 @@ impl SourceReader {
         if saved["policy"] != policy {
             return decline("policy-changed");
         }
-        let provider = text_setting(&config, "provider");
-        let model = match config.get("typesafe") {
-            Some(SourceValue::Table(typesafe)) => text_setting(typesafe, "model"),
-            _ => None,
-        };
-        let model = if provider == Some("typesafe") && model.is_none_or(str::is_empty) {
-            Some("jev-latest")
-        } else {
-            model
-        };
+        let (provider, model) = provider_model(&config);
         if saved["provider"] != json!(provider) || saved["requested_model"] != json!(model) {
             return decline("provider-changed");
         }
-        let Some(SourceValue::Table(settings)) = config.get("judgement") else {
-            return Err(ReadError::environment(
-                "OAH_CONFIG_INVALID: rerank.judgement must be a table with only supported settings",
-            ));
-        };
-        let settings = judgement_identity_settings(settings).map_err(ReadError::environment)?;
-        let thresholds = THRESHOLDS
-            .into_iter()
-            .map(|name| (name.into(), settings[name].clone()))
-            .collect::<Map<_, _>>();
+        let settings = assessment_settings(&config)?;
+        let thresholds = thresholds(&settings);
         if !equal(&saved["thresholds"], &json!(thresholds)) {
             return decline("thresholds-changed");
         }
@@ -452,13 +479,7 @@ impl SourceReader {
         {
             return Ok(Err(reason));
         }
-        let request = json!({
-            "version": 1, "constructor": CONSTRUCTOR, "purpose": PURPOSE, "rubric": RUBRIC,
-            "options": [], "mandatory": [], "input_ref": input_ref, "policy": policy,
-            "provider": provider, "requested_model": model, "settings": settings, "thresholds": thresholds,
-            "fields": fields.iter().map(|(field, _)| field).collect::<Vec<_>>(),
-            "request_digest": request_digest(fields),
-        });
+        let request = assessment_identity(fields, &input_ref, policy, (provider, model), &settings);
         if !equal(saved, &request)
             || fields
                 .iter()
@@ -466,16 +487,16 @@ impl SourceReader {
         {
             return decline("stale-input");
         }
-        let Some((labels, urgency)) = rubric(&record["answers"], &thresholds) else {
+        let Some(advice) = rubric(&record["answers"], &thresholds) else {
             return decline("bad-response");
         };
-        if labels.is_empty() && urgency.is_none() {
+        if advice.outcome() == "uncertain" {
             return decline("uncertain");
         }
         if basis["freshness"] != "fresh" {
             return decline("source-not-fresh");
         }
-        Ok(Ok((labels, urgency)))
+        Ok(Ok(advice))
     }
 }
 
@@ -571,16 +592,8 @@ fn source_role(view: &DesignContext<'_, '_>, spec: &SourceSpec) -> Result<&'stat
     })
 }
 
-fn request_digest(fields: &[(Value, String)]) -> String {
-    // The request digest uses Python's insertion order and default separators.
-    let fields = object(fields.iter().map(|(field, text)| {
-        (
-            field["role"].as_str().expect("field has a role"),
-            spaced(&json!(text)),
-        )
-    }));
-    let state = object([("purpose", spaced(&json!(PURPOSE))), ("fields", fields)]);
-    let questions = object(LABELS.map(|(name, meaning)| {
+static QUESTIONS: LazyLock<(String, Value)> = LazyLock::new(|| {
+    let raw = object(LABELS.map(|(name, meaning)| {
         let criteria = object([
             ("true", spaced(&json!(format!("The excerpts give concrete evidence of {meaning}.")))),
             ("false", spaced(&json!(format!("The excerpts show no evidence of {meaning}; do not infer it merely from the version number.")))),
@@ -595,9 +608,26 @@ fn request_digest(fields: &[(Value, String)]) -> String {
         ("instructions", spaced(&json!("How urgently should a user of this source review this public change?"))),
         ("criteria", spaced(&json!(URGENCY))),
     ]))]));
+    let value = serde_json::from_str(&raw).expect("the closed questions are valid JSON");
+    (raw, value)
+});
+
+pub(super) fn questions() -> &'static Value {
+    &QUESTIONS.1
+}
+
+fn request_digest(fields: &[(Value, String)]) -> String {
+    // The request digest uses Python's insertion order and default separators.
+    let fields = object(fields.iter().map(|(field, text)| {
+        (
+            field["role"].as_str().expect("field has a role"),
+            spaced(&json!(text)),
+        )
+    }));
+    let state = object([("purpose", spaced(&json!(PURPOSE))), ("fields", fields)]);
     format!(
         "sha256:{}",
-        sha256_hex(object([("state", state), ("questions", questions)]).as_bytes())
+        sha256_hex(object([("state", state), ("questions", QUESTIONS.0.clone())]).as_bytes())
     )
 }
 
@@ -609,7 +639,14 @@ fn object<'a>(fields: impl IntoIterator<Item = (&'a str, String)>) -> String {
     format!("{{{}}}", members.join(", "))
 }
 
-fn rubric(answers: &Value, thresholds: &Map<String, Value>) -> Option<Advice> {
+pub(super) fn thresholds(settings: &Map<String, Value>) -> Map<String, Value> {
+    THRESHOLDS
+        .into_iter()
+        .map(|name| (name.into(), settings[name].clone()))
+        .collect()
+}
+
+pub(super) fn rubric(answers: &Value, thresholds: &Map<String, Value>) -> Option<Advice> {
     if !exact(
         answers,
         &[
@@ -622,15 +659,22 @@ fn rubric(answers: &Value, thresholds: &Map<String, Value>) -> Option<Advice> {
         return None;
     }
     let yes = thresholds["yes"].as_f64()?;
-    let mut labels = Vec::new();
+    let no = thresholds["no"].as_f64()?;
+    let mut labels = Map::new();
     for (label, _) in LABELS {
         let answer = &answers[label];
         if !exact(answer, &["type", "noul"]) || answer["type"] != "noul" {
             return None;
         }
-        if probability(&answer["noul"])? >= yes {
-            labels.push(json!({"label": label, "probability": answer["noul"]}));
-        }
+        let p = probability(&answer["noul"])?;
+        let reading = if p >= yes {
+            "yes"
+        } else if p <= no {
+            "no"
+        } else {
+            "uncertain"
+        };
+        labels.insert(label.into(), json!(reading));
     }
     let answer = &answers["urgency"];
     if !exact(
@@ -661,7 +705,7 @@ fn rubric(answers: &Value, thresholds: &Map<String, Value>) -> Option<Advice> {
                 .all(|(other, q)| index == other || p > q))
         .then_some(LEVELS[index])
     });
-    Some((labels, urgency))
+    Some(Advice { labels, urgency })
 }
 
 fn probability_sum(scores: [f64; 3]) -> f64 {
@@ -741,7 +785,7 @@ fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn digest(value: &Value) -> String {
+pub(super) fn digest(value: &Value) -> String {
     format!("sha256:{}", sha256_hex(canonical(value).as_bytes()))
 }
 
@@ -780,9 +824,58 @@ fn text_setting<'a>(table: &'a SourceTable, key: &str) -> Option<&'a str> {
     }
 }
 
-fn assessment_view(record: &Value, applied: Applied, address: &str) -> Value {
+pub(super) fn assessment_enabled(config: &SourceTable) -> bool {
+    matches!(config.get("enabled"), Some(SourceValue::Value(value)) if value.value().as_bool() == Some(true))
+}
+
+pub(super) fn provider_model(config: &SourceTable) -> (Option<&str>, Option<&str>) {
+    let provider = text_setting(config, "provider");
+    let model = match config.get("typesafe") {
+        Some(SourceValue::Table(typesafe)) => text_setting(typesafe, "model"),
+        _ => None,
+    };
+    let model = if provider == Some("typesafe") && model.is_none_or(str::is_empty) {
+        Some("jev-latest")
+    } else {
+        model
+    };
+    (provider, model)
+}
+
+pub(super) fn assessment_settings(config: &SourceTable) -> Result<Map<String, Value>, ReadError> {
+    let Some(SourceValue::Table(settings)) = config.get("judgement") else {
+        return Err(ReadError::environment(
+            "OAH_CONFIG_INVALID: rerank.judgement must be a table with only supported settings",
+        ));
+    };
+    judgement_identity_settings(settings).map_err(ReadError::environment)
+}
+
+pub(super) fn assessment_identity(
+    fields: &[(Value, String)],
+    input_ref: &str,
+    policy: &str,
+    (provider, model): (Option<&str>, Option<&str>),
+    settings: &Map<String, Value>,
+) -> Value {
+    json!({
+        "version": 1, "constructor": CONSTRUCTOR, "purpose": PURPOSE, "rubric": RUBRIC,
+        "options": [], "mandatory": [], "input_ref": input_ref, "policy": policy,
+        "provider": provider, "requested_model": model, "settings": settings, "thresholds": thresholds(settings),
+        "fields": fields.iter().map(|(field, _)| field).collect::<Vec<_>>(),
+        "request_digest": request_digest(fields),
+    })
+}
+
+pub(super) fn assessment_view(record: &Value, applied: &Applied, address: &str) -> Value {
     let (status, labels, urgency) = match applied {
-        Ok((labels, urgency)) => ("yes".into(), labels, urgency),
+        Ok(advice) => {
+            let labels = LABELS.into_iter()
+                .filter(|(label, _)| advice.labels[*label] == "yes")
+                .map(|(label, _)| json!({"label": label, "probability": record["answers"][label]["noul"]}))
+                .collect();
+            ("yes".into(), labels, advice.urgency)
+        }
         Err(reason) => (format!("no({reason})"), Vec::new(), None),
     };
     json!({"jev": record["status"], "applied": status, "labels": labels, "urgency": urgency, "record": address})
