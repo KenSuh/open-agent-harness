@@ -1,6 +1,6 @@
-//! Inputs, rendering, and read-only file planning for guided init from OAH 1.7.14.
-
 mod agent_files;
+#[cfg(any(target_os = "macos", windows))]
+mod apply;
 mod hook_plan;
 mod plan_files;
 mod preview;
@@ -13,6 +13,8 @@ pub(crate) use agent_files::agent_path;
 pub use agent_files::{
     AgentFile, Classification, TierAgents, agent_files, agent_text, classify, tier_agents,
 };
+#[cfg(any(target_os = "macos", windows))]
+pub use apply::apply_local;
 pub use hook_plan::{HookAction, HookBackup, HookStep, plan_hooks};
 pub use plan_files::{
     FileAction, FileChange, FileGroup, FilePlanError, FilePlanOptions, plan_files,

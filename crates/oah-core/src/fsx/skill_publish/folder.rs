@@ -338,6 +338,70 @@ impl Folder {
         })
     }
 
+    pub(crate) fn create_init_state_folder(&self, name: &str) -> Result<Self> {
+        leaf(name)?;
+        #[cfg(target_os = "macos")]
+        let dir = self.dir.create_dir(name)?;
+        #[cfg(windows)]
+        let dir = {
+            let parent = super::os::open_dir_for_security_check(&self.dir)?;
+            self.dir.check()?;
+            let created = crate::fsx::create_private_directory_at(&parent, name.as_ref())?;
+            self.dir.child(name)?.bind_file(created)?
+        };
+        Ok(Self { dir })
+    }
+
+    pub(crate) fn verify_init_state_folder(&self, path: &std::path::Path) -> Result<()> {
+        self.dir.check()?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held =
+                crate::fsx::open_state_directory(path).map_err(PublishError::UntrustedDirectory)?;
+            let metadata = held.metadata()?;
+            if metadata.mode() & 0o7777 != 0o700
+                || metadata.uid() != rustix::process::getuid().as_raw()
+            {
+                return Err(PublishError::UnsafePath);
+            }
+            self.dir.bind_file(held)?;
+        }
+        #[cfg(windows)]
+        {
+            let held = super::os::open_dir_for_security_check(&self.dir)?;
+            crate::fsx::validation::verify_private_state_folder(&held, path)
+                .map_err(PublishError::UntrustedDirectory)?;
+            self.dir.bind_file(held)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publish_init_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        leaf(name)?;
+        native::write_init_file(&self.dir, name, None, bytes)
+    }
+
+    pub(crate) fn replace_init_file(&self, name: &str, before: &[u8], bytes: &[u8]) -> Result<()> {
+        leaf(name)?;
+        native::write_init_file(&self.dir, name, Some(before), bytes)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn preflight_init_replacement(
+        &self,
+        name: &str,
+        before: &[u8],
+        scratch: &std::path::Path,
+    ) -> Result<bool> {
+        native::preflight_init_replacement(&self.dir, name, before, scratch)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_init_handoff(path: &std::path::Path, before: &[u8]) -> Result<()> {
+        native::check_init_handoff(path, before)
+    }
+
     /// Reads the regular file spelled exactly `name` when it holds at most `limit` bytes. Other programs can keep
     /// writing or renaming the file meanwhile; a caller that needs exact bytes compares a digest.
     pub fn read(&self, name: &str, limit: u64) -> Result<Content> {

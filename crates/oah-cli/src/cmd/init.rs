@@ -262,11 +262,38 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 }
             })
         }
-        Ok(Some(_)) => None,
+        Ok(Some(options)) => apply(&options),
         Err(_) if !dry_run_flag && std::env::var_os("OPEN_AGENT_HARNESS_PYTHON").is_some() => None,
         Err(error) => {
             line(&mut io::stderr().lock(), &error);
             Some(ExitCode::from(super::USAGE))
         }
     }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn apply(options: &Options<'_>) -> Option<ExitCode> {
+    use std::io::IsTerminal;
+    if io::stdin().is_terminal() {
+        return None;
+    }
+    let env = Env::from_process().ok()?;
+    let mut stdout = io::stdout().lock();
+    let status =
+        oah_core::init::apply_local(&env, &options.given, options.lang, options.force, |text| {
+            line(&mut stdout, text);
+            let _ = io::Write::flush(&mut stdout);
+        })?;
+    Some(match status {
+        Ok(exit) => ExitCode::from(exit),
+        Err(error) => {
+            line(&mut io::stderr().lock(), &error.to_string());
+            ExitCode::from(error.exit)
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn apply(_: &Options<'_>) -> Option<ExitCode> {
+    None
 }

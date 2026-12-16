@@ -48,6 +48,7 @@ pub(in crate::fsx::skill_publish) fn write_observed<E: From<PublishError>>(
         before,
         data: &bytes,
         private: true,
+        init: false,
     };
     let identity = commit_file(dir, name, write, check)?;
     Ok(FileRevision { identity, bytes })

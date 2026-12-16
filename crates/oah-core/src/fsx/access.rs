@@ -31,6 +31,16 @@ impl Access {
             ))
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+        self.0.copy_probe_dacl(probe)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_init_handoff(&self) -> io::Result<()> {
+        self.0.check_init_handoff()
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -183,9 +193,9 @@ mod platform {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Security::{
-        ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
-        GetKernelObjectSecurity, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        SCOPE_SECURITY_INFORMATION,
+        ACL, ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
+        GetKernelObjectSecurity, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, SCOPE_SECURITY_INFORMATION, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
@@ -247,6 +257,46 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self(descriptor))
+        }
+
+        pub(super) fn check_init_handoff(&self) -> io::Result<()> {
+            let (mut present, mut defaulted, mut acl) = (0, 0, null_mut::<ACL>());
+            // SAFETY: the aligned descriptor was read by Windows and stays live while the ACL is inspected.
+            let ok = unsafe {
+                GetSecurityDescriptorSacl(
+                    self.0.as_ptr().cast_mut().cast(),
+                    &mut present,
+                    &mut acl,
+                    &mut defaulted,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The compatibility writer copies owner and effective DACL only, so system ACL
+            // entries such as mandatory integrity labels make the handoff unsafe.
+            if present != 0 && !acl.is_null() && unsafe { (*acl).AceCount } != 0 {
+                return Err(refusal(
+                    "compatibility replacement cannot preserve the file's system access protection",
+                ));
+            }
+            Ok(())
+        }
+
+        pub(super) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+            // SAFETY: the handle is live and the aligned security descriptor was read by Windows.
+            // This call consumes only the DACL and leaves the input descriptor untouched.
+            if unsafe {
+                SetKernelObjectSecurity(
+                    probe.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    self.0.as_ptr().cast_mut().cast(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 }

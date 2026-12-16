@@ -72,7 +72,10 @@ pub(super) use windows::scratch as windows_scratch;
 #[cfg(windows)]
 pub(crate) use windows::verify_user_skill_directory;
 #[cfg(windows)]
-pub(crate) use windows::{create_private_directory_at, open_or_create_private_lock_at};
+pub(crate) use windows::{
+    create_private_directory_at, create_private_stage, open_or_create_private_lock_at,
+    verify_private_state_folder,
+};
 #[cfg(all(test, windows))]
 pub(crate) use windows::{create_test_private_directory, create_test_private_file};
 
