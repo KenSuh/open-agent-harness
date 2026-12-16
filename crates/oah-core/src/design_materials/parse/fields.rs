@@ -449,9 +449,9 @@ pub(in crate::design_materials) fn stack(
 
 pub(super) fn design_ref(value: &Value, what: &str) -> Result<Value> {
     if !exact(value, &["project", "uid", "design", "revision", "digest"])
-        || !value["revision"]
+        || value["revision"]
             .as_u64()
-            .is_some_and(|revision| revision >= 1)
+            .is_none_or(|revision| revision == 0)
     {
         return Err(invalid(format!(
             "{what} is a design reference with project, uid, design, revision and digest"

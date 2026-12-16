@@ -345,7 +345,7 @@ fn path_parts(path: &str) -> io::Result<Vec<&str>> {
 fn hash_contents(
     file: &mut File,
     size: u64,
-    executable: u32,
+    executable: u64,
     budget: &mut Budget,
 ) -> io::Result<Option<Vec<u8>>> {
     let mut content = Sha256::new();
@@ -488,7 +488,7 @@ mod platform {
                 let state = hash_contents(
                     &mut file,
                     before.st_size as u64,
-                    u32::from(before.st_mode & 0o111),
+                    u64::from(before.st_mode & 0o111),
                     budget,
                 )?;
                 state.filter(|_| fstat(&file).is_ok_and(|after| same(&before, &after)))

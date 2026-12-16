@@ -54,6 +54,7 @@ struct Bundled {
     skills: Vec<String>,
     #[serde(default = "default_item")]
     default: bool,
+    #[cfg(any(target_os = "macos", windows))]
     #[serde(default)]
     support: BTreeMap<String, Vec<String>>,
 }

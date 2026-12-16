@@ -130,8 +130,11 @@ fn windows_backend_replays_the_pinned_call_sequence_in_private_scratch() {
             assert_eq!(bytes[..2], [0xff, 0xfe]);
             let xml = String::from_utf16(
                 &bytes[2..]
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
                     .collect::<Vec<_>>(),
             )
             .unwrap();

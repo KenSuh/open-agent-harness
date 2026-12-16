@@ -83,7 +83,7 @@ fn synthetic_readiness_matches_pinned_python() {
         let linked_intent = base.join("linked-intent");
         fs::create_dir_all(linked_intent.join("runs/task")).unwrap();
         symlink(
-            &external.join("intent.json"),
+            external.join("intent.json"),
             linked_intent.join("runs/task/intent-binding.json"),
         )
         .unwrap();

@@ -319,6 +319,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
 
 fn normalized_device(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
     let mut entries = snapshot(root);
+    let stamp = regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$").unwrap();
     for (path, (_, bytes)) in &mut entries {
         if path
             .parent()
@@ -327,7 +328,6 @@ fn normalized_device(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
             let record: Value = serde_json::from_slice(bytes).unwrap();
             let updated = record["updated"].as_str().unwrap_or("");
             if !updated.is_empty() {
-                let stamp = regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$").unwrap();
                 assert!(stamp.is_match(updated));
                 *bytes = std::str::from_utf8(bytes)
                     .unwrap()

@@ -337,10 +337,10 @@ pub(super) fn extract(scan: &mut Scan, file: &str, tokens: &[Token]) {
         "RENAME" if word_at(tokens, 1) == "TABLE" => {
             for pair in pieces(&tokens[2..]) {
                 let (old, end) = name(pair, 0, Object);
-                if let Some(old) = old.last().filter(|_| word_at(pair, end) == "TO") {
-                    if let Some(new) = name(pair, end + 1, Object).0.last() {
-                        rename(scan, file, line, "db_table", old, new);
-                    }
+                if let Some(old) = old.last().filter(|_| word_at(pair, end) == "TO")
+                    && let Some(new) = name(pair, end + 1, Object).0.last()
+                {
+                    rename(scan, file, line, "db_table", old, new);
                 }
             }
             return;
@@ -451,17 +451,17 @@ pub(super) fn extract(scan: &mut Scan, file: &str, tokens: &[Token]) {
                 ));
             }
             for (i, pair) in rest.windows(2).enumerate() {
-                if pair[0].word() == "EXECUTE" && matches!(pair[1].word(), "FUNCTION" | "PROCEDURE")
+                if pair[0].word() == "EXECUTE"
+                    && matches!(pair[1].word(), "FUNCTION" | "PROCEDURE")
+                    && let Some(called) = name(rest, i + 2, Object).0.last()
                 {
-                    if let Some(called) = name(rest, i + 2, Object).0.last() {
-                        scan.graph.links.insert(link(
-                            &entity,
-                            entity_id("db_routine", called),
-                            "calls",
-                            file,
-                            pair[0].line,
-                        ));
-                    }
+                    scan.graph.links.insert(link(
+                        &entity,
+                        entity_id("db_routine", called),
+                        "calls",
+                        file,
+                        pair[0].line,
+                    ));
                 }
             }
             if let Some((_, on)) = on {

@@ -386,12 +386,12 @@ fn default_ledgers(folder: &Folder) -> Result<(Vec<String>, bool), PublishError>
 }
 
 fn safe_relative(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains(['\\', '\0'])
-        && !(path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    !(path.is_empty()
+        || path.contains(['\\', '\0'])
+        || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && path.as_bytes().get(1) == Some(&b':'))
-        && !path.split('/').any(|part| part == "..")
-        && !path.starts_with('/')
+        || path.split('/').any(|part| part == "..")
+        || path.starts_with('/'))
 }
 
 fn descend(root: &Folder, relative: &str) -> Result<Option<Folder>, PublishError> {

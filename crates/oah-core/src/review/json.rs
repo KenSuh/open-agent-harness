@@ -189,7 +189,7 @@ pub(crate) fn python_float(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical, python_float, record_bytes};
+    use super::{canonical, python_float, record_bytes, spaced};
     use serde_json::json;
 
     #[test]
@@ -202,12 +202,13 @@ mod tests {
     }
 
     #[test]
-    fn record_bytes_indent_one_space() {
+    fn record_json_matches_python_spacing_and_indent() {
         let value = json!({"b": [], "a": {"x": [true]}, "c": {}});
         assert_eq!(
             record_bytes(&value),
             "{\n \"a\": {\n  \"x\": [\n   true\n  ]\n },\n \"b\": [],\n \"c\": {}\n}\n"
         );
+        assert_eq!(spaced(&value), r#"{"a": {"x": [true]}, "b": [], "c": {}}"#);
     }
 
     #[test]

@@ -200,10 +200,10 @@ impl<'a> HomeAcl<'a> {
 impl Drop for HomeAcl<'_> {
     fn drop(&mut self) {
         let output = Command::new("/bin/chmod").arg("-N").arg(self.0).output();
-        if let Ok(output) = output {
-            if !output.status.success() {
-                eprintln!("could not remove the disposable fixture ACL: {output:?}");
-            }
+        if let Ok(output) = output
+            && !output.status.success()
+        {
+            eprintln!("could not remove the disposable fixture ACL: {output:?}");
         }
     }
 }

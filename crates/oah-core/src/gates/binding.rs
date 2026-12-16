@@ -337,12 +337,11 @@ impl BindingStore {
             };
             safe_directory(&archive).map_err(|error| history_storage(&error))?;
             fs::create_dir_all(&archive).map_err(|error| history_storage(&error))?;
-            if let Err(error) = fsx::publish_new(&path, raw) {
-                if error.kind() != FsxErrorKind::Exists
-                    || !matches!(read_bounded(&path), Ok(Some(existing)) if existing == raw)
-                {
-                    return Err(history_storage(&error));
-                }
+            if let Err(error) = fsx::publish_new(&path, raw)
+                && (error.kind() != FsxErrorKind::Exists
+                    || !matches!(read_bounded(&path), Ok(Some(existing)) if existing == raw))
+            {
+                return Err(history_storage(&error));
             }
         }
         let bytes = json_bytes(&candidate);
