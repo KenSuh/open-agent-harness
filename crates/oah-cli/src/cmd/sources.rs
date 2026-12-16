@@ -112,6 +112,10 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         _ => return None,
     };
     let args: Vec<_> = tail.iter().map(|word| word.to_string_lossy()).collect();
+    let first_bare_word = args.iter().find(|word| !word.starts_with('-'));
+    if first_bare_word.is_some_and(|word| word == "check") {
+        return check::dispatch(&args, root_separator);
+    }
     let mut unknown = Vec::new();
     let mut separated = false;
     for (index, word) in args.iter().enumerate() {
@@ -143,8 +147,6 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
             "proposals" => proposals::dispatch(&args[index + 1..], unknown),
             "schedule" => schedule::dispatch(&args[index + 1..], unknown),
-            "check" if root_separator || separated => Some(check::reject_separator(root_separator)),
-            "check" => check::dispatch(&args[index + 1..], unknown),
             _ => Some(usage(
                 SOURCES,
                 " sources",

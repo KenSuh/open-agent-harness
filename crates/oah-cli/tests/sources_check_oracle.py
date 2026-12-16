@@ -107,9 +107,11 @@ def replay(root: Path, repo: Path, native: Path) -> None:
     def not_found(token: str) -> str:
         return f"OAH_SOURCES_NOT_FOUND: no registered source {token!r}; oah sources list shows them\n"
 
-    def compare_versioned(args: list[str], baseline_error: str, newer_error: str) -> None:
-        baseline = (2, b"", baseline_error.replace("\n", os.linesep).encode())
-        newer = (1, b"", newer_error.replace("\n", os.linesep).encode())
+    def rejected(error: str, code: int = 2) -> tuple[int, bytes, bytes]:
+        return code, b"", error.replace("\n", os.linesep).encode()
+
+    def compare_versioned(args: list[str], baseline: tuple[int, bytes, bytes],
+                          newer: tuple[int, bytes, bytes]) -> None:
         wanted = run([*legacy, *args], ref_dir, env)
         actual = run([native, *args], native_dir, env)
         expected = newer if sys.version_info >= (3, 14) else baseline
@@ -120,9 +122,57 @@ def replay(root: Path, repo: Path, native: Path) -> None:
         args = [*check, "--scheduled", token] if scheduled else [*check, token]
         newer_error = ("OAH_SOURCES_USAGE: --scheduled checks the persistent queue; give no source IDs\n"
                        if scheduled else not_found(token))
-        compare_versioned(args, f"{root_usage}oah: error: unrecognized arguments: {token}\n", newer_error)
+        compare_versioned(args, root_unknown(token), rejected(newer_error, 1))
 
-    compare("check help outside Git", [*check, "--help"], outside=True)
+    def root_unknown(token: str) -> tuple[int, bytes, bytes]:
+        return rejected(f"{root_usage}oah: error: unrecognized arguments: {token}\n")
+
+    check_usage = "usage: oah sources check [-h] [--scheduled] [--json] [id ...]\n"
+    sources_usage = "usage: oah sources [-h] <sources command> ...\n"
+    source_choices = "register remove list show check diff proposals dismiss materials schedule".split()
+
+    def ambiguous(token: str, *, root: bool) -> tuple[int, bytes, bytes]:
+        if root:
+            return rejected(f"{root_usage}oah: error: ambiguous option: {token} could match --help, --version\n")
+        return rejected(f"{check_usage}oah sources check: error: ambiguous option: {token} "
+                        "could match --help, --scheduled, --json\n")
+
+    def invalid_source(token: str, *, quoted: bool = True) -> tuple[int, bytes, bytes]:
+        choices = ", ".join(map(repr, source_choices) if quoted else source_choices)
+        return rejected(f"{sources_usage}oah sources: error: argument <sources command>: "
+                        f"invalid choice: {token!r} (choose from {choices})\n")
+
+    check_help = compare("check help outside Git", [*check, "--help"], outside=True)
+    for before, token, after in (
+        ([], "--=x", []),
+        ([], "--=x", ["--help"]),
+        (["--help"], "--=x", []),
+        (["--sc"], "--=", ["a"]),
+        (["--json"], "--=y", []),
+        ([], "--=", []),
+    ):
+        newer = (0, check_help, b"") if before == ["--help"] else ambiguous(token, root=False)
+        compare_versioned([*check, *before, token, *after], ambiguous(token, root=True), newer)
+    compare_versioned([*check, "--sch=one", "--=x", "-h"], ambiguous("--=x", root=True),
+                      rejected(f"{check_usage}oah sources check: error: argument --scheduled: "
+                               "ignored explicit argument 'one'\n"))
+    compare_versioned(["sources", "--=x", "check"], ambiguous("--=x", root=True),
+                      rejected(f"{sources_usage}oah sources: error: argument -h/--help: "
+                               "ignored explicit argument 'x'\n"))
+    compare("leaf separator keeps a would-be ambiguous flag literal", [*check, "--", "--=x"], 1)
+    for token in ("-０", "-１", "-x y", "-1", "-.١", "-１\n", "-"):
+        compare_versioned(["sources", token, "check"], invalid_source(token),
+                          invalid_source(token, quoted=False))
+    compare("negative infinity before check is unknown", ["sources", "-inf", "check"], 2)
+    compare_versioned(["sources", "-1e5", "check"], root_unknown("-1e5"),
+                      invalid_source("-1e5", quoted=False))
+    sources_help = compare("outer help is consumed before Check options",
+                           ["sources", "-hh", "check", "--j=x"])
+    compare_versioned(["sources", "--help", "check", "--=x"], ambiguous("--=x", root=True),
+                      (0, sources_help, b""))
+    compare("outer attached help value precedes Check help", ["sources", "--he=x", "check", "--help"], 2)
+    compare_versioned(["sources", "-１", "--help", "check"], invalid_source("-１"),
+                      invalid_source("-１", quoted=False))
     compare("help prefix overrides unknown", [*check, "--stray", "--he"], outside=True)
     compare("attached value before help", [*check, "--sch=one", "-h"], 2, outside=True)
     compare("space in attached option value", [*check, "--j=yes no"], 2, outside=True)
@@ -153,15 +203,13 @@ def replay(root: Path, repo: Path, native: Path) -> None:
     root_choices = ("bridge call wait worker-run capabilities check ci design doctor eval fix gates graph hook hooks "
                     "impact init intent land start renew status finish release log models packet preflight recommend "
                     "review rules skills sources update wiki")
-    source_choices = "register remove list show check diff proposals dismiss materials schedule"
     root_error = (f"{root_usage}oah: error: argument <command>: invalid choice: '--' "
                   f"(choose from {', '.join(map(repr, root_choices.split()))})\n")
-    source_error = ("usage: oah sources [-h] <sources command> ...\n"
-                    "oah sources: error: argument <sources command>: invalid choice: '--' "
-                    f"(choose from {', '.join(map(repr, source_choices.split()))})\n")
-    compare_versioned(["--", *check, "--", "-missing"], root_error, not_found("-missing"))
-    compare_versioned(["sources", "--", "check", "--", "-missing"], source_error, not_found("-missing"))
-    compare_versioned(["--", "sources", "--", "check", "--", "-missing"], root_error, not_found("-missing"))
+    literal_missing = rejected(not_found("-missing"), 1)
+    compare_versioned(["--", *check, "--", "-missing"], rejected(root_error), literal_missing)
+    compare_versioned(["sources", "--", "check", "--", "-missing"], invalid_source("--"), literal_missing)
+    compare_versioned(["--", "sources", "--", "check", "--", "-missing"], rejected(root_error), literal_missing)
+    compare_versioned(["--", "sources", "--help", "check"], rejected(root_error), (0, sources_help, b""))
     assert not calls.exists()
 
     def state(directory: Path) -> Path:
