@@ -802,7 +802,7 @@ fn unknown(problems: Vec<String>, files: Vec<ShownFile>) -> Verdict {
 }
 
 /// Python's `repr` of a JSON value as `json.loads` returns it (objects in key order).
-fn python_repr(value: Option<&Value>) -> String {
+pub(crate) fn python_repr(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => "None".to_string(),
         Some(Value::Bool(true)) => "True".to_string(),
