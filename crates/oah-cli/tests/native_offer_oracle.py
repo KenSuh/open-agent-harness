@@ -15,6 +15,65 @@ from concurrent.futures import ThreadPoolExecutor
 from .capabilities_plan_oracle import PACKET, RELEASE, ROOT, TREE, capture, checked, snapshot
 
 
+def release_source(folder, git, env):
+    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode().strip() == TREE
+    archive = subprocess.check_output([git, "archive", RELEASE, "src/oah"], cwd=ROOT, env=env, timeout=30)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(folder / "release", filter="data")
+    return folder / "release/src"
+
+
+def replay_worker_routing(folder, native):
+    work, home, state, template = (folder / name for name in ("work", "home", "state", "empty-template"))
+    for path in (work, home, state, template):
+        path.mkdir()
+    git_path = shutil.which("git")
+    assert git_path, "Git is required for the isolated fixture"
+    git = Path(git_path).absolute()
+    env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT") if name in os.environ}
+    env.update(PATH=str(git.parent), HOME=str(home), USERPROFILE=str(home), OAH_HOME=str(home / "oah"),
+               OAH_STATE_DIR=str(state), APPDATA=str(home / "appdata"), LOCALAPPDATA=str(home / "local"),
+               XDG_CONFIG_HOME=str(home / "xdg"), TMPDIR=str(folder), TEMP=str(folder), TMP=str(folder),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TEMPLATE_DIR=str(template),
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file", PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
+               OAH_WORKER="1")
+    source = release_source(folder, git, env)
+    checked([git, "init", "-q"], work, env)
+    windows = os.name == "nt"
+    poisoned = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(folder / ("python.exe" if windows else "python3")))
+    candidate_env = poisoned
+    if windows:
+        venv = folder / "reference-venv"
+        checked([sys.executable, "-B", "-m", "venv", "--without-pip", venv], work, env)
+        python = venv / "Scripts/python.exe"
+        packages = Path(checked([python, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                work, env).decode().strip())
+        assert packages.is_relative_to(venv)
+        (packages / "oah-fixture.pth").write_text(f"{source}\n", encoding="utf-8")
+        candidate_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python))
+
+    args = ["call", "settle", "--run", "r20261217T000000Z-00000000", "--offer-digest", "0" * 64,
+            "--host-child-id", "local-fixture", "--outcome", "succeeded",
+            "--result-file", str(folder / "missing-reply.txt"), "--json"]
+    before = snapshot(work), snapshot(state)
+
+    def run(command, environ):
+        result = subprocess.run([*command, *args], cwd=work, env=environ, capture_output=True, timeout=30)
+        assert (snapshot(work), snapshot(state)) == before, command
+        return result.returncode, result.stdout, result.stderr
+
+    reference = run([sys.executable, "-B", "-S", "-m", "oah"], dict(env, PYTHONPATH=str(source)))
+    newline = b"\r\n" if windows else b"\n"
+    assert reference == (1, b"", b"OAH_SKILLS_WORKER_REFUSED: a dispatched worker cannot settle a native offer; "
+                         b"the lead settles it after the subagent returns" + newline), reference
+    candidate = run([native], candidate_env)
+    assert candidate == reference, (candidate, reference)
+    if windows:
+        code, out, err = run([native], poisoned)
+        assert (code, out) == (69, b"") and err.startswith(b"OAH_SOURCE_PYTHON_INVALID:"), (code, out, err)
+    print(f"PASS worker settlement byte parity (exit 1), {sys.platform} routing, and unchanged project and state")
+
+
 def replay(folder, native):
     work, home, state, tools = (folder / name for name in ("work café", "home", "state", "tools"))
     for path in (work, home, tools):
@@ -26,12 +85,9 @@ def replay(folder, native):
     env = dict(PATH=str(tools), HOME=str(home), OAH_HOME=str(home / "oah"), OAH_STATE_DIR=str(state),
                TMPDIR=str(folder), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
-    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode().strip() == TREE
-    archive = subprocess.check_output([git, "archive", RELEASE, "src/oah"], cwd=ROOT, env=env, timeout=30)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(folder / "release", filter="data")
+    source = release_source(folder, git, env)
     reference = [sys.executable, "-B", "-S", "-m", "oah"]
-    source_env = dict(env, PYTHONPATH=str(folder / "release/src"))
+    source_env = dict(env, PYTHONPATH=str(source))
     assert checked([*reference, "--version"], work, source_env).strip() == b"oah 1.7.14"
 
     def git_run(*args):
@@ -323,7 +379,11 @@ def replay(folder, native):
 
 
 if __name__ == "__main__":
-    if sys.platform not in ("linux", "darwin"):
-        raise SystemExit("The native offer oracle requires macOS or Linux")
-    with tempfile.TemporaryDirectory(prefix="oah-native-offer-") as folder:
-        replay(Path(folder).resolve(), Path(sys.argv[1]).resolve())
+    if sys.platform not in ("linux", "darwin", "win32"):
+        raise SystemExit("The native offer oracle requires macOS, Linux, or Windows")
+    native = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(prefix="oah-settle-worker-") as folder:
+        replay_worker_routing(Path(folder).resolve(), native)
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="oah-native-offer-") as folder:
+            replay(Path(folder).resolve(), native)

@@ -32,6 +32,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
 }
 
 fn dispatch_settle(args: &[OsString]) -> Option<ExitCode> {
+    if cfg!(windows) {
+        return None;
+    }
     let (mut run, mut digest, mut child, mut outcome, mut result, mut canary) =
         (None, None, None, None, None, None);
     let mut json = false;
