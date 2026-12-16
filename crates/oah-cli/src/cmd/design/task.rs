@@ -83,6 +83,25 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
         Route::Run { name, run, json } => with_project(|env, project| {
             read_task_design_run(env, project, &name, &run, json).map(|text| (0, text))
         }),
+        #[cfg(target_os = "macos")]
+        Route::Blob {
+            name,
+            run,
+            manifest,
+            blob,
+            bounds: [offset, length],
+        } => with_project(|_, project| {
+            oah_core::lease_document::read_task_design_blob(
+                project,
+                &name,
+                &run,
+                manifest.as_deref(),
+                &blob,
+                offset.unwrap_or_default(),
+                length,
+            )
+            .map(|text| (0, text))
+        }),
         Route::History { name, page, json } => with_project(|_, project| {
             read_task_gate_history(project, &name, page.as_deref(), json).map(|text| (0, text))
         }),

@@ -1,0 +1,237 @@
+use std::borrow::Cow;
+use std::io::{self, Write};
+use std::path::{Component, Path};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use num_bigint::{BigInt, Sign};
+use serde::Serialize;
+use serde_json::{Value, ser::Formatter, value::RawValue};
+
+use super::digest;
+use crate::fsx::skill_publish::{Folder, PublishError};
+use crate::intent::python_repr;
+use crate::lease_document::{json, validation};
+use crate::paths::{Project, canonical_folder};
+
+const DATA_DIR: &str = ".oah-design-data";
+const BUNDLE_LIMIT: usize = 4 * 1024 * 1024;
+const CHUNK_LIMIT: usize = 32_768;
+
+type ReadError = (u8, String);
+
+pub fn read_task_design_blob(
+    project: &Project,
+    task: &str,
+    run: &str,
+    manifest: Option<&str>,
+    blob: &str,
+    offset: BigInt,
+    length: Option<BigInt>,
+) -> Result<String, ReadError> {
+    crate::wiki::design_read_dir(&project.root)
+        .map_err(|error| (error.exit_code(), error.to_string()))?;
+    if !validation::task_id(task.as_bytes()) {
+        return Err((
+            1,
+            format!(
+                "OAH_TASK_INVALID: {}: use letters, digits, '.', '_' or '-' (max 64)",
+                python_repr(task)
+            ),
+        ));
+    }
+    let manifest = manifest.ok_or_else(|| refused("--blob needs --evidence-plan"))?;
+    if ![manifest, blob].into_iter().all(is_digest_name) {
+        return Err(refused(
+            "the evidence plan and blob are lowercase sha256 hex names",
+        ));
+    }
+    let length = match length {
+        Some(length) => usize::try_from(length)
+            .ok()
+            .filter(|length| (1..=CHUNK_LIMIT).contains(length)),
+        None => Some(CHUNK_LIMIT),
+    };
+    let Some(length) = length.filter(|_| offset.sign() != Sign::Minus) else {
+        return Err(refused(format_args!(
+            "the chunk length must be 1 to {CHUNK_LIMIT} bytes and the offset not negative"
+        )));
+    };
+
+    let root = open_root(&project.root)?;
+    root.check_directory_name(DATA_DIR).map_err(storage_error)?;
+    let data_dir = root.folder(DATA_DIR).map_err(storage_error)?;
+    data_dir
+        .check_directory_name(manifest)
+        .map_err(storage_error)?;
+    let folder = data_dir.folder(manifest).map_err(storage_error)?;
+    let plan = folder
+        .read_checked(manifest, BUNDLE_LIMIT)
+        .map_err(|err| member_error(manifest, err))?;
+    plan.check().map_err(storage_error)?;
+    if &digest(&plan.bytes)[7..] != manifest {
+        return Err(refused("the read plan does not match its name"));
+    }
+    let full_sha256 = format!("sha256:{blob}");
+    let size = member_size(&plan.bytes, task, run, blob, &full_sha256)?;
+    let payload = folder
+        .read_checked(blob, size)
+        .map_err(|err| member_error(blob, err))?;
+    if payload.bytes.len() != size || digest(&payload.bytes) != full_sha256 {
+        return Err(refused(format_args!(
+            "blob {blob} does not match its plan entry"
+        )));
+    }
+
+    let start = usize::try_from(&offset).unwrap_or(usize::MAX).min(size);
+    let piece = &payload.bytes[start..(start + length).min(size)];
+    let (encoding, data) = match std::str::from_utf8(piece) {
+        Ok(text) => ("utf-8", Cow::Borrowed(text)),
+        Err(_) => ("base64", Cow::Owned(STANDARD.encode(piece))),
+    };
+    let chunk = Chunk {
+        version: 1,
+        run,
+        manifest,
+        item: blob,
+        offset: RawValue::from_string(offset.to_string())
+            .map_err(|_| refused("the checked offset cannot be encoded as JSON"))?,
+        length: piece.len(),
+        full_bytes: size,
+        full_sha256,
+        slice_sha256: digest(piece),
+        encoding,
+        data,
+    };
+    let output = chunk.render()?;
+    root.check_directory_name(DATA_DIR).map_err(storage_error)?;
+    data_dir
+        .check_directory_name(manifest)
+        .map_err(storage_error)?;
+    plan.check().map_err(storage_error)?;
+    payload.check().map_err(storage_error)?;
+    Ok(output)
+}
+
+fn open_root(path: &Path) -> Result<Folder, ReadError> {
+    let bounded = |path: &Path| {
+        path.as_os_str().as_encoded_bytes().len() <= 1024
+            && path.components().count() <= 64
+            && !path.components().any(|part| part == Component::ParentDir)
+    };
+    let failure = |reason| {
+        refused(format_args!(
+            "{reason}. Check the selected root, its permissions and ancestor directories, then retry"
+        ))
+    };
+    if !bounded(path) {
+        return Err(failure("the selected root path exceeds its bound"));
+    }
+    let root =
+        canonical_folder(path).map_err(|_| failure("the selected root cannot be resolved"))?;
+    if !bounded(&root) {
+        return Err(failure("the resolved root path exceeds its bound"));
+    }
+    Folder::open_checked(&root)
+        .map_err(|_| failure("the selected receiving root cannot be anchored"))
+}
+
+fn member_size(
+    raw: &[u8],
+    task: &str,
+    run: &str,
+    blob: &str,
+    digest: &str,
+) -> Result<usize, ReadError> {
+    let invalid = || refused("the read plan is not a valid JSON object");
+    let text = std::str::from_utf8(raw).map_err(|_| invalid())?;
+    if !json::strict(text) {
+        return Err(invalid());
+    }
+    let plan: Value = serde_json::from_str(text).map_err(|_| invalid())?;
+    if !plan.is_object() {
+        return Err(invalid());
+    }
+    let target = &plan["target_identity"];
+    if target["run"].as_str() != Some(run)
+        || target["task_identity"]["task_id"].as_str() != Some(task)
+    {
+        return Err(refused("the read plan belongs to another task or run"));
+    }
+    let item = plan["files"]
+        .as_array()
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(blob))
+        })
+        .ok_or_else(|| refused(format_args!("blob {blob} is not in the read plan")))?;
+    item["bytes"]
+        .as_u64()
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|&size| size <= BUNDLE_LIMIT && item["sha256"].as_str() == Some(digest))
+        .ok_or_else(|| refused("the blob is not a valid bounded read-plan member"))
+}
+
+fn is_digest_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn refused(reason: impl std::fmt::Display) -> ReadError {
+    (1, format!("OAH_DESIGN_REFERENCE_UNAVAILABLE: {reason}"))
+}
+
+fn member_error(name: &str, error: PublishError) -> ReadError {
+    match error {
+        PublishError::UnsafePath => refused(format_args!("{name} is not a single-link data file")),
+        error => storage_error(error),
+    }
+}
+
+fn storage_error(error: PublishError) -> ReadError {
+    match error {
+        PublishError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+            refused("the design data cannot be read (FileNotFoundError)")
+        }
+        _ => refused("the design data cannot be verified"),
+    }
+}
+
+#[derive(Serialize)]
+struct Chunk<'a> {
+    version: u8,
+    run: &'a str,
+    manifest: &'a str,
+    item: &'a str,
+    offset: Box<RawValue>,
+    length: usize,
+    full_bytes: usize,
+    full_sha256: String,
+    slice_sha256: String,
+    encoding: &'static str,
+    data: Cow<'a, str>,
+}
+
+impl Chunk<'_> {
+    fn render(&self) -> Result<String, ReadError> {
+        let mut json = Vec::new();
+        self.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut json,
+            ChunkFormat,
+        ))
+        .map_err(|_| refused("the checked chunk cannot be encoded as JSON"))?;
+        json.push(b'\n');
+        String::from_utf8(json).map_err(|_| refused("the checked chunk cannot be encoded as UTF-8"))
+    }
+}
+
+struct ChunkFormat;
+
+impl Formatter for ChunkFormat {
+    fn begin_object_key<W: ?Sized + Write>(&mut self, out: &mut W, first: bool) -> io::Result<()> {
+        if first { Ok(()) } else { out.write_all(b", ") }
+    }
+
+    fn begin_object_value<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
+        out.write_all(b": ")
+    }
+}
