@@ -178,11 +178,11 @@ def replay(folder, source_repo, native, venv_python):
     invalid_override = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(home / "missing" / "python3"))
     assert checked([native, "capabilities", "show", "--help"], outside, invalid_override).startswith(b"usage:")
     assert checked([native, "capabilities", "show"], repo, invalid_override).startswith(b"OAH_CAPABILITIES")
-    for remaining in ("plan", "relay"):
-        status, out, err = run([native, "capabilities", remaining, "--help"], repo, invalid_override)
-        assert status == 69 and not out and err.startswith(b"OAH_SOURCE_PYTHON_INVALID:"), (status, out, err)
+    for subcommand in ("plan", "relay"):
+        args = ["capabilities", subcommand, "--help"]
+        assert run([native, *args], repo, invalid_override) == run([*reference, *args], repo, reference_env)
     assert snapshot(folder) == before
-    print("PASS native help/show without Python and explicit override routing for plan/relay")
+    print("PASS native show, plan and relay help with an invalid interpreter")
 
     venv = folder / "source venv"
     checked([venv_python, "-s", "-B", "-m", "venv", "--without-pip", venv], outside, env)
@@ -199,7 +199,7 @@ def replay(folder, source_repo, native, venv_python):
         args = ["capabilities", remaining, "--help"]
         assert run([native, *args], outside, explicit) == run([*pinned_interpreter, *args], outside, env)
     assert snapshot(folder) == before
-    print("PASS plan/relay help through the isolated pinned Python override")
+    print("PASS plan and relay help with the isolated pinned Python override configured")
 
     for content, label in [(b"\xff", "project non-UTF-8"), (b"[capabilities", "project malformed TOML"),
                            ("capabilities = false", "non-table capabilities"),

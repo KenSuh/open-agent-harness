@@ -2,6 +2,7 @@
 mod carry;
 mod design_context;
 mod design_events;
+mod dispatch;
 mod finish;
 #[cfg(test)]
 mod finish_tests;
@@ -16,6 +17,7 @@ mod task_view;
 mod tests;
 
 pub use carry::{DesignCarryRequest, carry_design};
+pub(crate) use dispatch::dispatch_design;
 pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
@@ -63,7 +65,6 @@ pub(crate) fn selection_design(
     state: &Path,
     document: &LeaseDocumentV1<'_>,
     entry: &LeaseStatusEntry<'_, '_>,
-    packet_names_design: bool,
 ) -> Result<SelectionDesign, String> {
     let mut coverage: Result<_, String> = Ok(None);
     let (judgment, _) = entry.design_decision(
@@ -71,8 +72,8 @@ pub(crate) fn selection_design(
         common_dir,
         state,
         document,
-        || packet_names_design.then(|| required("the packet names a design")),
-        |resolved| {
+        || None,
+        |resolved, _| {
             let Some(accepted) = resolved.record.accepted() else {
                 return;
             };
@@ -320,7 +321,7 @@ impl LeaseStatusEntry<'_, '_> {
         state: &Path,
         document: &LeaseDocumentV1<'_>,
     ) -> (&'static str, String) {
-        self.design_decision(env, common_dir, state, document, || None, |_| ())
+        self.design_decision(env, common_dir, state, document, || None, |_, _| ())
             .0
     }
 
@@ -331,7 +332,7 @@ impl LeaseStatusEntry<'_, '_> {
         state: &Path,
         document: &LeaseDocumentV1<'_>,
         packet_origin: impl FnOnce() -> Option<Judgment>,
-        inspect_context: impl FnOnce(&ResolvedDesign<'_>),
+        inspect_context: impl FnOnce(&ResolvedDesign<'_>, &Judgment),
     ) -> (Judgment, Option<&'static str>) {
         let history = match design_events::read(state, &self.record.task) {
             Ok(history) => history,
@@ -461,8 +462,9 @@ impl LeaseStatusEntry<'_, '_> {
             &b.project,
             &b.design,
             |resolved, _, edited, _, _| {
-                inspect_context(resolved);
-                judge(&task, resolved, edited)
+                let judgment = judge(&task, resolved, edited);
+                inspect_context(resolved, &judgment);
+                judgment
             },
         ) {
             Ok(result) | Err(result) => result,

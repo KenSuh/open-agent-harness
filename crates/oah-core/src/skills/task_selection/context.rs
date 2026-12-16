@@ -7,15 +7,15 @@ use serde_json::json;
 
 use super::super::task_needs::{DesignBasis, PLATFORM, TaskBasis};
 use super::{RECORD_LIMIT, SelectionError, digest, read_regular, stored_json};
-use crate::config::{SourceConfig, SourceValue};
+use crate::config::{SourceConfig, SourceTable, SourceValue};
 use crate::design_records::valid_digest;
 use crate::fsx::links;
 use crate::intent::{self, Status};
-use crate::lease_document::{
-    path_to_posix, relative_path, resolve_with_missing, selection_design, with_lease_status_entries,
-};
+use crate::lease_document::{selection_design, with_lease_status_entries};
 use crate::paths::{Env, Project, ProjectKind};
-use crate::{packet_design, scope, worker_tier};
+use crate::{scope, worker_tier};
+
+pub(in crate::skills) mod packet;
 
 const STAGES: [&str; 3] = ["initial", "review", "correction"];
 static TASK_ID: LazyLock<Regex> =
@@ -35,6 +35,13 @@ pub(super) fn policy(root: &Path) -> Result<String, SelectionError> {
         .map_err(SelectionError::environment)?;
     let settings =
         crate::skills::selection::settings_for(&config).map_err(SelectionError::environment)?;
+    discovery_policy(&settings)
+}
+
+pub(in crate::skills) fn discovery_policy(
+    settings: &SourceTable,
+) -> Result<String, SelectionError> {
+    let bad = |detail: &str| SelectionError::environment(format!("OAH_CONFIG_INVALID: {detail}"));
     let Some(SourceValue::Table(discovery)) = settings.get("discovery") else {
         unreachable!("validated discovery defaults");
     };
@@ -97,9 +104,7 @@ pub(super) fn with_basis<T>(
         let intent = holder.intent_binding()
             .map_err(|()| SelectionError::environment("OAH_STATE_UNSUPPORTED: invalid lease intent binding"))?
             .ok_or_else(no_lease)?;
-        if !TASK_ID.is_match(task) {
-            return Err(SelectionError::refused(format!("OAH_TASK_INVALID: invalid task name {}", intent::python_repr(task))));
-        }
+        check_task(task)?;
         let worktree = holder.worktree();
         let root = Path::new(std::str::from_utf8(&worktree)
             .map_err(|_| SelectionError::invalid("stale", "the recorded worktree cannot be verified"))?);
@@ -110,41 +115,28 @@ pub(super) fn with_basis<T>(
         {
             return Err(SelectionError::invalid("stale", "the lease belongs to another worktree"));
         }
-        let path = root.join(&intent.source);
-        let root = resolve_with_missing(root).map_err(SelectionError::io)?;
-        let resolved = resolve_with_missing(&path).map_err(SelectionError::io)?;
-        let source = relative_path(&resolved, &root)
-            .ok_or_else(|| SelectionError::invalid("stale", "the packet is outside the lease worktree"))?;
-        let source = path_to_posix(source).map_err(SelectionError::environment)?;
-        let text = intent::read_source(&path).map_err(|error| SelectionError::refused(format!(
-            "{error}; check the path given with --packet"
-        )))?;
-        let parsed = intent::parse(&text).map_err(|error| SelectionError::refused(format!(
-            "OAH_PACKET_INTENT_INVALID: {}: {error}; fix the packet's OAH_INTENT section (`oah packet check` lists the problems)", path.display()
-        )))?;
-        let revision = u64::try_from(&parsed.revision)
-            .map_err(|_| SelectionError::invalid("stale", "the intent revision exceeds the supported range"))?;
-        check_dispatch(state, task, &source, &parsed, revision)?;
-        if parsed.status != Status::Accepted || parsed.id != intent.id
-            || parsed.revision.to_string() != intent.revision_decimal || parsed.digest != intent.digest
-            || parsed.acs().ne(intent.acs.iter().map(String::as_str))
+        let packet::DispatchPacket { packet, saved_source } =
+            packet::DispatchPacket::load(&project.root, state, task, &intent.source)?;
+        let parsed = &packet.intent;
+        if saved_source.is_none()
+            && (parsed.status != Status::Accepted || parsed.id != intent.id
+                || parsed.revision.to_string() != intent.revision_decimal || parsed.digest != intent.digest
+                || parsed.acs().ne(intent.acs.iter().map(String::as_str)))
         {
             return Err(SelectionError::invalid("stale", "the packet intent no longer matches the active lease"));
         }
-        let packet_design = packet_design::parse_section(&text)
-            .map_err(|error| SelectionError::refused(format!("{}: {}: {}", error.code, path.display(), error.message)))?;
         let lease_scope = holder.scope().map_err(SelectionError::environment)?;
         let lease_paths: Vec<_> = lease_scope.iter().map(String::as_str).collect();
-        let normalized = intent::normalize_newlines(&text);
+        let normalized = intent::normalize_newlines(&packet.text);
         let packet_paths = packet_scope(&normalized);
         let paths = if packet_paths.is_empty() { &lease_paths } else { &packet_paths };
-        let normalized_scope = scope::normalize(paths, &root).map_err(SelectionError::refused)?;
+        let normalized_scope = scope::normalize(paths, root).map_err(SelectionError::refused)?;
         if !scope::outside(&lease_paths, normalized_scope.iter().map(String::as_str)).is_empty() {
             return Err(SelectionError::invalid("scope", "the packet's scope is outside the active lease"));
         }
         let axes = axes(&normalized, paths)?;
         let axes = axes.iter().map(|(stage, axes)| (*stage, (axes.kind.as_str(), axes.risk.as_str()))).collect();
-        let (bound, accepted) = selection_design(env, common_dir, state, document, holder, packet_design.is_some())
+        let (bound, accepted) = selection_design(env, common_dir, state, document, holder)
             .map_err(|error| SelectionError::invalid("stale", error))?;
         let design = accepted.as_ref().map(|(reference, content)| DesignBasis::from_accepted(reference, content))
             .transpose().map_err(|error| SelectionError::invalid("stale", error))?;
@@ -152,26 +144,45 @@ pub(super) fn with_basis<T>(
             .map_err(SelectionError::environment)?;
         let generation = serde_json::from_str(holder.core_field("generation").unwrap_or("0"))
             .map_err(SelectionError::environment)?;
-        let intent = json!({"id": parsed.id, "revision": revision, "digest": parsed.digest});
+        let intent = packet.intent_value();
         select(&TaskBasis {
-            task, text: &text, intent: &intent, scope: paths, axes: &axes,
+            task, text: &packet.text, intent: &intent, scope: paths, axes: &axes,
             lease: (&id, generation), design, platform: PLATFORM, bound,
         })
     }).map_err(SelectionError::environment)?
 }
 
-fn check_dispatch(
-    state: &Path,
-    task: &str,
-    source: &str,
-    intent: &intent::Intent,
+struct DispatchBinding {
+    source: String,
+    id: String,
     revision: u64,
-) -> Result<(), SelectionError> {
+    digest: String,
+}
+
+impl DispatchBinding {
+    fn line(&self) -> String {
+        format!("INTENT {}@r{} {}", self.id, self.revision, self.digest)
+    }
+}
+
+fn check_task(task: &str) -> Result<(), SelectionError> {
+    if TASK_ID.is_match(task) {
+        Ok(())
+    } else {
+        Err(SelectionError::refused(format!(
+            "OAH_TASK_INVALID: invalid task name {}",
+            intent::python_repr(task)
+        )))
+    }
+}
+
+fn dispatch_binding(state: &Path, task: &str) -> Result<Option<DispatchBinding>, SelectionError> {
+    check_task(task)?;
     let runs = state.join("runs");
     let directory = runs.join(task);
     for folder in [&runs, &directory] {
         match links::inspect(folder).map_err(SelectionError::io)? {
-            links::Entry::Missing => return Ok(()),
+            links::Entry::Missing => return Ok(None),
             links::Entry::Directory => {}
             _ => {
                 return Err(SelectionError::refused(format!(
@@ -184,7 +195,7 @@ fn check_dispatch(
     }
     let path = directory.join("intent-binding.json");
     let Some(bound) = stored_json(&path)? else {
-        return Ok(());
+        return Ok(None);
     };
     let malformed = || {
         SelectionError::corrupt(
@@ -198,10 +209,10 @@ fn check_dispatch(
             .filter(|text| !text.is_empty())
             .ok_or_else(malformed)
     };
-    let saved_source = string("source")?;
+    let source = string("source")?;
     let id = string("id")?;
     let digest = string("digest")?;
-    let saved_revision = bound["revision"]
+    let revision = bound["revision"]
         .as_u64()
         .filter(|&n| n > 0)
         .ok_or_else(malformed)?;
@@ -211,17 +222,12 @@ fn check_dispatch(
     {
         return Err(malformed());
     }
-    if source != saved_source
-        || intent.id != id
-        || revision < saved_revision
-        || (revision == saved_revision && intent.digest != digest)
-    {
-        return Err(SelectionError::refused(format!(
-            "OAH_INTENT_SOURCE_MISMATCH: task {task} is bound to INTENT {id}@r{saved_revision} {digest} in {saved_source}; the current packet in {source} holds {}",
-            intent.line()
-        )));
-    }
-    Ok(())
+    Ok(Some(DispatchBinding {
+        source: source.to_owned(),
+        id: id.to_owned(),
+        revision,
+        digest: digest.to_owned(),
+    }))
 }
 
 fn section<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
@@ -238,7 +244,7 @@ fn section<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
     })
 }
 
-fn packet_scope(text: &str) -> Vec<&str> {
+pub(in crate::skills) fn packet_scope(text: &str) -> Vec<&str> {
     static ENTRY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*[-*]\s+`?([^`\s]+)").unwrap());
     section(text, "Scope")
@@ -246,7 +252,7 @@ fn packet_scope(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn axes(
+pub(in crate::skills) fn axes(
     text: &str,
     scope: &[&str],
 ) -> Result<BTreeMap<&'static str, worker_tier::ScoredAxisValues>, SelectionError> {

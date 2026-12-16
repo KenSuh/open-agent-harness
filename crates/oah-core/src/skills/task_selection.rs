@@ -1,4 +1,4 @@
-mod context;
+pub(super) mod context;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -34,21 +34,21 @@ impl SelectionError {
         self.environment
     }
 
-    fn refused(diagnostic: impl Into<String>) -> Self {
+    pub(super) fn refused(diagnostic: impl Into<String>) -> Self {
         Self {
             environment: false,
             diagnostic: diagnostic.into(),
         }
     }
 
-    fn environment(diagnostic: impl fmt::Display) -> Self {
+    pub(super) fn environment(diagnostic: impl fmt::Display) -> Self {
         Self {
             environment: true,
             diagnostic: diagnostic.to_string(),
         }
     }
 
-    fn invalid(reason: &str, detail: impl fmt::Display) -> Self {
+    pub(super) fn invalid(reason: &str, detail: impl fmt::Display) -> Self {
         Self::refused(format!("{INVALID_CODE}({reason}): {detail}"))
     }
 
@@ -434,7 +434,7 @@ fn create_parent(path: &Path) -> Result<(), SelectionError> {
     Ok(())
 }
 
-fn read_regular(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_regular(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,

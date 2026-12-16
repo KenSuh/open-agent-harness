@@ -1,3 +1,5 @@
+mod plan;
+
 use crate::cmd::{ENVIRONMENT, REFUSED, USAGE};
 use oah_core::capabilities::{self, Engine, Inventory, Settings, relay};
 use oah_core::intent::python_repr;
@@ -59,6 +61,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     if args.iter().eq(["help", "capabilities", "relay"]) {
         return Some(help(RELAY_USAGE, RELAY_HELP));
     }
+    if args.iter().eq(["help", "capabilities", "plan"]) {
+        return Some(plan::help());
+    }
     let args = if args.first().is_some_and(|arg| arg == "--") {
         &args[1..]
     } else {
@@ -82,7 +87,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             name if name.starts_with("-h") => return Some(short_help(false, name, value)),
             "show" if value.is_none() => return Some(show_args(&args[index + 1..], extra)),
             "relay" if value.is_none() => return Some(relay_args(&args[index + 1..], extra)),
-            "plan" if value.is_none() => return None,
+            "plan" if value.is_none() => return Some(plan::dispatch(&args[index + 1..], extra)),
             _ if arg.starts_with('-') && arg != "-" => extra.push(arg),
             _ => {
                 return Some(usage(
