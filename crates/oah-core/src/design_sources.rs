@@ -1,3 +1,4 @@
+mod check;
 mod diff;
 mod model;
 mod proposals;
@@ -17,6 +18,10 @@ use crate::config::{SourceConfig, SourceTable, SourceValue, Value as Setting};
 use crate::intent::python_repr;
 use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 
+pub use check::{
+    CheckClock, CheckOneOptions, CheckOptions, CheckResult, Observation, ObservationError,
+    ObservationKind, SourceObserver, SystemCheckClock,
+};
 pub use diff::escape as escape_diff_text;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};

@@ -14,12 +14,12 @@ use crate::review::{
 
 pub use register::RegistrationInput;
 
-const POLICY: &str = "source-verification-v1";
+pub(super) const POLICY: &str = "source-verification-v1";
 const SELECTION: &str = "release-selection-v2";
 const MAX_PATHS: usize = 16;
 const MAX_FOR: usize = 16;
 const OUTCOMES: &[&str] = &["unchanged", "changed", "unverified", "blocked", "failed"];
-const PROBLEMS: &[&str] = &[
+pub(super) const PROBLEMS: &[&str] = &[
     "tag-moved",
     "ref-mismatch",
     "path-missing",
@@ -35,7 +35,7 @@ const PROBLEMS: &[&str] = &[
     "tag-disappeared",
     "release-metadata-invalid",
 ];
-const FAILURES: &[&str] = &[
+pub(super) const FAILURES: &[&str] = &[
     "timeout",
     "network",
     "dns",
@@ -70,6 +70,12 @@ pub struct SourceSpec {
 }
 
 impl SourceSpec {
+    pub(super) fn has_valid_identity(&self) -> bool {
+        valid_id(&self.id)
+            && hex(&self.registration, 32)
+            && self.spec_digest == self.verification.digest()
+    }
+
     pub(super) fn provider(&self) -> &str {
         &self.verification.provider
     }
