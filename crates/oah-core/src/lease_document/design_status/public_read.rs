@@ -6,8 +6,10 @@ use num_bigint::{BigInt, BigUint};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::design_context::{Page, read_consistently, verify_page};
+use super::design_context::{Page, read_consistently, read_resolved, verify_page};
 use super::{DOCUMENT_LIMIT, optional};
+use crate::Coded;
+use crate::design_coverage::{self, CoverageError, CoverageRecord};
 use crate::design_records::{
     AcceptanceInfo, DesignFreshness, DesignReadError, HistoryBudget, ProjectRecord, ResolvedDesign,
     ResolvedProject, RevisionInfo, WorktreeReader, decimal, resolve_project, valid_digest,
@@ -98,6 +100,59 @@ pub fn read_design_context<T>(
     read_context(env, root, state, (project, None), design, consume)
 }
 
+pub fn read_skill_design_coverage(
+    env: &Env,
+    root: &Path,
+    state: &Path,
+    project: &str,
+    design: &str,
+) -> Result<Result<CoverageRecord, CoverageError>, DesignReadError> {
+    validate_ids(project, design)?;
+    let wiki = crate::wiki::design_read_dir(root).map_err(|error| DesignReadError::Resolution {
+        code: error.code(),
+        message: error.message(),
+        exit_code: error.exit_code(),
+    })?;
+    let reader = WorktreeReader::new(root, wiki.as_deref())?;
+    read_resolved(
+        env,
+        &reader,
+        (project, None),
+        design,
+        |resolved| {
+            let (current, _) = verified_texts(resolved)?;
+            if let Some(wiki) = &wiki {
+                verify_page(resolved, &reader, wiki)?;
+                rollover_pending(state)?;
+            }
+            Ok(current)
+        },
+        |_, texts| design_coverage::read(&texts, "en"),
+    )
+}
+
+fn verified_texts(
+    resolved: &ResolvedDesign<'_>,
+) -> Result<(Texts, Option<Texts>), DesignReadError> {
+    let record = &resolved.record;
+    let current = record.current();
+    let mut budget = HistoryBudget::new();
+    let accepted_texts = record
+        .accepted()
+        .filter(|item| item.revision != current.revision)
+        .map(|item| {
+            resolved.source.read_texts(
+                record
+                    .revision(&item.revision)
+                    .expect("verified acceptance"),
+                &mut budget,
+            )
+        })
+        .transpose()?;
+    let current_texts = resolved.source.read_texts(current, &mut budget)?;
+    Ok((current_texts, accepted_texts))
+}
+
 pub(super) fn read_context<T>(
     env: &Env,
     root: &Path,
@@ -112,22 +167,7 @@ pub(super) fn read_context<T>(
         project,
         design,
         |resolved, reader, wiki| {
-            let record = &resolved.record;
-            let current = record.current();
-            let mut budget = HistoryBudget::new();
-            let accepted_texts = record
-                .accepted()
-                .filter(|item| item.revision != current.revision)
-                .map(|item| {
-                    resolved.source.read_texts(
-                        record
-                            .revision(&item.revision)
-                            .expect("verified acceptance"),
-                        &mut budget,
-                    )
-                })
-                .transpose()?;
-            let current_texts = resolved.source.read_texts(current, &mut budget)?;
+            let (current_texts, accepted_texts) = verified_texts(resolved)?;
             let page = verify_page(resolved, reader, wiki)?;
             let recovery = Recovery::read(state, project.0, design);
             let rollover = rollover_pending(state)?;

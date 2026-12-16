@@ -22,7 +22,7 @@ mod advisory;
 
 pub use advisory::advise_stage;
 pub use catalog::WantedQuery;
-pub(crate) use catalog::{QUERY_TEMPLATES, query_templates};
+pub(crate) use catalog::{QUERY_TEMPLATES, discovery_needs, discovery_seed, query_templates};
 pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
 pub use evaluate::{
     Confirmation, CoverageReport, ReportedNeed, SeedView, SkillView, StageAdvice, StageAdvisor,

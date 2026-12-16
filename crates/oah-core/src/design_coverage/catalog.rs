@@ -1,7 +1,10 @@
-use super::{CoverageError, STAGES, Stage, array, invalid, stage, string, tech_values};
+use super::{
+    CoverageError, CoverageRecord, STAGES, Stage, array, invalid, stage, string, tech_values,
+};
 use crate::intent::python_repr;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) fn prerequisites(id: &str) -> &'static [&'static str] {
     match id {
@@ -269,7 +272,7 @@ pub struct WantedQuery {
     pub design_stage: &'static str,
     pub check: &'static str,
     pub query: String,
-    pub tech: std::collections::BTreeMap<&'static str, String>,
+    pub tech: BTreeMap<&'static str, String>,
 }
 
 type Templates = &'static [(&'static str, &'static str)];
@@ -304,6 +307,77 @@ pub(crate) fn query_templates(stage: &str, check: Option<&str>) -> Templates {
         .unwrap_or_default()
 }
 
+fn public_query(label: &str, value: &str, phrase: &str) -> Option<String> {
+    if label.is_empty() {
+        return Some(phrase.into());
+    }
+    (!matches!(value, "undecided" | "none" | "other")
+        && !value.starts_with("other:")
+        && value.len() + 1 + phrase.len() <= 60)
+        .then(|| format!("{value} {phrase}"))
+}
+
+pub(crate) struct DiscoveryNeed<'a> {
+    pub stage: &'static str,
+    pub check: &'static str,
+    pub tech: BTreeMap<&'static str, &'a str>,
+    pub queries: Vec<String>,
+}
+
+pub(crate) fn discovery_needs(record: &CoverageRecord) -> impl Iterator<Item = DiscoveryNeed<'_>> {
+    let record = &record.0;
+    QUERY_TEMPLATES
+        .iter()
+        .filter_map(|&(stage, check, templates)| {
+            let row = array(&record["stages"])
+                .iter()
+                .find(|row| row["id"] == stage)?;
+            let item = array(&row["checks"])
+                .iter()
+                .find(|item| item["id"] == check)?;
+            if row["applicability"] == "not-applicable"
+                || item["status"] == "not-applicable"
+                || !check_required(record, check)
+            {
+                return None;
+            }
+            let mut tech = BTreeMap::new();
+            let queries = templates
+                .iter()
+                .filter_map(|&(label, phrase)| {
+                    let value = record["tech"][label]["value"]
+                        .as_str()
+                        .unwrap_or("undecided");
+                    if !label.is_empty() {
+                        tech.insert(label, value);
+                    }
+                    public_query(label, value, phrase)
+                })
+                .collect();
+            Some(DiscoveryNeed {
+                stage,
+                check,
+                tech,
+                queries,
+            })
+        })
+}
+
+pub(crate) fn discovery_seed(record: &CoverageRecord, id: &str) -> Option<(&'static str, bool)> {
+    let seed = SEEDS.iter().find(|seed| seed.id == id)?;
+    let record = &record.0;
+    let applies = array(&record["stages"]).iter().any(|row| {
+        row["id"]
+            .as_str()
+            .is_some_and(|id| seed.stages.contains(&id))
+            && row["applicability"] != "not-applicable"
+    });
+    Some((
+        seed.stages[0],
+        applies && condition(record, seed.condition).0 != Some(false),
+    ))
+}
+
 pub(super) fn wanted(
     record: &Value,
     row: &Value,
@@ -318,22 +392,21 @@ pub(super) fn wanted(
             continue;
         }
         for &(label, phrase) in query_templates(stage.id, Some(id)) {
-            let mut query = WantedQuery {
+            let value = record["tech"][label]["value"]
+                .as_str()
+                .unwrap_or("undecided");
+            let Some(query) = public_query(label, value, phrase) else {
+                continue;
+            };
+            wanted.push(WantedQuery {
                 design_stage: stage.id,
                 check: id,
-                query: phrase.into(),
-                tech: Default::default(),
-            };
-            if !label.is_empty() {
-                let Some(value) = record["tech"][label]["value"].as_str().filter(|value| {
-                    !matches!(*value, "none" | "other") && !value.starts_with("other:")
-                }) else {
-                    continue;
-                };
-                query.query = format!("{value} {phrase}");
-                query.tech.insert(label, value.into());
-            }
-            wanted.push(query);
+                query,
+                tech: (!label.is_empty())
+                    .then(|| (label, value.into()))
+                    .into_iter()
+                    .collect(),
+            });
         }
     }
     wanted

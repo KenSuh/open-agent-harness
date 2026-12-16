@@ -70,6 +70,52 @@ pub(crate) fn benchmark_time(text: &str) -> Option<i64> {
     })
 }
 
+pub(crate) fn isoformat_range_error(text: &str) -> Option<String> {
+    let end = date_end(text.as_bytes())?;
+    let (date, time) = text.split_at_checked(end)?;
+    let (year, month, day) = calendar_components(date.as_bytes())?;
+    let clock = if let Some(separator) = time.chars().next() {
+        let time = &time[separator.len_utf8()..];
+        let time = time.strip_suffix('Z').unwrap_or(time);
+        let clock = match time.find(['+', '-']) {
+            Some(at) => {
+                parse_time(&time.as_bytes()[at + 1..], false)?;
+                &time[..at]
+            }
+            None => time,
+        };
+        Some(parse_time(clock.as_bytes(), true)?)
+    } else {
+        None
+    };
+    if year == 0 {
+        return Some("year must be in 1..9999, not 0".into());
+    }
+    if !(1..=12).contains(&month) {
+        return Some(format!("month must be in 1..12, not {month}"));
+    }
+    let last = month_lengths(year)[month as usize];
+    if !(1..=last).contains(&day) {
+        return Some(format!(
+            "day {day} must be in range 1..{last} for month {month} in year {year}"
+        ));
+    }
+    let clock = clock?;
+    if clock.hour == 24 {
+        return (clock.micros() != MICROS_PER_DAY)
+            .then(|| "minute, second, and microsecond must be 0 when hour is 24".into());
+    }
+    [
+        ("hour", clock.hour, 23),
+        ("minute", clock.minute, 59),
+        ("second", clock.second, 59),
+    ]
+    .into_iter()
+    .find_map(|(field, value, maximum)| {
+        (value > maximum).then(|| format!("{field} must be in 0..{maximum}, not {value}"))
+    })
+}
+
 fn calendar_date(index: u32) -> Option<(u32, u32, u32)> {
     if index >= days_before(10_000) {
         return None;
@@ -191,12 +237,7 @@ fn date_index(date: &[u8], midnight: bool) -> Option<u32> {
         return (monday < week_one(year + 1) && index < days_before(10_000)).then_some(index);
     }
 
-    let (mut month, mut day) = match date {
-        [_, _, _, _, b'-', a, b, b'-', c, d] | [_, _, _, _, a, b, c, d] => {
-            (decimal(&[*a, *b])?, decimal(&[*c, *d])?)
-        }
-        _ => return None,
-    };
+    let (_, mut month, mut day) = calendar_components(date)?;
     let month_length = *month_lengths(year).get(month as usize)?;
     if midnight && day <= month_length {
         day += 1;
@@ -216,6 +257,15 @@ fn date_index(date: &[u8], midnight: bool) -> Option<u32> {
     }
     let days_in_earlier_months: u32 = months[..month].iter().sum();
     Some(days_before(year) + days_in_earlier_months + day - 1)
+}
+
+fn calendar_components(date: &[u8]) -> Option<(u32, u32, u32)> {
+    match date {
+        [year @ .., b'-', a, b, b'-', c, d] | [year @ .., a, b, c, d] if year.len() == 4 => {
+            Some((decimal(year)?, decimal(&[*a, *b])?, decimal(&[*c, *d])?))
+        }
+        _ => None,
+    }
 }
 
 fn date_end(text: &[u8]) -> Option<usize> {

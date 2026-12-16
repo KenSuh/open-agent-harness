@@ -92,24 +92,42 @@ pub(super) fn read_consistently<T, U>(
     read: impl Fn(&ResolvedDesign<'_>, &WorktreeReader, &str) -> Result<T, DesignReadError>,
     finish: impl FnOnce(&ResolvedDesign<'_>, &WorktreeReader, &str, T) -> U,
 ) -> Result<U, DesignReadError> {
-    let (project_id, mut registration) = project;
     let wiki = wiki_dir(root).map_err(|()| {
         DesignReadError::unknown("the repository wiki settings cannot be verified".into())
     })?;
     let reader = WorktreeReader::new(root, Some(&wiki))?;
+    read_resolved(
+        env,
+        &reader,
+        project,
+        design,
+        |resolved| read(resolved, &reader, &wiki),
+        |resolved, contents| finish(resolved, &reader, &wiki, contents),
+    )
+}
+
+pub(super) fn read_resolved<T, U>(
+    env: &Env,
+    reader: &WorktreeReader,
+    project: (&str, Option<&ResolvedProject<'_>>),
+    design: &str,
+    read: impl Fn(&ResolvedDesign<'_>) -> Result<T, DesignReadError>,
+    finish: impl FnOnce(&ResolvedDesign<'_>, T) -> U,
+) -> Result<U, DesignReadError> {
+    let (project_id, mut registration) = project;
     for _ in 0..3 {
         let fresh;
         let project = match registration.take() {
             Some(project) => project,
             None => {
-                fresh = resolve_project(env, &reader, project_id)?;
+                fresh = resolve_project(env, reader, project_id)?;
                 &fresh
             }
         };
         let resolved = project.resolve_design(design)?;
-        let contents = read(&resolved, &reader, &wiki);
+        let contents = read(&resolved);
         if resolved.local_unchanged()? {
-            return contents.map(|contents| finish(&resolved, &reader, &wiki, contents));
+            return contents.map(|contents| finish(&resolved, contents));
         }
     }
     Err(DesignReadError::unknown(format!(

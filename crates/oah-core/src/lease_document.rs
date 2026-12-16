@@ -7,8 +7,9 @@ pub use design_status::{
     DesignRevisionCommand, DesignRevisionRequest, FinishDesignCheck, FinishDesignReport,
     OrdinaryDesignOutput, PacketDesignUpdate, VerifiedDesignOutput, check_finish_design,
     choose_packet_design, lease_design_outputs, plan_design_project, publish_packet_link,
-    read_design_context, read_design_revision, read_design_status, reconcile_design,
-    recover_design, rewrite_packet_design, write_design_project, write_design_revision,
+    read_design_context, read_design_revision, read_design_status, read_skill_design_coverage,
+    reconcile_design, recover_design, rewrite_packet_design, write_design_project,
+    write_design_revision,
 };
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod finish;
@@ -31,7 +32,7 @@ mod status_projection;
 pub(crate) mod status_render;
 pub(crate) use status_render::write_float as write_python_json_float;
 mod timestamp;
-pub(crate) use timestamp::{aware_timestamp, iso_aware_timestamp, utc_date};
+pub(crate) use timestamp::{aware_timestamp, iso_aware_timestamp, isoformat_range_error, utc_date};
 mod transaction;
 pub(crate) use renew::paths::{
     posix as path_to_posix, relative_to as relative_path, resolve as resolve_with_missing,
