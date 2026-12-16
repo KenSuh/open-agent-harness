@@ -24,6 +24,8 @@ const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_PERSISTENT_ACLS: u32 = 8;
 const DRIVE_FIXED: u32 = 3;
+const VOLUME_PREFIX: &[u8; 11] = br"\\?\Volume{";
+const VOLUME_ROOT_LEN: usize = VOLUME_PREFIX.len() + 36 + 2;
 
 // NtOpenFile's WDK types are outside the enabled windows-sys features.
 #[repr(C)]
@@ -219,6 +221,14 @@ fn open_entry(
 
 /// Requires fixed local NTFS with persistent ACLs. A volume root check also rejects a substituted subfolder.
 pub(crate) fn fixed_ntfs(root: &File, require_volume_root: bool) -> bool {
+    fixed_ntfs_volume(root, require_volume_root, 0).is_some()
+}
+
+pub(crate) fn fixed_ntfs_volume(
+    root: &File,
+    require_volume_root: bool,
+    extra_flags: u32,
+) -> Option<[u16; VOLUME_ROOT_LEN]> {
     let mut fs = [0u16; 32];
     let mut flags = 0;
     // SAFETY: root is live and both outputs are writable for the stated lengths.
@@ -234,8 +244,9 @@ pub(crate) fn fixed_ntfs(root: &File, require_volume_root: bool) -> bool {
             fs.len() as u32,
         )
     };
-    if ok == 0 || !fs.starts_with(&b"NTFS\0".map(u16::from)) || flags & FILE_PERSISTENT_ACLS == 0 {
-        return false;
+    let required = FILE_PERSISTENT_ACLS | extra_flags;
+    if ok == 0 || !fs.starts_with(&b"NTFS\0".map(u16::from)) || flags & required != required {
+        return None;
     }
 
     // Use the volume GUID to classify the handle, without reopening a path from it.
@@ -249,17 +260,20 @@ pub(crate) fn fixed_ntfs(root: &File, require_volume_root: bool) -> bool {
             VOLUME_NAME_GUID | FILE_NAME_OPENED,
         )
     } as usize;
-    let prefix = br"\\?\Volume{".map(u16::from);
-    let end = prefix.len() + 36;
+    let prefix = VOLUME_PREFIX.map(u16::from);
+    let end = VOLUME_ROOT_LEN - 2;
     if len >= path.len()
         || len < end + 2
         || (require_volume_root && len != end + 2)
         || !path.starts_with(&prefix)
         || path[end..end + 2] != br"}\".map(u16::from)
     {
-        return false;
+        return None;
     }
     path[end + 2] = 0;
     // SAFETY: path now contains a terminated volume GUID root with a trailing slash.
-    unsafe { GetDriveTypeW(path.as_ptr()) == DRIVE_FIXED }
+    if unsafe { GetDriveTypeW(path.as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+    path[..VOLUME_ROOT_LEN].try_into().ok()
 }

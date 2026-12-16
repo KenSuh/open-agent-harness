@@ -16,7 +16,8 @@ def sha(data):
 
 
 def recorded_blobs(task, observe, repo, home):
-    compatibility = sys.platform != "darwin"
+    windows = sys.platform == "win32"
+    compatibility = sys.platform not in ("darwin", "win32")
     data_dir = repo / ".oah-design-data"
     data_dir.mkdir()
     text = 'A한🙂\n"\\\x00\x1b\x7f\u2028Z'.encode()
@@ -97,8 +98,11 @@ def recorded_blobs(task, observe, repo, home):
 
     reject("blob-foreign-task", name="other-task", contains="belongs to another task or run")
     reject("blob-foreign-run", run="another run", contains="belongs to another task or run")
-    reject("blob-undeclared", item=sha(b"undeclared"), contains="is not in the read plan")
-    reject("blob-missing-directory", manifest="0" * 64, contains="FileNotFoundError")
+    reject("blob-undeclared", item=sha(b"undeclared"),
+           contains="not a valid bounded read-plan member" if windows else "is not in the read plan")
+    storage = "the native design read cannot be verified" if windows else "is not a single-link data file"
+    reject("blob-missing-directory", manifest="0" * 64,
+           contains=storage if windows else "FileNotFoundError")
     duplicate, _ = install(json.dumps(record).encode()[:-1] + b',"files":[]}')
     reject("blob-duplicate-plan-member", manifest=duplicate, checked=True)
     for label, member in (
@@ -120,21 +124,31 @@ def recorded_blobs(task, observe, repo, home):
     payload.write_bytes(text[:-1])
     reject("blob-content-size", contains="does not match its plan entry")
     payload.write_bytes(text + b"x")
-    reject("blob-size-limit", contains="is not a single-link data file")
+    reject("blob-size-limit", contains=storage)
     payload.write_bytes(text)
     other = repo / "fixture-leaf"
     os.link(payload, other)
-    reject("blob-hardlinked-member", contains="is not a single-link data file")
+    reject("blob-hardlinked-member", contains=storage)
     other.unlink()
     payload.rename(other)
-    payload.symlink_to(other)
-    reject("blob-symlinked-member", checked=True)
-    payload.unlink()
+    if not windows:
+        payload.symlink_to(other)
+        reject("blob-symlinked-member", checked=True)
+        payload.unlink()
     wrong_case = payload.with_name(payload.name.upper())
     other.rename(wrong_case)
     reject("blob-nonexact-member-name", checked=True)
     wrong_case.rename(other)
     other.rename(payload)
+    if windows:
+        folder.rename(other)
+        wrong_case = folder.with_name(folder.name.upper())
+        other.rename(wrong_case)
+        reject("blob-nonexact-plan-directory", contains=storage)
+        wrong_case.rename(other)
+        other.rename(folder)
+        return
+
     folder.rename(other)
     folder.symlink_to(other, target_is_directory=True)
     reject("blob-symlinked-plan-directory", checked=True)

@@ -8,10 +8,18 @@ use serde::Serialize;
 use serde_json::{Value, ser::Formatter, value::RawValue};
 
 use super::digest;
-use crate::fsx::skill_publish::{Folder, PublishError};
+#[cfg(target_os = "macos")]
+use crate::fsx::skill_publish::Folder;
+use crate::fsx::skill_publish::PublishError;
 use crate::intent::python_repr;
 use crate::lease_document::{json, validation};
+#[cfg(target_os = "macos")]
 use crate::paths::{Project, canonical_folder};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::WindowsDesignBlobRoot;
 
 const DATA_DIR: &str = ".oah-design-data";
 const BUNDLE_LIMIT: usize = 4 * 1024 * 1024;
@@ -20,7 +28,8 @@ const CHUNK_LIMIT: usize = 32_768;
 type ReadError = (u8, String);
 
 pub fn read_task_design_blob(
-    project: &Project,
+    #[cfg(target_os = "macos")] project: &Project,
+    #[cfg(windows)] root: &WindowsDesignBlobRoot,
     task: &str,
     run: &str,
     manifest: Option<&str>,
@@ -28,8 +37,11 @@ pub fn read_task_design_blob(
     offset: BigInt,
     length: Option<BigInt>,
 ) -> Result<String, ReadError> {
+    #[cfg(target_os = "macos")]
     crate::wiki::design_read_dir(&project.root)
         .map_err(|error| (error.exit_code(), error.to_string()))?;
+    #[cfg(windows)]
+    root.check_config()?;
     if !validation::task_id(task.as_bytes()) {
         return Err((
             1,
@@ -57,14 +69,26 @@ pub fn read_task_design_blob(
         )));
     };
 
-    let root = open_root(&project.root)?;
-    root.check_directory_name(DATA_DIR).map_err(storage_error)?;
-    let data_dir = root.folder(DATA_DIR).map_err(storage_error)?;
-    data_dir
-        .check_directory_name(manifest)
-        .map_err(storage_error)?;
-    let folder = data_dir.folder(manifest).map_err(storage_error)?;
-    let plan = folder
+    #[cfg(target_os = "macos")]
+    let (root, data_dir, folder) = {
+        let root = open_root(&project.root)?;
+        root.check_directory_name(DATA_DIR).map_err(storage_error)?;
+        let data_dir = root.folder(DATA_DIR).map_err(storage_error)?;
+        data_dir
+            .check_directory_name(manifest)
+            .map_err(storage_error)?;
+        let folder = data_dir.folder(manifest).map_err(storage_error)?;
+        (root, data_dir, folder)
+    };
+    #[cfg(windows)]
+    let data_dir = root.project().folder(DATA_DIR).map_err(storage_error)?;
+    #[cfg(windows)]
+    let folder = data_dir.held.folder(manifest).map_err(storage_error)?;
+    #[cfg(target_os = "macos")]
+    let members = &folder;
+    #[cfg(windows)]
+    let members = &folder.held;
+    let plan = members
         .read_checked(manifest, BUNDLE_LIMIT)
         .map_err(|err| member_error(manifest, err))?;
     plan.check().map_err(storage_error)?;
@@ -73,7 +97,7 @@ pub fn read_task_design_blob(
     }
     let full_sha256 = format!("sha256:{blob}");
     let size = member_size(&plan.bytes, task, run, blob, &full_sha256)?;
-    let payload = folder
+    let payload = members
         .read_checked(blob, size)
         .map_err(|err| member_error(blob, err))?;
     if payload.bytes.len() != size || digest(&payload.bytes) != full_sha256 {
@@ -103,32 +127,43 @@ pub fn read_task_design_blob(
         data,
     };
     let output = chunk.render()?;
-    root.check_directory_name(DATA_DIR).map_err(storage_error)?;
-    data_dir
-        .check_directory_name(manifest)
-        .map_err(storage_error)?;
+    #[cfg(target_os = "macos")]
+    {
+        root.check_directory_name(DATA_DIR).map_err(storage_error)?;
+        data_dir
+            .check_directory_name(manifest)
+            .map_err(storage_error)?;
+    }
     plan.check().map_err(storage_error)?;
     payload.check().map_err(storage_error)?;
+    #[cfg(windows)]
+    {
+        folder.check().map_err(storage_error)?;
+        data_dir.check().map_err(storage_error)?;
+        root.check().map_err(storage_error)?;
+    }
     Ok(output)
 }
 
+fn bounded_root(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().len() <= 1024
+        && path.components().count() <= 64
+        && !path.components().any(|part| part == Component::ParentDir)
+}
+
+#[cfg(target_os = "macos")]
 fn open_root(path: &Path) -> Result<Folder, ReadError> {
-    let bounded = |path: &Path| {
-        path.as_os_str().as_encoded_bytes().len() <= 1024
-            && path.components().count() <= 64
-            && !path.components().any(|part| part == Component::ParentDir)
-    };
     let failure = |reason| {
         refused(format_args!(
             "{reason}. Check the selected root, its permissions and ancestor directories, then retry"
         ))
     };
-    if !bounded(path) {
+    if !bounded_root(path) {
         return Err(failure("the selected root path exceeds its bound"));
     }
     let root =
         canonical_folder(path).map_err(|_| failure("the selected root cannot be resolved"))?;
-    if !bounded(&root) {
+    if !bounded_root(&root) {
         return Err(failure("the resolved root path exceeds its bound"));
     }
     Folder::open_checked(&root)
@@ -142,7 +177,10 @@ fn member_size(
     blob: &str,
     digest: &str,
 ) -> Result<usize, ReadError> {
+    #[cfg(target_os = "macos")]
     let invalid = || refused("the read plan is not a valid JSON object");
+    #[cfg(windows)]
+    let invalid = || storage_error(PublishError::UnsafePath);
     let text = std::str::from_utf8(raw).map_err(|_| invalid())?;
     if !json::strict(text) {
         return Err(invalid());
@@ -164,7 +202,12 @@ fn member_size(
                 .iter()
                 .find(|entry| entry["id"].as_str() == Some(blob))
         })
-        .ok_or_else(|| refused(format_args!("blob {blob} is not in the read plan")))?;
+        .ok_or_else(|| {
+            #[cfg(target_os = "macos")]
+            return refused(format_args!("blob {blob} is not in the read plan"));
+            #[cfg(windows)]
+            return refused("the blob is not a valid bounded read-plan member");
+        })?;
     item["bytes"]
         .as_u64()
         .and_then(|size| usize::try_from(size).ok())
@@ -181,6 +224,12 @@ fn refused(reason: impl std::fmt::Display) -> ReadError {
 }
 
 fn member_error(name: &str, error: PublishError) -> ReadError {
+    #[cfg(windows)]
+    {
+        let _ = name;
+        storage_error(error)
+    }
+    #[cfg(target_os = "macos")]
     match error {
         PublishError::UnsafePath => refused(format_args!("{name} is not a single-link data file")),
         error => storage_error(error),
@@ -188,6 +237,14 @@ fn member_error(name: &str, error: PublishError) -> ReadError {
 }
 
 fn storage_error(error: PublishError) -> ReadError {
+    #[cfg(windows)]
+    {
+        let _ = error;
+        refused(
+            "the native design read cannot be verified; check the selected root and its permissions, then retry",
+        )
+    }
+    #[cfg(target_os = "macos")]
     match error {
         PublishError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
             refused("the design data cannot be read (FileNotFoundError)")

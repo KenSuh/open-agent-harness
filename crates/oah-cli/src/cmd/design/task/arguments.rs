@@ -20,7 +20,7 @@ pub(in crate::cmd::design) enum Route {
         run: String,
         json: bool,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Blob {
         name: String,
         run: String,
@@ -267,7 +267,7 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     }
     if let Some(run) = run {
         if let Some(blob) = blob {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if options.iter().all(|arg| arg.to_str().is_some()) {
                 return Route::Blob {
                     name,

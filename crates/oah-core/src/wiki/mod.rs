@@ -297,6 +297,11 @@ pub(crate) fn design_read_dir(root: &Path) -> Result<Option<String>, WikiError> 
     Ok(relative_configured_dir(root, &settings.dir).ok())
 }
 
+#[cfg(windows)]
+pub(crate) fn validate_design_read_config(root: &Path, data: Vec<u8>) -> Result<(), WikiError> {
+    LintConfig::parse(&root.join(".oah").join("config.toml"), data).map(|_| ())
+}
+
 pub(crate) struct FinishWikiRoots {
     pub requested: PathBuf,
     pub dir: PathBuf,

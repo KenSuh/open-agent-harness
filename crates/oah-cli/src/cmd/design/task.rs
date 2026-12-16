@@ -83,25 +83,52 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
         Route::Run { name, run, json } => with_project(|env, project| {
             read_task_design_run(env, project, &name, &run, json).map(|text| (0, text))
         }),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         Route::Blob {
             name,
             run,
             manifest,
             blob,
             bounds: [offset, length],
-        } => with_project(|_, project| {
-            oah_core::lease_document::read_task_design_blob(
-                project,
-                &name,
-                &run,
-                manifest.as_deref(),
-                &blob,
-                offset.unwrap_or_default(),
-                length,
-            )
-            .map(|text| (0, text))
-        }),
+        } => {
+            #[cfg(target_os = "macos")]
+            let code = with_project(|_, project| {
+                oah_core::lease_document::read_task_design_blob(
+                    project,
+                    &name,
+                    &run,
+                    manifest.as_deref(),
+                    &blob,
+                    offset.unwrap_or_default(),
+                    length,
+                )
+                .map(|text| (0, text))
+            });
+            #[cfg(windows)]
+            let code = {
+                use oah_core::lease_document::WindowsDesignBlobRoot;
+
+                let root = Env::from_process()
+                    .map_err(|error| (69, error.to_string()))
+                    .and_then(|env| WindowsDesignBlobRoot::open(&env, &super::git_project(&env)?));
+                let result = match root {
+                    Ok(Some(root)) => oah_core::lease_document::read_task_design_blob(
+                        &root,
+                        &name,
+                        &run,
+                        manifest.as_deref(),
+                        &blob,
+                        offset.unwrap_or_default(),
+                        length,
+                    )
+                    .map(|text| (0, text)),
+                    Ok(None) => return crate::source_compat::handoff(),
+                    Err(error) => Err(error),
+                };
+                emit_result(result)
+            };
+            code
+        }
         Route::History { name, page, json } => with_project(|_, project| {
             read_task_gate_history(project, &name, page.as_deref(), json).map(|text| (0, text))
         }),
@@ -123,6 +150,10 @@ fn with_project(
     let result = Env::from_process()
         .map_err(|error| (69, error.to_string()))
         .and_then(|env| run(&env, &super::git_project(&env)?));
+    emit_result(result)
+}
+
+fn emit_result(result: Result<(u8, String), (u8, String)>) -> ExitCode {
     match result {
         Ok((code, output)) => {
             super::emit(io::stdout(), &output);

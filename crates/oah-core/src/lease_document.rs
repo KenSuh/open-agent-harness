@@ -1,7 +1,9 @@
 //! Bounded, byte-preserving reads and guarded mutations for version-1 lease documents.
 
 mod design_status;
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+pub use design_status::WindowsDesignBlobRoot;
+#[cfg(any(target_os = "macos", windows))]
 pub use design_status::read_task_design_blob;
 pub use design_status::{
     DesignCarryRequest, DesignContext, DesignDiagnostic, DesignOutputReport, DesignProjectAction,

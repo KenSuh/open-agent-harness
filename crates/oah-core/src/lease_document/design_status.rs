@@ -12,7 +12,7 @@ mod project_plan;
 mod public_read;
 mod public_status;
 mod start;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod task_blob;
 mod task_run;
 mod task_view;
@@ -44,7 +44,9 @@ pub use public_status::read_design_status;
 pub(super) use start::{
     StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,
 };
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+pub use task_blob::WindowsDesignBlobRoot;
+#[cfg(any(target_os = "macos", windows))]
 pub use task_blob::read_task_design_blob;
 pub use task_run::read_task_design_run;
 pub use task_view::read_task_design;
