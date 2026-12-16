@@ -373,7 +373,7 @@ pub trait Collector {
 }
 
 /// v0.4.0 `read_paths`: the files of the selected paths within the limits, sorted by path, and the problems found.
-fn read_paths(
+pub(crate) fn read_paths(
     tree: &dyn Tree,
     paths: &[String],
     store: &mut dyn FnMut(Vec<u8>) -> Result<String, CollectError>,

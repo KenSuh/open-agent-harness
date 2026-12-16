@@ -1,6 +1,7 @@
 mod check;
 mod diff;
 mod model;
+mod observer;
 pub mod portable;
 mod proposals;
 mod registry;
@@ -11,6 +12,7 @@ mod state;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
@@ -27,6 +29,9 @@ pub use check::{
 pub use diff::escape as escape_diff_text;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
+pub use observer::{
+    FetchedTree, GitObservation, GitRefs, MetadataObservation, NativeSourceObserver, TransportError,
+};
 pub use proposals::{
     AssessmentJudgement, AssessmentProvider, AssessmentProviderError, AssessmentRequest, Finding,
     Proposal, ProposalReport,
@@ -101,11 +106,19 @@ pub struct SourceReader {
     schedule: ScheduleSettings,
     fresh_for: TimeDelta,
     license_allow: Vec<String>,
+    source_timeout: Duration,
 }
 
 struct ScheduleSettings {
     enabled: bool,
     interval: TimeDelta,
+}
+
+struct SourceSettings {
+    schedule: ScheduleSettings,
+    fresh_for: TimeDelta,
+    license_allow: Vec<String>,
+    source_timeout: Duration,
 }
 
 impl SourceReader {
@@ -129,13 +142,16 @@ impl SourceReader {
             .var("OAH_STATE_DIR")
             .filter(|value| !value.is_empty())
             .map_or_else(|| common_dir.join("oah"), PathBuf::from);
-        let (schedule, fresh_for, license_allow) = source_settings(&root)?;
+        let config =
+            SourceConfig::load(&root).map_err(|error| ReadError::environment(error.to_string()))?;
+        let settings = source_settings_from(&config)?;
         Ok(Self {
             state: State::new(env.cwd().into(), state),
             root,
-            schedule,
-            fresh_for,
-            license_allow,
+            schedule: settings.schedule,
+            fresh_for: settings.fresh_for,
+            license_allow: settings.license_allow,
+            source_timeout: settings.source_timeout,
         })
     }
 
@@ -328,19 +344,11 @@ fn freshness(head: &Value, now: DateTime<Utc>, fresh_for: TimeDelta) -> &'static
     }
 }
 
-fn source_settings(root: &Path) -> Result<(ScheduleSettings, TimeDelta, Vec<String>), ReadError> {
-    let config =
-        SourceConfig::load(root).map_err(|error| ReadError::environment(error.to_string()))?;
-    source_settings_from(&config)
-}
-
 pub fn source_license_allow(config: &SourceConfig) -> Result<Vec<String>, ReadError> {
-    source_settings_from(config).map(|(_, _, allow)| allow)
+    source_settings_from(config).map(|settings| settings.license_allow)
 }
 
-fn source_settings_from(
-    config: &SourceConfig,
-) -> Result<(ScheduleSettings, TimeDelta, Vec<String>), ReadError> {
+fn source_settings_from(config: &SourceConfig) -> Result<SourceSettings, ReadError> {
     let mut defaults = SourceTable::new();
     for (key, value) in [
         ("auto_check", Setting::Boolean(true)),
@@ -380,7 +388,7 @@ fn source_settings_from(
     let hours = |n: f64| TimeDelta::microseconds((n * 3_600_000_000.0).round_ties_even() as i64);
     let interval = hours(number("check_interval_hours", 720)?);
     let fresh_for = hours(number("fresh_hours", 720)?);
-    number("timeout_seconds", 600)?;
+    let source_timeout = Duration::from_secs_f64(number("timeout_seconds", 600)?);
     if !value("max_document_bytes")
         .as_integer()
         .is_some_and(|n| (1024..=8 << 20).contains(&n))
@@ -410,11 +418,12 @@ fn source_settings_from(
         })?;
     license_allow.sort_unstable();
     license_allow.dedup();
-    Ok((
-        ScheduleSettings { enabled, interval },
+    Ok(SourceSettings {
+        schedule: ScheduleSettings { enabled, interval },
         fresh_for,
         license_allow,
-    ))
+        source_timeout,
+    })
 }
 
 #[cfg(test)]

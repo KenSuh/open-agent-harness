@@ -60,7 +60,7 @@ pub(super) const FAILURES: &[&str] = &[
 #[derive(Serialize)]
 pub struct SourceSpec {
     #[serde(flatten)]
-    verification: Verification,
+    pub(super) verification: Verification,
     pub id: String,
     #[serde(rename = "for")]
     pub(super) designs: Vec<String>,
@@ -146,16 +146,16 @@ impl SourceSpec {
 }
 
 #[derive(Serialize)]
-struct Verification {
+pub(super) struct Verification {
     provider: &'static str,
     locator: String,
     track: String,
     tag_prefix: String,
     channel: String,
     #[serde(rename = "ref")]
-    reference: String,
-    paths: Vec<String>,
-    manifest_path: Option<String>,
+    pub(super) reference: String,
+    pub(super) paths: Vec<String>,
+    pub(super) manifest_path: Option<String>,
     release_order: String,
     selection_policy: Option<&'static str>,
     verification_policy: &'static str,

@@ -30,9 +30,9 @@ const REQUEST_LIMIT: usize = 42;
 const RESPONSE_LIMIT: usize = 8 << 20;
 const TOTAL_LIMIT: usize = 32 << 20;
 const NOTES_LIMIT: usize = 64 << 10;
-const ROW_LIMIT: usize = 100_000;
-const ADVERTISEMENT_LIMIT: usize = 16 << 20;
-const ADVERTISEMENT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const ROW_LIMIT: usize = 100_000;
+pub(super) const ADVERTISEMENT_LIMIT: usize = 16 << 20;
+pub(super) const ADVERTISEMENT_TIMEOUT: Duration = Duration::from_secs(60);
 const API_HEADERS: [(&str, &str); 2] = [
     ("Accept", "application/vnd.github+json"),
     ("X-GitHub-Api-Version", "2022-11-28"),
@@ -306,19 +306,21 @@ struct TagRef {
     peeled: Option<String>,
 }
 
-fn tag_map(raw: &[u8], prefix: &str) -> Result<(usize, BTreeMap<String, TagRef>), SelectionError> {
+pub(super) fn parse_refs(
+    raw: &[u8],
+    tags_only: bool,
+) -> Result<BTreeMap<&str, &str>, AdvertisementFailure> {
     use AdvertisementFailure::{Malformed, Overflow};
-    let malformed = SelectionError::Advertisement(Malformed);
     if raw.is_empty() {
-        return Ok((0, BTreeMap::new()));
+        return Ok(BTreeMap::new());
     }
     let text = std::str::from_utf8(raw)
         .ok()
         .and_then(|text| text.strip_suffix('\n'))
-        .ok_or(malformed)?;
+        .ok_or(Malformed)?;
     let rows = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
     if rows > ROW_LIMIT {
-        return Err(SelectionError::Advertisement(Overflow));
+        return Err(Overflow);
     }
     let mut refs = BTreeMap::new();
     let mut width = None;
@@ -327,30 +329,38 @@ fn tag_map(raw: &[u8], prefix: &str) -> Result<(usize, BTreeMap<String, TagRef>)
             .strip_suffix('\r')
             .unwrap_or(line)
             .split_once('\t')
-            .ok_or(SelectionError::Advertisement(Malformed))?;
-        let Some(rest) = name.strip_prefix("refs/") else {
-            return Err(SelectionError::Advertisement(Malformed));
-        };
+            .ok_or(Malformed)?;
+        let valid_ref = name.strip_prefix("refs/").is_some_and(|rest| {
+            (1..=1000).contains(&rest.chars().count())
+                && !rest.chars().any(|c| c < '!' || c == '\u{7f}')
+        });
         if !matches!(oid.len(), 40 | 64)
             || !model::hex(oid, oid.len())
             || oid.len() != *width.get_or_insert(oid.len())
-            || !rest.starts_with("tags/")
-            || rest.chars().count() > 1000
-            || rest.chars().any(|c| c < '!' || c == '\u{7f}')
-            || refs.insert(&rest["tags/".len()..], oid).is_some()
+            || !(valid_ref || name == "HEAD")
+            || (tags_only && !name.starts_with("refs/tags/"))
+            || refs.insert(name, oid).is_some()
         {
-            return Err(SelectionError::Advertisement(Malformed));
+            return Err(Malformed);
         }
     }
+    if refs.keys().any(|name| {
+        name.strip_suffix("^{}")
+            .is_some_and(|unpeeled| !refs.contains_key(unpeeled))
+    }) {
+        return Err(Malformed);
+    }
+    Ok(refs)
+}
+
+fn tag_map(raw: &[u8], prefix: &str) -> Result<(usize, BTreeMap<String, TagRef>), SelectionError> {
+    let refs = parse_refs(raw, true).map_err(SelectionError::Advertisement)?;
     let mut tags = BTreeMap::new();
-    for (&tag, &oid) in &refs {
-        if let Some(unpeeled) = tag.strip_suffix("^{}") {
-            if !refs.contains_key(unpeeled) {
-                return Err(SelectionError::Advertisement(Malformed));
-            }
-        } else if tag.starts_with(prefix) {
+    for (&name, &oid) in &refs {
+        let tag = &name["refs/tags/".len()..];
+        if !tag.ends_with("^{}") && tag.starts_with(prefix) {
             let peeled = refs
-                .get(format!("{tag}^{{}}").as_str())
+                .get(format!("{name}^{{}}").as_str())
                 .map(|oid| (*oid).to_owned());
             tags.insert(
                 tag.to_owned(),
@@ -361,7 +371,7 @@ fn tag_map(raw: &[u8], prefix: &str) -> Result<(usize, BTreeMap<String, TagRef>)
             );
         }
     }
-    Ok((rows, tags))
+    Ok((refs.len(), tags))
 }
 
 /// Identity from the previously verified snapshot. `tag_object` is present for annotated tags.
@@ -1047,7 +1057,7 @@ fn tag_endpoint(tag: &str) -> String {
     endpoint
 }
 
-fn digest(value: &Value) -> String {
+pub(super) fn digest(value: &Value) -> String {
     format!("sha256:{}", sha256_hex(canonical(value).as_bytes()))
 }
 
