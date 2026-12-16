@@ -279,7 +279,9 @@ fn replay(case: &Value, fixture_repo: &Path) -> usize {
             .as_str()
             .unwrap()
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect::<Vec<_>>();
         fs::write(state.join(file), bytes).unwrap();
