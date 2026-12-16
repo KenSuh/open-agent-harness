@@ -15,9 +15,14 @@ from concurrent.futures import ThreadPoolExecutor
 from .capabilities_plan_oracle import PACKET, RELEASE, ROOT, TREE, capture, checked, snapshot
 
 
+def fixture_output(args, cwd, env):
+    return subprocess.check_output(args, cwd=cwd, env=env, timeout=30)
+
+
 def release_source(folder, git, env):
-    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode().strip() == TREE
-    archive = subprocess.check_output([git, "archive", RELEASE, "src/oah"], cwd=ROOT, env=env, timeout=30)
+    tree = fixture_output([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode("ascii")
+    assert tree in (f"{TREE}\n", f"{TREE}\r\n"), tree
+    archive = fixture_output([git, "archive", RELEASE, "src/oah"], ROOT, env)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(folder / "release", filter="data")
     return folder / "release/src"
@@ -38,16 +43,16 @@ def replay_worker_routing(folder, native):
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file", PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                OAH_WORKER="1")
     source = release_source(folder, git, env)
-    checked([git, "init", "-q"], work, env)
+    fixture_output([git, "init", "-q"], work, env)
     windows = os.name == "nt"
     poisoned = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(folder / ("python.exe" if windows else "python3")))
     candidate_env = poisoned
     if windows:
         venv = folder / "reference-venv"
-        checked([sys.executable, "-B", "-m", "venv", "--without-pip", venv], work, env)
+        fixture_output([sys.executable, "-B", "-m", "venv", "--without-pip", venv], work, env)
         python = venv / "Scripts/python.exe"
-        packages = Path(checked([python, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
-                                work, env).decode().strip())
+        packages = Path(fixture_output([python, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                       work, env).decode().strip())
         assert packages.is_relative_to(venv)
         (packages / "oah-fixture.pth").write_text(f"{source}\n", encoding="utf-8")
         candidate_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python))
@@ -91,7 +96,7 @@ def replay(folder, native):
     assert checked([*reference, "--version"], work, source_env).strip() == b"oah 1.7.14"
 
     def git_run(*args):
-        return checked([git, *args], work, env)
+        return fixture_output([git, *args], work, env)
 
     git_run("init", "-q")
     (work / ".oah").mkdir()
@@ -263,9 +268,9 @@ def replay(folder, native):
 
     handbook = home / ".claude/agents/oah-medium.md"
     handbook.parent.mkdir(parents=True)
-    checked([sys.executable, "-B", "-S", "-c",
-             "from oah.init import agent_text; from pathlib import Path; import sys; "
-             "Path(sys.argv[1]).write_bytes(agent_text('medium', 'sonnet', 'medium'))", handbook], work, source_env)
+    fixture_output([sys.executable, "-B", "-S", "-c",
+                    "from oah.init import agent_text; from pathlib import Path; import sys; "
+                    "Path(sys.argv[1]).write_bytes(agent_text('medium', 'sonnet', 'medium'))", handbook], work, source_env)
     claude = json.loads(checked([*reference, "call", "claude", "--stage=initial", "--launcher=native",
                                 "--tier=medium", "--task=fixture", "--json"], work, source_env))
     claude_args = settle_args(claude, child="Hôte café 42")
@@ -352,7 +357,7 @@ def replay(folder, native):
         "item = tasks.need(facts, dispatch_stage='review', policy=policy, required=True)\n"
         "Path(sys.argv[2]).write_text(json.dumps(tasks.needs_file('fixture', [item])), encoding='utf-8')\n"
     )
-    checked([sys.executable, "-B", "-S", "-c", build_need, state, need_file], work, source_env)
+    fixture_output([sys.executable, "-B", "-S", "-c", build_need, state, need_file], work, source_env)
     with_need = [*base, "--skill-needs", str(need_file)]
     handed_off(with_need)
     before = snapshot(state)
