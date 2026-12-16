@@ -1,3 +1,4 @@
+use super::interpreter::{self, Identity, MISSING_IDENTITY};
 use super::{Entry, Inspection, Query, QueryRunner, differences, now, observation, unknown};
 use chrono::{DateTime, Local, NaiveDateTime};
 use roxmltree::{Document, Node};
@@ -97,12 +98,24 @@ pub(super) fn inspect(
             } else if disabled {
                 ("disabled", vec!["disabled".into()])
             } else {
-                reasons.extend(differences(
-                    &desired,
-                    effective.as_ref().expect("verified task XML"),
-                ));
+                let effective = effective.as_ref().expect("verified task XML");
+                let registered = effective["program"].as_str();
+                let identity = interpreter::compare(python.expect("configured Python"), registered);
+                let mut comparison = desired.clone();
+                if identity != Identity::Different {
+                    comparison["program"] = json!(registered);
+                }
+                reasons.extend(differences(&comparison, effective));
+                if identity == Identity::Unverifiable {
+                    missing.push(MISSING_IDENTITY.into());
+                    reasons.insert(format!("missing:{MISSING_IDENTITY}"));
+                } else {
+                    desired = comparison;
+                }
                 (
-                    if reasons.is_empty() {
+                    if !missing.is_empty() {
+                        "unverifiable"
+                    } else if reasons.is_empty() {
                         "scheduled"
                     } else {
                         "scheduled-different"
@@ -485,9 +498,9 @@ mod tests {
             .task_xml("2026-11-01T10:00:00")
             .replace("<LogonType>", "<UserId>S-1-5-21-1</UserId><LogonType>")
             .replace("<Arguments>sources", "<Arguments>-m oah sources");
-        let template = |xml: String, info: Query, sid| {
+        let template = |xml: String, info: Query, sid, configured| {
             let mut outputs = [Query::Output(xml), info].into_iter();
-            inspect(&entry, Some(python), sid, &mut |tool, args| {
+            inspect(&entry, Some(configured), sid, &mut |tool, args| {
                 if tool == "schtasks" {
                     assert_eq!(args, ["/Query", "/TN", entry.name(), "/XML"]);
                 } else {
@@ -502,6 +515,7 @@ mod tests {
             xml.clone(),
             Query::Output(r#"{"last_run_utc":null,"last_result":267011,"missed_runs":0}"#.into()),
             Some("S-1-5-21-1"),
+            python,
         );
         assert_eq!(installed.registration_state, "scheduled");
         assert_eq!(installed.desired_digest, installed.effective_digest);
@@ -516,20 +530,55 @@ mod tests {
             xml.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"),
             Query::Missing,
             Some("S-1-5-21-1"),
+            python,
         );
         assert_eq!(disabled.registration_state, "disabled");
         assert_eq!(disabled.os_run["reason"], "tool-missing");
 
+        let actual_image = std::env::current_exe().unwrap();
+        let foreign_image = if cfg!(windows) {
+            Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe")
+        } else {
+            Path::new("/bin/sh").to_path_buf()
+        };
         let changed = template(
-            xml.replace(&escape(python), "changed.exe"),
+            xml.replace(&escape(python), &escape(foreign_image.to_str().unwrap())),
             Query::Output("not JSON".into()),
             Some("S-1-5-21-1"),
+            actual_image.to_str().unwrap(),
         );
         assert_eq!(changed.registration_state, "scheduled-different");
         assert_eq!(changed.reasons, ["program-differs"]);
         assert_eq!(changed.os_run["reason"], "unreadable");
 
-        let missing = template(xml, Query::Timeout, None);
+        let first = root.path().join("python.exe");
+        let second = root.path().join("python3.exe");
+        std::fs::copy(&foreign_image, &first).unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        let alias = template(
+            xml.replace(&escape(python), &escape(second.to_str().unwrap())),
+            Query::Missing,
+            Some("S-1-5-21-1"),
+            first.to_str().unwrap(),
+        );
+        assert_eq!(alias.registration_state, "unverifiable");
+        assert_eq!(alias.missing_facts, [MISSING_IDENTITY]);
+
+        let unknown = template(
+            xml.replace(&escape(python), "unknown.exe")
+                .replace("--scheduled", "--other"),
+            Query::Timeout,
+            Some("S-1-5-21-1"),
+            python,
+        );
+        assert_eq!(unknown.registration_state, "unverifiable");
+        assert_eq!(unknown.missing_facts, [MISSING_IDENTITY]);
+        assert_eq!(
+            unknown.reasons,
+            ["arguments-differs", "missing:compat-python-identity"]
+        );
+
+        let missing = template(xml, Query::Timeout, None, python);
         assert_eq!(missing.registration_state, "unverifiable");
         assert_eq!(missing.missing_facts, ["current-user-identity"]);
         assert_eq!(missing.os_run["reason"], "query-failed");

@@ -10,7 +10,7 @@ from .skills_schedule_oracle import PIN, extract_pinned_source
 from .sources_read_oracle import PAST, checked, inventory, run, write
 
 
-def replay(root, repo, native):
+def replay(root, repo, native, homebrew_python=None):
     git = shutil.which("git")
     assert git
     release = root / "release"
@@ -22,15 +22,15 @@ def replay(root, repo, native):
     for directory in (project, home, tools):
         directory.mkdir()
     (tools / "git").symlink_to(git)
-    python = tools / "missing" / "python3"
-    assert not python.exists() and shutil.which("python3", path=str(tools)) is None
+    missing_python = tools / "missing" / "python3"
+    assert not missing_python.exists() and shutil.which("python3", path=str(tools)) is None
+    python = Path(sys.executable)
     env = dict(PATH=str(tools), HOME=str(home), OAH_HOME=str(home / "oah"), COLUMNS="80",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
                PYTHONPATH=str(release / "src"), PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                OPEN_AGENT_HARNESS_PYTHON=str(python), FIXTURE=str(root))
     checked([git, "init", "-q", "--template="], project, env)
-    legacy = [sys.executable, "-B", "-c", "import sys, runpy; sys.executable = sys.argv.pop(1); "
-              "runpy.run_module('oah', run_name='__main__', alter_sys=True)", str(python)]
+    legacy = [str(python), "-B", "-m", "oah"]
     assert checked([*legacy, "--version"], project, env).strip() == b"oah 1.7.14"
 
     comparisons = 0
@@ -60,6 +60,13 @@ def replay(root, repo, native):
         assert a == b, (args, a, b)
         comparisons += 1
         return b
+
+    def native_status(configured):
+        before = snapshot()
+        result = checked([native, *status, "--json"], project,
+                         dict(env, OPEN_AGENT_HARNESS_PYTHON=str(configured)))
+        assert snapshot() == before, configured
+        return json.loads(result)
 
     base = ["sources", "schedule"]
     compare([*base, "--help"])
@@ -118,7 +125,7 @@ esac
         assert absent["evidence"]["cooperative_scheduled_run"] == cooperative
 
         plist = home / "Library/LaunchAgents" / (label + ".plist")
-        rendered = checked([*legacy[:-3], "-c",
+        rendered = checked([str(python), "-B", "-c",
                             "from pathlib import Path; from oah.toolkit.schedule import *; "
                             "import sys; sys.stdout.buffer.write(launchd_plist(plan_entry("
                             "project_root=Path.cwd(), home=Path.home(), state_dir=Path.cwd()/'.git/oah', "
@@ -161,6 +168,82 @@ esac
         assert undisclosed["missing_facts"] == ["compat-python"]
         assert undisclosed["effective_digest"] == installed["effective_digest"]
 
+        foreign_program = "/bin/sh"
+        loaded.write_text(loaded_text.replace(str(python), foreign_program))
+        foreign = native_status(python)
+        assert foreign["registration_state"] == "scheduled-different", foreign
+        assert "program-differs" in foreign["reasons"], foreign
+
+        if homebrew_python:
+            actual = checked([homebrew_python, "-B", "-c", "import sys; print(sys.executable)"],
+                             project, env).decode().strip()
+            assert homebrew_python != actual and Path(homebrew_python).samefile(actual)
+            legacy = [homebrew_python, "-B", "-m", "oah"]
+            former_environment = env.copy()
+            env["OPEN_AGENT_HARNESS_PYTHON"] = homebrew_python
+            plist.unlink()
+            checked([homebrew_python, "-B", "-c",
+                     "from pathlib import Path\nfrom types import SimpleNamespace\n"
+                     "from oah.toolkit.schedule import install_entry, plan_entry\n"
+                     "def fake_launchctl(argv, *, timeout):\n"
+                     "    assert Path(argv[0]).name == 'launchctl' and argv[1] == 'bootstrap', argv\n"
+                     "    return SimpleNamespace(returncode=0, timed_out=False)\n"
+                     "install_entry(plan_entry(project_root=Path.cwd(), home=Path.home(), "
+                     "state_dir=Path.cwd()/'.git/oah', purpose='sources'), runner=fake_launchctl)"], project, env)
+            registered = loaded_text.replace(str(python), actual)
+            loaded.write_text(registered)
+            alias = report("scheduled", "observed")
+            assert alias["desired_digest"] == alias["effective_digest"]
+            assert alias["effective"]["program"] == actual
+
+            for before, after, difference in (
+                ("86400 seconds", "3600 seconds", "triggers-differs"),
+                (f"working directory = {project}", f"working directory = {home}", "working-directory-differs"),
+                (f"\t\t{actual}\n", f"\t\t{homebrew_python}\n", "arguments-differs"),
+                ("\truns = 3\n", "\tenvironment = {\n\t\tPYTHONHOME => /other\n\t}\n\truns = 3\n",
+                 "environment-differs"),
+            ):
+                loaded.write_text(registered.replace(before, after))
+                drift = native_status(homebrew_python)
+                assert drift["registration_state"] == "scheduled-different", drift
+                assert drift["reasons"] == [difference], drift
+            loaded.write_text(registered)
+            installed_plist = plist.read_bytes()
+            plist.write_bytes(installed_plist.replace(b"<integer>86400</integer>", b"<integer>3600</integer>"))
+            drift = native_status(homebrew_python)
+            assert drift["registration_state"] == "scheduled-different", drift
+            assert drift["reasons"] == ["plist-differs"], drift
+            plist.write_bytes(installed_plist)
+
+            loaded.write_text(loaded_text)
+            write(plist, rendered)
+            env = former_environment
+            legacy = [str(python), "-B", "-m", "oah"]
+            print(f"v1.7.14 Homebrew alias fixture: {homebrew_python} -> {actual}")
+
+        loaded.write_text(loaded_text)
+        wrapper = tools / "python3"
+        wrapper.write_text('#!/bin/sh\n/bin/touch "$FIXTURE/wrapper-was-run"\n')
+        wrapper.chmod(0o755)
+        for configured in (missing_python, wrapper):
+            unknown = native_status(configured)
+            assert unknown["registration_state"] == "unverifiable", unknown
+            assert unknown["missing_facts"] == ["compat-python-identity"], unknown
+            assert unknown["reasons"] == ["missing:compat-python-identity"], unknown
+
+        venv_programs = []
+        for name in ("venv A", "venv B"):
+            folder = root / name
+            venv.create(folder, with_pip=False, symlinks=True)
+            venv_programs.append(folder / "bin" / "python3")
+        assert venv_programs[0].samefile(venv_programs[1])
+        loaded.write_text(loaded_text.replace(str(python), str(venv_programs[1])))
+        unknown = native_status(venv_programs[0])
+        assert unknown["registration_state"] == "unverifiable", unknown
+        assert unknown["reasons"] == ["missing:compat-python-identity"], unknown
+        assert unknown["effective"]["program"] == str(venv_programs[1]), unknown
+        loaded.write_text(loaded_text)
+
         launchctl.write_text("#!/bin/sh\necho 'Operation not permitted' >&2\nexit 1\n")
         inaccessible = json.loads(checked([native, *status, "--json"], project, env))
         assert inaccessible["registration_state"] == "unverifiable"
@@ -179,7 +262,8 @@ esac
         report("unsupported", "unknown", reason="unsupported")
 
     for action in ("install", "remove"):
-        result = run([native, *base, action, "--yes"], project, env)
+        result = run([native, *base, action, "--yes"], project,
+                     dict(env, OPEN_AGENT_HARNESS_PYTHON=str(missing_python)))
         assert result[0] == 69 and result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), result
 
     console = root / "compat console"
@@ -202,4 +286,5 @@ if __name__ == "__main__":
     if sys.platform not in ("darwin", "linux"):
         raise SystemExit("POSIX public CLI fixture requires macOS or Linux")
     with tempfile.TemporaryDirectory(prefix="sources-schedule-oracle-") as directory:
-        replay(Path(directory).resolve(), Path.cwd(), str(Path(sys.argv[1]).resolve(strict=True)))
+        replay(Path(directory).resolve(), Path.cwd(), str(Path(sys.argv[1]).resolve(strict=True)),
+               os.environ.get("OAH_TEST_HOMEBREW_PYTHON"))

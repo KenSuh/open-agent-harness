@@ -32,7 +32,8 @@ pub(crate) mod windows_handle;
 pub(crate) mod windows_path;
 
 #[cfg(unix)]
-pub(crate) use atomic::{Access, file_identity};
+pub(crate) use atomic::Access;
+pub(crate) use atomic::file_identity;
 pub use atomic::{
     Fingerprint, WriteReceipt, publish_executable, publish_new, read_optional, write_atomic,
 };

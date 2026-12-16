@@ -1,9 +1,10 @@
 // 원자적 바이트 쓰기: 같은 폴더의 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣고, 되읽어 같은지 확인한다.
 use super::error::{FsxError, FsxErrorKind};
 #[cfg(unix)]
-pub(crate) use access::{Access, file_identity};
+pub(crate) use access::Access;
 #[cfg(not(unix))]
-use access::{Access, file_identity};
+use access::Access;
+pub(crate) use access::file_identity;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};

@@ -1,3 +1,4 @@
+use super::interpreter::{self, Identity, MISSING_IDENTITY};
 use super::{
     DAY_SECONDS, Entry, Inspection, Query, QueryRunner, TOOL_LIMIT, differences, now, observation,
     unknown,
@@ -27,7 +28,6 @@ pub(super) fn inspect(
     let target = format!("{domain}/{}", entry.name());
     let result = run("launchctl", &["print", &target]);
     let at = now();
-    let plist = || plist_state(entry, &arguments);
     let output = match result {
         Query::Missing => return Inspection::unavailable("tool-missing"),
         Query::Timeout => {
@@ -43,7 +43,7 @@ pub(super) fn inspect(
         Query::Failed(Some(113), ref stderr)
             if stderr.contains("Could not find service") || stderr.trim() == "not found" =>
         {
-            let file = plist();
+            let file = plist_state(entry, &arguments);
             let (state, reasons) = if file == "absent" {
                 ("absent", vec![])
             } else {
@@ -104,20 +104,35 @@ pub(super) fn inspect(
             vec!["missing:compat-python".into()],
         )
     } else {
-        let mut reasons: Vec<_> = differences(&desired, &effective).into_iter().collect();
-        let file = plist();
-        if file != "match" {
-            reasons.push(format!("plist-{file}"));
+        let registered = effective["program"].as_str();
+        let identity = interpreter::compare(python.expect("configured Python"), registered);
+        let mut comparison = desired.clone();
+        if identity != Identity::Different {
+            comparison["program"] = json!(registered);
+            comparison["arguments"][0] = json!(registered);
         }
-        (
+        let mut reasons: Vec<_> = differences(&comparison, &effective).into_iter().collect();
+        let state = if identity == Identity::Unverifiable {
+            missing.push(MISSING_IDENTITY);
+            reasons.push(format!("missing:{MISSING_IDENTITY}"));
+            "unverifiable"
+        } else {
+            desired = comparison;
+            let mut plist_arguments = arguments;
+            if identity == Identity::Same {
+                plist_arguments[0] = registered;
+            }
+            let file = plist_state(entry, &plist_arguments);
+            if file != "match" {
+                reasons.push(format!("plist-{file}"));
+            }
             if reasons.is_empty() {
                 "scheduled"
             } else {
                 "scheduled-different"
-            },
-            Some(effective),
-            reasons,
-        )
+            }
+        };
+        (state, Some(effective), reasons)
     };
     let mut inspection = Inspection::new(
         state,
