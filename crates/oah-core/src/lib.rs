@@ -44,7 +44,7 @@ pub mod hook_pre_push;
 pub mod hooks;
 pub mod impact_calls;
 pub mod impact_order;
-mod impact_rows;
+pub mod impact_rows;
 pub mod impact_scope;
 pub mod impact_targets;
 pub mod init;

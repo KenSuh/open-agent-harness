@@ -12,7 +12,8 @@ use super::{graph_attachment, map_summary};
 use crate::dto::ImpactQueryReq;
 use crate::error::Coded;
 use crate::impact_rows::rank;
-use crate::intent::{python_repr, python_space};
+use crate::impact_targets::entity;
+use crate::intent::python_repr;
 use crate::project_tools::impact_map_manifest::{
     Ctx, DEADLINE, Decision, Error, compare_with, store,
 };
@@ -272,28 +273,6 @@ fn map_path<'a>(files: &'a serde_json::Map<String, Value>, target: &str) -> Opti
         .filter(|path| path.nfc().eq(normalized.chars()));
     let found = matching.next()?;
     matching.next().is_none().then_some(found)
-}
-
-pub(in crate::project_tools::impact_map_manifest) fn entity(
-    text: &str,
-) -> Option<(QueryTargetKind, String)> {
-    let (prefix, name) = text.split_once(':')?;
-    let kind = match prefix {
-        "db_table" => QueryTargetKind::DbTable,
-        "db_routine" => QueryTargetKind::DbRoutine,
-        "db_grant" => QueryTargetKind::DbGrant,
-        _ => return None,
-    };
-    if name.is_empty() {
-        return None;
-    }
-    Some((
-        kind,
-        format!(
-            "{prefix}:{}",
-            name.trim_matches(python_space).to_lowercase()
-        ),
-    ))
 }
 
 fn named_entity(detail: &str, target: &str) -> Option<String> {

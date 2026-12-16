@@ -17,7 +17,9 @@ use oah_core::tasks::{CancelToken, NoProgress};
 use oah_core::worker_tier::{INTENSITY_SCORES, KIND_SCORES, REASONING_SCORES, RISK_SCORES};
 
 use super::{EOL, display_path};
-use crate::cmd::{ENVIRONMENT, design::parse_revision, impact};
+#[cfg(any(target_os = "macos", windows))]
+use crate::cmd::impact;
+use crate::cmd::{ENVIRONMENT, design::parse_revision};
 
 pub(super) const HELP: &str = "usage: oah packet new [-h] [--scope PATH]
                       [--kind {quick,docs,research,review,implementation,refactor,broad-audit,packet,adversarial-review,migration,security,high-risk-review,design}]
@@ -158,11 +160,18 @@ fn create(env: &Env, args: &ArgMatches) -> Result<(), Failure> {
         .collect();
     let scope = scope::normalize(&given_scope, root).map_err(|error| (1, error))?;
     let scoped: Vec<_> = scope.iter().map(String::as_str).collect();
-    let impact = match impact::ensure_fresh().and_then(|result| {
+    #[cfg(any(target_os = "macos", windows))]
+    let map = impact::ensure_fresh().and_then(|result| {
         let info = impact::refresh_info(&result)?;
         let short: String = info.commit.chars().take(12).collect();
         Ok(format!("impact=map {} at {short}", info.action))
-    }) {
+    });
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let map: Result<String, _> = {
+        let (code, message) = oah_core::project_tools::NATIVE_IMPACT_UNAVAILABLE;
+        Err((code, message.to_owned()))
+    };
+    let impact = match map {
         Ok(line) => line,
         Err(("OAH_IMPACT_NO_COMMIT", _)) => "impact=unavailable(no commits yet)".into(),
         Err((code, reason)) => {

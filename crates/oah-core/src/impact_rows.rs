@@ -52,6 +52,7 @@ fn rank_key(row: &Row) -> impl Ord + '_ {
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn sort(rows: &mut [Row]) {
     rows.sort_by(|left, right| rank_key(left).cmp(&rank_key(right)));
 }

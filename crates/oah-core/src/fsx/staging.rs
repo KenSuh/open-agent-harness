@@ -252,7 +252,7 @@ pub(super) mod protected {
     }
 
     pub(in crate::fsx) fn mode_only(
-        fd: &OwnedFd,
+        fd: &impl AsFd,
         path: &Path,
         directory: bool,
     ) -> Result<(), FsxError> {
