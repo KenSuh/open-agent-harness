@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::Coded;
-use crate::fsx::{LockOptions, RegularOpenError, open_regular, write_atomic};
+use crate::fsx::{
+    FsxErrorKind, LockOptions, RegularOpenError, open_regular, publish_new, write_atomic,
+};
 use crate::intent::io_description;
 use crate::lease_document::{StateLock, source_decode_reason};
-use crate::review::json::sha256_hex;
+use crate::review::json::{pretty_bytes, record_bytes, sha256_hex};
 
 use super::model::hex_digest;
 
@@ -143,6 +145,45 @@ impl State {
             ))
         })?;
         Ok(())
+    }
+
+    pub(super) fn write_head(
+        &self,
+        lock: &StateLock,
+        id: &str,
+        head: &Value,
+    ) -> Result<(), StateError> {
+        let rel = format!("heads/{id}.json");
+        self.ensure_parent(&rel)?;
+        self.write(lock, &rel, pretty_bytes(head, 2).as_bytes())
+    }
+
+    pub(super) fn put_observation(&self, record: &Value) -> Result<String, StateError> {
+        let bytes = record_bytes(record);
+        let hash = sha256_hex(bytes.as_bytes());
+        let rel = format!("observations/{}/{hash}.json", &hash[..2]);
+        let path = self.ensure_parent(&rel)?;
+        match publish_new(&self.cwd.join(&path), bytes.as_bytes()) {
+            Ok(_) => {}
+            Err(error) if error.kind() == FsxErrorKind::Exists => {
+                if self.read(&rel, LIMIT)?.as_deref() != Some(bytes.as_bytes()) {
+                    return Err(StateError::bad(
+                        &rel,
+                        "holds other bytes than its name says",
+                    ));
+                }
+            }
+            Err(error) => return Err(StateError::Io(error.to_string())),
+        }
+        Ok(format!("sha256:{hash}"))
+    }
+
+    fn ensure_parent(&self, rel: &str) -> Result<PathBuf, StateError> {
+        let path = self.path(rel)?;
+        let parent = path.parent().expect("source state file has a parent");
+        fs::create_dir_all(self.cwd.join(parent))
+            .map_err(|error| io_error(&error, Some(parent)))?;
+        Ok(path)
     }
 
     pub(super) fn retire_head(&self, id: &str) -> Result<(), StateError> {
