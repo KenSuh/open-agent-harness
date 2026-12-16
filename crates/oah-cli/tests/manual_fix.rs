@@ -15,6 +15,10 @@ const HUMAN: &str = "manual\n\nAgent-Engine: HUMAN";
 const CLAUDE: &str = "manual\n\nCo-Authored-By: Claude <example@example.invalid>";
 const KINDS: [&str; 3] = ["start", "outcome", "head"];
 
+#[cfg(target_os = "macos")]
+#[path = "manual_fix/recovery.rs"]
+mod recovery;
+
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", Fingerprint::of(bytes).to_hex())
 }
@@ -35,6 +39,8 @@ fn isolated(program: impl AsRef<OsStr>, root: &Path) -> Command {
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
+        .env("GIT_AUTHOR_DATE", AT)
+        .env("GIT_COMMITTER_DATE", AT)
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -571,7 +577,12 @@ fn help_and_source_compatibility_modes_route_before_state_access() {
     if let Some(mut released) = fixture.released() {
         compare(&out, &released.args(["fix", "--help"]).output().unwrap());
     }
-    for mode in [&[][..], &["--bind"][..], &["--abort"][..]] {
+    let modes: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&[]]
+    } else {
+        &[&[], &["--bind"], &["--abort"]]
+    };
+    for &mode in modes {
         let out = fixture
             .native()
             .env("OPEN_AGENT_HARNESS_PYTHON", "invalid")

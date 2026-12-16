@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use oah_core::{
     paths::Env,
-    review_records::manual_fix::{self, Error},
+    review_records::manual_fix::{self, Error, Recovery},
 };
 use serde_json::json;
 
@@ -70,16 +70,17 @@ fn option(token: &str) -> Option<(&'static str, Option<&str>)> {
 }
 
 #[derive(Default)]
-struct Manual<'a> {
+struct Options<'a> {
     task: &'a str,
-    engine: &'a str,
+    engine: Option<&'a str>,
     findings: Vec<&'a str>,
     as_json: bool,
 }
 
 enum Parsed<'a> {
     Help,
-    Manual(Manual<'a>),
+    Manual(Options<'a>, &'a str),
+    Recovery(Options<'a>, Recovery<'a>),
 }
 
 fn value_token(token: &str) -> bool {
@@ -90,7 +91,7 @@ fn value_token(token: &str) -> bool {
 
 fn parse<'a>(args: &[&'a str]) -> Result<Parsed<'a>, bool> {
     let raw_json = args.contains(&"--json");
-    let mut out = Manual::default();
+    let mut out = Options::default();
     let mut task = None;
     let mut mode = None;
     let mut unknown = false;
@@ -123,7 +124,7 @@ fn parse<'a>(args: &[&'a str]) -> Result<Parsed<'a>, bool> {
                 match key {
                     "--task" => task = Some(value),
                     "--engine" if matches!(value, "claude" | "codex" | "human") => {
-                        out.engine = value
+                        out.engine = Some(value)
                     }
                     "--finding" => {
                         out.findings.push(value);
@@ -148,10 +149,19 @@ fn parse<'a>(args: &[&'a str]) -> Result<Parsed<'a>, bool> {
         }
     }
     out.task = task.filter(|_| !unknown).ok_or(raw_json)?;
-    if mode != Some("--manual") || !matches!(out.engine, "claude" | "human") || run_options {
+    if run_options {
         return Err(out.as_json);
     }
-    Ok(Parsed::Manual(out))
+    match (mode, out.engine) {
+        (Some("--manual"), Some(engine @ ("claude" | "human"))) => Ok(Parsed::Manual(out, engine)),
+        (Some("--bind"), engine) if out.findings.is_empty() => {
+            Ok(Parsed::Recovery(out, Recovery::Bind { engine }))
+        }
+        (Some("--abort"), None) if out.findings.is_empty() => {
+            Ok(Parsed::Recovery(out, Recovery::Abort))
+        }
+        _ => Err(out.as_json),
+    }
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -171,7 +181,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         .filter_map(|token| option(token).map(|(key, _)| key))
         .collect();
     let compat = flags.iter().any(|&key| matches!(key, "--bind" | "--abort"));
-    if !flags.contains(&"--help") && (compat || !flags.contains(&"--manual")) {
+    if !flags.contains(&"--help") && !compat && !flags.contains(&"--manual") {
         return None;
     }
     Some(match parse(&tokens) {
@@ -181,29 +191,39 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         Err(_) if compat => return None,
         Err(as_json) => refused(Error::new("OAH_USAGE"), as_json),
-        Ok(Parsed::Manual(opts)) => {
+        Ok(Parsed::Manual(opts, engine)) => {
             let result = Env::from_process()
                 .map_err(|_| Error::new("OAH_STATE_IO"))
-                .and_then(|env| manual_fix::record(&env, opts.task, opts.engine, &opts.findings));
-            match result {
-                Ok(report) => {
-                    if opts.as_json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&report).expect("fix result JSON")
-                        );
-                    } else {
-                        println!("{}", report.message);
-                        for line in report.lines {
-                            println!("{line}");
-                        }
-                    }
-                    ExitCode::SUCCESS
-                }
-                Err(error) => refused(error, opts.as_json),
-            }
+                .and_then(|env| manual_fix::record(&env, opts.task, engine, &opts.findings));
+            render(result, opts.as_json)
+        }
+        Ok(Parsed::Recovery(opts, mode)) => {
+            let env = match Env::from_process() {
+                Ok(env) => env,
+                Err(_) => return Some(refused(Error::new("OAH_STATE_IO"), opts.as_json)),
+            };
+            render(manual_fix::recover(&env, opts.task, mode)?, opts.as_json)
         }
     })
+}
+
+fn render(result: Result<manual_fix::Report, Error>, as_json: bool) -> ExitCode {
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => return refused(error, as_json),
+    };
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).expect("fix result JSON")
+        );
+    } else {
+        println!("{}", report.message);
+        for line in report.lines {
+            println!("{line}");
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn refused(error: Error, as_json: bool) -> ExitCode {
