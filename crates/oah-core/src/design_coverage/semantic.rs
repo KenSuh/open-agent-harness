@@ -47,13 +47,13 @@ impl Evidence {
             edit.evidence_refs(&mut reviews, &mut sources);
         }
         let skills = state.join("skills");
-        let store = Store::new(&skills);
+        let store = Store::project_discovery(state);
         reviews.extend(sources.iter().copied());
         Self {
             reviews: reviews
                 .into_iter()
                 .filter_map(|id| {
-                    let review = store.clone_review(id).ok()??;
+                    let review = store.review(id).ok()??;
                     (review.status == ReviewStatus::Reviewed).then(|| (id.to_owned(), review))
                 })
                 .collect(),
@@ -120,7 +120,7 @@ pub(super) fn effective(need: &Value, links: &[Value], gaps: &[Value]) -> &'stat
     }
 }
 
-pub(super) fn review_pin(review: &ReviewedSkillV1) -> Value {
+pub fn review_pin(review: &ReviewedSkillV1) -> Value {
     let source = &review.source;
     json!({"locator": source.locator, "commit": source.commit, "path": source.path,
            "sha256": source.skill_sha256, "lf_sha256": source.skill_lf_sha256})

@@ -149,6 +149,8 @@ fn io_error(path: &Path, what: &str, error: &io::Error) -> StoreError {
 pub struct Store {
     reviews: PathBuf,
     snapshots: PathBuf,
+    blobs: PathBuf,
+    discovery_root: Option<PathBuf>,
 }
 
 impl Store {
@@ -157,6 +159,27 @@ impl Store {
         Store {
             reviews: state.join("reviews"),
             snapshots: state.join("snapshots"),
+            blobs: state.join("snapshots/blobs"),
+            discovery_root: None,
+        }
+    }
+
+    pub fn project_discovery(state: &Path) -> Store {
+        let root = state.join("skills");
+        Store {
+            reviews: root.join("reviews"),
+            snapshots: root.join("sources/snapshots"),
+            blobs: root.join("sources/blobs"),
+            discovery_root: Some(root),
+        }
+    }
+
+    fn address(&self, folder: &Path, hex: &str, extension: &str) -> PathBuf {
+        let name = format!("{hex}{extension}");
+        if self.discovery_root.is_some() {
+            folder.join(&hex[..2]).join(name)
+        } else {
+            folder.join(name)
         }
     }
 
@@ -172,6 +195,7 @@ impl Store {
 
     /// Every stored review, each checked against its own digest, in id order. Other files are not reviews.
     pub fn reviews(&self) -> Result<Vec<ReviewedSkillV1>, StoreError> {
+        self.check_discovery_dir(&self.reviews)?;
         let listing = match std::fs::read_dir(&self.reviews) {
             Ok(listing) => listing,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -181,13 +205,24 @@ impl Store {
         for entry in listing {
             let entry = entry
                 .map_err(|error| io_error(&self.reviews, "cannot list the reviews", &error))?;
-            let name = entry.file_name();
-            if let Some(hex) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".json"))
-                .filter(|hex| is_sha256_hex(hex))
-            {
-                names.push(hex.to_string());
+            if self.discovery_root.is_some() {
+                let name = entry.file_name();
+                if let Some(bucket) = name.to_str().filter(|name| {
+                    name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) {
+                    let folder = entry.path();
+                    self.check_discovery_dir(&folder)?;
+                    let listing = std::fs::read_dir(&folder)
+                        .map_err(|error| io_error(&folder, "cannot list the reviews", &error))?;
+                    for entry in listing {
+                        let entry = entry.map_err(|error| {
+                            io_error(&folder, "cannot list the reviews", &error)
+                        })?;
+                        names.extend(review_name(&entry).filter(|hex| hex.starts_with(bucket)));
+                    }
+                }
+            } else {
+                names.extend(review_name(&entry));
             }
         }
         names.sort();
@@ -220,8 +255,8 @@ impl Store {
         let Some(hex) = store_id_hex(id) else {
             return Ok(None);
         };
-        let path = self.snapshots.join(format!("{hex}.json"));
-        let Some(bytes) = read_file(&path, MANIFEST_LIMIT)? else {
+        let path = self.address(&self.snapshots, hex, ".json");
+        let Some(bytes) = self.read_discovery_file(&path, MANIFEST_LIMIT)? else {
             return Ok(None);
         };
         if sha256_hex(&bytes) != hex {
@@ -239,8 +274,9 @@ impl Store {
             if blobs.contains_key(&name) {
                 continue;
             }
-            let blob = self.snapshots.join("blobs").join(&name);
-            let data = read_file(&blob, BLOB_LIMIT)?
+            let blob = self.address(&self.blobs, &name, "");
+            let data = self
+                .read_discovery_file(&blob, BLOB_LIMIT)?
                 .ok_or_else(|| corrupt(&path, format!("names blob {name}, which is not stored")))?;
             if sha256_hex(&data) != name {
                 return Err(corrupt(
@@ -258,7 +294,8 @@ impl Store {
     }
 
     fn read_review(&self, hex: &str) -> Result<Option<ReviewedSkillV1>, StoreError> {
-        let path = self.reviews.join(format!("{hex}.json"));
+        let path = self.address(&self.reviews, hex, ".json");
+        self.check_discovery_dir(path.parent().expect("review has a parent"))?;
         Self::read_review_file(&path, hex)
     }
 
@@ -284,19 +321,23 @@ impl Store {
 
     /// The writer lock of the store, taken after its folders exist.
     fn lock(&self) -> Result<FileLock, StoreError> {
+        self.check_discovery_dir(&self.reviews)?;
+        self.check_discovery_dir(&self.blobs)?;
         create_dir(&self.reviews)?;
-        create_dir(&self.snapshots.join("blobs"))?;
+        create_dir(&self.blobs)?;
         FileLock::acquire(&self.reviews, LockOptions::default()).map_err(StoreError::File)
     }
 
     fn put_snapshot(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
-        let blobs = self.snapshots.join("blobs");
         let mut blob_writes = Vec::with_capacity(snapshot.blobs.len());
         for (name, data) in &snapshot.blobs {
-            let path = blobs.join(name);
             if !is_sha256_hex(name) || sha256_hex(data) != *name {
-                return Err(corrupt(&path, "the collected blob does not match its name"));
+                return Err(corrupt(
+                    &self.blobs,
+                    "the collected blob does not match its name",
+                ));
             }
+            let path = self.address(&self.blobs, name, "");
             blob_writes.push(PendingWrite::new(path, data, BLOB_LIMIT)?);
         }
         let Some(hex) = store_id_hex(&snapshot.id) else {
@@ -305,7 +346,7 @@ impl Store {
                 "the collected manifest does not match its id",
             ));
         };
-        let path = self.snapshots.join(format!("{hex}.json"));
+        let path = self.address(&self.snapshots, hex, ".json");
         let bytes = record_bytes(&snapshot.manifest);
         if sha256_hex(bytes.as_bytes()) != hex {
             return Err(corrupt(
@@ -315,9 +356,9 @@ impl Store {
         }
         let manifest = PendingWrite::new(path, bytes.as_bytes(), MANIFEST_LIMIT)?;
         for blob in blob_writes {
-            blob.publish()?;
+            self.publish(blob)?;
         }
-        manifest.publish()
+        self.publish(manifest)
     }
 
     fn put_new_review(
@@ -328,15 +369,66 @@ impl Store {
         let Some(hex) = store_id_hex(&record.id) else {
             return Err(corrupt(&self.reviews, "the record does not match its id"));
         };
-        let path = self.reviews.join(format!("{hex}.json"));
+        let path = self.address(&self.reviews, hex, ".json");
         if record.content_id() != record.id {
             return Err(corrupt(&path, "the record does not match its id"));
         }
         let bytes = record_bytes(&record.to_json());
         let review = PendingWrite::new(path, bytes.as_bytes(), RECORD_LIMIT)?;
         self.put_snapshot(snapshot)?;
-        review.publish()
+        self.publish(review)
     }
+
+    fn publish(&self, pending: PendingWrite<'_>) -> Result<(), StoreError> {
+        if self.discovery_root.is_some() {
+            let parent = pending.path.parent().expect("address has a bucket");
+            self.check_discovery_dir(parent)?;
+            create_dir(parent)?;
+        }
+        pending.publish()
+    }
+
+    fn read_discovery_file(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, StoreError> {
+        self.check_discovery_dir(path.parent().expect("record has a parent"))?;
+        read_file(path, limit)
+    }
+
+    fn check_discovery_dir(&self, directory: &Path) -> Result<(), StoreError> {
+        let Some(root) = &self.discovery_root else {
+            return Ok(());
+        };
+        for path in directory
+            .ancestors()
+            .take_while(|path| path.starts_with(root))
+        {
+            match std::fs::symlink_metadata(path) {
+                Ok(metadata) if !real_directory(&metadata) => {
+                    return Err(corrupt(path, "is not a regular directory"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(path, "cannot inspect the folder", &error)),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn real_directory(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    metadata.file_type().is_dir()
+}
+
+fn review_name(entry: &std::fs::DirEntry) -> Option<String> {
+    let name = entry.file_name();
+    let hex = name.to_str()?.strip_suffix(".json")?;
+    is_sha256_hex(hex).then(|| hex.to_owned())
 }
 
 fn store_id_hex(id: &str) -> Option<&str> {

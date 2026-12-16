@@ -59,6 +59,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [help, skills, install] if help == "help" && skills == "skills" && install == "install" => {
             Some(super::public_install::help())
         }
+        [help, skills, review] if help == "help" && skills == "skills" && review == "review" => {
+            Some(super::public_review::help())
+        }
         #[cfg(any(target_os = "macos", windows))]
         [help, skills, update] if help == "help" && skills == "skills" && update == "update" => {
             Some(super::public_update::help())
@@ -87,6 +90,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
         [skills, install, rest @ ..] if skills == "skills" && install == "install" => {
             Some(super::public_install::run(rest))
+        }
+        [skills, review, rest @ ..] if skills == "skills" && review == "review" => {
+            Some(super::public_review::run(rest))
         }
         #[cfg(any(target_os = "macos", windows))]
         [skills, update, rest @ ..] if skills == "skills" && update == "update" => {

@@ -378,6 +378,13 @@ pub(crate) fn discovery_seed(record: &CoverageRecord, id: &str) -> Option<(&'sta
     ))
 }
 
+pub fn review_seed_source(id: &str) -> Option<(&'static str, &'static str)> {
+    SEEDS
+        .iter()
+        .find(|seed| seed.id == id)
+        .map(|seed| (seed.repository.0, seed.path))
+}
+
 pub(super) fn wanted(
     record: &Value,
     row: &Value,

@@ -1,6 +1,12 @@
 mod store;
 
 use crate::design_coverage::{CoverageRecord, discovery_needs, discovery_seed, empty};
+
+pub fn stored_query(state: &Path, id: &str) -> Result<Option<Value>, String> {
+    store::Store::new(state)
+        .query(id)
+        .map_err(|error| error.to_string())
+}
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};

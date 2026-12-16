@@ -212,18 +212,6 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
             "claude",
             "--global",
         ],
-        &["skills", "review", "--github", "acme/skills"],
-        &["skills", "review", "--path", "skills/tidy"],
-        &[
-            "skills",
-            "review",
-            "--github",
-            "acme/skills",
-            "--path",
-            "skills/tidy",
-            "--ref",
-            "main",
-        ],
     ] {
         let out = oah(home.path(), args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -233,6 +221,34 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
             stderr.lines().any(|line| line.starts_with(&usage)),
             "{args:?}: {stderr}"
         );
+    }
+    for (args, diagnostic) in [
+        (
+            &["skills", "review", "--path", "skills/tidy"][..],
+            "one of the arguments --hit --seed --github --update --links",
+        ),
+        (
+            &["skills", "review", "--github"][..],
+            "argument --github: expected one argument",
+        ),
+        (
+            &[
+                "skills",
+                "review",
+                "--github",
+                "acme/skills",
+                "--path",
+                "skills/tidy",
+                "--ref",
+                "main",
+            ][..],
+            "unrecognized arguments: --ref main",
+        ),
+    ] {
+        let out = oah(home.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(text(&out.stderr).contains(diagnostic));
     }
     let unknown_agent = oah(
         home.path(),
@@ -346,6 +362,24 @@ fn check_update_refuses_a_local_copy_without_creating_state() {
 #[test]
 fn a_source_the_review_does_not_accept_is_refused_before_any_request() {
     let home = tempfile::tempdir().expect("home");
+    let repo = home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let mut git = Command::new("git");
+    git.env_clear()
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", home.path().join("no-config"));
+    for key in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = env::var_os(key) {
+            git.env(key, value);
+        }
+    }
+    let git = git
+        .current_dir(&repo)
+        .args(["init", "-q", "--template="])
+        .status()
+        .unwrap();
+    assert!(git.success());
     let out = oah(
         home.path(),
         &[
@@ -358,17 +392,39 @@ fn a_source_the_review_does_not_accept_is_refused_before_any_request() {
             "--json",
         ],
     );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
-    let shown: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
-    assert_eq!(shown["error"]["code"], "OAH_SKILL_SOURCE_UNSUPPORTED");
-    assert_eq!(
-        shown["error"]["hint"],
-        "Give a public GitHub repository as OWNER/REPO and the skill folder inside it."
-    );
+    assert_eq!(out.status.code(), Some(69));
+    assert!(text(&out.stderr).starts_with("OAH_NOT_A_REPO: "));
+    assert!(out.stdout.is_empty());
 
-    let out = oah(
+    let out = oah_from(
         home.path(),
+        &repo,
+        &[
+            "skills",
+            "review",
+            "--github",
+            "not a repository",
+            "--path",
+            "skills/tidy",
+            "--json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).starts_with("OAH_SKILL_SOURCE_UNSUPPORTED: "));
+    assert!(!text(&out.stderr).contains(CREDENTIAL));
+
+    let out = oah_from(
+        home.path(),
+        &repo,
+        &["skills", "review", "--github", "acme/skills"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).starts_with("OAH_SKILLS_USAGE: --github needs --path"));
+
+    let out = oah_from(
+        home.path(),
+        &repo,
         &[
             "skills",
             "review",
@@ -389,6 +445,7 @@ fn a_source_the_review_does_not_accept_is_refused_before_any_request() {
         !home.path().join("oah").exists(),
         "a refusal writes no state"
     );
+    assert!(!repo.join(".git/oah").exists());
     for output in [text(&out.stdout), text(&out.stderr)] {
         assert!(!output.contains(CREDENTIAL));
     }
@@ -401,8 +458,12 @@ fn help_names_the_review_options() {
     assert_eq!(out.status.code(), Some(0));
     let help = text(&out.stdout);
     assert!(
-        help.contains("--github <OWNER/REPO>")
-            && help.contains("--path <FOLDER>")
+        help.contains("--github OWNER/REPO")
+            && help.contains("--path PATH")
+            && help.contains("--hit QUERY_ID:N")
+            && help.contains("--seed ID")
+            && help.contains("--update REVIEW_ID")
+            && help.contains("--links P/D")
             && help.contains("--json"),
         "{help}"
     );
