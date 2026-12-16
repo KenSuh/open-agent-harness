@@ -334,6 +334,24 @@ fn setting<'a>(table: &'a SourceTable, key: &str) -> Option<&'a Setting> {
     }
 }
 
+pub(crate) fn judgement_identity_settings(
+    policy: &SourceTable,
+) -> Result<serde_json::Map<String, Value>, String> {
+    Rules::parse(policy)?;
+    policy
+        .keys()
+        .map(|key| {
+            let value = match setting(policy, key) {
+                Some(Setting::Boolean(value)) => json!(value),
+                Some(Setting::Integer(value)) => json!(value),
+                Some(Setting::Float(value)) => json!(value),
+                _ => return Err(invalid_setting(key)),
+            };
+            Ok((key.into(), value))
+        })
+        .collect()
+}
+
 fn number(value: Option<&Setting>) -> Option<f64> {
     let value = value?;
     value

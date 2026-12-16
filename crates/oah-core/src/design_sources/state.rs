@@ -55,6 +55,10 @@ impl State {
         }
     }
 
+    pub(super) fn state_dir(&self) -> &Path {
+        self.root.parent().expect("sources directory has a parent")
+    }
+
     fn path(&self, rel: &str) -> Result<PathBuf, StateError> {
         let mut path = self.root.clone();
         if is_link(&self.cwd, &path)? {
@@ -207,10 +211,21 @@ impl State {
         kind: &str,
         digest: &str,
     ) -> Result<Option<(String, Value)>, StateError> {
+        self.record_bytes(kind, digest, LIMIT)?
+            .map(|(rel, bytes)| decode_record(&bytes, &rel).map(|record| (rel, record)))
+            .transpose()
+    }
+
+    pub(super) fn record_bytes(
+        &self,
+        kind: &str,
+        digest: &str,
+        limit: usize,
+    ) -> Result<Option<(String, Vec<u8>)>, StateError> {
         let hash =
             hex_digest(digest).ok_or_else(|| StateError::bad(digest, "is not a sha256 digest"))?;
         let rel = format!("{kind}/{}/{hash}.json", &hash[..2]);
-        let Some(bytes) = self.read(&rel, LIMIT)? else {
+        let Some(bytes) = self.read(&rel, limit)? else {
             return Ok(None);
         };
         if sha256_hex(&bytes) != hash {
@@ -219,11 +234,7 @@ impl State {
                 "holds other bytes than its name says",
             ));
         }
-        let value = decode(&bytes, &rel)?;
-        if !value.is_object() {
-            return Err(StateError::bad(&rel, "is not a JSON object"));
-        }
-        Ok(Some((rel, value)))
+        Ok(Some((rel, bytes)))
     }
 
     pub(super) fn blob(&self, hash: &str) -> Result<Option<Vec<u8>>, StateError> {
@@ -237,6 +248,14 @@ impl State {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(super) fn decode_record(bytes: &[u8], rel: &str) -> Result<Value, StateError> {
+    let record = decode(bytes, rel)?;
+    if !record.is_object() {
+        return Err(StateError::bad(rel, "is not a JSON object"));
+    }
+    Ok(record)
 }
 
 fn io_error(error: &io::Error, path: Option<&Path>) -> StateError {

@@ -1,3 +1,5 @@
+mod recorded;
+
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -213,10 +215,7 @@ impl SourceReader {
                     status: if falsy(&note) { "open" } else { "dismissed" },
                     reason: note.get("reason").cloned().filter(|value| !value.is_null()),
                     association: association.clone(),
-                    assessment: json!({
-                        "jev": "unused(not-assessed)", "applied": "no(not-assessed)",
-                        "labels": [], "urgency": null, "record": null,
-                    }),
+                    assessment: recorded::unassessed("not-assessed"),
                 });
             }
         }

@@ -16,11 +16,8 @@ pub fn materials_projection(texts: &BTreeMap<String, String>) -> Option<Box<RawV
     let Some(text) = texts.get("materials") else {
         return RawValue::from_string(r#"{"state":"absent"}"#.into()).ok();
     };
-    let raw = data_block(text)?;
-    let mut canonical = String::new();
-    canonical_raw(&raw, &mut canonical, 32)?;
+    let canonical = validated_materials(text)?;
     let input: BTreeMap<String, &RawValue> = serde_json::from_str(&canonical).ok()?;
-    validate_wire(&canonical, &input)?;
     let project = |key: &str, fields: &[&str]| -> Option<String> {
         let items: Vec<BTreeMap<String, &RawValue>> =
             serde_json::from_str(input.get(key)?.get()).ok()?;
@@ -56,6 +53,15 @@ pub fn materials_projection(texts: &BTreeMap<String, String>) -> Option<Box<RawV
     RawValue::from_string(format!(
         r#"{{"state":"parsed","decision_inputs":"sha256:{digest}","decisions":{decisions},"materials":{materials}}}"#
     )).ok()
+}
+
+pub(crate) fn validated_materials(text: &str) -> Option<String> {
+    let raw = data_block(text)?;
+    let mut canonical = String::new();
+    canonical_raw(&raw, &mut canonical, 32)?;
+    let input = serde_json::from_str(&canonical).ok()?;
+    validate_wire(&canonical, &input)?;
+    Some(canonical)
 }
 
 fn data_block(text: &str) -> Option<Box<RawValue>> {

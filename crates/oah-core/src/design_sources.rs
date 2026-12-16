@@ -91,6 +91,7 @@ pub struct SourceDetails {
 }
 
 pub struct SourceReader {
+    root: PathBuf,
     state: State,
     fresh_for: TimeDelta,
     license_allow: Vec<String>,
@@ -119,6 +120,7 @@ impl SourceReader {
             .map_or_else(|| common_dir.join("oah"), PathBuf::from);
         let (fresh_for, license_allow) = source_settings(&root)?;
         Ok(Self {
+            root,
             state: State::new(env.cwd().into(), state),
             fresh_for,
             license_allow,

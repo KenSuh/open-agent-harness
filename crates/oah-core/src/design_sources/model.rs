@@ -76,6 +76,10 @@ impl SourceSpec {
             && self.spec_digest == self.verification.digest()
     }
 
+    pub(super) fn verification(&self) -> Value {
+        serde_json::to_value(&self.verification).expect("source verification is serializable")
+    }
+
     pub(super) fn provider(&self) -> &str {
         &self.verification.provider
     }
