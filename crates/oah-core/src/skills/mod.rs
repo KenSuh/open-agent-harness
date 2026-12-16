@@ -7,6 +7,7 @@ pub mod hash;
 pub mod inventory;
 mod link_plan;
 pub mod roots;
+pub mod schedule;
 pub mod selection;
 pub mod task_needs;
 pub mod task_selection;

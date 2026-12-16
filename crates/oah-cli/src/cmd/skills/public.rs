@@ -62,6 +62,11 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [help, skills, review] if help == "help" && skills == "skills" && review == "review" => {
             Some(super::public_review::help())
         }
+        [help, skills, schedule]
+            if help == "help" && skills == "skills" && schedule == "schedule" =>
+        {
+            Some(super::public_schedule::help())
+        }
         #[cfg(any(target_os = "macos", windows))]
         [help, skills, update] if help == "help" && skills == "skills" && update == "update" => {
             Some(super::public_update::help())
@@ -93,6 +98,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         [skills, review, rest @ ..] if skills == "skills" && review == "review" => {
             Some(super::public_review::run(rest))
+        }
+        [skills, schedule, rest @ ..] if skills == "skills" && schedule == "schedule" => {
+            Some(super::public_schedule::run(rest))
         }
         #[cfg(any(target_os = "macos", windows))]
         [skills, update, rest @ ..] if skills == "skills" && update == "update" => {
@@ -409,6 +417,14 @@ fn inventory(json: bool) -> Result<String, String> {
 pub(super) fn toolkit_context(
     env: &Env,
 ) -> Result<(oah_core::paths::Project, PathBuf, PathBuf), String> {
+    let (project, state) = toolkit_project_state(env)?;
+    let home = user_home(env).map_err(|error| error.to_string())?;
+    Ok((project, state, home))
+}
+
+pub(super) fn toolkit_project_state(
+    env: &Env,
+) -> Result<(oah_core::paths::Project, PathBuf), String> {
     let not_in_repo = || {
         format!(
             "OAH_NOT_A_REPO: {} is not inside a git repository",
@@ -427,8 +443,7 @@ pub(super) fn toolkit_context(
         .var("OAH_STATE_DIR")
         .filter(|path| !path.is_empty())
         .map_or_else(|| common_dir.join("oah"), PathBuf::from);
-    let home = user_home(env).map_err(|error| error.to_string())?;
-    Ok((project, state, home))
+    Ok((project, state))
 }
 
 pub(super) fn bundled_skills(env: &Env) -> Option<PathBuf> {

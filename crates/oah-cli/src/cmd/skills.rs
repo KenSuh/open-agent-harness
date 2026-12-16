@@ -2,6 +2,7 @@
 mod public;
 mod public_install;
 mod public_review;
+mod public_schedule;
 mod public_select;
 #[cfg(any(target_os = "macos", windows))]
 mod public_update;

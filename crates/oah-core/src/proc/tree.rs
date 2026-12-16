@@ -90,8 +90,22 @@ pub(crate) fn run_tree(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output
     run_tree_input(run, cancel, &[])
 }
 
+pub(crate) fn run_tree_until(
+    run: &TreeRun<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Output, TreeError> {
+    run_with_stdio(run, &cancelled, &[], Stdio::null(), Stdio::piped, None)
+}
+
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::null(), Stdio::null, None)
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Stdio::null,
+        None,
+    )
 }
 
 pub(crate) fn run_tree_input(
@@ -104,7 +118,14 @@ pub(crate) fn run_tree_input(
     } else {
         Stdio::piped()
     };
-    run_with_stdio(run, cancel, input, stdin, Stdio::piped, None)
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        input,
+        stdin,
+        Stdio::piped,
+        None,
+    )
 }
 
 pub(crate) fn run_tree_with_timeout_output(
@@ -112,7 +133,14 @@ pub(crate) fn run_tree_with_timeout_output(
     cancel: &CancelToken,
     output: &mut [Vec<u8>; 2],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::null(), Stdio::piped, Some(output))
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Stdio::piped,
+        Some(output),
+    )
 }
 
 pub(crate) fn run_tree_file_with_timeout_output(
@@ -121,12 +149,19 @@ pub(crate) fn run_tree_file_with_timeout_output(
     input: std::fs::File,
     output: &mut [Vec<u8>; 2],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], input.into(), Stdio::piped, Some(output))
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        input.into(),
+        Stdio::piped,
+        Some(output),
+    )
 }
 
 fn run_with_stdio(
     run: &TreeRun<'_>,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
     input: &[u8],
     stdin: Stdio,
     output: fn() -> Stdio,
@@ -158,7 +193,7 @@ fn run_with_stdio(
             &mut stdout,
             &mut stderr,
             deadline,
-            cancel,
+            cancelled,
             timeout_output,
         )?;
         if let Some(writer) = writer {
@@ -184,7 +219,7 @@ fn finish_run(
     stdout: &mut Pipe<impl Source>,
     stderr: &mut Pipe<impl Source>,
     deadline: Instant,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
     timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
     match watch(
@@ -192,7 +227,7 @@ fn finish_run(
         stdout,
         stderr,
         deadline,
-        cancel,
+        cancelled,
         timeout_output.is_some(),
     ) {
         Ok(()) => {
@@ -234,7 +269,7 @@ fn watch(
     stdout: &mut Pipe<impl Source>,
     stderr: &mut Pipe<impl Source>,
     deadline: Instant,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
     bound_drain: bool,
 ) -> Result<(), TreeError> {
     loop {
@@ -246,7 +281,7 @@ fn watch(
         if exited {
             return Ok(());
         }
-        if cancel.is_cancelled() {
+        if cancelled() {
             return Err(TreeError::Cancelled);
         }
         if Instant::now() >= deadline {

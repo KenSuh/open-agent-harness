@@ -1,0 +1,61 @@
+{
+  "pin": "a02ace8a61a86562eced2d32a093739584f47150",
+  "source_tree": "0e531d129f81cfdb063115d017f23a641cbbd966",
+  "start": "2026-11-01T10:00:00",
+  "plans": [
+    {
+      "platform": "darwin",
+      "purpose": "skills",
+      "name": "io.github.open-agent-harness.skills-update.b3033793b3",
+      "plist": "/work/home & user/Library/LaunchAgents/io.github.open-agent-harness.skills-update.b3033793b3.plist",
+      "argv": ["/opt/Tools & More/oah\"漢字", "skills", "update", "--scheduled"],
+      "project_root": "/work/my & project 한",
+      "log_path": "/work/state & logs/toolkit/scheduled-update.log",
+      "describe": "launchd agent /work/home & user/Library/LaunchAgents/io.github.open-agent-harness.skills-update.b3033793b3.plist\n  runs daily in /work/my & project 한: \"/opt/Tools & More/oah\\\"漢字\" skills update --scheduled\n  output goes to /work/state & logs/toolkit/scheduled-update.log\n",
+      "sha256": "3d75b5f98825ce2363018c01778b858c72facab4265ef30495e1d15b066d0a6b"
+    },
+    {
+      "platform": "darwin",
+      "purpose": "sources",
+      "name": "io.github.open-agent-harness.sources-check.b3033793b3",
+      "plist": "/work/home & user/Library/LaunchAgents/io.github.open-agent-harness.sources-check.b3033793b3.plist",
+      "argv": ["/opt/Tools & More/oah\"漢字", "sources", "check", "--scheduled"],
+      "project_root": "/work/my & project 한",
+      "log_path": "/work/state & logs/sources/scheduled-check.log",
+      "describe": "launchd agent /work/home & user/Library/LaunchAgents/io.github.open-agent-harness.sources-check.b3033793b3.plist\n  runs daily in /work/my & project 한: \"/opt/Tools & More/oah\\\"漢字\" sources check --scheduled\n  output goes to /work/state & logs/sources/scheduled-check.log\n",
+      "sha256": "71d1122b0f45df416b49cd4abb752f46bec9088121a782346f397db842e81476"
+    },
+    {
+      "platform": "win32",
+      "purpose": "skills",
+      "name": "oah-skills-update-cc2e295f3d",
+      "plist": null,
+      "argv": ["C:\\Program Files & Tools\\oah.exe", "skills", "update", "--scheduled"],
+      "project_root": "C:\\work\\my & project 한",
+      "log_path": "C:\\work\\state & logs\\toolkit\\scheduled-update.log",
+      "describe": "Task Scheduler task oah-skills-update-cc2e295f3d\n  runs daily in C:\\work\\my & project 한: \"C:\\Program Files & Tools\\oah.exe\" skills update --scheduled\n  output goes to C:\\work\\state & logs\\toolkit\\scheduled-update.log\n",
+      "sha256": "7f0a2623ad5ed91ee1801d92f51048fb701d1cc661976888a5a613c90a8110f4"
+    },
+    {
+      "platform": "win32",
+      "purpose": "sources",
+      "name": "oah-sources-check-cc2e295f3d",
+      "plist": null,
+      "argv": ["C:\\Program Files & Tools\\oah.exe", "sources", "check", "--scheduled"],
+      "project_root": "C:\\work\\my & project 한",
+      "log_path": "C:\\work\\state & logs\\sources\\scheduled-check.log",
+      "describe": "Task Scheduler task oah-sources-check-cc2e295f3d\n  runs daily in C:\\work\\my & project 한: \"C:\\Program Files & Tools\\oah.exe\" sources check --scheduled\n  output goes to C:\\work\\state & logs\\sources\\scheduled-check.log\n",
+      "sha256": "090173f5062a18dcba5fb6aba6f0faf68503eb32f2f573b3935fde0f77a2cdd2"
+    }
+  ],
+  "windows_calls": [
+    ["schtasks", "/Query", "/TN", "$NAME"],
+    ["schtasks", "/Query", "/TN", "$NAME"],
+    ["schtasks", "/Create", "/TN", "$NAME", "/XML", "$XML", "/F"],
+    ["schtasks", "/Create", "/TN", "$NAME", "/XML", "$XML", "/F"],
+    ["schtasks", "/Query", "/TN", "$NAME"],
+    ["schtasks", "/Query", "/TN", "$NAME"],
+    ["schtasks", "/Delete", "/TN", "$NAME", "/F"],
+    ["schtasks", "/Query", "/TN", "$NAME"]
+  ]
+}
