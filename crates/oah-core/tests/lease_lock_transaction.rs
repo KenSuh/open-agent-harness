@@ -1,6 +1,7 @@
 #[path = "../src/lease_document/transaction.rs"]
 mod transaction;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -248,6 +249,9 @@ fn new_commit_uses_legacy_root_keeps_lock_and_appends_one_complete_record() {
     f.put(".lock", b"unchanged");
     let initial = b"{\"before\": 1}\n";
     f.put("events.jsonl", initial);
+    let guard = transaction::StateLock::acquire_existing(&f.dir, OsStr::new(".lock"), NOW).unwrap();
+    assert!(matches!(f.run(commit(&event())), Err(Error::Timeout)));
+    drop(guard);
     f.run(commit(&event())).unwrap();
     assert_eq!(f.get("leases.json"), STATE.as_bytes());
     let lines = f.get("events.jsonl");

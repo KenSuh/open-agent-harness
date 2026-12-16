@@ -20,10 +20,33 @@ use oah_core::{config, error, paths};
 mod fsx {
     mod atomic;
     mod error;
+    mod identity;
     mod selfwrite;
 
     pub(crate) use atomic::{RegularOpenError, open_regular};
+    pub(crate) use identity::rename_new;
     pub(crate) use selfwrite::{SelfWriteMatch, SelfWrites};
+
+    #[test]
+    fn checked_stage_preserves_an_occupied_destination() {
+        use self::atomic::{CheckedStage, ObservedFile};
+        use std::{fs, io};
+
+        let dir = tempfile::tempdir().unwrap();
+        let occupied = dir.path().join("occupied");
+        let vacant = dir.path().join("vacant");
+        fs::write(&occupied, b"original").unwrap();
+        let original = ObservedFile::open(&occupied, b"original").unwrap();
+        let stage = CheckedStage::new(&occupied, b"staged", Some(&original)).unwrap();
+
+        assert_eq!(
+            stage.install_new(&occupied).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        original.check(&occupied).unwrap();
+        stage.install_new(&vacant).unwrap();
+        stage.verify(&vacant).unwrap();
+    }
 }
 
 #[allow(dead_code)]
