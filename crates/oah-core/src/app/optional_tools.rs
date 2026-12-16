@@ -258,7 +258,7 @@ fn wiki_index_native(
             &check,
         ),
         WikiIndexInput::Build => {
-            wiki_build::desktop(ctx, &binding, &plan, &machine, &check, || progress(2))
+            wiki_build::desktop(ctx, &binding, &plan, &machine, check, || progress(2))
         }
     };
     if !matches!(action, WikiIndexInput::Build) {

@@ -152,7 +152,7 @@ pub(super) fn inspect(
             .map(str::to_owned)
             .collect::<BTreeSet<_>>()
     };
-    for name in executable(&after_receipt).difference(&executable(&before_receipt)) {
+    for name in executable(&after_receipt).difference(&executable(before_receipt)) {
         reasons.push(format!("new executable file {name}"));
     }
     for (&name, &data) in &new {

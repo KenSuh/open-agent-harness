@@ -81,7 +81,7 @@ impl SourceSpec {
     }
 
     pub(super) fn provider(&self) -> &str {
-        &self.verification.provider
+        self.verification.provider
     }
 
     pub fn locator(&self) -> &str {

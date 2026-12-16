@@ -986,9 +986,9 @@ fn validate_stage(
             &format!("{id} confirmation"),
         )?;
         if !wide_revision
-            && !confirmation["revision"]
+            && confirmation["revision"]
                 .as_u64()
-                .is_some_and(|revision| revision > 0)
+                .is_none_or(|revision| revision == 0)
         {
             return Err(invalid(format!(
                 "{id} confirmation revision is a positive number"

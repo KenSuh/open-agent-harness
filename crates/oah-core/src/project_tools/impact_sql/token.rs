@@ -169,11 +169,12 @@ impl<'a> Cursor<'a> {
                 name_context = false;
                 continue;
             }
-            if ch == '$' && delimiter == ";" {
-                if let Some(tag) = dollar_tag(rest) {
-                    tokens.push(self.dollar(limit, tag, body));
-                    continue;
-                }
+            if ch == '$'
+                && delimiter == ";"
+                && let Some(tag) = dollar_tag(rest)
+            {
+                tokens.push(self.dollar(limit, tag, body));
+                continue;
             }
             let digit = is_digit(ch);
             if digit || ch == '_' || is_letter(ch) {
@@ -267,12 +268,13 @@ impl<'a> Cursor<'a> {
                     };
                     return self.token(kind, value, start, line);
                 }
-            } else if ch == '\\' && escapes {
-                if let Some(escaped) = self.peek(limit) {
-                    self.advance(escaped);
-                    value.push(escaped);
-                    continue;
-                }
+            } else if ch == '\\'
+                && escapes
+                && let Some(escaped) = self.peek(limit)
+            {
+                self.advance(escaped);
+                value.push(escaped);
+                continue;
             }
             value.push(ch);
         }
@@ -319,16 +321,17 @@ pub(super) fn quoted_body(token: &Token, mysql: bool, escaped: bool) -> Vec<Toke
         cursor.advance(ch);
         if ch == '\'' && cursor.peek(limit) == Some('\'') {
             cursor.advance(ch);
-        } else if ch == '\\' && escaped {
-            if let Some(next) = cursor.peek(limit) {
-                cursor.advance(next);
-                ch = match next {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    _ => next,
-                };
-            }
+        } else if ch == '\\'
+            && escaped
+            && let Some(next) = cursor.peek(limit)
+        {
+            cursor.advance(next);
+            ch = match next {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                _ => next,
+            };
         }
         text.push(ch);
         locations.resize(text.len(), location);

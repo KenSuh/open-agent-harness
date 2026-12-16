@@ -243,6 +243,69 @@ fn read_tree(dir: &Dir, prefix: &str, tree: &mut Tree, total: &mut u64) -> Resul
     dir.check()
 }
 
+fn below<'a>(root: &Dir, path: &'a str) -> Result<(Dir, &'a str)> {
+    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut dir = root.clone();
+    for part in parents.split('/').filter(|part| !part.is_empty()) {
+        dir = dir.child(part)?;
+    }
+    Ok((dir, name))
+}
+
+fn write_tree(
+    root: &Dir,
+    payload: &Payload,
+    entries: &mut BTreeMap<String, (ObjectId, u32)>,
+) -> Result<()> {
+    for (path, entry) in payload {
+        let (dir, name) = below(root, path)?;
+        match entry {
+            Entry::Directory => {
+                let child = dir.create_shared_dir(name)?;
+                entries.insert(path.clone(), (child.id().clone(), 0));
+            }
+            Entry::File { bytes, mode } => {
+                let mut file = dir.regular(name, FileAccess::Create)?;
+                entries.insert(path.clone(), (os::identity(&file)?, *mode));
+                file.write_all(bytes)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    file.set_permissions(std::fs::Permissions::from_mode(*mode & 0o777))?;
+                }
+                file.sync_all()?;
+                dir.sync()?;
+            }
+        }
+    }
+    root.sync()
+}
+
+fn remove_tree(
+    parent: &Dir,
+    name: &str,
+    id: &ObjectId,
+    entries: &BTreeMap<String, (ObjectId, u32)>,
+) -> Result<()> {
+    let root = parent.child(name)?;
+    if root.id() != id {
+        return Err(PublishError::Changed);
+    }
+    for (path, (id, _)) in entries.iter().rev() {
+        let (dir, leaf) = below(&root, path)?;
+        match dir.child(leaf) {
+            Ok(child) if child.id() == id => {
+                drop(child);
+                dir.remove_empty(leaf, id)?;
+            }
+            Ok(_) => return Err(PublishError::Changed),
+            Err(_) => dir.remove_regular(leaf, id)?,
+        }
+    }
+    drop(root);
+    parent.remove_empty(name, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,67 +375,4 @@ mod tests {
         assert_eq!(fs::read(&live).unwrap(), b"new skill");
         assert_eq!(fs::read_dir(path.join("skills")).unwrap().count(), 1);
     }
-}
-
-fn below<'a>(root: &Dir, path: &'a str) -> Result<(Dir, &'a str)> {
-    let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let mut dir = root.clone();
-    for part in parents.split('/').filter(|part| !part.is_empty()) {
-        dir = dir.child(part)?;
-    }
-    Ok((dir, name))
-}
-
-fn write_tree(
-    root: &Dir,
-    payload: &Payload,
-    entries: &mut BTreeMap<String, (ObjectId, u32)>,
-) -> Result<()> {
-    for (path, entry) in payload {
-        let (dir, name) = below(root, path)?;
-        match entry {
-            Entry::Directory => {
-                let child = dir.create_shared_dir(name)?;
-                entries.insert(path.clone(), (child.id().clone(), 0));
-            }
-            Entry::File { bytes, mode } => {
-                let mut file = dir.regular(name, FileAccess::Create)?;
-                entries.insert(path.clone(), (os::identity(&file)?, *mode));
-                file.write_all(bytes)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    file.set_permissions(std::fs::Permissions::from_mode(*mode & 0o777))?;
-                }
-                file.sync_all()?;
-                dir.sync()?;
-            }
-        }
-    }
-    root.sync()
-}
-
-fn remove_tree(
-    parent: &Dir,
-    name: &str,
-    id: &ObjectId,
-    entries: &BTreeMap<String, (ObjectId, u32)>,
-) -> Result<()> {
-    let root = parent.child(name)?;
-    if root.id() != id {
-        return Err(PublishError::Changed);
-    }
-    for (path, (id, _)) in entries.iter().rev() {
-        let (dir, leaf) = below(&root, path)?;
-        match dir.child(leaf) {
-            Ok(child) if child.id() == id => {
-                drop(child);
-                dir.remove_empty(leaf, id)?;
-            }
-            Ok(_) => return Err(PublishError::Changed),
-            Err(_) => dir.remove_regular(leaf, id)?,
-        }
-    }
-    drop(root);
-    parent.remove_empty(name, id)
 }

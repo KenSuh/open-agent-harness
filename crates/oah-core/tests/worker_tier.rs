@@ -102,7 +102,8 @@ for stage, kind, scope, overrides in cases:
 #[ignore = "requires CPython 3.14 and the pinned v1.7.14 checkout via OAH_SCORE_AXES_ORACLE"]
 fn matches_synthetic_score_axes_fixture_against_released_python() {
     let oracle = env::var_os("OAH_SCORE_AXES_ORACLE").expect("pinned v1.7.14 checkout");
-    let cases: Vec<(String, Option<String>, Vec<String>, Vec<(String, String)>)> = vec![
+    type ScoreAxesCase = (String, Option<String>, Vec<String>, Vec<(String, String)>);
+    let cases: Vec<ScoreAxesCase> = vec![
         ("initial".into(), None, vec![], vec![]),
         ("review".into(), None, vec!["repo".into()], vec![]),
         (

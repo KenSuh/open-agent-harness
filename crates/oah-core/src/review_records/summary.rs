@@ -338,7 +338,7 @@ fn binding_current(git: &Git<'_>, lease: &Lease, value: &Value, head: &str) -> b
         id: word(&value["id"]),
         digest: word(&value["digest"]),
     };
-    if !explain_binding(Some(binding), worktree).is_some_and(|(state, _)| state == "current") {
+    if explain_binding(Some(binding), worktree).is_none_or(|(state, _)| state != "current") {
         return false;
     }
     git.blob(head, source).ok().flatten().is_some_and(|bytes| {

@@ -363,8 +363,7 @@ impl SourceReader {
             _ => array(&manifest["files"])
                 .iter()
                 .chain(array(&manifest["license"]["files"]))
-                .filter(|file| file["path"] == path)
-                .last()
+                .rfind(|file| file["path"] == path)
                 .and_then(|file| file["sha256"].as_str()),
         };
         hash.map_or(Ok(None), |hash| self.state.blob(hash))
