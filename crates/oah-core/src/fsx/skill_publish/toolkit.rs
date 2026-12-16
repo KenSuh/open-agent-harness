@@ -1,5 +1,6 @@
 use super::native::{Dir, FileAccess, Kind};
 use super::{ObjectId, PublishError, SkillLeaf, os};
+use crate::fsx::scratch::ScratchDirectory;
 use crate::review::identity::portable_component_key;
 use std::collections::{BTreeMap, HashSet, hash_map::RandomState};
 use std::hash::BuildHasher;
@@ -38,6 +39,24 @@ impl Tree {
 pub(crate) struct Root(Dir);
 
 impl Root {
+    pub(crate) fn stage_in_scratch(
+        scratch: &ScratchDirectory,
+        workspace: &str,
+        name: &SkillLeaf,
+        payload: &Payload,
+    ) -> Result<()> {
+        let workspace = SkillLeaf::new(workspace)?;
+        #[cfg(windows)]
+        let root = Self(Dir::from_scratch(scratch)?.child(&workspace.0)?);
+        #[cfg(target_os = "macos")]
+        let root = Self::open(&scratch.environment_path().join(&workspace.0))?;
+        let empty = root.capture(&[], name)?;
+        if empty.present() {
+            return Err(PublishError::Occupied);
+        }
+        root.publish(&[], name, &empty, payload)
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut current = PathBuf::new();
         for part in path.components() {
@@ -228,6 +247,41 @@ fn read_tree(dir: &Dir, prefix: &str, tree: &mut Tree, total: &mut u64) -> Resul
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn stages_under_live_private_scratch_without_reopening_its_delete_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let env = crate::paths::Env::new(&base)
+            .unwrap()
+            .with("HOME", &base)
+            .with("LOCALAPPDATA", &base);
+        let scratch = crate::fsx::scratch::create_eval(&env, "oah-stage-test-").unwrap();
+        let work = scratch.environment_path().join("0");
+        fs::create_dir(&work).unwrap();
+        #[cfg(windows)]
+        assert!(matches!(
+            Root::open(&work),
+            Err(PublishError::Io(error)) if error.raw_os_error() == Some(32),
+        ));
+        let name = SkillLeaf::new("staged").unwrap();
+        let payload = Payload::from([(
+            "SKILL.md".into(),
+            Entry::File {
+                bytes: b"synthetic skill".to_vec(),
+                mode: if cfg!(unix) { 0o644 } else { 0 },
+            },
+        )]);
+        Root::stage_in_scratch(&scratch, "0", &name, &payload).unwrap();
+        assert_eq!(
+            fs::read(scratch.environment_path().join("0/staged/SKILL.md")).unwrap(),
+            b"synthetic skill",
+        );
+        assert!(matches!(
+            Root::stage_in_scratch(&scratch, "0", &name, &payload),
+            Err(PublishError::Occupied),
+        ));
+    }
 
     #[test]
     fn publication_rechecks_a_changed_file_and_accepts_a_fresh_snapshot() {

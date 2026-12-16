@@ -2,6 +2,8 @@
 mod public;
 mod public_install;
 mod public_select;
+#[cfg(any(target_os = "macos", windows))]
+mod public_update;
 
 use super::{ENVIRONMENT, REFUSED, USAGE, error_dto_text, error_text};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -27,7 +29,7 @@ const SOURCE_CLI_HELP: &str = "Install toolkit skills in a Git worktree:
   oah skills install NAME
   oah skills install mattpocock-skills --global
 
-Use the full source CLI for toolkit updates:
+Update toolkit skills:
   oah skills update --check
   oah skills update --project
   oah skills update --global

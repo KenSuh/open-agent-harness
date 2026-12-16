@@ -94,6 +94,15 @@ impl Selection {
 }
 
 impl Dir {
+    #[cfg(windows)]
+    pub(super) fn from_scratch(scratch: &crate::fsx::scratch::ScratchDirectory) -> Result<Self> {
+        Self::pin(
+            None,
+            scratch.environment_path().to_owned(),
+            scratch.folder_handle().try_clone()?,
+        )
+    }
+
     pub(super) fn open(path: &Path) -> Result<Self> {
         let dir = Self::walk(path)?;
         #[cfg(windows)]

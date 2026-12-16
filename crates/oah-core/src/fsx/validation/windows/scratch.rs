@@ -80,6 +80,10 @@ impl ScratchDirectory {
     pub(crate) fn environment_path(&self) -> &Path {
         &self.environment_path
     }
+
+    pub(in crate::fsx) fn folder_handle(&self) -> &File {
+        self.private.folder.as_ref().expect("live scratch folder")
+    }
 }
 
 impl Drop for ScratchDirectory {

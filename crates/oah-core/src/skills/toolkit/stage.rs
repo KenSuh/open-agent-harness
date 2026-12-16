@@ -222,17 +222,10 @@ pub(super) fn stage_tracked(
             item.spdx
         )));
     }
-    let mut text = Vec::with_capacity(license.len());
-    let mut input = license.iter().copied().peekable();
-    while let Some(byte) = input.next() {
-        if byte != b'\r' || input.peek() != Some(&b'\n') {
-            text.push(byte);
-        }
-    }
     let receipt = json!({
         "name": item.name, "repository": item.repository, "subpath": pin.subpath,
         "ref": pin.reference, "commit": commit, "spdx": spdx, "license_path": pin.license_path,
-        "license_file": license_file, "license_sha256": sha256_hex(&text),
+        "license_file": license_file, "license_sha256": text_digest(license),
         "notice_files": notice_files, "executables": executables, "files": manifest,
         "fetched": fetched.to_string(), "include": pin.include,
     });
@@ -365,7 +358,18 @@ fn refused(message: impl Into<String>) -> InstallError {
     InstallError("OAH_SKILLS_STAGE_REFUSED", message.into())
 }
 
-fn identify_license(data: &[u8]) -> Option<&'static str> {
+pub(super) fn text_digest(data: &[u8]) -> String {
+    let mut text = Vec::with_capacity(data.len());
+    let mut input = data.iter().copied().peekable();
+    while let Some(byte) = input.next() {
+        if byte != b'\r' || input.peek() != Some(&b'\n') {
+            text.push(byte);
+        }
+    }
+    sha256_hex(&text)
+}
+
+pub(super) fn identify_license(data: &[u8]) -> Option<&'static str> {
     let body = String::from_utf8_lossy(data).to_lowercase();
     let body = body
         .split(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
