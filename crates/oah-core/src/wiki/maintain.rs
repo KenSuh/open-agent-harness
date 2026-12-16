@@ -20,7 +20,7 @@ use crate::intent::{python_repr, python_space, valid_id};
 use crate::lease_document::{lease_path_existed_at_start, resolve_with_missing};
 use crate::paths::{Env, canonical_folder};
 
-const RECORDS: &str = "maintenance.jsonl";
+pub(super) const RECORDS: &str = "maintenance.jsonl";
 const LOG: &str = "log.md";
 const INDEX: &str = "index.md";
 

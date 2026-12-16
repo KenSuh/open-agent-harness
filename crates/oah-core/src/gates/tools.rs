@@ -149,15 +149,16 @@ fn candidates(root: &Path, env: &Env, home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(super) fn finish_tool_paths(root: &Path, env: &Env) -> impl Iterator<Item = PathBuf> {
+pub(super) fn finish_tool_paths(root: &Path, env: &Env) -> (Vec<PathBuf>, Option<PathBuf>) {
     let mut folders = candidates(root, env, user_home(env).ok().as_deref());
-    if let Some(index) = folders
+    let selected = folders
         .iter()
         .position(|path| path.join(PIN[0].0).is_file())
-    {
-        folders.truncate(index + 1);
-    }
-    folders
+        .map(|index| {
+            folders.truncate(index + 1);
+            folders[index].clone()
+        });
+    let paths = folders
         .into_iter()
         .flat_map(|folder| PIN.map(|(path, _)| folder.join(path)))
         .chain(
@@ -166,8 +167,10 @@ pub(super) fn finish_tool_paths(root: &Path, env: &Env) -> impl Iterator<Item = 
                 .flatten()
                 .into_iter()
                 .flatten()
-                .map(|arg| env.cwd().join(arg)),
+                .flat_map(|arg| [env.cwd().join(&arg), root.join(arg)]),
         )
+        .collect();
+    (paths, selected)
 }
 
 impl Unlazy {

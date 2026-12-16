@@ -20,6 +20,26 @@ pub fn lease_changed_files(
     dirty_at_start: Option<&[(String, String)]>,
     scope: &[String],
 ) -> Result<Vec<String>, LeaseWriteError> {
+    lease_changed_files_with_untracked(
+        env,
+        common_dir,
+        recorded_worktree,
+        head_at_start,
+        dirty_at_start,
+        scope,
+        None,
+    )
+}
+
+pub(super) fn lease_changed_files_with_untracked(
+    env: &Env,
+    common_dir: &Path,
+    recorded_worktree: &Path,
+    head_at_start: Option<&str>,
+    dirty_at_start: Option<&[(String, String)]>,
+    scope: &[String],
+    untracked: Option<&[u8]>,
+) -> Result<Vec<String>, LeaseWriteError> {
     let env = read_only_env(env);
     let root = env.cwd().join(recorded_worktree);
     let invalid_worktree = || {
@@ -35,7 +55,7 @@ pub fn lease_changed_files(
     if !root.is_dir() {
         return Err(invalid_worktree());
     }
-    let git = Git::new(&env)?;
+    let git = Git::new(&env)?.with_untracked(&root, untracked);
     verify_lease_worktree(&env, recorded_worktree, common_dir).map_err(|_| invalid_worktree())?;
     let current_head = git.head(&root)?;
     let committed = match (head_at_start, current_head.as_deref()) {

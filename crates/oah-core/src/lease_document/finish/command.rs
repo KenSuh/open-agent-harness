@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::super::{
     DesignField, FinishIntentReport, LeaseStatusEntry, check_finish_design, check_finish_intent,
     design_status::FinishDesignHistory,
-    json, lease_changed_files, lease_design_outputs, mutation, read_lease_document,
-    read_lease_snapshot,
+    finish_changes::lease_changed_files_with_untracked,
+    json, lease_design_outputs, mutation, read_lease_document, read_lease_snapshot,
     renew::{Event, StoredLease, utf8},
     transaction,
 };
@@ -186,11 +186,20 @@ pub fn run_finish(
         ..project.clone()
     };
     let inputs = FinishInputs::new(env, &lease_project, &options, &lease, &stored)?;
-    let evidence = evidence::Evidence::collect(&inputs, state);
+    let mut evidence = evidence::Evidence::collect(&inputs, state, &stored);
     let design_history = FinishDesignHistory::read(state, options.task);
     let design = check_finish_design(env, common_dir, state, &document, &lease)?;
-    let (wiki, changed) = inputs.changes()?;
+    let (wiki, changed) = inputs.changes(
+        evidence
+            .as_ref()
+            .ok()
+            .map(|evidence| evidence.inventory().untracked),
+    )?;
     let outputs = if design.is_some() {
+        evidence = evidence.and_then(|mut evidence| {
+            evidence.watch_design_outputs(&lease_project.root, &changed)?;
+            Ok(evidence)
+        });
         lease_design_outputs(env, state, &document, record, &changed)?
     } else {
         None
@@ -204,18 +213,14 @@ pub fn run_finish(
             .collect();
         scoped.retain(|path| !exempt.contains(path.as_str()));
     }
-    let gates = inputs.gates();
-    let evidence = evidence.map_err(|error| {
-        LeaseWriteError::new(
-            "OAH_LEASE_CHANGED",
-            format!("cannot seal finish evidence for task {} ({error}); the lease stays open. Run oah finish again", options.task),
-        )
-    });
+    let gates = inputs.gates(evidence.as_ref().ok().map(evidence::Evidence::inventory));
+    let mut evidence = evidence.map_err(|error| unverified_evidence(options.task, &error));
     let gates = match gates {
         Ok(gates) => gates,
         Err(error) => {
-            if let Ok(evidence) = &evidence {
-                evidence.check(options.task)?;
+            if let Ok(evidence) = &mut evidence {
+                evidence.ready(&inputs)?;
+                evidence.check_before_lock(options.task)?;
             }
             return Err(if error.legacy_finish_binding {
                 evidence?;
@@ -225,7 +230,8 @@ pub fn run_finish(
             });
         }
     };
-    let evidence = evidence?;
+    let mut evidence = evidence?;
+    evidence.ready(&inputs)?;
     let wiki_event = WikiEvent::new(wiki.report.as_ref());
     let design_report = design
         .as_ref()
@@ -275,6 +281,14 @@ fn changed_during_finish(task: &str, subject: &str) -> FinishCommandError {
         "OAH_LEASE_CHANGED",
         format!("the {subject} of task {task} changed during finish; the lease stays open. Run oah finish again"),
     ).into()
+}
+
+fn unverified_evidence(task: &str, error: &dyn fmt::Display) -> FinishCommandError {
+    LeaseWriteError::new(
+        "OAH_FINISH_EVIDENCE_UNVERIFIED",
+        format!("cannot verify finish evidence for task {task} ({error}); the lease stays open"),
+    )
+    .into()
 }
 
 struct FinishInputs<'a> {
@@ -345,7 +359,10 @@ impl<'a> FinishInputs<'a> {
         })
     }
 
-    fn changes(&self) -> Result<(LeaseWikiMaintenance, Vec<String>), FinishCommandError> {
+    fn changes(
+        &self,
+        untracked: Option<&[u8]>,
+    ) -> Result<(LeaseWikiMaintenance, Vec<String>), FinishCommandError> {
         let root = &self.project.root;
         let wiki = check_lease_wiki_maintenance(
             self.env,
@@ -354,25 +371,30 @@ impl<'a> FinishInputs<'a> {
             self.head.as_deref(),
             self.options.allow_missing_wiki_maintenance,
         )?;
-        let mut changed = lease_changed_files(
+        let mut changed = lease_changed_files_with_untracked(
             self.env,
             self.common_dir,
             root,
             self.head.as_deref(),
             self.dirty.as_deref(),
             &self.scope,
+            untracked,
         )?;
         changed.retain(|path| !self.artifacts.contains(path) && !wiki.exempt.contains(path));
         Ok((wiki, changed))
     }
 
-    fn gates(&self) -> Result<guard::GuardReport, ToolError> {
-        let report = guard::evaluate(
+    fn gates(
+        &self,
+        inventory: Option<guard::GitInventory<'_>>,
+    ) -> Result<guard::GuardReport, ToolError> {
+        let report = guard::evaluate_with_inventory(
             self.env,
             self.project,
             self.options.task,
             &self.declared,
             self.options.allow_structural,
+            inventory,
         )?;
         if let Some(summary) = &report.summary_text {
             guard::verify_summary(&self.project.root, self.options.task, summary)?;

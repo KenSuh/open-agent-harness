@@ -1,51 +1,83 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::gates::guard;
 use crate::intent::read::read_only_env;
-use crate::lease_document::start::baseline::Git;
-use crate::paths::{find_git, native_git_path, user_home};
+use crate::lease_document::start::baseline::{Git, UNTRACKED};
+use crate::paths::{Env, find_git, native_git_path, user_home};
+use crate::proc::{self, Run};
 
-use super::{FinishInputs, changed_during_finish};
+use super::{FinishInputs, StoredLease, changed_during_finish, unverified_evidence};
 use crate::lease_document::FinishCommandError;
 
 const MAX_PATHS: usize = 65_536;
 const LOCK_CHECK_BUDGET: Duration = Duration::from_millis(500);
 
-pub(super) struct Evidence(BTreeMap<PathBuf, Option<Stamp>>);
+pub(super) struct Evidence {
+    paths: Paths,
+    index: Vec<u8>,
+    untracked: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Paths(BTreeMap<PathBuf, Option<Stamp>>);
 
 impl Evidence {
-    pub(super) fn collect(inputs: &FinishInputs<'_>, state: &Path) -> io::Result<Self> {
-        let mut evidence = Self(BTreeMap::new());
+    pub(super) fn collect(
+        inputs: &FinishInputs<'_>,
+        state: &Path,
+        lease: &StoredLease<'_, '_>,
+    ) -> io::Result<Self> {
+        let mut evidence = Paths::default();
         let root = &inputs.project.root;
         let common = inputs.common_dir;
         let env = read_only_env(inputs.env);
-        evidence.watch_tree(root, &[root.join(".git"), state.to_owned()])?;
         evidence.watch_reference(&inputs.project.config_file())?;
-        evidence.watch_tree(&state.join("wiki"), &[])?;
+        for path in crate::wiki::finish_evidence_state_paths(state) {
+            evidence.watch_reference(&path)?;
+        }
         for path in crate::wiki::finish_evidence_roots(&env, root).map_err(io::Error::other)? {
             evidence.watch_reference(&path)?;
             let resolved = crate::lease_document::resolve_with_missing(&path)?;
-            if resolved != path
-                || !resolved.starts_with(root)
-                || resolved.starts_with(root.join(".git"))
-            {
-                evidence.watch_tree(&resolved, &[root.join(".git"), state.to_owned()])?;
+            evidence.watch_tree(&resolved, &[root.join(".git"), state.to_owned()])?;
+        }
+        for path in &inputs.artifacts {
+            if let Ok(path) = relative_git_path(path.as_bytes()) {
+                evidence.watch_reference(&root.join(path))?;
             }
         }
-        for path in guard::finish_evidence_paths(
+        evidence
+            .watch_reference(&root.join(format!(".oah/tasks/{}/PACKET.md", inputs.options.task)))?;
+        if let Some(raw) = lease.value("design").filter(|&raw| raw != "null") {
+            evidence.watch_reference(&state.join("wiki/design-journal.json"))?;
+            let record: serde_json::Value = serde_json::from_str(raw).map_err(io::Error::other)?;
+            let binding = &record["binding"];
+            let project = design_name(&binding["project"])?;
+            let design = design_name(&binding["design"])?;
+            let registry = root.join(".oah/designs").join(project);
+            evidence.watch_reference(&registry.join("project.json"))?;
+            let record = registry.join(design);
+            evidence.watch_reference(&record)?;
+            evidence.watch_tree(&crate::lease_document::resolve_with_missing(&record)?, &[])?;
+        }
+        let (gate_paths, tool_checkout) = guard::finish_evidence_paths(
             &env,
             inputs.project,
             inputs.options.task,
             &inputs.declared,
-        ) {
+        );
+        for path in gate_paths {
             evidence.watch_reference(&path)?;
         }
+        let program = find_git(&env).map_err(io::Error::other)?;
         let git = Git::new(&env).map_err(io::Error::other)?;
-        evidence.watch(&find_git(&env).map_err(io::Error::other)?)?;
+        if let Some(checkout) = tool_checkout {
+            evidence.watch_tool_head(&git, &checkout)?;
+        }
+        evidence.watch_reference(&program)?;
         evidence.watch(&root.join(".git"))?;
         let git_paths = git
             .inventory(
@@ -78,6 +110,8 @@ impl Evidence {
             &git_dir.join("gitdir"),
             &git_dir.join("commondir"),
             &git_dir.join("config.worktree"),
+            &git_dir.join("info/sparse-checkout"),
+            &common.join("HEAD"),
             &common.join("config"),
             &common.join("packed-refs"),
             &common.join("shallow"),
@@ -85,12 +119,138 @@ impl Evidence {
             &common.join("info/attributes"),
             &common.join("objects/info/alternates"),
         ] {
-            evidence.watch(path)?;
+            evidence.watch_reference(path)?;
         }
         evidence.watch_tree(&common.join("refs"), &[])?;
         evidence.watch_tree(&common.join("reftable"), &[])?;
         evidence.git_config(inputs, &git)?;
-        Ok(evidence)
+        git_directories(&env, &program, root, |dir, _| {
+            evidence.watch_reference(&dir.join(".gitignore"))
+        })?;
+        let tracked = git
+            .inventory(root, &["ls-files", "--stage", "-z"])
+            .map_err(io::Error::other)?;
+        let mut attribute_dirs = BTreeSet::new();
+        for row in nul_paths(&tracked) {
+            let tab = row
+                .iter()
+                .position(|&byte| byte == b'\t')
+                .ok_or_else(|| io::Error::other("invalid Git index entry"))?;
+            let path = relative_git_path(&row[tab + 1..])?;
+            let absolute = root.join(&path);
+            evidence.record(&absolute)?;
+            for parent in path.ancestors().skip(1) {
+                if !attribute_dirs.insert(parent.to_owned()) {
+                    break;
+                }
+                evidence.watch_reference(&root.join(parent).join(".gitattributes"))?;
+            }
+            if row.starts_with(b"160000 ") {
+                evidence.watch_reference(&root.join(".gitmodules"))?;
+                if evidence.record(&absolute.join(".git"))?.is_some() {
+                    return Err(io::Error::other("cannot verify live submodule inputs"));
+                }
+            }
+        }
+        let untracked = git.inventory(root, UNTRACKED).map_err(io::Error::other)?;
+        for path in nul_paths(&untracked) {
+            evidence.record(&root.join(relative_git_path(path)?))?;
+        }
+        for (path, _) in inputs.dirty.iter().flatten() {
+            evidence.watch_reference(&root.join(relative_git_path(path.as_bytes())?))?;
+        }
+        Ok(Self {
+            paths: evidence,
+            index: tracked,
+            untracked,
+        })
+    }
+
+    pub(super) fn inventory(&self) -> guard::GitInventory<'_> {
+        guard::GitInventory {
+            index: &self.index,
+            untracked: &self.untracked,
+        }
+    }
+
+    pub(super) fn watch_design_outputs(
+        &mut self,
+        root: &Path,
+        changed: &[String],
+    ) -> io::Result<()> {
+        for path in changed {
+            self.paths
+                .watch_reference(&root.join(relative_git_path(path.as_bytes())?))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ready(&mut self, inputs: &FinishInputs<'_>) -> Result<(), FinishCommandError> {
+        let task = inputs.options.task;
+        let root = &inputs.project.root;
+        let env = read_only_env(inputs.env);
+        let unverified = |error: &dyn std::fmt::Display| unverified_evidence(task, error);
+        let program = find_git(&env).map_err(|error| unverified(&error))?;
+        git_directories(&env, &program, root, |dir, stamp| {
+            self.paths.watch_reference(&dir.join(".gitignore"))?;
+            self.paths.insert(dir, Some(stamp))?;
+            Ok(())
+        })
+        .map_err(|error| unverified(&error))?;
+        let git = Git::new(&env).map_err(|error| unverified(&error))?;
+        let current = git
+            .inventory(root, UNTRACKED)
+            .map_err(|error| unverified(&error))?;
+        if current != self.untracked {
+            return Err(changed_during_finish(task, "non-ignored worktree paths"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self, task: &str) -> Result<(), FinishCommandError> {
+        self.paths.check(task, Some(LOCK_CHECK_BUDGET))
+    }
+
+    pub(super) fn check_before_lock(&self, task: &str) -> Result<(), FinishCommandError> {
+        self.paths.check(task, None)
+    }
+}
+
+impl Paths {
+    fn watch_tool_head(&mut self, git: &Git<'_>, checkout: &Path) -> io::Result<()> {
+        self.watch_reference(&checkout.join(".git"))?;
+        let paths = git
+            .inventory(
+                checkout,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--absolute-git-dir",
+                    "--git-common-dir",
+                ],
+            )
+            .map_err(io::Error::other)?;
+        let mut paths = paths
+            .strip_suffix(b"\n")
+            .unwrap_or(&paths)
+            .split(|&byte| byte == b'\n');
+        let git_dir = git_path(paths.next())?;
+        let common = git_path(paths.next())?;
+        if paths.next().is_some() || !git_dir.is_absolute() || !common.is_absolute() {
+            return Err(io::Error::other(
+                "cannot identify the gate tool's Git checkout",
+            ));
+        }
+        for path in [
+            git_dir.join("HEAD"),
+            git_dir.join("commondir"),
+            common.join("packed-refs"),
+            common.join("config"),
+        ] {
+            self.watch_reference(&path)?;
+        }
+        self.watch_tree(&common.join("refs"), &[])?;
+        self.watch_tree(&common.join("reftable"), &[])
     }
 
     fn git_config(&mut self, inputs: &FinishInputs<'_>, git: &Git<'_>) -> io::Result<()> {
@@ -118,7 +278,21 @@ impl Evidence {
                     .map(PathBuf::from),
             )
         {
-            self.watch_reference(&env.cwd().join(path))?;
+            self.watch_reference(&root.join(path))?;
+        }
+        for name in ["GIT_CONFIG_SYSTEM", "GIT_ATTR_SYSTEM", "GIT_ATTR_GLOBAL"] {
+            let result = git
+                .run(root, &["var", name], 64 * 1024)
+                .map_err(io::Error::other)?;
+            if result.status.success() {
+                for path in result
+                    .stdout
+                    .split(|&byte| byte == b'\n')
+                    .filter(|path| !path.is_empty())
+                {
+                    self.watch_reference(&root.join(git_path(Some(path))?))?;
+                }
+            }
         }
         let listing = git
             .inventory(
@@ -246,25 +420,30 @@ impl Evidence {
         if let Some(stamp) = self.0.get(path) {
             return Ok(*stamp);
         }
-        if self.0.len() == MAX_PATHS {
-            return Err(too_many_paths());
-        }
         let stamp = stamp(path)?;
-        self.0.insert(path.to_owned(), stamp);
+        self.insert(path, stamp)?;
         Ok(stamp)
     }
 
-    pub(super) fn check(&self, task: &str) -> Result<(), FinishCommandError> {
+    fn insert(&mut self, path: &Path, stamp: Option<Stamp>) -> io::Result<()> {
+        if self.0.len() >= MAX_PATHS && !self.0.contains_key(path) {
+            return Err(too_many_paths());
+        }
+        self.0.entry(path.to_owned()).or_insert(stamp);
+        Ok(())
+    }
+
+    fn check(&self, task: &str, budget: Option<Duration>) -> Result<(), FinishCommandError> {
         let start = Instant::now();
         for (path, expected) in &self.0 {
-            let current = stamp(path);
-            if start.elapsed() >= LOCK_CHECK_BUDGET {
-                return Err(changed_during_finish(
+            let current = stamp(path).map_err(|error| unverified_evidence(task, &error))?;
+            if budget.is_some_and(|budget| start.elapsed() >= budget) {
+                return Err(unverified_evidence(
                     task,
-                    "evidence snapshot (metadata check exceeded its time budget)",
+                    &"metadata check exceeded its time budget",
                 ));
             }
-            if !current.is_ok_and(|now| now == *expected) {
+            if current != *expected {
                 return Err(changed_during_finish(
                     task,
                     &format!("evidence input {}", path.display()),
@@ -273,6 +452,141 @@ impl Evidence {
         }
         Ok(())
     }
+}
+
+fn design_name(value: &serde_json::Value) -> io::Result<&str> {
+    let name = value.as_str().unwrap_or_default();
+    if !name.contains(['/', '\\'])
+        && matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
+    {
+        Ok(name)
+    } else {
+        Err(io::Error::other("invalid Design path"))
+    }
+}
+
+fn git_directories(
+    env: &Env,
+    program: &Path,
+    root: &Path,
+    mut observe: impl FnMut(&Path, Stamp) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut level = vec![root.to_owned()];
+    let env = env
+        .clone()
+        .without("GIT_LITERAL_PATHSPECS")
+        .without("GIT_GLOB_PATHSPECS")
+        .without("GIT_NOGLOB_PATHSPECS")
+        .without("GIT_ICASE_PATHSPECS");
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        let mut batch = Vec::new();
+        let mut names = Vec::new();
+        for dir in level.drain(..) {
+            let current = metadata_stamp(&dir)?;
+            if !current.directory || (dir != root && current.redirected) {
+                return Err(io::Error::other(format!(
+                    "cannot witness directory {}",
+                    dir.display()
+                )));
+            }
+            observe(&dir, current)?;
+            if dir != root && stamp(&dir.join(".git"))?.is_some() {
+                continue;
+            }
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.eq_ignore_ascii_case(".git") || !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let path = entry.path();
+                let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+                let mut git_name = b"./".to_vec();
+                for part in relative {
+                    #[cfg(windows)]
+                    if part.to_str().is_none() {
+                        return Err(io::Error::other(
+                            "directory path cannot be represented in Git",
+                        ));
+                    }
+                    git_name.extend_from_slice(part.as_encoded_bytes());
+                    git_name.push(b'/');
+                }
+                if names.len() + git_name.len() + 1 > 128 * 1024 {
+                    keep_unignored(&env, program, root, &mut names, &mut batch, &mut next)?;
+                }
+                names.extend_from_slice(&git_name);
+                names.push(0);
+                batch.push((git_name, path));
+            }
+        }
+        keep_unignored(&env, program, root, &mut names, &mut batch, &mut next)?;
+        level = next;
+    }
+    Ok(())
+}
+
+fn keep_unignored(
+    env: &Env,
+    program: &Path,
+    root: &Path,
+    names: &mut Vec<u8>,
+    batch: &mut Vec<(Vec<u8>, PathBuf)>,
+    next: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let output = proc::run_buffered_input(
+        env,
+        &Run {
+            program,
+            args: &["check-ignore", "--no-index", "-z", "--stdin"],
+            deadline: Duration::from_secs(30),
+            limit: names.len(),
+        },
+        root,
+        std::mem::take(names),
+    )
+    .map_err(|error| io::Error::other(error.to_string()))?;
+    if !matches!(output.status.code(), Some(0 | 1)) || !output.stderr.is_empty() {
+        return Err(io::Error::other(format!(
+            "git check-ignore failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let ignored: BTreeSet<_> = nul_paths(&output.stdout).collect();
+    next.extend(
+        batch
+            .drain(..)
+            .filter_map(|(name, path)| (!ignored.contains(name.as_slice())).then_some(path)),
+    );
+    if next.len() > MAX_PATHS {
+        return Err(too_many_paths());
+    }
+    Ok(())
+}
+
+fn relative_git_path(bytes: &[u8]) -> io::Result<PathBuf> {
+    let path = git_path(Some(bytes))?;
+    if path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        Ok(path)
+    } else {
+        Err(io::Error::other("invalid relative Git path"))
+    }
+}
+
+fn nul_paths(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
 }
 
 fn git_path(bytes: Option<&[u8]>) -> io::Result<PathBuf> {
@@ -285,7 +599,7 @@ fn git_path(bytes: Option<&[u8]>) -> io::Result<PathBuf> {
 }
 
 fn too_many_paths() -> io::Error {
-    io::Error::other("too many paths to seal; use a smaller lease worktree and retry")
+    io::Error::other("too many verification inputs to attest")
 }
 
 fn missing(error: &io::Error) -> bool {

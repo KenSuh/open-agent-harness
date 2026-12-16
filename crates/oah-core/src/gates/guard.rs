@@ -9,6 +9,7 @@ use super::binding::{
     BindingDocument, BindingStore, Freshness, ledger_key, matches, project_freshness,
     safe_directory, state_dir, with_task_lease,
 };
+pub(crate) use super::inputs::GitInventory;
 use super::ledger::{Ledger, parse_text};
 use super::status::{LedgerStatus, Verdict, structural_status, with_unlazy};
 use super::summary::{self, label};
@@ -85,19 +86,15 @@ pub struct Assessment {
     legacy_finish_binding: bool,
 }
 
-pub fn resolve_ledgers(
-    root: &Path,
-    task: &str,
-    declared: &[String],
-) -> Result<Vec<PathBuf>, ToolError> {
+fn ledger_paths(root: &Path, task: &str, declared: &[String]) -> Result<Vec<PathBuf>, ToolError> {
     if !valid_task(task) {
         return Err(ToolError::new(
             "OAH_TASK_INVALID",
             "invalid task identifier",
         ));
     }
-    let paths = if declared.is_empty() {
-        vec![default_ledger(root, task)]
+    if declared.is_empty() {
+        Ok(vec![default_ledger(root, task)])
     } else {
         declared
             .iter()
@@ -112,8 +109,16 @@ pub fn resolve_ledgers(
                 }
                 Ok(root.join(path))
             })
-            .collect::<Result<Vec<_>, _>>()?
-    };
+            .collect()
+    }
+}
+
+pub fn resolve_ledgers(
+    root: &Path,
+    task: &str,
+    declared: &[String],
+) -> Result<Vec<PathBuf>, ToolError> {
+    let paths = ledger_paths(root, task, declared)?;
     let mut missing = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         let is_file = match fs::metadata(path) {
@@ -152,29 +157,22 @@ pub(crate) fn finish_evidence_paths(
     project: &Project,
     task: &str,
     declared: &[String],
-) -> impl Iterator<Item = PathBuf> {
+) -> (Vec<PathBuf>, Option<PathBuf>) {
     let root = &project.root;
-    let ledgers = if declared.is_empty() && valid_task(task) {
-        vec![default_ledger(root, task)]
-    } else {
-        resolve_ledgers(root, task, declared).unwrap_or_default()
-    };
-    let have_ledger = ledgers.iter().any(|path| path.is_file());
-    ledgers.into_iter().chain(
-        have_ledger
-            .then(|| {
-                let state = state_dir(project);
-                super::tools::finish_tool_paths(root, env)
-                    .chain(inputs::resolve_shell(env).map(PathBuf::from))
-                    .chain(std::env::current_exe().ok())
-                    .chain([
-                        BindingStore::new(state, task).path().to_owned(),
-                        summary::path(root, task),
-                    ])
-            })
-            .into_iter()
-            .flatten(),
-    )
+    let mut paths = ledger_paths(root, task, declared).unwrap_or_default();
+    if !paths.iter().any(|path| path.is_file()) {
+        return (paths, None);
+    }
+    let state = state_dir(project);
+    let (tools, checkout) = super::tools::finish_tool_paths(root, env);
+    paths.extend(tools);
+    paths.extend(inputs::resolve_shell(env).map(PathBuf::from));
+    paths.extend(std::env::current_exe().ok());
+    paths.extend([
+        BindingStore::new(state, task).path().to_owned(),
+        summary::path(root, task),
+    ]);
+    (paths, checkout)
 }
 
 /// `project.root` is the verified, recorded lease worktree. The caller supplies the same
@@ -184,6 +182,16 @@ pub fn assess(
     project: &Project,
     task: &str,
     declared: &[String],
+) -> Result<Assessment, ToolError> {
+    assess_with_inventory(env, project, task, declared, None)
+}
+
+fn assess_with_inventory(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+    inventory: Option<GitInventory<'_>>,
 ) -> Result<Assessment, ToolError> {
     let root = &project.root;
     let settings = settings(root).map_err(|error| ToolError::new(error.code(), error.message()))?;
@@ -268,7 +276,8 @@ pub fn assess(
                 "[gates] input_env must contain only environment variable names",
             )
         })?;
-        let manifest = inputs::collect(root, env, &excludes, &env_names, unlazy)?;
+        let manifest =
+            inputs::collect_with_inventory(root, env, &excludes, &env_names, unlazy, inventory)?;
         let bindings = BindingStore::new(state, task).load(false)?;
         for entry in &mut found.ledgers {
             if entry.status.verdict == Verdict::Invalid {
@@ -311,7 +320,18 @@ pub fn evaluate(
     declared: &[String],
     allow_structural: bool,
 ) -> Result<GuardReport, ToolError> {
-    let found = assess(env, project, task, declared)?;
+    evaluate_with_inventory(env, project, task, declared, allow_structural, None)
+}
+
+pub(crate) fn evaluate_with_inventory(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+    allow_structural: bool,
+    inventory: Option<GitInventory<'_>>,
+) -> Result<GuardReport, ToolError> {
+    let found = assess_with_inventory(env, project, task, declared, inventory)?;
     if !found.invalid.is_empty() {
         return Err(ToolError::new(
             "OAH_GATES_INVALID",

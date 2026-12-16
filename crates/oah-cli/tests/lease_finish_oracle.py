@@ -35,7 +35,7 @@ def put(root, path, text):
     path.write_bytes(text.encode())
 
 
-def run_fixtures(root, source, native, unlazy, old_native=None):
+def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=False):
     home = root / "home"
     home.mkdir()
     git_command = shutil.which("git")
@@ -59,6 +59,9 @@ def run_fixtures(root, source, native, unlazy, old_native=None):
     offline = dict(common, PATH=str(git_path))
     python = [sys.executable, "-S", "-B", "-m", "oah"]
     assert checked([*python, "--version"], cwd=home, env=reference).strip() == "oah 1.7.14"
+    if evidence_scope:
+        assert unlazy is not None and os.name != "nt"
+        return publication_cases(root, python, reference, native, offline, unlazy, None, evidence_scope=True)
     venv = root / "compat"
     checked([sys.executable, "-m", "venv", "--without-pip", str(venv)], cwd=home, env=reference)
     compat = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python3")
@@ -322,7 +325,7 @@ def run_fixtures(root, source, native, unlazy, old_native=None):
     return evidence
 
 
-def publication_cases(root, python, reference, native, offline, unlazy, old_native):
+def publication_cases(root, python, reference, native, offline, unlazy, old_native, *, evidence_scope=False):
     node = shutil.which("node")
     git = shutil.which("git")
     assert node is not None and git is not None
@@ -345,9 +348,16 @@ if "FINISH_MARKERS" in os.environ:
     markers = Path(os.environ["FINISH_MARKERS"])
     if sys.argv.pop(1) == "git":
         args = sys.argv[2:]
-        if any(arg in args for arg in ("diff", "ls-files", "worktree")):
+        if any(arg in args for arg in ("diff", "ls-files", "worktree", "check-ignore", "rev-parse", "config", "var")):
             with (markers / "git.log").open("a") as trace:
                 trace.write(writer_lock() + " " + " ".join(args) + "\\n")
+        if (late := os.environ.get("FINISH_LATE_FILE")) and "--others" in args and (markers / "resume-1").exists():
+            import subprocess
+            result = subprocess.run(sys.argv[1:], capture_output=True)
+            Path(late).write_text("arrived after Git's final observation\\n")
+            sys.stdout.buffer.write(result.stdout)
+            sys.stderr.buffer.write(result.stderr)
+            sys.exit(result.returncode)
         os.execv(sys.argv[1], sys.argv[1:])
 else:
     sys.argv.pop(1)
@@ -366,12 +376,13 @@ os.execv(sys.argv[1], sys.argv[1:])
     (probe_path / "git").chmod(0o755)
     results = []
 
-    def observe(name, cli, env, *, old=False, change=None):
+    def observe(name, cli, env, *, old=False, change=None, refusal=None,
+                exact=False, ignored_count=0, late_file=None, tool_checkout=unlazy):
         case = root / name
         repo, state, markers = (case / name for name in ("repo", "state", "markers"))
         for directory in (repo, state, markers):
             directory.mkdir(parents=True)
-        run_env = dict(env, OAH_STATE_DIR=str(state), OAH_UNLAZY_DIR=str(unlazy),
+        run_env = dict(env, OAH_STATE_DIR=str(state), OAH_UNLAZY_DIR=str(tool_checkout),
                        PATH=f"{probe_path}{os.pathsep}{offline['PATH']}",
                        OAH_NODE=json.dumps([sys.executable, str(driver), "node", node]),
                        OPEN_AGENT_HARNESS_PYTHON=str(root / "unavailable" / "python3"))
@@ -381,10 +392,17 @@ os.execv(sys.argv[1], sys.argv[1:])
 
         run(["git", "init", "-qb", "main"])
         put(repo, ".oah/config.toml", "[updates]\nafter_finish = false\n[gates]\ncommit_ledgers = true\n")
+        if evidence_scope:
+            put(repo, ".gitignore", "/build/\n.DS_Store\n")
+            put(repo, "src/preexisting.txt", "present at start\n")
         put(repo, "src/main.txt", "before\n")
         put(repo, LEDGER, PENDING.replace("[ ]", "[x]").replace("pending", "operator verified"))
-        run(["git", "add", "."])
+        run(["git", "add", ".oah", "src/main.txt", LEDGER, *([".gitignore"] if evidence_scope else [])])
         run(["git", "commit", "-qm", "fixture"])
+        if evidence_scope:
+            put(repo, "build/cache.bin", "before\n")
+            for index in range(ignored_count):
+                (repo / "build" / str(index)).touch()
         for task, holder, scope in [("task", "codex", "src"), ("sibling", "claude", "docs")]:
             run([*cli, "start", "--task", task, "--agent", holder, "--scope", scope,
                  *(["--gates", LEDGER] if task == "task" else [])])
@@ -401,7 +419,10 @@ os.execv(sys.argv[1], sys.argv[1:])
             return marker.read_text()
 
         argv = [*cli, "finish", *ARGS]
-        with subprocess.Popen(argv, cwd=repo, env=dict(run_env, FINISH_MARKERS=str(markers)),
+        finish_env = dict(run_env, FINISH_MARKERS=str(markers))
+        if late_file:
+            finish_env["FINISH_LATE_FILE"] = late_file
+        with subprocess.Popen(argv, cwd=repo, env=finish_env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as finish:
             try:
                 phases = [gate_start(finish, 1)]
@@ -414,7 +435,7 @@ os.execv(sys.argv[1], sys.argv[1:])
                     change(repo, state, run)
                 renew = None
                 elapsed = None
-                if change is None:
+                if change is None and not evidence_scope:
                     start = time.monotonic()
                     renew = capture([*cli, "renew", "--task", "sibling", "--agent", "claude"], cwd=repo, env=run_env)
                     elapsed = time.monotonic() - start
@@ -436,10 +457,14 @@ os.execv(sys.argv[1], sys.argv[1:])
                     finish.kill()
 
         assert len(list(markers.glob("start-*"))) == len(phases), (name, phases)
+        if late_file:
+            assert (repo / late_file).is_file(), (name, late_file)
         after = snapshot(state)
-        if change is not None:
-            assert finish.returncode == 1 and "OAH_LEASE_CHANGED" in stderr, (name, stdout, stderr)
-            assert after == during, (name, after, during)
+        if refusal:
+            assert finish.returncode == 1 and refusal in stderr, (name, stdout, stderr)
+            expected_state = before if cli == python else during
+            assert after == expected_state, (name, [path for path in after.keys() | expected_state.keys()
+                                                     if after.get(path) != expected_state.get(path)])
             event = None
         else:
             assert finish.returncode == 0 and "changed=1 gates=met" in stdout, (name, stdout, stderr)
@@ -451,27 +476,64 @@ os.execv(sys.argv[1], sys.argv[1:])
             assert event.pop("lease_id") == task["id"], event
             assert event["gates"] == dict(outcome="met", verified=True, handoff=[], ledgers=1), event
         traces = (markers / "git.log").read_text().splitlines()
-        assert traces and any(line.startswith("locked ") for line in traces) == old, (name, traces)
-        results.append(dict(name=name, native_only=True, phases=phases, renew=renew, renew_seconds=elapsed, git=traces,
+        locked = [line for line in traces if line.startswith("locked ")]
+        assert traces and any(any(f" {arg} " in line for arg in ("diff", "ls-files", "worktree", "check-ignore"))
+                              for line in locked) == old, (name, traces)
+        if cli != python and not old:
+            assert not locked, (name, locked)
+        results.append(dict(name=name, native_only=not exact, phases=phases, renew=renew, renew_seconds=elapsed, git=traces,
                             code=finish.returncode, stdout=stdout, stderr=stderr, event=event))
         print(name, phases, renew, elapsed, flush=True)
         return stdout, stderr, event
+
+    if evidence_scope:
+        def ignored_churn(repo, *_):
+            put(repo, "build/cache.bin", "rewritten\n")
+            put(repo, "build/created.bin", "created\n")
+            put(repo, ".DS_Store", "created at worktree root\n")
+
+        for case, count, change in [("large-ignored", 70_000, None), ("busy-ignored", 0, ignored_churn)]:
+            released = observe(f"released-{case}", python, reference, ignored_count=count, change=change)
+            reference_case = results.pop()
+            corrected = observe(f"native-{case}", [native], offline, exact=True, ignored_count=count, change=change)
+            assert released == corrected, (case, released, corrected)
+            results[-1]["reference"] = reference_case
+
+        def tracked_churn(repo, *_):
+            put(repo, "src/main.txt", "later\n")
+
+        observe("released-tracked-churn", python, reference, change=tracked_churn, refusal="OAH_GATES_STALE")
+        reference_case = results.pop()
+        observe("native-tracked-churn", [native], offline, change=tracked_churn, refusal="OAH_LEASE_CHANGED")
+        results[-1]["reference"] = reference_case
+        observe("native-untracked-removal", [native], offline, refusal="OAH_LEASE_CHANGED",
+                change=lambda repo, *_: (repo / "src/preexisting.txt").unlink())
+        observe("native-ignore-rule-churn", [native], offline, refusal="OAH_LEASE_CHANGED",
+                change=lambda repo, *_: put(repo, "src/.gitignore", "preexisting.txt\n"))
+        observe("native-arrival-after-final-inventory", [native], offline, refusal="OAH_LEASE_CHANGED",
+                change=lambda repo, *_: (repo / "src/new/deep").mkdir(parents=True),
+                late_file="src/new/deep/file.txt")
+        tool = root / "isolated-unlazy"
+        checked([git, "-c", "protocol.file.allow=always", "clone", "-q", "--shared", unlazy, tool], cwd=root, env=offline)
+        observe("native-tool-head-drift", [native], offline, refusal="OAH_LEASE_CHANGED", tool_checkout=tool,
+                change=lambda *_: put(tool, ".git/HEAD", "0" * 40 + "\n"))
+        return results
 
     if old_native is not None:
         observe("old-finish-holds-lock", [old_native], offline, old=True)
     released = observe("released-finish-allows-renew", python, reference)
     corrected = observe("native-finish-allows-renew", [native], offline)
     assert released == corrected, (released, corrected)
-    observe("worktree-drift", [native], offline, change=lambda repo, *_: put(repo, "outside.txt", "late\n"))
-    observe("index-drift", [native], offline, change=lambda _, __, run:
+    observe("worktree-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda repo, *_: put(repo, "outside.txt", "late\n"))
+    observe("index-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda _, __, run:
         run(["git", "update-index", "--assume-unchanged", "src/main.txt"]))
-    observe("ledger-drift", [native], offline, change=lambda repo, *_:
+    observe("ledger-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda repo, *_:
         put(repo, LEDGER, (repo / LEDGER).read_text() + "\n# Late edit\n"))
-    observe("binding-drift", [native], offline, change=lambda _, state, __:
+    observe("binding-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda _, state, __:
         put(state, "gates/task/bindings.json", (state / "gates/task/bindings.json").read_text() + "\n"))
-    observe("wiki-drift", [native], offline, change=lambda _, state, __:
+    observe("wiki-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda _, state, __:
         put(state, "wiki/maintenance.jsonl", "late\n"))
-    observe("transport-drift", [native], offline, change=lambda _, state, __:
+    observe("transport-drift", [native], offline, refusal="OAH_LEASE_CHANGED", change=lambda _, state, __:
         put(state, "events.jsonl", (state / "events.jsonl").read_text() +
             json_line(dict(event="design_transport_observation", task="sibling"))))
     return results
@@ -483,6 +545,7 @@ def main():
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--unlazy", type=Path, help="local checkout of the released pin for verified gate fixtures")
     parser.add_argument("--old-native", type=Path, help="optional regression binary that ran status under the lock")
+    parser.add_argument("--evidence-scope", action="store_true", help="run the POSIX Git input and ignored churn fixtures")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
@@ -497,7 +560,7 @@ def main():
         if unlazy:
             assert checked(["git", "-C", unlazy, "rev-parse", "HEAD"]).strip() == "16671491f6679ad9378f52604d3bc2415b4120c7"
         old_native = args.old_native.resolve(strict=True) if args.old_native else None
-        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy, old_native)
+        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy, old_native, args.evidence_scope)
     if args.output:
         args.output.write_bytes(json_line(dict(release=RELEASE, source_tree=SOURCE_TREE, cases=results)).encode())
     exact = sum(not result["native_only"] for result in results)

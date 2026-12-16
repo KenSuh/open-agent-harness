@@ -294,13 +294,17 @@ pub(crate) fn finish_evidence_roots(env: &Env, root: &Path) -> Result<Vec<PathBu
     let settings = LintConfig::load(root)?;
     let root = resolve_with_missing(root).map_err(|error| WikiError::storage(root, error))?;
     let (dir, _) = resolve_dir(&root, &settings.dir)?;
+    let requested = root.join(&settings.dir);
     if !dir.is_dir() {
-        return Ok(vec![dir]);
+        return Ok(vec![requested]);
     }
-    Ok(settings
-        .link_roots(&root, env)
-        .chain([dir.clone()])
-        .collect())
+    Ok(settings.link_roots(&root, env).chain([requested]).collect())
+}
+
+pub(crate) fn finish_evidence_state_paths(state: &Path) -> impl Iterator<Item = PathBuf> {
+    [LOCK, JOURNAL, BASELINE, maintain::RECORDS]
+        .map(|name| state.join("wiki").join(name))
+        .into_iter()
 }
 
 pub(crate) fn relative_configured_dir(root: &Path, requested: &str) -> Result<String, WikiError> {
