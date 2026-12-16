@@ -26,13 +26,14 @@
 use super::gate::{GateDecision, GatePolicy, gate};
 use super::identity::{SourceSpec, identity};
 use super::json::{record_bytes, sha256_hex};
-use super::record::{ReviewRequest, ReviewedSkillV1, digest_record_fields, review};
+use super::license::python_repr;
+use super::record::{ReviewRequest, ReviewedSkillV1, digest_record_fields, review, truthy};
 use super::snapshot::{BLOB_LIMIT, Collector, Observation, Snapshot, is_sha256_hex};
 use super::{FailReason, ReviewError};
 use crate::config::AgentId;
 use crate::error::{Coded, codes};
 use crate::fsx::{RegularOpenError, open_regular};
-use oah_core::fsx::{FileLock, FsxError, FsxErrorKind, LockOptions, publish_new};
+use oah_core::fsx::{FileLock, FsxError, FsxErrorKind, LockOptions, publish_new, write_atomic};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -241,6 +242,32 @@ impl Store {
         }
     }
 
+    pub fn reviews_of(&self, locator: &str) -> Result<Vec<ReviewedSkillV1>, StoreError> {
+        if self.discovery_root.is_none() {
+            return Ok(Vec::new());
+        }
+        self.indexed_reviews(&self.review_index()?, locator)
+    }
+
+    fn indexed_reviews(
+        &self,
+        index: &ReviewIndex,
+        locator: &str,
+    ) -> Result<Vec<ReviewedSkillV1>, StoreError> {
+        index
+            .by_locator
+            .get(locator)
+            .into_iter()
+            .flatten()
+            .map(|id| self.review(id))
+            .filter_map(|result| match result {
+                Ok(Some(record)) => Some(Ok(record)),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
     pub(crate) fn clone_review(&self, id: &str) -> Result<Option<ReviewedSkillV1>, StoreError> {
         let Some(hex) = store_id_hex(id) else {
             return Ok(None);
@@ -324,7 +351,9 @@ impl Store {
         self.check_discovery_dir(&self.reviews)?;
         self.check_discovery_dir(&self.blobs)?;
         create_dir(&self.reviews)?;
-        create_dir(&self.blobs)?;
+        if self.discovery_root.is_none() {
+            create_dir(&self.blobs)?;
+        }
         FileLock::acquire(&self.reviews, LockOptions::default()).map_err(StoreError::File)
     }
 
@@ -373,10 +402,73 @@ impl Store {
         if record.content_id() != record.id {
             return Err(corrupt(&path, "the record does not match its id"));
         }
-        let bytes = record_bytes(&record.to_json());
+        let encoded = record.to_json();
+        if self.discovery_root.is_some()
+            && let Some(bytes) = self.read_discovery_file(&path, RECORD_LIMIT)?
+        {
+            let existing = std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|text| !has_duplicate_json_keys(text))
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if existing.as_ref() != Some(&encoded) {
+                return Err(corrupt(
+                    &path,
+                    "already holds a different record under the same name",
+                ));
+            }
+            return self.put_snapshot(snapshot);
+        }
+        let bytes = record_bytes(&encoded);
         let review = PendingWrite::new(path, bytes.as_bytes(), RECORD_LIMIT)?;
         self.put_snapshot(snapshot)?;
         self.publish(review)
+    }
+
+    fn review_index(&self) -> Result<ReviewIndex, StoreError> {
+        let path = self.reviews.join("index.json");
+        match self.read_discovery_file(&path, RECORD_LIMIT)? {
+            Some(bytes) => parse_review_index(&bytes, &path),
+            None => Ok(ReviewIndex::default()),
+        }
+    }
+
+    fn index_review(
+        &self,
+        mut index: ReviewIndex,
+        record: &ReviewedSkillV1,
+    ) -> Result<(), StoreError> {
+        let path = self.reviews.join("index.json");
+        let seed = &record.candidate.seed;
+        let name = record
+            .frontmatter
+            .name
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if truthy(seed) {
+                    seed.as_str()
+                        .map_or_else(|| python_repr(Some(seed)), str::to_owned)
+                } else {
+                    "-".to_owned()
+                }
+            });
+        let locator = if record.source.locator.is_empty() {
+            "-".to_owned()
+        } else {
+            record.source.locator.clone()
+        };
+        for (entries, key) in [(&mut index.by_name, name), (&mut index.by_locator, locator)] {
+            let ids = entries.entry(key).or_default();
+            if !ids.contains(&record.id) {
+                ids.push(record.id.clone());
+            }
+        }
+        self.check_discovery_dir(&self.reviews)?;
+        let encoded = serde_json::to_value(&index)
+            .map_err(|_| corrupt(&path, "cannot encode review index"))?;
+        write_atomic(&path, record_bytes(&encoded).as_bytes()).map_err(StoreError::File)?;
+        Ok(())
     }
 
     fn publish(&self, pending: PendingWrite<'_>) -> Result<(), StoreError> {
@@ -412,6 +504,127 @@ impl Store {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewIndex {
+    version: u8,
+    by_name: BTreeMap<String, Vec<String>>,
+    by_locator: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for ReviewIndex {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            by_name: BTreeMap::new(),
+            by_locator: BTreeMap::new(),
+        }
+    }
+}
+
+fn parse_review_index(bytes: &[u8], path: &Path) -> Result<ReviewIndex, StoreError> {
+    let invalid = || corrupt(path, "is not a version 1 review index");
+    if bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+        return Err(invalid());
+    }
+    let mut depth: i32 = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+        } else if *byte == b'"' {
+            in_string = true;
+        } else if *byte == b'{' || *byte == b'[' {
+            depth += 1;
+            if depth > 32 {
+                return Err(invalid());
+            }
+        } else if *byte == b'}' || *byte == b']' {
+            depth -= 1;
+        }
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    if has_duplicate_json_keys(text) {
+        return Err(invalid());
+    }
+    let raw: Value = serde_json::from_str(text).map_err(|_| invalid())?;
+    parse_review_index_value(raw, path)
+}
+
+fn parse_review_index_value(raw: Value, path: &Path) -> Result<ReviewIndex, StoreError> {
+    let invalid = || corrupt(path, "is not a version 1 review index");
+    let mut parsed: ReviewIndex = serde_json::from_value(raw).map_err(|_| invalid())?;
+    if parsed.version != 1 {
+        return Err(invalid());
+    }
+    parsed.version = 1;
+    Ok(parsed)
+}
+
+fn has_duplicate_json_keys(text: &str) -> bool {
+    use serde::de::{MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct NoDuplicates;
+    impl<'de> Visitor<'de> for NoDuplicates {
+        type Value = ();
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("JSON without duplicate keys")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+            let mut keys = std::collections::BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                map.next_value_seed(UniqueSeed)?;
+            }
+            Ok(())
+        }
+        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+            while seq.next_element_seed(UniqueSeed)?.is_some() {}
+            Ok(())
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+            Ok(())
+        }
+    }
+    struct UniqueSeed;
+    impl<'de> serde::de::DeserializeSeed<'de> for UniqueSeed {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_any(NoDuplicates)
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    serde::de::DeserializeSeed::deserialize(UniqueSeed, &mut deserializer).is_err()
 }
 
 fn real_directory(metadata: &std::fs::Metadata) -> bool {
@@ -663,13 +876,22 @@ pub fn commit(
     } = prepared;
     let lock = store.lock()?;
     let stored = (|| -> Result<(ReviewedSkillV1, bool), Failure> {
-        let stored = store.reviews()?;
+        let index = store
+            .discovery_root
+            .as_ref()
+            .map(|_| store.review_index())
+            .transpose()?;
+        let stored_for_identity = store.reviews()?;
         refuse_collision(
-            &stored,
+            &stored_for_identity,
             &record.source.source_id,
             &record.source.spec_digest,
         )?;
-        let existing = stored
+        let candidates = match &index {
+            Some(index) => store.indexed_reviews(index, &record.source.locator)?,
+            None => stored_for_identity,
+        };
+        let existing = candidates
             .into_iter()
             .find(|stored| same_review(stored, &record));
         match existing {
@@ -679,6 +901,9 @@ pub fn commit(
             }
             None => {
                 store.put_new_review(&record, &snapshot)?;
+                if let Some(index) = index {
+                    store.index_review(index, &record)?;
+                }
                 Ok((record, false))
             }
         }
@@ -711,13 +936,16 @@ pub fn review_and_store(
 #[cfg(test)]
 mod tests {
     use super::{
-        BLOB_LIMIT, MANIFEST_LIMIT, ReviewedSkillV1, Snapshot, Store, StoreError, read_file,
-        record_bytes, sha256_hex,
+        BLOB_LIMIT, Failure, MANIFEST_LIMIT, Prepared, ReviewedSkillV1, Snapshot, Store,
+        StoreError, commit, read_file, record_bytes, sha256_hex,
     };
     use crate::error::{Coded, codes};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Barrier};
+    use std::time::SystemTime;
 
     fn review_fixture() -> ReviewedSkillV1 {
         let fixture: Value = serde_json::from_str(include_str!(
@@ -773,6 +1001,187 @@ mod tests {
         write_review_fixture(&store, &record.id, &fixture);
 
         assert_eq!(store.review(&record.id).unwrap(), Some(record));
+    }
+
+    fn prepared(mut record: ReviewedSkillV1, manifest: Value, blob: Vec<u8>) -> Prepared {
+        let id = format!("sha256:{}", sha256_hex(record_bytes(&manifest).as_bytes()));
+        record.source.snapshot = id.clone();
+        record.id = record.content_id();
+        Prepared {
+            record,
+            snapshot: Snapshot {
+                id,
+                manifest,
+                blobs: BTreeMap::from([(sha256_hex(&blob), blob)]),
+            },
+            allow: vec!["MIT".to_owned()],
+        }
+    }
+
+    #[test]
+    fn project_discovery_commit_validates_before_writing_and_serializes_index_updates() {
+        let state = tempfile::tempdir().expect("state");
+        let store = Store::project_discovery(state.path());
+        let first = prepared(review_fixture(), json!({}), b"fixture".to_vec());
+        let index_path = store.reviews.join("index.json");
+        fs::create_dir_all(&store.reviews).unwrap();
+        fs::write(&index_path, b"{").expect("malformed index");
+        let before = tree(state.path());
+        assert!(matches!(
+            commit(&store, first.clone(), &[]),
+            Err(Failure::Store(StoreError::Corrupt { path, .. })) if path == index_path
+        ));
+        assert_eq!(tree(state.path()), before);
+        fs::remove_file(index_path).unwrap();
+        let mut second = first.clone();
+        second.record.candidate.seed = json!("another candidate");
+        second.record.id = second.record.content_id();
+        let mut repeat = first.clone();
+        repeat.record.checked_at = "2026-01-02T03:04:05+00:00".to_owned();
+        repeat.record.id = repeat.record.content_id();
+        assert_ne!(repeat.record.id, first.record.id);
+        let ready = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = [first.clone(), second, repeat]
+            .into_iter()
+            .map(|prepared| {
+                let store = store.clone();
+                let ready = ready.clone();
+                std::thread::spawn(move || {
+                    ready.wait();
+                    commit(&store, prepared, &[]).expect("commit")
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_ne!(outcomes[0].unchanged, outcomes[2].unchanged);
+        assert_eq!(outcomes[0].record.id, outcomes[2].record.id);
+        assert!(!outcomes[1].unchanged);
+        let indexed = store.reviews_of(&first.record.source.locator).unwrap();
+        assert_eq!(indexed.len(), 2);
+        assert!(indexed.contains(&outcomes[0].record));
+        assert!(indexed.contains(&outcomes[1].record));
+        assert_eq!(store.reviews().unwrap().len(), 2);
+    }
+
+    fn tree(root: &Path) -> BTreeMap<PathBuf, Option<(Vec<u8>, SystemTime)>> {
+        let mut entries = BTreeMap::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let data = if entry.file_type().unwrap().is_dir() {
+                    folders.push(path.clone());
+                    None
+                } else {
+                    Some((
+                        fs::read(&path).unwrap(),
+                        entry.metadata().unwrap().modified().unwrap(),
+                    ))
+                };
+                entries.insert(path.strip_prefix(root).unwrap().to_path_buf(), data);
+            }
+        }
+        entries
+    }
+
+    #[test]
+    #[ignore = "requires the local v1.7.14 Git object and CPython 3.12+"]
+    fn project_discovery_commit_matches_pinned_python() {
+        let root = tempfile::tempdir().unwrap();
+        let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let python = std::env::var_os("OAH_REVIEW_INDEX_ORACLE_PYTHON")
+            .expect("set the local oracle Python executable");
+        let output = std::process::Command::new(python)
+            .args(["-I", "-B"])
+            .arg(core.join("src/review/store/index_oracle.py"))
+            .arg(core.join("../.."))
+            .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cases: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let state = root.path().join("rust").join(name);
+            let store = Store::project_discovery(&state);
+            let before = tree(&state);
+            if !case["incoming"].is_null() {
+                let record: ReviewedSkillV1 =
+                    serde_json::from_value(case["incoming"].clone()).unwrap();
+                let incoming = prepared(
+                    record.clone(),
+                    case["manifest"].clone(),
+                    case["blob"].as_str().unwrap().as_bytes().to_vec(),
+                );
+                assert_eq!(incoming.record.id, record.id, "{name}");
+                match commit(&store, incoming, &[]) {
+                    Ok(outcome) => {
+                        let word = if outcome.unchanged {
+                            "unchanged"
+                        } else {
+                            "stored"
+                        };
+                        assert_eq!(case["word"], word, "{name}");
+                        assert_eq!(outcome.record.to_json(), case["record"], "{name}");
+                    }
+                    Err(Failure::Store(StoreError::Corrupt { path, .. })) => {
+                        assert_eq!(case["word"], "refused", "{name}");
+                        assert_eq!(path, store.reviews.join("index.json"), "{name}");
+                    }
+                    Err(error) => panic!("{name}: {error:?}"),
+                }
+            }
+            for (locator, expected) in [
+                (case["locator"].as_str().unwrap(), &case["lookup"]),
+                ("offline", &case["offline"]),
+            ] {
+                match store.reviews_of(locator) {
+                    Ok(records) => assert_eq!(
+                        &json!(
+                            records
+                                .into_iter()
+                                .map(|record| record.id)
+                                .collect::<Vec<_>>()
+                        ),
+                        expected,
+                        "{name}: {locator}"
+                    ),
+                    Err(StoreError::Corrupt { .. }) => assert_eq!(expected, "refused", "{name}"),
+                    Err(error) => panic!("{name}: {error}"),
+                }
+            }
+            let after = tree(&state);
+            if matches!(case["word"].as_str(), Some("refused" | "unchanged")) {
+                assert_eq!(after, before, "{name}");
+            }
+            for (path, data) in &before {
+                if path != Path::new("skills/reviews/index.json") || case["word"] != "stored" {
+                    assert_eq!(after.get(path), Some(data), "{name}: {}", path.display());
+                }
+            }
+            let review_bytes = |folder: &Path| -> BTreeMap<_, _> {
+                tree(folder)
+                    .into_iter()
+                    .map(|(path, value)| (path, value.map(|(bytes, _)| bytes)))
+                    .collect()
+            };
+            let reference = root.path().join("python").join(name).join("skills/reviews");
+            assert_eq!(
+                review_bytes(&store.reviews),
+                review_bytes(&reference),
+                "{name}"
+            );
+        }
     }
 
     #[test]
