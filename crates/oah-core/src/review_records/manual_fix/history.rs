@@ -8,18 +8,18 @@ use crate::review_records::{Capture, Entry, Kind, round_log};
 
 #[derive(Default)]
 pub(super) struct Attempt<'a> {
-    start: Option<&'a Entry>,
-    outcome: Option<&'a Entry>,
-    head: Option<&'a Entry>,
+    pub(super) start: Option<&'a Entry>,
+    pub(super) outcome: Option<&'a Entry>,
+    pub(super) head: Option<&'a Entry>,
 }
 
 impl Attempt<'_> {
-    fn applied(&self) -> bool {
+    pub(super) fn applied(&self) -> bool {
         self.outcome
             .is_some_and(|item| item.record["outcome"] == "applied")
     }
 
-    fn after(&self) -> Option<&str> {
+    pub(super) fn after(&self) -> Option<&str> {
         self.outcome
             .and_then(|item| item.record["after_head"].as_str())
             .or_else(|| {
@@ -35,6 +35,23 @@ impl Attempt<'_> {
 }
 
 pub(super) fn attempts<'a>(
+    h: &'a Capture,
+    redact: &Redactor<impl Fn(&str) -> String>,
+) -> Result<Vec<Attempt<'a>>, Error> {
+    let attempts = collect(h, redact)?;
+    if attempts.iter().any(|a| a.outcome.is_none()) {
+        return Err(Error("OAH_FIX_ATTEMPT_UNFINISHED"));
+    }
+    if attempts.iter().any(|a| a.applied() && a.after().is_none()) {
+        return Err(Error("OAH_FIX_BIND_REQUIRED"));
+    }
+    if h.record_problem_count != 0 {
+        return Err(Error("OAH_FIX_HISTORY_INVALID"));
+    }
+    Ok(attempts)
+}
+
+pub(super) fn collect<'a>(
     h: &'a Capture,
     redact: &Redactor<impl Fn(&str) -> String>,
 ) -> Result<Vec<Attempt<'a>>, Error> {
@@ -83,15 +100,6 @@ pub(super) fn attempts<'a>(
             .any(|problem| redact.credential(problem))
     {
         return Err(Error("OAH_FIX_SENSITIVE_INPUT"));
-    }
-    if attempts.iter().any(|a| a.outcome.is_none()) {
-        return Err(Error("OAH_FIX_ATTEMPT_UNFINISHED"));
-    }
-    if attempts.iter().any(|a| a.applied() && a.after().is_none()) {
-        return Err(Error("OAH_FIX_BIND_REQUIRED"));
-    }
-    if h.record_problem_count != 0 {
-        return Err(Error("OAH_FIX_HISTORY_INVALID"));
     }
     Ok(attempts)
 }

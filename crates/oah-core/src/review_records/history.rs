@@ -3,6 +3,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+pub(super) const UNFINISHED: &str =
+    "attempt is unfinished or its head binding was recorded before its outcome";
+pub(super) const UNBOUND: &str = "applied changes have no bound commit";
+
 #[derive(Serialize)]
 struct Item<'a> {
     digest: &'a str,
@@ -139,7 +143,7 @@ fn attempt<'a>(
         .get(1)
         .filter(|(_, entry)| entry.kind == Kind::AttemptOutcome)
     else {
-        return Err("attempt is unfinished or its head binding was recorded before its outcome");
+        return Err(UNFINISHED);
     };
     let mut after = end.record["after_head"].as_str();
     let applied = end.record["outcome"] == "applied";
@@ -151,7 +155,7 @@ fn attempt<'a>(
     }
     if applied {
         match after {
-            None => return Err("applied changes have no bound commit"),
+            None => return Err(UNBOUND),
             Some(after) if after == string(start, "before_head") => {
                 return Err("applied changes did not end at a new commit");
             }

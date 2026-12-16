@@ -3,13 +3,13 @@ use std::sync::{Mutex, MutexGuard};
 
 static PUBLICATION: Mutex<()> = Mutex::new(());
 
-pub(super) struct Hold {
+pub(in crate::review_records::manual_fix) struct Hold {
     _handlers: platform::Handlers,
     _exclusive: MutexGuard<'static, ()>,
 }
 
 impl Hold {
-    pub(super) fn install() -> io::Result<Self> {
+    pub(in crate::review_records::manual_fix) fn install() -> io::Result<Self> {
         let exclusive = PUBLICATION
             .lock()
             .map_err(|_| io::Error::other("another publication failed while holding signals"))?;

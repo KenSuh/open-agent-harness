@@ -1,6 +1,8 @@
 mod git;
 mod history;
 mod publication;
+#[cfg(target_os = "macos")]
+mod recovery;
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -24,6 +26,23 @@ use crate::{Coded, privacy, toolupdate};
 
 const RECORDED: &str = "OAH_FIX_RECORDED: the manual correction is recorded and bound; run oah review --task <task> for the next round.";
 const NEXT: &str = "oah review --task <task>";
+
+pub enum Recovery<'a> {
+    Bind { engine: Option<&'a str> },
+    Abort,
+}
+
+pub fn recover(env: &Env, task: &str, mode: Recovery<'_>) -> Option<Result<Report, Error>> {
+    #[cfg(target_os = "macos")]
+    {
+        recovery::run(env, task, mode)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (env, task, mode);
+        None
+    }
+}
 
 #[derive(Debug)]
 pub struct Error(&'static str);
@@ -106,6 +125,15 @@ impl fmt::Display for Error {
             "OAH_FIX_NOTHING_TO_FIX" => {
                 "no findings remain to correct; run oah review --task <task> for the next round."
             }
+            "OAH_FIX_NOTHING_TO_BIND" => {
+                "no applied attempt awaits binding; run oah fix or record a manual correction."
+            }
+            "OAH_FIX_MANIFEST_INVALID" => {
+                "the correction manifest is invalid; restore its original run metadata, then rerun oah fix --bind --task <task>."
+            }
+            "OAH_FIX_NOTHING_TO_ABORT" => {
+                "no unfinished attempt remains; inspect the records and run oah fix --bind --task <task> if a committed correction awaits binding."
+            }
             "OAH_FIX_NOT_REQUESTED" => {
                 "the review has converged or needs a decision; inspect it and use oah review --decision before requesting another correction."
             }
@@ -175,14 +203,14 @@ impl fmt::Display for Error {
 pub struct Report {
     code: &'static str,
     exit_code: u8,
-    pub message: &'static str,
+    pub message: String,
     pub lines: Vec<String>,
     warnings: Vec<String>,
     attempt_id: String,
     outcome: &'static str,
     records: Vec<publication::Published>,
     commands: Vec<String>,
-    next_command: &'static str,
+    next_command: Option<&'static str>,
     run_dir: Option<String>,
     run_id: Option<String>,
 }
@@ -368,14 +396,21 @@ impl BindingSource<'_> {
     }
 }
 
-pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<Report, Error> {
-    if !matches!(engine, "human" | "claude") {
-        return Err(Error("OAH_USAGE"));
-    }
+struct Task {
+    state: PathBuf,
+    folder: PathBuf,
+    root: PathBuf,
+    lease: Target,
+}
+
+fn locate(
+    env: &Env,
+    task: &str,
+    redactor: &Redactor<impl Fn(&str) -> String>,
+) -> Result<PathBuf, Error> {
     if env.var("OAH_WORKER") == Some(OsStr::new("1")) {
         return Err(Error("OAH_FIX_WORKER_REFUSED"));
     }
-    let redactor = Redactor(toolupdate::credential_redactor(env));
     let state = paths::git_run_state(env)
         .map_err(|e| {
             Error(if e.code() == "OAH_GIT_MISSING" {
@@ -398,43 +433,96 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
     if !intent::valid_id(task) || redactor.credential(task) {
         return Err(Error("OAH_TASK_INVALID"));
     }
-    let state = paths::canonical_folder(&state).map_err(|_| Error("OAH_STATE_IO"))?;
-    let reviews = state.join("reviews");
-    let folder = reviews.join(task);
-    directory(&reviews).map_err(read_error)?;
-    directory(&folder).map_err(read_error)?;
-    check_pending(&state).map_err(|e| Error(e.code()))?;
-    let lease = target(&state, task)?.ok_or(Error("OAH_INTENT_NOT_CURRENT"))?;
-    if lease.design_invalid {
-        return Err(Error("OAH_DESIGN_RECORD_INVALID"));
-    }
-    if redactor.sensitive(&lease.core["scope"]) {
-        return Err(Error("OAH_FIX_SENSITIVE_SCOPE"));
-    }
-    if redactor.sensitive(&lease.core)
-        || lease.design.as_ref().is_some_and(|raw| {
-            serde_json::from_str(raw).map_or(true, |value| redactor.sensitive(&value))
+    paths::canonical_folder(&state).map_err(|_| Error("OAH_STATE_IO"))
+}
+
+impl Task {
+    fn load(
+        state: PathBuf,
+        task: &str,
+        redactor: &Redactor<impl Fn(&str) -> String>,
+    ) -> Result<Self, Error> {
+        let reviews = state.join("reviews");
+        let folder = reviews.join(task);
+        directory(&reviews).map_err(read_error)?;
+        directory(&folder).map_err(read_error)?;
+        check_pending(&state).map_err(|e| Error(e.code()))?;
+        let lease = target(&state, task)?.ok_or(Error("OAH_INTENT_NOT_CURRENT"))?;
+        if lease.design_invalid {
+            return Err(Error("OAH_DESIGN_RECORD_INVALID"));
+        }
+        if redactor.sensitive(&lease.core["scope"]) {
+            return Err(Error("OAH_FIX_SENSITIVE_SCOPE"));
+        }
+        if redactor.sensitive(&lease.core)
+            || lease.design.as_ref().is_some_and(|raw| {
+                serde_json::from_str(raw).map_or(true, |value| redactor.sensitive(&value))
+            })
+        {
+            return Err(Error("OAH_FIX_SENSITIVE_METADATA"));
+        }
+        let id = string(&lease.core["id"]);
+        if id.len() != 16
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(Error("OAH_STATE_CORRUPT"));
+        }
+        let root = PathBuf::from(string(&lease.core["worktree"]));
+        if !root.is_absolute() || !root.is_dir() {
+            return Err(Error("OAH_WORKTREE_UNRESOLVED"));
+        }
+        let root = paths::canonical_folder(&root).map_err(|_| Error("OAH_WORKTREE_UNRESOLVED"))?;
+        Ok(Self {
+            state,
+            folder,
+            root,
+            lease,
         })
-    {
-        return Err(Error("OAH_FIX_SENSITIVE_METADATA"));
     }
-    let id = string(&lease.core["id"]);
-    if id.len() != 16
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    {
-        return Err(Error("OAH_STATE_CORRUPT"));
+
+    fn publication_lock(&self) -> Result<StateLock, Error> {
+        let lock = existing_lock(&self.state, ".lock", false)?;
+        guard_path(&self.state.join("transaction.json"))?;
+        check_pending(&self.state).map_err(|e| Error(e.code()))?;
+        Ok(lock)
     }
-    let root = PathBuf::from(string(&lease.core["worktree"]));
-    if !root.is_absolute() || !root.is_dir() {
-        return Err(Error("OAH_WORKTREE_UNRESOLVED"));
+
+    fn check_publication(
+        &self,
+        task: &str,
+        state_lock: &StateLock,
+        lock: &StateLock,
+    ) -> Result<(), Error> {
+        state_lock
+            .verify_named(&self.state, OsStr::new(".lock"))
+            .and_then(|()| lock.verify_named(&self.folder.join(".locks"), OsStr::new("task.lock")))
+            .map_err(|_| Error("OAH_FIX_STATE_CHANGED"))?;
+        check_pending(&self.state).map_err(|e| Error(e.code()))?;
+        if target(&self.state, task)?.as_ref() != Some(&self.lease) {
+            return Err(Error("OAH_LEASE_CHANGED"));
+        }
+        Ok(())
     }
-    let root = paths::canonical_folder(&root).map_err(|_| Error("OAH_WORKTREE_UNRESOLVED"))?;
+}
+
+pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<Report, Error> {
+    if !matches!(engine, "human" | "claude") {
+        return Err(Error("OAH_USAGE"));
+    }
+    let redactor = Redactor(toolupdate::credential_redactor(env));
+    let target = Task::load(locate(env, task, &redactor)?, task, &redactor)?;
+    let Task {
+        state,
+        folder,
+        root,
+        lease,
+    } = &target;
     let git_env = env.clone().with("GIT_NO_LAZY_FETCH", "1");
-    let git = git::Git::new(&git_env, &root)?;
-    let accepted = binding(&lease.core["intent"], &root)?;
-    let source = accepted.relative(&root)?;
+    let git = git::Git::new(&git_env, root)?;
+    let accepted = binding(&lease.core["intent"], root)?;
+    let source = accepted.relative(root)?;
     let bound = accepted.as_binding();
     let current = git
         .packet("HEAD", &source)
@@ -443,9 +531,9 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
         return Err(Error("OAH_INTENT_NOT_CURRENT"));
     }
 
-    let lock = task_lock(&folder)?;
+    let lock = task_lock(folder)?;
     guard_path(&folder.join(super::INDEX))?;
-    let history = capture(&state, task).map_err(read_error)?;
+    let history = capture(state, task).map_err(read_error)?;
     let attempts = history::attempts(&history, &redactor)?;
     guard_path(&folder.join(super::round_log::LOG))?;
     let receipt = history::source(&history, &redactor, findings)?;
@@ -496,45 +584,23 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
         &redactor,
     )?;
 
-    let state_lock = existing_lock(&state, ".lock", false)?;
-    guard_path(&state.join("transaction.json"))?;
-    if state.join("transaction.json").exists() {
-        return Err(Error("OAH_STATE_PENDING"));
-    }
-    if target(&state, task)?.as_ref() != Some(&lease) {
-        return Err(Error("OAH_LEASE_CHANGED"));
-    }
-    lock.verify_named(&folder.join(".locks"), OsStr::new("task.lock"))
-        .map_err(|_| Error("OAH_FIX_STATE_CHANGED"))?;
-    if !publication::unchanged(&state, task, &history, &[])?
+    let state_lock = target.publication_lock()?;
+    target.check_publication(task, &state_lock, &lock)?;
+    if !publication::unchanged(state, task, &history, &[])?
         || git.head()? != head
         || git.packet(&head, &source).as_ref() != Some(&current)
-        || binding(&lease.core["intent"], &root).is_err()
+        || binding(&lease.core["intent"], root).is_err()
         || !git.clean(&head)?
     {
         return Err(Error("OAH_FIX_STATE_CHANGED"));
     }
     let records = publication::publish(
-        &folder,
+        folder,
         outcome,
         history.index.as_deref().unwrap_or_default(),
         |owned| {
-            state_lock
-                .verify_named(&state, OsStr::new(".lock"))
-                .and_then(|()| lock.verify_named(&folder.join(".locks"), OsStr::new("task.lock")))
-                .map_err(|_| Error("OAH_FIX_STATE_CHANGED"))?;
-            check_pending(&state).map_err(|e| Error(e.code()))?;
-            let current = publication::unchanged(&state, task, &history, owned).and_then(|same| {
-                if same {
-                    git.head().map(|live| live == head)
-                } else {
-                    Ok(false)
-                }
-            });
-            if target(&state, task)?.as_ref() != Some(&lease) {
-                return Err(Error("OAH_LEASE_CHANGED"));
-            }
-            if !current? {
+            target.check_publication(task, &state_lock, &lock)?;
+            if !publication::unchanged(state, task, &history, owned)? || git.head()? != head {
                 return Err(Error("OAH_FIX_STATE_CHANGED"));
             }
             Ok(())
@@ -543,7 +609,7 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
     Ok(Report {
         code: "OAH_FIX_RECORDED",
         exit_code: 0,
-        message: RECORDED,
+        message: RECORDED.into(),
         lines: vec![format!(
             "OAH_FIX_RECORDED: {} commit(s), head {head}; run oah review next.",
             commits.len()
@@ -553,7 +619,7 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
         outcome: "applied",
         records,
         commands: Vec::new(),
-        next_command: NEXT,
+        next_command: Some(NEXT),
         run_dir: None,
         run_id: None,
     })

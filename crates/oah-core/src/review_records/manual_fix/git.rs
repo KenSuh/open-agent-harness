@@ -83,6 +83,23 @@ impl<'a> Git<'a> {
         checkout::clean(self, head)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn untracked_matches(&self, digests: &[serde_json::Value]) -> Result<bool, Error> {
+        use crate::fsx::Fingerprint;
+
+        if digests.is_empty() {
+            return Ok(false);
+        }
+        let paths = self.checked(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        Ok(paths
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty())
+            .any(|path| {
+                let digest = Fingerprint::of(path).to_hex();
+                digests.iter().any(|saved| saved == &digest)
+            }))
+    }
+
     pub(super) fn authored(
         &self,
         before: &str,

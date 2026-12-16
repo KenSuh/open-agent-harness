@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 mod interruption;
+#[cfg(target_os = "macos")]
+pub(super) use interruption::Hold;
 #[cfg(test)]
 mod tests;
 
@@ -99,7 +101,6 @@ pub(super) fn plan(
     let evidence = (redact.0)(&evidence);
     let bound = (redact.0)(&format!("bound to {head} by oah fix --manual: {authors}"));
     let now = timestamp();
-    let task_digest = digest(task.as_bytes());
     let fields = [
         (
             "start",
@@ -127,40 +128,73 @@ pub(super) fn plan(
     ];
     let entries = fields
         .into_iter()
-        .map(|(suffix, kind, mut fields)| {
-            if redact.sensitive(&fields)
-                || redact.credential(suffix)
-                || (suffix == "outcome" && redact.credential("applied"))
-            {
-                return Err(Error("OAH_FIX_SENSITIVE_INPUT"));
-            }
-            if suffix != "start" {
-                fields["evidence"] = json!(digest(string(&fields["evidence"]).as_bytes()));
-            }
-            fields["schema"] = json!(1);
-            fields["kind"] = json!(kind);
-            fields["task"] = json!(task_digest);
-            fields["attempt_id"] = json!(id);
-            shape::check_record(&fields, kind, id, task)
-                .map_err(|_| Error("OAH_FIX_HISTORY_INVALID"))?;
-            let mut bytes = serde_json::to_vec_pretty(&fields).expect("record JSON");
-            bytes.push(b'\n');
-            let name = format!("{id}-{suffix}.json");
-            let digest = digest(&bytes);
-            let mut line =
-                json!({"kind": kind, "name": name, "digest": digest, "recorded_at": timestamp()});
-            if kind == Kind::AttemptOutcome {
-                line["outcome"] = json!("applied");
-            }
-            Ok(Prepared {
-                name,
-                bytes,
-                line,
-                published: Published { kind, digest },
-            })
-        })
+        .map(|(suffix, kind, fields)| prepare(task, id, (suffix, kind, fields), redact))
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(Plan { entries })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn recovery(
+    task: &str,
+    id: &str,
+    kind: Kind,
+    fields: Value,
+    redact: &Redactor<impl Fn(&str) -> String>,
+) -> Result<Plan, Error> {
+    let suffix = match kind {
+        Kind::AttemptHead => "head",
+        Kind::AttemptOutcome => "outcome",
+        _ => return Err(Error("OAH_FIX_HISTORY_INVALID")),
+    };
+    let entry = prepare(task, id, (suffix, kind, fields), redact)?;
+    Ok(Plan {
+        entries: vec![entry],
+    })
+}
+
+fn prepare(
+    task: &str,
+    id: &str,
+    (suffix, kind, mut fields): (&str, Kind, Value),
+    redact: &Redactor<impl Fn(&str) -> String>,
+) -> Result<Prepared, Error> {
+    if redact.sensitive(&fields) || redact.credential(suffix) {
+        return Err(Error("OAH_FIX_SENSITIVE_INPUT"));
+    }
+    if kind != Kind::AttemptStart {
+        fields["evidence"] = json!(digest(string(&fields["evidence"]).as_bytes()));
+    }
+    fields["schema"] = json!(1);
+    fields["kind"] = json!(kind);
+    fields["task"] = json!(digest(task.as_bytes()));
+    fields["attempt_id"] = json!(id);
+    shape::check_record(&fields, kind, id, task).map_err(|_| Error("OAH_FIX_HISTORY_INVALID"))?;
+    let mut bytes = serde_json::to_vec_pretty(&fields).map_err(|_| Error("OAH_STATE_IO"))?;
+    bytes.push(b'\n');
+    let name = format!("{id}-{suffix}.json");
+    let digest = digest(&bytes);
+    let mut line =
+        json!({"kind": kind, "name": name, "digest": digest, "recorded_at": timestamp()});
+    if kind == Kind::AttemptOutcome {
+        line["outcome"] = fields["outcome"].clone();
+    }
+    Ok(Prepared {
+        name,
+        bytes,
+        line,
+        published: Published { kind, digest },
+    })
+}
+
+impl Plan {
+    pub(super) fn next_index(&self, previous: &[u8]) -> Vec<u8> {
+        let mut next = previous.to_vec();
+        for item in &self.entries {
+            next.extend_from_slice(spaced(&item.line).as_bytes());
+            next.push(b'\n');
+        }
+        next
+    }
 }
 
 pub(super) fn unchanged(
@@ -180,19 +214,25 @@ pub(super) fn publish(
     folder: &Path,
     plan: Plan,
     previous: &[u8],
+    recheck: impl FnMut(&[&str]) -> Result<(), Error>,
+) -> Result<Vec<Published>, Error> {
+    let held = interruption::Hold::install().map_err(|_| Error("OAH_STATE_IO"))?;
+    publish_held(&held, folder, plan, previous, recheck)
+}
+
+pub(super) fn publish_held(
+    _held: &interruption::Hold,
+    folder: &Path,
+    plan: Plan,
+    previous: &[u8],
     mut recheck: impl FnMut(&[&str]) -> Result<(), Error>,
 ) -> Result<Vec<Published>, Error> {
     let io_error = |_| Error("OAH_STATE_IO");
     let index = folder.join(INDEX);
     let original = ObservedFile::open(&index, previous).map_err(io_error)?;
-    let _held = interruption::Hold::install().map_err(io_error)?;
-    let mut next = previous.to_vec();
-    for item in &plan.entries {
-        next.extend_from_slice(spaced(&item.line).as_bytes());
-        next.push(b'\n');
-    }
-    let next =
-        CheckedStage::new(&index, &next, Some(&original)).map_err(|_| Error("OAH_STATE_IO"))?;
+    let next_bytes = plan.next_index(previous);
+    let next = CheckedStage::new(&index, &next_bytes, Some(&original))
+        .map_err(|_| Error("OAH_STATE_IO"))?;
     let names: Vec<_> = plan.entries.iter().map(|item| item.name.as_str()).collect();
     let receipts = plan
         .entries
