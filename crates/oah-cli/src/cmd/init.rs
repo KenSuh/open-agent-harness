@@ -7,6 +7,9 @@ use oah_core::{
 };
 
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
+const ROOT_COMMANDS: &str = "bridge, call, wait, worker-run, capabilities, check, ci, design, doctor, eval, fix, \
+    gates, graph, hook, hooks, impact, init, intent, land, start, renew, status, finish, release, log, models, \
+    packet, preflight, recommend, review, rules, skills, sources, update, wiki";
 const USAGE: &str = "usage: oah init [-h] [--lang {en,ko}] [--with-agents | --without-agents]
                 [--with-hooks | --without-hooks] [--with-unlazy |
                 --without-unlazy] [--with-graph | --without-graph]
@@ -214,8 +217,13 @@ fn looks_like_option(arg: &str) -> bool {
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     if args.iter().eq(["help", "init"]) {
-        help();
-        return Some(ExitCode::SUCCESS);
+        line(
+            &mut io::stderr().lock(),
+            &format!(
+                "{ROOT_USAGE}\noah: error: argument <command>: invalid choice: 'help' (choose from {ROOT_COMMANDS})"
+            ),
+        );
+        return Some(ExitCode::from(super::USAGE));
     }
     let args = if args.first().is_some_and(|arg| arg == "--") {
         &args[1..]

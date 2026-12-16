@@ -137,7 +137,9 @@ impl LintConfig {
         Self::parse(&path, data)
     }
 
-    pub(crate) fn section(config: &SourceConfig) -> Result<SourceTable, crate::config::ConfigError> {
+    pub(crate) fn section(
+        config: &SourceConfig,
+    ) -> Result<SourceTable, crate::config::ConfigError> {
         let mut defaults = SourceTable::new();
         for (name, value) in [
             ("dir", Value::from("docs/wiki")),

@@ -111,7 +111,7 @@ class NativeInitParity(unittest.TestCase):
 
     def test_help_and_dry_run_parser(self):
         for args in (
-            ("init", "--help"), ("init", "-h"), ("init", "--hel"), ("init", "-hh"),
+            ("help", "init"), ("init", "--help"), ("init", "-h"), ("init", "--hel"), ("init", "-hh"),
             (*DRY, "--lang"), (*DRY, "--lang=fr"), (*DRY, "--lang", "-1"),
             (*DRY, "--with-hooks", "--without-hooks"), (*DRY, "--without-hooks", "--with-hooks"),
             (*DRY, "--with-agents=no"), (*DRY, "--yes=x"), (*DRY, "--with"),
@@ -119,6 +119,13 @@ class NativeInitParity(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.compare(args, repository=False)
+
+    def test_unknown_model_and_engine_keys_preserve_the_config_diagnostic(self) -> None:
+        for config in (b"[models]\nbogus = 1\n", b'[engines.claude]\nenabled = "x"\n'):
+            with self.subTest(config=config):
+                status, _, stderr = self.compare(DRY, files={".oah/config.toml": config})
+                self.assertEqual(status, 69)
+                self.assertIn(b"OAH_CONFIG_UNKNOWN_KEY:", stderr)
 
     def test_default_preview_without_python_and_first_impact_map(self):
         status, stdout, stderr = self.compare(DRY, tools=("uv", "node", "claude", "codex", "brew"))
@@ -178,13 +185,18 @@ class NativeInitParity(unittest.TestCase):
         files = {".github/workflows/other.yml": b"", "ci.yml": b"# existing workflow\n"}
         self.assertEqual(self.compare(args, files=files, setup=alias)[0], 0)
 
-    def test_impact_map_state_and_capture_limit_are_visible(self):
-        def existing_map(area, root, env):
-            python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-            built = self.run_cli(self.oracle, ("impact", "build"), root, python_env)
-            self.assertEqual(built[0], 0, built)
+    def build_impact_map(self, root: Path, env: dict[str, str]) -> Path:
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        built = self.run_cli(self.oracle, ("impact", "build"), root, python_env)
+        self.assertEqual(built[0], 0, built)
+        (saved,) = (root / ".git/oah/impact/maps").glob("*.json")
+        return saved
 
-        def changed_inputs(area, root, env):
+    def test_existing_and_invalid_impact_maps_use_current_worktree_inputs(self) -> None:
+        def existing_map(area: Path, root: Path, env: dict[str, str]) -> None:
+            self.build_impact_map(root, env)
+
+        def changed_inputs(area: Path, root: Path, env: dict[str, str]) -> None:
             existing_map(area, root, env)
             (root / "notes.md").write_text("# Input added after the map\n")
 
@@ -192,16 +204,57 @@ class NativeInitParity(unittest.TestCase):
             with self.subTest(setup=setup):
                 self.assertIn(b"impact=refresh", self.compare(DRY, commit=True, setup=setup)[1])
 
-        def local_attributes(area, root, env):
-            attributes = area / "attributes"
-            attributes.write_text("# local Git attributes\n")
-            subprocess.run([self.git, "config", "core.attributesfile", str(attributes)], cwd=root,
-                           env=env, check=True, timeout=30)
+        def invalid_map(area: Path, root: Path, env: dict[str, str]) -> None:
+            self.build_impact_map(root, env).write_bytes(b"not JSON\n")
 
-        released, native = self.run_both(DRY, commit=True, setup=local_attributes)
-        self.assertIn(b"impact=build", released[1])
-        self.assertIn(b"impact=unavailable", native[1])
-        self.assertIn(b"OAH_PROJECT_TOOLS_UNSAFE_CONFIG: native Impact Map status", native[1])
+        stdout = self.compare(DRY, commit=True, setup=invalid_map)[1]
+        self.assertIn(b"impact=build", stdout)
+
+    def test_missing_impact_map_still_checks_impact_settings(self) -> None:
+        files = {".oah/config.toml": b"[impact]\nhistory_limit = 0\n"}
+        status, stdout, stderr = self.compare(DRY, commit=True, files=files)
+        self.assertEqual((status, stderr), (0, b""))
+        self.assertIn(b"impact=unavailable", stdout)
+
+    def test_git_capture_restrictions_apply_only_when_a_map_exists(self) -> None:
+        cases = (
+            ("local attributesfile", ".git/config", '[core]\nattributesfile = "{attributes}"\n'),
+            ("global attributesfile", "home/.gitconfig", '[core]\nattributesfile = "{attributes}"\n'),
+            ("global includeIf", "home/.gitconfig", '[includeIf "gitdir:~/work/"]\npath = ~/work.gitconfig\n'),
+            ("global include.path", "home/.gitconfig", '[include]\npath = ~/other.gitconfig\n'),
+            ("global attributes", "home/.config/git/attributes", "*.png binary\n"),
+            ("local worktreeConfig", ".git/config", "[core]\nrepositoryformatversion = 1\n"
+             "[extensions]\nworktreeConfig = true\n"),
+            ("local excludesfile", ".git/config", '[core]\nexcludesfile = "{attributes}"\n'),
+        )
+        for name, path, config in cases:
+            for map_state in ("absent", "saved", "invalid"):
+                with self.subTest(config=name, map_state=map_state):
+                    def setup(area: Path, root: Path, env: dict[str, str]) -> None:
+                        if map_state != "absent":
+                            saved = self.build_impact_map(root, env)
+                            if map_state == "invalid":
+                                saved.write_bytes(b"not JSON\n")
+                        attributes = area / "attributes"
+                        attributes.write_text("# Fixture attributes or excludes\n")
+                        if path.startswith("home/"):
+                            del env["GIT_CONFIG_GLOBAL"]
+                            target = area / path
+                        else:
+                            target = root / path
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with target.open("a") as stream:
+                            stream.write(config.format(attributes=attributes))
+
+                    if map_state == "absent":
+                        self.assertIn(b"impact=build", self.compare(DRY, commit=True, setup=setup)[1])
+                        continue
+                    released, native = self.run_both(DRY, commit=True, setup=setup)
+                    self.assertEqual((released[0], released[2]), (0, b""))
+                    self.assertEqual((native[0], native[2]), (0, b""))
+                    self.assertIn(b"impact=refresh" if map_state == "saved" else b"impact=build", released[1])
+                    self.assertIn(b"impact=unavailable", native[1])
+                    self.assertIn(b"OAH_PROJECT_TOOLS_UNSAFE_CONFIG: native Impact Map status", native[1])
 
     def test_companion_plans_do_not_execute_programs_or_expose_remote_credentials(self):
         def remote(area, root, env):

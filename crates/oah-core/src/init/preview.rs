@@ -139,14 +139,16 @@ pub fn preview(
         .map_err(|err| PreviewError::new(err.exit_code, err.to_string()))?;
     let notes = recorded_override_notes(&answers, given);
     let plan = build_plan(
-        &env,
-        &root,
-        &common,
+        PlanInput {
+            env: &env,
+            root: &root,
+            common: &common,
+            existing: existing.as_ref(),
+            lang,
+            force,
+        },
         answers,
         notes,
-        existing.as_ref(),
-        lang,
-        force,
     )?;
     out("");
     for line in render_plan(&plan) {
@@ -162,16 +164,28 @@ pub fn preview(
     Ok(())
 }
 
+struct PlanInput<'a> {
+    env: &'a Env,
+    root: &'a Path,
+    common: &'a Path,
+    existing: Option<&'a SourceConfig>,
+    lang: Option<&'a str>,
+    force: bool,
+}
+
 fn build_plan(
-    env: &Env,
-    root: &Path,
-    common: &Path,
+    input: PlanInput<'_>,
     answers: Vec<(&'static str, Answer)>,
     notes: Vec<String>,
-    existing: Option<&SourceConfig>,
-    lang: Option<&str>,
-    force: bool,
 ) -> Result<RenderPlan, PreviewError> {
+    let PlanInput {
+        env,
+        root,
+        common,
+        existing,
+        lang,
+        force,
+    } = input;
     let state = wiki_state(env, root, common)?;
     let today = Local::now().date_naive();
     let chosen = |key| {
@@ -199,8 +213,7 @@ fn build_plan(
             &rendered
         }
     };
-    let selection = SelectionSettings::from_config(effective)
-        .map_err(|_| PreviewError::config("OAH_CONFIG_INVALID"))?;
+    let selection = SelectionSettings::from_source(effective)?;
     let wiki_settings = crate::wiki::LintConfig::section(effective)?;
     let wiki_dir = crate::wiki::LintConfig::from_section(&wiki_settings)
         .map_err(|err| PreviewError::rules_or_wiki(err.code(), err.exit_code()))?
@@ -636,7 +649,7 @@ fn observed_map_status(_: &Env, _: &Path) -> (String, String) {
 fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
     use crate::{
         app::{self, Session},
-        project_tools::impact_map_manifest::{self as impact, Decision, Generator},
+        project_tools::impact_map_manifest::{self as impact, Decision},
         tasks::{CancelToken, NoProgress},
     };
 
@@ -648,12 +661,12 @@ fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
     let session = Session::new(env);
     let stop = CancelToken::new();
     let ctx = session.ctx(&stop, &NoProgress);
-    let result = app::project_open(&ctx, root)
-        .ok()
-        .map(|project| impact::read_status(&ctx, &project.id, Generator::Oah1_7_14));
-    let (state, reason) = match result {
-        Some(Ok((Decision::Fresh, _))) => ("fresh", "fresh"),
-        Some(Ok((ref decision, ref stored))) => {
+    let Ok(project) = app::project_open(&ctx, root) else {
+        return ("unavailable".into(), FAILURE.into());
+    };
+    let (state, reason) = match impact::read_init_status(&ctx, &project.id) {
+        Ok((Decision::Fresh, _)) => ("fresh", "fresh"),
+        Ok((ref decision, ref stored)) => {
             let stale = stored.is_some()
                 || matches!(
                     decision,
@@ -664,12 +677,12 @@ fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
                 decision.reason().into(),
             );
         }
-        Some(Err(impact::Error::NoCommit)) => ("unavailable", NO_COMMIT),
-        Some(Err(impact::Error::UnsafeGitConfig)) => (
+        Err(impact::Error::NoCommit) => ("unavailable", NO_COMMIT),
+        Err(impact::Error::UnsafeGitConfig) => (
             "unavailable",
             "OAH_PROJECT_TOOLS_UNSAFE_CONFIG: native Impact Map status does not support this Git configuration.",
         ),
-        _ => ("unavailable", FAILURE),
+        Err(_) => ("unavailable", FAILURE),
     };
     (state.into(), reason.into())
 }

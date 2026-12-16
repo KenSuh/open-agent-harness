@@ -418,7 +418,8 @@ pub(super) fn path_has_link(root: &Path, path: &str, is_link: fn(&Path) -> bool)
 }
 
 fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink() || reparse_point(&metadata))
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_symlink() || reparse_point(&metadata))
 }
 
 pub(super) fn read_user(root: &Path, path: &str) -> Result<Option<Vec<u8>>, FilePlanError> {
