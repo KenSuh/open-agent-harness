@@ -2,6 +2,7 @@
 mod cmd;
 mod source_compat;
 mod wait;
+mod worker_run;
 
 use clap::{Arg, ArgAction, Command};
 use std::process::ExitCode;
@@ -130,8 +131,14 @@ fn main() -> ExitCode {
     if let Some(status) = cmd::fix::dispatch(&args[1..]) {
         return status;
     }
+    if let Some(status) = worker_run::dispatch(&args[1..], entered) {
+        return status;
+    }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
+    }
+    if args.get(1).is_some_and(|arg| arg == "worker-run") {
+        return worker_run::unsupported(&args[1..]);
     }
     if let Some(status) = cmd::rules::dispatch(&args[1..]) {
         return status;
