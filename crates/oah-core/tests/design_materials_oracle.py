@@ -28,7 +28,7 @@ from oah.design.sources.check import Sources
 from oah.design.sources.model import build_spec
 from tests.helpers import make_tmp_dir
 from tests.test_design_materials import LOCATOR, MULTI, MaterialsCase
-from tests.test_design_sources import Pages
+from tests.test_design_sources import Pages, git
 
 
 parse_only = sys.argv[1:] == ["--parse"]
@@ -272,9 +272,208 @@ def fixtures(case):
         emit(f"part-limit{offset:+d}", record)
 
 
+
+def build_case(name, selection, sources, view, now, *, allow_unverified=False, title=None, parts=None,
+               status_override=None):
+    statuses, evidence, heads = {}, {}, {}
+
+    class Adapter:
+        settings = sources.settings
+
+        def registry(self):
+            return sources.registry()
+
+        def status(self, spec):
+            status = sources.status(spec) if status_override is None else status_override(sources.status(spec))
+            head = status.head
+            statuses[spec.id] = dict(spec_digest=spec.spec_digest, freshness=status.freshness, problem=status.problem,
+                                     verified=head.verified.snapshot if head and head.verified else None,
+                                     discovered=head.discovered.snapshot if head and head.discovered else None)
+            return status
+
+        def head(self, spec):
+            try:
+                head = sources.head(spec)
+            except materials.StateProblem:
+                heads[spec.id] = dict(registered_spec=spec.spec_digest, verified=None)
+                raise
+            heads[spec.id] = dict(registered_spec=spec.spec_digest,
+                                  verified=head.verified.snapshot if head and head.verified else None)
+            return head
+
+        def portable(self, spec, digest):
+            try:
+                envelope = sources.portable(spec, digest)
+                facts = materials._facts(portable.verify(envelope), self.settings["license_allow"])
+            except (materials.SourceError, portable.PortableError) as error:
+                evidence[spec.id, digest] = dict(code=error.code, message=str(error).partition(": ")[2])
+                raise
+            evidence[spec.id, digest] = dict(envelope=envelope, reviewed=facts["reviewed"],
+                                             release=facts["release"], license=facts["license"])
+            return envelope
+
+    record = None
+    try:
+        built = materials.build(selection, Adapter(), view=view, now=now,
+                                allow_unverified=allow_unverified, title=title, parts=parts)
+    except materials.MaterialsError as error:
+        expected = dict(code=error.code, message=str(error).partition(": ")[2], details=error.details)
+    else:
+        record = built.record
+        expected = dict(record=record, text=built.text, warnings=[item.to_json() for item in built.warnings],
+                        projection=built.projection)
+    encoded_view = view.to_json()
+    for key in ("current", "accepted"):
+        snapshot = getattr(view, key)
+        if snapshot is not None:
+            encoded_view[key]["materials"] = snapshot.texts.get("materials")
+    inputs = dict(need="Basis 🧪", kind="library")
+    basis = {key: materials.input_basis(view, inputs, which=key, title=title, parts=parts)
+             for key in ("current", "accepted")}
+    print(json.dumps(dict(name=name, selection=selection, view=encoded_view, now=now.isoformat(),
+                          allow_unverified=allow_unverified, title=title, parts=parts, basis_inputs=inputs,
+                          basis=basis, license_allow=sources.settings["license_allow"],
+                          policy=materials._policy_digest(sources.settings["license_allow"]), statuses=statuses, heads=heads,
+                          evidence=[dict(source=source, snapshot=snapshot, **row)
+                                    for (source, snapshot), row in evidence.items()], expected=expected)))
+    return record
+
+
+def build_fixtures(case):
+    from dataclasses import replace
+
+    first_view = case.view()
+
+    def emit(name, selection=None, *, sources=case.sources, view=None, **options):
+        return build_case(name, selection, sources, view or case.view(), case.clock.now(), **options)
+
+    emit("empty", {})
+    emit("no-accepted", {}, view=replace(case.view(), accepted=None))
+    emit("not-an-object", ["selection"])
+    emit("unknown-fields", dict(zzz=True, aaa=False))
+    emit("wrong-decisions-section", dict(decisions={"unsupported": True}))
+    run = dict(at="2026-11-01T12:05:00.000000Z", command="cargo test", exit=0,
+               environment=" Local   fixture ", output_sha256="a" * 64)
+    source = dict(kind="authored", origin="Architecture note", revision=None, author=" Ken ",
+                  at=run["at"], limitations=["No license verified"], evidence=[], text="\r\n내용 🧪\r\n")
+    authored = case.selection(lang="ko", narrative="\r\n메모\r", materials=[
+        dict(id="lib", source=source, choice="selected", decision="storage", reviewed="ignored", license="ignored",
+             integration=dict(status="tested", evidence=[run])),
+    ], stacks=[dict(id="rust", languages=[" Rust "], materials=["lib", "lib"], chosen=True)])
+    authored["decisions"][0]["based_on"] = "ignored"
+    emit("authored-consent", authored)
+    emit("authored-combined", authored, allow_unverified=True, title="제안 🧪",
+         parts={"request": "sha256:" + "1" * 64, "materials": "sha256:" + "2" * 64})
+    broken = copy.deepcopy(authored)
+    broken["materials"][0]["source"]["extra"] = True
+    emit("authored-shape", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["materials"][0]["source"]["at"] = "2026-11-01T12:05:00.000001Z"
+    emit("future-authored", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["materials"][0]["integration"]["evidence"][0]["at"] = "2026-11-01T12:05:00.000001Z"
+    emit("future-integration", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["stacks"][0].update(compatibility="tested", evidence=[dict(run, at="2026-11-01T12:06:00Z")])
+    emit("future-stack", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["stacks"][0]["materials"] = ["missing"]
+    emit("unknown-stack-material", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["decisions"][0]["need"] = "Different need"
+    emit("decision-need-mismatch", broken, allow_unverified=True)
+    broken = copy.deepcopy(authored)
+    broken["decisions"][0]["alternatives"] = ["missing"]
+    emit("unknown-alternative", broken, allow_unverified=True)
+
+    selected = case.selection()
+    initial = emit("collected", selected)
+    assert initial is not None
+    initial_digest = initial["materials"][0]["snapshot"]
+    emit("collected-ignores-input-facts", case.selection(materials=[
+        dict(selected["materials"][0], tested=True, license={"eligibility": "allowed"},
+             reviewed="input claim", checked={"confirmed_at": "input claim"}),
+    ]))
+    pages = Pages()
+    pages.body = b"<html><body>Collected document.</body></html>"
+    docs = Sources(make_tmp_dir(case) / "docs", transport=Transport(getter=pages),
+                   now=case.clock.now, clock=case.clock.monotonic)
+    doc = docs.register(build_spec(url="https://docs.example.org/guide", source_id="guide"))[1]
+    assert docs.check_one(doc).result == "changed"
+    emit("collected-document", dict(materials=[dict(id="guide", source=doc.id)]), sources=docs)
+    duplicate = copy.deepcopy(selected)
+    duplicate["materials"].insert(0, dict(id="a-copy", source="lib", snapshot=initial_digest))
+    emit("deduplicated-envelope", duplicate)
+    emit("unregistered", case.selection(materials=[dict(id="lib", source="unknown")]))
+    emit("unreadable", selected, status_override=lambda status: replace(status, problem="fixture unreadable"))
+    emit("no-head", selected, status_override=lambda status: replace(status, head=None))
+    for name, value in (("malformed-pin", "wrong"), ("missing-pin", "sha256:" + "f" * 64)):
+        emit(name, case.selection(materials=[dict(selected["materials"][0], snapshot=value)]))
+    case.clock.advance(60 * 60 * 100)
+    stale = emit("stale-collected", selected)
+    assert stale is not None
+    assert stale["materials"][0]["checked"]["freshness_when_recorded"] == "stale"
+
+    case.save({"materials": "a human note"}, "Malformed previous materials")
+    emit("invalid-previous", selected)
+    legacy = framed(dict(version=1, decisions=[], materials=[], stacks=[]))
+    case.save({"materials": legacy}, "Legacy materials")
+    emit("legacy-previous", selected)
+    case.save({"materials": materials.render(initial)}, "Materials")
+    case.accept_current()
+    emit("same-basis", selected)
+    strict = case.make_sources(case.sources.state_dir, license_allow=["MIT", "Apache-2.0"])
+    emit("policy-changed", selected, sources=strict)
+    case.save({"request": MULTI}, "Change inputs")
+    emit("changed-basis", selected)
+    carry = case.resolve("carry")
+    emit("carry", dict(selected, resolutions=[carry]))
+    for key, suffix in (("from_basis", "from"), ("to_basis", "to"), ("policy_digest", "policy")):
+        emit(f"carry-bad-{suffix}", dict(selected, resolutions=[dict(carry, **{key: "sha256:" + "b" * 64})]))
+    for key in ("old", "new"):
+        bad_ref = dict(carry["old_and_new_design_refs"][key], digest="sha256:" + "b" * 64)
+        emit(f"carry-bad-{key}-ref", dict(selected, resolutions=[
+            dict(carry, old_and_new_design_refs=dict(carry["old_and_new_design_refs"], **{key: bad_ref})),
+        ]))
+    emit("carry-bad-dependencies", dict(selected, resolutions=[dict(carry, source_dependencies=[])]))
+    emit("future-resolution", dict(selected, resolutions=[dict(carry, at="2027-11-01T12:00:00Z")]))
+    changed_claim = case.selection(materials=[
+        dict(selected["materials"][0], integration=dict(method="reference")),
+    ], resolutions=[carry])
+    emit("carry-changed-claim", changed_claim)
+    case.release("v1.1.0", {"src/lib.rs": "pub fn b() {}\n"})
+    case.sources.check_one(case.spec)
+    emit("new-head-invalidates-carry", dict(selected, resolutions=[carry]))
+    pinned = case.selection(materials=[dict(selected["materials"][0], snapshot=initial_digest)])
+    pinned_carry = case.resolve("carry", selection=pinned)
+    emit("pinned-carry-after-head-change", dict(pinned, resolutions=[pinned_carry]))
+    reselect = case.resolve("reselected", selection=selected)
+    emit("reselected", dict(selected, resolutions=[reselect]))
+
+    git(case.upstream, "tag", "-d", "v1.1.0")
+    case.release("v1.1.0", {"src/lib.rs": "pub fn moved() {}\n"})
+    case.clock.advance(60)
+    moved = case.sources.check_one(case.spec)
+    assert moved.result == "unverified"
+    emit("verified-preferred", selected, view=first_view, allow_unverified=True)
+    emit("explicit-unverified-refusal", case.selection(materials=[
+        dict(selected["materials"][0], snapshot=moved.snapshot),
+    ]), view=first_view)
+
+    def discovered_only(status):
+        assert status.head is not None and status.head.discovered is not None
+        return replace(status, head=replace(status.head, verified=None))
+
+    emit("discovered-needs-consent", selected, view=first_view, status_override=discovered_only)
+    emit("discovered-with-consent", selected, view=first_view, allow_unverified=True, status_override=discovered_only)
+
+
 case = MaterialsCase()
 try:
     case.setUp()
-    fixtures(case)
+    if sys.argv[1:] == ["--build"]:
+        build_fixtures(case)
+    else:
+        fixtures(case)
 finally:
     case.doCleanups()

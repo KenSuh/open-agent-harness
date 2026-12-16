@@ -98,6 +98,189 @@ fn pinned_oracle(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+struct BuildFixture<'a> {
+    row: &'a Value,
+    policy: Vec<String>,
+}
+
+fn optional_text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap().to_owned()
+}
+
+impl materials::MaterialSources for BuildFixture<'_> {
+    fn license_allow(&self) -> &[String] {
+        &self.policy
+    }
+
+    fn check_registry(&self) -> Result<(), materials::BuildError> {
+        Ok(())
+    }
+
+    fn status(
+        &self,
+        source: &str,
+    ) -> Result<Option<materials::SourceStatus>, materials::BuildError> {
+        let status = &self.row["statuses"][source];
+        Ok((!status.is_null()).then(|| materials::SourceStatus {
+            spec_digest: text(&status["spec_digest"]),
+            freshness: text(&status["freshness"]),
+            problem: optional_text(&status["problem"]),
+            verified: optional_text(&status["verified"]),
+            discovered: optional_text(&status["discovered"]),
+        }))
+    }
+
+    fn heads(&self, source: &str) -> materials::SourceHeads {
+        let heads = &self.row["heads"][source];
+        materials::SourceHeads {
+            registered_spec: optional_text(&heads["registered_spec"]),
+            verified: optional_text(&heads["verified"]),
+        }
+    }
+
+    fn verified_evidence(
+        &self,
+        source: &str,
+        snapshot: &str,
+        license_allow: &[String],
+    ) -> Result<materials::VerifiedEvidence, materials::BuildError> {
+        assert_eq!(license_allow, self.policy);
+        let evidence = self.row["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source"] == source && row["snapshot"] == snapshot)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} requested unexpected evidence for {source} at {snapshot}",
+                    self.row["name"]
+                )
+            });
+        if let Some(code) = evidence["code"].as_str() {
+            let code = match code {
+                "OAH_SOURCES_EVIDENCE_MISSING" => "OAH_SOURCES_EVIDENCE_MISSING",
+                "OAH_SOURCES_EVIDENCE_INVALID" => "OAH_SOURCES_EVIDENCE_INVALID",
+                "OAH_SOURCES_SOURCE_MISMATCH" => "OAH_SOURCES_SOURCE_MISMATCH",
+                _ => panic!("unknown test error code {code}"),
+            };
+            return Err(materials::BuildError::new(code, text(&evidence["message"])));
+        }
+        Ok(materials::VerifiedEvidence {
+            envelope: evidence["envelope"].clone(),
+            reviewed: evidence["reviewed"].clone(),
+            release: evidence["release"].clone(),
+            license: evidence["license"].clone(),
+        })
+    }
+}
+
+fn design_reference(value: &Value) -> materials::MaterialsDesignRef {
+    materials::MaterialsDesignRef {
+        project: text(&value["project"]),
+        uid: text(&value["uid"]),
+        design: text(&value["design"]),
+        revision: value["revision"].as_u64().unwrap(),
+        digest: text(&value["digest"]),
+    }
+}
+
+fn design_snapshot(value: &Value) -> materials::MaterialsSnapshot {
+    materials::MaterialsSnapshot {
+        reference: design_reference(&value["ref"]),
+        title: text(&value["title"]),
+        parts: serde_json::from_value(value["parts"].clone()).unwrap(),
+        materials_text: optional_text(&value["materials"]),
+    }
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn builds_materials_against_pinned_python() {
+    let mut count = (0, 0);
+    for line in pinned_oracle(&["--build"]).lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let view = materials::MaterialsDesignView {
+            current: design_snapshot(&row["view"]["current"]),
+            accepted: (!row["view"]["accepted"].is_null())
+                .then(|| design_snapshot(&row["view"]["accepted"])),
+            history: row["view"]["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(design_reference)
+                .collect(),
+        };
+        let parts = serde_json::from_value(row["parts"].clone()).unwrap();
+        let mut options =
+            materials::BuildOptions::new(row["now"].as_str().unwrap().parse().unwrap());
+        options.allow_unverified = row["allow_unverified"].as_bool().unwrap();
+        options.title = row["title"].as_str();
+        options.parts = Option::as_ref(&parts);
+        for (key, which) in [
+            ("current", materials::SnapshotChoice::Current),
+            ("accepted", materials::SnapshotChoice::Accepted),
+        ] {
+            let basis = materials::input_basis(
+                &view,
+                &row["basis_inputs"],
+                which,
+                options.title,
+                options.parts,
+            );
+            assert_eq!(json!(basis), row["basis"][key], "{name}: {key} basis");
+        }
+        let sources = BuildFixture {
+            policy: serde_json::from_value(row["license_allow"].clone()).unwrap(),
+            row: &row,
+        };
+        assert_eq!(
+            materials::policy_digest(&sources.policy),
+            row["policy"],
+            "{name}: policy"
+        );
+        let expected = &row["expected"];
+        match materials::build(&row["selection"], &sources, &view, options) {
+            Ok(built) => {
+                assert_eq!(built.record, expected["record"], "{name}: record");
+                assert_eq!(
+                    json!(built.warnings),
+                    expected["warnings"],
+                    "{name}: warnings"
+                );
+                assert_eq!(
+                    built.projection, expected["projection"],
+                    "{name}: projection"
+                );
+                assert_bytes(
+                    name,
+                    "built Markdown",
+                    &built.text,
+                    expected["text"].as_str().unwrap(),
+                );
+                let parsed = materials::parse(&built.text).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(parsed.get()).unwrap(),
+                    built.record,
+                    "{name}: round trip"
+                );
+                count.0 += 1;
+            }
+            Err(error) => {
+                assert_eq!(error.code(), expected["code"], "{name}: code ({error})");
+                assert_eq!(error.message(), expected["message"], "{name}: message");
+                assert_eq!(error.details, expected["details"], "{name}: details");
+                count.1 += 1;
+            }
+        }
+    }
+    assert_eq!(count, (16, 29));
+}
+
 #[test]
 #[ignore = "requires Python and the pinned v1.7.14 Git object"]
 fn replay_materials_against_pinned_python() {
