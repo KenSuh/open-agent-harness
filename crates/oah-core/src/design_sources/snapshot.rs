@@ -133,17 +133,22 @@ pub(super) fn validate(manifest: &Value) -> Check {
     {
         return Err("is not a source snapshot".into());
     }
+    validate_shape(manifest)
+}
+
+pub(super) fn validate_shape(manifest: &Value) -> Check {
     for key in ["notices", "problems"] {
         shape(&manifest[key], &List(&Text), &format!("manifest.{key}"))?;
     }
     shape(&manifest["verified"], &Bool, "manifest.verified")?;
+    shape(&manifest["content_key"], &Text, "manifest.content_key")?;
     shape(&manifest["files"], &List(&FILE), "manifest.files")?;
-    let mut spec = manifest["spec"].clone();
-    spec.as_object_mut()
-        .unwrap()
-        .entry("id")
-        .or_insert(Value::String("manifest".into()));
-    shape(&spec, &SPEC, "manifest.spec")?;
+    let mut spec = manifest["spec"]
+        .as_object()
+        .ok_or("manifest.spec is not an object")?
+        .clone();
+    spec.entry("id").or_insert(Value::String("manifest".into()));
+    shape(&Value::Object(spec), &SPEC, "manifest.spec")?;
     let license = &manifest["license"];
     if !license.is_null() {
         if !license.is_object() {
