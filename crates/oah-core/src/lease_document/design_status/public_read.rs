@@ -107,6 +107,30 @@ pub fn read_skill_design_coverage(
     project: &str,
     design: &str,
 ) -> Result<Result<CoverageRecord, CoverageError>, DesignReadError> {
+    Ok(
+        read_skill_design_snapshot(env, root, state, project, design)?
+            .map(|snapshot| snapshot.coverage),
+    )
+}
+
+#[derive(Serialize)]
+pub(crate) struct SkillDesignSnapshot {
+    project: String,
+    design: String,
+    #[serde(serialize_with = "decimal")]
+    revision: BigUint,
+    digest: String,
+    #[serde(skip)]
+    pub(crate) coverage: CoverageRecord,
+}
+
+pub(crate) fn read_skill_design_snapshot(
+    env: &Env,
+    root: &Path,
+    state: &Path,
+    project: &str,
+    design: &str,
+) -> Result<Result<SkillDesignSnapshot, CoverageError>, DesignReadError> {
     validate_ids(project, design)?;
     let wiki = crate::wiki::design_read_dir(root).map_err(|error| DesignReadError::Resolution {
         code: error.code(),
@@ -127,7 +151,16 @@ pub fn read_skill_design_coverage(
             }
             Ok(current)
         },
-        |_, texts| design_coverage::read(&texts, "en"),
+        |resolved, texts| {
+            let current = resolved.record.current();
+            Ok(SkillDesignSnapshot {
+                project: project.into(),
+                design: design.into(),
+                revision: current.revision.clone(),
+                digest: current.digest.clone(),
+                coverage: design_coverage::read(&texts, "en")?,
+            })
+        },
     )
 }
 

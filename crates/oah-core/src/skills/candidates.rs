@@ -143,7 +143,7 @@ fn rows(state: &Path, design: Option<&CoverageRecord>) -> Result<Vec<Row>, Error
             purpose,
         );
         for query in &need.queries {
-            wanted.insert(query.as_str(), purpose);
+            wanted.insert(query.text.as_str(), purpose);
         }
     }
     let mut choices = HashMap::new();

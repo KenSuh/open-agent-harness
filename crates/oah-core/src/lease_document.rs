@@ -11,7 +11,10 @@ pub use design_status::{
     read_design_status, read_skill_design_coverage, read_task_design, reconcile_design,
     recover_design, rewrite_packet_design, write_design_project, write_design_revision,
 };
-pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
+pub(crate) use design_status::{
+    SkillDesignSnapshot, gate_design_keys, gate_design_record, intent_design_line,
+    read_skill_design_snapshot,
+};
 mod finish;
 mod finish_changes;
 mod finish_intent;

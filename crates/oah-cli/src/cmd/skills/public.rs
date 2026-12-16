@@ -56,6 +56,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         [help, skills, list] if help == "help" && skills == "skills" && list == "list" => {
             Some(list_help())
         }
+        [help, skills, find] if help == "help" && skills == "skills" && find == "find" => {
+            Some(super::public_find::help())
+        }
         [help, skills, install] if help == "help" && skills == "skills" && install == "install" => {
             Some(super::public_install::help())
         }
@@ -95,6 +98,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
         [skills, install, rest @ ..] if skills == "skills" && install == "install" => {
             Some(super::public_install::run(rest))
+        }
+        [skills, find, rest @ ..] if skills == "skills" && find == "find" => {
+            super::public_find::dispatch(rest)
         }
         [skills, review, rest @ ..] if skills == "skills" && review == "review" => {
             Some(super::public_review::run(rest))

@@ -15,6 +15,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
+use super::argparse_option_like as option_like;
+
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
 const GROUP_USAGE: &str = "usage: oah design [-h] <design command> ...";
 const PROJECT_USAGE: &str = "usage: oah design project [-h] <project command> ...";
@@ -358,15 +360,6 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         Err(error) => display_error(&error, usage, name),
     })
-}
-
-fn option_like(value: &str) -> bool {
-    static NEGATIVE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^-\.?\d").expect("negative number prefix"));
-    value.starts_with('-')
-        && value.len() > 1
-        && !value.contains(' ')
-        && !NEGATIVE.is_match(value).expect("negative number prefix")
 }
 
 fn reconcile_arguments(args: &[OsString]) -> Result<Vec<OsString>, ExitCode> {

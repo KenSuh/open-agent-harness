@@ -36,6 +36,7 @@ pub use public_read::{
     DesignContext, DesignDiagnostic, read_design_context, read_design_revision,
     read_skill_design_coverage,
 };
+pub(crate) use public_read::{SkillDesignSnapshot, read_skill_design_snapshot};
 pub use public_status::read_design_status;
 pub(super) use start::{
     StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,

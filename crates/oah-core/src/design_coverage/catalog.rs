@@ -1,9 +1,10 @@
 use super::{
-    CoverageError, CoverageRecord, STAGES, Stage, array, invalid, stage, string, tech_values,
+    CoverageError, CoverageRecord, STAGES, Stage, TECH, array, invalid, is_local_tech_value, stage,
+    string, tech_values,
 };
 use crate::intent::python_repr;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) fn prerequisites(id: &str) -> &'static [&'static str] {
@@ -197,7 +198,7 @@ pub(super) fn condition(record: &Value, condition: &str) -> (Option<bool>, Strin
     (verdict, reasons.join("; "))
 }
 
-pub(super) struct Seed {
+pub(crate) struct Seed {
     pub id: &'static str,
     pub skill: &'static str,
     pub repository: (&'static str, &'static str),
@@ -246,7 +247,7 @@ const fn seed(
 }
 
 #[rustfmt::skip]
-pub(super) const SEEDS: &[Seed] = &[
+pub(crate) const SEEDS: &[Seed] = &[
     seed("M1", "grilling", MATT, "skills/productivity/grilling", &["purpose", "behavior"], "always", "interview"),
     seed("M2", "domain-modeling", MATT, "skills/engineering/domain-modeling", &["purpose", "behavior", "data"], "always", "reference"),
     seed("O1", "brainstorming", OBRA, "skills/brainstorming", &["behavior"], "always", "optional-reference"),
@@ -311,24 +312,103 @@ fn public_query(label: &str, value: &str, phrase: &str) -> Option<String> {
     if label.is_empty() {
         return Some(phrase.into());
     }
-    (!matches!(value, "undecided" | "none" | "other")
-        && !value.starts_with("other:")
-        && value.len() + 1 + phrase.len() <= 60)
+    (public_tech(value) && value.len() + 1 + phrase.len() <= 60)
         .then(|| format!("{value} {phrase}"))
+}
+
+pub(crate) fn public_tech(value: &str) -> bool {
+    !matches!(value, "undecided" | "none" | "other") && !is_local_tech_value(value)
+}
+
+pub(crate) fn discovery_coverage(pairs: &[String]) -> Result<CoverageRecord, String> {
+    let mut tech = BTreeMap::new();
+    for pair in pairs {
+        let labels = || {
+            TECH.iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let bad_label = || {
+            format!(
+                "--tech {}: use LABEL=VALUE with a label from {}",
+                python_repr(pair),
+                labels()
+            )
+        };
+        let (label, value) = pair.split_once('=').ok_or_else(bad_label)?;
+        let allowed = tech_values(label).ok_or_else(bad_label)?;
+        if value != "undecided" && !allowed.contains(&value) && !is_local_tech_value(value) {
+            return Err(format!(
+                "--tech {}: {label} is one of {}, undecided, or other:<id> for a choice outside the list",
+                python_repr(pair),
+                allowed.join(", ")
+            ));
+        }
+        if tech.insert(label, value).is_some() {
+            return Err(format!("--tech names {label} twice"));
+        }
+    }
+    let mut record = super::empty("en").expect("English coverage is built in");
+    for (label, value) in tech.into_iter().filter(|(_, value)| *value != "undecided") {
+        record.0["tech"][label] = json!({"value": value, "decision": null, "note": null});
+    }
+    Ok(record)
+}
+
+pub(crate) fn validate_discovery_filter(
+    stage_id: Option<&str>,
+    check: Option<&str>,
+) -> Result<(), String> {
+    let selected = stage_id
+        .map(|id| {
+            stage(id).ok_or_else(|| {
+                format!(
+                    "--design-stage {} is one of {}",
+                    python_repr(id),
+                    STAGES
+                        .iter()
+                        .map(|stage| stage.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+        })
+        .transpose()?;
+    if let Some(check) = check
+        && !selected.is_some_and(|stage| stage.checks.contains(&check))
+    {
+        return Err("--check needs --design-stage and one of that stage's checks".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(crate) struct DiscoveryQuery<'a> {
+    pub text: String,
+    pub used: BTreeMap<&'static str, &'a str>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct LocalQuery<'a> {
+    pub template: String,
+    reason: &'static str,
+    pub labels: BTreeMap<&'static str, &'a str>,
 }
 
 pub(crate) struct DiscoveryNeed<'a> {
     pub stage: &'static str,
     pub check: &'static str,
     pub tech: BTreeMap<&'static str, &'a str>,
-    pub queries: Vec<String>,
+    pub queries: Vec<DiscoveryQuery<'a>>,
+    pub local: Vec<LocalQuery<'a>>,
 }
 
 pub(crate) fn discovery_needs(record: &CoverageRecord) -> impl Iterator<Item = DiscoveryNeed<'_>> {
     let record = &record.0;
     QUERY_TEMPLATES
         .iter()
-        .filter_map(|&(stage, check, templates)| {
+        .filter_map(move |&(stage, check, templates)| {
             let row = array(&record["stages"])
                 .iter()
                 .find(|row| row["id"] == stage)?;
@@ -341,26 +421,45 @@ pub(crate) fn discovery_needs(record: &CoverageRecord) -> impl Iterator<Item = D
             {
                 return None;
             }
-            let mut tech = BTreeMap::new();
-            let queries = templates
-                .iter()
-                .filter_map(|&(label, phrase)| {
-                    let value = record["tech"][label]["value"]
-                        .as_str()
-                        .unwrap_or("undecided");
-                    if !label.is_empty() {
-                        tech.insert(label, value);
-                    }
-                    public_query(label, value, phrase)
-                })
-                .collect();
+            let mut values = BTreeMap::new();
+            let mut queries = Vec::new();
+            let mut local = Vec::new();
+            for &(label, phrase) in templates {
+                let value = record["tech"][label]["value"]
+                    .as_str()
+                    .unwrap_or("undecided");
+                let used = if label.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    values.insert(label, value);
+                    BTreeMap::from([(label, value)])
+                };
+                if let Some(text) = public_query(label, value, phrase) {
+                    queries.push(DiscoveryQuery { text, used });
+                } else {
+                    local.push(LocalQuery {
+                        template: format!("{{{label}}} {phrase}"),
+                        reason: "public-term-required",
+                        labels: if public_tech(value) {
+                            BTreeMap::new()
+                        } else {
+                            used
+                        },
+                    });
+                }
+            }
             Some(DiscoveryNeed {
                 stage,
                 check,
-                tech,
+                tech: values,
                 queries,
+                local,
             })
         })
+}
+
+pub(crate) fn explain_seed(seed: &Seed, record: &CoverageRecord) -> (Option<bool>, String) {
+    condition(&record.0, seed.condition)
 }
 
 pub(crate) fn discovery_seed(record: &CoverageRecord, id: &str) -> Option<(&'static str, bool)> {

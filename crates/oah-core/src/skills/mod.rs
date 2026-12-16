@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod candidates;
+pub mod find;
 pub mod hash;
 pub mod inventory;
 mod link_plan;

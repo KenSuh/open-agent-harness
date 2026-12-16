@@ -1,5 +1,6 @@
 // oah skills review: 데스크톱 start_review 와 같은 핵심 검토 작업으로 GitHub 스킬 폴더 하나를 검토해 같은 결과 DTO 를 JSON 이나 글로 보인다.
 mod public;
+mod public_find;
 mod public_install;
 mod public_review;
 mod public_schedule;
