@@ -136,7 +136,10 @@ fn execute(action: Action, yes: bool) -> ExitCode {
     };
     let executable = std::env::current_exe();
     #[cfg(target_os = "macos")]
-    let executable = executable.and_then(std::fs::canonicalize);
+    let executable = executable.and_then(|path| match action {
+        Action::Install => std::fs::canonicalize(path),
+        Action::Remove | Action::Status => Ok(path),
+    });
     let entry = executable
         .map_err(ScheduleError::from)
         .and_then(|executable| {
@@ -225,7 +228,15 @@ fn report_error(env: &Env, error: ScheduleError) -> ExitCode {
     } else {
         REFUSED
     };
-    fail(code, &redact(env, error.to_string()))
+    let exit = fail(code, &redact(env, error.to_string()));
+    #[cfg(target_os = "macos")]
+    if let Err(error) = error.reraise_interrupt() {
+        emit(
+            io::stderr(),
+            &format!("could not propagate SIGINT: {error}\n"),
+        );
+    }
+    exit
 }
 
 fn fail(code: u8, text: &str) -> ExitCode {

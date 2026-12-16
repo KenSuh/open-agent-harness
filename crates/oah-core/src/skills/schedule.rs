@@ -105,6 +105,17 @@ impl ScheduleError {
         self.code == "OAH_SCHEDULE_INTERRUPTED"
     }
 
+    /// Re-deliver SIGINT after the install returns and restores the prior disposition.
+    #[cfg(target_os = "macos")]
+    pub fn reraise_interrupt(&self) -> io::Result<()> {
+        use rustix::process::{Signal, getpid, kill_process};
+
+        if self.is_interrupted() {
+            kill_process(getpid(), Signal::INT)?;
+        }
+        Ok(())
+    }
+
     fn interrupted() -> Self {
         Self::new("OAH_SCHEDULE_INTERRUPTED", "scheduler install cancelled")
     }
@@ -250,7 +261,11 @@ impl Entry {
             #[cfg(target_os = "macos")]
             let interrupt = interrupt::Interrupt::install()?;
             #[cfg(target_os = "macos")]
-            let cancelled = || interrupt.pending();
+            let cancelled = || {
+                interrupt
+                    .as_ref()
+                    .is_some_and(interrupt::Interrupt::pending)
+            };
             #[cfg(not(target_os = "macos"))]
             let cancelled = || false;
             let mut staged = tempfile::NamedTempFile::new_in(folder)?;

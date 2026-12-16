@@ -23,6 +23,15 @@ SOURCE_TREE = "0e531d129f81cfdb063115d017f23a641cbbd966"
 START = "2026-11-01T10:00:00"
 
 
+def extract_pinned_source(git: str, repo: Path, source: Path) -> None:
+    tree = subprocess.check_output([git, "rev-parse", f"{PIN}:src/oah"], cwd=repo)
+    assert tree.decode().strip() == SOURCE_TREE
+    source.mkdir()
+    archive = subprocess.check_output([git, "archive", PIN, "src/oah"], cwd=repo)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(source, filter="data")
+
+
 def vectors(schedule):
     plans = []
     for platform, path, prefix, program in (
@@ -268,10 +277,27 @@ case "$1" in
         wait
         ;;
       exit-after-signal) kill -INT "$PPID" ;;
+      interrupt-foreground)
+        kill -INT "-${SCHEDULE_FOREGROUND_GROUP:?}"
+        exec /bin/sleep 8
+        ;;
       slow) /bin/sleep 0.3 ;;
     esac
     ;;
   bootout)
+    if [ "${SCHEDULE_MODE:-}" = interrupt-foreground ]; then
+      "$SCHEDULE_PYTHON" -c '
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+finally:
+    os.close(fd)
+sys.exit("scheduler rollback did not hold the LaunchAgents lock")
+' "${3%/*}"
+    fi
     if [ "${SCHEDULE_MODE:-}" = slow ]; then /bin/sleep 0.3; fi
     /bin/rm "$SCHEDULE_REGISTERED"
     ;;
@@ -355,7 +381,7 @@ def correction_lifecycle(binary, root, git):
                 os.killpg(process.pid, signal.SIGINT)
             else:
                 process.send_signal(signal.SIGINT)
-            finish(process, 130, b"OAH_SCHEDULE_INTERRUPTED")
+            finish(process, -signal.SIGINT, b"OAH_SCHEDULE_INTERRUPTED")
 
         def stopped():
             status = subprocess.run(["/bin/ps", "-o", "state=", "-p", pid], capture_output=True, timeout=2)
@@ -367,7 +393,7 @@ def correction_lifecycle(binary, root, git):
         calls.unlink()
 
     correction_run(
-        binary, env, project, "install", "--yes", code=130,
+        binary, env, project, "install", "--yes", code=-signal.SIGINT,
         message=b"OAH_SCHEDULE_INTERRUPTED", SCHEDULE_MODE="exit-after-signal",
     )
     expect_absent()
@@ -445,14 +471,10 @@ def main():
             guard = correction_lifecycle if options.correction == "lifecycle" else correction_identity
             guard(binary, root, git)
         return
-    assert subprocess.check_output([git, "rev-parse", f"{PIN}:src/oah"], cwd=repo).decode().strip() == SOURCE_TREE
     with tempfile.TemporaryDirectory(prefix="skills-schedule-parity-") as directory:
         root = Path(directory).resolve()
         source = root / "source"
-        source.mkdir()
-        archive = subprocess.check_output([git, "archive", PIN, "src/oah"], cwd=repo)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(source, filter="data")
+        extract_pinned_source(git, repo, source)
         sys.path.insert(0, str(source / "src"))
         sys.dont_write_bytecode = True
         from oah.toolkit import schedule
