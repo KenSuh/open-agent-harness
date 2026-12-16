@@ -327,39 +327,8 @@ fn kind(track: &str, before: Option<&Value>, after: &Value) -> &'static str {
     "new-release"
 }
 
-fn version<'a>(tag: &'a str, prefix: &str) -> Option<[&'a str; 3]> {
-    let tag = tag.strip_prefix(prefix)?;
-    let tag = tag.strip_prefix('v').unwrap_or(tag);
-    let (core, build) = tag
-        .split_once('+')
-        .map_or((tag, None), |(a, b)| (a, Some(b)));
-    let (core, pre) = core
-        .split_once('-')
-        .map_or((core, None), |(a, b)| (a, Some(b)));
-    let number = |part: &str| {
-        part == "0"
-            || (!part.is_empty()
-                && part.len() <= 18
-                && !part.starts_with('0')
-                && part.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    let identifiers = |text: &str, prerelease: bool| {
-        text.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                && (!prerelease || !part.bytes().all(|byte| byte.is_ascii_digit()) || number(part))
-        })
-    };
-    if build.is_some_and(|text| !identifiers(text, false))
-        || pre.is_some_and(|text| !identifiers(text, true))
-    {
-        return None;
-    }
-    let mut parts = core.split('.');
-    let triple = [parts.next()?, parts.next()?, parts.next()?];
-    (parts.next().is_none() && triple.iter().all(|part| number(part))).then_some(triple)
+fn version(tag: &str, prefix: &str) -> Option<[u64; 3]> {
+    super::release::version_of(tag, prefix).map(|version| version.core)
 }
 
 fn eligibility_name(status: EligibilityStatus) -> &'static str {
@@ -404,10 +373,7 @@ mod tests {
 
     #[test]
     fn release_version_uses_literal_prefix_and_strict_semver() {
-        assert_eq!(
-            version("pkg@v1.2.3-rc.1+001", "pkg@"),
-            Some(["1", "2", "3"])
-        );
+        assert_eq!(version("pkg@v1.2.3-rc.1+001", "pkg@"), Some([1, 2, 3]));
         assert!(version("pkg@1.2.123456789012345678", "pkg@").is_some());
         for tag in [
             "wrong@v1.2.3",

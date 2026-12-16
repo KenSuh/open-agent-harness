@@ -3,6 +3,7 @@ mod diff;
 mod model;
 mod proposals;
 mod registry;
+pub mod release;
 mod snapshot;
 mod state;
 
