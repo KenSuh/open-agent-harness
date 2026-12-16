@@ -278,12 +278,11 @@ fn public_review_matches_pinned_source() {
                 let mut recorded = Recorded::new(repo, commit);
                 for (path, body) in files.as_object().unwrap() {
                     let mut body = body.as_str().unwrap().to_owned();
-                    if row["label"] == "changed linked upstream"
-                        || row["label"] == "stored update to changed upstream"
+                    if (row["label"] == "changed linked upstream"
+                        || row["label"] == "stored update to changed upstream")
+                        && path == "skills/tidy/SKILL.md"
                     {
-                        if path == "skills/tidy/SKILL.md" {
-                            body.push_str("Second revision.\n");
-                        }
+                        body.push_str("Second revision.\n");
                     }
                     recorded = recorded.file(path, body);
                 }

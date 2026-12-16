@@ -1081,3 +1081,21 @@ fn released_python_lock_and_publication_oracle() {
         "{RELEASE}: bidirectional contention, journal, cross-replay, state and event bytes matched"
     );
 }
+
+#[test]
+fn skill_telemetry_appends_sorted_json_lines() {
+    let state = tempfile::tempdir().unwrap();
+    transaction::append_skill_telemetry(state.path(), &json!({"step": 1, "kind": "read"})).unwrap();
+    transaction::append_skill_telemetry(state.path(), &json!({"step": 2, "kind": "check"}))
+        .unwrap();
+
+    let log = transaction::open_single_state_file(
+        &state.path().join("skills-telemetry.jsonl"),
+        fs::OpenOptions::new().read(true),
+    )
+    .unwrap();
+    assert_eq!(
+        io::read_to_string(log).unwrap(),
+        "{\"kind\": \"read\", \"step\": 1}\n{\"kind\": \"check\", \"step\": 2}\n"
+    );
+}

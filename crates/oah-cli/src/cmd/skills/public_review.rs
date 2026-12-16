@@ -253,7 +253,7 @@ fn execute(env: &Env, options: Options, transport: &dyn Transport) -> Result<Out
     let path = options.path.as_deref().filter(|path| !path.is_empty());
     let source = options.source.as_str();
     let value = options.value.as_str();
-    if path.is_some() && !(source == "--github" && !value.is_empty()) {
+    if path.is_some() && (source != "--github" || value.is_empty()) {
         return Err(usage("--path goes with --github OWNER/REPO"));
     }
     let outcome = match (source, value) {

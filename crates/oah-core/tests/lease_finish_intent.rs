@@ -385,9 +385,8 @@ fn cases(compare: bool) {
         ),
         (
             "compound errors",
-            format!(
-                "AC2\x1c: met — a\rINTENT?\r\nAC02: met — a\nAC7: met — a\nAC7: unmet — b\nAC99: met — c\nAC98: met — d\nAC99: unmet — e\nAC10: met — \x1ff\nAC100: met —"
-            ),
+            "AC2\x1c: met — a\rINTENT?\r\nAC02: met — a\nAC7: met — a\nAC7: unmet — b\nAC99: met — c\nAC98: met — d\nAC99: unmet — e\nAC10: met — \x1ff\nAC100: met —"
+                .to_owned(),
             vec![
                 "line 2: malformed INTENT line",
                 "the INTENT line is missing",

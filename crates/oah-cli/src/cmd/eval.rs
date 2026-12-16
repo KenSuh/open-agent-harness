@@ -270,7 +270,7 @@ fn build(dir: &Path) -> Result<Value, Failure> {
         .get("cases")
         .and_then(Value::as_object)
         .ok_or_else(|| ("OAH_EVAL_RUN_INVALID".into(), "invalid graded cases".into()))?;
-    let mut groups: BTreeMap<(String, String), Vec<(Value, Value, Value)>> = BTreeMap::new();
+    let mut groups = BTreeMap::<(String, String), Vec<_>>::new();
     for entry in arr(&run, "results")? {
         let case_id = strf(entry, "case")?;
         let variant = strf(entry, "variant")?;

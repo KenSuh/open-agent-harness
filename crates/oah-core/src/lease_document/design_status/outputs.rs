@@ -343,8 +343,8 @@ fn verify_record(
                 .strip_suffix(".md")
                 .filter(|part| info.parts.contains_key(*part))
             {
-                if !pages::normal(data)
-                    .is_some_and(|text| digest(text.as_bytes()) == info.parts[part])
+                if pages::normal(data)
+                    .is_none_or(|text| digest(text.as_bytes()) != info.parts[part])
                 {
                     return Err(DESIGN_ERROR);
                 }

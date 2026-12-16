@@ -45,10 +45,10 @@ pub(super) fn validate(entries: &[Entry], problems: &mut Vec<String>) -> HashMap
             continue;
         };
         let history = histories.entry(base).or_default();
-        if entry.kind == Kind::Receipt {
-            if let Some(problem) = saved_history(entry, history) {
-                problems.push(format!("{}: {problem}", entry.name));
-            }
+        if entry.kind == Kind::Receipt
+            && let Some(problem) = saved_history(entry, history)
+        {
+            problems.push(format!("{}: {problem}", entry.name));
         }
         history.push(Item {
             digest: &entry.digest,
