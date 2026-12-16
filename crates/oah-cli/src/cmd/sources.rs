@@ -1,3 +1,4 @@
+mod check;
 mod materials;
 mod mutation;
 mod proposals;
@@ -87,6 +88,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("remove") => Some(mutation::help(false)),
                 Some("list") => Some(help_read(false)),
                 Some("show") => Some(help_read(true)),
+                Some("check") => Some(check::help()),
                 Some("diff") => Some(help_diff()),
                 Some("dismiss") => Some(mutation::help_dismiss()),
                 Some("materials") => Some(materials::help(None)),
@@ -139,7 +141,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
             "proposals" => proposals::dispatch(&args[index + 1..], unknown),
             "schedule" => schedule::dispatch(&args[index + 1..], unknown),
-            "check" => None,
+            "check" => check::dispatch(&args[index + 1..], unknown),
             _ => Some(usage(
                 SOURCES,
                 " sources",
@@ -479,26 +481,33 @@ fn run_read(read: impl FnOnce(SourceReader) -> Result<(String, ExitCode), ReadEr
 }
 
 fn run_with_env(run: impl FnOnce(&Env) -> Result<(String, ExitCode), ReadError>) -> ExitCode {
+    dispatch_with_env(|env| run(env).map(Some)).unwrap_or(ExitCode::from(super::ENVIRONMENT))
+}
+
+fn dispatch_with_env(
+    run: impl FnOnce(&Env) -> Result<Option<(String, ExitCode)>, ReadError>,
+) -> Option<ExitCode> {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
             emit(io::stderr(), &format!("{error}\n"));
-            return ExitCode::from(super::ENVIRONMENT);
+            return Some(ExitCode::from(super::ENVIRONMENT));
         }
     };
     match run(&env) {
-        Ok((output, status)) => {
+        Ok(Some((output, status))) => {
             emit(io::stdout(), &output);
-            status
+            Some(status)
         }
+        Ok(None) => None,
         Err(error) => {
             let message = redact_error(&env, error.to_string());
             emit(io::stderr(), &format!("{message}\n"));
-            ExitCode::from(if error.is_refusal() {
+            Some(ExitCode::from(if error.is_refusal() {
                 super::REFUSED
             } else {
                 super::ENVIRONMENT
-            })
+            }))
         }
     }
 }

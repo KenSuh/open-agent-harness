@@ -1,3 +1,4 @@
+mod public;
 mod queue;
 
 use std::collections::BTreeMap;
@@ -13,7 +14,8 @@ use crate::review::json::pretty_bytes;
 
 use self::queue::{Queue, RUN_BUDGET};
 use super::model::{FAILURES, POLICY, PROBLEMS, validate_head};
-use super::{ReadError, SourceReader, SourceSpec, StateError, freshness, timestamp};
+use super::{ReadError, Registry, SourceReader, SourceSpec, StateError, freshness, timestamp};
+pub use public::{NativeCheck, NativeCheckReport};
 
 const SOURCE_DEADLINE: Duration = Duration::from_secs(600);
 const SCHEDULE: &str = "schedule.json";
@@ -194,6 +196,17 @@ impl SourceReader {
         observer: &mut dyn SourceObserver,
         clock: &dyn CheckClock,
     ) -> Result<ScanReport, ReadError> {
+        self.scheduled_pass(options, observer, clock, None)?
+            .ok_or_else(|| ReadError::refuse("OAH_SOURCES_USAGE: unsupported source transport"))
+    }
+
+    fn scheduled_pass(
+        &self,
+        options: ScheduledCheckOptions,
+        observer: &mut dyn SourceObserver,
+        clock: &dyn CheckClock,
+        admits: Option<fn(&Registry) -> bool>,
+    ) -> Result<Option<ScanReport>, ReadError> {
         let started = clock.now();
         if !self.schedule.enabled {
             self.record_command(
@@ -203,7 +216,7 @@ impl SourceReader {
                 options.scheduled,
                 clock,
             )?;
-            return Ok(ScanReport::idle("disabled"));
+            return Ok(Some(ScanReport::idle("disabled")));
         }
         let deadline = clock
             .monotonic()
@@ -211,12 +224,21 @@ impl SourceReader {
             .ok_or_else(|| {
                 ReadError::refuse("OAH_SOURCES_USAGE: source check deadline is out of range")
             })?;
+        if let Some(admits) = admits {
+            self.read_schedule()?;
+            if !admits(&self.registry()?) {
+                return Ok(None);
+            }
+        }
         let run = {
             let lock = self.state.lock()?;
             let mut queue = self.read_schedule()?;
             let registry = self.registry()?;
+            if admits.is_some_and(|admits| !admits(&registry)) {
+                return Ok(None);
+            }
             let Some(run) = queue.reserve(started, options.budget)? else {
-                return Ok(ScanReport::idle("busy"));
+                return Ok(Some(ScanReport::idle("busy")));
             };
             if queue.outstanding().is_empty() {
                 if !queue.due(started, self.schedule.interval) {
@@ -230,7 +252,7 @@ impl SourceReader {
                         clock,
                     );
                     self.write_schedule(&lock, &queue)?;
-                    return Ok(ScanReport::idle("not-due"));
+                    return Ok(Some(ScanReport::idle("not-due")));
                 }
                 queue.start_cycle(&registry, started)?;
             }
@@ -240,6 +262,7 @@ impl SourceReader {
         };
 
         let mut results = Vec::new();
+        let mut transport_changed = false;
         while clock.monotonic() < deadline {
             let (flight, registry) = {
                 let lock = self.state.lock()?;
@@ -249,6 +272,11 @@ impl SourceReader {
                 }
                 let registry = self.registry()?;
                 queue.reconcile(&registry);
+                if admits.is_some_and(|admits| !admits(&registry)) {
+                    transport_changed = true;
+                    self.write_schedule(&lock, &queue)?;
+                    break;
+                }
                 let flight = queue.next(clock.now());
                 self.write_schedule(&lock, &queue)?;
                 (flight, registry)
@@ -294,7 +322,7 @@ impl SourceReader {
         let (outcome, queue) = {
             let lock = self.state.lock()?;
             let mut queue = self.read_schedule()?;
-            let outcome = queue.close(&run, clock.now());
+            let outcome = queue.close(&run, clock.now(), transport_changed);
             self.write_schedule(&lock, &queue)?;
             (outcome, queue)
         };
@@ -313,12 +341,12 @@ impl SourceReader {
             *counts.entry(result.result).or_insert(0) += 1;
         }
         self.record_command(outcome, started, &counts, options.scheduled, clock)?;
-        Ok(ScanReport {
+        Ok(Some(ScanReport {
             outcome,
             results,
             outstanding,
             retry_after,
-        })
+        }))
     }
 
     /// Record a command's outcome. The scheduled flag is cooperative evidence and carries
@@ -417,24 +445,18 @@ impl SourceReader {
         clock: &dyn CheckClock,
     ) -> Result<Vec<CheckResult>, ReadError> {
         let registry = self.registry()?;
-        let ids = ids.map_or_else(
-            || registry.keys().map(String::as_str).collect(),
-            <[&str]>::to_vec,
-        );
-        let mut specs = Vec::new();
-        let mut results = Vec::new();
-        for id in ids {
-            match registry.get(id) {
-                Some(Some(spec)) => specs.push(spec),
-                Some(None) => results.push(CheckResult::new(id, "state-corrupt", true)),
-                None => {
-                    return Err(ReadError::refuse(format!(
-                        "OAH_SOURCES_NOT_FOUND: no registered source {}; oah sources list shows them",
-                        python_repr(id)
-                    )));
-                }
-            }
-        }
+        let batch = CheckBatch::prepare(&registry, ids)?;
+        self.check_batch(batch, options, observer, clock)
+    }
+
+    fn check_batch(
+        &self,
+        batch: CheckBatch<'_>,
+        options: CheckOptions,
+        observer: &mut dyn SourceObserver,
+        clock: &dyn CheckClock,
+    ) -> Result<Vec<CheckResult>, ReadError> {
+        let CheckBatch { specs, mut results } = batch;
         let deadline = options
             .deadline
             .map(|budget| {
@@ -565,6 +587,43 @@ impl SourceReader {
             Ok(true) => {}
         }
         Ok(result)
+    }
+}
+
+struct CheckBatch<'a> {
+    specs: Vec<&'a SourceSpec>,
+    results: Vec<CheckResult>,
+}
+
+impl<'a> CheckBatch<'a> {
+    fn prepare(registry: &'a Registry, ids: Option<&[&str]>) -> Result<Self, ReadError> {
+        let mut batch = Self {
+            specs: Vec::new(),
+            results: Vec::new(),
+        };
+        let all;
+        let ids = match ids {
+            Some(ids) => ids,
+            None => {
+                all = registry.keys().map(String::as_str).collect::<Vec<_>>();
+                &all
+            }
+        };
+        for &id in ids {
+            match registry.get(id) {
+                Some(Some(spec)) => batch.specs.push(spec),
+                Some(None) => batch
+                    .results
+                    .push(CheckResult::new(id, "state-corrupt", true)),
+                None => {
+                    return Err(ReadError::refuse(format!(
+                        "OAH_SOURCES_NOT_FOUND: no registered source {}; oah sources list shows them",
+                        python_repr(id)
+                    )));
+                }
+            }
+        }
+        Ok(batch)
     }
 }
 

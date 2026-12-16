@@ -1,6 +1,7 @@
 mod check;
 mod diff;
 mod materials;
+mod metadata;
 mod model;
 mod observer;
 mod output;
@@ -25,15 +26,18 @@ use crate::intent::python_repr;
 use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 
 pub use check::{
-    CheckClock, CheckOneOptions, CheckOptions, CheckResult, Observation, ObservationError,
-    ObservationKind, ScanReport, ScheduledCheckOptions, SourceObserver, SystemCheckClock,
+    CheckClock, CheckOneOptions, CheckOptions, CheckResult, NativeCheck, NativeCheckReport,
+    Observation, ObservationError, ObservationKind, ScanReport, ScheduledCheckOptions,
+    SourceObserver, SystemCheckClock,
 };
 pub use diff::escape as escape_diff_text;
 pub use materials::material_facts;
+pub use metadata::GitHubReleaseMetadata;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
 pub use observer::{
-    FetchedTree, GitObservation, GitRefs, MetadataObservation, NativeSourceObserver, TransportError,
+    FetchedTree, GitObservation, GitRefs, MetadataObservation, NativeGitObservation,
+    NativeSourceObserver, TransportError,
 };
 pub use output::write_new as write_materials_output;
 pub use proposals::{

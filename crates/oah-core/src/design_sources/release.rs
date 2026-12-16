@@ -27,13 +27,13 @@ mod tests;
 const CANDIDATE_LIMIT: usize = 20;
 const PER_PAGE: usize = 100;
 const REQUEST_LIMIT: usize = 42;
-const RESPONSE_LIMIT: usize = 8 << 20;
+pub(super) const RESPONSE_LIMIT: usize = 8 << 20;
 const TOTAL_LIMIT: usize = 32 << 20;
 const NOTES_LIMIT: usize = 64 << 10;
 pub(super) const ROW_LIMIT: usize = 100_000;
 pub(super) const ADVERTISEMENT_LIMIT: usize = 16 << 20;
 pub(super) const ADVERTISEMENT_TIMEOUT: Duration = Duration::from_secs(60);
-const API_HEADERS: [(&str, &str); 2] = [
+pub(super) const API_HEADERS: [(&str, &str); 2] = [
     ("Accept", "application/vnd.github+json"),
     ("X-GitHub-Api-Version", "2022-11-28"),
 ];
@@ -310,6 +310,14 @@ pub(super) fn parse_refs(
     raw: &[u8],
     tags_only: bool,
 ) -> Result<BTreeMap<&str, &str>, AdvertisementFailure> {
+    parse_refs_with_limit(raw, tags_only, ROW_LIMIT)
+}
+
+pub(super) fn parse_refs_with_limit(
+    raw: &[u8],
+    tags_only: bool,
+    row_limit: usize,
+) -> Result<BTreeMap<&str, &str>, AdvertisementFailure> {
     use AdvertisementFailure::{Malformed, Overflow};
     if raw.is_empty() {
         return Ok(BTreeMap::new());
@@ -319,7 +327,7 @@ pub(super) fn parse_refs(
         .and_then(|text| text.strip_suffix('\n'))
         .ok_or(Malformed)?;
     let rows = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
-    if rows > ROW_LIMIT {
+    if rows > row_limit {
         return Err(Overflow);
     }
     let mut refs = BTreeMap::new();
@@ -1045,7 +1053,7 @@ fn metadata_json(body: &[u8]) -> Result<&str, SelectionError> {
     Ok(text)
 }
 
-fn tag_endpoint(tag: &str) -> String {
+pub(super) fn tag_endpoint(tag: &str) -> String {
     let mut endpoint = String::from("/releases/tags/");
     for byte in tag.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

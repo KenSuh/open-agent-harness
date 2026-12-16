@@ -94,7 +94,7 @@ pub(crate) fn run_tree_until(
     run: &TreeRun<'_>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, &cancelled, &[], Stdio::null(), Stdio::piped, None)
+    run_with_stdio(run, &cancelled, &[], Stdio::null(), Streams::Both, None)
 }
 
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
@@ -103,7 +103,21 @@ pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<
         &|| cancel.is_cancelled(),
         &[],
         Stdio::null(),
-        Stdio::null,
+        Streams::Quiet,
+        None,
+    )
+}
+
+pub(crate) fn run_tree_stdout(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Streams::Stdout,
         None,
     )
 }
@@ -123,7 +137,7 @@ pub(crate) fn run_tree_input(
         &|| cancel.is_cancelled(),
         input,
         stdin,
-        Stdio::piped,
+        Streams::Both,
         None,
     )
 }
@@ -138,7 +152,7 @@ pub(crate) fn run_tree_with_timeout_output(
         &|| cancel.is_cancelled(),
         &[],
         Stdio::null(),
-        Stdio::piped,
+        Streams::Both,
         Some(output),
     )
 }
@@ -154,9 +168,16 @@ pub(crate) fn run_tree_file_with_timeout_output(
         &|| cancel.is_cancelled(),
         &[],
         input.into(),
-        Stdio::piped,
+        Streams::Both,
         Some(output),
     )
+}
+
+#[derive(Clone, Copy)]
+enum Streams {
+    Both,
+    Quiet,
+    Stdout,
 }
 
 fn run_with_stdio(
@@ -164,13 +185,18 @@ fn run_with_stdio(
     cancelled: &dyn Fn() -> bool,
     input: &[u8],
     stdin: Stdio,
-    output: fn() -> Stdio,
+    streams: Streams,
     timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
     if !run.program.is_absolute() {
         return Err(TreeError::NotAbsolute);
     }
     let deadline = Instant::now() + run.deadline;
+    let (stdout, stderr) = match streams {
+        Streams::Both => (Stdio::piped(), Stdio::piped()),
+        Streams::Quiet => (Stdio::null(), Stdio::null()),
+        Streams::Stdout => (Stdio::piped(), Stdio::null()),
+    };
     let mut command = Command::new(run.program);
     command
         .args(run.args)
@@ -178,8 +204,8 @@ fn run_with_stdio(
         .envs(run.env.iter().map(|(name, value)| (name, value)))
         .current_dir(run.cwd)
         .stdin(stdin)
-        .stdout(output())
-        .stderr(output());
+        .stdout(stdout)
+        .stderr(stderr);
     let mut tree = os::Tree::spawn(&mut command).map_err(TreeError::Spawn)?;
     let mut stdout = Pipe::new(tree.take_stdout(), run.stdout_limit);
     let mut stderr = Pipe::new(tree.take_stderr(), run.stderr_limit);
@@ -187,13 +213,14 @@ fn run_with_stdio(
         let writer = tree
             .take_stdin()
             .map(|mut pipe| scope.spawn(move || pipe.write_all(input)));
+        let bound_drain = matches!(streams, Streams::Stdout) || timeout_output.is_some();
         let output = finish_run(
             tree,
             run,
-            &mut stdout,
-            &mut stderr,
+            (&mut stdout, &mut stderr),
             deadline,
             cancelled,
+            bound_drain,
             timeout_output,
         )?;
         if let Some(writer) = writer {
@@ -216,20 +243,14 @@ fn run_with_stdio(
 fn finish_run(
     mut tree: os::Tree,
     run: &TreeRun<'_>,
-    stdout: &mut Pipe<impl Source>,
-    stderr: &mut Pipe<impl Source>,
+    pipes: (&mut Pipe<impl Source>, &mut Pipe<impl Source>),
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
+    bound_drain: bool,
     timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
-    match watch(
-        &mut tree,
-        stdout,
-        stderr,
-        deadline,
-        cancelled,
-        timeout_output.is_some(),
-    ) {
+    let (stdout, stderr) = pipes;
+    match watch(&mut tree, stdout, stderr, deadline, cancelled, bound_drain) {
         Ok(()) => {
             let status = tree.finish().map_err(TreeError::Wait)?;
             Ok(Output {

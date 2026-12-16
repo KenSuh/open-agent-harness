@@ -251,7 +251,7 @@ impl Verification {
     }
 }
 
-fn valid_locator(provider: &str, host: &str, path: &str) -> bool {
+pub(super) fn valid_locator(provider: &str, host: &str, path: &str) -> bool {
     static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\z").unwrap()
     });

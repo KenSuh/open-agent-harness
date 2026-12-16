@@ -102,11 +102,9 @@ fn sources_reads_run_with_an_unavailable_python_and_preserve_state() {
         assert!(help.status.success());
         assert!(String::from_utf8_lossy(&help.stdout).contains(action));
     }
-    let compatibility = native(&["sources", "check", "--help"]);
-    assert_eq!(compatibility.status.code(), Some(69));
+    let check_help = native(&["sources", "check", "--help"]);
+    assert!(check_help.status.success() && check_help.stderr.is_empty());
     assert!(
-        compatibility
-            .stderr
-            .starts_with(b"OAH_SOURCE_PYTHON_INVALID:")
+        String::from_utf8_lossy(&check_help.stdout).contains("[--scheduled] [--json] [id ...]")
     );
 }
