@@ -11,6 +11,7 @@ mod project_plan;
 mod public_read;
 mod public_status;
 mod start;
+mod task_view;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +37,7 @@ pub use public_status::read_design_status;
 pub(super) use start::{
     StartDesign, StartDraft, StartInputs, for_start, has_design_section, start_draft,
 };
+pub use task_view::read_task_design;
 
 use std::collections::BTreeSet;
 use std::io::Read;
