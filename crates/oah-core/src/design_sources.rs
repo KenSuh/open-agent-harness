@@ -1,7 +1,9 @@
 mod check;
 mod diff;
+mod materials;
 mod model;
 mod observer;
+mod output;
 pub mod portable;
 mod proposals;
 mod registry;
@@ -27,11 +29,13 @@ pub use check::{
     ObservationKind, ScanReport, ScheduledCheckOptions, SourceObserver, SystemCheckClock,
 };
 pub use diff::escape as escape_diff_text;
+pub use materials::material_facts;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
 pub use observer::{
     FetchedTree, GitObservation, GitRefs, MetadataObservation, NativeSourceObserver, TransportError,
 };
+pub use output::write_new as write_materials_output;
 pub use proposals::{
     AssessmentJudgement, AssessmentProvider, AssessmentProviderError, AssessmentRequest, Finding,
     Proposal, ProposalReport,
@@ -121,6 +125,8 @@ struct SourceSettings {
     source_timeout: Duration,
 }
 
+type Registry = BTreeMap<String, Option<SourceSpec>>;
+
 impl SourceReader {
     pub fn open(env: &Env) -> Result<Self, ReadError> {
         let not_a_repo = || {
@@ -155,7 +161,7 @@ impl SourceReader {
         })
     }
 
-    fn registry(&self) -> Result<BTreeMap<String, Option<SourceSpec>>, ReadError> {
+    fn registry(&self) -> Result<Registry, ReadError> {
         let Some(value) = self.state.json("registry.json", 1 << 20)? else {
             return Ok(BTreeMap::new());
         };
@@ -246,22 +252,7 @@ impl SourceReader {
 
     fn status(&self, source: SourceSpec) -> Result<SourceStatus, ReadError> {
         let now = Utc::now();
-        let read = || -> Result<_, StateError> {
-            let head = self.head(&source)?;
-            if let Some(head) = &head {
-                for pointer in ["verified", "discovered"] {
-                    if let Some(digest) = head[pointer]["snapshot"].as_str() {
-                        self.snapshot(digest)?;
-                    }
-                }
-            }
-            Ok(head)
-        };
-        let (head, problem) = match read() {
-            Ok(head) => (head, None),
-            Err(StateError::Corrupt(problem)) => (None, Some(problem)),
-            Err(error) => return Err(error.into()),
-        };
+        let (head, problem) = self.status_head(&source)?;
         let freshness = head
             .as_ref()
             .map_or("unknown", |head| freshness(head, now, self.fresh_for));
@@ -271,6 +262,17 @@ impl SourceReader {
             problem,
             head,
         })
+    }
+
+    fn status_head(
+        &self,
+        source: &SourceSpec,
+    ) -> Result<(Option<Value>, Option<String>), ReadError> {
+        match self.head_and_verified(source) {
+            Ok((head, _)) => Ok((head, None)),
+            Err(StateError::Corrupt(problem)) => Ok((None, Some(problem))),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn head_and_verified(

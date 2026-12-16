@@ -1,3 +1,4 @@
+import base64
 import copy
 import io
 import json
@@ -26,6 +27,7 @@ from oah.design.sources import portable
 from oah.design.sources.adapters import Transport
 from oah.design.sources.check import Sources
 from oah.design.sources.model import build_spec
+from oah.design.sources.state import record_bytes, record_digest
 from tests.helpers import make_tmp_dir
 from tests.test_design_materials import LOCATOR, MULTI, MaterialsCase
 from tests.test_design_sources import Pages, git
@@ -274,7 +276,7 @@ def fixtures(case):
 
 
 def build_case(name, selection, sources, view, now, *, allow_unverified=False, title=None, parts=None,
-               status_override=None):
+               status_override=None, state_files=None):
     statuses, evidence, heads = {}, {}, {}
 
     class Adapter:
@@ -308,8 +310,14 @@ def build_case(name, selection, sources, view, now, *, allow_unverified=False, t
             except (materials.SourceError, portable.PortableError) as error:
                 evidence[spec.id, digest] = dict(code=error.code, message=str(error).partition(": ")[2])
                 raise
+            except materials.StateProblem as error:
+                evidence[spec.id, digest] = dict(code="OAH_SOURCES_STATE_CORRUPT",
+                                                 message=str(error).partition(": ")[2])
+                raise
             evidence[spec.id, digest] = dict(envelope=envelope, reviewed=facts["reviewed"],
                                              release=facts["release"], license=facts["license"])
+            if state_files is not None:
+                evidence[spec.id, digest]["facts"] = facts
             return envelope
 
     record = None
@@ -318,6 +326,8 @@ def build_case(name, selection, sources, view, now, *, allow_unverified=False, t
                                 allow_unverified=allow_unverified, title=title, parts=parts)
     except materials.MaterialsError as error:
         expected = dict(code=error.code, message=str(error).partition(": ")[2], details=error.details)
+    except materials.StateProblem as error:
+        expected = dict(code="OAH_SOURCES_STATE_CORRUPT", message=str(error).partition(": ")[2], details={})
     else:
         record = built.record
         expected = dict(record=record, text=built.text, warnings=[item.to_json() for item in built.warnings],
@@ -335,7 +345,8 @@ def build_case(name, selection, sources, view, now, *, allow_unverified=False, t
                           basis=basis, license_allow=sources.settings["license_allow"],
                           policy=materials._policy_digest(sources.settings["license_allow"]), statuses=statuses, heads=heads,
                           evidence=[dict(source=source, snapshot=snapshot, **row)
-                                    for (source, snapshot), row in evidence.items()], expected=expected)))
+                                    for (source, snapshot), row in evidence.items()], expected=expected,
+                          state_files=state_files)))
     return record
 
 
@@ -645,13 +656,262 @@ def check_fixtures(case):
     emit("reselection-resets-supported-bases", reselected.text, case.view())
 
 
+def adapter_fixtures(case):
+    sources = case.sources
+    view = case.view()
+    selected = case.selection()
+
+    def addressed(kind, digest, suffix=".json"):
+        _, _, sha = digest.rpartition(":")
+        return sources.state_dir / "sources" / kind / sha[:2] / (sha + suffix)
+
+    def saved_files(active_sources):
+        root = active_sources.state_dir
+        return {p.relative_to(root).as_posix(): base64.b64encode(p.read_bytes()).decode("ascii")
+                for p in sorted((root / "sources").rglob("*")) if p.is_file()}
+
+    def emit(name, selection=selected, active_sources=sources):
+        before = saved_files(active_sources)
+        result = build_case(name, selection, active_sources, view, case.clock.now(), state_files=before)
+        assert before == saved_files(active_sources)
+        return result
+
+    initial = emit("release-established")
+    assert initial is not None
+    digest = initial["materials"][0]["snapshot"]
+    case.clock.advance(60)
+    assert sources.check_one(case.spec).result == "unchanged"
+    confirmed = emit("release-newest-observation")
+    assert confirmed is not None
+    assert confirmed["materials"][0]["snapshot"] == digest
+    assert confirmed["materials"][0]["checked"]["observation"] != initial["materials"][0]["checked"]["observation"]
+
+    case.release("v1.1.0", {
+        "src/lib.rs": "pub fn b() {}\n", "NOTICE": "Copyright (c) 2026 Example\n",
+        "Cargo.toml": '[package]\nname = "example"\nversion = "1.1.0"\nlicense = "MIT"\n',
+    })
+    case.clock.advance(60)
+    assert sources.check_one(case.spec).result == "changed"
+    pinned = case.selection(materials=[dict(selected["materials"][0], snapshot=digest)])
+    emit("historical-snapshot", pinned)
+
+    commit = sources.register(build_spec(url=LOCATOR, source_id="commit", track="commit", ref="HEAD",
+                                         paths=["src"], manifest_path="Cargo.toml"))[1]
+    assert sources.check_one(commit).result == "changed"
+    commit_selection = dict(materials=[dict(id="commit", source="commit")])
+    allowed = emit("commit-declared-license", commit_selection)
+    assert allowed is not None and allowed["materials"][0]["license"]["eligibility"] == "eligible"
+    policy = case.make_sources(sources.state_dir, license_allow=["Apache-2.0"])
+    excluded = emit("commit-excluded-by-current-policy", commit_selection, policy)
+    assert excluded is not None and excluded["materials"][0]["license"]["eligibility"] == "excluded"
+
+    pages = Pages()
+    pages.body = b"<html><body>Collected documentation.</body></html>"
+    docs = Sources(make_tmp_dir(case) / "docs", transport=Transport(getter=pages),
+                   now=case.clock.now, clock=case.clock.monotonic)
+    doc = docs.register(build_spec(url="https://docs.example.org/guide", source_id="guide"))[1]
+    doc_snapshot = docs.check_one(doc).snapshot
+    assert doc_snapshot is not None
+    emit("document", dict(materials=[dict(id="guide", source="guide")]), docs)
+    foreign = docs.snapshot(doc_snapshot)
+    assert foreign is not None
+    assert sources.state.put_record("snapshots", foreign) == doc_snapshot
+    emit("another-spec", case.selection(materials=[dict(selected["materials"][0], snapshot=doc_snapshot)]))
+
+    case.clock.advance(60 * 60 * 100)
+    stale = emit("stale")
+    assert stale is not None and stale["materials"][0]["checked"]["freshness_when_recorded"] == "stale"
+    emit("missing-snapshot", case.selection(materials=[
+        dict(selected["materials"][0], snapshot="sha256:" + "f" * 64),
+    ]))
+    head = sources.head(case.spec)
+    assert head is not None and head.verified is not None and head.observation is not None
+    snapshot = sources.snapshot(head.verified.snapshot)
+    assert snapshot is not None
+    release = snapshot["observed"]["release"]
+    for name, path, replacement in (
+        ("missing-release-observation", addressed("release-observations", release["release_observation"]), None),
+        ("missing-selection", addressed("selections", release["selection"]), None),
+        ("altered-selection", addressed("selections", release["selection"]), b"{}\n"),
+        ("altered-observation", addressed("observations", head.observation), b"{}\n"),
+        ("missing-original", addressed("blobs", snapshot["files"][0]["sha256"], ""), None),
+        ("altered-original", addressed("blobs", snapshot["license"]["files"][0]["sha256"], ""), b"other bytes"),
+        ("altered-snapshot", addressed("snapshots", head.verified.snapshot), record_bytes(dict(snapshot, verified=False))),
+    ):
+        original = path.read_bytes()
+        try:
+            if replacement is None:
+                path.unlink()
+            else:
+                path.write_bytes(replacement)
+            assert emit(name) is None
+        finally:
+            path.write_bytes(original)
+
+    head_path = sources.state_dir / "sources" / "heads" / "lib.json"
+    original = head_path.read_bytes()
+    registry = sources.state_dir / "sources" / "registry.json"
+    old_registry = registry.read_bytes()
+    new_registry = json.loads(old_registry)
+    new_registry["sources"][case.spec.id]["registration"] = "f" * 32
+    try:
+        registry.write_bytes(record_bytes(new_registry))
+        assert emit("retired-head") is None
+        explicit = emit("same-spec-pin-without-current-head", pinned)
+        assert explicit is not None and explicit["materials"][0]["checked"]["historical"] == "unverified"
+    finally:
+        registry.write_bytes(old_registry)
+
+    observation = sources.observation(head.observation)
+    observation["source"]["registration"] = "f" * 32
+    wrong_address = record_digest(observation)
+    assert sources.state.put_record("observations", observation) == wrong_address
+    tampered_head = json.loads(original)
+    tampered_head["observation"] = wrong_address
+    try:
+        head_path.write_bytes(record_bytes(tampered_head))
+        assert emit("foreign-observation") is not None
+    finally:
+        head_path.write_bytes(original)
+
+
+def cli_fixtures(case, binary):
+    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ}
+    env.update(HOME=str(case.repo.parent), USERPROFILE=str(case.repo.parent),
+               OAH_HOME=str(case.repo.parent / "unused-oah-home"), OAH_STATE_DIR=str(case.sources.state_dir),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               GIT_NO_LAZY_FETCH="1", OPEN_AGENT_HARNESS_PYTHON=str(case.repo / "absent" / "python3"))
+    python = [sys.executable, "-X", "utf8", "-I", "-S", "-B", "-c",
+              "import sys; sys.path.insert(0, sys.argv.pop(1)); from oah.cli import main; "
+              "raise SystemExit(main())", str(Path(source.name) / "src")]
+
+    def command(argv, stdin=None, *, native=False):
+        prefix = [binary] if native else python
+        result = subprocess.run(prefix + list(argv), cwd=case.repo, env=env, input=stdin,
+                                capture_output=True, timeout=30)
+        return result.returncode, result.stdout.replace(b"\r\n", b"\n"), result.stderr.replace(b"\r\n", b"\n")
+
+    def compare(argv, stdin=None, *, status=0, error=None, structured=False):
+        reference = command(argv, stdin)
+        actual = command(argv, stdin, native=True)
+        assert actual[0] == reference[0] == status, (argv, reference, actual)
+        if structured:
+            assert json.loads(actual[1]) == json.loads(reference[1]), (argv, reference, actual)
+        else:
+            assert actual[1] == reference[1], (argv, reference, actual)
+        if error is not None:
+            assert actual[2].startswith(error) and reference[2].startswith(error), (argv, reference, actual)
+        else:
+            assert actual[2] == reference[2], (argv, reference, actual)
+        return actual[1]
+
+    def inventory(root):
+        return {path.relative_to(root): (path.stat().st_mtime_ns, path.read_bytes())
+                for path in root.rglob("*") if path.is_file()}
+
+    group = ["sources", "materials"]
+    render = group + ["render", "--design", "acme/booking", "--input", "-"]
+    check = group + ["check", "--design", "acme/booking"]
+    selection = case.selection()
+    data = json.dumps(selection).encode()
+    selection_file = case.repo.parent / "selection.json"
+    selection_file.write_bytes(data)
+    compare(group + ["--help"])
+    compare(group + ["render", "--help"])
+    compare(group + ["check", "--help"])
+    compare(group + ["render"], status=2, error=b"usage: oah sources materials render")
+    compare(check + ["--json"], status=1, error=b"OAH_MATERIALS_MISSING:")
+    before = inventory(case.repo), inventory(case.sources.state_dir)
+    markdown = compare(render, data)
+    assert compare(render[:-1] + [str(selection_file)]) == markdown
+    assert compare(render + ["--allow-unverified"], data) == markdown
+    result = json.loads(compare(render + ["--json"], data, structured=True))
+    assert result["text"].encode() == markdown and result["projection"]["part_bytes"] == len(markdown)
+    compare(render + ["--json"], b"{", status=1, error=b"OAH_MATERIALS_INVALID:")
+    assert before == (inventory(case.repo), inventory(case.sources.state_dir))
+
+    case.save({"materials": markdown.decode()}, "Materials")
+    before = inventory(case.repo), inventory(case.sources.state_dir)
+    report = json.loads(compare(check + ["--json"], structured=True))
+    assert report["overall"] == "current" and report["source_reads"][0]["historical_evidence"] == portable.HISTORICAL
+    compare(check)
+    unavailable = json.loads(compare(check + ["--revision", "999", "--json"], status=1, structured=True))
+    assert unavailable["overall"] == "unknown" and not unavailable["source_reads"]
+    assert before == (inventory(case.repo), inventory(case.sources.state_dir))
+
+    (case.repo / "out").mkdir()
+    target = case.repo / "out" / "materials.md"
+    out_args = render + ["--out", "out/materials.md", "--json"]
+    reference = command(out_args, data)
+    assert reference[0] == 0 and target.read_bytes() == markdown, reference
+    target.unlink()
+    env["TMPDIR"] = str(case.repo.parent / "missing" / "temporary")
+    actual = command(out_args, data, native=True)
+    assert actual[0] == 0 and json.loads(actual[1]) == json.loads(reference[1]), (reference, actual)
+    assert target.read_bytes() == markdown
+    assert [path.name for path in target.parent.iterdir()] == ["materials.md"]
+    assert not Path(env.pop("TMPDIR")).exists()
+    compare(out_args, data, status=1, error=b"OAH_MATERIALS_OUTPUT_EXISTS:")
+    assert [path.name for path in target.parent.iterdir()] == ["materials.md"]
+    assert target.read_bytes() == markdown
+    for unsafe in ("../elsewhere.md", str(case.repo.parent / "elsewhere.md")):
+        compare(render + ["--out", unsafe], data, status=1, error=b"OAH_MATERIALS_OUTPUT_PATH_INVALID:")
+    for missing in ("missing/output.md", "out/missing/nested/output.md"):
+        argv = render + ["--out", missing]
+        if sys.platform == "win32":
+            expected = b"OAH_MATERIALS_OUTPUT_PATH_INVALID: an output parent does not exist " \
+                       b"(stage=parent-open, winerror=2) (missing-parent)\n"
+            reference = command(argv, data)
+            actual = command(argv, data, native=True)
+            assert actual == reference == (1, b"", expected), (argv, reference, actual)
+        else:
+            compare(argv, data, status=1, error=b"OAH_MATERIALS_OUTPUT_PATH_INVALID:")
+    assert target.read_bytes() == markdown and not (case.repo.parent / "elsewhere.md").exists()
+
+    saved = case.sources.snapshot(case.sources.head(case.spec).verified.snapshot)
+    address = saved["observed"]["release"]["selection"].split(":")[1]
+    proof = case.sources.state_dir / "sources" / "selections" / address[:2] / (address + ".json")
+    contents = proof.read_bytes()
+    try:
+        proof.unlink()
+        before = inventory(case.sources.state_dir)
+        compare(render + ["--json"], data, status=1, error=b"OAH_SOURCES_EVIDENCE_MISSING:")
+        compare(check + ["--json"], structured=True)
+        assert before == inventory(case.sources.state_dir)
+        proof.write_bytes(b"{}\n")
+        before = inventory(case.sources.state_dir)
+        compare(render + ["--json"], data, status=69, error=b"OAH_SOURCES_STATE_CORRUPT:")
+        compare(check + ["--json"], structured=True)
+        assert before == inventory(case.sources.state_dir)
+    finally:
+        proof.write_bytes(contents)
+
+    forged = json.loads(materials.canonical_json(materials.parse(markdown.decode())))
+    forged["materials"][0]["license"]["expression"] = "Apache-2.0"
+    case.save({"materials": materials.render(forged)}, "Unsupported stored license claim")
+    invalid = json.loads(compare(check + ["--json"], status=1, structured=True))
+    assert invalid["overall"] == "invalid"
+    historical = json.loads(compare(check + ["--revision", "2", "--json"], structured=True))
+    assert historical["overall"] == "current"
+    case.save({"request": MULTI}, "Multi-organization")
+    historical = json.loads(compare(check + ["--revision", "2", "--json"], status=1, structured=True))
+    assert historical["overall"] == "needs-review"
+    assert not (case.repo.parent / "unused-oah-home").exists()
+
+
 case = MaterialsCase()
+if sys.argv[1:2] == ["--cli"]:
+    case.shared_state = True
 try:
     case.setUp()
     if sys.argv[1:] == ["--build"]:
         build_fixtures(case)
     elif sys.argv[1:] == ["--check"]:
         check_fixtures(case)
+    elif sys.argv[1:] == ["--adapter"]:
+        adapter_fixtures(case)
+    elif sys.argv[1:2] == ["--cli"]:
+        cli_fixtures(case, sys.argv[2])
     else:
         fixtures(case)
 finally:

@@ -608,6 +608,11 @@ impl BoundFolder {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn pinned_existing_folder(&self) -> bool {
+        self.dir.is_some()
+    }
+
     /// The identity of the pinned root folder on its volume: the same text for the same folder as long as it
     /// exists, and another text for any other folder, also one later put at the same path.
     pub fn root_identity(&self) -> String {

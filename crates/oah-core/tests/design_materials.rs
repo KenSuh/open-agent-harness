@@ -1,9 +1,16 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
-use oah_core::{Coded, design_materials as materials};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use oah_core::{
+    Coded, design_materials as materials,
+    design_sources::{SourceReader, material_facts, portable},
+    paths::Env,
+};
 use serde_json::{Value, json, value::RawValue, value::to_raw_value};
 
 #[test]
@@ -233,6 +240,21 @@ fn checks_opaque_legacy_decisions_without_reading_evidence() {
     assert!(wire.contains(r#""id":null,"selection_status":null"#));
 }
 
+fn design_view(value: &Value) -> materials::MaterialsDesignView {
+    materials::MaterialsDesignView {
+        current: design_snapshot(&value["current"]),
+        accepted: value["accepted"]
+            .is_object()
+            .then(|| design_snapshot(&value["accepted"])),
+        history: value["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(design_reference)
+            .collect(),
+    }
+}
+
 #[test]
 #[ignore = "requires Python and the pinned v1.7.14 Git object"]
 fn checks_materials_against_pinned_python() {
@@ -242,18 +264,7 @@ fn checks_materials_against_pinned_python() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
         let view = &row["view"];
-        let snapshots = view.is_object().then(|| materials::MaterialsDesignView {
-            current: design_snapshot(&view["current"]),
-            accepted: view["accepted"]
-                .is_object()
-                .then(|| design_snapshot(&view["accepted"])),
-            history: view["history"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(design_reference)
-                .collect(),
-        });
+        let snapshots = view.is_object().then(|| design_view(view));
         let context = snapshots.as_ref().map(|snapshots| materials::CheckContext {
             view: snapshots,
             project: view["project"].as_str().unwrap(),
@@ -313,7 +324,7 @@ fn checks_materials_against_pinned_python() {
         statuses.insert(text(&actual["overall"]));
         count += 1;
     }
-    assert!(count >= 30, "compared {count} reports");
+    assert_eq!(count, 45);
     assert_eq!(
         statuses,
         ["current", "invalid", "needs-review", "stale", "unknown"]
@@ -329,17 +340,7 @@ fn builds_materials_against_pinned_python() {
     for line in pinned_oracle(&["--build"]).lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = row["name"].as_str().unwrap();
-        let view = materials::MaterialsDesignView {
-            current: design_snapshot(&row["view"]["current"]),
-            accepted: (!row["view"]["accepted"].is_null())
-                .then(|| design_snapshot(&row["view"]["accepted"])),
-            history: row["view"]["history"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(design_reference)
-                .collect(),
-        };
+        let view = design_view(&row["view"]);
         let parts = serde_json::from_value(row["parts"].clone()).unwrap();
         let mut options =
             materials::BuildOptions::new(row["now"].as_str().unwrap().parse().unwrap());
@@ -404,6 +405,177 @@ fn builds_materials_against_pinned_python() {
         }
     }
     assert_eq!(count, (16, 29));
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn builds_from_local_sources_against_pinned_python() {
+    let mut count = (0, 0);
+    for line in pinned_oracle(&["--adapter"]).lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q", "--template="])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .current_dir(root.path())
+                .status()
+                .unwrap()
+                .success(),
+            "{name}: initialize fixture repository"
+        );
+        let state = root.path().join("state");
+        for (rel, data) in row["state_files"].as_object().unwrap() {
+            let path = state.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, STANDARD.decode(data.as_str().unwrap()).unwrap()).unwrap();
+        }
+        let config = root.path().join(".oah");
+        fs::create_dir(&config).unwrap();
+        fs::write(
+            config.join("config.toml"),
+            format!("[sources]\nlicense_allow = {}\n", row["license_allow"]),
+        )
+        .unwrap();
+        let input = root.path().join("selection.json");
+        fs::write(&input, row["selection"].to_string()).unwrap();
+        let before = input_tree(root.path());
+
+        let env = Env::new(root.path())
+            .unwrap()
+            .with("PATH", std::env::var_os("PATH").unwrap())
+            .with("OAH_STATE_DIR", state);
+        let reader = SourceReader::open(&env).unwrap();
+        let now = row["now"].as_str().unwrap().parse().unwrap();
+        let sources = reader.materials_at(now);
+        let view = design_view(&row["view"]);
+        let selection = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+        let built = materials::build(
+            &selection,
+            &sources,
+            &view,
+            materials::BuildOptions::new(now),
+        );
+        let expected = &row["expected"];
+        let policy: Vec<String> = serde_json::from_value(row["license_allow"].clone()).unwrap();
+        assert_eq!(
+            materials::MaterialSources::license_allow(&sources),
+            policy,
+            "{name}"
+        );
+        if name == "foreign-observation" {
+            assert!(expected["record"].is_object(), "{name}: Python accepted");
+            let error = built.unwrap_err();
+            assert_eq!(error.code(), "OAH_SOURCES_EVIDENCE_INVALID");
+            assert!(
+                error
+                    .message()
+                    .contains("does not belong to the current registration")
+            );
+            let evidence = &row["evidence"][0];
+            let export = reader
+                .portable(
+                    evidence["source"].as_str().unwrap(),
+                    evidence["snapshot"].as_str().unwrap(),
+                )
+                .unwrap_err();
+            assert_eq!(export.code(), error.code());
+            assert_eq!(
+                format!("material lib: {}", export.message()),
+                error.message()
+            );
+            count.1 += 1;
+        } else {
+            for evidence in row["evidence"].as_array().unwrap() {
+                let result = reader.portable(
+                    evidence["source"].as_str().unwrap(),
+                    evidence["snapshot"].as_str().unwrap(),
+                );
+                match result {
+                    Ok(envelope) => {
+                        assert_eq!(envelope, evidence["envelope"], "{name}: exported envelope");
+                        let verified = portable::verify(&envelope).unwrap();
+                        assert_eq!(
+                            material_facts(&verified, &policy).unwrap(),
+                            evidence["facts"],
+                            "{name}: verified facts",
+                        );
+                    }
+                    Err(error) => {
+                        assert_eq!(error.code(), evidence["code"], "{name}: {error}");
+                        assert_eq!(
+                            error.message(),
+                            evidence["message"],
+                            "{name}: export message"
+                        );
+                    }
+                }
+            }
+            match built {
+                Ok(built) => {
+                    assert_eq!(built.record, expected["record"], "{name}: record");
+                    assert_eq!(
+                        json!(built.warnings),
+                        expected["warnings"],
+                        "{name}: warnings"
+                    );
+                    assert_eq!(
+                        built.projection, expected["projection"],
+                        "{name}: projection"
+                    );
+                    assert_bytes(
+                        name,
+                        "built Markdown",
+                        &built.text,
+                        expected["text"].as_str().unwrap(),
+                    );
+                    count.0 += 1;
+                }
+                Err(error) => {
+                    assert_eq!(error.code(), expected["code"], "{name}: {error}");
+                    let detail = expected["message"].as_str().unwrap();
+                    let message = if error.code() == "OAH_SOURCES_STATE_CORRUPT" {
+                        format!("material lib: {detail}")
+                    } else {
+                        detail.to_owned()
+                    };
+                    assert_eq!(error.message(), message, "{name}: message");
+                    assert_eq!(error.details, expected["details"], "{name}: details");
+                    count.1 += 1;
+                }
+            }
+        }
+        assert_eq!(
+            input_tree(root.path()),
+            before,
+            "{name}: input tree changed"
+        );
+    }
+    assert_eq!(count, (8, 11));
+}
+
+fn input_tree(root: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
+    let mut contents = BTreeMap::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        let bytes = if metadata.is_dir() {
+            pending.extend(
+                fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+            None
+        } else {
+            assert!(metadata.is_file(), "fixture contains a non-regular file");
+            Some(fs::read(&path).unwrap())
+        };
+        contents.insert(path, (metadata.modified().unwrap(), bytes));
+    }
+    contents
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod materials;
 mod mutation;
 
 use std::ffi::OsString;
@@ -71,6 +72,7 @@ pub fn command() -> clap::Command {
         .subcommand(clap::Command::new("show"))
         .subcommand(clap::Command::new("diff"))
         .subcommand(clap::Command::new("dismiss"))
+        .subcommand(materials::command())
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -84,8 +86,14 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("show") => Some(help_read(true)),
                 Some("diff") => Some(help_diff()),
                 Some("dismiss") => Some(mutation::help_dismiss()),
+                Some("materials") => Some(materials::help(None)),
                 _ => None,
             };
+        }
+        [help, sources, group, action]
+            if help == "help" && sources == "sources" && group == "materials" =>
+        {
+            return materials::help_action(action.to_str()?);
         }
         _ => {}
     }
@@ -123,7 +131,8 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "list" | "show" => Some(read(word == "show", &args[index + 1..], unknown)),
             "diff" => Some(diff(&args[index + 1..], unknown)),
             "dismiss" => Some(mutation::dismiss(&args[index + 1..], unknown)),
-            "check" | "proposals" | "materials" | "schedule" => None,
+            "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
+            "check" | "proposals" | "schedule" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",
