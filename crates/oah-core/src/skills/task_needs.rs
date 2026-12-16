@@ -123,6 +123,10 @@ pub struct DesignBasis<'a> {
 }
 
 impl<'a> DesignBasis<'a> {
+    pub(super) fn coverage(&self) -> &coverage::CoverageRecord {
+        &self.record
+    }
+
     /// The caller supplies the accepted design ref and its original coverage text.
     pub fn from_accepted(
         reference: &'a Value,

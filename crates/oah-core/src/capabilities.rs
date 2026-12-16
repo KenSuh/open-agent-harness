@@ -2,6 +2,7 @@ pub mod assess;
 mod configured;
 pub mod format;
 mod parent;
+pub mod plan;
 pub mod relay;
 pub mod select;
 

@@ -148,7 +148,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Initial => "initial",
             Self::Review => "review",
@@ -219,7 +219,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(code: &'static str, reason: &'static str, message: String) -> Self {
+    pub(super) fn new(code: &'static str, reason: &'static str, message: String) -> Self {
         Self {
             code,
             reason,

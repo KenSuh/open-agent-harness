@@ -175,6 +175,43 @@ def exercise(root, reference, native):
     for state in states.values():
         write_json(state / "leases.json", document)
 
+    packet_path = repo / PACKET
+    outside_packet = root / "outside-packet.md"
+    packet_path.rename(outside_packet)
+    try:
+        packet_path.symlink_to(outside_packet)
+    except OSError as error:
+        if os.name != "nt" or getattr(error, "winerror", None) != 1314:
+            raise
+        print("SKIP shared selection packet symlink: Windows lacks symbolic link privilege (1314)")
+    else:
+        refuse(f"OAH_INTENT_SOURCE_INVALID: {packet_path} is a symbolic link; point oah at the real file; "
+               "check the path given with --packet")
+        packet_path.unlink()
+        print("Matched public selection refusal for an intent packet symlink outside the worktree")
+    outside_packet.rename(packet_path)
+
+    write(outside_packet, b"\xff")
+    native_state = states["native"]
+    native_document = native_state / "leases.json"
+    native_binding = native_state / "runs/fixture/intent-binding.json"
+    native_binding.unlink()
+    outside_lease = copy.deepcopy(document)
+    outside_lease["leases"][0]["intent"]["source"] = "../outside-packet.md"
+    write_json(native_document, outside_lease)
+    outside_refusal = "OAH_SKILL_NEEDS_INVALID(stale): the packet is outside the lease worktree\n"
+    for saved in (False, True):
+        if saved:
+            write_json(native_document, document)
+            write_json(native_binding, dict(binding, source="../outside-packet.md"))
+        before = files(native_state)
+        result = run("native")
+        assert result == (1, "", outside_refusal), ("outside bytes must not reach packet parsing", saved, result)
+        assert files(native_state) == before
+    write_json(native_document, document)
+    write_json(native_binding, binding)
+    print("Native selection checked containment before reading invalid outside lease and saved packets")
+
     shown, stored_bytes = {}, {}
     for client, state in states.items():
         out_file = root / "copies" / client / "copy.json"
@@ -208,6 +245,67 @@ def exercise(root, reference, native):
         assert record_file.read_bytes() == stored_bytes[client][record_file.relative_to(state / STATE)]
     assert shown["reference"] == shown["native"], shown
     assert stored_bytes["reference"] == stored_bytes["native"], stored_bytes
+
+    copy_path = packet_path.with_name("COPY.md")
+    write(copy_path, packet)
+    for state in states.values():
+        write_json(state / "runs/fixture/intent-binding.json", dict(binding, source=copy_path.relative_to(repo).as_posix()))
+    saved_results = {}
+    for client, state in states.items():
+        before = files(state)
+        saved_results[client] = run(client, "one", None, "--json")
+        status, out, error = saved_results[client]
+        saved = tasks.selection_for(state, first, lease_id=verified.lease[0])
+        assert (status, error) == (0, "") and json.loads(out) == saved, saved_results[client]
+        assert files(state) == before
+    assert saved_results["reference"] == saved_results["native"], saved_results
+    lease_variants = (
+        ("missing", None),
+        ("edited", packet.replace("Label the example.", "Document the example.")),
+        ("draft", packet.replace("Status: accepted", "Status: draft")),
+        ("edited outside Intent", packet + "\n## Notes\n- Lease-only instructions changed.\n"),
+        ("non-UTF-8", b"\xff"),
+    )
+    for number, (label, lease_text) in enumerate(lease_variants):
+        if lease_text is None:
+            packet_path.unlink()
+        else:
+            write(packet_path, lease_text)
+        selected_ids = [reviews["eligible"], reviews["second"]] if number % 2 else [reviews["second"]]
+        options = ("one", selected_ids, "--json")
+        results = {}
+        for client, state in states.items():
+            index = state / STATE / "index.json"
+            before = files(state)
+            out_file = root / "copies" / client / f"saved-{number}.json"
+            status, out, error = run(client, *options, "--out", str(out_file))
+            assert (status, error) == (0, ""), (label, client, status, error)
+            selected = tasks.selection_for(state, first, lease_id=verified.lease[0])
+            assert selected and selected["review_ids"] == selected_ids and json.loads(out) == selected
+            record = state / STATE / (selected["id"][7:] + ".json")
+            after = files(state)
+            index_key, record_key = (path.relative_to(state) for path in (index, record))
+            assert after[index_key] != before[index_key]
+            assert set(after) - set(before) <= {record_key}
+            assert all(after[key] == data for key, data in before.items() if key != index_key)
+            mtimes = (index.stat().st_mtime_ns, record.stat().st_mtime_ns)
+            assert run(client, *options) == (status, out, error)
+            assert files(state) == after and (index.stat().st_mtime_ns, record.stat().st_mtime_ns) == mtimes
+            results[client] = (out, out_file.read_bytes(), files(state / STATE))
+        assert results["reference"] == results["native"], label
+        print(f"PASS saved dispatch selection writes and is idempotent with lease packet state: {label}")
+    write(packet_path, packet)
+    for client in states:
+        assert run(client)[0] == 0
+
+    write(copy_path, packet + "\n## Notes\n- Dispatch instructions changed.\n")
+    refuse("OAH_SKILL_NEEDS_INVALID(stale):")
+    for state in states.values():
+        write_json(state / "runs/fixture/intent-binding.json", dict(binding, source="../absent-packet.md"))
+    refuse("OAH_INTENT_SOURCE_MISSING:")
+    for state in states.values():
+        write_json(state / "runs/fixture/intent-binding.json", binding)
+    print("Matched selection with copied, changed, and absent saved dispatch packets")
 
     native_index = states["native"] / STATE / "index.json"
     before = files(states["native"])

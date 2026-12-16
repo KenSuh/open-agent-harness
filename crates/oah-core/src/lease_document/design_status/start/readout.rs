@@ -139,6 +139,83 @@ pub(in crate::lease_document::design_status) fn render_view(
             plan: Some(plan),
         });
     };
+    let ScreenedBlock {
+        header,
+        required,
+        shared,
+        block,
+        named,
+    } = screened_block(task, record, context, verdict)?;
+    let size = block.len();
+    let inline = size <= LIMIT;
+    information["shared"] = json!(shared);
+    information["block_bytes"] = json!(size);
+    information["inline_complete"] = json!(inline);
+    let (block, plan) = if inline {
+        information["included"] = json!(
+            required
+                .iter()
+                .map(|item| included(&item.part, item.part.text.len(), None))
+                .collect::<Vec<_>>()
+        );
+        information["block_sha256"] = json!(digest(block.as_bytes()));
+        information["receiving"] = receiving(0);
+        (Some(block), None)
+    } else {
+        match reference::preview(task, &header, &required, &mut information) {
+            Ok(preview) => (Some(preview), None),
+            Err(reference::Failure::Privacy(error)) => return Err(error),
+            Err(reference::Failure::Unavailable(reason)) => {
+                let project = &context.record.project.id;
+                let design = &context.record.current().design;
+                let plan = over_budget(&named, (project, design), size, &required);
+                information["omitted"] = json!(
+                    required
+                        .iter()
+                        .map(|item| {
+                            let mut entry = included(&item.part, item.part.text.len(), None);
+                            entry["reason"] = json!("over-budget");
+                            entry
+                        })
+                        .collect::<Vec<_>>()
+                );
+                let reason = match reason {
+                    Some(reason) => reason,
+                    None => format!(
+                        "task {task}: {plan}; no part holds verified public originals that could be delivered by reference, so nothing was launched"
+                    ),
+                };
+                (
+                    None,
+                    Some(format!(
+                        "{plan}. Reference delivery is not possible either: {reason}"
+                    )),
+                )
+            }
+        }
+    };
+    Ok(ReadoutView {
+        information,
+        block,
+        plan,
+    })
+}
+
+struct ScreenedBlock<'a> {
+    header: String,
+    required: Vec<Required<'a>>,
+    shared: Vec<Value>,
+    block: String,
+    named: String,
+}
+
+fn screened_block<'a>(
+    task: &str,
+    record: &Value,
+    context: &'a ResolvedDesign<'_>,
+    verdict: &str,
+) -> Result<ScreenedBlock<'a>, LeaseWriteError> {
+    let binding = &record["binding"];
     let project = &context.record.project;
     let bound = binding["revision"].as_u64().expect("binding revision");
     let accepted = context.record.accepted().map(|accepted| {
@@ -148,7 +225,6 @@ pub(in crate::lease_document::design_status) fn render_view(
             .expect("verified acceptance")
     });
     let working = context.record.current();
-    let design = &working.design;
     let named = binding_line(binding);
     let mut header = format!(
         "<!-- OAH_DESIGN_CONTEXT:BEGIN -->\n## Design context\n- Bound: {named} (project {}, uid {}); state {verdict}\n",
@@ -268,57 +344,53 @@ pub(in crate::lease_document::design_status) fn render_view(
         .unwrap();
     }
     let block = assemble(&header, required.iter().map(Required::whole), None)?;
-    let size = block.len();
-    let inline = size <= LIMIT;
-    information["shared"] = json!(shared);
-    information["block_bytes"] = json!(size);
-    information["inline_complete"] = json!(inline);
-    let (block, plan) = if inline {
-        information["included"] = json!(
-            required
-                .iter()
-                .map(|item| included(&item.part, item.part.text.len(), None))
-                .collect::<Vec<_>>()
-        );
-        information["block_sha256"] = json!(digest(block.as_bytes()));
-        information["receiving"] = receiving(0);
-        (Some(block), None)
-    } else {
-        match reference::preview(task, &header, &required, &mut information) {
-            Ok(preview) => (Some(preview), None),
-            Err(reference::Failure::Privacy(error)) => return Err(error),
-            Err(reference::Failure::Unavailable(reason)) => {
-                let plan = over_budget(&named, (&project.id, design), size, &required);
-                information["omitted"] = json!(
-                    required
-                        .iter()
-                        .map(|item| {
-                            let mut entry = included(&item.part, item.part.text.len(), None);
-                            entry["reason"] = json!("over-budget");
-                            entry
-                        })
-                        .collect::<Vec<_>>()
-                );
-                let reason = match reason {
-                    Some(reason) => reason,
-                    None => format!(
-                        "task {task}: {plan}; no part holds verified public originals that could be delivered by reference, so nothing was launched"
-                    ),
-                };
-                (
-                    None,
-                    Some(format!(
-                        "{plan}. Reference delivery is not possible either: {reason}"
-                    )),
-                )
-            }
-        }
-    };
-    Ok(ReadoutView {
-        information,
+    Ok(ScreenedBlock {
+        header,
+        required,
+        shared,
         block,
-        plan,
+        named,
     })
+}
+
+pub(in crate::lease_document::design_status) fn check_dispatch(
+    task: &str,
+    record: &Value,
+    context: &ResolvedDesign<'_>,
+    state: &str,
+    engine: crate::capabilities::Engine,
+) -> Result<(), LeaseWriteError> {
+    use crate::capabilities::Engine;
+
+    let ScreenedBlock {
+        required,
+        block,
+        named,
+        ..
+    } = screened_block(task, record, context, state)?;
+    if block.len() <= LIMIT {
+        return Ok(());
+    }
+    let project = &context.record.project.id;
+    let design = &context.record.current().design;
+    let plan = || over_budget(&named, (project, design), block.len(), &required);
+    match engine {
+        Engine::Codex => Err(LeaseWriteError::new(
+            "OAH_DESIGN_CODEX_REFERENCE_PROFILE_PENDING",
+            format!(
+                "task {task}: {}. Codex has no qualified reference-read profile yet (its pinned CLI reports no observed reads), so a design that needs original references is not sent to it; nothing was launched. Run this design with Claude, or split it so the whole text fits the brief",
+                plan()
+            ),
+        )),
+        Engine::Claude if cfg!(windows) => Err(LeaseWriteError::new(
+            PRIVACY_CODE,
+            format!(
+                "task {task}: {}. Reference delivery is unsupported(windows-process-profile-pending) on native Windows until its process profile is qualified; nothing was launched",
+                plan()
+            ),
+        )),
+        Engine::Claude => Ok(()),
+    }
 }
 
 fn revision_ref(info: &RevisionInfo) -> Value {

@@ -17,6 +17,7 @@ mod finish_changes;
 mod finish_intent;
 mod journal;
 mod json;
+pub(crate) use design_status::dispatch_design;
 pub(crate) use design_status::selection_design;
 pub(crate) use json::core_decode_reason;
 pub(crate) use json::source_decode_reason;

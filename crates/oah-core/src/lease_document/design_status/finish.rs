@@ -141,7 +141,7 @@ fn current_design(
 ) -> Result<Option<CurrentDesign>, LeaseWriteError> {
     let mut working = None;
     let (judgment, code) =
-        lease.design_decision(env, common_dir, state, document, origin, |resolved| {
+        lease.design_decision(env, common_dir, state, document, origin, |resolved, _| {
             let current = resolved.record.current();
             working = Some((current.revision.to_string(), current.digest.clone()));
         });

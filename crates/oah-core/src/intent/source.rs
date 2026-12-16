@@ -40,92 +40,146 @@ impl Stamp {
 }
 
 pub(crate) fn read_source(path: &Path) -> Result<String, Problem> {
-    read_source_with(path, open_regular_file)
+    inspect_source(path, path)?.read_at(path)
 }
 
+#[cfg(test)]
 fn read_source_with(
     path: &Path,
     open: impl FnOnce(&Path) -> Result<File, RegularOpenError>,
 ) -> Result<String, Problem> {
-    let shown = path.display();
-    let changed = || {
-        Problem::new(
-            INVALID,
-            format!("{shown} changed while it was read; run the command again"),
-        )
-    };
-    let invalid = |reason: &str| Problem::new(INVALID, format!("{shown} {reason}"));
-    let unreadable = |error: &io::Error, stage| {
-        Problem::new(
-            UNREADABLE,
-            format!(
-                "cannot read {shown}: {}",
-                read_description(error, path, stage)
-            ),
-        )
-    };
+    inspect_source(path, path)?.read_with(path, open)
+}
+
+pub(crate) struct InspectedSource<'a> {
+    path: &'a Path,
+    spelling: &'a Path,
+    stamp: Stamp,
+}
+
+pub(crate) fn inspect_source<'a>(
+    path: &'a Path,
+    spelling: &'a Path,
+) -> Result<InspectedSource<'a>, Problem> {
     let before = match inspect(path) {
         Err(error) if missing_entry(&error) => {
-            return Err(Problem::new(MISSING, format!("{shown} does not exist")));
+            return Err(Problem::new(
+                MISSING,
+                format!("{} does not exist", spelling.display()),
+            ));
         }
-        Err(error) => return Err(unreadable(&error, ReadStage::Inspect)),
-        Ok(Entry::Link) => return Err(invalid("is a symbolic link; point oah at the real file")),
-        Ok(Entry::Other) => return Err(invalid("is not a regular file")),
+        Err(error) => return Err(inspection_error(spelling, &error)),
+        Ok(Entry::Link) => {
+            return Err(invalid(
+                spelling,
+                "is a symbolic link; point oah at the real file",
+            ));
+        }
+        Ok(Entry::Other) => return Err(invalid(spelling, "is not a regular file")),
         Ok(Entry::Regular(stamp)) => stamp,
     };
     if before.size >= MAX_BYTES {
-        return Err(invalid(&format!(
-            "is {} bytes; a packet must be under {MAX_BYTES} bytes (1 MiB)",
-            before.size
-        )));
+        return Err(invalid(
+            spelling,
+            &format!(
+                "is {} bytes; a packet must be under {MAX_BYTES} bytes (1 MiB)",
+                before.size
+            ),
+        ));
     }
-    let acquisition_error = |error: io::Error, stage| {
-        // fsx folds a final-link refusal into its nonregular-entry error.
-        let refused_type =
-            error.kind() == io::ErrorKind::InvalidData && error.raw_os_error().is_none();
-        if is_link_loop(&error)
-            || (refused_type && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()))
-        {
-            invalid("became a symbolic link")
-        } else if refused_type || error.kind() == io::ErrorKind::NotFound {
-            changed()
-        } else {
-            unreadable(&error, stage)
+    Ok(InspectedSource {
+        path,
+        spelling,
+        stamp: before,
+    })
+}
+
+fn invalid(path: &Path, reason: &str) -> Problem {
+    Problem::new(INVALID, format!("{} {reason}", path.display()))
+}
+
+pub(crate) fn inspection_error(path: &Path, error: &io::Error) -> Problem {
+    unreadable(path, error, ReadStage::Inspect)
+}
+
+fn unreadable(path: &Path, error: &io::Error, stage: ReadStage) -> Problem {
+    Problem::new(
+        UNREADABLE,
+        format!(
+            "cannot read {}: {}",
+            path.display(),
+            read_description(error, path, stage)
+        ),
+    )
+}
+
+impl InspectedSource<'_> {
+    pub(crate) fn read_at(self, resolved: &Path) -> Result<String, Problem> {
+        self.read_with(resolved, open_regular_file)
+    }
+
+    fn read_with(
+        self,
+        resolved: &Path,
+        open: impl FnOnce(&Path) -> Result<File, RegularOpenError>,
+    ) -> Result<String, Problem> {
+        let Self {
+            path,
+            spelling,
+            stamp: before,
+        } = self;
+        let invalid = |reason| invalid(spelling, reason);
+        let unreadable = |error: &io::Error, stage| unreadable(spelling, error, stage);
+        let changed = || invalid("changed while it was read; run the command again");
+        let acquisition_error = |error: io::Error, stage| {
+            // fsx folds a final-link refusal into its nonregular-entry error.
+            let refused_type =
+                error.kind() == io::ErrorKind::InvalidData && error.raw_os_error().is_none();
+            if is_link_loop(&error)
+                || (refused_type
+                    && fs::symlink_metadata(resolved).is_ok_and(|meta| meta.is_symlink()))
+            {
+                invalid("became a symbolic link")
+            } else if refused_type || error.kind() == io::ErrorKind::NotFound {
+                changed()
+            } else {
+                unreadable(&error, stage)
+            }
+        };
+        let mut file = open(resolved).map_err(|error| match error {
+            RegularOpenError::Inspect(error) => acquisition_error(error, ReadStage::Inspect),
+            RegularOpenError::Open(error) => acquisition_error(error, ReadStage::Open),
+        })?;
+        let opened = regular_file_metadata(&file)
+            .map_err(|error| acquisition_error(error, ReadStage::Handle))?;
+        let handle_unreadable = |error| unreadable(&error, ReadStage::Handle);
+        if !before.matches(observe_file(&file, &opened).map_err(handle_unreadable)?) {
+            return Err(changed());
         }
-    };
-    let mut file = open(path).map_err(|error| match error {
-        RegularOpenError::Inspect(error) => acquisition_error(error, ReadStage::Inspect),
-        RegularOpenError::Open(error) => acquisition_error(error, ReadStage::Open),
-    })?;
-    let opened = regular_file_metadata(&file)
-        .map_err(|error| acquisition_error(error, ReadStage::Handle))?;
-    let handle_unreadable = |error| unreadable(&error, ReadStage::Handle);
-    if !before.matches(observe_file(&file, &opened).map_err(handle_unreadable)?) {
-        return Err(changed());
-    }
 
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(handle_unreadable)?;
-    let after = file
-        .metadata()
-        .and_then(|meta| observe_file(&file, &meta))
-        .map_err(handle_unreadable)?;
-    // Keep the opened file alive through the last observation of its name.
-    let named = inspect(path).map_err(|_| changed())?;
-    if bytes.len() as u64 != before.size || !before.matches(after) || !before.matches(named) {
-        return Err(changed());
-    }
-    drop(file);
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(handle_unreadable)?;
+        let after = file
+            .metadata()
+            .and_then(|meta| observe_file(&file, &meta))
+            .map_err(handle_unreadable)?;
+        // Keep the opened file alive through the last observation of its name.
+        let named = inspect(path).map_err(|_| changed())?;
+        if bytes.len() as u64 != before.size || !before.matches(after) || !before.matches(named) {
+            return Err(changed());
+        }
+        drop(file);
 
-    let mut text =
-        String::from_utf8(bytes).map_err(|_| invalid("is not UTF-8 text; save it as UTF-8"))?;
-    if text.starts_with('\u{feff}') {
-        text.remove(0);
+        let mut text =
+            String::from_utf8(bytes).map_err(|_| invalid("is not UTF-8 text; save it as UTF-8"))?;
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
+        Ok(text)
     }
-    Ok(text)
 }
 
 pub(super) fn missing_entry(error: &io::Error) -> bool {

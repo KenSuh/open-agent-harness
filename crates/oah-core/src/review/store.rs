@@ -276,6 +276,13 @@ impl Store {
         Self::read_review_file(&path, hex)
     }
 
+    pub(crate) fn verified_blob(&self, id: &str) -> Option<Vec<u8>> {
+        let hex = store_id_hex(id)?;
+        let path = self.address(&self.blobs, hex, "");
+        let data = self.read_discovery_file(&path, BLOB_LIMIT).ok()??;
+        (sha256_hex(&data) == hex).then_some(data)
+    }
+
     /// The stored snapshot with `id`: its manifest and every blob the manifest names, each checked against its
     /// name; `None` when there is no manifest under that id.
     pub fn snapshot(&self, id: &str) -> Result<Option<Snapshot>, StoreError> {

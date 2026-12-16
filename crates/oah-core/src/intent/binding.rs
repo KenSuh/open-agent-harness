@@ -24,6 +24,14 @@ pub(crate) fn explain_binding(
     binding: Option<Binding<'_>>,
     worktree: &Path,
 ) -> Option<(&'static str, String)> {
+    explain_binding_with(binding, worktree, read_source)
+}
+
+pub(crate) fn explain_binding_with(
+    binding: Option<Binding<'_>>,
+    worktree: &Path,
+    read: impl FnOnce(&Path) -> Result<String, super::Problem>,
+) -> Option<(&'static str, String)> {
     let Some(binding) = binding else {
         return Some(("unbound", "no intent is bound to this lease".into()));
     };
@@ -52,7 +60,7 @@ pub(crate) fn explain_binding(
             ));
         }
     }
-    let text = match read_source(&path) {
+    let text = match read(&path) {
         Ok(text) => text,
         Err(error) => return Some(("stale", error.to_string())),
     };
