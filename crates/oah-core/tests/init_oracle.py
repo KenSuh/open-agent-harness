@@ -199,6 +199,8 @@ def run_case(init, case, root):
         return run_file_plan_case(init, case, root)
     if op == "render":
         return importlib.import_module("init_render_oracle").run_render_case(init, case)
+    if op == "hook_plan":
+        return importlib.import_module("init_hook_plan_oracle").run_case(init, case)
     return run_agents_case(init, case, root)
 
 

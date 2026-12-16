@@ -3,8 +3,8 @@ mod python_regex;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use fancy_regex::Regex;
+use oah_core::python_json::repr;
 use std::ffi::{OsStr, OsString};
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -262,40 +262,4 @@ fn text_check(
         ))),
         _ => unreachable!("text assertion kind"),
     }
-}
-
-fn repr(text: &str) -> String {
-    static NON_PRINTING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\pC\pZ]").unwrap());
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut result = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\n' => result.push_str(r"\n"),
-            '\r' => result.push_str(r"\r"),
-            '\t' => result.push_str(r"\t"),
-            c if c == quote || c == '\\' => {
-                result.push('\\');
-                result.push(c);
-            }
-            ' ' => result.push(' '),
-            c if NON_PRINTING
-                .is_match(c.encode_utf8(&mut [0; 4]))
-                .unwrap_or(true) =>
-            {
-                let code = c as u32;
-                match code {
-                    0..=0xff => write!(result, "\\x{code:02x}").unwrap(),
-                    0x100..=0xffff => write!(result, "\\u{code:04x}").unwrap(),
-                    _ => write!(result, "\\U{code:08x}").unwrap(),
-                }
-            }
-            c => result.push(c),
-        }
-    }
-    result.push(quote);
-    result
 }

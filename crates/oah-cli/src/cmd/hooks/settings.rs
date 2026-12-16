@@ -1,16 +1,20 @@
 use super::StatusError;
-use super::manage::{Backup, Change, backup_path};
+use super::manage::{Backup, Change};
 use crate::cmd::check::json::{self, Document, Node};
+use oah_core::hooks::{
+    CLAUDE_SETTINGS, backup_path, claude_group, claude_installed, is_ours, render_settings,
+    valid_settings,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub(super) fn path(root: &Path, shared: bool) -> PathBuf {
-    root.join(".claude").join(if shared {
-        "settings.json"
+    root.join(if shared {
+        ".claude/settings.json"
     } else {
-        "settings.local.json"
+        CLAUDE_SETTINGS
     })
 }
 
@@ -57,18 +61,7 @@ pub(super) fn load(path: &Path) -> Result<Option<(String, Document)>, StatusErro
         "OAH_HOOKS_SETTINGS_INVALID: {} is not valid JSON ({error}); fix it, then retry. oah left it untouched",
         path.display()
     )))?;
-    let root = doc.root();
-    let valid = root.members().is_some()
-        && root.get("hooks").is_none_or(|hooks| {
-            hooks.members().is_some_and(|mut events| {
-                events.all(|event| {
-                    event
-                        .items()
-                        .is_some_and(|mut groups| groups.all(|group| group.members().is_some()))
-                })
-            })
-        });
-    if !valid {
+    if !valid_settings(&doc) {
         return Err(StatusError::refused(format!(
             "OAH_HOOKS_SETTINGS_INVALID: {} does not have the settings shape Claude Code uses \
              (an object whose hooks map events to lists); oah left it untouched",
@@ -78,37 +71,15 @@ pub(super) fn load(path: &Path) -> Result<Option<(String, Document)>, StatusErro
     Ok(Some((text, doc)))
 }
 
-pub(super) fn installed(data: &Document, kind: &str, event: &str) -> bool {
-    let command = format!("oah hook {kind}");
-    data.root()
-        .get("hooks")
-        .and_then(|hooks| hooks.get(event))
-        .and_then(|event| event.items())
-        .into_iter()
-        .flatten()
-        .filter_map(|group| group.get("hooks").and_then(|hooks| hooks.items()))
-        .flatten()
-        .any(|hook| is_ours(hook, &command))
-}
-
-fn is_ours(hook: Node<'_>, command: &str) -> bool {
-    hook.get("type")
-        .is_some_and(|value| value.is_string("command"))
-        && hook
-            .get("command")
-            .is_some_and(|value| value.is_string(command))
-}
-
 pub(super) fn install(path: &Path, kind: &str, event: &str) -> Result<Change, StatusError> {
     let (before, mut data) = match load(path)? {
         Some((before, data)) => (Some(before), data),
         None => (None, json::parse("{}").expect("empty settings object")),
     };
-    if installed(&data, kind, event) {
+    if claude_installed(&data, kind, event) {
         return Ok(Change::unchanged());
     }
-    let command = serde_json::to_string(&format!("oah hook {kind}")).expect("hook command string");
-    let group = format!(r#"{{"hooks":[{{"type":"command","command":{command}}}]}}"#);
+    let group = claude_group(kind, None);
     data.append_entry(&["hooks", event], &group)
         .expect("validated settings accept a command group");
     let after = render(path, &data, &HashSet::new(), before.as_deref())?;
@@ -130,7 +101,7 @@ pub(super) fn uninstall(
     let Some((before, data)) = load(path)? else {
         return Ok(Change::unchanged());
     };
-    if !installed(&data, kind, event) {
+    if !claude_installed(&data, kind, event) {
         return Ok(Change::unchanged());
     }
     let root = data.root();
@@ -203,16 +174,11 @@ fn render(
     omitted: &HashSet<usize>,
     before: Option<&str>,
 ) -> Result<String, StatusError> {
-    let rendered = data.pretty_omitting(omitted).map_err(|error| {
+    render_settings(data, omitted, before).map_err(|error| {
         StatusError::refused(format!(
             "OAH_HOOKS_SETTINGS_INVALID: {}: {error}; oah left it untouched",
             path.display()
         ))
-    })?;
-    Ok(if before.is_some_and(|text| text.contains("\r\n")) {
-        rendered.replace('\n', "\r\n")
-    } else {
-        rendered
     })
 }
 

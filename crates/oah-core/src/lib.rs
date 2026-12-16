@@ -40,6 +40,8 @@ pub mod fsx;
 pub mod gates;
 pub mod graph;
 pub mod hook_pre_push;
+#[doc(hidden)]
+pub mod hooks;
 pub mod impact_calls;
 pub mod impact_order;
 mod impact_rows;
@@ -63,6 +65,8 @@ mod privacy;
 mod proc;
 pub mod project;
 pub mod project_tools;
+#[doc(hidden)]
+pub mod python_json;
 pub mod recommend_request;
 pub mod registry;
 pub mod review;

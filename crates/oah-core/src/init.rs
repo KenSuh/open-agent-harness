@@ -1,15 +1,18 @@
 //! Inputs, rendering, and read-only file planning for guided init from OAH 1.7.14.
 
 mod agent_files;
+mod hook_plan;
 mod plan_files;
 pub mod render;
 mod session_start;
 pub use session_start::session_start;
 
+pub use crate::hooks::HookKind;
 pub(crate) use agent_files::agent_path;
 pub use agent_files::{
     AgentFile, Classification, TierAgents, agent_files, agent_text, classify, tier_agents,
 };
+pub use hook_plan::{HookAction, HookBackup, HookStep, plan_hooks};
 pub use plan_files::{
     FileAction, FileChange, FileGroup, FilePlanError, FilePlanOptions, plan_files,
 };

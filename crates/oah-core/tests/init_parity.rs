@@ -1,5 +1,6 @@
 mod init_agent_files;
 mod init_file_plans;
+mod init_hook_plan;
 mod init_render;
 
 use chrono::NaiveDate;
@@ -318,7 +319,7 @@ fn pinned_python_init_render_parity() {
     assert_pinned_cases(&init_render::cases());
 }
 
-fn assert_pinned_cases(cases: &[Value]) {
+fn pinned_results(cases: &[Value]) -> Vec<Value> {
     let python = std::env::var_os("OAH_INIT_ORACLE_PYTHON")
         .expect("set OAH_INIT_ORACLE_PYTHON to Python 3.11+");
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -343,7 +344,11 @@ fn assert_pinned_cases(cases: &[Value]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let reference: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_pinned_cases(cases: &[Value]) {
+    let reference = pinned_results(cases);
     assert_eq!(cases.len(), reference.len());
     for (index, (case, expected)) in cases.iter().zip(reference).enumerate() {
         let actual = run_case(case);
