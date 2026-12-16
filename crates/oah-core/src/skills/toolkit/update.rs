@@ -17,7 +17,7 @@ use super::{
 use crate::Coded;
 use crate::config::ProjectConfig;
 use crate::fsx::LockOptions;
-use crate::fsx::scratch::create_eval;
+use crate::fsx::scratch::{ScratchDirectory, create_eval};
 use crate::fsx::skill_publish::toolkit::{Payload, Root, Tree};
 use crate::fsx::skill_publish::{BoundFile, BoundFolder, PublishError, SkillLeaf};
 use crate::lease_document::with_lease_status_entries;
@@ -747,8 +747,15 @@ impl<'a> Cache<'a> {
         }
         let mut results = Vec::new();
         for (number, group) in groups.into_iter().enumerate() {
-            let work = scratch.environment_path().join(number.to_string());
-            self.prepare_group(group, settings, now, run, &work, &mut results)?;
+            let workspace = number.to_string();
+            self.prepare_group(
+                group,
+                settings,
+                now,
+                run,
+                (&scratch, &workspace),
+                &mut results,
+            )?;
         }
         Ok(results)
     }
@@ -759,10 +766,11 @@ impl<'a> Cache<'a> {
         settings: &Settings,
         now: DateTime<Utc>,
         run: Run,
-        work: &Path,
+        (scratch, workspace): (&ScratchDirectory, &str),
         results: &mut Vec<Prepared<'b, 'c>>,
     ) -> Result<(), InstallError> {
         let item = group[0].item;
+        let work = scratch.environment_path().join(workspace);
         let pinned = if item.name == "unlazy" {
             Some("unlazy is pinned by the gates lane and never updated here")
         } else if settings.pins.contains(&item.name) {
@@ -847,7 +855,7 @@ impl<'a> Cache<'a> {
                 return Ok(());
             }
         };
-        let privacy = checks::privacy(self.env, &staged, work);
+        let privacy = checks::privacy(self.env, &staged, scratch, workspace);
         for (index, input) in stale.into_iter().enumerate() {
             let display = work.join(format!("new-{index}"));
             let installed = if let Some(skill) = &input.skill {

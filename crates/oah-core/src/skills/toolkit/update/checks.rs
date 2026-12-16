@@ -1,5 +1,6 @@
 use super::super::{Bundled, MARKER, UPSTREAM, frontmatter, install::publication::bytes, stage};
 use super::{DiffSummary, Settings};
+use crate::fsx::scratch::ScratchDirectory;
 use crate::fsx::skill_publish::SkillLeaf;
 use crate::fsx::skill_publish::toolkit::{Entry, Payload, Root};
 use crate::init::render::changed_lines;
@@ -90,9 +91,14 @@ pub(super) struct Inspection {
     pub reasons: Vec<String>,
 }
 
-pub(super) fn privacy(env: &Env, staged: &Payload, work: &Path) -> Vec<String> {
+pub(super) fn privacy(
+    env: &Env,
+    staged: &Payload,
+    scratch: &ScratchDirectory,
+    workspace: &str,
+) -> Vec<String> {
     let mut reasons = builtin_privacy(&files(staged));
-    if let Some(reason) = gitleaks(env, staged, work) {
+    if let Some(reason) = gitleaks(env, staged, scratch, workspace) {
         reasons.push(reason);
     }
     reasons
@@ -342,7 +348,12 @@ fn builtin_privacy(files: &BTreeMap<&str, &[u8]>) -> Vec<String> {
     problems
 }
 
-fn gitleaks(env: &Env, payload: &Payload, work: &Path) -> Option<String> {
+fn gitleaks(
+    env: &Env,
+    payload: &Payload,
+    scratch: &ScratchDirectory,
+    workspace: &str,
+) -> Option<String> {
     let tool = match resolve(env, "gitleaks", Rule::host()) {
         Resolution::Missing => return None,
         Resolution::UnsupportedShim { .. } => {
@@ -350,14 +361,11 @@ fn gitleaks(env: &Env, payload: &Payload, work: &Path) -> Option<String> {
         }
         Resolution::Found(tool) => tool,
     };
+    let work = scratch.environment_path().join(workspace);
+    let staged = SkillLeaf::new("staged").expect("constant scan directory name");
     let source = work.join("staged");
     let report = work.join("gitleaks.json");
-    let stage = || {
-        let root = Root::open(work)?;
-        let leaf = SkillLeaf::new("staged")?;
-        root.publish(&[], &leaf, &root.capture(&[], &leaf)?, payload)
-    };
-    if let Err(error) = stage() {
+    if let Err(error) = Root::stage_in_scratch(scratch, workspace, &staged, payload) {
         return Some(format!("could not prepare the gitleaks scan: {error}"));
     }
     let args = tool.argv[1..]
@@ -400,7 +408,7 @@ fn gitleaks(env: &Env, payload: &Payload, work: &Path) -> Option<String> {
             program: Path::new(&tool.argv[0]),
             args: &args,
             env: &vars,
-            cwd: work,
+            cwd: &work,
             deadline: Duration::from_secs(300),
             stdout_limit: 4096,
             stderr_limit: 4096,
