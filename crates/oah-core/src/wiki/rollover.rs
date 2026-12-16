@@ -421,6 +421,10 @@ pub(super) fn archives(folder: &Path) -> Result<Archives, WikiError> {
         })
         .map_err(|error| WikiError::storage(folder, os_error(&error, folder)))?;
     paths.sort_unstable();
+    archives_from_paths(&paths)
+}
+
+pub(super) fn archives_from_paths(paths: &[PathBuf]) -> Result<Archives, WikiError> {
     let mut found = BTreeMap::new();
     for path in paths {
         let name = path
@@ -430,10 +434,10 @@ pub(super) fn archives(folder: &Path) -> Result<Archives, WikiError> {
         let Some(digits) = log::archive_digits(name) else {
             continue;
         };
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
-        let Some(data) = read_bytes(&path)? else {
+        let Some(data) = read_bytes(path)? else {
             continue;
         };
         let number = digits.parse().expect("archive name contains ASCII digits");

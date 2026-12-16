@@ -12,12 +12,18 @@ use crate::proc::{self, Run};
 
 use super::{FinishInputs, StoredLease, changed_during_finish, unverified_evidence};
 use crate::lease_document::FinishCommandError;
+use crate::wiki::{FinishWikiRead, LeaseWikiMaintenance, WikiError};
+
+#[cfg(test)]
+mod tests;
+mod wiki;
 
 const MAX_PATHS: usize = 65_536;
 const LOCK_CHECK_BUDGET: Duration = Duration::from_millis(500);
 
 pub(super) struct Evidence {
     paths: Paths,
+    wiki: wiki::WikiEvidence,
     index: Vec<u8>,
     untracked: Vec<u8>,
 }
@@ -39,11 +45,11 @@ impl Evidence {
         for path in crate::wiki::finish_evidence_state_paths(state) {
             evidence.watch_reference(&path)?;
         }
-        for path in crate::wiki::finish_evidence_roots(&env, root).map_err(io::Error::other)? {
-            evidence.watch_reference(&path)?;
-            let resolved = crate::lease_document::resolve_with_missing(&path)?;
-            evidence.watch_tree(&resolved, &[root.join(".git"), state.to_owned()])?;
-        }
+        let wiki = wiki::WikiEvidence::collect(
+            crate::wiki::finish_evidence_roots(&env, root).map_err(io::Error::other)?,
+            state.join("wiki"),
+            &mut evidence,
+        )?;
         for path in &inputs.artifacts {
             if let Ok(path) = relative_git_path(path.as_bytes()) {
                 evidence.watch_reference(&root.join(path))?;
@@ -61,7 +67,7 @@ impl Evidence {
             evidence.watch_reference(&registry.join("project.json"))?;
             let record = registry.join(design);
             evidence.watch_reference(&record)?;
-            evidence.watch_tree(&crate::lease_document::resolve_with_missing(&record)?, &[])?;
+            evidence.watch_tree(&crate::lease_document::resolve_with_missing(&record)?)?;
         }
         let (gate_paths, tool_checkout) = guard::finish_evidence_paths(
             &env,
@@ -121,8 +127,8 @@ impl Evidence {
         ] {
             evidence.watch_reference(path)?;
         }
-        evidence.watch_tree(&common.join("refs"), &[])?;
-        evidence.watch_tree(&common.join("reftable"), &[])?;
+        evidence.watch_tree(&common.join("refs"))?;
+        evidence.watch_tree(&common.join("reftable"))?;
         evidence.git_config(inputs, &git)?;
         git_directories(&env, &program, root, |dir, _| {
             evidence.watch_reference(&dir.join(".gitignore"))
@@ -161,9 +167,26 @@ impl Evidence {
         }
         Ok(Self {
             paths: evidence,
+            wiki,
             index: tracked,
             untracked,
         })
+    }
+
+    pub(super) fn verify_wiki(
+        &mut self,
+        inputs: &FinishInputs<'_>,
+    ) -> (Result<LeaseWikiMaintenance, WikiError>, io::Result<()>) {
+        let mut failure = None;
+        let wiki = inputs.wiki(Some(FinishWikiRead {
+            inventory: &self.wiki.inventory,
+            observe_output: &mut |path| {
+                if failure.is_none() {
+                    failure = self.paths.watch_reference(path).err();
+                }
+            },
+        }));
+        (wiki, failure.map_or(Ok(()), Err))
     }
 
     pub(super) fn inventory(&self) -> guard::GitInventory<'_> {
@@ -187,6 +210,7 @@ impl Evidence {
 
     pub(super) fn ready(&mut self, inputs: &FinishInputs<'_>) -> Result<(), FinishCommandError> {
         let task = inputs.options.task;
+        self.wiki.ready(task)?;
         let root = &inputs.project.root;
         let env = read_only_env(inputs.env);
         let unverified = |error: &dyn std::fmt::Display| unverified_evidence(task, error);
@@ -197,6 +221,9 @@ impl Evidence {
             Ok(())
         })
         .map_err(|error| unverified(&error))?;
+        if !self.wiki.fits_with(&self.paths) {
+            return Err(unverified(&too_many_paths()));
+        }
         let git = Git::new(&env).map_err(|error| unverified(&error))?;
         let current = git
             .inventory(root, UNTRACKED)
@@ -208,11 +235,14 @@ impl Evidence {
     }
 
     pub(super) fn check(&self, task: &str) -> Result<(), FinishCommandError> {
-        self.paths.check(task, Some(LOCK_CHECK_BUDGET))
+        let deadline = Some((Instant::now(), LOCK_CHECK_BUDGET));
+        self.paths.check(task, deadline)?;
+        self.wiki.check(task, deadline)
     }
 
     pub(super) fn check_before_lock(&self, task: &str) -> Result<(), FinishCommandError> {
-        self.paths.check(task, None)
+        self.paths.check(task, None)?;
+        self.wiki.check(task, None)
     }
 }
 
@@ -249,8 +279,8 @@ impl Paths {
         ] {
             self.watch_reference(&path)?;
         }
-        self.watch_tree(&common.join("refs"), &[])?;
-        self.watch_tree(&common.join("reftable"), &[])
+        self.watch_tree(&common.join("refs"))?;
+        self.watch_tree(&common.join("reftable"))
     }
 
     fn git_config(&mut self, inputs: &FinishInputs<'_>, git: &Git<'_>) -> io::Result<()> {
@@ -343,12 +373,9 @@ impl Paths {
         Ok(())
     }
 
-    fn watch_tree(&mut self, root: &Path, excluded: &[PathBuf]) -> io::Result<()> {
+    fn watch_tree(&mut self, root: &Path) -> io::Result<()> {
         let mut pending = vec![root.to_owned()];
         while let Some(path) = pending.pop() {
-            if excluded.contains(&path) {
-                continue;
-            }
             if self
                 .watch(&path)?
                 .is_some_and(|stamp| stamp.directory && !stamp.redirected)
@@ -433,25 +460,44 @@ impl Paths {
         Ok(())
     }
 
-    fn check(&self, task: &str, budget: Option<Duration>) -> Result<(), FinishCommandError> {
-        let start = Instant::now();
+    fn check(
+        &self,
+        task: &str,
+        deadline: Option<(Instant, Duration)>,
+    ) -> Result<(), FinishCommandError> {
         for (path, expected) in &self.0 {
-            let current = stamp(path).map_err(|error| unverified_evidence(task, &error))?;
-            if budget.is_some_and(|budget| start.elapsed() >= budget) {
-                return Err(unverified_evidence(
-                    task,
-                    &"metadata check exceeded its time budget",
-                ));
-            }
-            if current != *expected {
-                return Err(changed_during_finish(
-                    task,
-                    &format!("evidence input {}", path.display()),
-                ));
-            }
+            check_revision(path, *expected, false, false, task, deadline)?;
         }
         Ok(())
     }
+}
+
+fn check_revision(
+    path: &Path,
+    mut expected: Option<Stamp>,
+    follow: bool,
+    identity_only: bool,
+    task: &str,
+    deadline: Option<(Instant, Duration)>,
+) -> Result<(), FinishCommandError> {
+    let mut current = stamp_at(path, follow).map_err(|error| unverified_evidence(task, &error))?;
+    if deadline.is_some_and(|(start, budget)| start.elapsed() >= budget) {
+        return Err(unverified_evidence(
+            task,
+            &"metadata check exceeded its time budget",
+        ));
+    }
+    if identity_only {
+        current = current.map(Stamp::identity_only);
+        expected = expected.map(Stamp::identity_only);
+    }
+    if current != expected {
+        return Err(changed_during_finish(
+            task,
+            &format!("evidence input {}", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 fn design_name(value: &serde_json::Value) -> io::Result<&str> {
@@ -505,7 +551,7 @@ fn git_directories(
                 }
                 let path = entry.path();
                 let relative = path.strip_prefix(root).map_err(io::Error::other)?;
-                let mut git_name = b"./".to_vec();
+                let mut git_name = b".".to_vec();
                 for part in relative {
                     #[cfg(windows)]
                     if part.to_str().is_none() {
@@ -513,8 +559,8 @@ fn git_directories(
                             "directory path cannot be represented in Git",
                         ));
                     }
-                    git_name.extend_from_slice(part.as_encoded_bytes());
                     git_name.push(b'/');
+                    git_name.extend_from_slice(part.as_encoded_bytes());
                 }
                 if names.len() + git_name.len() + 1 > 128 * 1024 {
                     keep_unignored(&env, program, root, &mut names, &mut batch, &mut next)?;
@@ -619,18 +665,41 @@ struct Stamp {
     mode: u32,
 }
 
+impl Stamp {
+    fn identity_only(self) -> Self {
+        Self {
+            times: (0, 0, 0, 0),
+            len: 0,
+            mode: 0,
+            ..self
+        }
+    }
+}
+
 fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
-    match metadata_stamp(path) {
+    stamp_at(path, false)
+}
+
+fn stamp_at(path: &Path, follow: bool) -> io::Result<Option<Stamp>> {
+    match metadata_stamp_at(path, follow) {
         Ok(stamp) => Ok(Some(stamp)),
         Err(error) if missing(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-#[cfg(unix)]
 fn metadata_stamp(path: &Path) -> io::Result<Stamp> {
+    metadata_stamp_at(path, false)
+}
+
+#[cfg(unix)]
+fn metadata_stamp_at(path: &Path, follow: bool) -> io::Result<Stamp> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = if follow {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    }?;
     Ok(Stamp {
         directory: metadata.is_dir(),
         redirected: metadata.is_symlink(),
@@ -647,7 +716,7 @@ fn metadata_stamp(path: &Path) -> io::Result<Stamp> {
 }
 
 #[cfg(windows)]
-fn metadata_stamp(path: &Path) -> io::Result<Stamp> {
+fn metadata_stamp_at(path: &Path, follow: bool) -> io::Result<Stamp> {
     use std::mem::{MaybeUninit, size_of};
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -655,10 +724,15 @@ fn metadata_stamp(path: &Path) -> io::Result<Stamp> {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FileBasicInfo, GetFileInformationByHandleEx,
     };
+    let flags = if follow {
+        FILE_FLAG_BACKUP_SEMANTICS
+    } else {
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    };
     let file = fs::OpenOptions::new()
         .read(true)
         .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(flags)
         .open(path)?;
     let information = winapi_util::file::information(&file)?;
     let mut basic = MaybeUninit::<FILE_BASIC_INFO>::uninit();

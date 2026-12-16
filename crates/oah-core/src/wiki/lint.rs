@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
@@ -183,33 +184,66 @@ impl Report {
 }
 
 pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
-    fn visit(folder: &Path, result: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(folder) else {
-            return;
+    walk_files(folder, false, |_, _| Ok(())).expect("best-effort wiki walk")
+}
+
+pub(crate) enum WalkEntry {
+    Directory,
+    Symlink,
+    File,
+}
+
+pub(crate) fn walk_files(
+    folder: &Path,
+    strict: bool,
+    mut observe: impl FnMut(&Path, WalkEntry) -> io::Result<()>,
+) -> io::Result<Vec<PathBuf>> {
+    observe(folder, WalkEntry::Directory)?;
+    let mut pending = vec![folder.to_owned()];
+    let mut result = Vec::new();
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if !strict => continue,
+            Err(e) => return Err(e),
         };
         let (mut dirs, mut files) = (Vec::new(), Vec::new());
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) if !strict => continue,
+                Err(e) => return Err(e),
+            };
             let name = entry.file_name();
             if name.to_string_lossy().starts_with('.') {
                 continue;
             }
             let path = entry.path();
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() && !kind.is_symlink() => dirs.push(path),
-                Ok(kind) if kind.is_symlink() && path.is_dir() => {}
-                _ => files.push(path),
+                Ok(kind) if kind.is_dir() && !kind.is_symlink() => {
+                    observe(&path, WalkEntry::Directory)?;
+                    dirs.push(path);
+                }
+                Ok(kind) if kind.is_symlink() => {
+                    observe(&path, WalkEntry::Symlink)?;
+                    if !path.is_dir() {
+                        observe(&path, WalkEntry::File)?;
+                        files.push(path);
+                    }
+                }
+                Err(e) if strict => return Err(e),
+                _ => {
+                    observe(&path, WalkEntry::File)?;
+                    files.push(path);
+                }
             }
         }
         files.sort();
         result.extend(files);
         dirs.sort();
-        for dir in dirs {
-            visit(&dir, result);
-        }
+        pending.extend(dirs.into_iter().rev());
     }
-    let mut result = Vec::new();
-    visit(folder, &mut result);
-    result
+    Ok(result)
 }
 
 pub(super) type Names = HashMap<String, Vec<(String, String)>>;
@@ -280,19 +314,22 @@ struct Page {
     links: Vec<Link>,
 }
 
+pub(crate) fn reads_page(rel: &Path) -> bool {
+    rel.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        && !matches!(rel.iter().next(), Some(name) if name == "raw" || name == "templates")
+}
+
 fn pages(wiki: &Wiki, files: &[PathBuf]) -> Result<Vec<Page>, WikiError> {
     let mut pages = Vec::new();
     for path in files {
-        let rel = posix(
-            path.strip_prefix(&wiki.dir)
-                .expect("walk stays inside wiki"),
-        );
-        let markdown = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-        if !markdown || matches!(rel.split('/').next().unwrap(), "raw" | "templates") {
+        let rel = path
+            .strip_prefix(&wiki.dir)
+            .expect("walk stays inside wiki");
+        if !reads_page(rel) {
             continue;
         }
+        let rel = posix(rel);
         let text = wiki.read_page(path)?;
         let links = wikilinks(&text);
         pages.push(Page { rel, text, links });
@@ -388,16 +425,27 @@ fn commit_times(wiki: &Wiki) -> Result<HashMap<String, u64>, WikiError> {
 
 pub(super) fn scan(wiki: &Wiki, now: f64) -> Result<Report, WikiError> {
     let files_in_wiki = files(&wiki.dir);
-    let pages = pages(wiki, &files_in_wiki)?;
+    let link_files = wiki
+        .link_roots()
+        .map(|root| {
+            let paths = files(&root);
+            (root, paths)
+        })
+        .collect::<Vec<_>>();
+    scan_inventory(wiki, now, &files_in_wiki, &link_files)
+}
+
+pub(super) fn scan_inventory(
+    wiki: &Wiki,
+    now: f64,
+    files: &[PathBuf],
+    links: &[(PathBuf, Vec<PathBuf>)],
+) -> Result<Report, WikiError> {
+    let pages = pages(wiki, files)?;
     let mut names = HashMap::new();
-    add_names(&mut names, &wiki.dir, "", &files_in_wiki);
-    for root in wiki.link_roots() {
-        add_names(
-            &mut names,
-            &root,
-            &format!("{}:", root.display()),
-            &files(&root),
-        );
+    add_names(&mut names, &wiki.dir, "", files);
+    for (root, files) in links {
+        add_names(&mut names, root, &format!("{}:", root.display()), files);
     }
     let mut report = Report::default();
     let mut inbound = HashSet::new();

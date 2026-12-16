@@ -35,7 +35,7 @@ def put(root, path, text):
     path.write_bytes(text.encode())
 
 
-def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=False):
+def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=False, static_evidence=False):
     home = root / "home"
     home.mkdir()
     git_command = shutil.which("git")
@@ -71,7 +71,7 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
 
     def compare(name, args=ARGS, *, expected=0, message="", event=None, stdin=None, setup=None,
                 row=None, state_files=None, worker=False, compatibility=False, linked=False, verified=False,
-                fixture_stdin=False, generation_race=False, native_only=False):
+                fixture_stdin=False, generation_race=False, native_only=False, count_status=False):
         case = root / name
         case.mkdir()
         checkout = case / "main"
@@ -181,6 +181,16 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
                 assert files == expected_files, (name, result, expected_files)
             return result
 
+        if count_status:
+            driver = case / "count_status.py"
+            calls = case / "status-calls"
+            put(case, driver.name, "import os\nimport subprocess\nimport sys\nfrom pathlib import Path\n"
+                "if '--status' in sys.argv[2:]:\n"
+                "    with Path(os.environ['OAH_TEST_STATUS_CALLS']).open('a') as log:\n"
+                "        log.write('status\\n')\n"
+                "raise SystemExit(subprocess.call(sys.argv[1:]))\n")
+            rust_env["OAH_NODE"] = json.dumps([sys.executable, str(driver), node])
+            rust_env["OAH_TEST_STATUS_CALLS"] = str(calls)
         released = None
         if not native_only:
             released = observed(python, ref_env)
@@ -191,7 +201,12 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
             (state / "gates/task/bindings.json").unlink()
             checked([native, "gates", "check", "task", "--ledger", LEDGER, "--approve"], cwd=checkout, env=rust_env)
             before = snapshot(state)
+        if count_status:
+            calls.unlink(missing_ok=True)
         rust = observed([native], rust_env)
+        if count_status:
+            assert calls.read_text().splitlines() == ["status"], (name, rust)
+            rust["status_calls"] = 1
         if released is not None:
             assert released == rust, (name, released, rust)
         assert rust["code"] == expected and message in str(rust["stdout"]) + str(rust["stderr"]), (name, rust)
@@ -251,6 +266,45 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
         put(held, "src/main.txt", "changed\n")
         py("wiki", "maintain", "--task", "task")
 
+    def posix_argv_cases():
+        if os.name != "nt":
+            compare("non-unicode-summary", [*ARGS[:-1], os.fsdecode(b"x\xff")],
+                    compatibility=True, expected=1, message="OAH_SCOPE_EXCEEDED",
+                    setup=files(("outside.txt", "change\n")))
+            compare("non-unicode-option", [*ARGS, os.fsdecode(b"--unknown-\xff")],
+                    compatibility=True, expected=2, message=r"--unknown-\udcff")
+
+    if static_evidence:
+        def wiki_cache(held, _, g, py, state, *, wiki_dir, count):
+            put(held, ".oah/config.toml", f'[updates]\nafter_finish = false\n[wiki]\ndir = "{wiki_dir}"\n')
+            put(held, ".gitignore", "build/\n.obsidian/\n.DS_Store\n")
+            put(held / wiki_dir, "index.md", "# Index\n")
+            put(held / wiki_dir, "log.md", "# Log\n")
+            g("add", ".", cwd=held)
+            g("commit", "-qm", "configured wiki", cwd=held)
+            py("start", "--task", "task", "--agent", "codex", "--scope", "src")
+            put(held, "src/main.txt", "changed\n")
+            put(state, "wiki/.lock", "")
+            put(held / wiki_dir, ".obsidian/workspace.json", "{}\n")
+            put(held / wiki_dir, ".obsidian/workspace.json", '{"active": "index.md"}\n')
+            put(held / wiki_dir, ".DS_Store", "local metadata\n")
+            if count:
+                build = held / "build"
+                build.mkdir()
+                for i in range(count):
+                    (build / str(i)).touch()
+
+        for case, wiki_dir, count in [("static-wiki-cache", "docs/wiki", 0), ("static-large-root-wiki", ".", 70_000)]:
+            compare(case, [*ARGS, "--allow-missing-wiki-maintenance"], message="changed=1 gates=none",
+                    setup=lambda *args: wiki_cache(*args, wiki_dir=wiki_dir, count=count))
+        compare("wiki-exempt", message="changed=1", setup=maintained)
+        posix_argv_cases()
+        if unlazy is not None:
+            compare("native-single-status", [*ARGS, "--return", ".git/return.txt"], verified=True,
+                    setup=lambda *args: bound(*args, gates=True), message="gates=met", native_only=True,
+                    count_status=True, event=dict(gates=dict(outcome="met", verified=True, handoff=[], ledgers=1)))
+        return evidence
+
     for name, args, code in [
         ("help", ["--help"], 0), ("short-help", ["-h"], 0), ("missing", [], 2),
         ("ambiguous", [*ARGS, "--allow"], 2), ("unknown", [*ARGS, "--unknown"], 2),
@@ -260,12 +314,7 @@ def run_fixtures(root, source, native, unlazy, old_native=None, evidence_scope=F
         compare(name, args, expected=code)
     compare("different-worktree", linked=True, setup=different_worktree, message="changed=1 gates=none")
     compare("scope-refusal", expected=1, message="OAH_SCOPE_EXCEEDED", setup=files(("outside.txt", "change\n")))
-    if os.name != "nt":
-        compare("non-unicode-summary", [*ARGS[:-1], os.fsdecode(b"x\xff")],
-                compatibility=True, expected=1, message="OAH_SCOPE_EXCEEDED",
-                setup=files(("outside.txt", "change\n")))
-        compare("non-unicode-option", [*ARGS, os.fsdecode(b"--unknown-\xff")],
-                compatibility=True, expected=2, message=r"--unknown-\udcff")
+    posix_argv_cases()
     compare("scope-override", [*ARGS, "--allow-out-of-scope"], setup=files(("outside.txt", "change\n")),
             event=dict(out_of_scope=["outside.txt"], allowed_out_of_scope=True, summary=ARGS[-1]))
     compare("legacy-ignores-return", ["--ta=task", "--ag=codex", "--sum", "-2abc", "--ret", "missing"],
@@ -545,7 +594,9 @@ def main():
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--unlazy", type=Path, help="local checkout of the released pin for verified gate fixtures")
     parser.add_argument("--old-native", type=Path, help="optional regression binary that ran status under the lock")
-    parser.add_argument("--evidence-scope", action="store_true", help="run the POSIX Git input and ignored churn fixtures")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--evidence-scope", action="store_true", help="run the POSIX Git input and ignored churn fixtures")
+    modes.add_argument("--static-evidence", action="store_true", help="verify prepared Wiki, argv and gate fixtures")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
@@ -560,7 +611,8 @@ def main():
         if unlazy:
             assert checked(["git", "-C", unlazy, "rev-parse", "HEAD"]).strip() == "16671491f6679ad9378f52604d3bc2415b4120c7"
         old_native = args.old_native.resolve(strict=True) if args.old_native else None
-        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy, old_native, args.evidence_scope)
+        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy, old_native,
+                               args.evidence_scope, args.static_evidence)
     if args.output:
         args.output.write_bytes(json_line(dict(release=RELEASE, source_tree=SOURCE_TREE, cases=results)).encode())
     exact = sum(not result["native_only"] for result in results)

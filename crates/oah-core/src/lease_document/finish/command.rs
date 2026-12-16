@@ -19,7 +19,9 @@ use crate::Coded;
 use crate::fsx::LockOptions;
 use crate::gates::{guard, tools::ToolError};
 use crate::paths::{Env, Project, ProjectKind};
-use crate::wiki::{LeaseWikiMaintenance, WikiError, check_lease_wiki_maintenance};
+use crate::wiki::{
+    FinishWikiRead, LeaseWikiMaintenance, WikiError, check_lease_wiki_with_inventory,
+};
 
 mod evidence;
 
@@ -189,7 +191,17 @@ pub fn run_finish(
     let mut evidence = evidence::Evidence::collect(&inputs, state, &stored);
     let design_history = FinishDesignHistory::read(state, options.task);
     let design = check_finish_design(env, common_dir, state, &document, &lease)?;
-    let (wiki, changed) = inputs.changes(
+    let wiki = if let Ok(observed) = &mut evidence {
+        let (wiki, outputs) = observed.verify_wiki(&inputs);
+        if let Err(error) = outputs {
+            evidence = Err(error);
+        }
+        wiki?
+    } else {
+        inputs.wiki(None)?
+    };
+    let changed = inputs.changes(
+        &wiki,
         evidence
             .as_ref()
             .ok()
@@ -359,29 +371,36 @@ impl<'a> FinishInputs<'a> {
         })
     }
 
-    fn changes(
+    fn wiki(
         &self,
-        untracked: Option<&[u8]>,
-    ) -> Result<(LeaseWikiMaintenance, Vec<String>), FinishCommandError> {
-        let root = &self.project.root;
-        let wiki = check_lease_wiki_maintenance(
+        evidence: Option<FinishWikiRead<'_>>,
+    ) -> Result<LeaseWikiMaintenance, WikiError> {
+        check_lease_wiki_with_inventory(
             self.env,
-            root,
+            &self.project.root,
             self.options.task,
             self.head.as_deref(),
             self.options.allow_missing_wiki_maintenance,
-        )?;
+            evidence,
+        )
+    }
+
+    fn changes(
+        &self,
+        wiki: &LeaseWikiMaintenance,
+        untracked: Option<&[u8]>,
+    ) -> Result<Vec<String>, FinishCommandError> {
         let mut changed = lease_changed_files_with_untracked(
             self.env,
             self.common_dir,
-            root,
+            &self.project.root,
             self.head.as_deref(),
             self.dirty.as_deref(),
             &self.scope,
             untracked,
         )?;
         changed.retain(|path| !self.artifacts.contains(path) && !wiki.exempt.contains(path));
-        Ok((wiki, changed))
+        Ok(changed)
     }
 
     fn gates(
