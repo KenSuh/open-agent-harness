@@ -72,6 +72,7 @@ def main(repo):
             "ci_note": land_cli._ci_note(result),
             "ready_message": land_cli._ready_message(result),
             "listed": land._listed(row.get("listed", [])),
+            "deferred_entries": deferred_entries,
             "deferred": [
                 land._deferred_text(entry, len(deferred) > 1)
                 for entry in deferred_entries

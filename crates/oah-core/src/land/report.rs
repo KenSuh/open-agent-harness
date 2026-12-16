@@ -1,6 +1,5 @@
-use super::CiResult;
-#[cfg(test)]
-use super::ci_digest;
+use std::fmt;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -77,7 +76,7 @@ impl Check {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Deferred {
     pub gate: String,
     pub ledger: usize,
@@ -95,13 +94,21 @@ impl Deferred {
     }
     pub fn entry(&self, position: usize) -> Value {
         let names = serde_json::to_vec(&self.names).expect("string array serializes");
-        json!({"position":position,"digest":digest(&self.gate),"label":safe_label(&self.gate),"ledger":self.ledger,"checks":self.names.len(),"names_sha256":hex(Sha256::digest(names))})
+        let mut entry = gate_ref(&self.gate, position);
+        entry["ledger"] = json!(self.ledger);
+        entry["checks"] = json!(self.names.len());
+        entry["names_sha256"] = json!(hex(Sha256::digest(names)));
+        entry
     }
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LandPolicy {
-    pub changed: bool,
-    pub value: Value,
+impl fmt::Debug for Deferred {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Deferred")
+            .field("gate", &self.gate)
+            .field("ledger", &self.ledger)
+            .field("label", &self.label)
+            .finish()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assessment {
@@ -119,8 +126,7 @@ pub struct Assessment {
     pub checks: Vec<Check>,
     pub warnings: Vec<String>,
     pub ci_exception: Option<Value>,
-    pub land_policy: Option<LandPolicy>,
-    pub ci: Vec<CiResult>,
+    pub land_policy: Option<Value>,
     pub deferred: Vec<Deferred>,
     pub push_refusal: Option<Check>,
 }
@@ -142,7 +148,6 @@ impl Assessment {
             warnings: vec![],
             ci_exception: None,
             land_policy: None,
-            ci: vec![],
             deferred: vec![],
             push_refusal: None,
         }
@@ -180,15 +185,15 @@ impl Assessment {
                     .find(|c| c.state == UNVERIFIED && !self.excepted(c))
             })
     }
-    pub fn code(&self) -> &str {
+    pub fn code(&self) -> Option<&str> {
         if let Some(f) = self.failure() {
-            return f.code.as_deref().unwrap_or("OAH_LAND_FAILED");
+            return f.code.as_deref();
         }
-        if self.checks.iter().any(|c| self.excepted(c)) {
+        Some(if self.checks.iter().any(|c| self.excepted(c)) {
             READY_WITH_CI_EXCEPTION
         } else {
             READY
-        }
+        })
     }
     pub fn to_json(&self) -> Value {
         let req = self
@@ -209,11 +214,11 @@ impl Assessment {
             "impact": self.impact.as_ref().and_then(|value| (!is_empty(value)).then(|| value.clone())),
             "git_context": self.git_context,
             "required_checks": req,
-            "land_policy": self.land_policy.as_ref().and_then(|p| (!is_empty(&p.value)).then(|| p.value.clone())),
+            "land_policy": self.land_policy.as_ref().filter(|policy| !is_empty(policy)),
             "checks": self.checks,
             "ready": self.ready(),
             "code": self.code(),
-            "ci_exception": self.ci_exception.as_ref().map(|e| json!({"source": e.get("source"), "head": e.get("head")})),
+            "ci_exception": self.ci_exception.as_ref().filter(|e| !is_empty(e)).map(|e| json!({"source": e.get("source"), "head": e.get("head")})),
             "warnings": self.warnings.iter().map(|_| "OAH_LAND_IMPACT_WARNING: impact reported a warning; inspect the impact configuration").collect::<Vec<_>>()
         })
     }
@@ -352,13 +357,17 @@ pub fn check_lines(a: &Assessment) -> Vec<String> {
             )
         }
     }
-    if a.land_policy.as_ref().is_some_and(|p| p.changed) {
+    if a.land_policy
+        .as_ref()
+        .and_then(|policy| policy.get("changed"))
+        .is_some_and(|changed| !is_empty(changed))
+    {
         l.push("OAH_LAND_POLICY_CHANGED: HEAD's land policy differs from the fetched landing target; the target policy governs. Land policy changes separately, then run oah land again".into())
     }
     l
 }
 pub fn ci_note(a: &Assessment) -> &'static str {
-    if a.code() == READY_WITH_CI_EXCEPTION {
+    if a.code() == Some(READY_WITH_CI_EXCEPTION) {
         " CI is unverified, not passed: it lands under a recorded CI exception for this exact HEAD (read the ci line above)."
     } else {
         ""
@@ -449,13 +458,28 @@ mod tests {
         assert!(serde_json::to_value(check).unwrap().get("detail").is_none());
     }
     #[test]
+    fn deferred_debug_redacts_check_run_names() {
+        let private = "private-check-run-marker";
+        let deferred = Deferred::new("G1".into(), 1, vec![private.into()], "G1".into());
+        let mut assessment = full();
+        assessment.deferred.push(deferred);
+        let deferred = &assessment.deferred[0];
+
+        for rendered in [
+            format!("{deferred:?}"),
+            format!("{deferred:#?}"),
+            format!("{assessment:?}"),
+            format!("{assessment:#?}"),
+        ] {
+            assert!(!rendered.contains(private));
+            assert!(rendered.contains("G1"));
+        }
+    }
+    #[test]
     fn display_redacts_destination_and_lists_ten() {
         let mut a = full();
         a.commits = 1;
-        a.land_policy = Some(LandPolicy {
-            changed: true,
-            value: json!({"changed":true}),
-        });
+        a.land_policy = Some(json!({"changed":true}));
         assert!(!where_text(&a).contains("secret/repo"));
         assert_eq!(
             listed(&(0..11).map(|i| format!("p{i}")).collect::<Vec<_>>())
@@ -470,12 +494,5 @@ mod tests {
                 .contains("OAH_LAND_POLICY_CHANGED")
         );
         assert!(ready_message(&a).contains("1 commit"))
-    }
-    #[test]
-    fn ci_digest_reuses_existing_helper() {
-        assert_eq!(
-            ci_digest(&[]),
-            "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
-        )
     }
 }

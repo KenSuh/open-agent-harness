@@ -2,8 +2,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use oah_core::land::report::{
-    Assessment, Check, Deferred, LandPolicy, check_lines, ci_note, deferred_text, listed,
-    ready_message, where_text,
+    Assessment, Check, Deferred, check_lines, ci_note, deferred_text, listed, ready_message,
+    where_text,
 };
 use serde_json::{Value, json};
 
@@ -54,7 +54,10 @@ fn cases() -> Vec<Value> {
     refusal["required"] = json!([{"gate":"unsafe gate/label","binding":"exec","definition":"sha256:definition","state":"pending","targets":["target/one","target two"]}]);
     refusal["deferred"] = json!([
         {"gate":"unsafe deferred/name","ledger":2,"names":["private check A"],"label":"unsafe"},
-        {"gate":"safe-gate","ledger":3,"names":["private check B","private check C"],"label":"safe"}
+        {"gate":"safe-gate","ledger":3,"names":["private check B","private check C"],"label":"safe"},
+        {"gate":"a".repeat(80),"ledger":3,"names":["unicode 🧪 and \"quotes\""],"label":""},
+        {"gate":"a".repeat(81),"ledger":4,"names":["edge run"],"label":""},
+        {"gate":"é","ledger":4,"names":["edge run"],"label":""}
     ]);
     refusal["listed"] = json!(["one", "two", "three"]);
 
@@ -70,7 +73,12 @@ fn cases() -> Vec<Value> {
     ]);
     exception["listed"] = json!(["", "unsafe/path"]);
 
-    vec![absent, empty, refusal, exception]
+    let mut codeless = full();
+    codeless["name"] = json!("failed check without code and empty CI exception");
+    codeless["checks"][2]["state"] = json!("failed");
+    codeless["ci_exception"] = json!({});
+
+    vec![absent, empty, refusal, exception, codeless]
 }
 
 fn rust_output(row: &Value) -> Value {
@@ -111,16 +119,7 @@ fn rust_output(row: &Value) -> Value {
             detail: value.get("detail").cloned(),
         })
         .collect();
-    assessment.land_policy = row
-        .get("land_policy")
-        .and_then(Value::as_object)
-        .map(|value| LandPolicy {
-            changed: value
-                .get("changed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            value: Value::Object(value.clone()),
-        });
+    assessment.land_policy = row.get("land_policy").cloned();
     assessment.push_refusal = row.get("push_refusal").map(|value| Check {
         name: value["name"].as_str().unwrap().to_owned(),
         state: value["state"].as_str().unwrap().to_owned(),
@@ -163,6 +162,7 @@ fn rust_output(row: &Value) -> Value {
         "ci_note": ci_note(&assessment),
         "ready_message": ready_message(&assessment),
         "listed": listed(&row["listed"].as_array().cloned().unwrap_or_default().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>()),
+        "deferred_entries": entries,
         "deferred": deferred_lines,
     })
 }
