@@ -148,6 +148,12 @@ impl ProjectRoot {
 
 #[cfg(any(target_os = "macos", windows))]
 impl Folder {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_local_apfs(path: &std::path::Path) -> Result<Option<std::fs::File>> {
+        let held = super::os::open_root(path)?;
+        Ok(super::os::local_apfs(&held)?.then_some(held))
+    }
+
     pub(crate) fn open_bound(path: &std::path::Path, held: std::fs::File) -> Result<Self> {
         let (_, dir) = native::Selection::open(path)?;
         Ok(Self {

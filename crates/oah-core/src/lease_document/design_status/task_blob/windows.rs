@@ -13,7 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TRAVERSE, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandleEx,
 };
 
-use super::{PublishError, ReadError, bounded_root, refused, storage_error};
+use super::{Operands, PublishError, ReadError, bounded_root, storage_error};
 use crate::fsx::windows_handle;
 use crate::lease_document::DOCUMENT_LIMIT;
 use crate::paths::{Env, Project, ProjectKind, git_worktree_paths};
@@ -32,7 +32,7 @@ const UNSUPPORTED_ATTRIBUTES: u32 = FILE_ATTRIBUTE_DEVICE
     | FILE_ATTRIBUTE_RECALL_ON_OPEN
     | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
-pub struct WindowsDesignBlobRoot {
+pub(super) struct WindowsDesignBlobRoot {
     drive: PathBuf,
     volume: Pin,
     ancestors: Vec<(String, Pin)>,
@@ -40,8 +40,11 @@ pub struct WindowsDesignBlobRoot {
 }
 
 impl WindowsDesignBlobRoot {
-    /// None requests the compatibility route. A verification failure after qualification is final.
-    pub fn open(env: &Env, project: &Project) -> std::result::Result<Option<Self>, ReadError> {
+    pub(super) fn open(
+        env: &Env,
+        project: &Project,
+        operands: &Operands<'_>,
+    ) -> std::result::Result<Option<Self>, ReadError> {
         let ProjectKind::Git { common_dir } = &project.kind else {
             return Err(storage_error(PublishError::UnsafePath));
         };
@@ -59,17 +62,13 @@ impl WindowsDesignBlobRoot {
         if unsafe { GetDriveTypeW(drive_name.as_ptr()) } != DRIVE_FIXED {
             return Ok(None);
         }
-        if !bounded_root(&project.root) {
-            return Err(refused(
-                "the selected root path exceeds its bound. Check the selected root, its permissions and ancestor directories, then retry",
-            ));
-        }
         let mut drive = PathBuf::from(prefix.as_os_str());
         drive.push(r"\");
         let file = open_drive(&drive).map_err(storage_error)?;
         if windows_handle::fixed_ntfs_volume(&file, true, FILE_SUPPORTS_OPEN_BY_FILE_ID).is_none() {
             return Ok(None);
         }
+        check_root_bound(&project.root, operands)?;
         let volume = Pin::new(file, true).map_err(storage_error)?;
         let mut ancestors: Vec<(String, Pin)> = Vec::new();
         for part in parts {
@@ -151,6 +150,14 @@ impl WindowsDesignBlobRoot {
         self.check()?;
         Ok(config.bytes)
     }
+}
+
+fn check_root_bound(path: &Path, operands: &Operands<'_>) -> std::result::Result<(), ReadError> {
+    if bounded_root(path) {
+        return Ok(());
+    }
+    operands.as_ref().map_err(Clone::clone)?;
+    Err(storage_error(PublishError::UnsafePath))
 }
 
 fn open_drive(drive: &Path) -> Result<File> {
@@ -327,6 +334,55 @@ impl Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lease_document::design_status::task_blob::validate_operands;
+    use num_bigint::BigInt;
+
+    #[test]
+    fn design_blob_root_counts_the_drive_once_and_refuses_after_operands() {
+        let at_limit = PathBuf::from(format!(r"C:\{}z", "a\\".repeat(62)));
+        let over_limit = at_limit.join("z");
+        let digest = "a".repeat(64);
+        let valid = validate_operands("task", Some(&digest), &digest, &BigInt::ZERO, None);
+        assert!(check_root_bound(&at_limit, &valid).is_ok());
+        assert_eq!(
+            check_root_bound(&over_limit, &valid),
+            Err((1, "OAH_DESIGN_REFERENCE_UNAVAILABLE: the native design read cannot be verified; check the selected root and its permissions, then retry".into()))
+        );
+
+        let negative = BigInt::from(-1);
+        for (task, manifest, blob, message) in [
+            (
+                "bad/task",
+                None,
+                "invalid",
+                "OAH_TASK_INVALID: 'bad/task': use letters, digits, '.', '_' or '-' (max 64)",
+            ),
+            (
+                "task",
+                None,
+                "invalid",
+                "OAH_DESIGN_REFERENCE_UNAVAILABLE: --blob needs --evidence-plan",
+            ),
+            (
+                "task",
+                Some(digest.as_str()),
+                "invalid",
+                "OAH_DESIGN_REFERENCE_UNAVAILABLE: the evidence plan and blob are lowercase sha256 hex names",
+            ),
+            (
+                "task",
+                Some(digest.as_str()),
+                digest.as_str(),
+                "OAH_DESIGN_REFERENCE_UNAVAILABLE: the chunk length must be 1 to 32768 bytes and the offset not negative",
+            ),
+        ] {
+            let invalid = validate_operands(task, manifest, blob, &negative, None);
+            assert_eq!(
+                check_root_bound(&over_limit, &invalid),
+                Err((1, message.into()))
+            );
+        }
+    }
 
     #[test]
     fn design_volume_root_does_not_accept_a_subfolder() {

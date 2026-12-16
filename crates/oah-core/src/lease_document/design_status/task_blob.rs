@@ -13,65 +13,53 @@ use crate::fsx::skill_publish::Folder;
 use crate::fsx::skill_publish::PublishError;
 use crate::intent::python_repr;
 use crate::lease_document::{json, validation};
+#[cfg(windows)]
+use crate::paths::Env;
+use crate::paths::Project;
 #[cfg(target_os = "macos")]
-use crate::paths::{Project, canonical_folder};
+use crate::paths::canonical_folder;
 
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-pub use windows::WindowsDesignBlobRoot;
 
 const DATA_DIR: &str = ".oah-design-data";
 const BUNDLE_LIMIT: usize = 4 * 1024 * 1024;
 const CHUNK_LIMIT: usize = 32_768;
 
 type ReadError = (u8, String);
+type Operands<'a> = Result<(&'a str, usize), ReadError>;
 
 pub fn read_task_design_blob(
-    #[cfg(target_os = "macos")] project: &Project,
-    #[cfg(windows)] root: &WindowsDesignBlobRoot,
+    #[cfg(windows)] env: &Env,
+    project: &Project,
     task: &str,
     run: &str,
     manifest: Option<&str>,
     blob: &str,
-    offset: BigInt,
-    length: Option<BigInt>,
-) -> Result<String, ReadError> {
+    [offset, length]: [Option<BigInt>; 2],
+) -> Result<Option<String>, ReadError> {
+    let offset = offset.unwrap_or_default();
+    let operands = validate_operands(task, manifest, blob, &offset, length);
+    #[cfg(target_os = "macos")]
+    let selection = match probe_macos_root(&project.root) {
+        Ok(Some(selection)) => Ok(selection),
+        Ok(None) => return Ok(None),
+        Err(error) => Err(error),
+    };
     #[cfg(target_os = "macos")]
     crate::wiki::design_read_dir(&project.root)
         .map_err(|error| (error.exit_code(), error.to_string()))?;
     #[cfg(windows)]
+    let Some(root) = windows::WindowsDesignBlobRoot::open(env, project, &operands)? else {
+        return Ok(None);
+    };
+    #[cfg(windows)]
     root.check_config()?;
-    if !validation::task_id(task.as_bytes()) {
-        return Err((
-            1,
-            format!(
-                "OAH_TASK_INVALID: {}: use letters, digits, '.', '_' or '-' (max 64)",
-                python_repr(task)
-            ),
-        ));
-    }
-    let manifest = manifest.ok_or_else(|| refused("--blob needs --evidence-plan"))?;
-    if ![manifest, blob].into_iter().all(is_digest_name) {
-        return Err(refused(
-            "the evidence plan and blob are lowercase sha256 hex names",
-        ));
-    }
-    let length = match length {
-        Some(length) => usize::try_from(length)
-            .ok()
-            .filter(|length| (1..=CHUNK_LIMIT).contains(length)),
-        None => Some(CHUNK_LIMIT),
-    };
-    let Some(length) = length.filter(|_| offset.sign() != Sign::Minus) else {
-        return Err(refused(format_args!(
-            "the chunk length must be 1 to {CHUNK_LIMIT} bytes and the offset not negative"
-        )));
-    };
+    let (manifest, length) = operands?;
 
     #[cfg(target_os = "macos")]
     let (root, data_dir, folder) = {
-        let root = open_root(&project.root)?;
+        let root = open_macos_root(&project.root, selection)?;
         root.check_directory_name(DATA_DIR).map_err(storage_error)?;
         let data_dir = root.folder(DATA_DIR).map_err(storage_error)?;
         data_dir
@@ -145,32 +133,84 @@ pub fn read_task_design_blob(
         data_dir.check().map_err(storage_error)?;
         root.check().map_err(storage_error)?;
     }
-    Ok(output)
+    Ok(Some(output))
+}
+
+fn validate_operands<'a>(
+    task: &str,
+    manifest: Option<&'a str>,
+    blob: &str,
+    offset: &BigInt,
+    length: Option<BigInt>,
+) -> Operands<'a> {
+    if !validation::task_id(task.as_bytes()) {
+        return Err((
+            1,
+            format!(
+                "OAH_TASK_INVALID: {}: use letters, digits, '.', '_' or '-' (max 64)",
+                python_repr(task)
+            ),
+        ));
+    }
+    let manifest = manifest.ok_or_else(|| refused("--blob needs --evidence-plan"))?;
+    if ![manifest, blob].into_iter().all(is_digest_name) {
+        return Err(refused(
+            "the evidence plan and blob are lowercase sha256 hex names",
+        ));
+    }
+    let length = length.map_or(Some(CHUNK_LIMIT), |length| usize::try_from(length).ok());
+    let length = length
+        .filter(|length| (1..=CHUNK_LIMIT).contains(length) && offset.sign() != Sign::Minus)
+        .ok_or_else(|| {
+            refused(format_args!(
+                "the chunk length must be 1 to {CHUNK_LIMIT} bytes and the offset not negative"
+            ))
+        })?;
+    Ok((manifest, length))
 }
 
 fn bounded_root(path: &Path) -> bool {
+    let mut parts = path
+        .components()
+        .filter(|part| !matches!(part, Component::Prefix(_)));
     path.as_os_str().as_encoded_bytes().len() <= 1024
-        && path.components().count() <= 64
-        && !path.components().any(|part| part == Component::ParentDir)
+        && parts.clone().count() <= 64
+        && !parts.any(|part| part == Component::ParentDir)
 }
 
 #[cfg(target_os = "macos")]
-fn open_root(path: &Path) -> Result<Folder, ReadError> {
-    let failure = |reason| {
-        refused(format_args!(
-            "{reason}. Check the selected root, its permissions and ancestor directories, then retry"
-        ))
-    };
-    if !bounded_root(path) {
-        return Err(failure("the selected root path exceeds its bound"));
-    }
+type MacosSelection = (std::path::PathBuf, std::fs::File);
+
+#[cfg(target_os = "macos")]
+fn probe_macos_root(path: &Path) -> Result<Option<MacosSelection>, ReadError> {
     let root =
-        canonical_folder(path).map_err(|_| failure("the selected root cannot be resolved"))?;
-    if !bounded_root(&root) {
-        return Err(failure("the resolved root path exceeds its bound"));
+        canonical_folder(path).map_err(|_| root_failure("the selected root cannot be resolved"))?;
+    let held = Folder::probe_local_apfs(&root)
+        .map_err(|_| root_failure("the selected receiving root cannot be anchored"))?;
+    Ok(held.map(|held| (root, held)))
+}
+
+#[cfg(target_os = "macos")]
+fn open_macos_root(
+    path: &Path,
+    selection: Result<MacosSelection, ReadError>,
+) -> Result<Folder, ReadError> {
+    if !bounded_root(path) {
+        return Err(root_failure("the selected root path exceeds its bound"));
     }
-    Folder::open_checked(&root)
-        .map_err(|_| failure("the selected receiving root cannot be anchored"))
+    let (root, held) = selection?;
+    if !bounded_root(&root) {
+        return Err(root_failure("the resolved root path exceeds its bound"));
+    }
+    Folder::open_bound(&root, held)
+        .map_err(|_| root_failure("the selected receiving root cannot be anchored"))
+}
+
+#[cfg(target_os = "macos")]
+fn root_failure(reason: &str) -> ReadError {
+    refused(format_args!(
+        "{reason}. Check the selected root, its permissions and ancestor directories, then retry"
+    ))
 }
 
 fn member_size(

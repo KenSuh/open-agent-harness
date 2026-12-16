@@ -21,7 +21,7 @@ from .lease_start_readout import canonical, framed, materials
 PYTHON = [sys.executable, "-S", "-B"]
 
 
-def replay(fixtures, source, native, *, arguments_only=False):
+def replay(fixtures, source, native, *, arguments_only=False, hfs_blob_only=False):
     repo, state, home = (fixtures / folder for folder in ("repo", "state", "home"))
     for directory in (repo, state, home):
         directory.mkdir(parents=True)
@@ -77,6 +77,10 @@ def replay(fixtures, source, native, *, arguments_only=False):
 
     def task(label, *flags, **kwargs):
         return observe(label, TASK, *flags, **kwargs)
+
+    if hfs_blob_only:
+        recorded_blobs(task, observe, repo, home, hfs_blob_only=True)
+        return cases
 
     observe("help", "--help", cwd=home, contains="--restore-gate-history")
     observe("help-after-unknown", "--wat", "--help", cwd=home, contains="usage: oah design task")
@@ -256,7 +260,9 @@ print(new.digest)
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--native", type=Path, required=True)
-    parser.add_argument("--arguments-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--arguments-only", action="store_true")
+    mode.add_argument("--hfs-blob-only", action="store_true", help="run the compatibility chunk on a macOS HFS+ TMPDIR")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
@@ -269,7 +275,8 @@ def main():
         source = root / "source"
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(source, filter="data")
-        cases = replay(root / "fixtures", source, args.native.resolve(), arguments_only=args.arguments_only)
+        cases = replay(root / "fixtures", source, args.native.resolve(),
+                       arguments_only=args.arguments_only, hfs_blob_only=args.hfs_blob_only)
     if args.output:
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, platform=sys.platform,
                         python_version=sys.version, cases=cases)

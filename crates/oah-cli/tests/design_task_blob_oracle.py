@@ -15,9 +15,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def recorded_blobs(task, observe, repo, home):
+def recorded_blobs(task, observe, repo, home, *, hfs_blob_only=False):
     windows = sys.platform == "win32"
-    compatibility = sys.platform not in ("darwin", "win32")
+    compatibility = hfs_blob_only or sys.platform not in ("darwin", "win32")
     data_dir = repo / ".oah-design-data"
     data_dir.mkdir()
     text = 'A한🙂\n"\\\x00\x1b\x7f\u2028Z'.encode()
@@ -55,6 +55,8 @@ def recorded_blobs(task, observe, repo, home):
         ), (label, output[:900])
 
     result("blob-utf8-defaults", text)
+    if hfs_blob_only:
+        return
     result("blob-binary", binary)
     result("blob-utf8-byte-slice", text, 1, 3, "--off=+０_１", "--len", "3")
     result("blob-split-utf8", text, 2, 1, "--offset=2", "--length=1")
