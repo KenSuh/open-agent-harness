@@ -32,6 +32,11 @@ pub struct Manifest {
     environment: BTreeMap<String, Option<String>>,
 }
 
+pub(crate) struct GitInventory<'a> {
+    pub(crate) index: &'a [u8],
+    pub(crate) untracked: &'a [u8],
+}
+
 impl Manifest {
     pub fn digest_for(&self, prefixes: Option<&[String]>) -> String {
         let prefixes = prefixes.map(|prefixes| {
@@ -75,9 +80,20 @@ pub(super) fn collect(
     env_names: &[&str],
     unlazy: &Unlazy,
 ) -> Result<Manifest, ToolError> {
+    collect_with_inventory(root, env, excludes, env_names, unlazy, None)
+}
+
+pub(super) fn collect_with_inventory(
+    root: &Path,
+    env: &Env,
+    excludes: &BTreeSet<String>,
+    env_names: &[&str],
+    unlazy: &Unlazy,
+    inventory: Option<GitInventory<'_>>,
+) -> Result<Manifest, ToolError> {
     let git =
         find_git(env).map_err(|error| ToolError::new(error.kind().code(), error.to_string()))?;
-    let files = collect_files(root, env, &git, excludes)?;
+    let files = collect_files(root, env, &git, excludes, inventory)?;
     let executable = std::env::current_exe().map_err(|error| uncovered(error.to_string()))?;
     let shell = resolve_shell(env);
     let mut environment = BTreeMap::from([
@@ -131,14 +147,25 @@ fn collect_files(
     env: &Env,
     git: &Path,
     excludes: &BTreeSet<String>,
+    inventory: Option<GitInventory<'_>>,
 ) -> Result<Vec<(String, &'static str, String)>, ToolError> {
-    let index = git_list(root, env, git, &["ls-files", "-z", "--stage"])?;
-    let untracked = git_list(
-        root,
-        env,
-        git,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-    )?;
+    let utf8 = |bytes| {
+        std::str::from_utf8(bytes).map_err(|_| uncovered("git listed a non-UTF-8 input path"))
+    };
+    let index;
+    let untracked;
+    let (index, untracked) = if let Some(inventory) = inventory {
+        (utf8(inventory.index)?, utf8(inventory.untracked)?)
+    } else {
+        index = git_list(root, env, git, &["ls-files", "-z", "--stage"])?;
+        untracked = git_list(
+            root,
+            env,
+            git,
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+        )?;
+        (index.as_str(), untracked.as_str())
+    };
     let mut paths = BTreeMap::new();
     for record in index.split_terminator('\0') {
         let Some((meta, name)) = record.split_once('\t') else {
@@ -338,7 +365,7 @@ fn os_digest(value: &OsStr) -> String {
     Fingerprint::of(value.as_encoded_bytes()).to_hex()
 }
 
-fn resolve_shell(env: &Env) -> Option<OsString> {
+pub(super) fn resolve_shell(env: &Env) -> Option<OsString> {
     let shell = env
         .non_empty("UNLAZY_SHELL")
         .or_else(|| cfg!(windows).then(|| env.non_empty("ComSpec")).flatten())

@@ -213,6 +213,10 @@ pub(super) struct BindingDocument {
 }
 
 impl BindingStore {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(super) fn new(state: &Path, task: &str) -> Self {
         Self {
             path: state.join("gates").join(task).join("bindings.json"),

@@ -60,6 +60,7 @@ const PIN: [(&str, &str); 8] = [
 pub struct ToolError {
     pub code: &'static str,
     detail: String,
+    pub(crate) legacy_finish_binding: bool,
 }
 
 impl ToolError {
@@ -67,6 +68,7 @@ impl ToolError {
         Self {
             code,
             detail: detail.into(),
+            legacy_finish_binding: false,
         }
     }
 }
@@ -96,21 +98,7 @@ impl GateTools {
     pub fn find(root: &Path, env: &Env) -> Result<Self, ToolError> {
         let home = user_home(env).ok();
         let configured = env.non_empty("OAH_UNLAZY_DIR");
-        let candidates: Vec<PathBuf> = if let Some(path) = configured {
-            vec![env.cwd().join(path)]
-        } else {
-            [Some(root), home.as_deref()]
-                .into_iter()
-                .flatten()
-                .flat_map(|base| {
-                    [
-                        base.join(".agents").join("skills").join("unlazy"),
-                        base.join(".claude").join("skills").join("unlazy"),
-                    ]
-                })
-                .collect()
-        };
-        let Some(folder) = candidates
+        let Some(folder) = candidates(root, env, home.as_deref())
             .into_iter()
             .find(|path| path.join("scripts/gate-check.mjs").is_file())
         else {
@@ -143,6 +131,46 @@ impl GateTools {
             scripts,
         }))
     }
+}
+
+fn candidates(root: &Path, env: &Env, home: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(path) = env.non_empty("OAH_UNLAZY_DIR") {
+        return vec![env.cwd().join(path)];
+    }
+    [Some(root), home]
+        .into_iter()
+        .flatten()
+        .flat_map(|base| {
+            [
+                base.join(".agents/skills/unlazy"),
+                base.join(".claude/skills/unlazy"),
+            ]
+        })
+        .collect()
+}
+
+pub(super) fn finish_tool_paths(root: &Path, env: &Env) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut folders = candidates(root, env, user_home(env).ok().as_deref());
+    let selected = folders
+        .iter()
+        .position(|path| path.join(PIN[0].0).is_file())
+        .map(|index| {
+            folders.truncate(index + 1);
+            folders[index].clone()
+        });
+    let paths = folders
+        .into_iter()
+        .flat_map(|folder| PIN.map(|(path, _)| folder.join(path)))
+        .chain(
+            node(env)
+                .ok()
+                .flatten()
+                .into_iter()
+                .flatten()
+                .flat_map(|arg| [env.cwd().join(&arg), root.join(arg)]),
+        )
+        .collect();
+    (paths, selected)
 }
 
 impl Unlazy {

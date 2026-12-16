@@ -89,6 +89,31 @@ const NOW: LockOptions = LockOptions {
     wait: Duration::ZERO,
     poll: Duration::ZERO,
 };
+
+#[test]
+fn finish_transport_screen_matches_decoded_event_names_across_tasks() {
+    let state = tempfile::tempdir().unwrap();
+    let log = state.path().join("events.jsonl");
+    assert!(!transaction::has_finish_transport(state.path()).unwrap());
+    fs::write(
+        &log,
+        b"{\"event\":\"note\",\"transport\":\"design_transport_origin\"}\n",
+    )
+    .unwrap();
+    assert!(!transaction::has_finish_transport(state.path()).unwrap());
+    fs::write(
+        &log,
+        br#"{"task":"other","event":"design_transport_\u006fbservation"}
+"#,
+    )
+    .unwrap();
+    assert!(transaction::has_finish_transport(state.path()).unwrap());
+    fs::write(&log, br#"{"event":"design_transport_origin"}"#).unwrap();
+    assert!(matches!(
+        transaction::has_finish_transport(state.path()),
+        Err(Error::Event)
+    ));
+}
 const STAGES: [Boundary; 8] = [
     Boundary::BeforeJournal,
     Boundary::JournalDurable,

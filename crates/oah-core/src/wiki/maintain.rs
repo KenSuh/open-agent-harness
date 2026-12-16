@@ -7,12 +7,13 @@ use std::time::{Instant, SystemTime};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
-use super::log::{archive_digits, parse_log, utf8_reason, validate_title};
+use super::log::{Archives, archive_digits, parse_log, utf8_reason, validate_title};
 use super::markdown::{FenceTracker, strip_eol};
 use super::recovery::JsonLine;
-use super::rollover::{FileSnapshot, archives, publish_new, read_bytes, sha};
+use super::rollover::{FileSnapshot, archives, archives_from_paths, publish_new, read_bytes, sha};
 use super::{
-    LOCK, LintConfig, LogDate, Wiki, WikiError, WikiSession, fsx, fsx_error, resolve_dir, stamp,
+    FinishWikiInventory, LOCK, LintConfig, LogDate, Wiki, WikiError, WikiSession, fsx, fsx_error,
+    resolve_dir, stamp,
 };
 use crate::Coded;
 use crate::intent::read::read_only_env;
@@ -20,7 +21,7 @@ use crate::intent::{python_repr, python_space, valid_id};
 use crate::lease_document::{lease_path_existed_at_start, resolve_with_missing};
 use crate::paths::{Env, canonical_folder};
 
-const RECORDS: &str = "maintenance.jsonl";
+pub(super) const RECORDS: &str = "maintenance.jsonl";
 const LOG: &str = "log.md";
 const INDEX: &str = "index.md";
 
@@ -108,7 +109,7 @@ pub fn verify_maintenance(
     task: &str,
     now: Option<SystemTime>,
 ) -> Result<MaintenanceCheck, WikiError> {
-    verify_maintenance_at(env, env.cwd(), task, now)
+    verify_maintenance_at(env, env.cwd(), task, now, None)
 }
 
 fn verify_maintenance_at(
@@ -116,10 +117,22 @@ fn verify_maintenance_at(
     worktree: &Path,
     task: &str,
     now: Option<SystemTime>,
+    evidence: Option<&mut FinishWikiRead<'_>>,
 ) -> Result<MaintenanceCheck, WikiError> {
     check_task(task)?;
+    let wiki = Wiki::open_from(env, worktree);
+    if let (Ok(wiki), Some(evidence)) = (&wiki, &evidence)
+        && (wiki.dir != evidence.inventory.dir
+            || !wiki.link_roots().eq(evidence
+                .inventory
+                .links
+                .iter()
+                .map(|(root, _)| root.clone())))
+    {
+        return Err(wiki_location_changed(task));
+    }
     Ok(
-        match Wiki::open_from(env, worktree).and_then(|wiki| wiki.verify_task(task, now)) {
+        match wiki.and_then(|wiki| wiki.verify_task_with_inventory(task, now, evidence)) {
             Ok(check) => check,
             Err(error) => MaintenanceCheck {
                 ok: false,
@@ -134,10 +147,24 @@ fn verify_maintenance_at(
     )
 }
 
+fn wiki_location_changed(task: &str) -> WikiError {
+    WikiError::refused(
+        "OAH_LEASE_CHANGED",
+        format!(
+            "the Wiki location of task {task} changed during finish; the lease stays open. Run oah finish again"
+        ),
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct LeaseWikiMaintenance {
     pub exempt: BTreeSet<String>,
     pub report: Option<Json>,
+}
+
+pub(crate) struct FinishWikiRead<'a> {
+    pub inventory: &'a FinishWikiInventory,
+    pub observe_output: &'a mut dyn FnMut(&Path),
 }
 
 /// Check exemptions and prepare the finish event's `wiki_maintenance` field. The caller supplies
@@ -149,16 +176,41 @@ pub fn check_lease_wiki_maintenance(
     head_at_start: Option<&str>,
     allow_missing: bool,
 ) -> Result<LeaseWikiMaintenance, WikiError> {
+    check_lease_wiki_with_inventory(
+        env,
+        recorded_worktree,
+        task,
+        head_at_start,
+        allow_missing,
+        None,
+    )
+}
+
+pub(crate) fn check_lease_wiki_with_inventory(
+    env: &Env,
+    recorded_worktree: &Path,
+    task: &str,
+    head_at_start: Option<&str>,
+    allow_missing: bool,
+    evidence: Option<FinishWikiRead<'_>>,
+) -> Result<LeaseWikiMaintenance, WikiError> {
     let root = env.cwd().join(recorded_worktree);
     let settings = LintConfig::load(&root)?;
     let root = resolve_with_missing(&root).map_err(|error| WikiError::storage(&root, error))?;
     let (dir, _) = resolve_dir(&root, &settings.dir)?;
-    if !dir.is_dir() {
+    let active = dir.is_dir();
+    if let Some(evidence) = &evidence
+        && (evidence.inventory.dir != dir || evidence.inventory.active != active)
+    {
+        return Err(wiki_location_changed(task));
+    }
+    if !active {
         return Ok(LeaseWikiMaintenance::default());
     }
 
     let env = read_only_env(env);
-    let check = verify_maintenance_at(&env, &root, task, None)?;
+    let mut evidence = evidence;
+    let check = verify_maintenance_at(&env, &root, task, None, evidence.as_mut())?;
     let missing = |problems: Vec<String>, advice: &str| {
         if allow_missing {
             return Ok(LeaseWikiMaintenance {
@@ -200,7 +252,11 @@ pub fn check_lease_wiki_maintenance(
         if !maintenance_output_paths(&check.wiki_dir, [name], []).contains(path) {
             continue;
         }
-        if !matches!(read_bytes(&root.join(path)), Ok(Some(bytes)) if sha(&bytes) == digest) {
+        let output = root.join(path);
+        if let Some(evidence) = &mut evidence {
+            (evidence.observe_output)(&output);
+        }
+        if !matches!(read_bytes(&output), Ok(Some(bytes)) if sha(&bytes) == digest) {
             continue;
         }
         if !fixed.contains(path)
@@ -288,14 +344,23 @@ impl Wiki {
         task: &str,
         now: Option<SystemTime>,
     ) -> Result<MaintenanceCheck, WikiError> {
+        self.verify_task_with_inventory(task, now, None)
+    }
+
+    fn verify_task_with_inventory(
+        &self,
+        task: &str,
+        now: Option<SystemTime>,
+        mut evidence: Option<&mut FinishWikiRead<'_>>,
+    ) -> Result<MaintenanceCheck, WikiError> {
         check_task(task)?;
         let state = self.checked_state()?;
         if let Some(_guard) = self.maintenance_read_lock(&state)? {
-            return self.verify_task_contents(&state, task, now);
+            return self.verify_task_contents(&state, task, now, evidence);
         }
-        let check = self.verify_task_contents(&state, task, now);
+        let check = self.verify_task_contents(&state, task, now, evidence.as_deref_mut());
         match self.maintenance_read_lock(&state)? {
-            Some(_guard) => self.verify_task_contents(&state, task, now),
+            Some(_guard) => self.verify_task_contents(&state, task, now, evidence),
             None => check,
         }
     }
@@ -340,13 +405,20 @@ impl Wiki {
         state: &Path,
         task: &str,
         now: Option<SystemTime>,
+        mut evidence: Option<&mut FinishWikiRead<'_>>,
     ) -> Result<MaintenanceCheck, WikiError> {
         self.check_wiki_ready(state)?;
         self.require_task_pages()?;
         if canonical_folder(&self.dir).ok().as_ref() != Some(&self.dir) {
             return Err(WikiError::storage(&self.dir, "wiki directory changed"));
         }
-        let task_pages = self.task_pages(task)?;
+        let inventory = evidence.as_ref().map(|evidence| evidence.inventory);
+        let task_pages = match inventory {
+            Some(inventory) => {
+                self.task_pages_from_archives(task, archives_from_paths(&inventory.archives)?)?
+            }
+            None => self.task_pages(task)?,
+        };
         let hint = format!("run `oah wiki maintain --task {task}`");
         let index = required_bytes(&self.dir.join(INDEX))?;
         let worktree = self.root.to_string_lossy();
@@ -383,7 +455,11 @@ impl Wiki {
             }
             for (rel, digest) in outputs {
                 let name = rel.rsplit('/').next().unwrap();
-                if read_bytes(&self.dir.join(name))?.is_none_or(|bytes| sha(&bytes) != digest) {
+                let output = self.dir.join(name);
+                if let Some(evidence) = &mut evidence {
+                    (evidence.observe_output)(&output);
+                }
+                if read_bytes(&output)?.is_none_or(|bytes| sha(&bytes) != digest) {
                     problems.push(format!("OAH_WIKI_MAINTENANCE_STALE: {rel} changed since the last maintenance of task {task}; {hint} again"));
                 }
             }
@@ -391,7 +467,7 @@ impl Wiki {
             problems.push(format!("OAH_WIKI_MAINTENANCE_STALE: the maintenance record for task {task} has malformed outputs; {hint} again"));
         }
         let scan = self
-            .summaries(state, now.unwrap_or_else(SystemTime::now))?
+            .summaries_with_inventory(state, now.unwrap_or_else(SystemTime::now), inventory)?
             .finish;
         check.lint = Some(scan.lint);
         check.hygiene = Some(scan.hygiene);
@@ -401,9 +477,16 @@ impl Wiki {
     }
 
     fn task_pages(&self, task: &str) -> Result<Vec<String>, WikiError> {
-        let folder = &self.dir;
-        let older: BTreeMap<_, _> = archives(folder)?.into_values().collect();
-        let log = required_bytes(&folder.join(LOG))?;
+        self.task_pages_from_archives(task, archives(&self.dir)?)
+    }
+
+    fn task_pages_from_archives(
+        &self,
+        task: &str,
+        older: Archives,
+    ) -> Result<Vec<String>, WikiError> {
+        let older: BTreeMap<_, _> = older.into_values().collect();
+        let log = required_bytes(&self.dir.join(LOG))?;
         let marker = marker(task);
         let mut found = Vec::new();
         for (name, bytes) in [(LOG, log.as_slice())].into_iter().chain(

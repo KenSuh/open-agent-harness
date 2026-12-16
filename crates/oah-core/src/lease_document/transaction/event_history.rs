@@ -41,9 +41,36 @@ impl<'a> Expected<'a> {
 }
 
 pub(super) fn recorded(file: &File, expected: Option<&Expected<'_>>) -> Result<bool, Error> {
-    let mut reader = BufReader::new(file);
     let mut matched = false;
     let mut conflict = false;
+    scan(file, |fields| {
+        if let Some(expected) = expected
+            && let Some(Field::Text(id)) = fields.get(b"transaction_id".as_slice())
+            && id.as_ref() == expected.id
+        {
+            // read_jsonl decodes the entire history before testing for conflicts.
+            conflict |= matched || fields != expected.fields;
+            matched = true;
+        }
+    })?;
+    if conflict {
+        Err(Error::Conflict)
+    } else {
+        Ok(matched)
+    }
+}
+
+pub(super) fn has_finish_transport(file: &File) -> Result<bool, Error> {
+    let mut seen = false;
+    scan(file, |fields| {
+        seen |= matches!(fields.get(b"event".as_slice()), Some(Field::Text(kind))
+            if matches!(kind.as_ref(), b"design_transport_origin" | b"design_transport_observation"));
+    })?;
+    Ok(seen)
+}
+
+fn scan(file: &File, mut visit: impl FnMut(Fields<'_>)) -> Result<(), Error> {
+    let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -58,21 +85,9 @@ pub(super) fn recorded(file: &File, expected: Option<&Expected<'_>>) -> Result<b
             });
         }
         let row = line.strip_suffix(b"\n").ok_or(Error::Event)?;
-        let fields = decode(std::str::from_utf8(row).map_err(|_| Error::Event)?)?;
-        if let Some(expected) = expected
-            && let Some(Field::Text(id)) = fields.get(b"transaction_id".as_slice())
-            && id.as_ref() == expected.id
-        {
-            // read_jsonl decodes the entire history before testing for conflicts.
-            conflict |= matched || fields != expected.fields;
-            matched = true;
-        }
+        visit(decode(std::str::from_utf8(row).map_err(|_| Error::Event)?)?);
     }
-    if conflict {
-        Err(Error::Conflict)
-    } else {
-        Ok(matched)
-    }
+    Ok(())
 }
 
 #[derive(PartialEq)]

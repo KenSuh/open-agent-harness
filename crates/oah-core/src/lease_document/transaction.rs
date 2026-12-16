@@ -310,6 +310,11 @@ fn check_log(path: &Path, expected: Option<&Expected<'_>>) -> Result<bool, Error
     }
 }
 
+pub(super) fn has_finish_transport(dir: &Path) -> Result<bool, Error> {
+    open_optional(&dir.join("events.jsonl"))?
+        .map_or(Ok(false), |file| event_history::has_finish_transport(&file))
+}
+
 pub(crate) fn append_skill_telemetry(dir: &Path, record: &impl Serialize) -> Result<(), Error> {
     let path = dir.join("skills-telemetry.jsonl");
     platform::check_directory(dir)?;

@@ -46,7 +46,10 @@ pub(crate) use transaction::{
 };
 mod validation;
 
-pub use finish::{CheckedLeaseFinish, FinishWikiReport, FinishedLease, LeaseFinish, finish_lease};
+pub use finish::{
+    CheckedLeaseFinish, FinishCommand, FinishCommandError, FinishCommandResult, FinishWikiReport,
+    FinishedLease, LeaseFinish, finish_lease, run_finish,
+};
 pub use finish_changes::{lease_changed_files, lease_path_existed_at_start};
 pub use finish_intent::{FinishIntentReport, check_finish_intent};
 pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_journal};

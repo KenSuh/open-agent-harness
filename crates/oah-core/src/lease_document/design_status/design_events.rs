@@ -4,7 +4,7 @@ use crate::lease_document::validation;
 use serde_json::Value;
 use std::path::Path;
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct History {
     pub origins: Vec<String>,
     pub problem: Option<String>,

@@ -6,9 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::binding::{
-    BindingDocument, BindingStore, Freshness, ledger_key, project_freshness, safe_directory,
-    state_dir, with_task_lease,
+    BindingDocument, BindingStore, Freshness, ledger_key, matches, project_freshness,
+    safe_directory, state_dir, with_task_lease,
 };
+pub(crate) use super::inputs::GitInventory;
 use super::ledger::{Ledger, parse_text};
 use super::status::{LedgerStatus, Verdict, structural_status, with_unlazy};
 use super::summary::{self, label};
@@ -82,21 +83,18 @@ pub struct Assessment {
     pub reason: String,
     bindings: Option<BindingDocument>,
     commit_ledgers: bool,
+    legacy_finish_binding: bool,
 }
 
-pub fn resolve_ledgers(
-    root: &Path,
-    task: &str,
-    declared: &[String],
-) -> Result<Vec<PathBuf>, ToolError> {
+fn ledger_paths(root: &Path, task: &str, declared: &[String]) -> Result<Vec<PathBuf>, ToolError> {
     if !valid_task(task) {
         return Err(ToolError::new(
             "OAH_TASK_INVALID",
             "invalid task identifier",
         ));
     }
-    let paths = if declared.is_empty() {
-        vec![default_ledger(root, task)]
+    if declared.is_empty() {
+        Ok(vec![default_ledger(root, task)])
     } else {
         declared
             .iter()
@@ -111,8 +109,16 @@ pub fn resolve_ledgers(
                 }
                 Ok(root.join(path))
             })
-            .collect::<Result<Vec<_>, _>>()?
-    };
+            .collect()
+    }
+}
+
+pub fn resolve_ledgers(
+    root: &Path,
+    task: &str,
+    declared: &[String],
+) -> Result<Vec<PathBuf>, ToolError> {
+    let paths = ledger_paths(root, task, declared)?;
     let mut missing = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         let is_file = match fs::metadata(path) {
@@ -146,6 +152,29 @@ pub fn resolve_ledgers(
     Ok(paths)
 }
 
+pub(crate) fn finish_evidence_paths(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let root = &project.root;
+    let mut paths = ledger_paths(root, task, declared).unwrap_or_default();
+    if !paths.iter().any(|path| path.is_file()) {
+        return (paths, None);
+    }
+    let state = state_dir(project);
+    let (tools, checkout) = super::tools::finish_tool_paths(root, env);
+    paths.extend(tools);
+    paths.extend(inputs::resolve_shell(env).map(PathBuf::from));
+    paths.extend(std::env::current_exe().ok());
+    paths.extend([
+        BindingStore::new(state, task).path().to_owned(),
+        summary::path(root, task),
+    ]);
+    (paths, checkout)
+}
+
 /// `project.root` is the verified, recorded lease worktree. The caller supplies the same
 /// repository common directory and project state directory used to inspect the lease.
 pub fn assess(
@@ -153,6 +182,16 @@ pub fn assess(
     project: &Project,
     task: &str,
     declared: &[String],
+) -> Result<Assessment, ToolError> {
+    assess_with_inventory(env, project, task, declared, None)
+}
+
+fn assess_with_inventory(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+    inventory: Option<GitInventory<'_>>,
 ) -> Result<Assessment, ToolError> {
     let root = &project.root;
     let settings = settings(root).map_err(|error| ToolError::new(error.code(), error.message()))?;
@@ -237,21 +276,28 @@ pub fn assess(
                 "[gates] input_env must contain only environment variable names",
             )
         })?;
-        let manifest = inputs::collect(root, env, &excludes, &env_names, unlazy)?;
+        let manifest =
+            inputs::collect_with_inventory(root, env, &excludes, &env_names, unlazy, inventory)?;
         let bindings = BindingStore::new(state, task).load(false)?;
         for entry in &mut found.ledgers {
             if entry.status.verdict == Verdict::Invalid {
                 continue;
             }
-            for (id, freshness) in project_freshness(
-                &entry.ledger,
-                &manifest,
-                bindings.entries(&entry.key),
-                design_keys.as_ref(),
-            ) {
+            let entries = bindings.entries(&entry.key);
+            for (id, freshness) in
+                project_freshness(&entry.ledger, &manifest, entries, design_keys.as_ref())
+            {
                 if matches!(freshness, Freshness::Stale | Freshness::Missing)
                     && !entry.status.unmet.iter().any(|unmet| unmet == id)
                 {
+                    if freshness == Freshness::Stale
+                        && let Some(binding) = entries.get(id)
+                        && let Some(inputs) = binding["inputs"].as_str()
+                        && let Some(gate) = entry.ledger.gates.iter().find(|gate| gate.id == id)
+                    {
+                        found.legacy_finish_binding |=
+                            matches(binding, gate, inputs, design_keys.as_ref());
+                    }
                     found.stale.push(format!(
                         "{} ({})",
                         label(&entry.key, id, many),
@@ -274,7 +320,18 @@ pub fn evaluate(
     declared: &[String],
     allow_structural: bool,
 ) -> Result<GuardReport, ToolError> {
-    let found = assess(env, project, task, declared)?;
+    evaluate_with_inventory(env, project, task, declared, allow_structural, None)
+}
+
+pub(crate) fn evaluate_with_inventory(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+    allow_structural: bool,
+    inventory: Option<GitInventory<'_>>,
+) -> Result<GuardReport, ToolError> {
+    let found = assess_with_inventory(env, project, task, declared, inventory)?;
     if !found.invalid.is_empty() {
         return Err(ToolError::new(
             "OAH_GATES_INVALID",
@@ -301,13 +358,15 @@ pub fn evaluate(
         ));
     }
     if !found.stale.is_empty() {
-        return Err(ToolError::new(
+        let mut error = ToolError::new(
             "OAH_GATES_STALE",
             format!(
                 "evidence does not match the current files for {}. Run oah gates check {task}, then oah finish again",
                 found.stale.join(", ")
             ),
-        ));
+        );
+        error.legacy_finish_binding = found.legacy_finish_binding;
+        return Err(error);
     }
     let outcome = if found.ledgers.is_empty() {
         Outcome::None

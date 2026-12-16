@@ -25,6 +25,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::ci::command())
         .subcommand(cmd::design::command())
         .subcommand(cmd::doctor::command())
+        .subcommand(cmd::finish::command())
         .subcommand(cmd::impact::command())
         .subcommand(cmd::intent::command())
         .subcommand(cmd::log::command())
@@ -121,6 +122,9 @@ fn main() -> ExitCode {
     }
     if let Some(status) = cmd::review_summary::dispatch(&args[1..]) {
         return status;
+    }
+    if args.get(1).is_some_and(|arg| arg == "finish") {
+        return cmd::finish::run(&args[2..]);
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;

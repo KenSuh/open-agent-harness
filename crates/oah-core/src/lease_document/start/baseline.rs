@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
@@ -26,10 +27,13 @@ pub(in crate::lease_document) const DIFF: &[&str] = &[
     "--name-only",
     "-z",
 ];
+pub(in crate::lease_document) const UNTRACKED: &[&str] =
+    &["ls-files", "--others", "--exclude-standard", "-z"];
 
 pub(in crate::lease_document) struct Git<'a> {
     env: &'a Env,
     program: PathBuf,
+    observed_untracked: Option<(&'a Path, &'a [u8])>,
 }
 
 struct Budget {
@@ -49,7 +53,20 @@ impl<'a> Git<'a> {
     pub(in crate::lease_document) fn new(env: &'a Env) -> Result<Self, LeaseWriteError> {
         let program = find_git(env)
             .map_err(|_| LeaseWriteError::new("OAH_GIT_MISSING", "git was not found on PATH"))?;
-        Ok(Self { env, program })
+        Ok(Self {
+            env,
+            program,
+            observed_untracked: None,
+        })
+    }
+
+    pub(in crate::lease_document) fn with_untracked(
+        mut self,
+        root: &'a Path,
+        listing: Option<&'a [u8]>,
+    ) -> Self {
+        self.observed_untracked = listing.map(|listing| (root, listing));
+        self
     }
 
     pub(in crate::lease_document) fn run(
@@ -154,12 +171,13 @@ impl<'a> Git<'a> {
         let unstaged = [DIFF, &["--"]].concat();
         let mut seen = HashSet::new();
         let mut paths = Vec::new();
-        for args in [
-            staged.as_slice(),
-            &unstaged,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        ] {
-            let bytes = self.inventory(root, args)?;
+        for args in [staged.as_slice(), &unstaged, UNTRACKED] {
+            let bytes = match self.observed_untracked {
+                Some((observed, listing)) if args == UNTRACKED && root == observed => {
+                    Cow::Borrowed(listing)
+                }
+                _ => Cow::Owned(self.inventory(root, args)?),
+            };
             for name in path_names(&bytes) {
                 if seen.insert(name.clone()) {
                     paths.push(name);

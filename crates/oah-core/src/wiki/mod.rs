@@ -9,9 +9,11 @@ mod recovery;
 mod rollover;
 
 pub use lint::{Kind, Problem, Report};
+pub(crate) use lint::{WalkEntry, reads_page, walk_files};
 pub use log::{LogDate, LogEntry, parse_date};
 pub(crate) use log::{add_entry, parse_log};
 pub(crate) use maintain::add_to_index;
+pub(crate) use maintain::{FinishWikiRead, check_lease_wiki_with_inventory};
 pub use maintain::{
     LeaseWikiMaintenance, MaintenanceCheck, MaintenanceStep, check_lease_wiki_maintenance,
     maintenance_output_paths, verify_maintenance,
@@ -293,6 +295,47 @@ pub(crate) fn configured_dir(root: &Path, raw: Vec<u8>) -> Result<String, WikiEr
 pub(crate) fn design_read_dir(root: &Path) -> Result<Option<String>, WikiError> {
     let settings = LintConfig::load(root)?;
     Ok(relative_configured_dir(root, &settings.dir).ok())
+}
+
+pub(crate) struct FinishWikiRoots {
+    pub requested: PathBuf,
+    pub dir: PathBuf,
+    pub links: Vec<PathBuf>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct FinishWikiInventory {
+    pub dir: PathBuf,
+    pub active: bool,
+    pub files: Vec<PathBuf>,
+    pub archives: Vec<PathBuf>,
+    pub links: Vec<(PathBuf, Vec<PathBuf>)>,
+}
+
+pub(crate) fn is_finish_archive(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .and_then(log::archive_digits)
+        .is_some()
+}
+
+pub(crate) fn finish_evidence_roots(env: &Env, root: &Path) -> Result<FinishWikiRoots, WikiError> {
+    let settings = LintConfig::load(root)?;
+    let root = resolve_with_missing(root).map_err(|error| WikiError::storage(root, error))?;
+    let (dir, _) = resolve_dir(&root, &settings.dir)?;
+    let requested = root.join(&settings.dir);
+    let links = settings.link_roots(&root, env).collect();
+    Ok(FinishWikiRoots {
+        requested,
+        dir,
+        links,
+    })
+}
+
+pub(crate) fn finish_evidence_state_paths(state: &Path) -> impl Iterator<Item = PathBuf> {
+    [LOCK, JOURNAL, BASELINE, maintain::RECORDS]
+        .map(|name| state.join("wiki").join(name))
+        .into_iter()
 }
 
 pub(crate) fn relative_configured_dir(root: &Path, requested: &str) -> Result<String, WikiError> {
@@ -664,7 +707,20 @@ impl Wiki {
     }
 
     fn summaries(&self, state: &Path, now: SystemTime) -> Result<Summaries, WikiError> {
-        let normal = lint::scan(self, epoch_seconds(now))?;
+        self.summaries_with_inventory(state, now, None)
+    }
+
+    fn summaries_with_inventory(
+        &self,
+        state: &Path,
+        now: SystemTime,
+        inventory: Option<&FinishWikiInventory>,
+    ) -> Result<Summaries, WikiError> {
+        let now = epoch_seconds(now);
+        let normal = match inventory {
+            Some(inventory) => lint::scan_inventory(self, now, &inventory.files, &inventory.links),
+            None => lint::scan(self, now),
+        }?;
         let lint = normal.summary();
         let mut counts = normal.counts();
         let index = lint::scan_index(self, normal)?;
