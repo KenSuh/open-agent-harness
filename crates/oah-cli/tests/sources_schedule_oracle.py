@@ -1,13 +1,220 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import venv
+import xml.etree.ElementTree as ET
 
 from .skills_schedule_oracle import PIN, extract_pinned_source
 from .sources_read_oracle import PAST, checked, inventory, run, write
+
+
+def decline_in_terminal(command, cwd, env):
+    import pty
+    import select
+    import termios
+
+    master, slave = pty.openpty()
+    try:
+        mode = termios.tcgetattr(slave)
+        mode[3] &= ~termios.ECHO
+        termios.tcsetattr(slave, termios.TCSANOW, mode)
+        os.write(master, b" n \n")
+        process = subprocess.run(command, cwd=cwd, env=env, stdin=slave, stdout=slave,
+                                 stderr=subprocess.PIPE, timeout=5)
+        transcript = bytearray()
+        while select.select([master], [], [], 0)[0]:
+            transcript.extend(os.read(master, 4096))
+        return process.returncode, bytes(transcript).replace(b"\r\n", b"\n"), process.stderr
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def replay_removal(root, repo, native):
+    windows = sys.platform == "win32"
+    python = Path(sys.executable)
+    git_on_path = shutil.which("git")
+    assert git_on_path
+    git = Path(git_on_path).resolve(strict=True)
+    release, project, home, tools = (root / name for name in (
+        "release", "project & 한", "home", "fixture tools",
+    ))
+    extract_pinned_source(str(git), repo, release)
+    for folder in (project, home, tools):
+        folder.mkdir()
+    backend = tools / ("schtasks.exe" if windows else "launchctl")
+    subprocess.run(["rustc", "--edition=2024",
+                    str(Path(__file__).parent / "fixtures/sources_schtasks.rs"), "-o", str(backend)],
+                   check=True, timeout=60)
+    legacy_program = root / ("python.exe" if windows else "python3")
+    shutil.copy2(backend, legacy_program)
+    search = [str(tools)]
+    if windows:
+        assert shutil.which("schtasks.exe", path=str(git.parent)) is None
+        search.append(str(git.parent))
+    else:
+        (tools / "git").symlink_to(git)
+
+    state = root / "state & log"
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    env.update(PATH=os.pathsep.join(search), PATHEXT=".EXE", HOME=str(home), USERPROFILE=str(home),
+               OAH_HOME=str(home / "oah"), OAH_STATE_DIR=str(state), COLUMNS="80",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+               PYTHONPATH=str(release / "src"), PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
+               OPEN_AGENT_HARNESS_PYTHON=str(python), FIXTURE_ROOT=str(root))
+    checked([git, "init", "-q", "--template="], project, env)
+    cwd = project / "nested"
+    cwd.mkdir()
+    legacy = [str(python), "-B", "-m", "oah"]
+    assert checked([*legacy, "--version"], cwd, env).strip() == b"oah 1.7.14"
+    source_plan = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from oah.toolkit.schedule import launchd_plist, plan_entry, task_xml\n"
+        "entry = plan_entry(project_root=Path.cwd(), home=Path.home(), state_dir=Path(sys.argv[1]),\n"
+        "                   python=sys.argv[2], purpose='sources')\n"
+        "definition = task_xml(entry) if entry.path is None else launchd_plist(entry).decode()\n"
+        "print(json.dumps(dict(name=entry.name, plist=str(entry.path) if entry.path else None,\n"
+        "                      log=str(entry.log_path), definition=definition)))\n"
+    )
+    plan = checked([python, "-B", "-c", source_plan, str(state), str(legacy_program)], project, env)
+    facts = json.loads(plan)
+    name, plist, log = facts["name"], facts["plist"], Path(facts["log"])
+    assert log == state / "sources/scheduled-check.log"
+    registered = root / "registered"
+    target = registered if windows else Path(plist)
+    env.update(FIXTURE_NAME=name, FIXTURE_PLIST=plist or "",
+               FIXTURE_DOMAIN="" if windows else f"gui/{os.getuid()}")
+    calls = root / "calls"
+    write(log, b"existing source log\n")
+    write(log.with_name("schedule.json"), checked([
+        python, "-B", "-c", "import json; from oah.design.sources.queue import empty; print(json.dumps(empty()))",
+    ], cwd, env))
+    write(target.with_name("other-registration"), b"other registration\n")
+
+    def stable_files():
+        excluded = {item.relative_to(root) for item in (registered, target, calls)}
+        return {path: (item, (root / path).lstat().st_mtime_ns if item[0] != "directory" else None)
+                for path, item in inventory(root).items()
+                if path not in excluded and path.parts[0] not in {"release", "fixture tools"}}
+
+    def seed(program, *, native_argv=False):
+        if windows:
+            task = ET.fromstring(facts["definition"])
+            command = task.find(".//{*}Command")
+            assert command is not None
+            command.text = str(program)
+            if native_argv:
+                arguments = task.find(".//{*}Arguments")
+                assert arguments is not None
+                arguments.text = "sources check --scheduled"
+            write(registered, ET.tostring(task, encoding="utf-16", xml_declaration=True))
+        else:
+            definition = plistlib.loads(facts["definition"].encode())
+            definition["ProgramArguments"] = [str(program), *(
+                ("sources", "check", "--scheduled") if native_argv else definition["ProgramArguments"][1:])]
+            write(target, plistlib.dumps(definition))
+            write(registered, b"loaded")
+
+    args = ["sources", "schedule", "remove"]
+    approved = [*args, "--json", "--y"]
+    query = ("/Query", "/TN", name)
+    mutation_calls = [query, ("/Delete", "/TN", name, "/F")] if windows else [
+        ("bootout", env["FIXTURE_DOMAIN"], str(target)),
+    ]
+    absence_calls = [query] if windows else []
+    baseline = stable_files()
+
+    def observe(command, argv, settings=env):
+        calls.unlink(missing_ok=True)
+        result = run([*command, *argv], cwd, settings)
+        rows = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        captured = [tuple(line.split("\0")) for line in rows]
+        assert stable_files() == baseline, (command, argv)
+        return result, captured
+
+    def parity(argv, code, expected_calls, *, installed=False, settings=env):
+        results = []
+        for command in (legacy, [native]):
+            if installed:
+                seed(legacy_program)
+            result, captured = observe(command, argv, settings)
+            assert result[0] == code and captured == expected_calls, (argv, result, captured)
+            assert registered.exists() == target.exists() == (installed and argv != approved)
+            results.append(result)
+        assert results[0] == results[1], (argv, results)
+        return results[0]
+
+    reference_absent = parity(approved, 0, absence_calls)
+    reference_removed = parity(approved, 0, mutation_calls, installed=True)
+    assert reference_absent[1].splitlines()[-1] == f"OAH_SCHEDULE_ABSENT {name}".encode()
+    assert reference_removed[1].splitlines()[-1] == f"OAH_SCHEDULE_REMOVED {name}".encode()
+    denied = parity([*args, "--yes", "--json"], 1, mutation_calls, installed=True,
+                    settings=dict(env, FIXTURE_DENY="denied fixture-secret", FIXTURE_TOKEN="fixture-secret"))
+    assert b"OAH_SCHEDULE_FAILED:" in denied[2] and b"denied [REDACTED]" in denied[2]
+    hidden_backend = backend.with_suffix(".disabled")
+    backend.rename(hidden_backend)
+    try:
+        missing_tool = parity([*args, "--yes"], 69, [], installed=True)
+        assert missing_tool[2].startswith(b"OAH_SCHEDULE_TOOL_MISSING:")
+    finally:
+        hidden_backend.rename(backend)
+    refused = parity([*args, "--json"], 1, [], installed=True)
+    assert refused[2].startswith(b"OAH_SOURCES_CONSENT_REQUIRED:")
+
+    for argv, code in (([*args, "--bogus", "--help"], 0),
+                       ([*args, "--yes=invalid", "--help"], 2),
+                       ([*args, "--", "--yes"], 2),
+                       ([*args[:2], "bad", "--help"], 2)):
+        parity(argv, code, [], installed=True)
+    if not windows:
+        calls.unlink(missing_ok=True)
+        declined = [decline_in_terminal([*command, *args, "--json"], cwd, env)
+                    for command in (legacy, [native])]
+        assert declined[0] == declined[1] and declined[0][0] == 1, declined
+        assert declined[0][2] == (b"This removes the OS scheduler entry. Continue? [y/N] "
+                                  b"OAH_SOURCES_DECLINED: nothing was changed\n")
+        assert target.is_file() and registered.exists() and not calls.exists() and stable_files() == baseline
+
+        foreign = plistlib.loads(target.read_bytes())
+        foreign["Label"] = "com.example.other-task"
+        write(target, plistlib.dumps(foreign))
+        result, captured = observe([native], approved)
+        assert result[0] == 1 and b"cannot verify the launchd label" in result[2], result
+        assert not captured and plistlib.loads(target.read_bytes()) == foreign and registered.exists()
+
+    without_python = env.copy()
+    del without_python["OPEN_AGENT_HARNESS_PYTHON"]
+    invalid = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(root / "missing" / python.name))
+    for settings, native_argv in ((without_python, False), (invalid, True), (invalid, False)):
+        seed(native if native_argv else legacy_program, native_argv=native_argv)
+        result, captured = observe([native], approved, settings)
+        assert captured == mutation_calls and not registered.exists() and not target.exists()
+        repeated, captured = observe([native], approved, settings)
+        assert captured == absence_calls
+        for actual, reference in ((result, reference_removed), (repeated, reference_absent)):
+            assert actual[0] == reference[0] and actual[2] == reference[2] == b"", actual
+            lines, expected = actual[1].splitlines(), reference[1].splitlines()
+            display = subprocess.list2cmdline((native, "sources", "check", "--scheduled"))
+            assert lines[1].decode() == f"  runs daily in {project}: {display}", actual
+            assert lines[:1] + lines[2:] == expected[:1] + expected[2:], actual
+
+    for argv in (["sources", "schedule", "install", "--yes"], ["sources", "check", "--scheduled", "--help"]):
+        result, captured = observe([native], argv, invalid)
+        assert result[0] == 69 and result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:") and not captured
+    result, captured = observe([native], ["sources", "list", "--json"], invalid)
+    assert result == run([*legacy, "sources", "list", "--json"], cwd, env) and not captured
+    status = ["sources", "schedule", "status"]
+    reference, reference_calls = observe(legacy, status)
+    result, captured = observe([native], status, invalid)
+    assert result[0] == 0 and result == reference and captured == reference_calls, (reference, result)
+    print(f"v1.7.14 {PIN} {sys.platform} public removal parity, exact target and scheduler calls, "
+          "legacy and native registrations, absence, consent, redaction and adjacent routing")
 
 
 def replay(root, repo, native, homebrew_python=None):
@@ -261,7 +468,7 @@ esac
     else:
         report("unsupported", "unknown", reason="unsupported")
 
-    for action in ("install", "remove"):
+    for action in (("install",) if sys.platform == "darwin" else ("install", "remove")):
         result = run([native, *base, action, "--yes"], project,
                      dict(env, OPEN_AGENT_HARNESS_PYTHON=str(missing_python)))
         assert result[0] == 69 and result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), result
@@ -283,8 +490,10 @@ esac
 
 
 if __name__ == "__main__":
-    if sys.platform not in ("darwin", "linux"):
-        raise SystemExit("POSIX public CLI fixture requires macOS or Linux")
-    with tempfile.TemporaryDirectory(prefix="sources-schedule-oracle-") as directory:
-        replay(Path(directory).resolve(), Path.cwd(), str(Path(sys.argv[1]).resolve(strict=True)),
-               os.environ.get("OAH_TEST_HOMEBREW_PYTHON"))
+    native = str(Path(sys.argv[1]).resolve(strict=True))
+    if sys.platform in ("darwin", "win32"):
+        with tempfile.TemporaryDirectory(prefix="sources-removal-oracle-") as directory:
+            replay_removal(Path(directory).resolve(), Path.cwd(), native)
+    if sys.platform in ("darwin", "linux"):
+        with tempfile.TemporaryDirectory(prefix="sources-schedule-oracle-") as directory:
+            replay(Path(directory).resolve(), Path.cwd(), native, os.environ.get("OAH_TEST_HOMEBREW_PYTHON"))

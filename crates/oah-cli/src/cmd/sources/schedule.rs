@@ -1,7 +1,8 @@
 use super::{ROOT, emit, json_text, looks_like_option, redact_error, run_with_env, text, usage};
-use crate::cmd::update;
+use crate::cmd::{ENVIRONMENT, REFUSED, capabilities::redact, update};
 use oah_core::design_sources::SourceReader;
 use oah_core::intent::python_repr;
+use oah_core::paths::Env;
 use oah_core::skills::schedule::{
     Entry, Inspection, OS_WAKEUP_SECONDS, Platform, Purpose, ScheduleError,
 };
@@ -9,7 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt::Write;
-use std::io;
+use std::io::{self, IsTerminal, Write as _};
+use std::path::Path;
 use std::process::ExitCode;
 
 const COMMAND: &str = " sources schedule";
@@ -34,6 +36,7 @@ pub(super) fn dispatch<'a>(
     mut unknown: Vec<&'a str>,
 ) -> Option<ExitCode> {
     let (mut action, mut json, mut positional_only) = (None, false, false);
+    let mut yes = false;
     for word in args.iter().map(|word| word.as_ref()) {
         if !positional_only && word == "--" {
             positional_only = true;
@@ -75,7 +78,7 @@ pub(super) fn dispatch<'a>(
                 }
                 (Some("--help"), None) => return Some(help()),
                 (Some("--json"), None) => json = true,
-                (Some(_), None) => {}
+                (Some(_), None) => yes = true,
                 (None, _) => unknown.push(word),
             }
         } else if action.is_none() {
@@ -106,8 +109,95 @@ pub(super) fn dispatch<'a>(
             &format!("unrecognized arguments: {}", unknown.join(" ")),
         )),
         Some("status") => Some(status(json)),
+        Some("remove") if !matches!(Platform::host(), Platform::Unsupported(_)) => {
+            Some(remove(yes))
+        }
         Some(_) => None,
     }
+}
+
+fn remove(yes: bool) -> ExitCode {
+    run_with_env(|env| {
+        let sources = SourceReader::open(env)?;
+        let (root, state, _, _) = sources.schedule_context();
+        let Some(home) = update::home().filter(|home| home.is_absolute()) else {
+            return Ok(removal_error(
+                ENVIRONMENT,
+                "OAH_HOME_UNAVAILABLE: cannot determine the user home",
+            ));
+        };
+        let entry = std::env::current_exe()
+            .map_err(ScheduleError::from)
+            .and_then(|exe| {
+                Entry::plan(Purpose::Sources, Platform::host(), root, &home, state, &exe)
+            });
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Ok(schedule_error(env, error)),
+        };
+        let display_python = env
+            .var("OPEN_AGENT_HARNESS_PYTHON")
+            .map(Path::new)
+            .filter(|path| path.is_absolute() && path.is_file());
+        emit(io::stdout(), &entry.describe_with_python(display_python));
+        if let Err(message) = confirm_remove(yes) {
+            return Ok(removal_error(REFUSED, &redact(env, message.to_owned())));
+        }
+        Ok(match entry.remove(env) {
+            Ok(removed) => {
+                let message = if removed {
+                    "OAH_SCHEDULE_REMOVED"
+                } else {
+                    "OAH_SCHEDULE_ABSENT"
+                };
+                (format!("{message} {}\n", entry.name()), ExitCode::SUCCESS)
+            }
+            Err(error) => schedule_error(env, error),
+        })
+    })
+}
+
+fn confirm_remove(yes: bool) -> Result<(), &'static str> {
+    if yes {
+        return Ok(());
+    }
+    let stdin = io::stdin();
+    if !stdin.is_terminal() || !io::stdout().is_terminal() {
+        return Err(concat!(
+            "OAH_SOURCES_CONSENT_REQUIRED: This removes the OS scheduler entry. ",
+            "Run the same command with --yes to agree."
+        ));
+    }
+    emit(
+        io::stderr(),
+        "This removes the OS scheduler entry. Continue? [y/N] ",
+    );
+    let _ = io::stderr().flush();
+    let mut answer = String::new();
+    if stdin.read_line(&mut answer).is_ok()
+        && ["y", "yes"]
+            .iter()
+            .any(|word| answer.trim().eq_ignore_ascii_case(word))
+    {
+        Ok(())
+    } else {
+        Err("OAH_SOURCES_DECLINED: nothing was changed")
+    }
+}
+
+fn schedule_error(env: &Env, error: ScheduleError) -> (String, ExitCode) {
+    let error = error.for_sources();
+    let code = if error.is_environment_error() {
+        ENVIRONMENT
+    } else {
+        REFUSED
+    };
+    removal_error(code, &redact(env, error.to_string()))
+}
+
+fn removal_error(code: u8, message: &str) -> (String, ExitCode) {
+    emit(io::stderr(), &format!("{message}\n"));
+    (String::new(), ExitCode::from(code))
 }
 
 #[derive(Serialize)]
