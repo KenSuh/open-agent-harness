@@ -193,7 +193,7 @@ fn run_status() -> ExitCode {
     emit(io::stdout(), &lines, 0)
 }
 
-fn home() -> Option<PathBuf> {
+pub(super) fn home() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(profile) = std::env::var_os("USERPROFILE") {
