@@ -17,6 +17,9 @@ use crate::lease_document::{
 };
 use crate::paths::{Env, Project, ProjectKind};
 
+mod history;
+pub use history::{read_task_gate_history, restore_task_gate_history};
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Freshness {
     Fresh,
@@ -198,6 +201,7 @@ fn resolve(path: &Path) -> Result<PathBuf, ToolError> {
 
 const LIVE_LIMIT: usize = 1024 * 1024;
 const RECENT_LIMIT: usize = 128;
+const HISTORY_DIR: &str = "design-history";
 
 pub(super) struct BindingStore {
     path: PathBuf,
@@ -215,11 +219,18 @@ impl BindingStore {
         }
     }
 
-    pub(super) fn load(&self, design: bool) -> Result<BindingDocument, ToolError> {
+    fn check_directories(&self) -> Result<(), ToolError> {
         let folder = self.path.parent().expect("binding folder");
-        for directory in folder.ancestors().take(3) {
+        let gates = folder.parent().expect("gates folder");
+        let state = gates.parent().expect("binding state folder");
+        for directory in [state, gates, folder] {
             safe_directory(directory)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn load(&self, design: bool) -> Result<BindingDocument, ToolError> {
+        self.check_directories()?;
         let raw = if design {
             read_bounded(&self.path)?
         } else {
@@ -266,7 +277,8 @@ impl BindingStore {
         let mut candidate = json!({"version": 1, "ledgers": current});
         let mut page = None;
         if let Some(replaced) = replaced {
-            let (mut recent, head) = history(&document.data)?;
+            let (recent, head) = history(&document.data)?;
+            let mut recent = recent.to_vec();
             let mut known: BTreeSet<_> = recent.iter().map(semantic_identity).collect();
             let mut added: Vec<_> = replaced
                 .into_iter()
@@ -323,7 +335,7 @@ impl BindingStore {
         let folder = self.path.parent().expect("binding folder");
         fs::create_dir_all(folder).map_err(storage)?;
         if let Some((sha256, raw)) = page {
-            let archive = folder.join("design-history");
+            let archive = folder.join(HISTORY_DIR);
             let path = archive.join(format!("{sha256}.json"));
             let history_storage = |error: &dyn std::fmt::Display| {
                 ToolError::new(
@@ -438,15 +450,16 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, ToolError> {
     Ok(Some(bytes))
 }
 
-fn history(data: &Value) -> Result<(Vec<Value>, Value), ToolError> {
-    let invalid = || {
-        ToolError::new(
-            "OAH_GATES_HISTORY_INVALID",
-            "the gate history of this task is malformed; restore bindings.json from the archive head it names, or remove it and run oah gates check again",
-        )
-    };
+fn malformed_history() -> ToolError {
+    ToolError::new(
+        "OAH_GATES_HISTORY_INVALID",
+        "the gate history of this task is malformed; restore bindings.json from the archive head it names, or remove it and run oah gates check again",
+    )
+}
+
+fn history(data: &Value) -> Result<(&[Value], &Value), ToolError> {
     let history = match data.get("design_history") {
-        None => vec![],
+        None => &[],
         Some(history) => history
             .as_array()
             .filter(|items| {
@@ -455,8 +468,8 @@ fn history(data: &Value) -> Result<(Vec<Value>, Value), ToolError> {
                         .iter()
                         .all(|item| item.is_object() && item.get("design_history").is_none())
             })
-            .cloned()
-            .ok_or_else(invalid)?,
+            .map(Vec::as_slice)
+            .ok_or_else(malformed_history)?,
     };
     let head = &data["design_archive_head"];
     if !head.is_null()
@@ -467,9 +480,9 @@ fn history(data: &Value) -> Result<(Vec<Value>, Value), ToolError> {
                 && fields.contains_key("previous_head")
         })
     {
-        return Err(invalid());
+        return Err(malformed_history());
     }
-    Ok((history, head.clone()))
+    Ok((history, head))
 }
 
 pub(super) fn json_bytes(value: &Value) -> Vec<u8> {

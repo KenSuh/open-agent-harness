@@ -2,7 +2,11 @@ use std::ffi::OsString;
 use std::io;
 use std::process::ExitCode;
 
-use oah_core::{lease_document::read_task_design, paths::Env};
+use oah_core::{
+    gates::binding::{read_task_gate_history, restore_task_gate_history},
+    lease_document::read_task_design,
+    paths::{Env, Project},
+};
 
 mod arguments;
 
@@ -74,23 +78,37 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
             &format!("unrecognized arguments: {}", values.join(" ")),
         ),
         Route::Read { name, json, check } => {
-            let result = Env::from_process()
-                .map_err(|error| (69, error.to_string()))
-                .and_then(|env| {
-                    let project = super::git_project(&env)?;
-                    read_task_design(&env, &project, &name, json, check)
-                });
-            match result {
-                Ok((code, output)) => {
-                    super::emit(io::stdout(), &output);
-                    ExitCode::from(code)
-                }
-                Err((code, error)) => {
-                    super::emit(io::stderr(), &format!("{error}\n"));
-                    ExitCode::from(code)
-                }
-            }
+            with_project(|env, project| read_task_design(env, project, &name, json, check))
         }
+        Route::History { name, page, json } => with_project(|_, project| {
+            read_task_gate_history(project, &name, page.as_deref(), json).map(|text| (0, text))
+        }),
+        Route::Restore {
+            name,
+            page,
+            expect_current,
+        } => with_project(|env, project| {
+            restore_task_gate_history(env, project, &name, &page, expect_current.as_deref())
+                .map(|text| (0, text))
+        }),
     };
     Some(code)
+}
+
+fn with_project(
+    run: impl FnOnce(&Env, &Project) -> Result<(u8, String), (u8, String)>,
+) -> ExitCode {
+    let result = Env::from_process()
+        .map_err(|error| (69, error.to_string()))
+        .and_then(|env| run(&env, &super::git_project(&env)?));
+    match result {
+        Ok((code, output)) => {
+            super::emit(io::stdout(), &output);
+            ExitCode::from(code)
+        }
+        Err((code, error)) => {
+            super::emit(io::stderr(), &format!("{error}\n"));
+            ExitCode::from(code)
+        }
+    }
 }

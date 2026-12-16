@@ -15,6 +15,16 @@ pub(in crate::cmd::design) enum Route {
         json: bool,
         check: bool,
     },
+    History {
+        name: String,
+        page: Option<String>,
+        json: bool,
+    },
+    Restore {
+        name: String,
+        page: String,
+        expect_current: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +44,10 @@ enum Flag {
 
 #[derive(Clone, Copy)]
 enum Value {
-    LegacySelector,
+    Run,
+    Page,
+    RestorePage,
+    ExpectCurrent,
     Integer,
     Settlement,
     Companion,
@@ -45,7 +58,7 @@ const OPTIONS: &[(&str, Action)] = &[
     ("--help", Action::Flag(Flag::Help)),
     ("--json", Action::Flag(Flag::Json)),
     ("--check", Action::Flag(Flag::Check)),
-    ("--run", Action::Value(Value::LegacySelector)),
+    ("--run", Action::Value(Value::Run)),
     ("--evidence-plan", Action::Value(Value::Companion)),
     ("--blob", Action::Value(Value::Companion)),
     ("--offset", Action::Value(Value::Integer)),
@@ -60,12 +73,9 @@ const OPTIONS: &[(&str, Action)] = &[
     ("--settle", Action::Value(Value::Settlement)),
     ("--retain", Action::Flag(Flag::TransportCompanion)),
     ("--gate-history", Action::Flag(Flag::GateHistory)),
-    ("--page", Action::Value(Value::Companion)),
-    (
-        "--restore-gate-history",
-        Action::Value(Value::LegacySelector),
-    ),
-    ("--expect-current", Action::Value(Value::Companion)),
+    ("--page", Action::Value(Value::Page)),
+    ("--restore-gate-history", Action::Value(Value::RestorePage)),
+    ("--expect-current", Action::Value(Value::ExpectCurrent)),
 ];
 
 enum Token<'a> {
@@ -140,7 +150,11 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     let mut name = None;
     let mut json = false;
     let mut check = false;
-    let mut legacy = false;
+    let mut run = false;
+    let mut history = false;
+    let mut page = None;
+    let mut restore_page = None;
+    let mut expect_current = None;
     let mut terminated = false;
     let mut just_read_task = false;
     let mut unknown = Vec::new();
@@ -188,7 +202,7 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
                     Flag::Help => return Route::Help,
                     Flag::Json => json = true,
                     Flag::Check => check = true,
-                    Flag::GateHistory => legacy = true,
+                    Flag::GateHistory => history = true,
                     Flag::TransportCompanion => (),
                 }
             }
@@ -204,7 +218,10 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
                     return Route::Usage(format!("argument {name}: expected one argument"));
                 };
                 match kind {
-                    Value::LegacySelector => legacy = true,
+                    Value::Run => run = true,
+                    Value::Page => page = Some(value.into_owned()),
+                    Value::RestorePage => restore_page = Some(value.into_owned()),
+                    Value::ExpectCurrent => expect_current = Some(value.into_owned()),
                     Value::Integer => {
                         if let Err(error) = parse_revision(&value) {
                             return Route::Usage(format!("argument {name}: {error}"));
@@ -229,8 +246,16 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     if !unknown.is_empty() {
         return Route::Unknown(unknown);
     }
-    if legacy {
+    if run {
         Route::Legacy
+    } else if let Some(page) = restore_page {
+        Route::Restore {
+            name,
+            page,
+            expect_current,
+        }
+    } else if history {
+        Route::History { name, page, json }
     } else {
         Route::Read { name, json, check }
     }
