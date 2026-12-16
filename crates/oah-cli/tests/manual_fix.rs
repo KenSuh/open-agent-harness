@@ -541,13 +541,13 @@ fn failed_record_creation_does_not_change_the_index() {
 
 #[cfg(windows)]
 #[test]
-fn failed_index_replacement_leaves_no_applied_authority() {
+fn denied_index_replacement_preserves_history_and_allows_retry() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = Fixture::new();
     fixture.commit(HUMAN);
     let index = fixture.records.join("index.jsonl");
-    let before = fs::read(&index).unwrap();
+    let before = fixture.snapshot();
     let held = OpenOptions::new()
         .read(true)
         .share_mode(3)
@@ -555,9 +555,8 @@ fn failed_index_replacement_leaves_no_applied_authority() {
         .unwrap();
     refusal(&fixture.fix("human", &["--json"]), "OAH_STATE_IO", 69);
     drop(held);
-    assert_eq!(fs::read(&index).unwrap(), before);
-    assert!(fixture.records.join("A1-head.json").is_file());
-    fixture.refuse("human", &["--json"], "OAH_FIX_HISTORY_INVALID", 1);
+    assert_eq!(fixture.snapshot(), before);
+    fixture.assert_publication("A1", &fixture.fix("human", &["--json"]));
 }
 
 #[test]

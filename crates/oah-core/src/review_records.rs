@@ -146,6 +146,14 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
 }
 
 fn capture(state: &Path, task: &str) -> Result<Capture, ReadError> {
+    capture_ignoring_unindexed(state, task, &[])
+}
+
+fn capture_ignoring_unindexed(
+    state: &Path,
+    task: &str,
+    owned: &[&str],
+) -> Result<Capture, ReadError> {
     if !crate::intent::valid_id(task) {
         return Err(ReadError::InvalidTask(task.into()));
     }
@@ -227,7 +235,9 @@ fn capture(state: &Path, task: &str) -> Result<Capture, ReadError> {
     let mut unindexed: Vec<_> = children
         .iter()
         .filter_map(|name| name.to_str())
-        .filter(|&name| shape::name(name).is_some() && !seen.contains(name))
+        .filter(|&name| {
+            shape::name(name).is_some() && !seen.contains(name) && !owned.contains(&name)
+        })
         .collect();
     unindexed.sort_unstable();
     for name in unindexed {

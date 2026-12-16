@@ -496,7 +496,7 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
         &redactor,
     )?;
 
-    let _state_lock = existing_lock(&state, ".lock", false)?;
+    let state_lock = existing_lock(&state, ".lock", false)?;
     guard_path(&state.join("transaction.json"))?;
     if state.join("transaction.json").exists() {
         return Err(Error("OAH_STATE_PENDING"));
@@ -506,7 +506,7 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
     }
     lock.verify_named(&folder.join(".locks"), OsStr::new("task.lock"))
         .map_err(|_| Error("OAH_FIX_STATE_CHANGED"))?;
-    if !publication::unchanged(&state, task, &history)?
+    if !publication::unchanged(&state, task, &history, &[])?
         || git.head()? != head
         || git.packet(&head, &source).as_ref() != Some(&current)
         || binding(&lease.core["intent"], &root).is_err()
@@ -518,11 +518,23 @@ pub fn record(env: &Env, task: &str, engine: &str, findings: &[&str]) -> Result<
         &folder,
         outcome,
         history.index.as_deref().unwrap_or_default(),
-        || {
+        |owned| {
+            state_lock
+                .verify_named(&state, OsStr::new(".lock"))
+                .and_then(|()| lock.verify_named(&folder.join(".locks"), OsStr::new("task.lock")))
+                .map_err(|_| Error("OAH_FIX_STATE_CHANGED"))?;
+            check_pending(&state).map_err(|e| Error(e.code()))?;
+            let current = publication::unchanged(&state, task, &history, owned).and_then(|same| {
+                if same {
+                    git.head().map(|live| live == head)
+                } else {
+                    Ok(false)
+                }
+            });
             if target(&state, task)?.as_ref() != Some(&lease) {
                 return Err(Error("OAH_LEASE_CHANGED"));
             }
-            if git.head()? != head {
+            if !current? {
                 return Err(Error("OAH_FIX_STATE_CHANGED"));
             }
             Ok(())

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[path = "access.rs"]
 mod access;
+mod checked;
+pub(crate) use checked::{CheckedStage, ObservedFile};
 
 /// How long a replace or read retries a transient Windows sharing failure (another process has the file open).
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -504,6 +506,16 @@ fn create_temp(
     bytes: &[u8],
     usage: TempUse<'_>,
 ) -> Result<PathBuf, FsxError> {
+    create_temp_file(folder, path, bytes, usage, false).map(|(path, _)| path)
+}
+
+fn create_temp_file(
+    folder: &Path,
+    path: &Path,
+    bytes: &[u8],
+    usage: TempUse<'_>,
+    keep_open: bool,
+) -> Result<(PathBuf, fs::File), FsxError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
@@ -529,7 +541,11 @@ fn create_temp(
         ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        if matches!(usage, TempUse::Private | TempUse::Protected(_)) {
+        // A checked stage holds its handle across the rename. Windows must share delete
+        // access for that rename and read access for the identity check on the new name.
+        if matches!(usage, TempUse::Private | TempUse::Protected(_))
+            && !(cfg!(windows) && keep_open)
+        {
             Access::configure(&mut options);
         }
         match options.open(&temp) {
@@ -552,11 +568,15 @@ fn create_temp(
                         file.sync_all()
                             .map_err(|error| ("cannot write the temporary file", error))
                     });
-                drop(file);
                 return match written {
-                    Ok(()) => Ok(temp),
+                    Ok(()) => Ok((temp, file)),
                     Err((what, error)) => {
-                        let _ = fs::remove_file(&temp);
+                        if keep_open {
+                            let _ = checked::remove_named(&temp, &file);
+                        } else {
+                            drop(file);
+                            let _ = fs::remove_file(&temp);
+                        }
                         Err(FsxError::io(FsxErrorKind::Io, path, what, error))
                     }
                 };

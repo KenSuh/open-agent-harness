@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -7,13 +8,14 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Error, Redactor, capture, digest, string};
-use crate::fsx::{
-    FsxErrorKind, check_preservable_access, open_regular_file, publish_new,
-    write_atomic_preserving_access,
-};
+mod interruption;
+#[cfg(test)]
+mod tests;
+
+use super::{Error, Redactor, digest, string};
+use crate::fsx::{CheckedStage, ObservedFile};
 use crate::review::json::spaced;
-use crate::review_records::{Capture, Entry, INDEX, Kind, shape};
+use crate::review_records::{Capture, Entry, INDEX, Kind, capture_ignoring_unindexed, shape};
 
 pub(super) struct Plan {
     entries: Vec<Prepared>,
@@ -161,8 +163,13 @@ pub(super) fn plan(
     Ok(Plan { entries })
 }
 
-pub(super) fn unchanged(state: &Path, task: &str, expected: &Capture) -> Result<bool, Error> {
-    let actual = capture(state, task).map_err(super::read_error)?;
+pub(super) fn unchanged(
+    state: &Path,
+    task: &str,
+    expected: &Capture,
+    owned: &[&str],
+) -> Result<bool, Error> {
+    let actual = capture_ignoring_unindexed(state, task, owned).map_err(super::read_error)?;
     Ok(actual.index == expected.index
         && actual.rounds == expected.rounds
         && actual.record_read_blocker == expected.record_read_blocker
@@ -173,27 +180,73 @@ pub(super) fn publish(
     folder: &Path,
     plan: Plan,
     previous: &[u8],
-    recheck: impl FnOnce() -> Result<(), Error>,
+    mut recheck: impl FnMut(&[&str]) -> Result<(), Error>,
 ) -> Result<Vec<Published>, Error> {
-    let exists = |error: crate::fsx::FsxError| {
-        if error.kind() == FsxErrorKind::Exists {
-            Error("OAH_REVIEW_RECORD_EXISTS")
-        } else {
-            Error("OAH_STATE_IO")
-        }
-    };
+    let io_error = |_| Error("OAH_STATE_IO");
     let index = folder.join(INDEX);
-    let original = open_regular_file(&index).map_err(|_| Error("OAH_STATE_IO"))?;
-    check_preservable_access(&original).map_err(|_| Error("OAH_STATE_IO"))?;
+    let original = ObservedFile::open(&index, previous).map_err(io_error)?;
+    let _held = interruption::Hold::install().map_err(io_error)?;
     let mut next = previous.to_vec();
     for item in &plan.entries {
-        publish_new(&folder.join(&item.name), &item.bytes).map_err(exists)?;
         next.extend_from_slice(spaced(&item.line).as_bytes());
         next.push(b'\n');
     }
-    recheck()?;
-    write_atomic_preserving_access(&index, &next, (previous, original))
+    let next =
+        CheckedStage::new(&index, &next, Some(&original)).map_err(|_| Error("OAH_STATE_IO"))?;
+    let names: Vec<_> = plan.entries.iter().map(|item| item.name.as_str()).collect();
+    let receipts = plan
+        .entries
+        .iter()
+        .map(|item| {
+            let path = folder.join(&item.name);
+            let stage = CheckedStage::new(&path, &item.bytes, None)?;
+            Ok((path, stage))
+        })
+        .collect::<Result<Vec<_>, crate::fsx::FsxError>>()
         .map_err(|_| Error("OAH_STATE_IO"))?;
+
+    let mut installed = 0;
+    let result = (|| {
+        for (path, stage) in &receipts {
+            stage.install_new(path).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    Error("OAH_REVIEW_RECORD_EXISTS")
+                } else {
+                    Error("OAH_STATE_IO")
+                }
+            })?;
+            installed += 1;
+        }
+        next.sync_parent().map_err(io_error)?;
+        let mut refusal = None;
+        let replaced = next.replace(&index, || {
+            recheck(&names).map_err(|error| {
+                refusal = Some(error);
+                io::Error::other("correction inputs changed")
+            })?;
+            for (path, stage) in &receipts {
+                stage.verify(path)?;
+            }
+            original.check(&index)
+        });
+        replaced.map_err(|_| refusal.unwrap_or(Error("OAH_STATE_IO")))
+    })();
+
+    if let Err(error) = result {
+        // The index is the commit point. If its old identity and bytes cannot be proved,
+        // the new names may already be referenced and must survive for inspection.
+        original.check(&index).map_err(io_error)?;
+        let mut clean = true;
+        for (path, stage) in receipts[..installed].iter().rev() {
+            clean &= stage.remove(path).is_ok();
+        }
+        next.sync_parent().map_err(io_error)?;
+        return Err(if clean { error } else { Error("OAH_STATE_IO") });
+    }
+    next.sync_parent().map_err(io_error)?;
+    next.verify(&index).map_err(io_error)?;
+    drop(receipts);
+    drop(next);
     Ok(plan
         .entries
         .into_iter()
