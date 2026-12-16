@@ -1,4 +1,5 @@
 //! Read-only Design judgment for a captured, open lease (including an expired one).
+mod carry;
 mod design_context;
 mod design_events;
 mod finish;
@@ -13,6 +14,7 @@ mod start;
 #[cfg(test)]
 mod tests;
 
+pub use carry::{DesignCarryRequest, carry_design};
 pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,

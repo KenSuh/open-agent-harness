@@ -12,6 +12,7 @@ pub(super) struct History {
     pub(super) epoch: Option<Value>,
     pub(super) output_baseline: Option<Value>,
     pub(super) ended: Option<(&'static str, Value)>,
+    pub(super) closed: Option<&'static str>,
     closing: Option<(Value, Value)>,
     pub(super) finished_inputs: Option<Value>,
     pub(super) current_record: Option<Value>,
@@ -107,6 +108,7 @@ impl History {
                 self.closing = None;
                 self.finished_inputs = None;
                 self.ended = None;
+                self.closed = None;
                 self.set_record(if schema {
                     event["design"].take()
                 } else {
@@ -132,28 +134,32 @@ impl History {
                 }
             }
             "lease_finished" => {
+                self.closed = Some("finished");
                 self.finished_inputs = None;
                 if self.epoch.as_ref() == Some(&event["lease_id"]) {
                     self.ended = Some(("finished", event["transaction_id"].clone()));
                 }
                 if schema {
                     self.set_record(event["design"].take())?;
-                    self.closing = Some((event["lease_id"].take(), event["transaction_id"].take()));
                     self.finished_inputs = Some(serde_json::json!({
                         "worktree": event["worktree"].take(), "scope": event["scope"].take(),
                         "gates": event["declared_gates"].take(), "intent": event["bound_intent"].take(),
+                        "lease_id": event["lease_id"], "transaction_id": event["transaction_id"],
+                        "generation": event["generation"].take(),
                     }));
+                    self.closing = Some((event["lease_id"].take(), event["transaction_id"].take()));
                 }
             }
             "lease_released" | "lease_expired" => {
                 self.closing = None;
                 self.finished_inputs = None;
+                let ending = if kind == "lease_released" {
+                    "released"
+                } else {
+                    "expired"
+                };
+                self.closed = Some(ending);
                 if self.epoch.as_ref() == Some(&event["lease_id"]) {
-                    let ending = if kind == "lease_released" {
-                        "released"
-                    } else {
-                        "expired"
-                    };
                     self.ended = Some((ending, event["transaction_id"].clone()));
                 }
             }
