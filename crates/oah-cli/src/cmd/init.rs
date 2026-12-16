@@ -6,10 +6,9 @@ use oah_core::{
     paths::Env,
 };
 
+use super::ROOT_COMMANDS;
+
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
-const ROOT_COMMANDS: &str = "bridge, call, wait, worker-run, capabilities, check, ci, design, doctor, eval, fix, \
-    gates, graph, hook, hooks, impact, init, intent, land, start, renew, status, finish, release, log, models, \
-    packet, preflight, recommend, review, rules, skills, sources, update, wiki";
 const USAGE: &str = "usage: oah init [-h] [--lang {en,ko}] [--with-agents | --without-agents]
                 [--with-hooks | --without-hooks] [--with-unlazy |
                 --without-unlazy] [--with-graph | --without-graph]

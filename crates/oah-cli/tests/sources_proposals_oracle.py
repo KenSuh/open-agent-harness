@@ -176,7 +176,6 @@ def replay(root, source_repo, native):
         [*prefix, "assess", "--design", "bad"],
         [*prefix, "--design", "bad", "--json", "assess"],
         [*prefix, "--design=bad", "--", "assess"],
-        ["sources", "check", "--help"],
     ]
     venv = root / "compatibility"
     checked([sys.executable, "-B", "-m", "venv", "--without-pip", venv], root, env)

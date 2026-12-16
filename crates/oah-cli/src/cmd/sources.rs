@@ -1,3 +1,4 @@
+mod check;
 mod materials;
 mod mutation;
 mod proposals;
@@ -87,6 +88,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("remove") => Some(mutation::help(false)),
                 Some("list") => Some(help_read(false)),
                 Some("show") => Some(help_read(true)),
+                Some("check") => Some(check::help()),
                 Some("diff") => Some(help_diff()),
                 Some("dismiss") => Some(mutation::help_dismiss()),
                 Some("materials") => Some(materials::help(None)),
@@ -102,12 +104,18 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         _ => {}
     }
-    let tail = match args {
-        [sources, tail @ ..] if sources == "sources" => tail,
-        [separator, sources, tail @ ..] if separator == "--" && sources == "sources" => tail,
+    let (tail, root_separator) = match args {
+        [sources, tail @ ..] if sources == "sources" => (tail, false),
+        [separator, sources, tail @ ..] if separator == "--" && sources == "sources" => {
+            (tail, true)
+        }
         _ => return None,
     };
     let args: Vec<_> = tail.iter().map(|word| word.to_string_lossy()).collect();
+    let first_bare_word = args.iter().find(|word| !word.starts_with('-'));
+    if first_bare_word.is_some_and(|word| word == "check") {
+        return check::dispatch(&args, root_separator);
+    }
     let mut unknown = Vec::new();
     let mut separated = false;
     for (index, word) in args.iter().enumerate() {
@@ -139,7 +147,6 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
             "proposals" => proposals::dispatch(&args[index + 1..], unknown),
             "schedule" => schedule::dispatch(&args[index + 1..], unknown),
-            "check" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",
@@ -479,26 +486,33 @@ fn run_read(read: impl FnOnce(SourceReader) -> Result<(String, ExitCode), ReadEr
 }
 
 fn run_with_env(run: impl FnOnce(&Env) -> Result<(String, ExitCode), ReadError>) -> ExitCode {
+    dispatch_with_env(|env| run(env).map(Some)).unwrap_or(ExitCode::from(super::ENVIRONMENT))
+}
+
+fn dispatch_with_env(
+    run: impl FnOnce(&Env) -> Result<Option<(String, ExitCode)>, ReadError>,
+) -> Option<ExitCode> {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(error) => {
             emit(io::stderr(), &format!("{error}\n"));
-            return ExitCode::from(super::ENVIRONMENT);
+            return Some(ExitCode::from(super::ENVIRONMENT));
         }
     };
     match run(&env) {
-        Ok((output, status)) => {
+        Ok(Some((output, status))) => {
             emit(io::stdout(), &output);
-            status
+            Some(status)
         }
+        Ok(None) => None,
         Err(error) => {
             let message = redact_error(&env, error.to_string());
             emit(io::stderr(), &format!("{message}\n"));
-            ExitCode::from(if error.is_refusal() {
+            Some(ExitCode::from(if error.is_refusal() {
                 super::REFUSED
             } else {
                 super::ENVIRONMENT
-            })
+            }))
         }
     }
 }

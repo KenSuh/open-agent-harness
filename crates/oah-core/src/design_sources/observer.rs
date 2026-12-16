@@ -18,6 +18,9 @@ use super::{
 };
 use super::{SourceSpec, State, model};
 
+mod git;
+pub use git::NativeGitObservation;
+
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub enum TransportError<E> {
@@ -202,21 +205,20 @@ impl Attempt<'_> {
     }
 
     fn fetch(&self, spec: &SourceSpec, reference: &str) -> Result<FetchedTree<'_>, AttemptError> {
-        let fetched = self
-            .git
-            .fetch(
-                spec.locator(),
-                reference,
-                FetchOptions {
-                    timeout: self.remaining()?.min(FETCH_TIMEOUT),
-                    deadline: Some(self.deadline),
-                    follow_redirects: false,
-                },
-            )
-            .map_err(|error| match error {
-                TransportError::Upstream(_) => AttemptError::Upstream(git_failure("git-failed")),
-                TransportError::Refused(message) => AttemptError::Refused(message),
-            })?;
+        let fetched = self.git.fetch(
+            spec.locator(),
+            reference,
+            FetchOptions {
+                timeout: self.remaining()?.min(FETCH_TIMEOUT),
+                deadline: Some(self.deadline),
+                follow_redirects: false,
+            },
+        );
+        self.remaining()?;
+        let fetched = fetched.map_err(|error| match error {
+            TransportError::Upstream(_) => AttemptError::Upstream(git_failure("git-failed")),
+            TransportError::Refused(message) => AttemptError::Refused(message),
+        })?;
         for oid in [&fetched.object, &fetched.commit, &fetched.tree_id] {
             if !matches!(oid.len(), 40 | 64) || !model::hex(oid, oid.len()) {
                 return Err(AttemptError::Upstream(git_failure("git-failed")));

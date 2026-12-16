@@ -305,12 +305,11 @@ def replay(root, source_repo, native):
         finally:
             registry.chmod(0o600)
 
-    delegated = run([native, "sources", "check", "--help"], repo, native_env)
-    assert delegated[0] == 69 and b"OAH_SOURCE_PYTHON_INVALID" in delegated[2], delegated
+    compare("check help", ["sources", "check", "--help"], cwd=home)
     assert b"sources" in checked([native, "--help"], repo, env)
     for name in cases:
         print(f"PASS {name}")
-    print(f"v1.7.14 {RELEASE}: {len(cases)} sources comparisons, plus native help and compatibility routing")
+    print(f"v1.7.14 {RELEASE}: {len(cases)} sources comparisons, plus native root help")
 
 
 if __name__ == "__main__":

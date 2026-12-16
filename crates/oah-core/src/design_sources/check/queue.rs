@@ -222,7 +222,12 @@ impl Queue {
         }
     }
 
-    pub(super) fn close(&mut self, run: &str, now: DateTime<Utc>) -> &'static str {
+    pub(super) fn close(
+        &mut self,
+        run: &str,
+        now: DateTime<Utc>,
+        interrupted: bool,
+    ) -> &'static str {
         self.0["scan"]["last_command_at"] = json!(iso(now));
         if !self.owns(run) {
             return "partial(interrupted)";
@@ -237,7 +242,9 @@ impl Queue {
                 .or_insert(0) += 1;
         }
         self.0["scan"]["counts"] = json!(counts);
-        if !self.0["scan"]["cycle"].is_null() && self.outstanding().is_empty() {
+        if interrupted {
+            "partial(interrupted)"
+        } else if !self.0["scan"]["cycle"].is_null() && self.outstanding().is_empty() {
             self.0["scan"]["last_complete_scan_at"] = json!(iso(now));
             "complete"
         } else {

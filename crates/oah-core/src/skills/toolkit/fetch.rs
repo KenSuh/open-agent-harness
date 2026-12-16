@@ -1,11 +1,12 @@
 //! Fetch a toolkit source into scratch and read its commit directly from the Git object store.
 
 use crate::error::Coded;
-use crate::fsx::scratch::create_eval;
+use crate::fsx::scratch::{ScratchDirectory, create_eval};
 use crate::intent::python_repr;
 use crate::paths::Env;
+use crate::proc::Output;
 use crate::proc::resolve::{Resolution, Rule, resolve};
-use crate::proc::tree::{TreeError, TreeRun, run_tree};
+use crate::proc::tree::{TreeError, TreeRun, run_tree, run_tree_stdout};
 use crate::tasks::CancelToken;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -53,7 +54,6 @@ const GIT_CONFIG: &[&str] = &[
     "http.extraHeader=",
     "protocol.allow=never",
     "protocol.https.allow=always",
-    "protocol.file.allow=always",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,6 +197,10 @@ impl Tree {
         self.blob("blob", blob, "reading", BLOB_LIMIT)
     }
 
+    pub(crate) fn read_bounded(&self, blob: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+        self.blob("blob", blob, "reading", BLOB_LIMIT.min(limit))
+    }
+
     /// Read the byte size by full object ID without loading the blob.
     pub fn size(&self, blob: &str) -> Result<u64, FetchError> {
         let output = self.blob("-s", blob, "sizing", META_LIMIT)?;
@@ -282,6 +286,47 @@ pub fn fetch(
     scratch: &Path,
     options: FetchOptions,
 ) -> Result<Tree, FetchError> {
+    let git = fetch_repo(
+        env,
+        repository,
+        reference,
+        scratch,
+        options,
+        GitPolicy::Toolkit,
+    )?;
+    let commit = git.rev_parse("FETCH_HEAD^{commit}", "reading FETCH_HEAD")?;
+    Ok(Tree { git, commit })
+}
+
+pub(crate) fn fetch_source(
+    env: &Env,
+    repository: &str,
+    reference: &str,
+    scratch: &Path,
+    options: FetchOptions,
+) -> Result<(String, String, Tree), FetchError> {
+    let git = fetch_repo(
+        env,
+        repository,
+        reference,
+        scratch,
+        options,
+        GitPolicy::Source,
+    )?;
+    let object = git.rev_parse("FETCH_HEAD", "reading the fetched ref")?;
+    let commit = git.rev_parse(&format!("{object}^{{commit}}"), "peeling the fetched ref")?;
+    let tree_id = git.rev_parse(&format!("{commit}^{{tree}}"), "reading the fetched tree")?;
+    Ok((object, tree_id, Tree { git, commit }))
+}
+
+fn fetch_repo(
+    env: &Env,
+    repository: &str,
+    reference: &str,
+    scratch: &Path,
+    options: FetchOptions,
+    policy: GitPolicy,
+) -> Result<Git, FetchError> {
     validate_repository(repository)?;
     check_deadline(options.deadline)?;
     let scratch = env.cwd().join(scratch);
@@ -299,13 +344,7 @@ pub fn fetch(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(scratch_error(error)),
     }
-    let isolated = git_env(env)?;
-    let Resolution::Found(command) = resolve(&isolated, "git", Rule::host()) else {
-        return Err(FetchError(
-            "OAH_GIT_MISSING",
-            "git was not found on PATH".into(),
-        ));
-    };
+    let git = Git::new(env, scratch.clone(), options.deadline, policy)?;
     fs::create_dir_all(&scratch).map_err(scratch_error)?;
     // Reserve the Git directory so a second fetch cannot share this scratch repository.
     fs::create_dir(scratch.join(GIT_DIR)).map_err(|error| {
@@ -315,22 +354,22 @@ pub fn fetch(
             scratch_error(error)
         }
     })?;
-    let git = Git {
-        scratch,
-        command: command.argv,
-        env: env.clone(),
-        deadline: options.deadline,
-    };
     git.local(&["init", "-q", "--template="], "git init", META_LIMIT)?;
-    git.local(
-        &["remote", "add", "origin", repository],
-        "git remote add",
-        META_LIMIT,
-    )?;
-    let redirects: &[&str] = if options.follow_redirects {
-        &[]
-    } else {
+    let remote = match policy {
+        GitPolicy::Toolkit => {
+            git.local(
+                &["remote", "add", "origin", repository],
+                "git remote add",
+                META_LIMIT,
+            )?;
+            "origin"
+        }
+        GitPolicy::Source => repository,
+    };
+    let redirects: &[&str] = if matches!(policy, GitPolicy::Toolkit) && !options.follow_redirects {
         &["http.followRedirects=false"]
+    } else {
+        &[]
     };
     git.run(
         &[
@@ -341,7 +380,7 @@ pub fn fetch(
             "1",
             "--no-recurse-submodules",
             "--",
-            "origin",
+            remote,
             reference,
         ],
         redirects,
@@ -349,16 +388,25 @@ pub fn fetch(
         options.timeout,
         META_LIMIT,
     )?;
-    let bytes = git.local(
-        &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        "reading FETCH_HEAD",
-        META_LIMIT,
-    )?;
-    let commit = String::from_utf8_lossy(&bytes).trim().to_owned();
-    if !object_id(&commit) {
-        return Err(FetchError::failed("git printed no commit for FETCH_HEAD"));
-    }
-    Ok(Tree { git, commit })
+    Ok(git)
+}
+
+pub(crate) fn advertise_source(
+    env: &Env,
+    scratch: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limit: usize,
+) -> Result<Output, TreeError> {
+    let git = Git::new(env, scratch.to_owned(), Some(deadline), GitPolicy::Source)
+        .map_err(|_| TreeError::Spawn(io::Error::other("cannot prepare source Git")))?;
+    git.output(
+        &git.env,
+        args,
+        &[],
+        deadline.saturating_duration_since(Instant::now()),
+        limit,
+    )
 }
 
 fn check_deadline(deadline: Option<Instant>) -> Result<(), FetchError> {
@@ -409,14 +457,68 @@ pub(super) fn git_env(env: &Env) -> Result<Env, FetchError> {
     Ok(clean)
 }
 
+#[derive(Clone, Copy)]
+enum GitPolicy {
+    Toolkit,
+    Source,
+}
+
 struct Git {
     scratch: PathBuf,
     command: Vec<OsString>,
     env: Env,
     deadline: Option<Instant>,
+    policy: GitPolicy,
+    _home: Option<ScratchDirectory>,
 }
 
 impl Git {
+    fn new(
+        env: &Env,
+        scratch: PathBuf,
+        deadline: Option<Instant>,
+        policy: GitPolicy,
+    ) -> Result<Self, FetchError> {
+        let isolated = git_env(env)?;
+        let Resolution::Found(command) = resolve(&isolated, "git", Rule::host()) else {
+            return Err(FetchError(
+                "OAH_GIT_MISSING",
+                "git was not found on PATH".into(),
+            ));
+        };
+        #[cfg(unix)]
+        if matches!(policy, GitPolicy::Source) {
+            crate::proc::resolve::check_executable_format(&command.source)
+                .map_err(|_| FetchError::failed("unsupported Git executable"))?;
+        }
+        let (env, home) = match policy {
+            GitPolicy::Toolkit => (env.clone(), None),
+            GitPolicy::Source => {
+                let (isolated, home) = git_home(env, isolated)?;
+                (isolated, Some(home))
+            }
+        };
+        Ok(Self {
+            scratch,
+            command: command.argv,
+            env,
+            deadline,
+            policy,
+            _home: home,
+        })
+    }
+
+    fn rev_parse(&self, revision: &str, what: &str) -> Result<String, FetchError> {
+        let bytes = self.local(&["rev-parse", "--verify", revision], what, META_LIMIT)?;
+        let oid = String::from_utf8_lossy(&bytes).trim().to_owned();
+        if !object_id(&oid) {
+            return Err(FetchError::failed(format!(
+                "git printed no object id for {revision}"
+            )));
+        }
+        Ok(oid)
+    }
+
     fn local(&self, args: &[&str], what: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
         self.run(args, &[], what, FETCH_TIMEOUT, limit)
     }
@@ -430,56 +532,21 @@ impl Git {
         limit: usize,
     ) -> Result<Vec<u8>, FetchError> {
         self.check_deadline()?;
-        let mut env = git_env(&self.env)?;
-        let home = create_eval(&self.env, "oah-git-home-").map_err(|error| {
-            FetchError::failed(format!("cannot create isolated Git home: {error}"))
-        })?;
-        for key in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CURL_HOME"] {
-            env.set(key, home.environment_path());
-        }
-        let vars: Vec<_> = env
-            .vars()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        let hooks = format!("core.hooksPath={NULL}");
-        let attrs = format!("core.attributesFile={NULL}");
-        let mut argv: Vec<&OsStr> = self.command[1..].iter().map(OsString::as_os_str).collect();
-        for value in GIT_CONFIG
-            .iter()
-            .copied()
-            .chain([hooks.as_str(), attrs.as_str()])
-            .chain(extra_config.iter().copied())
-        {
-            argv.extend([OsStr::new("-c"), OsStr::new(value)]);
-        }
-        // Keep Git's argument relative to scratch so Windows extended paths stay in the native cwd.
-        argv.extend([OsStr::new("--git-dir"), OsStr::new(GIT_DIR)]);
-        argv.extend(args.iter().map(OsStr::new));
-        let deadline = self.deadline.map_or(timeout, |deadline| {
-            timeout.min(deadline.saturating_duration_since(Instant::now()))
-        });
+        let toolkit_home;
+        let env = match self.policy {
+            GitPolicy::Toolkit => {
+                toolkit_home = git_home(&self.env, git_env(&self.env)?)?;
+                &toolkit_home.0
+            }
+            GitPolicy::Source => &self.env,
+        };
+        let output = self.output(env, args, extra_config, timeout, limit);
+        self.check_deadline()?;
         let timed_out = || {
             FetchError::failed(format!(
                 "{what} timed out; check your network connection and retry"
             ))
         };
-        if deadline.is_zero() {
-            return Err(timed_out());
-        }
-        let output = run_tree(
-            &TreeRun {
-                program: Path::new(&self.command[0]),
-                args: &argv,
-                env: &vars,
-                cwd: &self.scratch,
-                deadline,
-                stdout_limit: limit,
-                stderr_limit: STDERR_LIMIT,
-                grace: Duration::ZERO,
-            },
-            &CancelToken::new(),
-        );
-        self.check_deadline()?;
         match output {
             Ok(output) if output.status.success() => Ok(output.stdout),
             Ok(output) => {
@@ -510,9 +577,72 @@ impl Git {
         }
     }
 
+    fn output(
+        &self,
+        env: &Env,
+        args: &[&str],
+        extra_config: &[&str],
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<Output, TreeError> {
+        let vars: Vec<_> = env
+            .vars()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let hooks = format!("core.hooksPath={NULL}");
+        let attrs = format!("core.attributesFile={NULL}");
+        let policy_config: &[&str] = match self.policy {
+            GitPolicy::Toolkit => &["protocol.file.allow=always"],
+            GitPolicy::Source => &["protocol.file.allow=never", "http.followRedirects=false"],
+        };
+        let mut argv: Vec<&OsStr> = self.command[1..].iter().map(OsString::as_os_str).collect();
+        for value in GIT_CONFIG
+            .iter()
+            .copied()
+            .chain([hooks.as_str(), attrs.as_str()])
+            .chain(policy_config.iter().copied())
+            .chain(extra_config.iter().copied())
+        {
+            argv.extend([OsStr::new("-c"), OsStr::new(value)]);
+        }
+        // Keep Git's argument relative to scratch so Windows extended paths stay in the native cwd.
+        argv.extend([OsStr::new("--git-dir"), OsStr::new(GIT_DIR)]);
+        argv.extend(args.iter().map(OsStr::new));
+        let deadline = self.deadline.map_or(timeout, |deadline| {
+            timeout.min(deadline.saturating_duration_since(Instant::now()))
+        });
+        if deadline.is_zero() {
+            return Err(TreeError::Timeout);
+        }
+        let run = TreeRun {
+            program: Path::new(&self.command[0]),
+            args: &argv,
+            env: &vars,
+            cwd: &self.scratch,
+            deadline,
+            stdout_limit: limit,
+            stderr_limit: STDERR_LIMIT,
+            grace: Duration::ZERO,
+        };
+        let cancel = CancelToken::new();
+        match self.policy {
+            GitPolicy::Toolkit => run_tree(&run, &cancel),
+            GitPolicy::Source => run_tree_stdout(&run, &cancel),
+        }
+    }
+
     fn check_deadline(&self) -> Result<(), FetchError> {
         check_deadline(self.deadline)
     }
+}
+
+fn git_home(env: &Env, mut isolated: Env) -> Result<(Env, ScratchDirectory), FetchError> {
+    let home = create_eval(env, "oah-git-home-")
+        .map_err(|error| FetchError::failed(format!("cannot create isolated Git home: {error}")))?;
+    for key in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CURL_HOME"] {
+        isolated.set(key, home.environment_path());
+    }
+    Ok((isolated, home))
 }
 
 #[cfg(test)]
