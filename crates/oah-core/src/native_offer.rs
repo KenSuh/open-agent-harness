@@ -1,5 +1,8 @@
 mod admission;
 mod protocol;
+mod settle;
+
+pub use settle::{Settlement, SettlementRequest, settle};
 
 use std::ffi::OsStr;
 
@@ -9,7 +12,7 @@ use serde_json::Value;
 use crate::Coded;
 use crate::fsx::LockOptions;
 use crate::lease_document::{StateLock, append_skill_telemetry, lease_expired};
-use crate::paths::{Env, ProjectKind, locate_project};
+use crate::paths::{Env, Project, ProjectKind, locate_project};
 use crate::saved_runs::publish_native_offer;
 use crate::worker_tier::Tier;
 
@@ -32,14 +35,8 @@ pub fn prepare(env: &Env, request: &Request<'_>) -> Option<Result<Offer, String>
     if env.var("OAH_WORKER") == Some(OsStr::new("1")) || !crate::intent::valid_id(request.task) {
         return None;
     }
-    let project = locate_project(env, env.cwd()).ok()?;
-    if !matches!(project.kind, ProjectKind::Git { .. }) {
-        return None;
-    }
+    let project = local_project(env)?;
     let state = project.state_dir.parent()?;
-    if state.canonicalize().ok()? != state {
-        return None;
-    }
     let now = Utc::now();
     let checked = admission::check(env, &project, state, request, platform, now)?;
     let mut random = [0; 4];
@@ -93,4 +90,11 @@ pub fn prepare(env: &Env, request: &Request<'_>) -> Option<Result<Offer, String>
         }
     }
     Some(Ok(offer))
+}
+
+fn local_project(env: &Env) -> Option<Project> {
+    let project = locate_project(env, env.cwd()).ok()?;
+    let state = project.state_dir.parent()?;
+    (matches!(project.kind, ProjectKind::Git { .. }) && state.canonicalize().ok()? == state)
+        .then_some(project)
 }

@@ -1,11 +1,18 @@
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 
-use oah_core::native_offer::{Offer, Request, prepare};
+use oah_core::native_offer::{Offer, Request, Settlement, SettlementRequest, prepare, settle};
 use oah_core::paths::Env;
 use oah_core::worker_tier::Tier;
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
+    if let [call, action, rest @ ..] = args
+        && call == "call"
+        && action == "settle"
+    {
+        return dispatch_settle(rest);
+    }
     let (request, json) = route(args)?;
     let env = Env::from_process().ok()?;
     match prepare(&env, &request)? {
@@ -22,6 +29,108 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             }))
         }
     }
+}
+
+fn dispatch_settle(args: &[OsString]) -> Option<ExitCode> {
+    let (mut run, mut digest, mut child, mut outcome, mut result, mut canary) =
+        (None, None, None, None, None, None);
+    let mut json = false;
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let flag = flag.to_str()?;
+        if flag == "--json" && !json {
+            json = true;
+            continue;
+        }
+        let (flag, inline) = flag.split_once('=').map_or((flag, None), |(key, value)| {
+            (key, Some(OsString::from(value)))
+        });
+        let slot = match flag {
+            "--run" => &mut run,
+            "--offer-digest" => &mut digest,
+            "--host-child-id" => &mut child,
+            "--outcome" => &mut outcome,
+            "--result-file" => &mut result,
+            "--canary" => &mut canary,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(match inline {
+            Some(value) => value,
+            None => args
+                .next()
+                .filter(|value| !value.as_encoded_bytes().starts_with(b"-"))?
+                .clone(),
+        });
+    }
+    let outcome = outcome.as_ref()?.to_str()?;
+    if !matches!(outcome, "succeeded" | "failed") {
+        return None;
+    }
+    let request = SettlementRequest {
+        run: run.as_ref()?.to_str()?,
+        offer_digest: digest.as_ref()?.to_str()?,
+        child: child.as_ref()?.to_str()?,
+        outcome,
+        result: Path::new(result.as_ref()?),
+        canary: match &canary {
+            Some(value) => Some(value.to_str()?),
+            None => None,
+        },
+    };
+    let env = Env::from_process().ok()?;
+    match settle(&env, &request)? {
+        Ok(settled) => {
+            report_settlement(request.run, settled, json);
+            Some(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            Some(ExitCode::from(if error.starts_with("OAH_STATE_IO:") {
+                super::ENVIRONMENT
+            } else {
+                super::REFUSED
+            }))
+        }
+    }
+}
+
+fn report_settlement(run: &str, settled: Settlement, json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "run": run, "existing": settled.existing, "settlement": settled.settlement,
+                "receiving": settled.receiving, "offer": settled.offer,
+            }))
+            .expect("serialize settlement")
+        );
+        return;
+    }
+    let canary = settled.settlement["canary"]
+        .as_str()
+        .expect("recorded canary state");
+    let outcome = settled.settlement["outcome"]
+        .as_str()
+        .expect("recorded outcome");
+    let verification = if canary == "absent" {
+        " (unverified)"
+    } else {
+        ""
+    };
+    let retry = if settled.existing {
+        " (already settled; the first receipt is unchanged)"
+    } else {
+        ""
+    };
+    println!(
+        "OAH_NATIVE_SETTLED run={run} outcome={outcome} delivery=parent-attested canary={canary}{verification} reads=0/0{retry}"
+    );
+    println!(
+        "The host gave oah no signed receipt, so this is cooperative evidence. It is not counted as a review or process success, and it finishes nothing."
+    );
 }
 
 fn route(args: &[OsString]) -> Option<(Request<'_>, bool)> {

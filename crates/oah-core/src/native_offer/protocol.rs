@@ -33,19 +33,15 @@ pub(super) fn seconds(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-pub(super) fn records(
-    request: &Request<'_>,
-    checked: &Checked,
-    run: &str,
-    now: DateTime<Utc>,
-) -> Option<(Offer, Value, Value)> {
-    let token = format!(
+pub(super) fn canary(run: &str) -> String {
+    format!(
         "OAH-NATIVE-{}",
         &sha256_hex(format!("{run}\nNone").as_bytes())[..16]
-    );
-    let message = prompt(request, checked, run, &token)?;
-    let message_hash = sha(message.as_bytes());
-    let budget = digest(&json!({"skill_budget": 196608, "brief_budget": 524288, "items": 128}));
+    )
+}
+
+pub(super) fn identities(checked: &Checked, message_hash: &str) -> Value {
+    let budget = budget_profile();
     let prep = digest(&json!({
         "operation": "dispatch", "task": checked.identity, "design": null,
         "target": checked.target, "budget_profile": budget, "bundle": null,
@@ -53,20 +49,38 @@ pub(super) fn records(
     let pack = digest(
         &json!({"prep_id": prep, "bundle": null, "capabilities": null, "message": message_hash}),
     );
-    let mut record = json!({
-        "version": 1, "run": run, "bundle_id": null, "pack_id": pack, "prep_id": prep,
-        "task": checked.identity, "design": null, "target": checked.target, "budget_profile": budget,
+    json!({
+        "task": checked.identity, "design": null, "target": checked.target, "bundle_id": null,
+        "budget_profile": budget, "prep_id": prep, "pack_id": pack,
+    })
+}
+
+pub(super) fn budget_profile() -> String {
+    digest(&json!({"skill_budget": 196608, "brief_budget": 524288, "items": 128}))
+}
+
+pub(super) fn records(
+    request: &Request<'_>,
+    checked: &Checked,
+    run: &str,
+    now: DateTime<Utc>,
+) -> Option<(Offer, Value, Value)> {
+    let token = canary(run);
+    let message = prompt(request, checked, run, &token)?;
+    let message_hash = sha(message.as_bytes());
+    let mut record = identities(checked, &message_hash);
+    record.as_object_mut()?.extend(json!({
+        "version": 1, "run": run,
         "message": {"bytes": message.len(), "sha256": message_hash}, "canary_sha256": sha(token.as_bytes()),
         "created_at": seconds(now), "expires_at": seconds(now + Duration::hours(24)),
         "authority": "none", "counted": false,
-    });
+    }).as_object()?.clone());
     record["id"] = digest(&record).into();
     record["state"] = "offered".into();
     record["settlement"] = Value::Null;
     let warnings = checked.warnings.clone();
     let result = result(request, checked, run, now);
-    let mut skills = checked.selection.to_record();
-    skills["rerank"] = RERANK.into();
+    let skills = skills_record(checked);
     Some((
         Offer {
             record,
@@ -76,6 +90,12 @@ pub(super) fn records(
         result,
         skills,
     ))
+}
+
+pub(super) fn skills_record(checked: &Checked) -> Value {
+    let mut skills = checked.selection.to_record();
+    skills["rerank"] = RERANK.into();
+    skills
 }
 
 fn result(request: &Request<'_>, checked: &Checked, run: &str, now: DateTime<Utc>) -> Value {

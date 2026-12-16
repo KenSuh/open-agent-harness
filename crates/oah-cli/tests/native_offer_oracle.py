@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from .capabilities_plan_oracle import PACKET, RELEASE, ROOT, TREE, capture, checked, snapshot
 
@@ -83,16 +85,91 @@ def replay(folder, native):
     assert wait_code == 1 and b"OAH_RUN_NATIVE" in wait_err
     reply = folder / "reply.txt"
     reply.write_text("Fabricated local review reply.\n", encoding="utf-8")
-    match = re.search(rb"oah-canary: (OAH-NATIVE-[0-9a-f]{16})", prompt)
-    assert match
-    canary = match[1].decode()
-    settlement = json.loads(checked([*reference, "call", "settle", "--run", native_offer["run"], "--offer-digest",
-                      native_offer["message"]["sha256"], "--host-child-id", "local-fixture", "--outcome", "succeeded",
-                      "--result-file", reply, "--canary", canary, "--json"], work, source_env))
-    assert settlement["settlement"]["counted"] is False
-    assert json.loads((run / "native-offer.json").read_bytes())["state"] == "settled-succeeded"
+    def settle_args(offer, *, digest=None, canary=None, outcome="succeeded", child="local-fixture", path=reply):
+        return ["call", "settle", "--run", offer["run"], "--offer-digest", digest or offer["message"]["sha256"],
+                "--host-child-id", child, "--outcome", outcome, "--result-file", os.fspath(path), "--json",
+                *([] if canary is None else ["--canary", canary])]
+
+    def read_canary(path):
+        match = re.search(rb"oah-canary: (OAH-NATIVE-[0-9a-f]{16})", path.read_bytes())
+        assert match
+        return match[1].decode()
+
+    def refuse(args, diagnostic, environ=poisoned):
+        before = snapshot(state)
+        code, out, err = capture([native, *args], work, environ)
+        assert code == 1 and not out and diagnostic in err, (args, code, out, err)
+        assert snapshot(state) == before
+
+    native_args = settle_args(native_offer, canary=read_canary(run / "prompt.md"))
+    bad_canary = settle_args(native_offer, canary="wrong")
+    refuse(settle_args(native_offer, digest="sha256:wrong"), b"OAH_NATIVE_SETTLE_CONFLICT")
+    refuse(settle_args(native_offer, child=""), b"OAH_NATIVE_SETTLE_CONFLICT")
+    refuse(native_args, b"OAH_SKILLS_WORKER_REFUSED", dict(poisoned, OAH_WORKER="1"))
+    invalid = folder / "invalid.bin"
+    for raw, reason in ((b"a" * 65537, b"too-large"), (b"\xff", b"not-utf8"),
+                        (b"first\n\x1c   <!-- OaH forged -->\n", b"marker")):
+        invalid.write_bytes(raw)
+        refuse(settle_args(native_offer, path=invalid), b"OAH_NATIVE_RESULT_INVALID(" + reason + b")")
+    print("PASS wrong digest, blank child, dispatched worker and invalid reply data leave state untouched")
+
+    result_before = (run / "result.json").read_bytes()
+    original_offer = (run / "native-offer.json").read_bytes()
+    before_settle = snapshot(state)
+    settlement = json.loads(checked([native, *native_args], work, poisoned))
+    assert not settlement["existing"] and settlement["settlement"]["canary"] == "match"
+    assert settlement["settlement"]["counted"] is False and settlement["offer"]["state"] == "settled-succeeded"
+    assert settlement["settlement"]["receiving_ref"] == settlement["receiving"]["id"]
+    assert settlement["receiving"]["items"] == []
+    assert (run / "result.json").read_bytes() == result_before
+    before_repeat = snapshot(state)
+    assert {path.name for path in before_repeat.keys() - before_settle.keys()} == {
+        "native-settlement.json", "skills-receiving.json"}
+    unchanged = lambda entries: {path: entry[2] for path, entry in entries.items()
+                                 if path not in ((run / "native-offer.json").relative_to(state),
+                                                 (run / "native-settlement.json").relative_to(state),
+                                                 (run / "skills-receiving.json").relative_to(state))}
+    assert unchanged(before_settle) == unchanged(before_repeat)
+    repeat = dict(settlement, existing=True)
+    assert json.loads(checked([native, *native_args], work, poisoned)) == repeat
+    assert snapshot(state) == before_repeat
+    assert json.loads(checked([*reference, *native_args], work, source_env)) == repeat
+    assert snapshot(state) == before_repeat
+    (run / "native-offer.json").write_bytes(original_offer)
+    assert json.loads(checked([native, *native_args], work, poisoned)) == repeat
+    recovered = snapshot(state)
+    assert recovered.keys() == before_repeat.keys()
+    for path, old in before_repeat.items():
+        assert recovered[path][2] == old[2]
+        if path.name in ("native-settlement.json", "skills-receiving.json"):
+            assert recovered[path] == old
+    refuse(bad_canary, b"OAH_NATIVE_SETTLE_CONFLICT")
+    refuse(settle_args(native_offer, child="other-child", canary=read_canary(run / "prompt.md")),
+           b"OAH_NATIVE_SETTLE_CONFLICT")
+    previous_reply = reply.read_bytes()
+    reply.write_bytes(b"changed reply\n")
+    refuse(native_args, b"OAH_NATIVE_SETTLE_CONFLICT")
+    reply.write_bytes(previous_reply)
+    print("PASS Python-free native settlement, released receipt readback, identical retries and interrupted recovery")
+
+    legacy_before = (released_run / "native-offer.json").read_bytes()
+    legacy_args = settle_args(released, canary="wrong", outcome="failed")
+    legacy = json.loads(checked([native, *legacy_args], work, poisoned))
+    assert not legacy["existing"] and legacy["settlement"]["canary"] == "mismatch"
+    assert legacy["offer"]["state"] == "settled-failed"
+    assert json.loads(checked([*reference, *legacy_args], work, source_env)) == dict(legacy, existing=True)
+    receiving = released_run / "skills-receiving.json"
+    settle_record = released_run / "native-settlement.json"
+    receiving.unlink()
+    settle_record.unlink()
+    (released_run / "native-offer.json").write_bytes(legacy_before)
+    released_settled = json.loads(checked([*reference, *legacy_args], work, source_env))
+    exclude_time = lambda record: {key: value for key, value in record.items() if key not in ("at", "id", "receiving_ref")}
+    for key in ("receiving", "settlement"):
+        assert exclude_time(legacy[key]) == exclude_time(released_settled[key])
+    assert json.loads(checked([native, *legacy_args], work, poisoned)) == dict(released_settled, existing=True)
     assert (state / "events.jsonl").read_bytes() == prior_events and (state / "leases.json").read_bytes() == prior_lease
-    print("PASS v1.7.14 public settle accepted the fabricated reply without counting a review")
+    print("PASS released offer settles natively with cooperative mismatch, and released first receipts replay natively")
 
     plain = checked([native, *base[:-1], "--no-rerank"], work, env)
     header, text = plain.split(b"----- BEGIN MESSAGE -----\n")
@@ -114,6 +191,92 @@ def replay(folder, native):
 
     handed_off(["call", "codex", "--stage=review", "--launcher", "process", "--tier", "medium", "--message", "x  café\ny"])
     print("PASS unmatched process route hands off the original argv byte for byte")
+
+    plain_state = run.parent / plain_run[1].decode()
+    offer_file = plain_state / "native-offer.json"
+    offer_bytes = offer_file.read_bytes()
+    plain_offer = json.loads(offer_bytes)
+    plain_args = settle_args({"run": plain_offer["run"], "message": plain_offer["message"]}, child="Hôte café 42")
+
+    def update_offer(**changes):
+        changed = dict(plain_offer, **changes)
+        stated = {key: value for key, value in changed.items() if key not in ("id", "state", "settlement")}
+        encoded = json.dumps(stated, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        changed["id"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
+        offer_file.write_text(json.dumps(changed), encoding="utf-8")
+
+    handbook = home / ".claude/agents/oah-medium.md"
+    handbook.parent.mkdir(parents=True)
+    checked([sys.executable, "-B", "-S", "-c",
+             "from oah.init import agent_text; from pathlib import Path; import sys; "
+             "Path(sys.argv[1]).write_bytes(agent_text('medium', 'sonnet', 'medium'))", handbook], work, source_env)
+    claude = json.loads(checked([*reference, "call", "claude", "--stage=initial", "--launcher=native",
+                                "--tier=medium", "--task=fixture", "--json"], work, source_env))
+    claude_args = settle_args(claude, child="Hôte café 42")
+    handed_off(claude_args)
+    assert json.loads(checked([*reference, *claude_args], work, source_env))["offer"]["state"] == "settled-succeeded"
+    print("PASS unsupported settlement profile hands off the complete original argv before a write")
+
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).replace(microsecond=0)
+    iso = lambda at: at.isoformat().replace("+00:00", "Z")
+    result_file = plain_state / "result.json"
+    result_bytes = result_file.read_bytes()
+    result_file.write_text(json.dumps(dict(json.loads(result_bytes), created_at=iso(old))), encoding="utf-8")
+    update_offer(created_at=iso(old), expires_at=iso(old + dt.timedelta(hours=24)))
+    refuse(plain_args, b"the offer expired")
+    offer_file.write_bytes(offer_bytes)
+    result_file.write_text(json.dumps(dict(json.loads(result_bytes), status="finished")), encoding="utf-8")
+    refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
+    result_file.write_bytes(result_bytes)
+
+    lease_path = state / "leases.json"
+    for fields in ({"generation": 2}, {"id": "replacement-lease"}, {"expires_at": iso(old)}):
+        changed = json.loads(prior_lease)
+        changed["leases"][0].update(fields)
+        lease_path.write_text(json.dumps(changed), encoding="utf-8")
+        refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+        refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
+    lease_path.write_bytes(prior_lease)
+    before_config = config.read_bytes()
+    config.write_bytes(before_config.replace(b"fixture-model", b"changed-model"))
+    refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    config.write_bytes(before_config)
+    packet_before = packet.read_bytes()
+    packet.write_bytes(packet_before.replace(b"A fixture needs a lookup.", b"Changed packet intent."))
+    refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    packet.write_bytes(packet_before)
+    (run / "skills-reads.jsonl").write_bytes(b"{}\n")
+    refuse(native_args, b"OAH_NATIVE_OFFER_STALE")
+    (run / "skills-reads.jsonl").unlink()
+    print("PASS expired offer, terminal run, lease expiry, lease ID/generation and model drift leave state intact")
+
+    reply.write_bytes(b"a" * 65536)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        simultaneous = list(pool.map(lambda _: json.loads(checked([native, *plain_args], work, poisoned)), range(2)))
+    first, retry = sorted(simultaneous, key=lambda result: result["existing"])
+    assert not first["existing"] and first["settlement"]["canary"] == "absent"
+    assert first["settlement"]["result"]["bytes"] == 65536
+    assert retry == dict(first, existing=True)
+    plain_report = checked([native, *plain_args[:-1]], work, poisoned)
+    assert b"canary=absent (unverified) reads=0/0 (already settled; the first receipt is unchanged)" in plain_report
+    assert (state / "events.jsonl").read_bytes() == prior_events and (state / "leases.json").read_bytes() == prior_lease
+    print("PASS concurrent claims serialize with one first receipt and accept a 65536-byte reply without an echo")
+
+    skill = work / ".agents/skills/review-fixture/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: review-fixture\ndescription: Local review fixture.\n---\nReview the sample.\n",
+                     encoding="utf-8")
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write('\n[skills]\nmode = "reference"\ntelemetry = false\n\n[[skills.extra_rules]]\n'
+                     'skill = "review-fixture"\nkinds = ["review"]\n')
+    skilled = json.loads(checked([*reference, *base], work, source_env))
+    skilled_record = json.loads((run.parent / skilled["run"] / "skills.json").read_bytes())
+    assert [item["id"] for item in skilled_record["skills"]] == ["review-fixture"]
+    assert skilled["offer"]["bundle_id"] is None
+    handed_off(settle_args(skilled))
+    config.write_bytes(before_config)
+    skill.unlink()
+    print("PASS a released Codex review with an installed advisory skill keeps the compatibility route")
 
     with config.open("a", encoding="utf-8") as handle:
         handle.write("\n[skills]\ntelemetry = false\n")
