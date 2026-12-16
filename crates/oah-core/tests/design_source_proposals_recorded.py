@@ -3,8 +3,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from unittest.mock import Mock, patch
 
 from oah.config import load_config
 from oah.design import open_store
@@ -12,7 +14,8 @@ from oah.design.sources import assessment, association, read_view
 from oah.design.sources.check import Sources
 from oah.design.sources.model import SourceError, build_spec
 from oah.design.sources.state import StateProblem, digest_of
-from oah.rerank import DEFAULTS, judge
+from oah.rerank import Admission, DEFAULTS, judge
+from oah.rerank.base import JudgeReply, NETWORK, Provider, ProviderError, UNAUTHORIZED
 from oah.wiki.notes import scaffold_files
 
 
@@ -24,6 +27,8 @@ CONFIG = ROOT / ".oah/config.toml"
 ENABLED = "[rerank]\nenabled = true\nprovider = 'typesafe'\n[rerank.judgement]\nenabled = true\n"
 ABSENT = "sha256:" + "1" * 64
 BASE = ROOT / "replay-fixture.json"
+OLD_TEXT = "시작 \"quoted\"\n" + "x" * 3985 + "새" * 20
+NEW_TEXT = "새 버전 🧪"
 
 
 def reader(project, design):
@@ -68,8 +73,8 @@ def fixture():
     docs = SOURCES.register(build_spec(url="https://docs.example.invalid/manual", source_id="docs"))[1]
     heads, references, originals = {}, [], {}
     for spec in (release, docs):
-        old = snapshot(spec, "v1.0.0", "시작 \"quoted\"\n" + "x" * 3985 + "새" * 20, when)
-        new = snapshot(spec, "v1.1.0", "새 버전 🧪", when)
+        old = snapshot(spec, "v1.0.0", OLD_TEXT, when)
+        new = snapshot(spec, "v1.1.0", NEW_TEXT, when)
         originals[spec.id] = old
         heads[spec.id] = dict(
             version=1, kind="oah-source-head", id=spec.id, registration=spec.registration,
@@ -112,7 +117,7 @@ def observation():
     }
 
 
-def compare(case):
+def reset(case):
     designs, heads = json.loads(BASE.read_text(encoding="utf-8"))
     CONFIG.write_text(ENABLED, encoding="utf-8")
     SOURCES.state.write_json("designs.json", designs)
@@ -121,7 +126,11 @@ def compare(case):
         if source == "release" and case == "source-not-fresh":
             head["confirmed_at"] = "2000-01-01T00:00:00+00:00"
         SOURCES.state.write_json(f"heads/{source}.json", head)
+    return designs
 
+
+def compare(case):
+    designs = reset(case)
     rows, _ = SOURCES.proposals()
     assert [row.source for row in rows] == ["docs", "release"], rows
     pointers = {}
@@ -225,7 +234,114 @@ def compare(case):
     print(json.dumps(result))
 
 
+def assessment_fixture(case):
+    reset(case)
+    index = STATE / "sources/assessment-index.json"
+    index.unlink(missing_ok=True)
+    shutil.rmtree(STATE / "sources/assessments", ignore_errors=True)
+    rows, _ = SOURCES.proposals()
+    for text in (OLD_TEXT, NEW_TEXT):
+        blob = SOURCES.state.put_blob(text.encode())
+        if case == "insufficient-input":
+            (STATE / "sources/blobs" / blob[:2] / blob).unlink()
+    pointers = {"a" * 64: ABSENT}
+    if case == "corrupt-index":
+        pointers["invalid"] = ABSENT
+    elif case in ("index-full", "index-full-replace"):
+        pointers = {f"{i:064x}": ABSENT for i in range(4096)}
+        if case == "index-full-replace":
+            del pointers["0" * 64]
+            pointers[rows[0].key] = ABSENT
+    elif case == "dismissed":
+        SOURCES.state.write_json("dismissals.json", {"version": 1, "dismissed": {
+            rows[0].key: {"at": "2020-01-01T00:00:00+00:00", "reason": "Later"},
+        }})
+    elif case == "disabled":
+        CONFIG.write_text(ENABLED.replace("enabled = true", "enabled = false", 1), encoding="utf-8")
+    elif case == "judgement-off":
+        prefix, _, rest = ENABLED.partition("[rerank.judgement]")
+        CONFIG.write_text(prefix + "[rerank.judgement]" + rest.replace("true", "false"), encoding="utf-8")
+    SOURCES.state.write_json("assessment-index.json", {"version": 1, "assessments": pointers})
+    if case in ("used-retry", "corrupt-address"):
+        explicit("used")
+        if case == "corrupt-address":
+            address = json.loads(index.read_bytes())["assessments"][rows[0].key][7:]
+            (STATE / "sources/assessments" / address[:2] / f"{address}.json").write_bytes(b"{}")
+
+
+def explicit(case):
+    cfg = config()
+    _, heads = json.loads(BASE.read_text(encoding="utf-8"))
+    moment = dt.datetime.fromisoformat(heads["docs"]["attempted_at"]) + dt.timedelta(seconds=1)
+    SOURCES._now = lambda: moment
+    rows, findings = SOURCES.proposals()
+    requests = []
+
+    def response(state, questions, **_):
+        requests.append({"state": state, "questions": questions})
+        if case == "concurrent-index" and len(requests) == 1:
+            nested = run(rows[1:])
+            assert nested[0].assessment and nested[0].assessment["applied"] == "yes"
+        if case == "denied":
+            raise ProviderError(UNAUTHORIZED)
+        if case == "unavailable":
+            raise ProviderError(NETWORK)
+        return JudgeReply({
+            "may_break_users": {"type": "noul", "noul": .7},
+            "security_fix": {"type": "noul", "noul": .2},
+            "drops_platform": {"type": "noul", "noul": .92},
+            "urgency": {"type": "score", "score": 1.7,
+                        "confidence": .8, "legend": dict(zip(("0", "1", "2"), questions["urgency"]["criteria"])),
+                        "probabilities": {"0": .1, "1": .1, "2": 1 if case == "invalid-response" else .8}},
+        }, answered_model="jev-1.2.3")
+
+    def admit(*_args, **_kwargs):
+        if cfg["enabled"] is not True:
+            return Admission(None, None, "unused(not-enabled)")
+        if case == "no-adapter":
+            return Admission(None, None, "unused(no key)")
+        provider = Mock(spec=Provider, judge=response)
+        provider.name = "typesafe"
+        return Admission(provider, None, "used")
+
+    def run(selected):
+        return assessment.assess(SOURCES, selected, reader=reader, config=cfg)
+
+    original_judge = judge.judge
+    original_lock = SOURCES.state.lock
+
+    def local_judge(request, *, config, policy, state_dir=None, **kwargs):
+        return original_judge(request, config=config, policy=policy, state_dir=None, **kwargs)
+
+    def lock():
+        if case == "concurrent-basis":
+            (STATE / "sources/designs.json").unlink()
+        return original_lock()
+
+    def outcome(assess):
+        try:
+            return {"proposals": [row.to_json() for row in assess()],
+                    "findings": [finding.to_json() for finding in findings]}
+        except (SourceError, StateProblem) as exc:
+            return {"error": str(exc)}
+
+    selected = rows
+    if case == "budget":
+        selected = rows[:1] * 65
+    elif case in ("concurrent-index", "concurrent-basis", "index-full", "index-full-replace"):
+        selected = rows[:1]
+    with patch.object(judge, "judge", local_judge), patch.object(judge, "admit", admit), \
+            patch.object(judge, "_utc_now", lambda: moment), patch.object(SOURCES.state, "lock", lock):
+        explicit_report = outcome(lambda: run(selected))
+    replay = outcome(lambda: assessment.recorded(SOURCES, SOURCES.proposals()[0], reader=reader, config=cfg))
+    print(json.dumps({"report": explicit_report, "replay": replay, "requests": requests, "at": moment.isoformat()}))
+
+
 if sys.argv[1] == "fixture":
     fixture()
+elif sys.argv[1] == "assessment-fixture":
+    assessment_fixture(sys.argv[2])
+elif sys.argv[1] == "explicit":
+    explicit(sys.argv[2])
 else:
     compare(sys.argv[1])

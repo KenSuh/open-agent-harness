@@ -27,7 +27,10 @@ pub use check::{
 pub use diff::escape as escape_diff_text;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
-pub use proposals::{Finding, Proposal, ProposalReport};
+pub use proposals::{
+    AssessmentJudgement, AssessmentProvider, AssessmentProviderError, AssessmentRequest, Finding,
+    Proposal, ProposalReport,
+};
 pub use registry::{Registration, register};
 use state::{State, StateError};
 

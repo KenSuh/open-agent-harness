@@ -67,7 +67,7 @@ pub fn advise_stage(
     let payload = payload(model, options, text);
     let mut chars = 0;
     let mut flagged = false;
-    scan(&payload, &mut chars, &mut flagged);
+    scan_judgement_payload(&payload, &mut chars, &mut flagged);
     if rules.max_questions < 2 || chars > rules.max_state_chars {
         return Ok(unused("too-large"));
     }
@@ -307,7 +307,7 @@ fn payload(model: &str, options: &BTreeMap<String, &'static str>, text: &str) ->
     })
 }
 
-fn scan(value: &Value, chars: &mut usize, flagged: &mut bool) {
+pub(crate) fn scan_judgement_payload(value: &Value, chars: &mut usize, flagged: &mut bool) {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap()
     });
@@ -316,7 +316,12 @@ fn scan(value: &Value, chars: &mut usize, flagged: &mut bool) {
             for (key, value) in fields {
                 *chars += key.chars().count();
                 *flagged |= EMAIL.is_match(key) || crate::privacy::screen_hit(key).is_some();
-                scan(value, chars, flagged);
+                scan_judgement_payload(value, chars, flagged);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scan_judgement_payload(item, chars, flagged);
             }
         }
         Value::String(text) => {
