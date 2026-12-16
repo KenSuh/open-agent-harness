@@ -1,8 +1,9 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
 use oah_core::{Coded, design_materials as materials};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue, value::to_raw_value};
 
 #[test]
 fn renders_a_materials_part_without_evidence() {
@@ -11,6 +12,11 @@ fn renders_a_materials_part_without_evidence() {
         "decisions": [], "materials": [], "stacks": [], "portable_evidence": [],
     });
     let text = materials::render(&record).unwrap();
+    assert_eq!(
+        materials::parse(&text).unwrap().get(),
+        materials::canonical_json(&record)
+    );
+    assert!(materials::refs_of(&text).unwrap().is_empty());
     let canonical = r#"{"decision_inputs":{},"decisions":[],"lang":"ko","materials":[],"narrative":"\uc791\uc5c5 \ud83e\uddea","portable_evidence":[],"stacks":[],"version":2}"#;
     assert_eq!(materials::canonical_json(&record), canonical);
     assert!(text.starts_with("# 재료\n\n"));
@@ -31,8 +37,45 @@ fn renders_a_materials_part_without_evidence() {
 }
 
 #[test]
-#[ignore = "requires Python and the pinned v1.7.14 Git object"]
-fn replay_materials_against_pinned_python() {
+fn collects_local_material_errors_and_retains_the_rest_of_the_record() {
+    let record = json!({
+        "version": 2, "lang": "en", "narrative": "", "decision_inputs": {},
+        "decisions": [], "stacks": [], "portable_evidence": [],
+        "materials": [{
+            "id": "memo", "decision": null, "choice": "candidate",
+            "source": null, "spec_digest": null, "snapshot": null, "observation": "unverified",
+            "reviewed": null, "release": null, "package": null, "license": null, "integration": null,
+            "services": [], "checked": {
+                "observation": null, "attempted_at": null, "observed_at": null,
+                "verified_at": null, "confirmed_at": null, "historical": "unverified",
+                "freshness_when_recorded": "unknown",
+            },
+            "unverified": [], "notes": "", "portable_evidence_id": null,
+        }]
+    });
+    let text = format!(
+        "```oah-materials\n{}\n```\n",
+        materials::canonical_json(&record)
+    );
+    let refusal = materials::parse(&text).unwrap_err();
+    assert_eq!(refusal.code(), "OAH_MATERIALS_INVALID");
+    assert_eq!(refusal.message(), "material memo: source is an object");
+    assert_eq!(materials::refs_of(&text).unwrap_err(), refusal);
+
+    let mut errors = BTreeMap::new();
+    assert_eq!(
+        materials::parse_with_material_errors(&text, &mut errors)
+            .unwrap()
+            .get(),
+        materials::canonical_json(&record)
+    );
+    assert_eq!(
+        errors,
+        BTreeMap::from([("memo".into(), refusal.to_string())])
+    );
+}
+
+fn pinned_oracle(args: &[&str]) -> String {
     let oracle = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/design_materials_oracle.py");
     let default_python = if cfg!(windows) {
         "python"
@@ -44,6 +87,7 @@ fn replay_materials_against_pinned_python() {
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(["-X", "utf8", "-I", "-S", "-B"])
         .arg(oracle)
+        .args(args)
         .output()
         .expect("run pinned materials oracle");
     assert!(
@@ -51,10 +95,17 @@ fn replay_materials_against_pinned_python() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn replay_materials_against_pinned_python() {
+    let output = pinned_oracle(&[]);
     let mut names = Vec::new();
     let mut accepted = 0;
     let mut refused = 0;
-    for line in std::str::from_utf8(&output.stdout).unwrap().lines() {
+    for line in output.lines() {
         let case: Value = serde_json::from_str(line).unwrap();
         let name = case["name"].as_str().unwrap();
         let record = &case["record"];
@@ -126,6 +177,95 @@ fn replay_materials_against_pinned_python() {
         ]
     );
     assert_eq!((accepted, refused), (7, 2));
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn replay_materials_parser_against_pinned_python() {
+    let mut names = BTreeSet::new();
+    let mut accepted = 0;
+    let mut local_errors = 0;
+    let mut global_errors = 0;
+    for line in pinned_oracle(&["--parse"]).lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let name = case["name"].as_str().unwrap();
+        assert!(names.insert(name.to_owned()), "duplicate case {name}");
+        let text = case["text"].as_str().unwrap();
+        let strict = materials::parse(text);
+        let mut errors = BTreeMap::from([("sentinel".to_owned(), "existing entry".to_owned())]);
+        let collected = materials::parse_with_material_errors(text, &mut errors);
+        let refs = materials::refs_of(text).map(|refs| to_raw_value(&refs).unwrap());
+        for (field, result) in [
+            ("strict", &strict),
+            ("collected", &collected),
+            ("refs", &refs),
+        ] {
+            assert_parse_outcome(
+                name,
+                field,
+                result,
+                &case[field],
+                case["exact_wire"] == true,
+            );
+        }
+        assert_eq!(
+            json!(errors),
+            case["material_errors"],
+            "{name}: material errors"
+        );
+        if strict.is_ok() {
+            accepted += 1;
+        } else if collected.is_ok() {
+            local_errors += 1;
+        } else {
+            global_errors += 1;
+        }
+    }
+    assert!(
+        accepted >= 10 && local_errors >= 10 && global_errors >= 25,
+        "only {accepted} valid, {local_errors} material errors, {global_errors} global errors"
+    );
+    for expected in [
+        "legacy-wide-integer",
+        "legacy-unpaired-surrogate",
+        "legacy-lossless-references",
+    ] {
+        assert!(names.contains(expected), "missing oracle case {expected}");
+    }
+    eprintln!(
+        "{accepted} valid cases, {local_errors} recoverable material errors, {global_errors} record errors"
+    );
+}
+
+fn assert_parse_outcome(
+    name: &str,
+    field: &str,
+    result: &Result<Box<RawValue>, materials::MaterialsInvalid>,
+    expected: &Value,
+    exact_wire: bool,
+) {
+    match result {
+        Ok(actual) => {
+            let expected = expected["value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {field}: expected {expected}"));
+            if exact_wire {
+                assert_bytes(name, field, actual.get(), expected);
+            } else {
+                let native = serde_json::from_str::<Value>(actual.get()).unwrap();
+                let pinned = serde_json::from_str::<Value>(expected).unwrap();
+                assert_eq!(native, pinned, "{name}: {field}");
+            }
+        }
+        Err(error) => {
+            assert_eq!(error.code(), materials::INVALID_CODE);
+            assert_eq!(
+                error.to_string(),
+                expected["error"].as_str().unwrap_or_default(),
+                "{name}: {field}"
+            );
+        }
+    }
 }
 
 fn assert_bytes(name: &str, what: &str, actual: &str, expected: &str) {

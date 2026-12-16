@@ -1,6 +1,9 @@
-//! The Markdown part and neutral projection manifest for a validated materials record.
+//! Render and parse design materials parts and their reference records.
 
+mod parse;
 mod render;
+
+pub use parse::{INVALID_CODE, MaterialsInvalid, parse, parse_with_material_errors, refs_of};
 
 use std::cmp::Reverse;
 use std::fmt;
