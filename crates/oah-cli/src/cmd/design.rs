@@ -3,13 +3,13 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use fancy_regex::Regex;
 use num_bigint::BigInt;
-use oah_core::design_records::DesignReadError;
 use oah_core::intent::python_repr;
 use oah_core::lease_document::{
-    read_design_context, read_design_revision, read_design_status, reconcile_design,
-    recover_design, write_design_project,
+    DesignCarryRequest, carry_design, read_design_context, read_design_revision,
+    read_design_status, reconcile_design, recover_design, write_design_project,
 };
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
+use oah_core::{Coded, design_records::DesignReadError};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -58,6 +58,8 @@ options:
   --resolved  after fixing a recovery conflict by hand: keep the journal aside
               and go on\n";
 const CHECK_USAGE: &str = "usage: oah design check [-h] --revision REVISION --digest DIGEST [--accepted]\n                        project design";
+const CARRY_USAGE: &str = "usage: oah design carry [-h] --agent AGENT --revision REVISION --digest DIGEST\n                        --reason REASON\n                        task";
+const CARRY_HELP: &str = "\npositional arguments:\n  task\n\noptions:\n  -h, --help           show this help message and exit\n  --agent AGENT        who decides; the lease holder while the lease is open\n  --revision REVISION  the newest revision you read (oah design task)\n  --digest DIGEST      that revision's digest\n  --reason REASON      why the change does not affect the task, in one line\n";
 const ACTIONS: &str = "project, new, save, accept, status, show, context, check, coverage, reconcile, recover, task, carry";
 const GROUP_HELP: &str = "\n\
 Designs live in .oah/designs (the record) and in <wiki>/designs (the pages\n\
@@ -210,12 +212,45 @@ pub fn command() -> Command {
         )
         .subcommand(
             action("check")
-                .arg(revision.required(true))
+                .arg(revision.clone().required(true))
                 .arg(Arg::new("digest").long("digest").required(true))
                 .arg(
                     Arg::new("accepted")
                         .long("accepted")
                         .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            Command::new("carry")
+                .infer_long_args(true)
+                .args_override_self(true)
+                .arg(
+                    Arg::new("task")
+                        .value_name("task")
+                        .required(true)
+                        .allow_negative_numbers(true),
+                )
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_name("AGENT")
+                        .required(true)
+                        .allow_negative_numbers(true),
+                )
+                .arg(revision.required(true))
+                .arg(
+                    Arg::new("digest")
+                        .long("digest")
+                        .value_name("DIGEST")
+                        .required(true)
+                        .allow_negative_numbers(true),
+                )
+                .arg(
+                    Arg::new("reason")
+                        .long("reason")
+                        .value_name("REASON")
+                        .required(true)
+                        .allow_negative_numbers(true),
                 ),
         )
 }
@@ -259,12 +294,8 @@ fn design_args(args: &[OsString]) -> Option<(&[OsString], bool)> {
 }
 
 pub fn handles(args: &[OsString]) -> bool {
-    design_args(args).is_some_and(|(tail, _)| {
-        !matches!(
-            tail.first().and_then(|arg| arg.to_str()),
-            Some("task" | "carry")
-        )
-    })
+    design_args(args)
+        .is_some_and(|(tail, _)| !matches!(tail.first().and_then(|arg| arg.to_str()), Some("task")))
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -287,6 +318,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         Some("reconcile") => (RECONCILE_USAGE, RECONCILE_HELP, "oah design reconcile", 1),
         Some("recover") => (RECOVER_USAGE, RECOVER_HELP, "oah design recover", 1),
         Some("check") => (CHECK_USAGE, CHECK_HELP, "oah design check", 1),
+        Some("carry") => (CARRY_USAGE, CARRY_HELP, "oah design carry", 1),
         Some("coverage") => (coverage::USAGE, coverage::HELP, "oah design coverage", 1),
         Some("project") => match tail.get(1).and_then(|arg| arg.to_str()) {
             Some("add") => (ADD_USAGE, ADD_HELP, "oah design project add", 2),
@@ -430,6 +462,15 @@ fn display_error(error: &clap::Error, usage: &str, name: &str) -> ExitCode {
                     if matches!(usage, ADD_USAGE | RENAME_USAGE) {
                         args.sort_by_key(|arg| *arg != "project");
                     }
+                    if usage == CARRY_USAGE {
+                        args.sort_by_key(|arg| match *arg {
+                            "task" => 0,
+                            "--agent" => 1,
+                            "--revision" => 2,
+                            "--digest" => 3,
+                            _ => 4,
+                        });
+                    }
                     if matches!(
                         usage,
                         write::NEW_USAGE | write::SAVE_USAGE | write::ACCEPT_USAGE
@@ -544,7 +585,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
     let env = Env::from_process().map_err(|error| environment(error.to_string()))?;
     if matches!(
         action,
-        "project" | "reconcile" | "recover" | "new" | "save" | "accept"
+        "project" | "reconcile" | "recover" | "new" | "save" | "accept" | "carry"
     ) && env.var("OAH_WORKER").is_some_and(|value| value == "1")
     {
         return Err((
@@ -569,6 +610,36 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
     })?;
     if !matches!(project.kind, ProjectKind::Git { .. }) {
         return Err(not_a_repo());
+    }
+    if action == "carry" {
+        let required = |name| args.get_one::<String>(name).expect("required argument");
+        return carry_design(
+            &env,
+            &project,
+            DesignCarryRequest {
+                task: required("task"),
+                agent: required("agent"),
+                revision: args
+                    .get_one::<BigInt>("revision")
+                    .expect("required revision"),
+                digest: required("digest"),
+                reason: required("reason"),
+            },
+        )
+        .map(success)
+        .map_err(|error| {
+            let code = match error.code() {
+                "OAH_DESIGN_ORIGIN_UNKNOWN"
+                | "OAH_DESIGN_FRESHNESS_UNKNOWN"
+                | "OAH_DESIGN_RECOVERY_PENDING"
+                | "OAH_STATE_CORRUPT"
+                | "OAH_STATE_IO"
+                | "OAH_STATE_LOCK_TIMEOUT"
+                | "OAH_STATE_PENDING" => super::ENVIRONMENT,
+                _ => super::REFUSED,
+            };
+            (code, error.to_string())
+        });
     }
     if action == "recover" {
         return recover_design(&env, &project, args.get_flag("resolved"))

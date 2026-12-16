@@ -2,14 +2,14 @@
 
 mod design_status;
 pub use design_status::{
-    DesignContext, DesignDiagnostic, DesignOutputReport, DesignProjectAction, DesignProjectEdit,
-    DesignProjectOperation, DesignProjectPlan, DesignProjectPlanError, DesignProjectRequest,
-    DesignRevisionCommand, DesignRevisionRequest, FinishDesignCheck, FinishDesignReport,
-    OrdinaryDesignOutput, PacketDesignUpdate, VerifiedDesignOutput, check_finish_design,
-    choose_packet_design, lease_design_outputs, plan_design_project, publish_packet_link,
-    read_design_context, read_design_revision, read_design_status, read_skill_design_coverage,
-    reconcile_design, recover_design, rewrite_packet_design, write_design_project,
-    write_design_revision,
+    DesignCarryRequest, DesignContext, DesignDiagnostic, DesignOutputReport, DesignProjectAction,
+    DesignProjectEdit, DesignProjectOperation, DesignProjectPlan, DesignProjectPlanError,
+    DesignProjectRequest, DesignRevisionCommand, DesignRevisionRequest, FinishDesignCheck,
+    FinishDesignReport, OrdinaryDesignOutput, PacketDesignUpdate, VerifiedDesignOutput,
+    carry_design, check_finish_design, choose_packet_design, lease_design_outputs,
+    plan_design_project, publish_packet_link, read_design_context, read_design_revision,
+    read_design_status, read_skill_design_coverage, reconcile_design, recover_design,
+    rewrite_packet_design, write_design_project, write_design_revision,
 };
 pub(crate) use design_status::{gate_design_keys, gate_design_record, intent_design_line};
 mod finish;
