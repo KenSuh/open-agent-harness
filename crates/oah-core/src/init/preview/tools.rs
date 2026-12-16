@@ -7,7 +7,7 @@ use crate::{
     proc::resolve::{self, Resolution, Rule},
 };
 
-pub(super) fn plan(env: &Env, apps: &[String]) -> (Vec<ToolFact>, Vec<SignInFact>) {
+pub(in crate::init) fn plan(env: &Env, apps: &[String]) -> (Vec<ToolFact>, Vec<SignInFact>) {
     let platform = if cfg!(windows) { "win32" } else { "darwin" };
     let have = |name: &str| {
         !matches!(

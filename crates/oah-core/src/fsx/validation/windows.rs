@@ -108,6 +108,29 @@ pub(crate) fn create_private_directory_at(parent: &File, name: &OsStr) -> io::Re
     Descriptor::for_directory(&User::current()?)?.create_directory_at(parent, name)
 }
 
+pub(crate) fn create_private_stage(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC,
+    };
+    Descriptor::for_file(&User::current()?)?.create_file_with_access(
+        path,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | WRITE_DAC,
+    )
+}
+
+pub(crate) fn verify_private_state_folder(file: &File, path: &Path) -> Result<(), FsxError> {
+    let user = User::current().map_err(|error| io_error(path, "cannot read this user", error))?;
+    let security = acl::read_security(file, path, &user)?;
+    if security.owner != Who::User || !security.protected {
+        return Err(refuse(
+            path,
+            "the state folder lacks a protected user-owned access list",
+        ));
+    }
+    super::rules::allows_only(&security, &[Who::User, Who::OwnerRights], false)
+        .map_err(|why| refuse(path, why))
+}
+
 pub(crate) fn open_or_create_private_lock_at(parent: &File, name: &OsStr) -> io::Result<File> {
     Descriptor::for_file(&User::current()?)?.open_or_create_lock_at(parent, name)
 }

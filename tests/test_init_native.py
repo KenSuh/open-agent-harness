@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -14,10 +15,16 @@ REPO = Path(__file__).resolve().parents[1]
 PIN = "a02ace8a61a86562eced2d32a093739584f47150"
 NATIVE = os.environ.get("OAH_TEST_NATIVE_INIT", "")
 DRY = ("init", "--dry-run")
+APPLY = (
+    "init", "--without-agents", "--without-hooks", "--without-unlazy",
+    "--without-graph", "--without-ci", "--without-orca", "--without-aside",
+    "--without-jev", "--without-skill-updates", "--without-tool-updates",
+)
+LOCAL_TOOLS = ("uv", "node", "claude", "codex", "graphify", "gh", "gitleaks", "jq", "rg")
+WIN_SHIM = os.environ.get("OAH_TEST_INIT_WINDOWS_SHIM")
 
 
-@unittest.skipUnless(NATIVE and os.name == "posix", "set OAH_TEST_NATIVE_INIT on a POSIX host")
-class NativeInitParity(unittest.TestCase):
+class InitFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="oah-init-parity-"))).resolve()
@@ -31,24 +38,43 @@ class NativeInitParity(unittest.TestCase):
             source.extractall(cls.scratch, filter="data")
         cls.oracle = [sys.executable, "-B", "-m", "oah"]
 
-    def fixture(self, files=None, *, repository=True, commit=False, worktree=False, tools=(), git=True):
+    def fixture(self, files=None, *, repository=True, commit=False, worktree=False, tools=(), git=True,
+                signed_in=None):
         area = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.scratch))).resolve()
         main = area / "main project"
         home = area / "home"
         executables = area / "bin"
         for directory in (main, home, executables):
             directory.mkdir()
-        if git:
+        if git and os.name != "nt":
             (executables / "git").symlink_to(self.git)
         for tool in tools:
-            program = executables / tool
-            program.write_text(f'#!/bin/sh\n: > "{area}/unexpected-tool-execution"\nexit 99\n')
-            program.chmod(0o700)
+            if os.name == "nt":
+                assert WIN_SHIM is not None
+                shutil.copy2(WIN_SHIM, executables / f"{tool}.exe")
+            else:
+                program = executables / tool
+                checks = {
+                    "claude": ("auth status", '{"loggedIn": true}' if signed_in else '{"loggedIn": false}'),
+                    "codex": ("login status", "Logged in using a fixture"),
+                }
+                body = ""
+                if signed_in is not None and tool in checks:
+                    args, result = checks[tool]
+                    body = f'if test "$*" = "{args}"; then printf \'%s\\n\' \'{result}\'; exit 0; fi\n'
+                program.write_text(f'#!/bin/sh\n{body}: > "{area}/unexpected-tool-execution"\nexit 99\n')
+                program.chmod(0o700)
         env = {
             "HOME": str(home), "OAH_HOME": str(home), "PATH": str(executables), "LC_ALL": "C",
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CEILING_DIRECTORIES": str(area), "OPEN_AGENT_HARNESS_PYTHON": str(area / "missing/python3"),
         }
+        if os.name == "nt":
+            env.update({name: os.environ[name] for name in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR")
+                        if name in os.environ})
+            env.update(USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+                       PATHEXT=".EXE", PATH=os.pathsep.join((str(executables), str(Path(self.git).parent))),
+                       OAH_INIT_FIXTURE_SIGNED_IN="yes" if signed_in else "no")
 
         def git_command(*args):
             subprocess.run([self.git, *args], cwd=main, env=env, check=True, capture_output=True, timeout=30)
@@ -109,6 +135,9 @@ class NativeInitParity(unittest.TestCase):
             self.assertEqual(got.decode(), wanted.decode())
         return native
 
+
+@unittest.skipUnless(NATIVE and os.name == "posix", "set OAH_TEST_NATIVE_INIT on a POSIX host")
+class NativeInitParity(InitFixture):
     def test_help_and_dry_run_parser(self):
         for args in (
             ("help", "init"), ("init", "--help"), ("init", "-h"), ("init", "--hel"), ("init", "-hh"),
@@ -306,3 +335,177 @@ class NativeInitParity(unittest.TestCase):
         self.assertEqual((interactive.returncode, interactive.stderr), (37, b""))
         self.assertTrue(interactive.stdout.startswith(b"terminal\n"))
         self.assertEqual(self.inventory(area), before)
+
+
+@unittest.skipUnless(NATIVE and (sys.platform == "darwin" or (os.name == "nt" and WIN_SHIM)),
+                     "native local apply uses macOS or Windows with OAH_TEST_INIT_WINDOWS_SHIM")
+class NativeInitApply(InitFixture):
+    def project_result(self, root):
+        inventory = self.inventory(root)
+        project = {name: entry for name, entry in inventory.items() if name != ".git" and not name.startswith(".git/")}
+        maps = {}
+        for name, (_, data) in inventory.items():
+            if name.startswith(".git/oah/impact/maps/") and name.endswith(".json"):
+                saved = json.loads(data)
+                saved.pop("updated_at")
+                maps[name] = saved
+        return project, maps
+
+    maxDiff = None
+
+    def compare_applies(self, args, *, repair=None, before_first=None, **fixture):
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, **fixture)
+        self.assertIsNone(shutil.which("python", path=env["PATH"]))
+        self.assertIsNone(shutil.which("python3", path=env["PATH"]))
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        original = area / "original"
+        shutil.copytree(root, original, symlinks=True)
+
+        def exercise(command, environ):
+            if before_first:
+                status, stdout, stderr = self.run_cli(command, args, root, environ)
+                self.assertEqual((status, stderr), (0, b""), stdout.decode())
+                before_first(root)
+            first = self.run_cli(command, args, root, environ)
+            first_result = self.project_result(root)
+            if repair:
+                repair(root)
+            rerun = self.run_cli(command, args, root, environ)
+            return first, first_result, rerun, self.project_result(root)
+
+        released = exercise(self.oracle, python_env)
+        root.rename(area / "released")
+        original.rename(root)
+        native = exercise([self.native], env)
+        for got, expected in zip((native[0], native[2]), (released[0], released[2])):
+            self.assertEqual(got[1].decode(), expected[1].decode())
+            self.assertEqual(got[2].decode(), expected[2].decode())
+            self.assertEqual(got[0], expected[0])
+        for step in (1, 3):
+            self.assertEqual(native[step], released[step])
+        self.assertFalse((area / "unexpected-tool-execution").exists())
+        return native
+
+    def test_native_first_apply_and_rerun_with_impact(self):
+        def enable(*names):
+            return tuple(flag.replace("--without-", "--with-") if flag.removeprefix("--without-") in names else flag
+                         for flag in APPLY)
+
+        for args in (APPLY, (*enable("agents", "ci", "graph", "jev", "skill-updates", "tool-updates"), "--lang=ko", "--yes")):
+            with self.subTest(args=args):
+                first, (files, maps), rerun, rerun_result = self.compare_applies(args, commit=True)
+                self.assertIn(b"OAH_INIT_DONE", first[1])
+                self.assertIn(b"impact=built", first[1])
+                self.assertIn(b"OAH_INIT_UNCHANGED impact=fresh", rerun[1])
+                self.assertEqual((files, maps), rerun_result)
+                self.assertEqual(len(maps), 1)
+
+    def test_existing_config_and_project_files_are_kept(self):
+        config = b'[wiki]\ndir = "handbook"\n[updates]\nafter_finish = true\n'
+        index = b"# Index\r\n\r\nExisting entry.\r\n"
+        args = tuple(flag for flag in APPLY if flag not in ("--without-jev", "--without-skill-updates"))
+        first, (files, maps), rerun, _ = self.compare_applies(args, files={
+            ".oah/config.toml": config,
+            ".oah/templates/PACKET.md": b"custom packet",
+            ".gitignore": b"# user comment\r\nignored\r\n",
+            "AGENTS.md": b"# Project rules\r\n",
+            "CLAUDE.md": b"# Claude instructions\n",
+            "handbook/index.md": index,
+            "handbook/log.md": b"# Existing wiki log\n",
+        })
+        self.assertIn(b"already records this answer", first[1])
+        self.assertEqual(files[".oah/config.toml"][1], config)
+        self.assertEqual(files[".oah/templates/PACKET.md"][1], b"custom packet")
+        self.assertIn(b"[[wiki-guide", files["handbook/index.md"][1])
+        self.assertIn(b"Existing entry.\r\n", files["handbook/index.md"][1])
+        self.assertEqual(files["handbook/log.md"][1], b"# Existing wiki log\n")
+        self.assertEqual(maps, {})
+        self.assertIn(b"OAH_INIT_UNCHANGED impact=unavailable", rerun[1])
+
+    def test_force_and_storage_retry(self):
+        journal = ".git/oah/wiki/rollover-journal.json"
+
+        def introduce_pending_rollover(root):
+            self.assertTrue((root / ".git/oah/wiki/.lock").exists())
+            (root / "docs/wiki/wiki-guide.md").unlink()
+            (root / journal).write_bytes(b"{}")
+            (root / ".oah/config.toml").write_bytes(b"invalid config")
+            (root / ".oah/templates/PACKET.md").write_bytes(b"my packet")
+
+        def recover(root):
+            (root / journal).unlink()
+
+        first, (files, _), rerun, (recovered, _) = self.compare_applies((*APPLY, "--force"), repair=recover,
+                                                                     before_first=introduce_pending_rollover, files={
+            "docs/wiki/index.md": b"# My index\n",
+            "docs/wiki/log.md": b"# My log\n",
+        })
+        self.assertEqual(first[0], 69)
+        self.assertIn(b"OAH_WIKI_RECOVERY_PENDING", first[2])
+        self.assertEqual(files[".oah/config.toml"][1], b"invalid config")
+        self.assertIn(b"replaced .oah/config.toml", rerun[1])
+        self.assertEqual(files[".oah/templates/PACKET.md"][1], b"my packet")
+        self.assertIn(b"<!-- OAH_INTENT:BEGIN -->", recovered[".oah/templates/PACKET.md"][1])
+        self.assertIn(b"# My index", recovered["docs/wiki/index.md"][1])
+        self.assertEqual(recovered["docs/wiki/log.md"][1], b"# My log\n")
+
+    def test_unsafe_wiki_path_refuses_before_writes(self):
+        config = b'[wiki]\ndir = "../outside"\n'
+        first, (files, maps), _, _ = self.compare_applies(APPLY, files={".oah/config.toml": config})
+        self.assertEqual(first[0], 69)
+        self.assertIn(b"OAH_INIT_PATH_UNSAFE", first[2])
+        self.assertEqual({name: entry[1] for name, entry in files.items() if entry[1] is not None},
+                         {".oah/config.toml": config})
+        self.assertFalse(maps)
+
+    def test_nested_ignore_protection_and_retry(self):
+        def repair(root):
+            (root / "nested/.gitignore").unlink()
+
+        first, _, rerun, _ = self.compare_applies(APPLY, repair=repair, files={
+            "nested/.gitignore": b"!production.key\n",
+            "nested/production.key": b"fixture only\n",
+        })
+        self.assertEqual(first[0], 1)
+        self.assertIn(b"OAH_INIT_IGNORE_UNPROTECTED: required pattern *.key", first[1])
+        self.assertIn(b"pending=gitignore", first[1])
+        self.assertIn(b"OAH_INIT_UNCHANGED impact=unavailable", rerun[1])
+
+    @unittest.skipUnless(sys.platform == "darwin", "POSIX private state directory mode")
+    def test_shared_state_parent_refuses_without_creating_wiki_lock(self):
+        def open_access(root):
+            parent = root / ".git/oah"
+            parent.mkdir(mode=0o755)
+            parent.chmod(0o755)
+
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True)
+        open_access(root)
+        before = self.inventory(area)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        baseline = self.run_cli(self.oracle, APPLY, root, python_env)
+        native = self.run_cli([self.native], APPLY, root, env)
+        self.assertEqual(native, baseline)
+        self.assertEqual(native[0], 69)
+        self.assertIn(b"private Git state permissions cannot be verified", native[2])
+        self.assertEqual(self.inventory(area), before)
+
+    def test_unsupported_plans_handoff_without_output_or_writes(self):
+        def choose(wanted):
+            return tuple(flag.replace("--without-", "--with-") if flag == f"--without-{wanted}" else flag
+                         for flag in APPLY)
+
+        for args, tools, signed_in in (
+            (APPLY[:-1], LOCAL_TOOLS, True),
+            (choose("hooks"), LOCAL_TOOLS, True),
+            (choose("unlazy"), LOCAL_TOOLS, True),
+            (choose("orca"), LOCAL_TOOLS, True),
+            (APPLY, LOCAL_TOOLS[1:], True),
+            (APPLY, LOCAL_TOOLS, False),
+        ):
+            with self.subTest(args=args, tools=tools, signed_in=signed_in):
+                area, root, env = self.fixture(tools=tools, signed_in=signed_in)
+                before = self.inventory(area)
+                status, stdout, stderr = self.run_cli([self.native], args, root, env)
+                self.assertEqual((status, stdout), (69, b""))
+                self.assertIn(b"OAH_SOURCE_PYTHON_INVALID", stderr)
+                self.assertEqual(self.inventory(area), before)

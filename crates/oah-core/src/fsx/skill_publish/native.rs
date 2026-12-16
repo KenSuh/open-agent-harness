@@ -701,7 +701,7 @@ impl BoundFolder {
         if dir.contains(name)? {
             return Err(PublishError::Occupied);
         }
-        let (staged, file) = stage(dir, name, data, None, false)?;
+        let (staged, file) = stage(dir, name, data, StageAccess::Ordinary)?;
         if let Err(err) = os::install_file(dir, &staged, &file, name) {
             let _ = os::remove_file(dir, &staged, &file);
             return Err(err);
@@ -803,6 +803,7 @@ fn replace_bound_file(
             before: Some(before),
             data,
             private: preserve_permissions,
+            init: false,
         },
         |_| Ok(()),
     )
@@ -817,6 +818,46 @@ struct FileWrite<'a> {
     before: Option<BoundFile>,
     data: &'a [u8],
     private: bool,
+    init: bool,
+}
+
+pub(super) fn write_init_file(
+    dir: &Dir,
+    name: &str,
+    expected: Option<&[u8]>,
+    data: &[u8],
+) -> Result<()> {
+    let before = match expected {
+        Some(expected) => Some(
+            open_bound_file(dir, name, true, Some(expected.len()))?
+                .filter(|found| found.bytes() == expected)
+                .ok_or(PublishError::Changed)?,
+        ),
+        None => None,
+    };
+    let access = before
+        .as_ref()
+        .map(|old| crate::fsx::atomic::Access::read(&old.file))
+        .transpose()?;
+    let held = before
+        .as_ref()
+        .map(|old| old.file.try_clone())
+        .transpose()?;
+    let write = FileWrite {
+        before,
+        data,
+        private: true,
+        init: true,
+    };
+    commit_file(dir, name, write, |_| {
+        if let Some((access, held)) = access.zip(held)
+            && access != crate::fsx::atomic::Access::read(&held)?
+        {
+            return Err(PublishError::Changed);
+        }
+        Ok(())
+    })
+    .map(drop)
 }
 
 fn commit_file<E: From<PublishError>>(
@@ -826,14 +867,15 @@ fn commit_file<E: From<PublishError>>(
     check: impl FnOnce(&File) -> std::result::Result<(), E>,
 ) -> std::result::Result<ObjectId, E> {
     dir.check()?;
-    let permissions = write.before.as_ref().filter(|_| write.private);
-    let (staged, new) = stage(
-        dir,
-        name,
-        write.data,
-        permissions.map(|old| &old.file),
-        write.private,
-    )?;
+    let old = write.before.as_ref().map(|old| &old.file);
+    let access = if write.init {
+        StageAccess::Init(old)
+    } else if write.private {
+        StageAccess::Private(old)
+    } else {
+        StageAccess::Ordinary
+    };
+    let (staged, new) = stage(dir, name, write.data, access)?;
     if let Err(err) = dir.check().map_err(E::from).and_then(|()| check(&new)) {
         let _ = os::remove_file(dir, &staged, &new);
         return Err(err);
@@ -885,13 +927,13 @@ fn exchange_staged(
 }
 
 /// Creates a uniquely named sibling of `name` holding `data`, flushed to disk.
-fn stage(
-    dir: &Dir,
-    name: &str,
-    data: &[u8],
-    permissions_from: Option<&File>,
-    private: bool,
-) -> Result<(String, File)> {
+enum StageAccess<'a> {
+    Ordinary,
+    Private(Option<&'a File>),
+    Init(Option<&'a File>),
+}
+
+fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<(String, File)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     for _ in 0..16 {
         let nanos = SystemTime::now()
@@ -902,19 +944,43 @@ fn stage(
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
         );
-        let mut file = match os::stage(dir, &staged, private) {
+        let private = !matches!(access, StageAccess::Ordinary);
+        #[cfg(target_os = "macos")]
+        let opened = os::stage(dir, &staged, private);
+        #[cfg(windows)]
+        let opened = if matches!(access, StageAccess::Init(_)) {
+            crate::fsx::validation::create_private_stage(&dir.path().join(&staged))
+                .map_err(PublishError::from)
+        } else {
+            os::stage(dir, &staged, private)
+        };
+        let mut file = match opened {
             Ok(file) => file,
             Err(PublishError::Occupied) => continue,
             Err(err) => return Err(err),
         };
-        let permissions = match permissions_from {
-            Some(old) => os::copy_permissions(old, &file),
+        let permissions = match access {
+            StageAccess::Init(Some(old)) => (|| {
+                let protection = crate::fsx::atomic::Access::read(old)?;
+                #[cfg(windows)]
+                os::copy_permissions(old, &file)?;
+                protection.prepare(&file)
+            })(),
+            StageAccess::Private(Some(old)) => os::copy_permissions(old, &file),
             #[cfg(target_os = "macos")]
-            None if private => {
+            StageAccess::Init(None) => {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .and_then(|()| crate::fsx::atomic::Access::read(&file).map(drop))
+            }
+            #[cfg(target_os = "macos")]
+            StageAccess::Private(None) => {
                 use std::os::unix::fs::PermissionsExt;
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
             }
-            None => Ok(()),
+            #[cfg(windows)]
+            StageAccess::Init(None) | StageAccess::Private(None) => Ok(()),
+            StageAccess::Ordinary => Ok(()),
         };
         let written = permissions
             .and_then(|()| file.write_all(data).and_then(|()| file.sync_all()))

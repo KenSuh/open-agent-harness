@@ -113,12 +113,18 @@ impl Descriptor {
     /// Exclusively creates the private copy `path` with explicit current-user ownership, open-final-entry semantics,
     /// and handle rights sufficient for writing, identity inspection, and read-only owner verification.
     pub(super) fn create_file(&self, path: &Path) -> io::Result<File> {
+        self.create_file_with_access(
+            path,
+            FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        )
+    }
+
+    pub(super) fn create_file_with_access(&self, path: &Path, access: u32) -> io::Result<File> {
         if self.target != DescriptorTarget::File {
             return Err(invalid_data("wrong descriptor target for file creation"));
         }
         let wide = encode_wide_path(path)?;
         let attributes = self.security_attributes();
-        let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL;
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         // SAFETY: `wide` is NUL-terminated, and `attributes` and `self.mem` live until the call returns.
         let raw = unsafe {

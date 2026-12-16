@@ -28,7 +28,7 @@ use crate::{
 };
 
 mod companions;
-mod tools;
+pub(super) mod tools;
 mod unlazy;
 
 const CONFIG: &str = ".oah/config.toml";
@@ -41,7 +41,7 @@ pub struct PreviewError {
 }
 
 impl PreviewError {
-    fn new(exit: u8, message: impl Into<String>) -> Self {
+    pub(super) fn new(exit: u8, message: impl Into<String>) -> Self {
         Self {
             exit,
             message: message.into(),
@@ -64,7 +64,7 @@ impl PreviewError {
         )
     }
 
-    fn rules_or_wiki(code: &str, exit: u8) -> Self {
+    pub(super) fn rules_or_wiki(code: &str, exit: u8) -> Self {
         Self::new(
             exit,
             format!(
@@ -100,40 +100,12 @@ pub fn preview(
     mut out: impl FnMut(&str),
 ) -> Result<(), PreviewError> {
     let env = env.clone().with("GIT_OPTIONAL_LOCKS", "0");
-    let folder = env.cwd();
-    let not_repo = || {
-        PreviewError::new(
-            69,
-            format!(
-                "OAH_NOT_A_REPO: {}. {PATH_HINT}",
-                metadata(&format!(
-                    "{} is not inside a git repository",
-                    folder.display()
-                ))
-            ),
-        )
-    };
-    let (root, common) = paths::git_worktree_paths(&env)
-        .map_err(|err| match err.kind() {
-            PathsErrorKind::GitMissing => PreviewError::new(
-                69,
-                format!("OAH_GIT_MISSING: git was not found on PATH. {PATH_HINT}"),
-            ),
-            _ => not_repo(),
-        })?
-        .ok_or_else(not_repo)?;
-    let path = resolved_path(&root, CONFIG)?;
-    let existing = read_user(&root, &path)?
-        .map(|data| SourceConfig::parse(data, Some(&root.join(CONFIG)), None));
-    let existing = match existing.transpose() {
-        Err(_) if force => None,
-        value => value?,
-    };
+    let (root, common) = project_paths(&env)?;
+    let existing = project_config(&root, force)?;
     out(&format!(
         "oah init: guided setup of {} (dry run: nothing will be written, installed or run)",
         metadata(&root.to_string_lossy())
     ));
-    let existing = existing.filter(|_| !force);
     let recorded = existing.as_ref().map(recorded_answers).transpose()?;
     let answers = resolve_answers(given, recorded, false, true, |_| None, |_| {})
         .map_err(|err| PreviewError::new(err.exit_code, err.to_string()))?;
@@ -150,11 +122,8 @@ pub fn preview(
         answers,
         notes,
     )?;
-    out("");
-    for line in render_plan(&plan) {
-        out(&line);
-    }
-    out("End of plan.");
+    let plan = plan.render;
+    show_plan(&plan, &mut out);
     out("Dry run: nothing was written, installed or run. Run oah init without --dry-run to do it.");
     out(&format!(
         "OAH_INIT_DRY_RUN changes={} impact={}",
@@ -164,20 +133,74 @@ pub fn preview(
     Ok(())
 }
 
-struct PlanInput<'a> {
-    env: &'a Env,
-    root: &'a Path,
-    common: &'a Path,
-    existing: Option<&'a SourceConfig>,
-    lang: Option<&'a str>,
-    force: bool,
+pub(super) fn project_paths(env: &Env) -> Result<(PathBuf, PathBuf), PreviewError> {
+    let folder = env.cwd();
+    let not_repo = || {
+        PreviewError::new(
+            69,
+            format!(
+                "OAH_NOT_A_REPO: {}. {PATH_HINT}",
+                metadata(&format!(
+                    "{} is not inside a git repository",
+                    folder.display()
+                ))
+            ),
+        )
+    };
+    paths::git_worktree_paths(env)
+        .map_err(|err| match err.kind() {
+            PathsErrorKind::GitMissing => PreviewError::new(
+                69,
+                format!("OAH_GIT_MISSING: git was not found on PATH. {PATH_HINT}"),
+            ),
+            _ => not_repo(),
+        })?
+        .ok_or_else(not_repo)
 }
 
-fn build_plan(
+pub(super) fn project_config(
+    root: &Path,
+    force: bool,
+) -> Result<Option<SourceConfig>, PreviewError> {
+    let path = resolved_path(root, CONFIG)?;
+    let existing = read_user(root, &path)?
+        .map(|data| SourceConfig::parse(data, Some(&root.join(CONFIG)), None));
+    if force {
+        return Ok(None);
+    }
+    Ok(existing.transpose()?)
+}
+
+pub(super) fn show_plan(plan: &RenderPlan, mut out: impl FnMut(&str)) {
+    out("");
+    for line in render_plan(plan) {
+        out(&line);
+    }
+    out("End of plan.");
+}
+
+pub(super) struct PlanInput<'a> {
+    pub env: &'a Env,
+    pub root: &'a Path,
+    pub common: &'a Path,
+    pub existing: Option<&'a SourceConfig>,
+    pub lang: Option<&'a str>,
+    pub force: bool,
+}
+
+pub(super) struct PlannedInit {
+    pub render: RenderPlan,
+    #[cfg(any(target_os = "macos", windows))]
+    pub state: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
+    pub unlazy_copy: bool,
+}
+
+pub(super) fn build_plan(
     input: PlanInput<'_>,
     answers: Vec<(&'static str, Answer)>,
     notes: Vec<String>,
-) -> Result<RenderPlan, PreviewError> {
+) -> Result<PlannedInit, PreviewError> {
     let PlanInput {
         env,
         root,
@@ -264,24 +287,30 @@ fn build_plan(
         .transpose()?;
     let companions = companions::plan(env, root, &apps);
     let (map_state, map_reason) = map_status(env, root);
-    Ok(RenderPlan {
-        root: root.to_string_lossy().into_owned(),
-        answers,
-        notes,
-        tool_steps,
-        sign_ins,
-        files,
-        rules,
-        hooks,
-        unlazy,
-        ci,
-        apps,
-        companions,
-        aside,
-        branch,
-        how,
-        map_state,
-        map_reason,
+    Ok(PlannedInit {
+        render: RenderPlan {
+            root: root.to_string_lossy().into_owned(),
+            answers,
+            notes,
+            tool_steps,
+            sign_ins,
+            files,
+            rules,
+            hooks,
+            unlazy,
+            ci,
+            apps,
+            companions,
+            aside,
+            branch,
+            how,
+            map_state,
+            map_reason,
+        },
+        #[cfg(any(target_os = "macos", windows))]
+        state,
+        #[cfg(any(target_os = "macos", windows))]
+        unlazy_copy,
     })
 }
 
@@ -342,7 +371,7 @@ fn safe_state_dirs(path: &Path) -> bool {
     true
 }
 
-fn wiki_state(env: &Env, root: &Path, common: &Path) -> Result<PathBuf, PreviewError> {
+pub(super) fn wiki_state(env: &Env, root: &Path, common: &Path) -> Result<PathBuf, PreviewError> {
     let state = env
         .non_empty("OAH_STATE_DIR")
         .map_or_else(|| common.join("oah"), |value| env.cwd().join(value));
@@ -631,7 +660,10 @@ fn plan_ci(
     })
 }
 
-const NO_COMMIT: &str = "OAH_IMPACT_NO_COMMIT: make a first commit, then run oah impact build.";
+pub(super) const NO_COMMIT: &str =
+    "OAH_IMPACT_NO_COMMIT: make a first commit, then run oah impact build.";
+#[cfg(any(target_os = "macos", windows))]
+pub(super) const IMPACT_FAILURE: &str = "OAH_INIT_IMPACT_UNAVAILABLE: impact map checking or building failed; run oah impact build to retry.";
 
 fn map_status(env: &Env, root: &Path) -> (String, String) {
     if git(env, root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
@@ -653,7 +685,6 @@ fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
         tasks::{CancelToken, NoProgress},
     };
 
-    const FAILURE: &str = "OAH_INIT_IMPACT_UNAVAILABLE: impact map checking or building failed; run oah impact build to retry.";
     let mut env = env.clone();
     if let Some(value) = env.non_empty("OAH_STATE_DIR") {
         env.set("OAH_STATE_DIR", env.cwd().join(value));
@@ -662,7 +693,7 @@ fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
     let stop = CancelToken::new();
     let ctx = session.ctx(&stop, &NoProgress);
     let Ok(project) = app::project_open(&ctx, root) else {
-        return ("unavailable".into(), FAILURE.into());
+        return ("unavailable".into(), IMPACT_FAILURE.into());
     };
     let (state, reason) = match impact::read_init_status(&ctx, &project.id) {
         Ok((Decision::Fresh, _)) => ("fresh", "fresh"),
@@ -682,7 +713,7 @@ fn observed_map_status(env: &Env, root: &Path) -> (String, String) {
             "unavailable",
             "OAH_PROJECT_TOOLS_UNSAFE_CONFIG: native Impact Map status does not support this Git configuration.",
         ),
-        Err(_) => ("unavailable", FAILURE),
+        Err(_) => ("unavailable", IMPACT_FAILURE),
     };
     (state.into(), reason.into())
 }
