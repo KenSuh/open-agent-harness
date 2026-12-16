@@ -2,6 +2,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+pub mod report;
+
 const PASSING: &[&str] = &["success", "neutral", "skipped"];
 const CHECK_STATUSES: &[&str] = &[
     "queued",
