@@ -1,4 +1,4 @@
-mod fields;
+pub(super) mod fields;
 mod shapes;
 mod wire;
 
@@ -41,7 +41,7 @@ impl std::error::Error for MaterialsInvalid {}
 
 type Result<T> = std::result::Result<T, MaterialsInvalid>;
 
-fn invalid(message: impl Into<String>) -> MaterialsInvalid {
+pub(super) fn invalid(message: impl Into<String>) -> MaterialsInvalid {
     MaterialsInvalid(message.into())
 }
 
@@ -277,7 +277,7 @@ fn validate(record: &Value, mut errors: Option<&mut BTreeMap<String, String>>) -
     }
     let mut stack_ids = BTreeSet::new();
     for item in stacks {
-        same(item, stack(item, &materials)?, "a stack")?;
+        same(item, stack(item, &materials, None)?, "a stack")?;
         let ident = stored_id(item);
         if !stack_ids.insert(ident) {
             return Err(invalid(format!("stack {ident} appears twice")));
@@ -346,7 +346,7 @@ fn material_fields(material: &Value, ident: &str, envelope_ids: &BTreeSet<String
     }
     same(
         &material["integration"],
-        integration(&material["integration"], &what)?,
+        integration(&material["integration"], &what, None)?,
         &format!("{what} integration"),
     )?;
     same(
@@ -369,10 +369,10 @@ fn material_fields(material: &Value, ident: &str, envelope_ids: &BTreeSet<String
     if authored {
         same(
             source,
-            authored_source(source, ident)?,
+            authored_source(source, ident, "locator", None)?,
             &format!("{what} authored source"),
         )?;
-        authored_facts(material, source, &what)?;
+        validate_authored_facts(material, source, &what)?;
     } else if !material["portable_evidence_id"]
         .as_str()
         .is_some_and(|id| envelope_ids.contains(id))
@@ -462,7 +462,7 @@ fn validate_decision_fields(
         .as_array()
         .ok_or_else(|| invalid(format!("{what}: resolutions is a list")))?;
     for item in resolutions {
-        same(item, resolution(item)?, &format!("{what} resolution"))?;
+        same(item, resolution(item, None)?, &format!("{what} resolution"))?;
         if item["decision_id"] != ident {
             return Err(invalid(format!(
                 "{what}: a resolution names another decision"

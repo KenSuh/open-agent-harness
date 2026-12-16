@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use chrono::DateTime;
+use chrono::{DateTime, TimeDelta, Utc};
 use regex::Regex;
 use serde_json::{Value, json};
 use unicode_general_category::{GeneralCategory, get_general_category};
@@ -15,7 +15,7 @@ use super::super::{FENCE, envelope_id, text_digest};
 use super::{Result, invalid};
 
 const LINE: usize = 200;
-const TEXT: usize = 1000;
+pub(in crate::design_materials) const TEXT: usize = 1000;
 const LIST: usize = 32;
 const STATUSES: &str = "untested, tested, incompatible";
 
@@ -25,7 +25,7 @@ pub(super) fn exact(value: &Value, keys: &[&str]) -> bool {
         .is_some_and(|map| map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k)))
 }
 
-fn subset(value: &Value, keys: &[&str]) -> bool {
+pub(in crate::design_materials) fn subset(value: &Value, keys: &[&str]) -> bool {
     value
         .as_object()
         .is_some_and(|map| map.keys().all(|key| keys.contains(&key.as_str())))
@@ -55,7 +55,7 @@ pub(super) fn scalar_key(value: &Value) -> String {
     }
 }
 
-pub(super) fn equal(left: &Value, right: &Value) -> bool {
+pub(in crate::design_materials) fn equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b))
@@ -80,7 +80,7 @@ pub(super) fn same(stored: &Value, normalized: impl Into<Value>, what: &str) -> 
     }
 }
 
-pub(super) fn id<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
+pub(in crate::design_materials) fn id<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
     let Some(text) = value.as_str() else {
         return Err(invalid(format!(
             "{what} ID {}: use lowercase letters and digits joined by single hyphens, up to 40 \
@@ -118,7 +118,11 @@ pub(super) fn is_digest(value: &Value) -> bool {
     value.as_str().is_some_and(valid_digest)
 }
 
-pub(super) fn digest<'a>(value: &'a Value, what: &str, optional: bool) -> Result<&'a Value> {
+pub(in crate::design_materials) fn digest<'a>(
+    value: &'a Value,
+    what: &str,
+    optional: bool,
+) -> Result<&'a Value> {
     if is_digest(value) || (optional && value.is_null()) {
         Ok(value)
     } else {
@@ -137,7 +141,12 @@ fn unsafe_char(ch: char) -> bool {
         )
 }
 
-pub(super) fn line(value: &Value, what: &str, limit: usize, optional: bool) -> Result<String> {
+pub(in crate::design_materials) fn line(
+    value: &Value,
+    what: &str,
+    limit: usize,
+    optional: bool,
+) -> Result<String> {
     if optional && value.is_null() {
         return Ok(String::new());
     }
@@ -162,7 +171,7 @@ pub(super) fn line(value: &Value, what: &str, limit: usize, optional: bool) -> R
     Ok(text)
 }
 
-pub(super) fn lines(value: &Value, what: &str) -> Result<Vec<String>> {
+pub(in crate::design_materials) fn lines(value: &Value, what: &str) -> Result<Vec<String>> {
     if value.is_null() {
         return Ok(Vec::new());
     }
@@ -175,7 +184,7 @@ pub(super) fn lines(value: &Value, what: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-pub(super) fn narrative(value: &Value) -> Result<String> {
+pub(in crate::design_materials) fn narrative(value: &Value) -> Result<String> {
     const LIMIT: usize = 64 * 1024;
     if value.is_null() {
         return Ok(String::new());
@@ -202,7 +211,7 @@ pub(super) fn narrative(value: &Value) -> Result<String> {
     Ok(text.to_owned())
 }
 
-fn time(value: &Value, what: &str) -> Result<String> {
+fn time(value: &Value, what: &str, now: Option<DateTime<Utc>>) -> Result<String> {
     static ISO: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)\z").unwrap()
     });
@@ -212,10 +221,13 @@ fn time(value: &Value, what: &str) -> Result<String> {
         .filter(|text| ISO.is_match(text) && !text.starts_with("0000") && &text[17..19] != "60")
         .ok_or_else(error)?;
     let moment = DateTime::parse_from_rfc3339(text).map_err(|_| error())?;
+    if now.is_some_and(|now| moment.signed_duration_since(now) > TimeDelta::minutes(5)) {
+        return Err(error());
+    }
     Ok(moment.format("%Y-%m-%dT%H:%M:%S+00:00").to_string())
 }
 
-pub(super) fn decision_input(value: &Value, ident: &str) -> Result<Value> {
+pub(in crate::design_materials) fn decision_input(value: &Value, ident: &str) -> Result<Value> {
     if !subset(
         value,
         &["need", "constraints", "platform", "kind", "compatibility"],
@@ -238,7 +250,7 @@ fn field_or<'a>(value: &'a Value, key: &str, default: &'a Value) -> &'a Value {
     value.get(key).unwrap_or(default)
 }
 
-fn truthy(value: &Value) -> bool {
+pub(in crate::design_materials) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(flag) => *flag,
@@ -253,7 +265,12 @@ fn is_status(value: &Value) -> bool {
     matches!(value.as_str(), Some("untested" | "tested" | "incompatible"))
 }
 
-fn evidence(value: &Value, what: &str, status: &Value) -> Result<Vec<Value>> {
+fn evidence(
+    value: &Value,
+    what: &str,
+    status: &Value,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<Value>> {
     let items = if value.is_null() {
         &[][..]
     } else {
@@ -289,7 +306,7 @@ fn evidence(value: &Value, what: &str, status: &Value) -> Result<Vec<Value>> {
             "environment": line(&run["environment"], &format!("{what}.evidence.environment"), LINE, false)?,
             "command": line(&run["command"], &format!("{what}.evidence.command"), 500, false)?,
             "exit": run["exit"],
-            "at": time(&run["at"], &format!("{what}.evidence.at"))?,
+            "at": time(&run["at"], &format!("{what}.evidence.at"), now)?,
             "output_sha256": run["output_sha256"],
         }));
     }
@@ -308,7 +325,11 @@ fn evidence(value: &Value, what: &str, status: &Value) -> Result<Vec<Value>> {
     Ok(runs)
 }
 
-pub(super) fn integration(value: &Value, what: &str) -> Result<Value> {
+pub(in crate::design_materials) fn integration(
+    value: &Value,
+    what: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Value> {
     if truthy(value) && !subset(value, &["method", "status", "evidence", "claim"]) {
         return Err(invalid(format!(
             "{what}.integration is an object with method, status and evidence"
@@ -329,12 +350,12 @@ pub(super) fn integration(value: &Value, what: &str) -> Result<Value> {
         )));
     }
     Ok(json!({
-        "method": method, "status": status, "evidence": evidence(&value["evidence"], what, status)?,
+        "method": method, "status": status, "evidence": evidence(&value["evidence"], what, status, now)?,
         "claim": "reported",
     }))
 }
 
-pub(super) fn package(value: &Value, what: &str) -> Result<Value> {
+pub(in crate::design_materials) fn package(value: &Value, what: &str) -> Result<Value> {
     if value.is_null() {
         return Ok(Value::Null);
     }
@@ -353,7 +374,11 @@ pub(super) fn package(value: &Value, what: &str) -> Result<Value> {
     }))
 }
 
-pub(super) fn stack(value: &Value, materials: &BTreeMap<&str, &Value>) -> Result<Value> {
+pub(in crate::design_materials) fn stack(
+    value: &Value,
+    materials: &BTreeMap<&str, &Value>,
+    now: Option<DateTime<Utc>>,
+) -> Result<Value> {
     if !subset(
         value,
         &[
@@ -414,7 +439,7 @@ pub(super) fn stack(value: &Value, materials: &BTreeMap<&str, &Value>) -> Result
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({
         "id": ident, "languages": languages, "materials": names, "compatibility": compatibility,
-        "evidence": evidence(&value["evidence"], &what, compatibility)?,
+        "evidence": evidence(&value["evidence"], &what, compatibility, now)?,
         "learning_cost": line(&value["learning_cost"], &format!("{what} learning_cost"), LINE, true)?,
         "operating_cost": line(&value["operating_cost"], &format!("{what} operating_cost"), LINE, true)?,
         "reason": line(&value["reason"], &format!("{what} reason"), TEXT, true)?,
@@ -466,7 +491,10 @@ fn dependency(value: &Value) -> Result<Value> {
     }))
 }
 
-pub(super) fn resolution(value: &Value) -> Result<Value> {
+pub(in crate::design_materials) fn resolution(
+    value: &Value,
+    now: Option<DateTime<Utc>>,
+) -> Result<Value> {
     const KEYS: &[&str] = &[
         "actor",
         "at",
@@ -515,7 +543,7 @@ pub(super) fn resolution(value: &Value) -> Result<Value> {
         "source_dependencies": deps, "policy_digest": digest(&value["policy_digest"], "policy_digest", false)?,
         "reason": line(&value["reason"], "a resolution reason", TEXT, false)?,
         "actor": line(&value["actor"], "actor", LINE, false)?,
-        "at": time(&value["at"], "a resolution time")?,
+        "at": time(&value["at"], "a resolution time", now)?,
     }))
 }
 
@@ -553,11 +581,31 @@ pub(super) fn basis(value: &Value) -> Result<Value> {
     }))
 }
 
-pub(super) fn authored_source(source: &Value, ident: &str) -> Result<Value> {
-    if !matches!(
-        source["kind"].as_str(),
-        Some("authored" | "local-unverified")
-    ) {
+pub(in crate::design_materials) fn authored_source(
+    source: &Value,
+    ident: &str,
+    origin_key: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Value> {
+    if (origin_key == "origin"
+        && !exact(
+            source,
+            &[
+                "at",
+                "author",
+                "evidence",
+                "kind",
+                "limitations",
+                "origin",
+                "revision",
+                "text",
+            ],
+        ))
+        || !matches!(
+            source["kind"].as_str(),
+            Some("authored" | "local-unverified")
+        )
+    {
         return Err(invalid(format!(
             "material {ident}: an authored source has exactly at, author, evidence, kind, limitations, origin, revision, text"
         )));
@@ -571,25 +619,32 @@ pub(super) fn authored_source(source: &Value, ident: &str) -> Result<Value> {
     }
     Ok(json!({
         "id": ident, "provider": "authored", "kind": source["kind"],
-        "locator": line(&source["locator"], "authored source origin", TEXT, false)?,
+        "locator": line(&source[origin_key], "authored source origin", TEXT, false)?,
         "revision": line(&source["revision"], "authored source revision", LINE, true)?,
         "author": line(&source["author"], "authored source author", LINE, true)?,
-        "at": if source["at"].is_null() { None } else { Some(time(&source["at"], "authored source time")?) },
+        "at": if source["at"].is_null() { None } else { Some(time(&source["at"], "authored source time", now)?) },
         "limitations": limitations,
         "evidence": lines(&source["evidence"], "authored source evidence")?,
         "text": text,
     }))
 }
 
-pub(super) fn authored_facts(material: &Value, source: &Value, what: &str) -> Result<()> {
+pub(in crate::design_materials) fn authored_digests(source: &Value) -> (String, String) {
     let mut spec = source
         .as_object()
         .expect("validated authored source")
         .clone();
     spec.remove("text");
-    let matches = material["spec_digest"] == envelope_id(&Value::Object(spec))
-        && material["snapshot"]
-            == text_digest(source["text"].as_str().expect("validated authored text"))
+    (
+        envelope_id(&Value::Object(spec)),
+        text_digest(source["text"].as_str().expect("validated authored text")),
+    )
+}
+
+pub(super) fn validate_authored_facts(material: &Value, source: &Value, what: &str) -> Result<()> {
+    let (spec, snapshot) = authored_digests(source);
+    let matches = material["spec_digest"] == spec
+        && material["snapshot"] == snapshot
         && material["observation"] == "unverified"
         && ["reviewed", "release", "license", "portable_evidence_id"]
             .iter()
