@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use oah_core::{Coded, design_materials as materials};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue, value::to_raw_value};
 
 #[test]
 fn renders_a_materials_part_without_evidence() {
@@ -12,7 +12,10 @@ fn renders_a_materials_part_without_evidence() {
         "decisions": [], "materials": [], "stacks": [], "portable_evidence": [],
     });
     let text = materials::render(&record).unwrap();
-    assert_eq!(materials::parse(&text).unwrap(), record);
+    assert_eq!(
+        materials::parse(&text).unwrap().get(),
+        materials::canonical_json(&record)
+    );
     assert!(materials::refs_of(&text).unwrap().is_empty());
     let canonical = r#"{"decision_inputs":{},"decisions":[],"lang":"ko","materials":[],"narrative":"\uc791\uc5c5 \ud83e\uddea","portable_evidence":[],"stacks":[],"version":2}"#;
     assert_eq!(materials::canonical_json(&record), canonical);
@@ -61,8 +64,10 @@ fn collects_local_material_errors_and_retains_the_rest_of_the_record() {
 
     let mut errors = BTreeMap::new();
     assert_eq!(
-        materials::parse_with_material_errors(&text, &mut errors).unwrap(),
-        record
+        materials::parse_with_material_errors(&text, &mut errors)
+            .unwrap()
+            .get(),
+        materials::canonical_json(&record)
     );
     assert_eq!(
         errors,
@@ -177,51 +182,40 @@ fn replay_materials_against_pinned_python() {
 #[test]
 #[ignore = "requires Python and the pinned v1.7.14 Git object"]
 fn replay_materials_parser_against_pinned_python() {
-    let outcome = |result: Result<Value, materials::MaterialsInvalid>| match result {
-        Ok(value) => json!({"value": value}),
-        Err(error) => {
-            assert_eq!(error.code(), materials::INVALID_CODE);
-            json!({"error": error.to_string()})
-        }
-    };
     let mut names = BTreeSet::new();
     let mut accepted = 0;
     let mut local_errors = 0;
     let mut global_errors = 0;
-    let mut limits = Vec::new();
     for line in pinned_oracle(&["--parse"]).lines() {
         let case: Value = serde_json::from_str(line).unwrap();
         let name = case["name"].as_str().unwrap();
         assert!(names.insert(name.to_owned()), "duplicate case {name}");
         let text = case["text"].as_str().unwrap();
-        let strict = outcome(materials::parse(text));
+        let strict = materials::parse(text);
         let mut errors = BTreeMap::from([("sentinel".to_owned(), "existing entry".to_owned())]);
-        let collected = outcome(materials::parse_with_material_errors(text, &mut errors));
-        let refs = outcome(materials::refs_of(text).map(Value::from));
-        if let Some(limit) = case["native_limit"].as_str() {
-            assert!(
-                strict["error"]
-                    .as_str()
-                    .is_some_and(|error| error.contains(limit)),
-                "{name}"
+        let collected = materials::parse_with_material_errors(text, &mut errors);
+        let refs = materials::refs_of(text).map(|refs| to_raw_value(&refs).unwrap());
+        for (field, result) in [
+            ("strict", &strict),
+            ("collected", &collected),
+            ("refs", &refs),
+        ] {
+            assert_parse_outcome(
+                name,
+                field,
+                result,
+                &case[field],
+                case["exact_wire"] == true,
             );
-            assert_eq!(collected, strict, "{name}: collected result");
-            assert_eq!(refs, strict, "{name}: references");
-            assert_eq!(errors.len(), 1, "{name}: material errors");
-            limits.push(name.to_owned());
-            continue;
         }
-        assert_eq!(strict, case["strict"], "{name}: strict result");
-        assert_eq!(collected, case["collected"], "{name}: collected result");
         assert_eq!(
             json!(errors),
             case["material_errors"],
             "{name}: material errors"
         );
-        assert_eq!(refs, case["refs"], "{name}: references");
-        if strict.get("value").is_some() {
+        if strict.is_ok() {
             accepted += 1;
-        } else if collected.get("value").is_some() {
+        } else if collected.is_ok() {
             local_errors += 1;
         } else {
             global_errors += 1;
@@ -231,11 +225,47 @@ fn replay_materials_parser_against_pinned_python() {
         accepted >= 10 && local_errors >= 10 && global_errors >= 25,
         "only {accepted} valid, {local_errors} material errors, {global_errors} global errors"
     );
-    assert_eq!(limits, ["legacy-wide-integer", "legacy-unpaired-surrogate"]);
+    for expected in [
+        "legacy-wide-integer",
+        "legacy-unpaired-surrogate",
+        "legacy-lossless-references",
+    ] {
+        assert!(names.contains(expected), "missing oracle case {expected}");
+    }
     eprintln!(
-        "{accepted} valid cases, {local_errors} recoverable material errors, {global_errors} record errors, {} native JSON limits",
-        limits.len()
+        "{accepted} valid cases, {local_errors} recoverable material errors, {global_errors} record errors"
     );
+}
+
+fn assert_parse_outcome(
+    name: &str,
+    field: &str,
+    result: &Result<Box<RawValue>, materials::MaterialsInvalid>,
+    expected: &Value,
+    exact_wire: bool,
+) {
+    match result {
+        Ok(actual) => {
+            let expected = expected["value"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {field}: expected {expected}"));
+            if exact_wire {
+                assert_bytes(name, field, actual.get(), expected);
+            } else {
+                let native = serde_json::from_str::<Value>(actual.get()).unwrap();
+                let pinned = serde_json::from_str::<Value>(expected).unwrap();
+                assert_eq!(native, pinned, "{name}: {field}");
+            }
+        }
+        Err(error) => {
+            assert_eq!(error.code(), materials::INVALID_CODE);
+            assert_eq!(
+                error.to_string(),
+                expected["error"].as_str().unwrap_or_default(),
+                "{name}: {field}"
+            );
+        }
+    }
 }
 
 fn assert_bytes(name: &str, what: &str, actual: &str, expected: &str) {

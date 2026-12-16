@@ -34,10 +34,10 @@ from tests.test_design_sources import Pages
 parse_only = sys.argv[1:] == ["--parse"]
 
 
-def parse_case(name, text, *, native_limit=None):
+def parse_case(name, text, *, exact_wire=False):
     def outcome(function):
         try:
-            return {"value": function(text)}
+            return {"value": materials.canonical_json(function(text))}
         except materials.MaterialsError as error:
             return {"error": str(error)}
 
@@ -45,12 +45,8 @@ def parse_case(name, text, *, native_limit=None):
     strict = outcome(materials.parse)
     collected = outcome(lambda text: materials.parse(text, material_errors=material_errors))
     refs = outcome(materials.refs_of)
-    if native_limit:
-        assert "value" in strict and strict == collected and refs == {"value": []}
-        print(json.dumps(dict(name=name, text=text, native_limit=native_limit)))
-        return
     print(json.dumps(dict(name=name, text=text, strict=strict, collected=collected,
-                          material_errors=material_errors, refs=refs)))
+                          material_errors=material_errors, refs=refs, exact_wire=exact_wire)))
 
 
 def framed(record):
@@ -80,6 +76,8 @@ def boundary_cases(record):
     parse_case("malformed-json", text.replace('"version":2}', '"version":2,}'))
     parse_case("depth", framed(dict(version=1, decisions=[], materials=[], stacks=[], extra=[None]))
                .replace('"extra":[null]', '"extra":' + "[" * 31 + "null" + "]" * 31))
+    parse_case("legacy-max-depth", framed(dict(version=1, decisions=[], materials=[], stacks=[], extra=[None]))
+               .replace('"extra":[null]', '"extra":' + "[" * 30 + "null" + "]" * 30), exact_wire=True)
     mutate("narrative-newline", record, ("narrative",), "notes\r\n")
     mutate("narrative-marker", record, ("narrative",), "\t<!-- OAH note -->")
     mutate("narrative-format", record, ("narrative",), "notes\U00013439")
@@ -99,9 +97,18 @@ def boundary_cases(record):
     mutate("legacy-bad-digest", legacy, ("materials", 0, "snapshot"), "sha256:missing")
     native = framed(dict(version=1, decisions=[], materials=[], stacks=[], extra="marker"))
     parse_case("legacy-wide-integer", native.replace('"marker"', "18446744073709551616"),
-               native_limit="an integer is outside the native JSON range")
-    parse_case("legacy-unpaired-surrogate", native.replace("marker", r"\ud800"),
-               native_limit="is not valid JSON")
+               exact_wire=True)
+    parse_case("legacy-unpaired-surrogate", native.replace("marker", r"\ud800"), exact_wire=True)
+    parse_case("legacy-opaque-duplicate-key", native.replace('"marker"', r'{"\ud800":0,"\uD800":1}'))
+    parse_case("legacy-opaque-overlong-integer", native.replace('"marker"', "1" * 21))
+
+    large = 18446744073709551616
+    locator = {"\ud800": [-large, large, "\udfff"]}
+    equivalent = {"\ud800": [float(-large), float(large), "\udfff"]}
+    other = {"\ud800": [-large, large + 1, "\udfff"]}
+    sources = [fixture(ident, dict(id="external", locator=value), "2")
+               for ident, value in zip(("exact", "duplicate", "neighbor"), (locator, equivalent, other))]
+    parse_case("legacy-lossless-references", framed(dict(legacy, materials=sources)), exact_wire=True)
 
 
 def emit(name, record, *, inline_offset=None):

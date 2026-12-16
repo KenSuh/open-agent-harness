@@ -1,5 +1,6 @@
 mod fields;
 mod shapes;
+mod wire;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -10,10 +11,12 @@ use crate::Coded;
 use crate::intent::python_space;
 use crate::lease_document::source_decode_reason;
 
-use super::{FENCE, MAX_BYTES, array, envelope_id};
+use super::{FENCE, MAX_BYTES, envelope_id};
 use fields::*;
+pub use wire::refs_of;
 
 pub const INVALID_CODE: &str = "OAH_MATERIALS_INVALID";
+const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MaterialsInvalid(String);
@@ -48,10 +51,9 @@ fn invalid(message: impl Into<String>) -> MaterialsInvalid {
 /// and original bytes require the separate portable evidence verifier used by
 /// Python's materials.check.
 ///
-/// The returned native JSON supports Unicode scalar strings and integers in
-/// the combined i64/u64 range. Inputs outside that range or with unpaired
-/// surrogate escapes are refused before validation.
-pub fn parse(text: &str) -> Result<Value> {
+/// The returned JSON retains its original field values, including opaque
+/// legacy data that cannot be decoded into a serde_json::Value.
+pub fn parse(text: &str) -> Result<Box<RawValue>> {
     parse_record(text, None)
 }
 
@@ -61,22 +63,27 @@ pub fn parse(text: &str) -> Result<Value> {
 pub fn parse_with_material_errors(
     text: &str,
     material_errors: &mut BTreeMap<String, String>,
-) -> Result<Value> {
+) -> Result<Box<RawValue>> {
     parse_record(text, Some(material_errors))
 }
 
 fn parse_record(
     text: &str,
     material_errors: Option<&mut BTreeMap<String, String>>,
-) -> Result<Value> {
+) -> Result<Box<RawValue>> {
     if text.len() >= MAX_BYTES {
         return Err(invalid("the materials text must be under 1 MiB"));
     }
     let text = text.replace("\r\n", "\n");
-    let record = decode(data_block(&text)?)?;
-    if version(&record["version"], 1.0) {
-        validate_legacy(&record)?;
+    let body = data_block(&text)?;
+    if let Some(reason) = source_decode_reason(body) {
+        return Err(json_error(&reason));
+    }
+    let raw: &RawValue = json_value(body)?;
+    if let Some(legacy) = wire::legacy(raw) {
+        wire::validate_legacy(raw, &legacy)?;
     } else {
+        let record = decode_value(raw, MAX_DEPTH)?;
         if !version(&record["version"], 2.0)
             || !exact(
                 &record,
@@ -98,7 +105,7 @@ fn parse_record(
         }
         validate(&record, material_errors)?;
     }
-    Ok(record)
+    Ok(raw.to_owned())
 }
 
 fn data_block(text: &str) -> Result<&str> {
@@ -117,13 +124,6 @@ fn data_block(text: &str) -> Result<&str> {
     }
 }
 
-fn decode(body: &str) -> Result<Value> {
-    if let Some(reason) = source_decode_reason(body) {
-        return Err(json_error(&reason));
-    }
-    decode_value(json_value::<&RawValue>(body)?, 32)
-}
-
 fn json_error(reason: &str) -> MaterialsInvalid {
     invalid(format!(
         "is not valid JSON ({})",
@@ -137,7 +137,7 @@ fn json_value<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Result<T> {
 
 fn decode_value(raw: &RawValue, depth: usize) -> Result<Value> {
     if depth == 0 {
-        return Err(invalid("nests deeper than 32 levels"));
+        return Err(invalid(format!("nests deeper than {MAX_DEPTH} levels")));
     }
     let text = raw.get();
     match text.as_bytes()[0] {
@@ -165,29 +165,6 @@ fn decode_value(raw: &RawValue, depth: usize) -> Result<Value> {
             .map_err(|_| json_error("an integer is outside the native JSON range")),
         _ => json_value(text),
     }
-}
-
-fn validate_legacy(record: &Value) -> Result<()> {
-    for key in ["decisions", "materials", "stacks"] {
-        if !record[key].is_array() {
-            return Err(invalid(format!(
-                "the version-1 data block has no {key} list"
-            )));
-        }
-    }
-    for material in array(&record["materials"]) {
-        if !material["source"].is_object()
-            || !is_digest(&material["snapshot"])
-            || !is_digest(&material["spec_digest"])
-        {
-            return Err(invalid(
-                "a version-1 material has no source, snapshot or spec digest",
-            ));
-        }
-        id(&material["id"], "material")?;
-        id(&material["source"]["id"], "source")?;
-    }
-    Ok(())
 }
 
 fn validate(record: &Value, mut errors: Option<&mut BTreeMap<String, String>>) -> Result<()> {
@@ -519,32 +496,4 @@ fn validate_decision_fields(
         )));
     }
     Ok(())
-}
-
-/// Return distinct external source, locator, spec digest and snapshot references.
-/// References sharing a source and snapshot retain their original order.
-pub fn refs_of(text: &str) -> Result<Vec<Value>> {
-    let record = parse(text)?;
-    let mut groups = BTreeMap::<_, Vec<Value>>::new();
-    for material in array(&record["materials"]) {
-        let source = &material["source"];
-        if source["provider"] == "authored" {
-            continue;
-        }
-        let key = (
-            source["id"].as_str().expect("validated source ID"),
-            material["snapshot"].as_str().expect("validated snapshot"),
-        );
-        let references = groups.entry(key).or_default();
-        if !references.iter().any(|item| {
-            item["spec_digest"] == material["spec_digest"]
-                && equal(&item["locator"], &source["locator"])
-        }) {
-            references.push(json!({
-                "source": key.0, "locator": source["locator"],
-                "spec_digest": material["spec_digest"], "snapshot": key.1,
-            }));
-        }
-    }
-    Ok(groups.into_values().flatten().collect())
 }
