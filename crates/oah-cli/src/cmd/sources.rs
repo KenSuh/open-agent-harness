@@ -1,5 +1,6 @@
 mod materials;
 mod mutation;
+mod proposals;
 mod schedule;
 
 use std::ffi::OsString;
@@ -74,6 +75,7 @@ pub fn command() -> clap::Command {
         .subcommand(clap::Command::new("diff"))
         .subcommand(clap::Command::new("dismiss"))
         .subcommand(materials::command())
+        .subcommand(clap::Command::new("proposals"))
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
@@ -88,6 +90,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 Some("diff") => Some(help_diff()),
                 Some("dismiss") => Some(mutation::help_dismiss()),
                 Some("materials") => Some(materials::help(None)),
+                Some("proposals") => Some(proposals::help()),
                 Some("schedule") => Some(schedule::help()),
                 _ => None,
             };
@@ -134,8 +137,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "diff" => Some(diff(&args[index + 1..], unknown)),
             "dismiss" => Some(mutation::dismiss(&args[index + 1..], unknown)),
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
+            "proposals" => proposals::dispatch(&args[index + 1..], unknown),
             "schedule" => schedule::dispatch(&args[index + 1..], unknown),
-            "check" | "proposals" => None,
+            "check" => None,
             _ => Some(usage(
                 SOURCES,
                 " sources",
@@ -354,7 +358,9 @@ fn diff<'a>(args: &'a [std::borrow::Cow<'_, str>], mut unknown: Vec<&'a str>) ->
                     .into_iter()
                     .find(|(option, _)| option.starts_with(name))
             {
-                *slot = inline.or_else(|| args.next_if(|word| *word != "--" && !diff_option(word)));
+                *slot = inline.or_else(|| {
+                    args.next_if(|word| *word != "--" && !token_is_option(word, &DIFF_FLAGS))
+                });
                 if slot.is_none() {
                     return diff_usage(&format!("argument {option}: expected one argument"));
                 }
@@ -368,7 +374,7 @@ fn diff<'a>(args: &'a [std::borrow::Cow<'_, str>], mut unknown: Vec<&'a str>) ->
                 continue;
             }
         }
-        if id.is_none() && (separated || !diff_option(word)) {
+        if id.is_none() && (separated || !token_is_option(word, &DIFF_FLAGS)) {
             id = Some(word);
         } else {
             unknown.push(word);
@@ -407,13 +413,13 @@ fn diff<'a>(args: &'a [std::borrow::Cow<'_, str>], mut unknown: Vec<&'a str>) ->
     })
 }
 
-fn diff_option(word: &str) -> bool {
+fn token_is_option(word: &str, flags: &[&str]) -> bool {
     static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-\.?\d").unwrap());
     let name = word.split_once('=').map_or(word, |(name, _)| name);
     word.starts_with('-')
         && word.len() > 1
         && (word.starts_with("-h")
-            || (name.starts_with("--") && DIFF_FLAGS.iter().any(|option| option.starts_with(name)))
+            || (name.starts_with("--") && flags.iter().any(|option| option.starts_with(name)))
             || (!word.contains(' ') && !NEGATIVE.is_match(word).unwrap_or(false)))
 }
 

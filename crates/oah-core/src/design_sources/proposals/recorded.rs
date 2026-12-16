@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use serde_json::{Map, Number, Value, json, value::RawValue};
 
+use crate::Coded;
 use crate::config::{SourceConfig, SourceTable, SourceValue};
 use crate::design_coverage::{judgement_identity_settings, validated_materials};
-use crate::design_records::RevisionInfo;
+use crate::design_records::{AuthorityError, DesignReadError, RevisionInfo};
 use crate::lease_document::{DesignContext, read_design_context};
 use crate::paths::Env;
 use crate::project_tools::jev_project::rerank_settings;
@@ -71,6 +73,45 @@ pub(super) type Applied = Result<Advice, String>;
 pub(super) type Fields = Vec<(Value, String)>;
 
 impl SourceReader {
+    pub fn list_recorded_proposals(
+        &self,
+        env: &Env,
+        design: Option<&str>,
+    ) -> Result<ProposalReport, ReadError> {
+        crate::wiki::design_read_dir(&self.root)
+            .map_err(|error| ReadError::environment(error.to_string()))?;
+        let command_config = assessment_config_at(env.cwd())?;
+        let mut filter = None;
+        if let Some(design) = design.filter(|value| !value.is_empty()) {
+            let (project, name) = design
+                .split_once('/')
+                .filter(|(project, name)| !project.is_empty() && !name.is_empty())
+                .ok_or_else(|| {
+                    ReadError::refuse("OAH_SOURCES_USAGE: --design is PROJECT/DESIGN")
+                })?;
+            let uid = read_design_context(
+                env,
+                &self.root,
+                &env.cwd().join(self.state.state_dir()),
+                project,
+                name,
+                |view| view.resolved.record.pointer.uid.clone(),
+            )
+            .map_err(|error| {
+                let code = match error {
+                    DesignReadError::Authority(AuthorityError::RefUnavailable { .. }) => "ref-unavailable",
+                    _ => error.code(),
+                };
+                ReadError::environment(format!(
+                    "OAH_SOURCES_DESIGN_UNAVAILABLE: {code}; design authority is unknown. Retry the read before using design-dependent results."
+                ))
+            })?;
+            filter = Some((uid, name));
+        }
+        let report = self.proposals(filter.as_ref().map(|(uid, name)| (uid.as_str(), *name)))?;
+        self.replay_assessments(env, report, Some(&command_config))
+    }
+
     /// Replay saved advisory assessments against the current design and source state.
     ///
     /// Pass the same environment used to open this reader. The report's findings and
@@ -79,12 +120,22 @@ impl SourceReader {
     pub fn recorded_assessments(
         &self,
         env: &Env,
+        report: ProposalReport,
+    ) -> Result<ProposalReport, ReadError> {
+        self.replay_assessments(env, report, None)
+    }
+
+    fn replay_assessments(
+        &self,
+        env: &Env,
         mut report: ProposalReport,
+        config: Option<&SourceTable>,
     ) -> Result<ProposalReport, ReadError> {
         let pointers = self.assessment_index()?;
         let policy = self.assessment_policy();
         for proposal in &mut report.proposals {
-            proposal.assessment = self.recorded_assessment(env, proposal, &pointers, &policy)?;
+            proposal.assessment =
+                self.recorded_assessment(env, proposal, &pointers, &policy, config)?;
         }
         Ok(report)
     }
@@ -119,6 +170,7 @@ impl SourceReader {
         proposal: &Proposal,
         pointers: &Map<String, Value>,
         policy: &str,
+        config: Option<&SourceTable>,
     ) -> Result<Value, ReadError> {
         if proposal.status != "open" {
             return Ok(unassessed("dismissed"));
@@ -164,7 +216,7 @@ impl SourceReader {
                 if judgement.get("status").is_none() {
                     return Err(StateError::bad(INDEX, "assessment judgement has no status").into());
                 }
-                let applied = self.apply_assessment(judgement, &basis, &request, policy)?;
+                let applied = self.apply_assessment(judgement, &basis, &request, policy, config)?;
                 Ok(assessment_view(judgement, &applied, address))
             })?
             .unwrap_or_else(|| unavailable(address)))
@@ -405,9 +457,7 @@ impl SourceReader {
     }
 
     pub(super) fn assessment_config(&self) -> Result<SourceTable, ReadError> {
-        let config = SourceConfig::load(&self.root)
-            .map_err(|error| ReadError::environment(error.to_string()))?;
-        rerank_settings(&config).map_err(|error| ReadError::environment(error.to_string()))
+        assessment_config_at(&self.root)
     }
 
     pub(super) fn apply_assessment(
@@ -416,6 +466,7 @@ impl SourceReader {
         basis: &Value,
         fields: &[(Value, String)],
         policy: &str,
+        config: Option<&SourceTable>,
     ) -> Result<Applied, ReadError> {
         let decline = |reason: &str| Ok(Err(reason.into()));
         let status = record["status"].as_str().unwrap_or_default();
@@ -447,8 +498,15 @@ impl SourceReader {
         ) {
             return decline("admission");
         }
-        let config = self.assessment_config()?;
-        if !assessment_enabled(&config) {
+        let loaded;
+        let config = match config {
+            Some(config) => config,
+            None => {
+                loaded = self.assessment_config()?;
+                &loaded
+            }
+        };
+        if !assessment_enabled(config) {
             return decline("disabled");
         }
         if saved["constructor"] != CONSTRUCTOR {
@@ -457,11 +515,11 @@ impl SourceReader {
         if saved["policy"] != policy {
             return decline("policy-changed");
         }
-        let (provider, model) = provider_model(&config);
+        let (provider, model) = provider_model(config);
         if saved["provider"] != json!(provider) || saved["requested_model"] != json!(model) {
             return decline("provider-changed");
         }
-        let settings = assessment_settings(&config)?;
+        let settings = assessment_settings(config)?;
         let thresholds = thresholds(&settings);
         if !equal(&saved["thresholds"], &json!(thresholds)) {
             return decline("thresholds-changed");
@@ -878,6 +936,12 @@ pub(super) fn assessment_view(record: &Value, applied: &Applied, address: &str) 
         Err(reason) => (format!("no({reason})"), Vec::new(), None),
     };
     json!({"jev": record["status"], "applied": status, "labels": labels, "urgency": urgency, "record": address})
+}
+
+fn assessment_config_at(root: &Path) -> Result<SourceTable, ReadError> {
+    let config =
+        SourceConfig::load(root).map_err(|error| ReadError::environment(error.to_string()))?;
+    rerank_settings(&config).map_err(|error| ReadError::environment(error.to_string()))
 }
 
 fn unavailable(address: &str) -> Value {
