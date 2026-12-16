@@ -2,6 +2,7 @@
 mod public;
 mod public_find;
 mod public_install;
+mod public_plan;
 mod public_review;
 mod public_schedule;
 mod public_select;

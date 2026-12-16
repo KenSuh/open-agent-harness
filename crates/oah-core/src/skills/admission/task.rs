@@ -34,6 +34,17 @@ pub struct AdmittedDispatch {
 }
 
 pub fn admit_dispatch(request: &DispatchRequest<'_>) -> Result<AdmittedDispatch, SelectionError> {
+    admit_with_budget(request, "OAH_CAPABILITIES_USAGE", |items| {
+        body::check_budget(items, request.engine)
+    })
+    .map(|(admitted, ())| admitted)
+}
+
+pub(in crate::skills) fn admit_with_budget<T>(
+    request: &DispatchRequest<'_>,
+    usage_code: &str,
+    check_budget: impl FnOnce(&[AdmittedSkill]) -> Result<T, SelectionError>,
+) -> Result<(AdmittedDispatch, T), SelectionError> {
     let DispatchRequest {
         env,
         project,
@@ -51,7 +62,7 @@ pub fn admit_dispatch(request: &DispatchRequest<'_>) -> Result<AdmittedDispatch,
     };
     let root = &project.root;
     with_lease_status_entries(state, || now, |document, entries| {
-        let no_lease = || SelectionError::refused(format!("OAH_CAPABILITIES_USAGE: task {task} has no active lease; start it before planning"));
+        let no_lease = || SelectionError::refused(format!("{usage_code}: task {task} has no active lease; start it before planning"));
         let holder = entries.iter().find(|entry| entry.record.task.as_ref() == task.as_bytes() && !entry.stale && entry.core_field("intent").is_some_and(|intent| intent != "null")).ok_or_else(no_lease)?;
         let binding = holder.intent_binding()
             .map_err(|()| SelectionError::environment("OAH_STATE_UNSUPPORTED: invalid lease intent binding"))?
@@ -107,7 +118,7 @@ pub fn admit_dispatch(request: &DispatchRequest<'_>) -> Result<AdmittedDispatch,
             Some(design) => admission.coverage(design.coverage(), &needs, stage)?,
             None => admission.selected(&basis, &needs, state)?,
         };
-        body::check_budget(&items.delivered, engine)?;
+        let budget = check_budget(&items.delivered)?;
         let bound_packet = bound?;
         let worktree = holder.worktree();
         let worktree = std::str::from_utf8(&worktree).map(Path::new)
@@ -148,11 +159,11 @@ pub fn admit_dispatch(request: &DispatchRequest<'_>) -> Result<AdmittedDispatch,
                 task_needs::verify(need.as_value(), &verification, &policy)?;
             }
         }
-        Ok(AdmittedDispatch {
+        Ok((AdmittedDispatch {
             task: json!({"task": task, "lease": {"id": id, "generation": generation}, "intent": intent}),
             design: design.coverage.ok().flatten().map(|(reference, _)| reference),
             items: items.delivered, skipped: items.skipped,
-        })
+        }, budget))
     }).map_err(SelectionError::environment)?
 }
 
