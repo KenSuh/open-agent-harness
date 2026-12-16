@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
@@ -90,7 +91,11 @@ def replay(folder: Path, source_repo: Path, native: Path, timeout_native: Path) 
     native_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(home / f"missing-python{EXE}"))
     reference = [sys.executable, "-B", "-m", "oah"]
     assert checked([*reference, "--version"], outside, ref_env).strip() == b"oah 1.7.14"
-    assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
+    with (source_repo / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    expected_version = f"oah {version}".encode("ascii")
+    actual_version = checked([native, "--version"], outside, env).strip()
+    assert actual_version == expected_version, ("native --version", expected_version, actual_version)
     fallback = run([native, "oah-unknown-oracle-command"], outside, native_env)
     assert fallback[0] == 69 and fallback[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"), fallback
 

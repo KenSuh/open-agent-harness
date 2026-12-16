@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
 
 RELEASE = "a02ace8a61a86562eced2d32a093739584f47150"
@@ -67,7 +68,11 @@ def replay(work: Path, native: Path):
     reference_env = dict(env, PYTHONPATH=str(source / "src"))
     native_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(home / "missing-python.exe"))
     assert checked([*reference, "--version"], outside, reference_env).strip() == b"oah 1.7.14"
-    assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
+    with (checkout / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    expected_version = f"oah {version}".encode("ascii")
+    actual_version = checked([native, "--version"], outside, env).strip()
+    assert actual_version == expected_version, ("native --version", expected_version, actual_version)
     comparisons = 0
 
     def observe(label, prefix, args, cwd, expected_status, *, disposable=False, path=None):

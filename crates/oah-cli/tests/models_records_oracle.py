@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 
 
 RELEASE = "a02ace8a61a86562eced2d32a093739584f47150"
@@ -32,6 +33,15 @@ def checked(argv, cwd=None, env=None):
     code, stdout, stderr = capture(argv, cwd, env)
     assert code == 0, (argv, code, stdout, stderr)
     return stdout
+
+
+def assert_native_version(native, cwd, env):
+    checkout = Path(__file__).resolve().parents[3]
+    with (checkout / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    expected = f"oah {version}".encode("ascii")
+    actual = checked([native, "--version"], cwd, env).strip()
+    assert actual == expected, ("native --version", expected, actual)
 
 
 def link(path, target, *, directory):
@@ -129,6 +139,7 @@ def fixtures(root, source, native):
     native_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(root / "unusable-python"))
     oracle = [sys.executable, "-S", "-B", "-m", "oah"]
     assert checked([*oracle, "--version"], outside, ref_env).strip() == b"oah 1.7.14"
+    assert_native_version(native, outside, env)
     checked([git, "init", "-q", str(repo)], outside, env)
     artifacts = []
 
@@ -246,7 +257,6 @@ def fixtures(root, source, native):
     expected = hashlib.sha256(odd_pair["effort"].encode("utf-8", "surrogatepass")).hexdigest()
     assert last["model_choice"]["requested"]["effort"] == f"sha256:{expected}", last
 
-    assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
     assert checked([native, "models", "report"], repo, env).startswith(b"oah models report")
     assert json.loads(checked([native, "models", "export"], repo, env))["run_id"].endswith("00000001")
     return artifacts

@@ -66,7 +66,7 @@ def fixtures(root, source, native):
     ref_env = dict(env, PYTHONPATH=str(source / "src"))
     native_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(root / "unusable-python"))
     assert checked([*reference, "--version"], outside, ref_env).strip() == b"oah 1.7.14"
-    assert checked([native, "--version"], outside, env).strip() == b"oah 1.7.14"
+    ORACLE.assert_native_version(native, outside, env)
     checked([git, "init", "-q", str(repo)], outside, env)
     state = repo / ".git/oah"
     config = repo / ".oah/config.toml"
