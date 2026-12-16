@@ -608,7 +608,8 @@ fn matches_pinned_release_review_summary() {
     let mut exact = 0;
     let mut stricter = 0;
     let mut diagnostic = 0;
-    for ((&name, f), pair) in CASES.iter().zip(&fixtures).zip(released.chunks_exact(2)) {
+    let (pairs, _) = released.as_chunks::<2>();
+    for ((&name, f), pair) in CASES.iter().zip(&fixtures).zip(pairs) {
         let (output, native_text) = check(name, f);
         let native: Value = serde_json::from_str(&output.1).unwrap();
         let baseline: Value =
