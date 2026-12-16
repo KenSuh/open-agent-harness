@@ -341,7 +341,7 @@ fn missing_part(info: &RevisionInfo, part: &str, texts: &Texts) -> DesignReadErr
 }
 
 impl DesignContext<'_, '_> {
-    pub(crate) fn recovery_pending(&self) -> bool {
+    pub fn recovery_pending(&self) -> bool {
         self.recovery.pending
     }
 
