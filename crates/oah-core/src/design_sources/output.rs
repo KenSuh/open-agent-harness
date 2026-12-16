@@ -210,28 +210,27 @@ fn publish(root: &Path, parents: &[&str], name: &str, data: &[u8]) -> Result<Pat
     }
 
     #[cfg(target_os = "linux")]
-    let staged = fs::openat(
-        &parent,
-        ".",
-        OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o644),
-    )
-    .map(File::from);
+    let mut staged = File::from(
+        fs::openat(
+            &parent,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o644),
+        )
+        .map_err(unverifiable)?,
+    );
     #[cfg(target_os = "macos")]
-    let staged = tempfile::tempfile_in("/private/tmp");
-    let mut staged = staged.map_err(unverifiable)?;
+    let mut staged = {
+        contained_directory_path(&parent, &anchor)?;
+        anonymous_macos_file(&parent)?
+    };
     fs::fchmod(&staged, Mode::from_raw_mode(0o644)).map_err(unverifiable)?;
     staged
         .write_all(data)
         .and_then(|()| staged.sync_all())
         .map_err(unverifiable)?;
 
-    let destination = directory_path(&parent)?;
-    if !destination.starts_with(directory_path(&anchor)?) {
-        return Err(unverifiable(
-            "the pinned parent moved outside the repository",
-        ));
-    }
+    contained_directory_path(&parent, &anchor)?;
     #[cfg(target_os = "macos")]
     let result = fs::fclonefileat(&staged, &parent, name, fs::CloneFlags::empty());
     #[cfg(target_os = "linux")]
@@ -257,25 +256,108 @@ fn publish(root: &Path, parents: &[&str], name: &str, data: &[u8]) -> Result<Pat
         }
     })?;
     parent.sync_all().map_err(unverifiable)?;
-    Ok(destination.join(name))
+    Ok(contained_directory_path(&parent, &anchor)?.join(name))
 }
 
 #[cfg(target_os = "macos")]
+fn anonymous_macos_file(parent: &std::fs::File) -> Result<std::fs::File, BuildError> {
+    use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
+
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(unverifiable)?;
+    let name = format!(".oah-materials.{:032x}.tmp", u128::from_ne_bytes(nonce));
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = std::fs::File::from(
+        fs::openat(parent, &name, flags, Mode::RUSR | Mode::WUSR).map_err(unverifiable)?,
+    );
+    let opened = fs::fstat(&file).map_err(unverifiable)?;
+    let entry = fs::statat(parent, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(unverifiable)?;
+    if (entry.st_dev, entry.st_ino) != (opened.st_dev, opened.st_ino) {
+        return Err(unverifiable("the staging file changed during creation"));
+    }
+    fs::unlinkat(parent, &name, AtFlags::empty()).map_err(unverifiable)?;
+    let staged = fs::fstat(&file).map_err(unverifiable)?;
+    if staged.st_nlink != 0
+        || FileType::from_raw_mode(staged.st_mode) != FileType::RegularFile
+        || staged.st_dev != fs::fstat(parent).map_err(unverifiable)?.st_dev
+    {
+        return Err(unverifiable(
+            "the staging file is not anonymous on the destination volume",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn contained_directory_path(
+    parent: &std::fs::File,
+    anchor: &std::fs::File,
+) -> Result<PathBuf, BuildError> {
+    let anchor_path = directory_path(anchor)?;
+    let parent_path = directory_path(parent)?;
+    let relative = parent_path
+        .strip_prefix(&anchor_path)
+        .map_err(|_| unverifiable("the pinned parent moved outside the repository"))?;
+    let relative = if relative.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        relative
+    };
+    verify_directory_entry(anchor, relative, parent)?;
+    Ok(parent_path)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn directory_path(file: &std::fs::File) -> Result<PathBuf, BuildError> {
+    let path = resolved_directory_path(file).map_err(unverifiable)?;
+    verify_directory_entry(rustix::fs::CWD, &path, file)?;
+    Ok(path)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn verify_directory_entry(
+    dir: impl std::os::fd::AsFd,
+    path: &Path,
+    file: &std::fs::File,
+) -> Result<(), BuildError> {
+    use rustix::fs::{self, AtFlags};
+
+    let named = fs::statat(dir, path, AtFlags::SYMLINK_NOFOLLOW).map_err(unverifiable)?;
+    let held = fs::fstat(file).map_err(unverifiable)?;
+    if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
+        return Err(unverifiable(
+            "the resolved directory no longer names the pinned directory",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn resolved_directory_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    let path = rustix::fs::getpath(file).map_err(unverifiable)?;
+    let path = rustix::fs::getpath(file)?;
     Ok(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).to_owned())
 }
 
 #[cfg(target_os = "linux")]
-fn directory_path(file: &std::fs::File) -> Result<PathBuf, BuildError> {
+fn resolved_directory_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
-    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(unverifiable)
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(windows)]
 fn publish(root: &Path, parents: &[&str], name: &str, data: &[u8]) -> Result<PathBuf, BuildError> {
     use crate::fsx::skill_publish::{BoundFolder, PublishError};
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+    let missing = |stage| {
+        invalid(
+            "missing-parent",
+            format!(
+                "an output parent does not exist (stage={stage}, winerror={ERROR_FILE_NOT_FOUND})"
+            ),
+        )
+    };
 
     let (Some(ancestor), Some(leaf)) = (
         root.parent(),
@@ -290,9 +372,15 @@ fn publish(root: &Path, parents: &[&str], name: &str, data: &[u8]) -> Result<Pat
         _ => unverifiable(error),
     };
     let mut parent = BoundFolder::open(ancestor, leaf).map_err(path_error)?;
+    if !parent.pinned_existing_folder() {
+        return Err(missing("root-open"));
+    }
     let mut destination = root.to_owned();
     for part in parents {
         parent = parent.subfolder(part).map_err(path_error)?;
+        if !parent.pinned_existing_folder() {
+            return Err(missing("parent-open"));
+        }
         destination.push(part);
     }
     parent
@@ -323,4 +411,67 @@ fn unverifiable(detail: impl std::fmt::Display) -> BuildError {
         UNVERIFIABLE,
         format!("cannot publish --out safely: {detail}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn pinned_output_paths_reject_rebound_names_and_outside_parents() {
+        use super::{contained_directory_path, verify_directory_entry};
+        use std::fs::{self, File};
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root_path = temp.path().canonicalize().unwrap().join("root");
+        let parent_path = root_path.join("out");
+        fs::create_dir_all(&parent_path).unwrap();
+        let anchor = File::open(&root_path).unwrap();
+        let parent = File::open(&parent_path).unwrap();
+        assert_eq!(
+            contained_directory_path(&parent, &anchor).unwrap(),
+            parent_path
+        );
+        assert_eq!(
+            contained_directory_path(&anchor, &anchor).unwrap(),
+            root_path
+        );
+
+        let moved = root_path.with_file_name("moved-out");
+        fs::rename(&parent_path, &moved).unwrap();
+        fs::create_dir(&parent_path).unwrap();
+        assert!(verify_directory_entry(&anchor, Path::new("out"), &parent).is_err());
+        fs::remove_dir(&parent_path).unwrap();
+        symlink(&moved, &parent_path).unwrap();
+        assert!(verify_directory_entry(rustix::fs::CWD, &parent_path, &parent).is_err());
+        assert!(contained_directory_path(&parent, &anchor).is_err());
+
+        let moved_root = root_path.with_file_name("moved-root");
+        fs::rename(&root_path, &moved_root).unwrap();
+        fs::create_dir(&root_path).unwrap();
+        assert!(verify_directory_entry(rustix::fs::CWD, &root_path, &anchor).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_nested_output_parents_report_the_released_windows_error() {
+        use super::write_new;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let out = root.join("out");
+        fs::create_dir(&out).unwrap();
+        for name in ["absent/nested/notes.md", "out/absent/nested/notes.md"] {
+            let error = write_new(&root, name, b"notes").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "OAH_MATERIALS_OUTPUT_PATH_INVALID: an output parent does not exist \
+                 (stage=parent-open, winerror=2) (missing-parent)"
+            );
+        }
+        assert!(!root.join("absent").exists());
+        assert_eq!(fs::read_dir(out).unwrap().count(), 0);
+    }
 }

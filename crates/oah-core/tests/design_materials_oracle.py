@@ -852,8 +852,20 @@ def cli_fixtures(case, binary):
     assert [path.name for path in target.parent.iterdir()] == ["materials.md"]
     assert not Path(env.pop("TMPDIR")).exists()
     compare(out_args, data, status=1, error=b"OAH_MATERIALS_OUTPUT_EXISTS:")
-    for unsafe in ("../elsewhere.md", str(case.repo.parent / "elsewhere.md"), "missing/output.md"):
+    assert [path.name for path in target.parent.iterdir()] == ["materials.md"]
+    assert target.read_bytes() == markdown
+    for unsafe in ("../elsewhere.md", str(case.repo.parent / "elsewhere.md")):
         compare(render + ["--out", unsafe], data, status=1, error=b"OAH_MATERIALS_OUTPUT_PATH_INVALID:")
+    for missing in ("missing/output.md", "out/missing/nested/output.md"):
+        argv = render + ["--out", missing]
+        if sys.platform == "win32":
+            expected = b"OAH_MATERIALS_OUTPUT_PATH_INVALID: an output parent does not exist " \
+                       b"(stage=parent-open, winerror=2) (missing-parent)\n"
+            reference = command(argv, data)
+            actual = command(argv, data, native=True)
+            assert actual == reference == (1, b"", expected), (argv, reference, actual)
+        else:
+            compare(argv, data, status=1, error=b"OAH_MATERIALS_OUTPUT_PATH_INVALID:")
     assert target.read_bytes() == markdown and not (case.repo.parent / "elsewhere.md").exists()
 
     saved = case.sources.snapshot(case.sources.head(case.spec).verified.snapshot)
