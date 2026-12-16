@@ -1,10 +1,10 @@
 use std::ffi::OsString;
 use std::io;
 use std::process::ExitCode;
-use std::sync::LazyLock;
 
-use fancy_regex::Regex;
 use oah_core::{intent::python_repr, lease_document::read_task_design, paths::Env};
+
+use super::option_like;
 
 const USAGE: &str = "usage: oah design task [-h] [--json] [--check] [--run RUN]
                        [--evidence-plan EVIDENCE_PLAN] [--blob BLOB]
@@ -90,15 +90,6 @@ const OPTIONS: &[&str] = &[
     "--restore-gate-history",
     "--expect-current",
 ];
-
-fn option_like(value: &str) -> bool {
-    static NEGATIVE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^-(?:\d+|\d*\.\d+)$").expect("negative number"));
-    value.starts_with('-')
-        && value.len() > 1
-        && !value.contains(' ')
-        && !NEGATIVE.is_match(value).expect("negative number match")
-}
 
 pub(super) fn parse(options: &[OsString], direct_help: bool) -> Route {
     if direct_help && options.is_empty() {

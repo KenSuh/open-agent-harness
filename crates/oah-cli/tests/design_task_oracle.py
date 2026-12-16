@@ -18,7 +18,7 @@ from .lease_start_readout import canonical, framed, materials
 PYTHON = [sys.executable, "-S", "-B"]
 
 
-def replay(fixtures, source, native):
+def replay(fixtures, source, native, *, arguments_only=False):
     repo, state, home = (fixtures / folder for folder in ("repo", "state", "home"))
     for directory in (repo, state, home):
         directory.mkdir(parents=True)
@@ -61,12 +61,18 @@ def replay(fixtures, source, native):
     task("flag-value", "--json=false", code=2, contains="ignored explicit argument 'false'")
     task("missing-number", "--length", code=2, contains="expected one argument")
     task("invalid-number", "--offset=oops", code=2, contains="invalid int value: 'oops'")
+    observe("negative-prefix-task", "-1x", code=1, contains="OAH_TASK_INVALID")
+    task("negative-prefix-evidence-plan", "--evidence-plan", "-1x", code=1, contains="OAH_LEASE_NOT_FOUND")
+    task("negative-prefix-offset", "--offset", "-1e5", code=2, contains="invalid int value: '-1e5'")
+    task("negative-prefix-length", "--length", "-.5x", code=2, contains="invalid int value: '-.5x'")
     task("invalid-choice", "--settle", "ok", code=2, contains="invalid choice: 'ok'")
     observe("invalid-outside-repo", "not/a/task", cwd=home, code=69, contains="OAH_NOT_A_REPO")
     observe("invalid-task", "not/a/task", code=1, contains="OAH_TASK_INVALID")
     observe("end-of-options", "--", "--gate-history", code=1, contains="OAH_TASK_INVALID")
     task("end-of-options-after-option", "--json", "--", code=2, contains="unrecognized arguments: --")
     task("never-leased", "--check", code=1, contains="OAH_LEASE_NOT_FOUND")
+    if arguments_only:
+        return cases
 
     data = json.loads(checked([*PYTHON, "-c", SEED, TASK, PACKET, packet(), "1", "1"], cwd=repo, env=reference))
     packet_path = repo / PACKET
@@ -234,6 +240,7 @@ print(new.digest)
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--arguments-only", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
@@ -246,7 +253,7 @@ def main():
         source = root / "source"
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(source, filter="data")
-        cases = replay(root / "fixtures", source, args.native.resolve())
+        cases = replay(root / "fixtures", source, args.native.resolve(), arguments_only=args.arguments_only)
     if args.output:
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, platform=sys.platform, cases=cases)
         args.output.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

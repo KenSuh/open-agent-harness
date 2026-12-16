@@ -360,9 +360,16 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn reconcile_arguments(args: &[OsString]) -> Result<Vec<OsString>, ExitCode> {
+fn option_like(value: &str) -> bool {
     static NEGATIVE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^-\.?\d").expect("negative number prefix"));
+    value.starts_with('-')
+        && value.len() > 1
+        && !value.contains(' ')
+        && !NEGATIVE.is_match(value).expect("negative number prefix")
+}
+
+fn reconcile_arguments(args: &[OsString]) -> Result<Vec<OsString>, ExitCode> {
     let mut positional = vec![OsString::from("reconcile"), OsString::from("--")];
     let mut unknown = Vec::new();
     let mut terminated = false;
@@ -398,13 +405,7 @@ fn reconcile_arguments(args: &[OsString]) -> Result<Vec<OsString>, ExitCode> {
                 }
                 return Ok(vec!["reconcile".into(), "--help".into()]);
             }
-            if arg.starts_with('-')
-                && arg.len() > 1
-                && !arg.contains(' ')
-                && !NEGATIVE
-                    .is_match(arg.as_ref())
-                    .expect("negative number prefix")
-            {
+            if option_like(&arg) {
                 unknown.push(arg);
                 continue;
             }
