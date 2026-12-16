@@ -402,6 +402,35 @@ pub(super) fn stage(dir: &Dir, name: &str, private: bool) -> Result<File> {
     Ok(file)
 }
 
+pub(super) fn stage_init(dir: &Dir, name: &str, old: Option<&File>) -> Result<File> {
+    use crate::fsx::atomic::Access;
+    use crate::fsx::validation::create_private_stage;
+
+    let path = dir.path().join(name);
+    let Some(old) = old else {
+        return Ok(create_private_stage(&path)?);
+    };
+    let protection = Access::read(old)?;
+    let inherited = stage(dir, name, true)?;
+    // Reapplying the DACL of an ordinarily inherited file to a private stage can change its
+    // descriptor. Keep the inherited descriptor when it already matches, before writing any data.
+    if Access::read(&inherited).is_ok_and(|access| access == protection) {
+        return Ok(inherited);
+    }
+    remove_file(dir, name, &inherited)?;
+    drop(inherited);
+
+    let private = create_private_stage(&path)?;
+    if Access::read(&private).is_ok_and(|access| access == protection) {
+        return Ok(private);
+    }
+    if let Err(err) = copy_permissions(old, &private).and_then(|()| protection.prepare(&private)) {
+        let _ = remove_file(dir, name, &private);
+        return Err(err.into());
+    }
+    Ok(private)
+}
+
 pub(super) fn copy_permissions(from: &File, to: &File) -> io::Result<()> {
     let (mut dacl, mut descriptor) = (null_mut(), null_mut());
     // SAFETY: Both files stay open. The ACL points into the allocated descriptor, which stays live through SetSecurityInfo.

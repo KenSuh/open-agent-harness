@@ -110,7 +110,8 @@ class InitFixture(unittest.TestCase):
         return result
 
     def run_cli(self, cmd, args, cwd, env):
-        result = subprocess.run([*cmd, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        # CPython treats Windows NUL as a terminal. An empty pipe gives both CLIs noninteractive EOF.
+        result = subprocess.run([*cmd, *args], cwd=cwd, env=env, input=b"",
                                 capture_output=True, timeout=45)
         return result.returncode, result.stdout, result.stderr
 

@@ -849,12 +849,17 @@ pub(super) fn write_init_file(
         private: true,
         init: true,
     };
-    commit_file(dir, name, write, |_| {
-        if let Some((access, held)) = access.zip(held)
-            && access != crate::fsx::atomic::Access::read(&held)?
+    commit_file(dir, name, write, |staged| {
+        let Some((access, held)) = access.zip(held) else {
+            return Ok(());
+        };
+        if access != crate::fsx::atomic::Access::read(&held)?
+            || access != crate::fsx::atomic::Access::read(staged)?
         {
             return Err(PublishError::Changed);
         }
+        #[cfg(windows)]
+        os::plain_payload(&held)?;
         Ok(())
     })
     .map(drop)
@@ -948,11 +953,9 @@ fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<
         #[cfg(target_os = "macos")]
         let opened = os::stage(dir, &staged, private);
         #[cfg(windows)]
-        let opened = if matches!(access, StageAccess::Init(_)) {
-            crate::fsx::validation::create_private_stage(&dir.path().join(&staged))
-                .map_err(PublishError::from)
-        } else {
-            os::stage(dir, &staged, private)
+        let opened = match access {
+            StageAccess::Init(old) => os::stage_init(dir, &staged, old),
+            _ => os::stage(dir, &staged, private),
         };
         let mut file = match opened {
             Ok(file) => file,
@@ -960,12 +963,9 @@ fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<
             Err(err) => return Err(err),
         };
         let permissions = match access {
-            StageAccess::Init(Some(old)) => (|| {
-                let protection = crate::fsx::atomic::Access::read(old)?;
-                #[cfg(windows)]
-                os::copy_permissions(old, &file)?;
-                protection.prepare(&file)
-            })(),
+            #[cfg(target_os = "macos")]
+            StageAccess::Init(Some(old)) => crate::fsx::atomic::Access::read(old)
+                .and_then(|protection| protection.prepare(&file)),
             StageAccess::Private(Some(old)) => os::copy_permissions(old, &file),
             #[cfg(target_os = "macos")]
             StageAccess::Init(None) => {
@@ -979,7 +979,7 @@ fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
             }
             #[cfg(windows)]
-            StageAccess::Init(None) | StageAccess::Private(None) => Ok(()),
+            StageAccess::Init(_) | StageAccess::Private(None) => Ok(()),
             StageAccess::Ordinary => Ok(()),
         };
         let written = permissions
@@ -1057,6 +1057,85 @@ mod bound_tests {
         let error = replace_if_bytes(&dir, NAME, b"reviewed", b"updated").unwrap_err();
         assert!(matches!(error, PublishError::Changed));
         assert_eq!(fs::read(location.join(NAME)).unwrap(), b"a concurrent edit");
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_replaces_an_ordinary_file_with_the_same_access() {
+        use crate::fsx::atomic::Access;
+
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let dir = Dir::open(&location).unwrap();
+        let directory_id = dir.id().clone();
+        let before = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        let access = Access::read(&before.file).unwrap();
+        let identity = os::identity(&before.file).unwrap();
+        drop(before);
+
+        assert!(matches!(
+            write_init_file(&dir, NAME, Some(b"stale"), b"updated"),
+            Err(PublishError::Changed)
+        ));
+        let unchanged = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        assert_eq!(unchanged.bytes(), b"old");
+        assert_eq!(os::identity(&unchanged.file).unwrap(), identity);
+        drop(unchanged);
+
+        write_init_file(&dir, NAME, Some(b"old"), b"updated").unwrap();
+
+        let after = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        assert_eq!(after.bytes(), b"updated");
+        assert!(Access::read(&after.file).unwrap() == access);
+        assert_ne!(os::identity(&after.file).unwrap().index, identity.index);
+        assert_eq!(Dir::open(&location).unwrap().id(), &directory_id);
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_refuses_to_replace_a_file_with_a_different_integrity_label() {
+        use crate::fsx::atomic::Access;
+        use std::process::Command;
+
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let path = location.join(NAME);
+        let status = Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/setintegritylevel", "L"])
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "icacls: {status:?}");
+        let dir = Dir::open(&location).unwrap();
+        let access = Access::read(&File::open(&path).unwrap()).unwrap();
+
+        let error = write_init_file(&dir, NAME, Some(b"old"), b"updated").unwrap_err();
+
+        assert!(
+            matches!(error, PublishError::Io(err) if err.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(Access::read(&File::open(&path).unwrap()).unwrap() == access);
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_refuses_to_discard_an_alternate_data_stream() {
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let stream = location.join(format!("{NAME}:fixture"));
+        fs::write(&stream, b"attached data").unwrap();
+        let dir = Dir::open(&location).unwrap();
+
+        assert!(matches!(
+            write_init_file(&dir, NAME, Some(b"old"), b"updated"),
+            Err(PublishError::Changed)
+        ));
+        assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
+        assert_eq!(fs::read(stream).unwrap(), b"attached data");
         assert_eq!(entries(&location), [NAME]);
     }
 
