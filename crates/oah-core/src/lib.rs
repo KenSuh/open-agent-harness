@@ -52,6 +52,7 @@ pub mod intent;
 pub mod land;
 pub mod lease_document;
 pub mod models_records;
+pub mod native_offer;
 pub mod net;
 pub mod packet_check;
 pub mod packet_design;

@@ -1,7 +1,7 @@
 use crate::stored_models::{SelectionSettings, StoredModels, TIERS, Tier};
 
 const TEMPLATE: &str = include_str!("../../../../src/oah/templates/init/agent.md");
-const FOOTER: &str = r#"<!-- OAH_INTENT_FOOTER -->
+pub(crate) const FOOTER: &str = r#"<!-- OAH_INTENT_FOOTER -->
 ## Intent rules
 - The intent section (between the OAH_INTENT markers) is the only statement of the goal, for every
   stage and every worker. Keep it exactly as it is: do not edit, shorten or restate it. Review and

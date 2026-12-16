@@ -130,6 +130,9 @@ fn main() -> ExitCode {
     if let Some(status) = cmd::fix::dispatch(&args[1..]) {
         return status;
     }
+    if let Some(status) = cmd::call::dispatch(&args[1..]) {
+        return status;
+    }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;
     }

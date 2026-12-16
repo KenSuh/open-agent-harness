@@ -15,7 +15,7 @@ use crate::lease_document::{selection_design, with_lease_status_entries};
 use crate::paths::{Env, Project, ProjectKind};
 use crate::{scope, worker_tier};
 
-pub(in crate::skills) mod packet;
+pub(crate) mod packet;
 
 const STAGES: [&str; 3] = ["initial", "review", "correction"];
 static TASK_ID: LazyLock<Regex> =
@@ -230,7 +230,7 @@ fn dispatch_binding(state: &Path, task: &str) -> Result<Option<DispatchBinding>,
     }))
 }
 
-fn section<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+pub(crate) fn section<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
     let mut inside = false;
     text.lines().filter(move |line| {
         if let Some(title) = line.strip_prefix("## ") {
@@ -244,7 +244,7 @@ fn section<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
     })
 }
 
-pub(in crate::skills) fn packet_scope(text: &str) -> Vec<&str> {
+pub(crate) fn packet_scope(text: &str) -> Vec<&str> {
     static ENTRY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*[-*]\s+`?([^`\s]+)").unwrap());
     section(text, "Scope")

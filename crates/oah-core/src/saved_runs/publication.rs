@@ -11,7 +11,7 @@ use std::time::Instant;
 
 pub(super) const TERMINAL_LOG: &str = "terminal.log";
 const LOCK: &str = ".lock";
-const UNVERIFIED: [&str; 10] = [
+pub(crate) const UNVERIFIED: [&str; 10] = [
     "cli_version",
     "resolved_model",
     "requested_effort",
