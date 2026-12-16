@@ -5,7 +5,7 @@ STAMP = "2026-01-02T14:03:00Z"
 
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(data, encoding="utf-8")
+    path.write_text(data, encoding="utf-8", newline="\n")
 
 
 def record(path, data):
