@@ -1,6 +1,7 @@
 use super::{Engine, Profile, TIERS, Tier};
 use crate::config::{
-    AgentId, BUILTIN_SECTIONS, SourceConfig, SourceTable, SourceValue, Table, Value, is_section_id,
+    AgentId, BUILTIN_SECTIONS, ConfigError, SourceConfig, SourceTable, SourceValue, Table, Value,
+    is_section_id,
 };
 use crate::intent::python_repr;
 use crate::worker_effort::rank;
@@ -62,15 +63,13 @@ pub(super) struct TierSettings {
 
 impl SelectionSettings {
     pub fn from_config(config: &SourceConfig) -> Result<Self, SettingsError> {
-        let config_error =
-            |error: crate::config::ConfigError| SettingsError::Config(error.to_string());
+        Self::from_source(config).map_err(|error| SettingsError::Config(error.to_string()))
+    }
+
+    pub(crate) fn from_source(config: &SourceConfig) -> Result<Self, ConfigError> {
         let stages = stage_settings(config);
-        let engines = config
-            .section("engines", &DEFAULTS.0)
-            .map_err(config_error)?;
-        let models = config
-            .section("models", &DEFAULTS.1)
-            .map_err(config_error)?;
+        let engines = config.section("engines", &DEFAULTS.0)?;
+        let models = config.section("models", &DEFAULTS.1)?;
         let profile_name = string(&models, "profile");
         let profile = match profile_name.as_str() {
             "performance" => Some(Profile::Performance),

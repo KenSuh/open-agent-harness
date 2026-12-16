@@ -11,6 +11,7 @@ pub mod graph;
 pub mod hook;
 pub mod hooks;
 pub mod impact;
+pub mod init;
 pub mod intent;
 pub mod log;
 pub mod models;

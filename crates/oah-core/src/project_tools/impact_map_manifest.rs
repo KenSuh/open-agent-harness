@@ -186,6 +186,36 @@ pub fn read_status(
     )
 }
 
+pub(crate) fn read_init_status(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+) -> Result<(Decision, Option<serde_json::Value>), Error> {
+    let generator = Generator::Oah1_7_14;
+    let worktree = selected(ctx, project_id)?;
+    let state = worktree.state()?;
+    let missing = matches!(
+        state.read(&worktree.digest)?.observation,
+        Observation::Missing
+    );
+    if !missing {
+        return read_status(ctx, project_id, generator);
+    }
+    let gate = Gate {
+        worktree: &worktree,
+        cancel: ctx.cancel,
+        deadline: Instant::now() + DEADLINE,
+    };
+    let mut budget = Budget {
+        gate: &gate,
+        remaining_bytes: CONTENT_LIMIT,
+        remaining_entries: MAX_RECORDS,
+    };
+    read_settings(&gate, generator, &mut budget)?;
+    state.check(&worktree.state()?)?;
+    gate.check()?;
+    Ok((Decision::Missing, None))
+}
+
 fn compare_with<T>(
     ctx: &Ctx<'_>,
     project_id: &str,

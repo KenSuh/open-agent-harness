@@ -70,6 +70,14 @@ pub(crate) mod wiki_source_snapshot;
 pub mod wiki_state;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_state_acquisition;
+#[cfg(windows)]
+pub(crate) fn verify_wiki_state_dir(path: &std::path::Path, owned: bool) -> bool {
+    if owned {
+        wiki_state_acquisition::open_state(path).is_ok()
+    } else {
+        wiki_state_acquisition::open_state_ancestor(path).is_ok()
+    }
+}
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_state_decode;
 

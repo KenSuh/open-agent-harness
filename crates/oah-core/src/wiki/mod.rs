@@ -104,8 +104,8 @@ impl crate::Coded for WikiError {
 }
 
 #[derive(Serialize)]
-struct LintConfig {
-    dir: String,
+pub(crate) struct LintConfig {
+    pub(crate) dir: String,
     link_roots: Vec<String>,
     index_line_limit: u64,
     stale_days: u64,
@@ -137,7 +137,9 @@ impl LintConfig {
         Self::parse(&path, data)
     }
 
-    fn section(config: &SourceConfig) -> Result<SourceTable, WikiError> {
+    pub(crate) fn section(
+        config: &SourceConfig,
+    ) -> Result<SourceTable, crate::config::ConfigError> {
         let mut defaults = SourceTable::new();
         for (name, value) in [
             ("dir", Value::from("docs/wiki")),
@@ -150,15 +152,18 @@ impl LintConfig {
         ] {
             defaults.insert(name, value.into());
         }
-        config
-            .section("wiki", &defaults)
-            .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))
+        config.section("wiki", &defaults)
     }
 
     fn parse(path: &Path, data: Vec<u8>) -> Result<Self, WikiError> {
         let config = SourceConfig::parse(data, Some(path), None)
             .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))?;
-        let values = Self::section(&config)?;
+        let values = Self::section(&config)
+            .map_err(|error| WikiError::environment(error.code(), error.message().to_owned()))?;
+        Self::from_section(&values)
+    }
+
+    pub(crate) fn from_section(values: &SourceTable) -> Result<Self, WikiError> {
         let field = |key| match values
             .get(key)
             .expect("validated wiki fields have defaults")
