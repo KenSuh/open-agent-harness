@@ -468,11 +468,190 @@ def build_fixtures(case):
     emit("discovered-with-consent", selected, view=first_view, allow_unverified=True, status_override=discovered_only)
 
 
+def check_case(name, text, view=None, sources=None, policy=None, unavailable=None, *,
+               registry_unreadable=False, status_unreadable=False):
+    statuses, heads, facts = {}, {}, {}
+
+    class Adapter:
+        def __init__(self, sources: Sources):
+            self.sources = sources
+            self.settings = sources.settings
+
+        def registry(self):
+            if registry_unreadable:
+                raise materials.StateProblem("fixture", "registry", "unreadable")
+            return self.sources.registry()
+
+        def head(self, spec):
+            head = self.sources.head(spec)
+            heads[spec.id] = dict(registered_spec=spec.spec_digest,
+                                  verified=head.verified.snapshot if head and head.verified else None)
+            return head
+
+        def spec(self, source):
+            return self.sources.spec(source)
+
+        def status(self, spec):
+            if status_unreadable:
+                raise materials.StateProblem("fixture", "status", "unreadable")
+            status = self.sources.status(spec)
+            statuses[spec.id] = dict(spec_digest=spec.spec_digest, freshness=status.freshness,
+                                     problem=status.problem, verified=None, discovered=None)
+            return status
+
+    oracle_facts = materials._facts
+
+    def capture(evidence, allow):
+        actual = oracle_facts(evidence, allow)
+        facts[evidence.ident] = actual
+        return actual
+
+    with patch.object(materials, "_facts", capture):
+        expected = materials.check(text, None if sources is None else Adapter(sources), policy, view,
+                                   unavailable=unavailable)
+    print(json.dumps(dict(name=name, text=text, view=None if view is None else view.to_json(),
+                          license_allow=None if sources is None else sources.settings["license_allow"],
+                          override=None if policy is None else policy.get("license_allow") or [],
+                          unavailable=unavailable, registry_unreadable=registry_unreadable,
+                          status_unreadable=status_unreadable, statuses=statuses, heads=heads, facts=facts,
+                          expected=expected)))
+
+
+def check_fixtures(case):
+    from dataclasses import replace
+
+    initial = materials.build(case.selection(), case.sources, view=case.view(), now=case.clock.now())
+    case.save({"materials": initial.text})
+    case.accept_current()
+    stable = case.view()
+
+    def emit(name, text: str | None = initial.text, view=stable, sources=case.sources, **options):
+        check_case(name, text, view, sources, **options)
+
+    emit("current")
+    emit("current-normalized", "\ufeff" + initial.text.replace("\n", "\r\n") + "\r\r")
+    emit("current-offline", sources=None)
+    emit("current-unregistered", sources=case.make_sources(make_tmp_dir(case) / "empty"))
+    emit("current-unreadable-registry", registry_unreadable=True)
+    emit("current-unreadable-freshness", status_unreadable=True)
+    case.clock.advance(60 * 60 * 100)
+    emit("stale-upstream")
+
+    emit("absent-materials-and-authority", None, None, sources=None, unavailable="OAH_DESIGN_NOT_FOUND")
+    emit("absent-materials", None)
+    emit("absent-authority", view=None, unavailable="OAH_DESIGN_NOT_FOUND")
+    emit("absent-authority-empty-code", view=None, unavailable="")
+    emit("unresolved-authority", view=replace(stable, authority="", freshness="stale",
+                                              page_state="dirty", recovery_pending=True))
+    emit("acceptance-mismatch", view=replace(stable, acceptance=dict(stable.acceptance, sequence=False)))
+    emit("snapshot-ref-mismatch", view=replace(stable, current=replace(
+        stable.current, ref=replace(stable.current.ref, project="other"))))
+    emit("foreign-design", view=replace(stable, uid="different"))
+    emit("unknown-revision", view=replace(stable, history=()))
+    emit("same-revision-different-digest", view=replace(stable, history=tuple(
+        replace(ref, digest="sha256:" + "c" * 64) for ref in stable.history)))
+    emit("legacy", framed(dict(version=True, decisions=[False, {}, dict(id="old", status="selected"),
+                                                        dict(id={"legacy": ["any"]}, status=7)],
+                               stacks=[], materials=[])))
+    emit("broken-frame", "No data block.")
+    emit("reserved-marker", " <!-- OAH marker\n" + initial.text)
+    emit("blank-part", "\u0085\n")
+    emit("visible-edit", "An extra line.\n" + initial.text)
+    emit("edited-inputs", materials.render(dict(initial.record, decision_inputs={
+        "storage": dict(initial.record["decision_inputs"]["storage"], constraints=["different"]),
+    })))
+
+    other = case.make_sources(make_tmp_dir(case) / "other")
+    other.register(build_spec(url=LOCATOR, paths=["different"]))
+    emit("registered-spec-mismatch", sources=other)
+    emit("policy-changed", policy={"license_allow": ["Apache-2.0"]})
+    emit("policy-explicit-empty", policy={})
+    unsupported = copy.deepcopy(initial.record)
+    unsupported["materials"][0]["license"]["eligibility"] = "ineligible"
+    emit("claim-unsupported", materials.render(unsupported))
+    emit("old-policy-eligibility-not-an-identity-claim", materials.render(unsupported),
+         policy={"license_allow": ["Apache-2.0"]})
+
+    selection = case.selection(materials=[
+        case.selection()["materials"][0],
+        dict(id="memo", source=dict(kind="authored", origin="Local note", author="Fixture",
+                                    at=case.clock.now().isoformat(), text="Example note",
+                                    revision=None, limitations=["Unverified"], evidence=[]),
+             decision="extra", choice="selected"),
+    ])
+    selection["decision_inputs"]["extra"] = dict(need="Design note")
+    selection["decisions"].append(dict(id="extra", status="selected", chosen="memo"))
+    selection["decision_inputs"]["open"] = dict(need="Review alternatives")
+    selection["decisions"].append(dict(id="open", alternatives=["lib"]))
+    multiple = materials.build(selection, case.sources, view=stable, allow_unverified=True,
+                               now=case.clock.now())
+    emit("authored-and-portable", multiple.text)
+    broken = copy.deepcopy(multiple.record)
+    broken["materials"][0]["notes"] = True
+    emit("damaged-material-healthy-sibling", framed(broken))
+    missing = dict(multiple.record, portable_evidence=[])
+    emit("missing-envelope-healthy-sibling", framed(missing))
+    broken = copy.deepcopy(multiple.record)
+    envelope = broken["portable_evidence"][0]
+    envelope["blobs"][0]["data"] = "eA=="
+    broken["materials"][0]["portable_evidence_id"] = portable.envelope_id(envelope)
+    emit("damaged-envelope-healthy-sibling", materials.render(broken))
+
+    pages = Pages()
+    pages.body = b"<html><body>Reference documentation.</body></html>"
+    docs = Sources(make_tmp_dir(case) / "check-docs", transport=Transport(getter=pages),
+                   now=case.clock.now, clock=case.clock.monotonic)
+    doc = docs.register(build_spec(url="https://docs.example.org/guide", source_id="guide"))[1]
+    assert docs.check_one(doc).result == "changed"
+    guide = materials.build(dict(materials=[dict(id="guide", source=doc.id)]), docs,
+                            view=stable, now=case.clock.now())
+    emit("document-without-license", guide.text, sources=docs)
+    broken = copy.deepcopy(guide.record)
+    broken["materials"][0]["notes"] = False
+    emit("damaged-unattached-material", framed(broken), sources=docs)
+
+    case.save({"request": MULTI})
+    changed = case.view()
+    emit("working-input-changed", view=changed)
+    carry = case.resolve("carry")
+    carried = materials.build(case.selection(resolutions=[carry]), case.sources, view=changed,
+                              now=case.clock.now())
+    emit("carried-working-basis", carried.text, changed)
+    broken = copy.deepcopy(carried.record)
+    broken["decisions"][0]["supported_bases"].reverse()
+    emit("broken-carry-chain", materials.render(broken), changed)
+    broken = copy.deepcopy(carried.record)
+    refs = broken["decisions"][0]["resolutions"][-1]["old_and_new_design_refs"]
+    refs["old"]["digest"] = refs["new"]["digest"] = "sha256:" + "d" * 64
+    emit("unresolved-carry-refs", materials.render(broken), changed)
+    case.accept_current()
+    emit("accepted-input-changed", view=case.view())
+    emit("carried-accepted-basis", carried.text, case.view())
+
+    case.release("v1.1.0", {"src/lib.rs": "pub fn added() {}\n"})
+    assert case.sources.check_one(case.spec).result == "changed"
+    emit("changed-head", view=stable)
+    emit("stale-and-changed-head", view=case.view())
+    pinned = case.selection()
+    pinned["materials"][0]["snapshot"] = initial.record["materials"][0]["snapshot"]
+    pinned["resolutions"] = [case.resolve("carry", selection=pinned)]
+    acknowledged = materials.build(pinned, case.sources, view=case.view(), now=case.clock.now())
+    emit("carry-covers-changed-head", acknowledged.text, case.view())
+    emit("old-carry-does-not-cover-head", carried.text, case.view())
+    case.save({"materials": acknowledged.text})
+    reselect = case.resolve("reselected", selection=case.selection())
+    reselected = materials.build(case.selection(resolutions=[reselect]), case.sources, view=case.view(),
+                                 now=case.clock.now())
+    emit("reselection-resets-supported-bases", reselected.text, case.view())
+
+
 case = MaterialsCase()
 try:
     case.setUp()
     if sys.argv[1:] == ["--build"]:
         build_fixtures(case)
+    elif sys.argv[1:] == ["--check"]:
+        check_fixtures(case)
     else:
         fixtures(case)
 finally:

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -117,6 +118,12 @@ impl materials::MaterialSources for BuildFixture<'_> {
     }
 
     fn check_registry(&self) -> Result<(), materials::BuildError> {
+        if self.row["registry_unreadable"] == true {
+            return Err(materials::BuildError::new(
+                "OAH_SOURCES_STATE_INVALID",
+                "fixture registry unreadable",
+            ));
+        }
         Ok(())
     }
 
@@ -124,6 +131,12 @@ impl materials::MaterialSources for BuildFixture<'_> {
         &self,
         source: &str,
     ) -> Result<Option<materials::SourceStatus>, materials::BuildError> {
+        if self.row["status_unreadable"] == true {
+            return Err(materials::BuildError::new(
+                "OAH_SOURCES_STATE_INVALID",
+                "fixture status unreadable",
+            ));
+        }
         let status = &self.row["statuses"][source];
         Ok((!status.is_null()).then(|| materials::SourceStatus {
             spec_digest: text(&status["spec_digest"]),
@@ -195,6 +208,118 @@ fn design_snapshot(value: &Value) -> materials::MaterialsSnapshot {
         parts: serde_json::from_value(value["parts"].clone()).unwrap(),
         materials_text: optional_text(&value["materials"]),
     }
+}
+
+#[test]
+fn checks_opaque_legacy_decisions_without_reading_evidence() {
+    let text = concat!(
+        "```oah-materials\n",
+        r#"{"version":1.0,"decisions":[false,{"id":[18446744073709551616,"\ud800"],"status":"\u0073elected"},{}],"materials":[],"stacks":[],"opaque":"\udc00"}"#,
+        "\n```\n",
+    );
+    let report = materials::check(Some(text), materials::CheckOptions::default(), |_, _| {
+        panic!("legacy decisions have no portable facts")
+    })
+    .unwrap();
+    assert_eq!(
+        report.overall,
+        materials::CheckStatus::Unknown,
+        "{report:?}"
+    );
+    assert_eq!(report.decisions.len(), 2);
+    assert_eq!(report.decisions[0].execution_relevance, "selected");
+    let wire = serde_json::to_string(&report).unwrap();
+    assert!(wire.contains(r#""id":[18446744073709551616,"\ud800"]"#));
+    assert!(wire.contains(r#""id":null,"selection_status":null"#));
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn checks_materials_against_pinned_python() {
+    let mut statuses = BTreeSet::new();
+    let mut count = 0;
+    for line in pinned_oracle(&["--check"]).lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let name = row["name"].as_str().unwrap();
+        let view = &row["view"];
+        let snapshots = view.is_object().then(|| materials::MaterialsDesignView {
+            current: design_snapshot(&view["current"]),
+            accepted: view["accepted"]
+                .is_object()
+                .then(|| design_snapshot(&view["accepted"])),
+            history: view["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(design_reference)
+                .collect(),
+        });
+        let context = snapshots.as_ref().map(|snapshots| materials::CheckContext {
+            view: snapshots,
+            project: view["project"].as_str().unwrap(),
+            uid: view["uid"].as_str().unwrap(),
+            design: view["design"].as_str().unwrap(),
+            authority: view["authority"].as_str().unwrap(),
+            source: view["source"].as_str().unwrap(),
+            freshness: view["freshness"].as_str().unwrap(),
+            page_state: view["page_state"].as_str().unwrap(),
+            recovery_pending: view["recovery_pending"].as_bool().unwrap(),
+            acceptance: view
+                .get("acceptance")
+                .filter(|acceptance| !acceptance.is_null()),
+        });
+        let sources = row["license_allow"].is_array().then(|| BuildFixture {
+            row: &row,
+            policy: serde_json::from_value(row["license_allow"].clone()).unwrap(),
+        });
+        let override_allow: Option<Vec<String>> =
+            serde_json::from_value(row["override"].clone()).unwrap();
+        let options = materials::CheckOptions {
+            sources: sources
+                .as_ref()
+                .map(|sources| sources as &dyn materials::MaterialSources),
+            license_allow: override_allow.as_deref(),
+            context,
+            unavailable: row["unavailable"].as_str(),
+        };
+        let called = RefCell::new(BTreeSet::new());
+        let actual = materials::check(row["text"].as_str(), options, |evidence, allow| {
+            let default = ["MIT".to_owned()];
+            assert_eq!(
+                allow,
+                override_allow
+                    .as_deref()
+                    .or_else(|| sources.as_ref().map(|s| s.policy.as_slice()))
+                    .unwrap_or(&default),
+                "{name}"
+            );
+            let facts = &row["facts"][&evidence.ident];
+            assert_eq!(facts["source"]["id"], evidence.source_id, "{name}");
+            assert_eq!(facts["snapshot"], evidence.snapshot, "{name}");
+            assert_eq!(facts["spec_digest"], evidence.spec_digest, "{name}");
+            assert_eq!(facts["portable_evidence_id"], evidence.ident, "{name}");
+            called.borrow_mut().insert(evidence.ident.clone());
+            Ok(facts.clone())
+        })
+        .unwrap();
+        let actual: Value = serde_json::from_str(&serde_json::to_string(&actual).unwrap()).unwrap();
+        let expected = &row["expected"];
+        assert_eq!(&actual, expected, "{name}");
+        assert_eq!(
+            called.into_inner(),
+            row["facts"].as_object().unwrap().keys().cloned().collect(),
+            "{name}"
+        );
+        statuses.insert(text(&actual["overall"]));
+        count += 1;
+    }
+    assert!(count >= 30, "compared {count} reports");
+    assert_eq!(
+        statuses,
+        ["current", "invalid", "needs-review", "stale", "unknown"]
+            .map(str::to_owned)
+            .into(),
+    );
 }
 
 #[test]

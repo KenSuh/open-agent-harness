@@ -1,6 +1,7 @@
 //! Render and parse design materials parts and their reference records.
 
 mod build;
+mod check;
 mod parse;
 mod render;
 
@@ -9,6 +10,7 @@ pub use build::{
     MaterialsDesignView, MaterialsSnapshot, SnapshotChoice, SourceHeads, SourceStatus,
     VerifiedEvidence, build, decision_inputs_digest, input_basis, policy_digest,
 };
+pub use check::{CheckContext, CheckOptions, CheckReport, CheckStatus, DecisionCheck, check};
 pub use parse::{INVALID_CODE, MaterialsInvalid, parse, parse_with_material_errors, refs_of};
 
 use std::cmp::Reverse;
