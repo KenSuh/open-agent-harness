@@ -82,6 +82,8 @@ pub mod wiki;
 pub mod worker_admission;
 pub mod worker_effort;
 pub mod worker_model;
+#[cfg(target_os = "macos")]
+pub mod worker_run;
 pub mod worker_scoring;
 pub mod worker_tier;
 pub mod workflow;

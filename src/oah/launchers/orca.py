@@ -329,18 +329,23 @@ def worker_prepared(run: runs.Run, root: pathlib.Path, settings: call.Settings, 
 
 def start(orca: Orca, prepared: call.Prepared, placement: Placement, *, windows: bool | None = None) -> dict:
     """Queue the prepared run with its launcher record and open its Orca terminal; returns the record."""
-    call.check_prepared(dataclasses.replace(prepared, cwd=str(placement.path)))
+    from oah.launchers.worker_authorization import authorize
+
     run = prepared.run
     command = runner_command(prepared.run_id, prepared.stage)
     launch = prepared.to_json()
     launch.pop("argv")
     launch.pop("env_additions")
+    queued = dataclasses.replace(prepared, cwd=str(placement.path))
+    authority = call.check_prepared(queued, authorize=lambda lease: authorize(queued, lease, launch))
     write_json_atomic(run.launch_path, launch)
     info = {"name": "orca", "orca_version": orca.version, "worktree": str(placement.path),
             "worktree_id": placement.worktree_id, "worktree_created": placement.created, "terminal": None,
             "terminal_process_id": None, "host_platform": runs.UNVERIFIED, "command": command,
             "worker_env": "env", "reported_model": runs.UNVERIFIED, "reported_effort": runs.UNVERIFIED,
             "terminal_cursor": "0", "timeout_s": prepared.timeout_s}
+    if authority is not None:
+        info["worker_authorization"] = authority
     run.result(status="queued", launcher=info, command=None, read_only=None)
     windows = os.name == "nt" if windows is None else windows
     try:

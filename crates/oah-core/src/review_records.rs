@@ -19,6 +19,18 @@ use std::path::{Path, PathBuf};
 
 const INDEX: &str = "index.jsonl";
 
+#[cfg(target_os = "macos")]
+pub(crate) fn valid_worker_round_append(bytes: &[u8], task: &str) -> bool {
+    round_log::parse(Some(bytes), task).is_ok_and(|rows| {
+        rows.iter().all(|row| {
+            matches!(
+                row["event"].as_str(),
+                Some("reservation" | "dispatch" | "limit")
+            )
+        })
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {

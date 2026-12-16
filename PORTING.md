@@ -105,6 +105,47 @@ Run the isolated comparison with
 `python3 -B -X utf8 crates/oah-cli/tests/skills_install_oracle.py target/debug/oah`.
 On Windows, use `py -3 -B -X utf8` and `target/debug/oah.exe`.
 
+### Queued Orca worker transport
+
+The source contract is v1.7.14 at `a02ace8a61a86562eced2d32a093739584f47150`.
+`oah call --launcher orca` still prepares and queues the run in the source CLI.
+On macOS, `oah worker-run` can launch an ordinary Codex review in the existing
+leased worktree when the project config names one absolute, regular Mach-O
+executable. This form uses read-only Codex permissions and a retained ordinary
+worker result. It admits a skill-free preparation, including empty advisory
+selection metadata, with an ordinary review reservation and a timeout up to
+540 seconds.
+
+The queue writer adds `launcher.worker_authorization` to the existing
+`result.json` under the released admission checks. It binds `launch.json`,
+`prompt.md`, `lease.json`, `intent-binding.json`, the accepted packet and
+Git HEAD, any empty advisory `skills.json`, the project config and executable,
+and the task's review reservation and event history. The native runner
+rechecks those records, the active lease in `leases.json`, and absence of
+managed delivery under the task and state locks. It takes the existing
+exclusive `worker.claim`, publishes the dispatch row, and keeps both locks
+through contained process creation. The queue case uses the absolute deadline
+from the saved timeout for the verification and process run.
+
+Older queue records, new review worktrees, Claude, Codex initial and correction
+stages, stage overrides, command shims and prefixes, Windows, and tasks with
+managed Design, capability or skill inputs keep the source compatibility
+route. That includes task selections, reviewed or installed inline skill
+texts, multi-skill bundles, auxiliary inline files, references, plugin
+fingerprints and native host offers. v1.7.14 exposes Gemini, Copilot, OpenCode
+and Antigravity as configured owners and refuses them at the source runtime
+boundary. An authorized run can spend its own reservation after ordinary
+round-log entries are appended to its sealed history, subject to the current
+round limit. The task binding uses only that task's events. When the sealed
+launch still identifies an unclaimed queued run and the worker can safely
+update it within its deadline, a verification refusal records its diagnostic
+in the run result. A launch whose sealed evidence changes must be prepared again.
+
+Run the offline capture and compatibility fixture with
+`cargo build --offline --locked -p oah-cli` and
+`python3 -B crates/oah-cli/tests/worker_run_native.py`. The fixture reads the
+v1.7.14 commit from the local Git object store for the source comparison.
+
 ## Coverage and routing
 
 The [source parser](src/oah/cli.py) discovers 35 commands from 28 `*_cli.py` modules.

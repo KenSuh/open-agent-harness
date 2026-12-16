@@ -76,6 +76,7 @@ from typing import TYPE_CHECKING, Callable, Collection, Mapping, Sequence
 if TYPE_CHECKING:
     from oah.capabilities.plan import FrozenInputs
     from oah.discovery.preparation import PreparedE, Record as ERecord
+    from oah.lease import Lease
     from oah.skillpack import Admitted as SkillAdmission
 
 import oah.intent as oah_intent
@@ -1914,11 +1915,13 @@ def _record_refusal(prepared: Prepared, error: EngineError | StorageError) -> No
 
 
 @boundaries.entry("launch")
-def check_prepared(prepared: Prepared, *, env: Mapping[str, str] | None = None) -> None:
+def check_prepared(prepared: Prepared, *, env: Mapping[str, str] | None = None,
+                   authorize: Callable[[Lease], dict[str, object] | None] | None = None) -> dict[str, object] | None:
     """Check a queue/launcher handoff; execute checks again at the engine's actual spawn."""
     try:
-        with boundaries.command("launch"), _paid_dispatch(prepared, record=False), dispatch_guard(prepared, env=env):
-            pass
+        with (boundaries.command("launch"), _paid_dispatch(prepared, record=False),
+              dispatch_guard(prepared, env=env) as live):
+            return authorize(live) if authorize is not None and live is not None else None
     except boundaries.CommandRefusal as exc:
         _record_refusal(prepared, exc)
         raise
@@ -2194,6 +2197,7 @@ class Prepared:
     warnings: tuple[str, ...]
     retain_worker_text: bool = dataclasses.field(default=True, kw_only=True)
     e_digest: str | None = dataclasses.field(default=None, kw_only=True)
+    prepared_prompt_sha256: str | None = dataclasses.field(default=None, kw_only=True)
 
     @property
     def run(self) -> runs.Run:
@@ -2206,6 +2210,7 @@ class Prepared:
 
     def to_json(self) -> dict:
         data = dataclasses.asdict(self)
+        data.pop("prepared_prompt_sha256")
         if self.retain_worker_text:
             data.pop("retain_worker_text")  # Preserve the landed launch schema for ordinary calls and Orca.
         if self.e_digest is None:
@@ -3047,7 +3052,9 @@ def _finish_prepare(request: CallRequest, settings: Settings, run: runs.Run, *, 
     run.result(**plan.result_fields)
     if packet is not None:
         record_dispatch_binding(state_dir, packet, request.task, run.id, checked_lease=checked_lease, root=root)
-    return plan.prepared
+    return dataclasses.replace(
+        plan.prepared, prepared_prompt_sha256=hashlib.sha256(plan.prompt.encode("utf-8")).hexdigest(),
+    )
 
 
 # Lane E native route (DESIGN §5.5, §5.8): the common pure preflight, then a non-counting publication. ---------------
