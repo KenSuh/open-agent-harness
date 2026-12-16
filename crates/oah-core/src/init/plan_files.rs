@@ -57,6 +57,7 @@ pub enum FileGroup {
     Agents,
     Graph,
     Gitignore,
+    Rules,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -375,7 +376,7 @@ pub(super) fn relative(path: &str) -> Result<String, FilePlanError> {
     Ok(parts.join("/"))
 }
 
-fn resolved_path(root: &Path, path: &str) -> Result<String, FilePlanError> {
+pub(super) fn resolved_path(root: &Path, path: &str) -> Result<String, FilePlanError> {
     resolve_target(root, path, is_link)
 }
 
@@ -417,7 +418,7 @@ pub(super) fn path_has_link(root: &Path, path: &str, is_link: fn(&Path) -> bool)
 }
 
 fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink() || reparse_point(&metadata))
 }
 
 pub(super) fn read_user(root: &Path, path: &str) -> Result<Option<Vec<u8>>, FilePlanError> {

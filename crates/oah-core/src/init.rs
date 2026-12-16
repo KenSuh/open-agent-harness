@@ -3,6 +3,7 @@
 mod agent_files;
 mod hook_plan;
 mod plan_files;
+mod preview;
 pub mod render;
 mod session_start;
 pub use session_start::session_start;
@@ -16,6 +17,7 @@ pub use hook_plan::{HookAction, HookBackup, HookStep, plan_hooks};
 pub use plan_files::{
     FileAction, FileChange, FileGroup, FilePlanError, FilePlanOptions, plan_files,
 };
+pub use preview::{PreviewError, preview};
 
 use crate::config::{
     ConfigError, JEV_PROVIDER, SourceConfig, SourceTable, SourceValue, Table, Value,

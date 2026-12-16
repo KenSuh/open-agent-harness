@@ -2,6 +2,7 @@ mod detect;
 pub(crate) mod diff;
 mod target;
 
+pub(crate) use detect::detect_with;
 pub use detect::{Detection, detect};
 pub use diff::unified_diff;
 
@@ -143,10 +144,18 @@ pub struct Settings {
 pub fn settings(root: &Path) -> Result<Settings, Error> {
     let config_error = |err: crate::config::ConfigError| Error::new(69, err.to_string());
     let config = SourceConfig::load(root).map_err(config_error)?;
+    read_settings(&config)
+}
+
+pub(crate) fn section(config: &SourceConfig) -> Result<SourceTable, crate::config::ConfigError> {
     let mut defaults = SourceTable::new();
     defaults.insert("os", Value::Array(Vec::new()).into());
     defaults.insert("test_command", Value::String(String::new()).into());
-    let section = config.section("ci", &defaults).map_err(config_error)?;
+    config.section("ci", &defaults)
+}
+
+fn read_settings(config: &SourceConfig) -> Result<Settings, Error> {
+    let section = section(config).map_err(|err| Error::new(69, err.to_string()))?;
     let invalid = |key, message| {
         Error::new(
             69,
@@ -211,57 +220,17 @@ pub struct Plan {
 
 impl Plan {
     pub fn new(root: &Path, runners: &[&str], choice: Choice<'_>) -> Result<Self, Error> {
-        use fmt::Write;
         let path = target::checked(root)?;
         let existing = target::read(&path)?;
         let canonical = target::canonical(root, &path)?;
-        let runner_list = if runners.is_empty() {
-            let os = match std::env::consts::OS {
-                "macos" => 0,
-                "windows" => 1,
-                _ => 2,
-            };
-            RUNNERS[os].1.to_owned()
-        } else {
-            runners.join(", ")
-        };
-        let mut steps = String::new();
-        let mut step = |name: &str, command: &str| {
-            writeln!(
-                &mut steps,
-                "      - name: {name}\n        run: |\n          {command}\n"
-            )
-            .expect("write to String");
-        };
-        let detected;
-        let setups = match choice {
-            Choice::Detected(item) => {
-                item.steps
-                    .iter()
-                    .for_each(|item| step(item.name, &item.run));
-                std::slice::from_ref(item)
-            }
-            Choice::Command(_) | Choice::Placeholder => {
-                if let Choice::Command(command) = choice {
-                    step("Run tests", check_command(command)?);
-                }
-                detected = detect(root);
-                &detected
-            }
-        };
-        let setups: String = setups
-            .iter()
-            .filter_map(Detection::setup)
-            .map(|block| format!("{}\n", lf(block)))
-            .collect();
-        let placeholder = steps.is_empty();
-        if placeholder {
-            steps = lf(PLACEHOLDER) + "\n";
+        if let Choice::Command(command) = choice {
+            check_command(command)?;
         }
-        let template = lf(TEMPLATE)
-            .replace("@@RUNNERS@@", &runner_list)
-            .replace("@@SETUP_STEPS@@\n", &setups);
-        let text = template.replace("@@TEST_STEPS@@\n", &steps);
+        let detected = match choice {
+            Choice::Detected(_) => Vec::new(),
+            _ => detect(root),
+        };
+        let (text, placeholder) = render_workflow(runners, choice, &detected)?;
         Ok(Self {
             root: root.to_owned(),
             canonical,
@@ -303,6 +272,59 @@ impl Plan {
             &self.text,
         )
     }
+}
+
+pub(crate) fn render_workflow(
+    runners: &[&str],
+    choice: Choice<'_>,
+    detected: &[Detection],
+) -> Result<(String, bool), Error> {
+    use fmt::Write;
+    let runner_list = if runners.is_empty() {
+        let os = match std::env::consts::OS {
+            "macos" => 0,
+            "windows" => 1,
+            _ => 2,
+        };
+        RUNNERS[os].1.to_owned()
+    } else {
+        runners.join(", ")
+    };
+    let mut steps = String::new();
+    let mut step = |name: &str, command: &str| {
+        writeln!(
+            &mut steps,
+            "      - name: {name}\n        run: |\n          {command}\n"
+        )
+        .expect("write to String");
+    };
+    let setups = match choice {
+        Choice::Detected(item) => {
+            item.steps
+                .iter()
+                .for_each(|item| step(item.name, &item.run));
+            std::slice::from_ref(item)
+        }
+        Choice::Command(_) | Choice::Placeholder => {
+            if let Choice::Command(command) = choice {
+                step("Run tests", check_command(command)?);
+            }
+            detected
+        }
+    };
+    let setups: String = setups
+        .iter()
+        .filter_map(Detection::setup)
+        .map(|block| format!("{}\n", lf(block)))
+        .collect();
+    let placeholder = steps.is_empty();
+    if placeholder {
+        steps = lf(PLACEHOLDER) + "\n";
+    }
+    let template = lf(TEMPLATE)
+        .replace("@@RUNNERS@@", &runner_list)
+        .replace("@@SETUP_STEPS@@\n", &setups);
+    Ok((template.replace("@@TEST_STEPS@@\n", &steps), placeholder))
 }
 
 fn lf(text: &str) -> String {

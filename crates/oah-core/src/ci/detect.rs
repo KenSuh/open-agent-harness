@@ -44,9 +44,27 @@ impl Detection {
 }
 
 pub fn detect(root: &Path) -> Vec<Detection> {
+    detect_with(root, |path| fs::read(path).ok())
+}
+
+pub(crate) fn detect_with(
+    root: &Path,
+    mut read: impl FnMut(&Path) -> Option<Vec<u8>>,
+) -> Vec<Detection> {
+    let mut read = |path: &Path| {
+        if !path.is_file() {
+            return None;
+        }
+        let text = String::from_utf8(read(path)?).ok()?;
+        Some(
+            text.strip_prefix('\u{feff}')
+                .unwrap_or(&text)
+                .replace("\r\n", "\n"),
+        )
+    };
     [
-        python(root),
-        node(root),
+        python(root, &mut read),
+        node(root, &mut read),
         root.join("go.mod").is_file().then(|| Detection {
             ecosystem: Ecosystem::Go,
             label: "Go",
@@ -65,19 +83,7 @@ pub fn detect(root: &Path) -> Vec<Detection> {
     .collect()
 }
 
-fn read(path: &Path) -> Option<String> {
-    if !path.is_file() {
-        return None;
-    }
-    let text = fs::read_to_string(path).ok()?;
-    Some(
-        text.strip_prefix('\u{feff}')
-            .unwrap_or(&text)
-            .replace("\r\n", "\n"),
-    )
-}
-
-fn node(root: &Path) -> Option<Detection> {
+fn node(root: &Path, read: &mut impl FnMut(&Path) -> Option<String>) -> Option<Detection> {
     let text = read(&root.join("package.json"))?;
     let data = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let test = data.get("scripts")?.get("test")?.as_str()?;
@@ -129,7 +135,11 @@ fn pytest_in_project(config: &SourceConfig) -> bool {
         .any(is_pytest)
 }
 
-fn pytest_reason(root: &Path, pyproject: Option<&SourceConfig>) -> Option<String> {
+fn pytest_reason(
+    root: &Path,
+    pyproject: Option<&SourceConfig>,
+    read: &mut impl FnMut(&Path) -> Option<String>,
+) -> Option<String> {
     for name in ["pytest.ini", "conftest.py", "tests/conftest.py"] {
         if root.join(name).is_file() {
             return Some(name.into());
@@ -224,7 +234,7 @@ const UNITTEST_GUARD: &str = concat!(
     "sys.exit(result.returncode if ran_tests else 1)",
 );
 
-fn python(root: &Path) -> Option<Detection> {
+fn python(root: &Path, read: &mut impl FnMut(&Path) -> Option<String>) -> Option<Detection> {
     let mut markers: Vec<_> = ["pyproject.toml", "setup.cfg"]
         .into_iter()
         .filter(|name| root.join(name).is_file())
@@ -260,7 +270,7 @@ fn python(root: &Path) -> Option<Detection> {
         ));
     }
     let found = markers.join(", ");
-    let (label, reason) = if let Some(source) = pytest_reason(root, pyproject.as_ref()) {
+    let (label, reason) = if let Some(source) = pytest_reason(root, pyproject.as_ref(), read) {
         steps.push(Step::new("Install pytest", "python -m pip install pytest"));
         steps.push(Step::new("Run tests", "python -m pytest"));
         (

@@ -428,10 +428,18 @@ fn install_hint(folder: &Path) -> String {
 }
 
 fn pinned_scripts(env: &Env, folder: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, ToolError> {
+    pinned_scripts_with(env, folder, |relative| read_script(&folder.join(relative)))
+}
+
+pub(crate) fn pinned_scripts_with(
+    env: &Env,
+    folder: &Path,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<(&'static str, Vec<u8>)>, ToolError> {
     let mut problems = Vec::new();
     let mut scripts = Vec::new();
     for (relative, digest) in PIN {
-        match read_script(&folder.join(relative)) {
+        match read(relative) {
             Some(bytes) if pin_digest(&bytes) == digest => scripts.push((relative, bytes)),
             Some(_) => problems.push(format!("{relative} differs from the pinned copy")),
             None => problems.push(format!("{relative} is missing")),
