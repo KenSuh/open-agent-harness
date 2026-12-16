@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -59,4 +59,51 @@ test("the Windows update receipt requires exactly the installer and two native e
   }
   assert.equal(check(files.slice(0, -1)), false);
   assert.equal(check([installer, "oah.exe", "oah.exe"]), false);
+});
+
+function publicNsisHook() {
+  const tauri = new URL("../src-tauri/", import.meta.url);
+  const config = JSON.parse(readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
+  const hook = config.bundle.windows?.nsis?.installerHooks;
+  assert.ok(hook?.endsWith(".nsh"), "the NSIS hook file must be configured");
+  return readFileSync(new URL(hook, tauri), "utf8");
+}
+
+function nsisMacro(source, name) {
+  const match = source.match(new RegExp(`^!macro ${name}(?: [^\\r\\n]*)?\\r?\\n([\\s\\S]*?)^!macroend\\b`, "m"));
+  assert.ok(match, `missing NSIS macro ${name}`);
+  return match[1];
+}
+
+test("NSIS uses Tauri's original app shutdown check before probing or removing the runner", () => {
+  const source = publicNsisHook();
+  const preinstall = nsisMacro(source, "NSIS_HOOK_PREINSTALL");
+  const postinstall = nsisMacro(source, "NSIS_HOOK_POSTINSTALL");
+  const firstInstruction = preinstall.split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith(";"));
+  assert.equal(firstInstruction, '!insertmacro CheckIfAppIsRunning "$INSTDIR\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"');
+  assert.doesNotMatch(preinstall, /\bDeleteFileW\b/);
+  assert.match(source, /^!define OAH_RETIRED_RUNNER "oah-project-tools\.exe"$/m);
+  assert.match(postinstall, /DeleteFileW\(w "\$INSTDIR\\\$\{OAH_RETIRED_RUNNER\}"\)/);
+  assert.equal(source.match(/\bDeleteFileW\b/g)?.length, 1);
+});
+
+test("NSIS preflights both payloads and the runner and refuses file extraction failures", () => {
+  const source = publicNsisHook();
+  const probe = nsisMacro(source, "OAH_CHECK_FILE_ACCESS");
+  const preinstall = nsisMacro(source, "NSIS_HOOK_PREINSTALL");
+  const postinstall = nsisMacro(source, "NSIS_HOOK_POSTINSTALL");
+  assert.match(probe, /CreateFileW\(w "\$INSTDIR\\\$\{name\}", i \$\{access\}, i \$\{share\}, p 0, i 3, i \$\{flags\}, p 0\) p\.r0 \?e'\s+Pop \$1/);
+  assert.match(probe, /\$\{If\} \$0 P= -1[^\n]*\n\s*\$\{If\} \$1 != 2[^\n]*\n\s*Abort /);
+  assert.match(probe, /\$\{Else\}\s+System::Call 'kernel32::CloseHandle\(p r0\)'/);
+  assert.deepEqual(
+    [...preinstall.matchAll(/!insertmacro OAH_CHECK_FILE_ACCESS (.+)/g)].map((match) => match[1]),
+    [
+      '"${MAINBINARYNAME}.exe" 0x40000000 1 0',
+      '"oah.exe" 0x40000000 1 0',
+      '"${OAH_RETIRED_RUNNER}" 0x00010000 7 0x00200000',
+    ],
+  );
+  assert.match(preinstall, /GetFileAttributesW\(w "\$INSTDIR\\\$\{OAH_RETIRED_RUNNER\}"\).*\n[\s\S]*?IntOp \$0 \$0 & 1[^\n]*\n\s*\$\{If\} \$0 != 0\s+Abort /);
+  assert.match(preinstall, /^\s*AllowSkipFiles off\s*$/m);
+  assert.match(postinstall, /^\s*AllowSkipFiles on\s*$/m);
 });
