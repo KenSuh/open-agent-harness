@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -59,4 +59,15 @@ test("the Windows update receipt requires exactly the installer and two native e
   }
   assert.equal(check(files.slice(0, -1)), false);
   assert.equal(check([installer, "oah.exe", "oah.exe"]), false);
+});
+
+test("the public NSIS installer includes preinstall cleanup for the retired sidecar", () => {
+  const tauri = new URL("../src-tauri/", import.meta.url);
+  const config = JSON.parse(readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
+  const hook = config.bundle.windows?.nsis?.installerHooks;
+  assert.ok(hook?.endsWith(".nsh"), "the NSIS hook file must be configured");
+  const source = readFileSync(new URL(hook, tauri), "utf8");
+  const preinstall = source.match(/^!macro NSIS_HOOK_PREINSTALL\r?\n([\s\S]*?)^!macroend\b/m);
+  assert.ok(preinstall, "the installer must run cleanup before replacing the app");
+  assert.match(preinstall[1], /"\$INSTDIR\\oah-project-tools\.exe"/);
 });
