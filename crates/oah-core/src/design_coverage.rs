@@ -13,7 +13,7 @@ use crate::fsx::Fingerprint;
 use crate::lease_document::{json_tokens, source_decode_reason};
 use crate::models_records::ascii_json;
 
-mod catalog;
+pub(crate) mod catalog;
 mod edit;
 mod evaluate;
 mod semantic;
