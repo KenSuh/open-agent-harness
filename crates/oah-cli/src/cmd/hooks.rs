@@ -3,6 +3,7 @@ mod settings;
 pub(super) use settings::has_unlazy_stop;
 
 use clap::Command;
+use oah_core::hooks::{HookKind, claude_installed, git_hook};
 use oah_core::intent::python_repr;
 use oah_core::paths::{Env, PathsErrorKind, canonical_folder, git_hook_path, git_worktree_root};
 use std::ffi::OsString;
@@ -11,12 +12,6 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-const CLAUDE: [(&str, &str); 3] = [
-    ("stop", "Stop"),
-    ("session-start", "SessionStart"),
-    ("impact-hint", "PreToolUse"),
-];
-const GIT: [&str; 4] = ["pre-commit", "post-commit", "post-merge", "pre-push"];
 const GROUP_ABOUT: &str = "install, remove or list oah's opt-in Claude Code and git hooks";
 const STATUS_ABOUT: &str = "show which hooks are installed";
 const GROUP_USAGE: &str = "usage: oah hooks [-h] <action> ...";
@@ -210,28 +205,26 @@ fn inventory(env: &Env, shared: bool) -> Result<String, StatusError> {
     let data = settings::load(&settings)?;
     let root_for_display = canonical_folder(&root).unwrap_or_else(|_| root.clone());
     let mut report = String::new();
-    for (kind, event) in CLAUDE {
-        let state = if data
-            .as_ref()
-            .is_some_and(|(_, data)| settings::installed(data, kind, event))
-        {
-            "installed"
+    for hook in HookKind::ALL {
+        let kind = hook.as_str();
+        let (path, state) = if let Some((event, _)) = hook.claude() {
+            let state = if data
+                .as_ref()
+                .is_some_and(|(_, data)| claude_installed(data, kind, event))
+            {
+                "installed"
+            } else {
+                "absent"
+            };
+            (settings.clone(), state)
         } else {
-            "absent"
-        };
-        row(
-            &mut report,
-            kind,
-            state,
-            &display_path(&settings, &root_for_display),
-        );
-    }
-    for kind in GIT {
-        let path = hook_path(env, &root, kind)?;
-        let state = match settings::read_text(&path)? {
-            None => "absent",
-            Some(text) if text == git_hook(kind) => "installed",
-            Some(_) => "foreign",
+            let path = hook_path(env, &root, kind)?;
+            let state = match settings::read_text(&path)? {
+                None => "absent",
+                Some(text) if text == git_hook(kind) => "installed",
+                Some(_) => "foreign",
+            };
+            (path, state)
         };
         row(
             &mut report,
@@ -278,10 +271,4 @@ fn relative_path(path: &Path, root: &Path) -> Option<String> {
                 .join("/"),
         )
     }
-}
-
-fn git_hook(kind: &str) -> String {
-    format!(
-        "#!/bin/sh\n# oah-managed hook: runs `oah hook {kind}`. Remove it with `oah hooks uninstall {kind}`.\nexec oah hook {kind} \"$@\"\n"
-    )
 }

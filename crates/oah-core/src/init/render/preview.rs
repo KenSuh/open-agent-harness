@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::intent::{python_printable, python_space};
 
-pub(super) fn metadata(text: &str) -> String {
+pub(in crate::init) fn metadata(text: &str) -> String {
     if preview_text(text.as_bytes()).is_none() {
         return "<withheld metadata>".into();
     }

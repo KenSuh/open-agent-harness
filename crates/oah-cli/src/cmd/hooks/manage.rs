@@ -1,9 +1,10 @@
 use super::{
-    CLAUDE, GIT, ROOT_USAGE, StatusError, display_path, emit, flag_prefix, git_hook, help_option,
-    hook_path, relative_path, repo_root, settings, usage_error,
+    ROOT_USAGE, StatusError, display_path, emit, flag_prefix, git_hook, help_option, hook_path,
+    relative_path, repo_root, settings, usage_error,
 };
 use oah_core::ci::unified_diff;
 use oah_core::fsx::{FileLock, FsxError, FsxErrorKind, LockOptions, publish_new, write_atomic};
+use oah_core::hooks::{HookKind, backup_path};
 use oah_core::intent::python_repr;
 use oah_core::paths::{Env, canonical_folder};
 use std::ffi::OsString;
@@ -147,7 +148,7 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
     let unknown = kinds
         .iter()
         .copied()
-        .filter(|kind| !GIT.contains(kind) && !CLAUDE.iter().any(|(name, _)| name == kind))
+        .filter(|kind| HookKind::named(kind).is_none())
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
         return Err(StatusError {
@@ -160,15 +161,13 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
     }
     let display_root = canonical_folder(&root).unwrap_or_else(|_| root.clone());
     for &kind in kinds {
-        if options.install && !runtime_available(kind) {
+        let hook = HookKind::named(kind).expect("hook kind was validated");
+        if options.install && !hook.available() {
             return Err(StatusError::refused(format!(
                 "OAH_HOOK_UNAVAILABLE: this oah does not provide `oah hook {kind}` yet, so the hook would fail; update oah and try again"
             )));
         }
-        let event = CLAUDE
-            .iter()
-            .find(|(name, _)| *name == kind)
-            .map(|(_, event)| *event);
+        let event = hook.claude().map(|(event, _)| event);
         let path = if event.is_some() {
             settings::path(&root, options.shared)
         } else {
@@ -242,11 +241,6 @@ fn run(options: Options, kinds: &[&str]) -> Result<(), StatusError> {
     Ok(())
 }
 
-fn runtime_available(kind: &str) -> bool {
-    matches!(kind, "session-start" | "pre-commit" | "pre-push" | "stop")
-        || (cfg!(any(target_os = "macos", windows)) && matches!(kind, "post-commit" | "post-merge"))
-}
-
 fn git_change(path: &Path, kind: &str, options: &Options) -> Result<Change, StatusError> {
     let before = settings::read_text(path)?;
     let managed = git_hook(kind);
@@ -289,10 +283,6 @@ fn git_change(path: &Path, kind: &str, options: &Options) -> Result<Change, Stat
         action: "install",
         backup,
     })
-}
-
-pub(super) fn backup_path(path: &Path) -> PathBuf {
-    suffixed_path(path, ".oah.bak")
 }
 
 fn suffixed_path(path: &Path, suffix: &str) -> PathBuf {

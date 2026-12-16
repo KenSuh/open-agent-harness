@@ -354,7 +354,7 @@ fn plan_gitignore(root: &Path, unlazy_copy: bool) -> Result<FileChange, FilePlan
     })
 }
 
-fn relative(path: &str) -> Result<String, FilePlanError> {
+pub(super) fn relative(path: &str) -> Result<String, FilePlanError> {
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:CON|PRN|AUX|NUL|CON[Iİı]N\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$").unwrap()
     });
@@ -376,6 +376,14 @@ fn relative(path: &str) -> Result<String, FilePlanError> {
 }
 
 fn resolved_path(root: &Path, path: &str) -> Result<String, FilePlanError> {
+    resolve_target(root, path, is_link)
+}
+
+pub(super) fn resolve_target(
+    root: &Path,
+    path: &str,
+    is_link: fn(&Path) -> bool,
+) -> Result<String, FilePlanError> {
     let path = relative(path)?;
     let mut target = root.to_path_buf();
     let mut linked = false;
@@ -394,21 +402,25 @@ fn resolved_path(root: &Path, path: &str) -> Result<String, FilePlanError> {
         .strip_prefix(canonical_root)
         .map_err(|_| FilePlanError::Link)?;
     let target = relative(target.to_str().ok_or(FilePlanError::Link)?)?;
-    let mut current = root.to_path_buf();
-    for part in target.split('/') {
-        current.push(part);
-        if is_link(&current) {
-            return Err(FilePlanError::Link);
-        }
+    if path_has_link(root, &target, is_link) {
+        return Err(FilePlanError::Link);
     }
     Ok(target)
+}
+
+pub(super) fn path_has_link(root: &Path, path: &str, is_link: fn(&Path) -> bool) -> bool {
+    let mut current = root.to_path_buf();
+    path.split('/').any(|part| {
+        current.push(part);
+        is_link(&current)
+    })
 }
 
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
-fn read_user(root: &Path, path: &str) -> Result<Option<Vec<u8>>, FilePlanError> {
+pub(super) fn read_user(root: &Path, path: &str) -> Result<Option<Vec<u8>>, FilePlanError> {
     match read_regular(root, path) {
         Ok(data) => Ok(Some(data)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -427,7 +439,7 @@ fn read_file(mut file: fs::File) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn reparse_point(metadata: &Metadata) -> bool {
+pub(super) fn reparse_point(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -435,7 +447,7 @@ fn reparse_point(metadata: &Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn reparse_point(_metadata: &Metadata) -> bool {
+pub(super) fn reparse_point(_metadata: &Metadata) -> bool {
     false
 }
 
