@@ -22,6 +22,7 @@ with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as files:
 sys.path[:0] = [str(Path(source.name) / "src"), source.name]
 
 from oah.design import materials
+from oah.design.sources import portable
 from oah.design.sources.adapters import Transport
 from oah.design.sources.check import Sources
 from oah.design.sources.model import build_spec
@@ -30,8 +31,88 @@ from tests.test_design_materials import LOCATOR, MULTI, MaterialsCase
 from tests.test_design_sources import Pages
 
 
+parse_only = sys.argv[1:] == ["--parse"]
+
+
+def parse_case(name, text, *, native_limit=None):
+    def outcome(function):
+        try:
+            return {"value": function(text)}
+        except materials.MaterialsError as error:
+            return {"error": str(error)}
+
+    material_errors = {"sentinel": "existing entry"}
+    strict = outcome(materials.parse)
+    collected = outcome(lambda text: materials.parse(text, material_errors=material_errors))
+    refs = outcome(materials.refs_of)
+    if native_limit:
+        assert "value" in strict and strict == collected and refs == {"value": []}
+        print(json.dumps(dict(name=name, text=text, native_limit=native_limit)))
+        return
+    print(json.dumps(dict(name=name, text=text, strict=strict, collected=collected,
+                          material_errors=material_errors, refs=refs)))
+
+
+def framed(record):
+    return "Edited human text\n```oah-materials\n" + materials.canonical_json(record) + "\n```\n"
+
+
+def mutate(name, record, path, value):
+    record = copy.deepcopy(record)
+    parent = record
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    parse_case(name, framed(record))
+
+
+def boundary_cases(record):
+    text = framed(record)
+    parse_case("last-fence-crlf", ("```oah-materials\nunclosed earlier fence\n" + text).replace("\n", "\r\n") + "\x1c")
+    parse_case("later-incomplete-fence", text + "```oah-materials")
+    parse_case("missing-fence", "Unfenced")
+    parse_case("trailing-content", text + "more text")
+    parse_case("duplicate-key", text.replace('"version":2', '"version":2,"v\\u0065rsion":2'))
+    parse_case("nonfinite", text.replace('"version":2', '"version":Infinity'))
+    parse_case("exponent-overflow", text.replace('"version":2', '"version":1e400'))
+    parse_case("long-integer", text.replace('"version":2', '"version":' + "1" * 21))
+    parse_case("non-compact-json", text.replace('"version":2', '"version" : 2.0'))
+    parse_case("malformed-json", text.replace('"version":2}', '"version":2,}'))
+    parse_case("depth", framed(dict(version=1, decisions=[], materials=[], stacks=[], extra=[None]))
+               .replace('"extra":[null]', '"extra":' + "[" * 31 + "null" + "]" * 31))
+    mutate("narrative-newline", record, ("narrative",), "notes\r\n")
+    mutate("narrative-marker", record, ("narrative",), "\t<!-- OAH note -->")
+    mutate("narrative-format", record, ("narrative",), "notes\U00013439")
+    mutate("wrong-list", record, ("stacks",), {})
+
+    digest = lambda digit: "sha256:" + digit * 64
+    fixture = lambda ident, source, snapshot: dict(id=ident, source=source, snapshot=digest(snapshot),
+                                                   spec_digest=digest("1"))
+    first = fixture("item", dict(id="external", locator="notes"), "2")
+    legacy = dict(version=True, decisions=[False, {}], stacks=[None], materials=[
+        first, fixture("first", dict(id="external"), "0"), copy.deepcopy(first),
+        fixture("last", dict(id="external", locator="memo"), "2"),
+        fixture("origin", dict(id="local", provider="authored"), "0"),
+    ], legacy_field="kept")
+    parse_case("legacy-dedup-and-stable-order", framed(legacy))
+    mutate("legacy-missing-stacks", legacy, ("stacks",), None)
+    mutate("legacy-bad-digest", legacy, ("materials", 0, "snapshot"), "sha256:missing")
+    native = framed(dict(version=1, decisions=[], materials=[], stacks=[], extra="marker"))
+    parse_case("legacy-wide-integer", native.replace('"marker"', "18446744073709551616"),
+               native_limit="an integer is outside the native JSON range")
+    parse_case("legacy-unpaired-surrogate", native.replace("marker", r"\ud800"),
+               native_limit="is not valid JSON")
+
+
 def emit(name, record, *, inline_offset=None):
     materials._validate(record)
+    if parse_only:
+        with patch.object(materials, "MAX_BYTES", 2 * materials.MAX_BYTES):
+            text = materials.render(record)
+        parse_case(name, text)
+        if name == "empty-en":
+            boundary_cases(record)
+        return
     canonical = materials.canonical_json(record)
     try:
         text = materials.render(record)
@@ -73,8 +154,37 @@ def fixtures(case):
     local["decisions"][0]["unverified"] = ["장기 확인"]
     local["decisions"].append(dict(id="open"))
     local["decision_inputs"]["open"] = dict(need="Another decision", kind="research", platform=["Local"])
-    emit("authored-ko", materials.build(local, case.sources, view=view, allow_unverified=True, now=now,
-                                       title="Title | 한글\\🧪\t\u0085\u2028\u202e").record)
+    authored_record = materials.build(local, case.sources, view=view, allow_unverified=True, now=now,
+                                      title="Title | 한글\\🧪\t\u0085\u2028\u202e").record
+    emit("authored-ko", authored_record)
+    if parse_only:
+        mutate("bad-authored-text", authored_record, ("materials", 0, "source", "text"), "different facts")
+        mutate("bad-authored-id", authored_record, ("materials", 0, "source", "id"), "wrong")
+        mutate("invalid-material-id", authored_record, ("materials", 0, "id"), "con")
+        mutate("bad-evidence-time", authored_record, ("materials", 0, "integration", "evidence", 0, "at"),
+               "2026-01-01T00:00:00.001Z")
+        mutate("bad-evidence-exit", authored_record, ("materials", 0, "integration", "evidence", 0, "exit"), True)
+        mutate("noncanonical-services", authored_record, ("materials", 0, "services"), [" local  only "])
+        mutate("bad-stack", authored_record, ("stacks", 1, "materials"), ["missing"])
+        mutate("noncanonical-stack", authored_record, ("stacks", 1, "materials"), ["lib", "lib"])
+        mutate("duplicate-stack", authored_record, ("stacks", 1), authored_record["stacks"][0])
+        mutate("out-of-order-stacks", authored_record, ("stacks",), authored_record["stacks"][::-1])
+        mutate("noncanonical-input", authored_record, ("decision_inputs", "storage", "constraints"), None)
+        mutate("noncanonical-reference", authored_record, ("decisions", 1, "based_on", "uid"), "  uid  ")
+        mutate("bad-revision-type", authored_record, ("decisions", 1, "based_on", "revision"), True)
+        mutate("wrong-decision-need", authored_record, ("decisions", 1, "need"), "Other need")
+        mutate("selected-without-choice", authored_record, ("decisions", 1, "chosen"), None)
+        mutate("unlisted-material-decision", authored_record, ("materials", 1, "decision"), "other")
+        mutate("duplicate-supported-basis", authored_record, ("decisions", 1, "supported_bases"),
+               authored_record["decisions"][1]["supported_bases"] * 2)
+        broken = copy.deepcopy(authored_record)
+        broken["materials"][0]["notes"] = True
+        broken["materials"][1]["choice"] = "gone"
+        parse_case("collect-two-errors", framed(broken))
+        broken["decisions"][1]["status"] = "gone"
+        parse_case("collect-before-fatal-error", framed(broken))
+        del broken["materials"][1]["notes"]
+        parse_case("closed-material-shape-is-fatal", framed(broken))
 
     case.clock.advance(60)
     case.release("v1.0.1", {
@@ -105,6 +215,26 @@ def fixtures(case):
     assert built.record["materials"][0]["license"]["declared"]
     emit("portable-en", built.record, inline_offset=1)
     emit("portable-ko", dict(built.record, lang="ko"), inline_offset=0)
+    if parse_only:
+        envelopes = built.record["portable_evidence"]
+        mutate("envelope-not-object", built.record, ("portable_evidence", 0), None)
+        mutate("duplicate-envelope", built.record, ("portable_evidence", 0), envelopes[1])
+        mutate("out-of-order-envelopes", built.record, ("portable_evidence",), envelopes[::-1])
+        mutate("missing-envelope-reference", built.record, ("materials", 0, "portable_evidence_id"), None)
+        mutate("bad-source-shape", built.record, ("materials", 0, "source", "paths"), [1])
+        mutate("bad-release-shape", built.record, ("materials", 0, "release", "id"), True)
+        mutate("bad-license-shape", built.record, ("materials", 0, "license", "policy"), [1])
+        mutate("bad-reviewed-shape", built.record, ("materials", 0, "reviewed", "commit"), True)
+        mutate("bad-checked-shape", built.record, ("materials", 0, "checked", "historical"), True)
+        mutate("unsorted-alternatives", built.record, ("decisions", 0, "alternatives"), ["manual-z", "manual-w"])
+        opaque = copy.deepcopy(built.record)
+        envelope = {"record": "parse checks this by canonical ID"}
+        old_id = opaque["materials"][0]["portable_evidence_id"]
+        opaque["materials"][0]["portable_evidence_id"] = portable.envelope_id(envelope)
+        opaque["portable_evidence"] = sorted(
+            [item for item in envelopes if portable.envelope_id(item) != old_id] + [envelope],
+            key=portable.envelope_id)
+        parse_case("opaque-envelope-matching-id", framed(opaque))
 
     case.save({"materials": built.text}, "Materials")
     case.save({"request": MULTI}, "Change the input")
@@ -113,6 +243,10 @@ def fixtures(case):
     carry_record = materials.build(dict(selected, resolutions=[carry]), sources, view=case.view(),
                                    now=case.clock.now()).record
     emit("carry-en", carry_record)
+    if parse_only:
+        mutate("resolution-wrong-decision", carry_record, ("decisions", 0, "resolutions", 0, "decision_id"), "other")
+        mutate("resolution-unsorted-dependencies", carry_record, ("decisions", 0, "resolutions", 0, "source_dependencies"),
+               carry_record["decisions"][0]["resolutions"][0]["source_dependencies"][::-1])
 
     case.clock.advance(60)
     case.release("v1.0.2", {"src/large.bin": bytes(range(256)) * 2812})
