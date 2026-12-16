@@ -214,6 +214,27 @@ fn branches_tags_and_pins_preserve_modes_and_bytes_without_checkout() {
     assert_eq!(tree.entries("skills/demo").unwrap(), rows);
 }
 
+#[test]
+fn fetches_into_canonical_scratch_and_reads_its_objects() {
+    let f = Fixture::new();
+    let scratch = f.root.path().join("canonical scratch");
+    fs::create_dir(&scratch).unwrap();
+    let scratch = fs::canonicalize(scratch).unwrap();
+    let tree = fetch(
+        &f.env,
+        f.source.to_str().unwrap(),
+        "main",
+        &scratch,
+        FetchOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(tree.commit(), f.head);
+    let entries = tree.entries(FILE).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(tree.read(&entries[0].oid).unwrap(), BINARY);
+    assert!(scratch.join(".git/FETCH_HEAD").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn fetches_hostless_file_url_into_existing_empty_scratch() {

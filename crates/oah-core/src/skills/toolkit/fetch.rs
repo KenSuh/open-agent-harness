@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 
+const GIT_DIR: &str = ".git";
 const NULL: &str = if cfg!(windows) { "nul" } else { "/dev/null" };
 const META_LIMIT: usize = 4096;
 const TREE_LIMIT: usize = 16 << 20;
@@ -307,8 +308,7 @@ pub fn fetch(
     };
     fs::create_dir_all(&scratch).map_err(scratch_error)?;
     // Reserve the Git directory so a second fetch cannot share this scratch repository.
-    let git_dir = scratch.join(".git");
-    fs::create_dir(&git_dir).map_err(|error| {
+    fs::create_dir(scratch.join(GIT_DIR)).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             nonempty()
         } else {
@@ -317,7 +317,6 @@ pub fn fetch(
     })?;
     let git = Git {
         scratch,
-        git_dir,
         command: command.argv,
         env: env.clone(),
         deadline: options.deadline,
@@ -412,7 +411,6 @@ pub(super) fn git_env(env: &Env) -> Result<Env, FetchError> {
 
 struct Git {
     scratch: PathBuf,
-    git_dir: PathBuf,
     command: Vec<OsString>,
     env: Env,
     deadline: Option<Instant>,
@@ -454,7 +452,8 @@ impl Git {
         {
             argv.extend([OsStr::new("-c"), OsStr::new(value)]);
         }
-        argv.extend([OsStr::new("--git-dir"), self.git_dir.as_os_str()]);
+        // Keep Git's argument relative to scratch so Windows extended paths stay in the native cwd.
+        argv.extend([OsStr::new("--git-dir"), OsStr::new(GIT_DIR)]);
         argv.extend(args.iter().map(OsStr::new));
         let deadline = self.deadline.map_or(timeout, |deadline| {
             timeout.min(deadline.saturating_duration_since(Instant::now()))

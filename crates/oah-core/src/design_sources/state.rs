@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata};
@@ -45,6 +46,28 @@ impl fmt::Display for StateError {
 pub(super) struct State {
     cwd: PathBuf,
     root: PathBuf,
+}
+
+pub(super) trait RecordBytes {
+    fn as_record_bytes(&self) -> Cow<'_, str>;
+}
+
+impl RecordBytes for str {
+    fn as_record_bytes(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl RecordBytes for String {
+    fn as_record_bytes(&self) -> Cow<'_, str> {
+        self.as_str().as_record_bytes()
+    }
+}
+
+impl RecordBytes for Value {
+    fn as_record_bytes(&self) -> Cow<'_, str> {
+        Cow::Owned(record_bytes(self))
+    }
 }
 
 impl State {
@@ -163,26 +186,40 @@ impl State {
     }
 
     pub(super) fn put_observation(&self, record: &Value) -> Result<String, StateError> {
-        self.put_record("observations", &record_bytes(record))
+        self.put_record("observations", record)
     }
 
-    pub(super) fn put_record(&self, kind: &str, bytes: &str) -> Result<String, StateError> {
+    pub(super) fn put_record(
+        &self,
+        kind: &str,
+        record: &(impl RecordBytes + ?Sized),
+    ) -> Result<String, StateError> {
+        let bytes = record.as_record_bytes();
         let hash = sha256_hex(bytes.as_bytes());
         let rel = format!("{kind}/{}/{hash}.json", &hash[..2]);
-        let path = self.ensure_parent(&rel)?;
-        match publish_new(&self.cwd.join(&path), bytes.as_bytes()) {
+        self.put_immutable(&rel, bytes.as_bytes(), LIMIT)?;
+        Ok(format!("sha256:{hash}"))
+    }
+
+    pub(super) fn put_blob(&self, bytes: &[u8]) -> Result<String, StateError> {
+        let hash = sha256_hex(bytes);
+        let rel = format!("blobs/{}/{hash}", &hash[..2]);
+        self.put_immutable(&rel, bytes, BLOB_LIMIT)?;
+        Ok(hash)
+    }
+
+    fn put_immutable(&self, rel: &str, bytes: &[u8], limit: usize) -> Result<(), StateError> {
+        let path = self.ensure_parent(rel)?;
+        match publish_new(&self.cwd.join(&path), bytes) {
             Ok(_) => {}
             Err(error) if error.kind() == FsxErrorKind::Exists => {
-                if self.read(&rel, LIMIT)?.as_deref() != Some(bytes.as_bytes()) {
-                    return Err(StateError::bad(
-                        &rel,
-                        "holds other bytes than its name says",
-                    ));
+                if self.read(rel, limit)?.as_deref() != Some(bytes) {
+                    return Err(StateError::bad(rel, "holds other bytes than its name says"));
                 }
             }
             Err(error) => return Err(StateError::Io(error.to_string())),
         }
-        Ok(format!("sha256:{hash}"))
+        Ok(())
     }
 
     fn ensure_parent(&self, rel: &str) -> Result<PathBuf, StateError> {
