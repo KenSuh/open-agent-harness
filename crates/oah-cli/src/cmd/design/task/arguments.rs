@@ -41,6 +41,7 @@ enum Value {
 }
 
 const OPTIONS: &[(&str, Action)] = &[
+    ("-h", Action::Flag(Flag::Help)),
     ("--help", Action::Flag(Flag::Help)),
     ("--json", Action::Flag(Flag::Json)),
     ("--check", Action::Flag(Flag::Check)),
@@ -104,7 +105,7 @@ fn classify(arg: &str) -> Token<'_> {
             inline,
         };
     }
-    if spelling.starts_with("--") {
+    if arg.starts_with('-') && arg != "-" {
         let mut matches = OPTIONS
             .iter()
             .copied()
