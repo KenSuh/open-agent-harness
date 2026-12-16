@@ -13,6 +13,7 @@ from .design_carry_oracle import AGENT, GENERATION, PACKET, SEED, TASK, encode_e
 from .design_read_oracle import RELEASE, SOURCE_TREE, inventory
 from .design_recovery_oracle import capture, checked, environments, git_run
 from .design_task_argument_cases import ORDERED_OPTION_CASES
+from .design_task_blob_oracle import recorded_blobs
 from .design_task_run_oracle import draft_run, recorded_runs
 from .lease_start_oracle import packet
 from .lease_start_readout import canonical, framed, materials
@@ -20,7 +21,7 @@ from .lease_start_readout import canonical, framed, materials
 PYTHON = [sys.executable, "-S", "-B"]
 
 
-def replay(fixtures, source, native, *, arguments_only=False):
+def replay(fixtures, source, native, *, arguments_only=False, hfs_blob_only=False):
     repo, state, home = (fixtures / folder for folder in ("repo", "state", "home"))
     for directory in (repo, state, home):
         directory.mkdir(parents=True)
@@ -44,7 +45,7 @@ def replay(fixtures, source, native, *, arguments_only=False):
     legacy_env = dict(legacy_reference, OPEN_AGENT_HARNESS_PYTHON=str(interpreter))
 
     def observe(label, *suffix, cwd=repo, code: int | None = 0, contains="", compatibility: bool = False,
-                checked_boundary: str | None = None):
+                checked_boundary: str | None = None, boundary_code: int = 69):
         args = ("design", "task", *suffix)
         before = inventory(fixtures)
         expect = capture([*oracle, *args], cwd=cwd, env=legacy_reference if compatibility else reference)
@@ -55,7 +56,7 @@ def replay(fixtures, source, native, *, arguments_only=False):
         assert inventory(fixtures) == before, (label, "native read with explicit interpreter changed the fixture")
         assert (code is None or expect[0] == code) and contains in expect[1] + expect[2], (label, expect[0], expect[2], expect[1][:900])
         if checked_boundary:
-            assert actual[:2] == (69, "") and actual[2].startswith(checked_boundary), (label, actual)
+            assert actual[:2] == (boundary_code, "") and actual[2].startswith(checked_boundary), (label, actual)
         else:
             assert actual[:1] == expect[:1] and actual[2] == expect[2], (label, expect[:1], actual[:1], expect[2], actual[2])
             wanted, found = expect[1], actual[1]
@@ -76,6 +77,10 @@ def replay(fixtures, source, native, *, arguments_only=False):
 
     def task(label, *flags, **kwargs):
         return observe(label, TASK, *flags, **kwargs)
+
+    if hfs_blob_only:
+        recorded_blobs(task, observe, repo, home, hfs_blob_only=True)
+        return cases
 
     observe("help", "--help", cwd=home, contains="--restore-gate-history")
     observe("help-after-unknown", "--wat", "--help", cwd=home, contains="usage: oah design task")
@@ -246,19 +251,18 @@ print(new.digest)
     task("gate-history-invalid-page", "--gate-history", "--page", "fixture", code=1, contains="64-hex sha256")
     task("gate-history-missing-current", "--restore-gate-history=fixture", code=1, contains="needs --expect-current")
     task("run-before-history", "--gate-history", "--restore-gate-history=fixture", "--run=fixture", contains="origins=0")
-    task("blob-handoff", "--ru", "some run", "--blo=part with spaces", "--offset=+01",
-         code=1, contains="--blob needs --evidence-plan", compatibility=True)
     task("cleanup-handoff", "--run", "some run", "--transport-c", "--json",
          code=1, contains="dispatched workers do not clean design transport data", compatibility=True)
-    observe("blob-handoff-before-project", TASK, "--run=x", "--blob=x", cwd=home,
-            code=69, contains="OAH_NOT_A_REPO", compatibility=True)
+    recorded_blobs(task, observe, repo, home)
     return cases
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--native", type=Path, required=True)
-    parser.add_argument("--arguments-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--arguments-only", action="store_true")
+    mode.add_argument("--hfs-blob-only", action="store_true", help="run the compatibility chunk on a macOS HFS+ TMPDIR")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
@@ -271,7 +275,8 @@ def main():
         source = root / "source"
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(source, filter="data")
-        cases = replay(root / "fixtures", source, args.native.resolve(), arguments_only=args.arguments_only)
+        cases = replay(root / "fixtures", source, args.native.resolve(),
+                       arguments_only=args.arguments_only, hfs_blob_only=args.hfs_blob_only)
     if args.output:
         artifact = dict(release=RELEASE, source_tree=SOURCE_TREE, platform=sys.platform,
                         python_version=sys.version, cases=cases)

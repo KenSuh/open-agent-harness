@@ -20,6 +20,14 @@ pub(in crate::cmd::design) enum Route {
         run: String,
         json: bool,
     },
+    #[cfg(any(target_os = "macos", windows))]
+    Blob {
+        name: String,
+        run: String,
+        manifest: Option<String>,
+        blob: String,
+        bounds: [Option<num_bigint::BigInt>; 2],
+    },
     History {
         name: String,
         page: Option<String>,
@@ -51,11 +59,12 @@ enum Flag {
 #[derive(Clone, Copy)]
 enum Value {
     Run,
+    EvidencePlan,
     Blob,
     Page,
     RestorePage,
     ExpectCurrent,
-    Integer,
+    Integer(usize),
     Settlement,
     Companion,
 }
@@ -66,10 +75,10 @@ const OPTIONS: &[(&str, Action)] = &[
     ("--json", Action::Flag(Flag::Json)),
     ("--check", Action::Flag(Flag::Check)),
     ("--run", Action::Value(Value::Run)),
-    ("--evidence-plan", Action::Value(Value::Companion)),
+    ("--evidence-plan", Action::Value(Value::EvidencePlan)),
     ("--blob", Action::Value(Value::Blob)),
-    ("--offset", Action::Value(Value::Integer)),
-    ("--length", Action::Value(Value::Integer)),
+    ("--offset", Action::Value(Value::Integer(0))),
+    ("--length", Action::Value(Value::Integer(1))),
     ("--transport-cleanup", Action::Flag(Flag::Cleanup)),
     ("--expect-origin", Action::Value(Value::Companion)),
     ("--expect-record", Action::Value(Value::Companion)),
@@ -155,6 +164,9 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     let mut json = false;
     let mut check = false;
     let mut run = None;
+    let mut blob = None;
+    let mut manifest = None;
+    let mut bounds = [None, None];
     let mut transport_handoff = false;
     let mut history = false;
     let mut page = None;
@@ -225,15 +237,15 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
                 };
                 match kind {
                     Value::Run => run = Some(value.into_owned()),
-                    Value::Blob => transport_handoff = true,
+                    Value::EvidencePlan => manifest = Some(value.into_owned()),
+                    Value::Blob => blob = Some(value.into_owned()),
                     Value::Page => page = Some(value.into_owned()),
                     Value::RestorePage => restore_page = Some(value.into_owned()),
                     Value::ExpectCurrent => expect_current = Some(value.into_owned()),
-                    Value::Integer => {
-                        if let Err(error) = parse_revision(&value) {
-                            return Route::Usage(format!("argument {name}: {error}"));
-                        }
-                    }
+                    Value::Integer(index) => match parse_revision(&value) {
+                        Ok(number) => bounds[index] = Some(number),
+                        Err(error) => return Route::Usage(format!("argument {name}: {error}")),
+                    },
                     Value::Settlement => {
                         if !matches!(value.as_ref(), "failed" | "aborted") {
                             return Route::Usage(format!(
@@ -254,6 +266,20 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
         return Route::Unknown(unknown);
     }
     if let Some(run) = run {
+        if let Some(blob) = blob {
+            #[cfg(any(target_os = "macos", windows))]
+            if options.iter().all(|arg| arg.to_str().is_some()) {
+                return Route::Blob {
+                    name,
+                    run,
+                    manifest,
+                    blob,
+                    bounds,
+                };
+            }
+            let _ = (blob, manifest, bounds);
+            return Route::Legacy;
+        }
         if transport_handoff {
             Route::Legacy
         } else {

@@ -83,6 +83,34 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
         Route::Run { name, run, json } => with_project(|env, project| {
             read_task_design_run(env, project, &name, &run, json).map(|text| (0, text))
         }),
+        #[cfg(any(target_os = "macos", windows))]
+        Route::Blob {
+            name,
+            run,
+            manifest,
+            blob,
+            bounds,
+        } => {
+            let result = Env::from_process()
+                .map_err(|error| (69, error.to_string()))
+                .and_then(|env| {
+                    oah_core::lease_document::read_task_design_blob(
+                        #[cfg(windows)]
+                        &env,
+                        &super::git_project(&env)?,
+                        &name,
+                        &run,
+                        manifest.as_deref(),
+                        &blob,
+                        bounds,
+                    )
+                });
+            match result {
+                Ok(Some(text)) => emit_result(Ok((0, text))),
+                Ok(None) => return crate::source_compat::handoff(),
+                Err(error) => emit_result(Err(error)),
+            }
+        }
         Route::History { name, page, json } => with_project(|_, project| {
             read_task_gate_history(project, &name, page.as_deref(), json).map(|text| (0, text))
         }),
@@ -104,6 +132,10 @@ fn with_project(
     let result = Env::from_process()
         .map_err(|error| (69, error.to_string()))
         .and_then(|env| run(&env, &super::git_project(&env)?));
+    emit_result(result)
+}
+
+fn emit_result(result: Result<(u8, String), (u8, String)>) -> ExitCode {
     match result {
         Ok((code, output)) => {
             super::emit(io::stdout(), &output);

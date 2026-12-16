@@ -37,14 +37,19 @@ pub(super) fn open_root(path: &Path) -> Result<File> {
 }
 
 pub(super) fn qualify(file: &File) -> Result<()> {
-    const MNT_LOCAL: u32 = 0x1000;
-    let stat = rx::fstatfs(file).map_err(native)?;
-    if stat.f_fstypename.get(..5) != Some(&b"apfs\0".map(u8::cast_signed))
-        || stat.f_flags & MNT_LOCAL == 0
-    {
+    if !local_apfs(file)? {
         return Err(PublishError::Unsupported);
     }
     Ok(())
+}
+
+pub(super) fn local_apfs(file: &File) -> Result<bool> {
+    const MNT_LOCAL: u32 = 0x1000;
+    let stat = rx::fstatfs(file).map_err(native)?;
+    Ok(
+        stat.f_fstypename.get(..5) == Some(&b"apfs\0".map(u8::cast_signed))
+            && stat.f_flags & MNT_LOCAL != 0,
+    )
 }
 
 pub(super) fn identity(file: &File) -> Result<ObjectId> {
