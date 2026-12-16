@@ -204,9 +204,11 @@ def replay_removal(root, repo, native):
             assert lines[1].decode() == f"  runs daily in {project}: {display}", actual
             assert lines[:1] + lines[2:] == expected[:1] + expected[2:], actual
 
-    for argv in (["sources", "schedule", "install", "--yes"], ["sources", "check", "--scheduled", "--help"]):
-        result, captured = observe([native], argv, invalid)
-        assert result[0] == 69 and result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:") and not captured
+    result, captured = observe([native], ["sources", "schedule", "install", "--yes"], invalid)
+    assert result[0] == 69 and result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:") and not captured, result
+    check_help = ["sources", "check", "--scheduled", "--help"]
+    result, captured = observe([native], check_help, invalid)
+    assert result[0] == 0 and result == run([*legacy, *check_help], cwd, env) and not captured, result
     result, captured = observe([native], ["sources", "list", "--json"], invalid)
     assert result == run([*legacy, "sources", "list", "--json"], cwd, env) and not captured
     status = ["sources", "schedule", "status"]
