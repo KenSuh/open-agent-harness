@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::binding::{
-    BindingDocument, BindingStore, Freshness, ledger_key, project_freshness, safe_directory,
-    state_dir, with_task_lease,
+    BindingDocument, BindingStore, Freshness, ledger_key, matches, project_freshness,
+    safe_directory, state_dir, with_task_lease,
 };
 use super::ledger::{Ledger, parse_text};
 use super::status::{LedgerStatus, Verdict, structural_status, with_unlazy};
@@ -82,6 +82,7 @@ pub struct Assessment {
     pub reason: String,
     bindings: Option<BindingDocument>,
     commit_ledgers: bool,
+    legacy_finish_binding: bool,
 }
 
 pub fn resolve_ledgers(
@@ -243,15 +244,21 @@ pub fn assess(
             if entry.status.verdict == Verdict::Invalid {
                 continue;
             }
-            for (id, freshness) in project_freshness(
-                &entry.ledger,
-                &manifest,
-                bindings.entries(&entry.key),
-                design_keys.as_ref(),
-            ) {
+            let entries = bindings.entries(&entry.key);
+            for (id, freshness) in
+                project_freshness(&entry.ledger, &manifest, entries, design_keys.as_ref())
+            {
                 if matches!(freshness, Freshness::Stale | Freshness::Missing)
                     && !entry.status.unmet.iter().any(|unmet| unmet == id)
                 {
+                    if freshness == Freshness::Stale
+                        && let Some(binding) = entries.get(id)
+                        && let Some(inputs) = binding["inputs"].as_str()
+                        && let Some(gate) = entry.ledger.gates.iter().find(|gate| gate.id == id)
+                    {
+                        found.legacy_finish_binding |=
+                            matches(binding, gate, inputs, design_keys.as_ref());
+                    }
                     found.stale.push(format!(
                         "{} ({})",
                         label(&entry.key, id, many),
@@ -301,13 +308,15 @@ pub fn evaluate(
         ));
     }
     if !found.stale.is_empty() {
-        return Err(ToolError::new(
+        let mut error = ToolError::new(
             "OAH_GATES_STALE",
             format!(
                 "evidence does not match the current files for {}. Run oah gates check {task}, then oah finish again",
                 found.stale.join(", ")
             ),
-        ));
+        );
+        error.legacy_finish_binding = found.legacy_finish_binding;
+        return Err(error);
     }
     let outcome = if found.ledgers.is_empty() {
         Outcome::None

@@ -2,13 +2,12 @@
 use crate::cmd;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// None selects the existing Desktop parser. Never retry there after a Python refusal or failure.
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
-    let python = env::var_os("OPEN_AGENT_HARNESS_PYTHON")?;
     if cmd::design::handles(args)
         || cmd::models::route(args).is_some()
         || matches!(args, [command, ..] if command == "rules")
@@ -53,10 +52,18 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         return None;
     }
 
-    Some(transfer_to_source(python))
+    handoff()
 }
 
-fn transfer_to_source(python: OsString) -> ExitCode {
+pub fn handoff() -> Option<ExitCode> {
+    handoff_with_input(None)
+}
+
+pub fn handoff_with_input(input: Option<&[u8]>) -> Option<ExitCode> {
+    env::var_os("OPEN_AGENT_HARNESS_PYTHON").map(|python| transfer_to_source(python, input))
+}
+
+fn transfer_to_source(python: OsString, input: Option<&[u8]>) -> ExitCode {
     let python = Path::new(&python);
     if env::var_os("_OAH_PYTHON_HANDOFF").is_some() || !valid_target(python).unwrap_or(false) {
         diagnostic(format_args!(
@@ -91,6 +98,24 @@ fn transfer_to_source(python: OsString) -> ExitCode {
     // Safe path keeps cwd out of imports while Python still honors its runtime environment.
     // Older interpreters ignore the setting and reach the shim's version refusal.
     command.env("PYTHONSAFEPATH", "1");
+    if let Some(input) = input {
+        let file = tempfile::tempfile().and_then(|mut file| {
+            file.write_all(input)?;
+            file.rewind()?;
+            Ok(file)
+        });
+        match file {
+            Ok(file) => {
+                command.stdin(file);
+            }
+            Err(error) => {
+                return ExitCode::from(startup_refusal(
+                    "could not replay the finish return",
+                    &error,
+                ));
+            }
+        }
+    }
     transfer(&mut command)
 }
 

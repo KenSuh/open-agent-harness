@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 
 use crate::fsx::LockOptions;
 use crate::gates::guard::GuardReport;
-use crate::paths::Env;
+use crate::paths::{Env, Project};
 use crate::scope;
 
 use super::renew::{Event, StoredLease, raw_value};
@@ -79,12 +79,24 @@ pub fn finish_lease<E: From<LeaseWriteError>>(
     ) -> Result<Option<FinishDesignReport>, E>,
 ) -> Result<FinishedLease, E> {
     let project = mutation::locate_writer_project(env)?;
+    finish_in_project(env, &project, request, recheck_design)
+}
+
+fn finish_in_project<E: From<LeaseWriteError>>(
+    env: &Env,
+    project: &Project,
+    request: LeaseFinish<'_, '_>,
+    recheck_design: impl FnOnce(
+        &LeaseDocumentV1<'_>,
+        &LeaseStatusEntry<'_, '_>,
+    ) -> Result<Option<FinishDesignReport>, E>,
+) -> Result<FinishedLease, E> {
     let inspected = request.checked.lease;
     let task = std::str::from_utf8(&inspected.record.task).map_err(|_| unsupported())?;
     mutation::validate_names(task, request.agent)?;
     let mut finished = None;
     transaction::transact_with(
-        &project,
+        project,
         env,
         LockOptions::default(),
         true,
@@ -311,3 +323,5 @@ fn unsupported() -> LeaseWriteError {
         "the inspected lease is outside the native finish profile",
     )
 }
+mod command;
+pub use command::{FinishCommand, FinishCommandError, FinishCommandResult, run_finish};

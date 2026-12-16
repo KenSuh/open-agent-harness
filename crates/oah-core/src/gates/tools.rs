@@ -60,6 +60,7 @@ const PIN: [(&str, &str); 8] = [
 pub struct ToolError {
     pub code: &'static str,
     detail: String,
+    pub(crate) legacy_finish_binding: bool,
 }
 
 impl ToolError {
@@ -67,6 +68,7 @@ impl ToolError {
         Self {
             code,
             detail: detail.into(),
+            legacy_finish_binding: false,
         }
     }
 }
