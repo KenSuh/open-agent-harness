@@ -1,8 +1,11 @@
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
+use crate::fsx::{FsxError, write_private_atomic};
 use crate::intent::python_space;
 use crate::lease_document::{aware_timestamp, ordered_wtf8_members};
+use crate::review::json::{pretty_bytes, spaced};
 use regex::{Captures, Regex};
 use serde_json::value::RawValue;
+use serde_json::{Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -122,14 +125,20 @@ fn python_float(value: f64) -> String {
 }
 
 pub fn due(record: Option<&serde_json::Value>, settings: &Settings, now: &str) -> bool {
+    due_since(
+        record
+            .and_then(|record| record.get("last_started"))
+            .and_then(Json::as_str),
+        settings,
+        now,
+    )
+}
+
+pub(super) fn due_since(started: Option<&str>, settings: &Settings, now: &str) -> bool {
     let Some(now) = aware_timestamp(now) else {
         return true;
     };
-    let last = record
-        .and_then(|record| record.get("last_started"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(aware_timestamp);
-    let Some(last) = last else {
+    let Some(last) = started.and_then(aware_timestamp) else {
         return true;
     };
     if last > now {
@@ -168,7 +177,8 @@ const FIELDS: [&str; 6] = [
 ];
 const TRIGGERS: [&str; 2] = ["after-finish", "manual"];
 const OUTCOMES: [&str; 2] = ["complete", "needs-attention"];
-const ENGINES: [&str; 2] = ["claude", "codex"];
+pub(super) const ENGINES: [&str; 2] = ["claude", "codex"];
+const RUNS_KEPT: usize = 200;
 pub(super) const STATUSES: [&str; 6] = [
     "updated",
     "current",
@@ -299,6 +309,64 @@ pub fn read_runs(dir: &Path) -> Result<RunHistory, StateUnavailable> {
         }
     }
     Ok(history)
+}
+
+#[derive(Debug)]
+pub(super) enum WriteError {
+    Invalid(String),
+    Storage(FsxError),
+}
+
+pub(super) fn write_state(
+    dir: &Path,
+    pass: &Pass,
+    finished: Option<&Finished>,
+) -> Result<(), WriteError> {
+    let mut record = pass_json(pass, "last_started");
+    record["last_finished"] = json!(finished.map(|item| &item.at));
+    record["outcome"] = json!(finished.map(|item| item.outcome));
+    let text = pretty_bytes(&record, 2);
+    decode_state(text.as_bytes()).map_err(|reason| invalid_write("state", reason))?;
+    write_private_atomic(&dir.join("state.json"), text.as_bytes()).map_err(WriteError::Storage)
+}
+
+pub(super) fn append_run(dir: &Path, pass: &Pass, finished: &Finished) -> Result<(), WriteError> {
+    let newest = spaced(&run_json(pass, finished));
+    decode_run(newest.as_bytes()).map_err(|reason| invalid_write("run", reason))?;
+    let history = read_runs(dir).unwrap_or_default();
+    let skip = history.runs.len().saturating_sub(RUNS_KEPT - 1);
+    let mut contents = String::new();
+    for run in history.runs.iter().skip(skip) {
+        contents.push_str(&spaced(&run_json(&run.pass, &run.finished)));
+        contents.push('\n');
+    }
+    contents.push_str(&newest);
+    contents.push('\n');
+    write_private_atomic(&dir.join("runs.jsonl"), contents.as_bytes()).map_err(WriteError::Storage)
+}
+
+fn invalid_write(kind: &str, reason: String) -> WriteError {
+    WriteError::Invalid(format!("refusing to write a {kind} record that {reason}"))
+}
+
+fn run_json(pass: &Pass, finished: &Finished) -> Json {
+    let mut record = pass_json(pass, "started");
+    record["finished"] = json!(finished.at);
+    record["outcome"] = json!(finished.outcome);
+    record
+}
+
+fn pass_json(pass: &Pass, start_key: &str) -> Json {
+    let components: serde_json::Map<_, _> = pass.components.iter().map(|entry| {
+        (entry.name.clone(), json!({
+            "status": entry.status, "before": entry.before, "after": entry.after,
+            "settled_version": entry.settled_version, "checked_at": entry.checked_at, "next_step": entry.next_step,
+        }))
+    }).collect();
+    json!({
+        "version": 1, start_key: pass.started, "trigger": pass.trigger,
+        "components": components, "models_refresh": pass.models_refresh,
+    })
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {

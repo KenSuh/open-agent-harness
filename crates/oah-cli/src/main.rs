@@ -44,6 +44,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
+        .subcommand(cmd::update::command())
         .subcommand(wait::command())
         .subcommand(cmd::wiki::command())
         .subcommand(cmd::hooks::command())

@@ -43,7 +43,7 @@ def encode(value: object) -> bytes:
     return json.dumps(value).encode("utf-8")
 
 
-def run_cases(temp: Path, git: str, native: Path) -> int:
+def run_cases(temp: Path, native: Path, reference: Path | None) -> int:
     home, repo, empty_path = (temp / name for name in ("home", "repo", "empty-bin"))
     for directory in (home, repo, empty_path):
         directory.mkdir()
@@ -57,12 +57,17 @@ def run_cases(temp: Path, git: str, native: Path) -> int:
         GIT_CONFIG_NOSYSTEM="1", TMP=str(home), TEMP=str(home), TMPDIR=str(home),
         NO_COLOR="1", COLUMNS="80", LC_ALL="C", LANGUAGE="C",
     )
-    archive = subprocess.run([git, "archive", RELEASE, "src"], cwd=ROOT, env=settings,
-                             capture_output=True, check=True, timeout=30)
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as source:
-        source.extractall(temp, filter="data")
-    subprocess.run([git, "init", "-q", "--template="], cwd=repo, env=settings, check=True, timeout=30)
-    python_env = dict(settings, PYTHONPATH=str(temp / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    if reference is None:
+        git = shutil.which("git")
+        if git is None:
+            raise SystemExit("git is required to read the pinned oracle")
+        archive = subprocess.run([git, "archive", RELEASE, "src"], cwd=ROOT, env=settings,
+                                 capture_output=True, check=True, timeout=30)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as source:
+            source.extractall(temp, filter="data")
+        reference = temp
+    (repo / ".git").mkdir()
+    python_env = dict(settings, PYTHONPATH=str(reference / "src"), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     missing_python = home / "missing-python"
     native_env = dict(settings, OPEN_AGENT_HARNESS_PYTHON=str(missing_python))
     python = [sys.executable, "-P", "-S", "-B", "-m", "oah"]
@@ -100,10 +105,9 @@ def run_cases(temp: Path, git: str, native: Path) -> int:
 
     before = snapshot(home, repo, empty_path)
     native_help = output([str(native), "--help"], repo, settings)
-    assert native_help[0] == 0 and b"\n  update " not in native_help[1], native_help
+    assert native_help[0] == 0 and b"\n  update " in native_help[1], native_help
     for args in ((), ("--repo", "status"), ("--after-finish", "--repo", str(repo))):
-        code, stdout, stderr = output([str(native), "update", *args], repo, native_env)
-        assert (code, stdout) == (69, b"") and stderr.startswith(b"OAH_SOURCE_PYTHON_INVALID:"), (args, code, stdout, stderr)
+        compare("native pass with Git unavailable", *args)
     assert snapshot(home, repo, empty_path) == before
     assert output([str(native), "update", "status"], repo, settings) == output(
         [*python, "update", "status"], repo, python_env)
@@ -204,11 +208,9 @@ def run_cases(temp: Path, git: str, native: Path) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path, required=True)
+    parser.add_argument("--reference", type=Path)
     args = parser.parse_args()
     native = args.native.resolve(strict=True)
-    git = shutil.which("git")
-    if git is None:
-        raise SystemExit("git is required to read the pinned oracle")
     with tempfile.TemporaryDirectory(prefix="oah-update-status-") as directory:
-        cases = run_cases(Path(directory), git, native)
+        cases = run_cases(Path(directory), native, args.reference.resolve() if args.reference else None)
     print(f"{cases} exact status, usage and help comparisons passed, plus native routing and no writes")

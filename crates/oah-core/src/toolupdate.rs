@@ -1,10 +1,12 @@
 pub mod probes;
 mod readiness;
 mod records;
+mod run;
 pub mod steps;
 pub mod verdict;
 
 pub use readiness::readiness;
+pub use run::{PassError, PassOutcome, PassTrigger, run_pass, start_after_finish};
 
 pub(crate) use records::read_settings_config;
 pub use records::{
@@ -111,25 +113,29 @@ pub fn status_lines(home: &Path, codex_home: Option<&Path>) -> Vec<String> {
 }
 
 fn pass_line(when: &str, pass: &Pass, finished: &Finished) -> String {
+    let tally = counts(&pass.components);
+    format!(
+        "oah: {when} pass finished {} ({}), outcome {} ({tally})",
+        finished.at, pass.trigger, finished.outcome
+    )
+}
+
+fn counts(components: &[Component]) -> String {
     let mut counts = [0; STATUSES.len()];
-    for entry in &pass.components {
+    for entry in components {
         let index = STATUSES
             .iter()
             .position(|status| *status == entry.status)
             .expect("validated component status");
         counts[index] += 1;
     }
-    let tally = STATUSES
+    STATUSES
         .iter()
         .zip(counts)
         .filter(|(_, count)| *count != 0)
         .map(|(status, count)| format!("{count} {status}"))
         .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "oah: {when} pass finished {} ({}), outcome {} ({tally})",
-        finished.at, pass.trigger, finished.outcome
-    )
+        .join(", ")
 }
 
 fn label(name: &str) -> Cow<'_, str> {
