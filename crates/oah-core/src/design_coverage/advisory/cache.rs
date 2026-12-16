@@ -1,5 +1,5 @@
-use super::{PURPOSE, Rules, StageAdvice, digest, read_reply, setting};
-use crate::config::{SourceTable, Value as Setting};
+use super::{PURPOSE, Rules, StageAdvice, digest, judgement_identity_settings, read_reply};
+use crate::config::SourceTable;
 use crate::design_records::RevisionInfo;
 use crate::fsx::{self, LockOptions, RegularOpenError};
 use crate::lease_document::{
@@ -53,18 +53,7 @@ impl Cache {
         text: &str,
     ) -> Option<Self> {
         let revision: u64 = info.revision.to_string().parse().ok()?;
-        let settings: Map<String, Value> = policy
-            .keys()
-            .filter_map(|key| {
-                let value = match setting(policy, key)? {
-                    Setting::Boolean(value) => json!(value),
-                    Setting::Integer(value) => json!(value),
-                    Setting::Float(value) => json!(value),
-                    _ => return None,
-                };
-                Some((key.into(), value))
-            })
-            .collect();
+        let settings = judgement_identity_settings(policy).ok()?;
         let thresholds: Map<String, Value> = ["yes", "no", "choice_min", "level_min"]
             .into_iter()
             .map(|name| (name.to_owned(), settings[name].clone()))

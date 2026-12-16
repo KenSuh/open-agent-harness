@@ -258,6 +258,121 @@ fn association(uid: &str, name: &str, sources: Vec<Value>) -> Value {
 }
 
 #[test]
+fn recorded_assessments_validate_pointers_even_without_proposals() {
+    let f = Fixture::new();
+    let reader = SourceReader::open(&f.env).unwrap();
+    let replay = || reader.recorded_assessments(&f.env, reader.proposals(None).unwrap());
+    assert!(replay().unwrap().proposals.is_empty());
+    assert!(!f.state.exists());
+    f.json(
+        "assessment-index.json",
+        &json!({"version": 1, "assessments": {"bad-key": ABSENT}}),
+    );
+    let before = inventory(&f.state);
+    assert!(
+        replay()
+            .unwrap_err()
+            .to_string()
+            .contains("is not a bounded assessment index")
+    );
+    assert_eq!(inventory(&f.state), before);
+}
+
+#[test]
+fn recorded_assessments_match_v1_7_14() {
+    let Some(source) = std::env::var_os("OAH_SOURCE_PROPOSALS_ORACLE_SRC") else {
+        return;
+    };
+    let python = std::env::var_os("OAH_SOURCE_PROPOSALS_ORACLE_PYTHON").unwrap();
+    let f = Fixture::new();
+    let oracle = |case: &str| {
+        let reference = Command::new(&python)
+            .current_dir(f.env.cwd())
+            .env_clear()
+            .envs(f.env.vars())
+            .env("PYTHONPATH", &source)
+            .env("PYTHONIOENCODING", "utf-8")
+            .args([
+                "-B",
+                "-c",
+                include_str!("design_source_proposals_recorded.py"),
+                case,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            reference.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&reference.stderr)
+        );
+        reference.stdout
+    };
+    oracle("fixture");
+    for (case, expected) in [
+        ("valid", "yes"),
+        ("missing-pointer", "no(not-assessed)"),
+        ("missing-evidence", "no(not-assessed)"),
+        ("dismissed", "no(dismissed)"),
+        ("unused", "no(insufficient-input)"),
+        ("source-not-fresh", "no(source-not-fresh)"),
+        ("association-changed", "no(stale-or-unknown)"),
+        ("stale-input", "no(stale-input)"),
+        ("disabled", "no(disabled)"),
+        ("constructor-changed", "no(constructor-changed)"),
+        ("policy-changed", "no(policy-changed)"),
+        ("provider-changed", "no(provider-changed)"),
+        ("thresholds-changed", "no(thresholds-changed)"),
+        ("settings-changed", "no(settings-changed)"),
+        ("field-changed", "no(field-changed:from_tag)"),
+        ("field-unavailable", "no(field-unavailable:from_tag)"),
+        ("bad-response", "no(bad-response)"),
+        ("probability-boundary", "yes"),
+        ("uncertain", "no(uncertain)"),
+        ("invalid-index", "is not a bounded assessment index"),
+        (
+            "unknown-envelope",
+            "assessment evidence has an unknown shape",
+        ),
+        ("digest-mismatch", "holds other bytes than its name says"),
+        ("oversize-evidence", "is larger than 262144 bytes"),
+        ("view-unavailable", "no(stale-or-unknown)"),
+    ] {
+        let python: Value = serde_json::from_slice(&oracle(case)).unwrap();
+        let before = inventory(f.env.cwd());
+        let reader = SourceReader::open(&f.env).unwrap();
+        let report = reader.proposals(None).unwrap();
+        let native = match reader.recorded_assessments(&f.env, report) {
+            Ok(report) => serde_json::to_value(report).unwrap(),
+            Err(error) => json!({"error": error.to_string()}),
+        };
+        assert_eq!(
+            inventory(f.env.cwd()),
+            before,
+            "{case}: native replay wrote to the fixture"
+        );
+        assert_eq!(native, python, "{case}");
+        if let Some(error) = native["error"].as_str() {
+            assert!(error.contains(expected), "{case}: {error}");
+        } else {
+            let row = &native["proposals"][1];
+            assert_eq!(row["assessment"]["applied"], expected, "{case}");
+            if case == "valid" {
+                assert_eq!(native["proposals"][0]["assessment"]["applied"], "yes");
+                assert_eq!(row["assessment"]["urgency"], "2");
+                assert_eq!(
+                    row["assessment"]["labels"],
+                    json!([
+                        {"label": "may_break_users", "probability": 0.7},
+                        {"label": "drops_platform", "probability": 0.92},
+                    ])
+                );
+            }
+        }
+        println!("v1.7.14 recorded assessments matched {case}");
+    }
+}
+
+#[test]
 fn proposals_and_findings_match_saved_v1_7_14_state() {
     let f = Fixture::new();
     let allow = ["MIT"];

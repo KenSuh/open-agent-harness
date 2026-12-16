@@ -341,6 +341,10 @@ fn missing_part(info: &RevisionInfo, part: &str, texts: &Texts) -> DesignReadErr
 }
 
 impl DesignContext<'_, '_> {
+    pub(crate) fn recovery_pending(&self) -> bool {
+        self.recovery.pending
+    }
+
     pub fn current_snapshot(&self) -> (&RevisionInfo, &Texts) {
         (self.resolved.record.current(), &self.current_texts)
     }

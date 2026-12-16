@@ -21,6 +21,7 @@ mod semantic;
 mod advisory;
 
 pub use advisory::advise_stage;
+pub(crate) use advisory::judgement_identity_settings;
 pub use catalog::WantedQuery;
 pub(crate) use catalog::{QUERY_TEMPLATES, discovery_needs, discovery_seed, query_templates};
 pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
@@ -29,6 +30,7 @@ pub use evaluate::{
     StageChoice, StageView, choose_stage, evaluate, required_checks, try_choose_stage,
 };
 pub use semantic::materials_projection;
+pub(crate) use semantic::validated_materials;
 pub use semantic::{
     Evidence, LinkedSkill, NeedView, StageDigests, basis, digests, links, needs, resolve_ref,
 };

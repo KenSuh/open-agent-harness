@@ -17,6 +17,7 @@ use crate::review::license::EligibilityStatus;
 use crate::review::record::ReviewStatus;
 
 pub use materials::materials_projection;
+pub(crate) use materials::validated_materials;
 
 #[derive(Debug, Default)]
 pub struct Evidence {
