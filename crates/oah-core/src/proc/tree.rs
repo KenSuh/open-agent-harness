@@ -94,7 +94,15 @@ pub(crate) fn run_tree_until(
     run: &TreeRun<'_>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, &cancelled, &[], Stdio::null(), Stdio::piped, None)
+    run_with_stdio(
+        run,
+        &cancelled,
+        &[],
+        Stdio::null(),
+        Stdio::piped,
+        None,
+        None::<(Instant, ())>,
+    )
 }
 
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
@@ -105,6 +113,7 @@ pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<
         Stdio::null(),
         Stdio::null,
         None,
+        None::<(Instant, ())>,
     )
 }
 
@@ -125,7 +134,43 @@ pub(crate) fn run_tree_input(
         stdin,
         Stdio::piped,
         None,
+        None::<(Instant, ())>,
     )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_tree_input_guarded<G>(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: &[u8],
+    deadline: Instant,
+    guard: G,
+    timeout_output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        input,
+        Stdio::piped(),
+        Stdio::piped,
+        Some(timeout_output),
+        Some((deadline, guard)),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn check_budget(deadline: Instant, cancel: &CancelToken) -> Result<(), TreeError> {
+    check_budget_until(deadline, &|| cancel.is_cancelled())
+}
+
+fn check_budget_until(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<(), TreeError> {
+    if cancelled() {
+        Err(TreeError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(TreeError::Timeout)
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn run_tree_with_timeout_output(
@@ -140,6 +185,7 @@ pub(crate) fn run_tree_with_timeout_output(
         Stdio::null(),
         Stdio::piped,
         Some(output),
+        None::<(Instant, ())>,
     )
 }
 
@@ -156,21 +202,25 @@ pub(crate) fn run_tree_file_with_timeout_output(
         input.into(),
         Stdio::piped,
         Some(output),
+        None::<(Instant, ())>,
     )
 }
 
-fn run_with_stdio(
+fn run_with_stdio<G>(
     run: &TreeRun<'_>,
     cancelled: &dyn Fn() -> bool,
     input: &[u8],
     stdin: Stdio,
     output: fn() -> Stdio,
     timeout_output: Option<&mut [Vec<u8>; 2]>,
+    guarded: Option<(Instant, G)>,
 ) -> Result<Output, TreeError> {
     if !run.program.is_absolute() {
         return Err(TreeError::NotAbsolute);
     }
-    let deadline = Instant::now() + run.deadline;
+    let deadline = guarded
+        .as_ref()
+        .map_or_else(|| Instant::now() + run.deadline, |(deadline, _)| *deadline);
     let mut command = Command::new(run.program);
     command
         .args(run.args)
@@ -180,7 +230,12 @@ fn run_with_stdio(
         .stdin(stdin)
         .stdout(output())
         .stderr(output());
-    let mut tree = os::Tree::spawn(&mut command).map_err(TreeError::Spawn)?;
+    if guarded.is_some() {
+        check_budget_until(deadline, cancelled)?;
+    }
+    let started = os::Tree::spawn(&mut command);
+    drop(guarded);
+    let mut tree = started.map_err(TreeError::Spawn)?;
     let mut stdout = Pipe::new(tree.take_stdout(), run.stdout_limit);
     let mut stderr = Pipe::new(tree.take_stderr(), run.stderr_limit);
     std::thread::scope(|scope| {
@@ -281,12 +336,7 @@ fn watch(
         if exited {
             return Ok(());
         }
-        if cancelled() {
-            return Err(TreeError::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(TreeError::Timeout);
-        }
+        check_budget_until(deadline, cancelled)?;
         std::thread::sleep(TICK);
     }
 }
