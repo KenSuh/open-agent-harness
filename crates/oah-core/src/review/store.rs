@@ -406,7 +406,11 @@ impl Store {
         if self.discovery_root.is_some()
             && let Some(bytes) = self.read_discovery_file(&path, RECORD_LIMIT)?
         {
-            if serde_json::from_slice::<Value>(&bytes).ok().as_ref() != Some(&encoded) {
+            let existing = std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|text| !has_duplicate_json_keys(text))
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if existing.as_ref() != Some(&encoded) {
                 return Err(corrupt(
                     &path,
                     "already holds a different record under the same name",
