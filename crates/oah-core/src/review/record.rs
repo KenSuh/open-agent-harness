@@ -258,7 +258,7 @@ pub fn review(
 }
 
 /// Python truthiness of a JSON value.
-fn truthy(value: &Value) -> bool {
+pub(super) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
