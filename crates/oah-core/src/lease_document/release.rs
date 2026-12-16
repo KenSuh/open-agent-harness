@@ -22,6 +22,7 @@ pub fn release_lease(
     release(env, task, agent, reason, force, None)
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn release_owned_lease(
     env: &Env,
     task: &str,

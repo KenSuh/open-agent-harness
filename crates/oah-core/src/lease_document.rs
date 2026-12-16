@@ -52,6 +52,7 @@ pub use journal::{JOURNAL_LIMIT, LeaseJournalError, LeaseJournalV1, read_lease_j
 pub use log::{LeaseLogError, append_lease_note};
 pub use mutation::LeaseWriteError;
 pub use release::release_lease;
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) use release::release_owned_lease;
 pub use renew::{LeaseRenewal, RenewedLease, renew_lease};
 #[cfg(any(target_os = "macos", windows))]

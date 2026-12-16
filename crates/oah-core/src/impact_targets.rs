@@ -10,11 +10,83 @@ use serde_json::{Map, Value};
 
 use crate::Coded;
 use crate::fsx::links::{Entry, inspect};
-use crate::intent::python_repr;
+use crate::intent::{python_repr, python_space};
 use crate::lease_document::{LeaseStatusSnapshotError, with_lease_status_entries};
 use crate::paths::{self, Env, ProjectKind, canonical_folder};
 use crate::proc::{self, Output, ProcError};
-use crate::project_tools::impact_map_manifest::query_rows::{normalize_entity, select_scope};
+use crate::project_tools::runner::QueryTargetKind;
+
+pub fn normalize_entity(target: &str) -> Option<String> {
+    entity(target).map(|(_, normalized)| normalized)
+}
+
+pub(crate) fn entity(text: &str) -> Option<(QueryTargetKind, String)> {
+    let (prefix, name) = text.split_once(':')?;
+    let kind = match prefix {
+        "db_table" => QueryTargetKind::DbTable,
+        "db_routine" => QueryTargetKind::DbRoutine,
+        "db_grant" => QueryTargetKind::DbGrant,
+        _ => return None,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some((
+        kind,
+        format!(
+            "{prefix}:{}",
+            name.trim_matches(python_space).to_lowercase()
+        ),
+    ))
+}
+
+pub fn select_scope<'a>(
+    scope: &[&str],
+    files: &'a Map<String, Value>,
+    kinds: &[&str],
+) -> (Vec<&'a str>, Vec<String>) {
+    use crate::scope::key;
+
+    let whole_repo = scope.is_empty() || scope.contains(&"repo");
+    let keys: Vec<_> = scope
+        .iter()
+        .map(|entry| key(entry.trim_end_matches('/')))
+        .collect();
+    let mut paths: Vec<_> = files
+        .iter()
+        .filter(|(path, kind)| {
+            let selected = whole_repo || {
+                let path = key(path);
+                keys.iter().any(|key| {
+                    path.strip_prefix(key)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            };
+            selected
+                && (kinds.is_empty() || kind.as_str().is_some_and(|kind| kinds.contains(&kind)))
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    paths.sort_unstable();
+    let mut warnings = Vec::new();
+    if scope.is_empty() {
+        warnings.push("OAH_SCOPE_EMPTY: the task's Scope lists no paths, so impact selects the whole repository instead. Add paths with oah renew --scope <path>.".into());
+    }
+    if paths.is_empty() {
+        let what = if kinds.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", kinds.join("/"))
+        };
+        let scope = if scope.is_empty() {
+            "(empty)".into()
+        } else {
+            scope.join(", ")
+        };
+        warnings.push(format!("OAH_SCOPE_NO_MATCH: no tracked {what}files match Scope {scope}, so nothing was selected. Widen the Scope with oah renew --scope, or drop --kind."));
+    }
+    (paths, warnings)
+}
 
 #[derive(Default)]
 pub struct Request<'a> {

@@ -10,10 +10,11 @@ use oah_core::project_tools::impact_map_manifest::{
     query_rows::{self as rows, FoundIn},
 };
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 
 use super::*;
 
-pub(super) struct Args<'a> {
+pub(in crate::cmd::impact) struct Args<'a> {
     pub targets: &'a [&'a OsStr],
     pub revision: Option<&'a str>,
     pub changed_since: Option<&'a str>,
@@ -26,8 +27,8 @@ pub(super) struct Args<'a> {
     pub json: bool,
 }
 
-const REFUSED: u8 = super::super::REFUSED;
-const ENVIRONMENT: u8 = super::super::ENVIRONMENT;
+const REFUSED: u8 = crate::cmd::REFUSED;
+const ENVIRONMENT: u8 = crate::cmd::ENVIRONMENT;
 
 struct Failure(u8, Diagnostic);
 
@@ -66,7 +67,7 @@ impl From<manifest::Error> for Failure {
     }
 }
 
-pub(super) fn run(args: Args<'_>) -> ExitCode {
+pub(in crate::cmd::impact) fn run(args: Args<'_>) -> ExitCode {
     match query(&args) {
         Ok(output) => {
             for warning in output.warnings {

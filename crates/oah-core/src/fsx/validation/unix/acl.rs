@@ -59,6 +59,32 @@ pub(super) fn require_no_grants(fd: &impl AsFd, path: &Path) -> Result<(), FsxEr
     crate::fsx::staging::protected::mode_only(fd, path, true)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn borrowed_directory_descriptor_refuses_default_acl() {
+    use rustix::fs::{XattrFlags, fsetxattr};
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = std::fs::File::open(dir.path()).unwrap();
+    let fd = open.as_fd();
+    require_no_grants(&fd, dir.path()).unwrap();
+
+    let version = 2_u32;
+    let mut acl = version.to_le_bytes().to_vec();
+    for (tag, mode) in [(1_u16, 7_u16), (4, 0), (32, 0)] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(mode.to_le_bytes());
+        acl.extend(u32::MAX.to_le_bytes());
+    }
+    fsetxattr(fd, "system.posix_acl_default", &acl, XattrFlags::empty()).unwrap();
+    let error = require_no_grants(&fd, dir.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("an extended POSIX ACL is unsupported")
+    );
+}
+
 /// Refuses an access control list with any entry that allows something; entries that only deny are harmless.
 #[cfg(target_vendor = "apple")]
 pub(super) fn require_no_grants(fd: &impl AsFd, path: &Path) -> Result<(), FsxError> {

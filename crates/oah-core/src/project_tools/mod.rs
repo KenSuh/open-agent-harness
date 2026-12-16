@@ -15,6 +15,11 @@ pub mod impact_map_store;
 )]
 mod impact_map_validate;
 pub mod impact_sql;
+#[cfg(not(any(target_os = "macos", windows)))]
+pub const NATIVE_IMPACT_UNAVAILABLE: (&str, &str) = (
+    "OAH_IMPACT_PLATFORM_UNSUPPORTED",
+    "the native Impact Map requires macOS or Windows. Use the Python source CLI on this platform.",
+);
 pub(crate) mod jev_auto;
 pub mod jev_device_keys;
 pub mod jev_probe;

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oah_core::impact_order::{CANDIDATE_LIMIT, apply_scores, candidate_labels};
-use oah_core::project_tools::impact_map_manifest::query_rows::Row;
+use oah_core::impact_rows::Row;
 use oah_core::project_tools::runner::{
     QueryBinding::{self, Exec, Link, Mention, Pin},
     QueryLayer::{self, Cochange, Db, Gates, Graph, Lexical, Wiki},

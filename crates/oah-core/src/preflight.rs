@@ -1,4 +1,5 @@
 mod git;
+#[cfg(any(target_os = "macos", windows))]
 mod impact;
 mod project;
 mod scope;
@@ -10,7 +11,6 @@ use std::time::Duration;
 use crate::app::Ctx;
 use crate::config::{ConfigError, SourceConfig, SourceTable, SourceValue, Value};
 use crate::intent::Problem;
-use crate::lease_document::normalize_lease_scope;
 
 pub use git::{check_base, check_dirty};
 pub use scope::{ScopeReport, check_scope};
@@ -216,12 +216,16 @@ pub fn run_checks(
     settings: &Settings,
 ) -> Result<Report, Problem> {
     let prepared = scope::prepare_scope(root, state, task, touch)?;
-    let requested = touch
-        .iter()
-        .map(|path| (*path).to_owned())
-        .collect::<Vec<_>>();
-    let touch_scope = normalize_lease_scope(root, &requested).unwrap_or_default();
-    let impact = impact::run(ctx, root, state, &touch_scope);
+    #[cfg(any(target_os = "macos", windows))]
+    let (impact, touch_scope) = {
+        let requested = touch
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+        let touch_scope =
+            crate::lease_document::normalize_lease_scope(root, &requested).unwrap_or_default();
+        (impact::run(ctx, root, state, &touch_scope), touch_scope)
+    };
     let base = check_base(ctx.env, root, &settings.base, offline);
     let dirty = check_dirty(ctx.env, root);
     let scope = prepared.complete(ctx.env, root, task, base.evidence.tracking_ref.as_ref());
@@ -232,7 +236,17 @@ pub fn run_checks(
     ];
     not_proven.extend(base.evidence.not_proven);
     not_proven.extend(scope.not_proven);
+    #[cfg(any(target_os = "macos", windows))]
     let (impact, impact_state) = impact.check(&touch_scope, &mut not_proven);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let (impact, impact_state) = {
+        let (code, message) = crate::project_tools::NATIVE_IMPACT_UNAVAILABLE;
+        not_proven.push("what else the touched paths affect (impact is unavailable)".into());
+        (
+            Check::new("impact", CheckLevel::Abort, format!("{code}: {message}")),
+            "unavailable(native platform unsupported)",
+        )
+    };
     packet_limits(task, &mut not_proven);
     let project = project::check(ctx, root, settings, &mut not_proven);
     Ok(Report {
