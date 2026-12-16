@@ -83,7 +83,7 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     ExitCode::from(output.code)
 }
 
-fn comparison_time(time: SystemTime) -> String {
+pub(super) fn comparison_time(time: SystemTime) -> String {
     let micros = time
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
