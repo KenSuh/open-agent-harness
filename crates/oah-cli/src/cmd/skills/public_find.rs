@@ -8,7 +8,7 @@ use oah_core::paths::Env;
 use oah_core::skills::find::{self, FindError, Provider, Request, Settings};
 
 use super::public::{emit, toolkit_project_state};
-use crate::cmd::{ENVIRONMENT, REFUSED, USAGE, capabilities::redact};
+use crate::cmd::{ENVIRONMENT, REFUSED, USAGE, argparse_option_like, capabilities::redact};
 
 const FIND_USAGE: &str = "usage: oah skills find [-h] [--design P/D] [--design-stage S] [--check C]
                        [--tech LABEL=VALUE]
@@ -77,6 +77,13 @@ const OPTIONS: &[&str] = &[
     "--out",
     "--json",
 ];
+
+fn long_option_matches(name: &str) -> impl Iterator<Item = &'static str> {
+    OPTIONS
+        .iter()
+        .copied()
+        .filter(move |option| name.starts_with("--") && option.starts_with(name))
+}
 
 pub(super) fn help() -> ExitCode {
     emit(io::stdout(), &format!("{FIND_USAGE}\n{OPTIONS_HELP}"));
@@ -228,11 +235,7 @@ fn parse(args: &[OsString], parsed: &mut Parsed) -> Result<(), ParseStop> {
             }
             "--help"
         } else {
-            let matches = OPTIONS
-                .iter()
-                .copied()
-                .filter(|option| name.starts_with("--") && option.starts_with(name))
-                .collect::<Vec<_>>();
+            let matches = long_option_matches(name).collect::<Vec<_>>();
             match matches.as_slice() {
                 [option] => *option,
                 [] => {
@@ -301,13 +304,7 @@ fn parse(args: &[OsString], parsed: &mut Parsed) -> Result<(), ParseStop> {
 }
 
 fn is_value(word: &str) -> bool {
-    word.strip_prefix('-').is_none_or(|rest| {
-        let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-        match rest.split_once('.') {
-            Some((integer, fraction)) => {
-                !fraction.is_empty() && digits(integer) && digits(fraction)
-            }
-            None => digits(rest),
-        }
-    })
+    let name = word.split_once('=').map_or(word, |(name, _)| name);
+    let known_option = name.starts_with("-h") || long_option_matches(name).next().is_some();
+    !known_option && !argparse_option_like(word)
 }

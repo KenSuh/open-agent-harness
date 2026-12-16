@@ -32,10 +32,12 @@ pub mod status;
 pub mod update;
 pub mod wiki;
 
+use fancy_regex::Regex;
 use oah_core::paths::Env;
 use oah_core::{Error, ErrorDto};
 use serde::Serialize;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 /// A usage error (v0.4:src/oah/doctor.py:28).
 pub const USAGE: u8 = 2;
@@ -43,6 +45,15 @@ pub const USAGE: u8 = 2;
 pub const REFUSED: u8 = 1;
 /// The environment failed: no answer from upstream, a store OAH cannot use, a file it cannot write (CONTRACTS C5).
 pub const ENVIRONMENT: u8 = 69;
+
+fn argparse_option_like(value: &str) -> bool {
+    static NEGATIVE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^-\.?\d").expect("negative number prefix"));
+    value.starts_with('-')
+        && value.len() > 1
+        && !value.contains(' ')
+        && !NEGATIVE.is_match(value).expect("negative number prefix")
+}
 
 /// `{"error": {code, message, hint}}` (CONTRACTS C5).
 #[derive(Serialize)]

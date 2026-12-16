@@ -123,6 +123,12 @@ def replay(root, binary, git, source):
                  ("--out", "should-not-exist"), ("--required",), ("--constraint=",), ("--design=missing-separator",),
                  ("--design=fixture/booking", "--tech=database=mysql")]:
         compare(f"local input error {argv}", *seed, *argv, code=1)
+    for value in ("-", "-1abc", "-1.", "-1e5", "-1.2.3", "-.٥suffix", "-x y", "-x=y z"):
+        compare(f"dash-leading stage value {value!r}", *seed, "--design-stage", value, code=1)
+    compare("attached stage value preserves equals", *seed, "--design-stage=-x=y", code=1)
+    for flag in ("--", "-x", "--json", "--check=x y", "--ch=x y", "--d=x y", "-h x"):
+        compare(f"stage value stops at {flag!r}", *seed, "--design-stage", flag, code=2)
+    compare("parser error precedes stage validation", *seed, "--design-stage", "-x y", "--provider", "bad", code=2)
 
     compare("all seeds text", *seed)
     compare("all seeds JSON", *seed, "--json")
@@ -201,6 +207,10 @@ def replay(root, binary, git, source):
     delegated = [("--provider=skills-sh", "--tech", "database=mysql", "--json"),
                  ("--provider=seed", "--query=exact public words", "--public-source", "https://example.invalid/public", "--need", "id"),
                  ("--ta=task-1", "--dispatch-stage=correction", "--constraint=a b", "--out=should-not-exist"),
+                 ("--constraint", "-x y", "--task", "task-1"),
+                 ("--constraint", "-1.2.3", "--task", "task-1"),
+                 ("--design-stage", "-1abc", "--task=task-1"),
+                 ("--provider=seed", "--public-query", "-1 words", "--need", "id", "--public-source", "https://example.invalid/public"),
                  ("--task=task-1", "--future-option"), ("--json",)]
     for tail in delegated:
         args = ("skills", "find", *tail)
