@@ -1,6 +1,7 @@
 mod check;
 mod diff;
 mod model;
+pub mod portable;
 mod proposals;
 mod registry;
 mod snapshot;

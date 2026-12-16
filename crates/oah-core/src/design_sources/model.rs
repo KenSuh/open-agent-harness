@@ -410,10 +410,24 @@ pub(super) fn version_one(value: &Value) -> bool {
     value.as_f64() == Some(1.0) || value == &Value::Bool(true)
 }
 
-fn exact(value: &Value, fields: &[&str]) -> bool {
+pub(super) fn exact(value: &Value, fields: &[&str]) -> bool {
     value.as_object().is_some_and(|map| {
         map.len() == fields.len() && fields.iter().all(|key| map.contains_key(*key))
     })
+}
+
+pub(super) fn canonical_release_spec(spec: &Value) -> Result<bool, super::ReadError> {
+    let parsed = SourceSpec::build(RegistrationInput {
+        url: spec["locator"].as_str().unwrap_or_default(),
+        track: Some("release"),
+        tag_prefix: spec["tag_prefix"].as_str().unwrap_or_default(),
+        prerelease: spec["channel"] == "prerelease",
+        release_order: spec["release_order"].as_str(),
+        paths: sequence(&spec["paths"]).unwrap_or_default(),
+        manifest_path: spec["manifest_path"].as_str(),
+        ..RegistrationInput::default()
+    })?;
+    Ok(serde_json::to_value(parsed.verification).is_ok_and(|parsed| parsed == *spec))
 }
 
 fn word(value: &Value, options: &[&str]) -> bool {
