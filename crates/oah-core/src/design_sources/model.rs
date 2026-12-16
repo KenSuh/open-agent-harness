@@ -15,7 +15,7 @@ use crate::review::{
 pub use register::RegistrationInput;
 
 pub(super) const POLICY: &str = "source-verification-v1";
-const SELECTION: &str = "release-selection-v2";
+pub(super) const SELECTION: &str = "release-selection-v2";
 const MAX_PATHS: usize = 16;
 const MAX_FOR: usize = 16;
 const OUTCOMES: &[&str] = &["unchanged", "changed", "unverified", "blocked", "failed"];
@@ -86,6 +86,14 @@ impl SourceSpec {
 
     pub fn track(&self) -> &str {
         &self.verification.track
+    }
+
+    pub(super) fn release_policy(&self) -> (&str, &str, &str) {
+        (
+            &self.verification.tag_prefix,
+            &self.verification.channel,
+            &self.verification.release_order,
+        )
     }
 
     pub(super) fn parse(key: &str, entry: &Value) -> Option<Self> {
