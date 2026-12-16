@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::super::{
     DesignField, FinishIntentReport, LeaseStatusEntry, check_finish_design, check_finish_intent,
+    design_status::FinishDesignHistory,
     json, lease_changed_files, lease_design_outputs, mutation, read_lease_document,
     read_lease_snapshot,
     renew::{Event, StoredLease, utf8},
@@ -19,6 +20,8 @@ use crate::fsx::LockOptions;
 use crate::gates::{guard, tools::ToolError};
 use crate::paths::{Env, Project, ProjectKind};
 use crate::wiki::{LeaseWikiMaintenance, WikiError, check_lease_wiki_maintenance};
+
+mod evidence;
 
 pub struct FinishCommand<'a> {
     pub task: &'a str,
@@ -176,7 +179,6 @@ pub fn run_finish(
     let ProjectKind::Git { common_dir } = &project.kind else {
         unreachable!("Git writer project")
     };
-    let design = check_finish_design(env, common_dir, state, &document, &lease)?;
     let worktree = lease.worktree();
     let root = env.cwd().join(utf8(&worktree)?);
     let lease_project = Project {
@@ -184,6 +186,9 @@ pub fn run_finish(
         ..project.clone()
     };
     let inputs = FinishInputs::new(env, &lease_project, &options, &lease, &stored)?;
+    let evidence = evidence::Evidence::collect(&inputs, state);
+    let design_history = FinishDesignHistory::read(state, options.task);
+    let design = check_finish_design(env, common_dir, state, &document, &lease)?;
     let (wiki, changed) = inputs.changes()?;
     let outputs = if design.is_some() {
         lease_design_outputs(env, state, &document, record, &changed)?
@@ -199,14 +204,32 @@ pub fn run_finish(
             .collect();
         scoped.retain(|path| !exempt.contains(path.as_str()));
     }
-    let gates = inputs.gates().map_err(|error| {
-        if error.legacy_finish_binding {
-            FinishCommandError::LegacyGates(error)
-        } else {
-            FinishCommandError::Gates(error)
+    let gates = inputs.gates();
+    let evidence = evidence.map_err(|error| {
+        LeaseWriteError::new(
+            "OAH_LEASE_CHANGED",
+            format!("cannot seal finish evidence for task {} ({error}); the lease stays open. Run oah finish again", options.task),
+        )
+    });
+    let gates = match gates {
+        Ok(gates) => gates,
+        Err(error) => {
+            if let Ok(evidence) = &evidence {
+                evidence.check(options.task)?;
+            }
+            return Err(if error.legacy_finish_binding {
+                evidence?;
+                FinishCommandError::LegacyGates(error)
+            } else {
+                FinishCommandError::Gates(error)
+            });
         }
-    })?;
+    };
+    let evidence = evidence?;
     let wiki_event = WikiEvent::new(wiki.report.as_ref());
+    let design_report = design
+        .as_ref()
+        .map(|design| design.prepared_report(outputs));
     let finished = super::finish_in_project(
         env,
         &project,
@@ -219,41 +242,21 @@ pub fn run_finish(
             gate_report: Some(&gates),
             wiki_report: wiki_event.as_report(),
         },
-        |live_document, live| {
+        |_, live| {
             if transaction::has_finish_transport(state)? {
                 return Err(changed_during_finish(
                     options.task,
                     "Design transport history",
                 ));
             }
-            if design.is_none()
-                && check_finish_design(env, common_dir, state, live_document, live)?.is_some()
-            {
+            if !design_history.unchanged(state, options.task) {
                 return Err(changed_during_finish(options.task, "Design binding"));
             }
-            let (live_wiki, live_changed) = inputs.changes()?;
-            if live_wiki.report != wiki.report || live_wiki.exempt != wiki.exempt {
-                return Err(changed_during_finish(options.task, "Wiki maintenance"));
+            evidence.check(options.task)?;
+            if let Some(design) = &design {
+                design.validate_live(live)?;
             }
-            let report = design
-                .as_ref()
-                .map(|design| {
-                    design.check_locked(env, live_document, live, outputs.as_ref(), || {
-                        Ok(Some(live_changed.clone()))
-                    })
-                })
-                .transpose()?;
-            if live_changed != changed {
-                return Err(changed_during_finish(options.task, "worktree changes"));
-            }
-            let live_gates = inputs.gates()?;
-            if live_gates.event() != gates.event()
-                || live_gates.summary_text != gates.summary_text
-                || live_gates.reason != gates.reason
-            {
-                return Err(changed_during_finish(options.task, "gate evidence"));
-            }
-            Ok(report)
+            Ok(design_report)
         },
     )?;
     Ok(FinishCommandResult {

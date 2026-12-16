@@ -290,6 +290,19 @@ pub(crate) fn design_read_dir(root: &Path) -> Result<Option<String>, WikiError> 
     Ok(relative_configured_dir(root, &settings.dir).ok())
 }
 
+pub(crate) fn finish_evidence_roots(env: &Env, root: &Path) -> Result<Vec<PathBuf>, WikiError> {
+    let settings = LintConfig::load(root)?;
+    let root = resolve_with_missing(root).map_err(|error| WikiError::storage(root, error))?;
+    let (dir, _) = resolve_dir(&root, &settings.dir)?;
+    if !dir.is_dir() {
+        return Ok(vec![dir]);
+    }
+    Ok(settings
+        .link_roots(&root, env)
+        .chain([dir.clone()])
+        .collect())
+}
+
 pub(crate) fn relative_configured_dir(root: &Path, requested: &str) -> Result<String, WikiError> {
     let root = paths::canonical_folder(root)
         .map_err(|error| WikiError::environment(error.code(), error.message()))?;

@@ -25,6 +25,19 @@ pub struct FinishDesignCheck {
     common_dir: PathBuf,
     state: PathBuf,
     record: Value,
+    working: Value,
+}
+
+pub(crate) struct FinishDesignHistory(Result<design_events::History, &'static str>);
+
+impl FinishDesignHistory {
+    pub(crate) fn read(state: &Path, task: &str) -> Self {
+        Self(design_events::read(state, task.as_bytes()))
+    }
+
+    pub(crate) fn unchanged(&self, state: &Path, task: &str) -> bool {
+        self.0.is_ok() && self.0 == Self::read(state, task).0
+    }
 }
 
 /// The contents of a finish event's `design_report` member.
@@ -59,10 +72,36 @@ pub fn check_finish_design(
         common_dir: common_dir.to_owned(),
         state: state.to_owned(),
         record: checked.record,
+        working: checked.working,
     }))
 }
 
 impl FinishDesignCheck {
+    pub(crate) fn prepared_report(
+        &self,
+        outputs: Option<DesignOutputReport>,
+    ) -> FinishDesignReport {
+        finish_report(&self.record, &self.working, outputs)
+    }
+
+    pub(crate) fn validate_live(
+        &self,
+        live: &LeaseStatusEntry<'_, '_>,
+    ) -> Result<(), LeaseWriteError> {
+        if live.stale {
+            return Err(refusal(
+                live,
+                Some(&self.record),
+                None,
+                required(
+                    "the task's execution lease expired; resume it before using design authority",
+                ),
+                Some(CHANGED),
+            ));
+        }
+        Ok(())
+    }
+
     /// Recheck under the finish transaction's existing lock, after checking the live lease's
     /// generation, ownership and Intent. Pass the preliminary output report and a callback
     /// that inventories changed paths again under that lock. Return `Ok(None)` from the
@@ -109,20 +148,26 @@ impl FinishDesignCheck {
                 ),
             ));
         }
-        let binding = &checked.record["binding"];
-        let evidence_key = gate_design_key(&checked.record, binding);
-        let fingerprint = canonical_digest(json!({
-            "state": "current", "task": checked.record,
+        Ok(finish_report(&checked.record, &checked.working, outputs))
+    }
+}
+
+fn finish_report(
+    record: &Value,
+    working: &Value,
+    outputs: Option<DesignOutputReport>,
+) -> FinishDesignReport {
+    let binding = &record["binding"];
+    FinishDesignReport {
+        version: 1,
+        state: "current",
+        evidence_key: gate_design_key(record, binding),
+        fingerprint: canonical_digest(json!({
+            "state": "current", "task": record,
             "accepted": {"revision": binding["revision"], "digest": binding["digest"]},
-            "working": checked.working,
-        }));
-        Ok(FinishDesignReport {
-            version: 1,
-            state: "current",
-            fingerprint,
-            evidence_key,
-            outputs,
-        })
+            "working": working,
+        })),
+        outputs,
     }
 }
 

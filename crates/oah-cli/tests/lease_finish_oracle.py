@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def put(root, path, text):
     path.write_bytes(text.encode())
 
 
-def run_fixtures(root, source, native, unlazy):
+def run_fixtures(root, source, native, unlazy, old_native=None):
     home = root / "home"
     home.mkdir()
     git_command = shutil.which("git")
@@ -191,7 +192,14 @@ def run_fixtures(root, source, native, unlazy):
         if released is not None:
             assert released == rust, (name, released, rust)
         assert rust["code"] == expected and message in str(rust["stdout"]) + str(rust["stderr"]), (name, rust)
-        evidence.append(dict(name=name, argv=args, initial=before, native_only=native_only, **rust))
+        if old_native and name == "non-unicode-summary":
+            shutil.rmtree(state)
+            for path, data in before.items():
+                put(state, path, data)
+            old = observed([old_native], rust_env)
+            assert old["code"] == 2 and "arguments must be valid UTF-8" in str(old["stderr"]), old
+        argv = [arg.encode("utf-8", "backslashreplace").decode() for arg in args]
+        evidence.append(dict(name=name, argv=argv, initial=before, native_only=native_only, **rust))
 
     def files(*pairs):
         return lambda held, *_: [put(held, path, text) for path, text in pairs]
@@ -249,6 +257,12 @@ def run_fixtures(root, source, native, unlazy):
         compare(name, args, expected=code)
     compare("different-worktree", linked=True, setup=different_worktree, message="changed=1 gates=none")
     compare("scope-refusal", expected=1, message="OAH_SCOPE_EXCEEDED", setup=files(("outside.txt", "change\n")))
+    if os.name != "nt":
+        compare("non-unicode-summary", [*ARGS[:-1], os.fsdecode(b"x\xff")],
+                compatibility=True, expected=1, message="OAH_SCOPE_EXCEEDED",
+                setup=files(("outside.txt", "change\n")))
+        compare("non-unicode-option", [*ARGS, os.fsdecode(b"--unknown-\xff")],
+                compatibility=True, expected=2, message=r"--unknown-\udcff")
     compare("scope-override", [*ARGS, "--allow-out-of-scope"], setup=files(("outside.txt", "change\n")),
             event=dict(out_of_scope=["outside.txt"], allowed_out_of_scope=True, summary=ARGS[-1]))
     compare("legacy-ignores-return", ["--ta=task", "--ag=codex", "--sum", "-2abc", "--ret", "missing"],
@@ -303,7 +317,164 @@ def run_fixtures(root, source, native, unlazy):
         compare("native-verified-gate", [*ARGS, "--return", ".git/return.txt"], verified=True,
                 setup=legacy_gates, message="gates=met", native_only=True,
                 event=dict(gates=dict(outcome="met", verified=True, handoff=[], ledgers=1)))
+        if os.name != "nt":
+            evidence.extend(publication_cases(root, python, reference, native, offline, unlazy, old_native))
     return evidence
+
+
+def publication_cases(root, python, reference, native, offline, unlazy, old_native):
+    node = shutil.which("node")
+    git = shutil.which("git")
+    assert node is not None and git is not None
+    driver = root / "observe_gate.py"
+    put(root, driver.name, """import fcntl
+import os
+from pathlib import Path
+import sys
+import time
+
+def writer_lock():
+    with (Path(os.environ["OAH_STATE_DIR"]) / ".lock").open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "unlocked"
+        except BlockingIOError:
+            return "locked"
+
+if "FINISH_MARKERS" in os.environ:
+    markers = Path(os.environ["FINISH_MARKERS"])
+    if sys.argv.pop(1) == "git":
+        args = sys.argv[2:]
+        if any(arg in args for arg in ("diff", "ls-files", "worktree")):
+            with (markers / "git.log").open("a") as trace:
+                trace.write(writer_lock() + " " + " ".join(args) + "\\n")
+        os.execv(sys.argv[1], sys.argv[1:])
+else:
+    sys.argv.pop(1)
+if "--status" in sys.argv and "FINISH_MARKERS" in os.environ:
+    attempt = len(list(markers.glob("start-*"))) + 1
+    (markers / f"start-{attempt}").write_text(writer_lock())
+    deadline = time.monotonic() + 20
+    while not (markers / f"resume-{attempt}").exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("test did not resume gate status")
+        time.sleep(0.01)
+os.execv(sys.argv[1], sys.argv[1:])
+""")
+    probe_path = root / "probe-bin"
+    put(probe_path, "git", "#!/bin/sh\nexec " + shlex.join([sys.executable, str(driver), "git", git]) + ' "$@"\n')
+    (probe_path / "git").chmod(0o755)
+    results = []
+
+    def observe(name, cli, env, *, old=False, change=None):
+        case = root / name
+        repo, state, markers = (case / name for name in ("repo", "state", "markers"))
+        for directory in (repo, state, markers):
+            directory.mkdir(parents=True)
+        run_env = dict(env, OAH_STATE_DIR=str(state), OAH_UNLAZY_DIR=str(unlazy),
+                       PATH=f"{probe_path}{os.pathsep}{offline['PATH']}",
+                       OAH_NODE=json.dumps([sys.executable, str(driver), "node", node]),
+                       OPEN_AGENT_HARNESS_PYTHON=str(root / "unavailable" / "python3"))
+
+        def run(argv):
+            return checked(argv, cwd=repo, env=run_env)
+
+        run(["git", "init", "-qb", "main"])
+        put(repo, ".oah/config.toml", "[updates]\nafter_finish = false\n[gates]\ncommit_ledgers = true\n")
+        put(repo, "src/main.txt", "before\n")
+        put(repo, LEDGER, PENDING.replace("[ ]", "[x]").replace("pending", "operator verified"))
+        run(["git", "add", "."])
+        run(["git", "commit", "-qm", "fixture"])
+        for task, holder, scope in [("task", "codex", "src"), ("sibling", "claude", "docs")]:
+            run([*cli, "start", "--task", task, "--agent", holder, "--scope", scope,
+                 *(["--gates", LEDGER] if task == "task" else [])])
+        put(repo, "src/main.txt", "after\n")
+        run([*cli, "gates", "check", "task", "--ledger", LEDGER, "--approve"])
+        before = snapshot(state)
+
+        def gate_start(process, attempt):
+            marker = markers / f"start-{attempt}"
+            deadline = time.monotonic() + 20
+            while not marker.exists() or not marker.stat().st_size:
+                assert process.poll() is None and time.monotonic() < deadline, (name, attempt, process.poll())
+                time.sleep(0.01)
+            return marker.read_text()
+
+        argv = [*cli, "finish", *ARGS]
+        with subprocess.Popen(argv, cwd=repo, env=dict(run_env, FINISH_MARKERS=str(markers)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as finish:
+            try:
+                phases = [gate_start(finish, 1)]
+                assert phases == ["unlocked"], (name, phases)
+                if old:
+                    (markers / "resume-1").touch()
+                    phases.append(gate_start(finish, 2))
+                    assert phases[-1] == "locked", (name, phases)
+                if change:
+                    change(repo, state, run)
+                renew = None
+                elapsed = None
+                if change is None:
+                    start = time.monotonic()
+                    renew = capture([*cli, "renew", "--task", "sibling", "--agent", "claude"], cwd=repo, env=run_env)
+                    elapsed = time.monotonic() - start
+                    assert renew["code"] == (69 if old else 0), (name, renew)
+                    if old:
+                        assert "OAH_STATE_LOCK_TIMEOUT" in renew["stderr"], renew
+                    else:
+                        assert elapsed < 10, (name, elapsed)
+                    time.sleep(max(0, 12 - elapsed))
+                during = snapshot(state)
+                if change is not None or old:
+                    assert during["leases.json"] == before["leases.json"], name
+                    if name != "transport-drift":
+                        assert during["events.jsonl"] == before["events.jsonl"], name
+                (markers / f"resume-{len(phases)}").touch()
+                stdout, stderr = (pipe.decode() for pipe in finish.communicate(timeout=20))
+            finally:
+                if finish.poll() is None:
+                    finish.kill()
+
+        assert len(list(markers.glob("start-*"))) == len(phases), (name, phases)
+        after = snapshot(state)
+        if change is not None:
+            assert finish.returncode == 1 and "OAH_LEASE_CHANGED" in stderr, (name, stdout, stderr)
+            assert after == during, (name, after, during)
+            event = None
+        else:
+            assert finish.returncode == 0 and "changed=1 gates=met" in stdout, (name, stdout, stderr)
+            assert [row["task"] for row in json.loads(after["leases.json"])["leases"]] == ["sibling"], (name, after)
+            assert after["events.jsonl"].startswith(during["events.jsonl"]), (name, after)
+            event = json.loads(after["events.jsonl"][len(during["events.jsonl"]):])
+            assert event.pop("transaction_id") and event.pop("ts") and event["event"] == "lease_finished", event
+            task = next(row for row in json.loads(before["leases.json"])["leases"] if row["task"] == "task")
+            assert event.pop("lease_id") == task["id"], event
+            assert event["gates"] == dict(outcome="met", verified=True, handoff=[], ledgers=1), event
+        traces = (markers / "git.log").read_text().splitlines()
+        assert traces and any(line.startswith("locked ") for line in traces) == old, (name, traces)
+        results.append(dict(name=name, native_only=True, phases=phases, renew=renew, renew_seconds=elapsed, git=traces,
+                            code=finish.returncode, stdout=stdout, stderr=stderr, event=event))
+        print(name, phases, renew, elapsed, flush=True)
+        return stdout, stderr, event
+
+    if old_native is not None:
+        observe("old-finish-holds-lock", [old_native], offline, old=True)
+    released = observe("released-finish-allows-renew", python, reference)
+    corrected = observe("native-finish-allows-renew", [native], offline)
+    assert released == corrected, (released, corrected)
+    observe("worktree-drift", [native], offline, change=lambda repo, *_: put(repo, "outside.txt", "late\n"))
+    observe("index-drift", [native], offline, change=lambda _, __, run:
+        run(["git", "update-index", "--assume-unchanged", "src/main.txt"]))
+    observe("ledger-drift", [native], offline, change=lambda repo, *_:
+        put(repo, LEDGER, (repo / LEDGER).read_text() + "\n# Late edit\n"))
+    observe("binding-drift", [native], offline, change=lambda _, state, __:
+        put(state, "gates/task/bindings.json", (state / "gates/task/bindings.json").read_text() + "\n"))
+    observe("wiki-drift", [native], offline, change=lambda _, state, __:
+        put(state, "wiki/maintenance.jsonl", "late\n"))
+    observe("transport-drift", [native], offline, change=lambda _, state, __:
+        put(state, "events.jsonl", (state / "events.jsonl").read_text() +
+            json_line(dict(event="design_transport_observation", task="sibling"))))
+    return results
 
 
 def main():
@@ -311,6 +482,7 @@ def main():
     parser = argparse.ArgumentParser(description="Compare native finish with the pinned public v1.7.14 CLI")
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--unlazy", type=Path, help="local checkout of the released pin for verified gate fixtures")
+    parser.add_argument("--old-native", type=Path, help="optional regression binary that ran status under the lock")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(Path(__file__).resolve().parents[3])]
@@ -324,7 +496,8 @@ def main():
         unlazy = args.unlazy.resolve(strict=True) if args.unlazy else None
         if unlazy:
             assert checked(["git", "-C", unlazy, "rev-parse", "HEAD"]).strip() == "16671491f6679ad9378f52604d3bc2415b4120c7"
-        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy)
+        old_native = args.old_native.resolve(strict=True) if args.old_native else None
+        results = run_fixtures(root, source, args.native.resolve(strict=True), unlazy, old_native)
     if args.output:
         args.output.write_bytes(json_line(dict(release=RELEASE, source_tree=SOURCE_TREE, cases=results)).encode())
     exact = sum(not result["native_only"] for result in results)

@@ -147,6 +147,36 @@ pub fn resolve_ledgers(
     Ok(paths)
 }
 
+pub(crate) fn finish_evidence_paths(
+    env: &Env,
+    project: &Project,
+    task: &str,
+    declared: &[String],
+) -> impl Iterator<Item = PathBuf> {
+    let root = &project.root;
+    let ledgers = if declared.is_empty() && valid_task(task) {
+        vec![default_ledger(root, task)]
+    } else {
+        resolve_ledgers(root, task, declared).unwrap_or_default()
+    };
+    let have_ledger = ledgers.iter().any(|path| path.is_file());
+    ledgers.into_iter().chain(
+        have_ledger
+            .then(|| {
+                let state = state_dir(project);
+                super::tools::finish_tool_paths(root, env)
+                    .chain(inputs::resolve_shell(env).map(PathBuf::from))
+                    .chain(std::env::current_exe().ok())
+                    .chain([
+                        BindingStore::new(state, task).path().to_owned(),
+                        summary::path(root, task),
+                    ])
+            })
+            .into_iter()
+            .flatten(),
+    )
+}
+
 /// `project.root` is the verified, recorded lease worktree. The caller supplies the same
 /// repository common directory and project state directory used to inspect the lease.
 pub fn assess(

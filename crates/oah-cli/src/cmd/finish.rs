@@ -179,7 +179,9 @@ pub fn run(args: &[OsString]) -> ExitCode {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>();
     let Some(args) = args else {
-        return diagnostic(&usage_error("arguments must be valid UTF-8"), super::USAGE);
+        return crate::source_compat::handoff().unwrap_or_else(|| {
+            diagnostic(&usage_error("arguments must be valid UTF-8"), super::USAGE)
+        });
     };
     let options = match parse(&args) {
         Ok(Some(options)) => options,

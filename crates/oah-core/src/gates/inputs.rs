@@ -338,7 +338,7 @@ fn os_digest(value: &OsStr) -> String {
     Fingerprint::of(value.as_encoded_bytes()).to_hex()
 }
 
-fn resolve_shell(env: &Env) -> Option<OsString> {
+pub(super) fn resolve_shell(env: &Env) -> Option<OsString> {
     let shell = env
         .non_empty("UNLAZY_SHELL")
         .or_else(|| cfg!(windows).then(|| env.non_empty("ComSpec")).flatten())

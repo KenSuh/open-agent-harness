@@ -15,6 +15,7 @@ mod start;
 mod tests;
 
 pub use carry::{DesignCarryRequest, carry_design};
+pub(crate) use finish::FinishDesignHistory;
 pub use finish::{FinishDesignCheck, FinishDesignReport, check_finish_design};
 pub use outputs::{
     DesignOutputReport, OrdinaryDesignOutput, VerifiedDesignOutput, lease_design_outputs,
