@@ -20,6 +20,10 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def git_output(args, cwd, env):
+    return subprocess.check_output(args, cwd=cwd, env=env, timeout=30)
+
+
 def replay(folder, native, approved):
     executable = shutil.which("git")
     assert executable, "Git is required for the isolated fixture"
@@ -39,8 +43,8 @@ def replay(folder, native, approved):
                PYTHONUTF8="1", PYTHONIOENCODING="utf-8", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_TEMPLATE_DIR=str(home / "git-template"), GIT_CEILING_DIRECTORIES=str(folder),
                GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
-    assert checked([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode().strip() == TREE
-    archive = subprocess.check_output([git, "archive", RELEASE, "src/oah"], cwd=ROOT, env=env, timeout=30)
+    assert git_output([git, "rev-parse", f"{RELEASE}:src/oah"], ROOT, env).decode().strip() == TREE
+    archive = git_output([git, "archive", RELEASE, "src/oah"], ROOT, env)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(folder / "release", filter="data")
     source = folder / "release/src"
@@ -62,7 +66,7 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
     from oah.wiki.notes import scaffold_files
     from datetime import date
 
-    checked([git, "init", "-q"], work, env)
+    git_output([git, "init", "-q"], work, env)
     route = ["skills", "plan"]
     initial = ["--task", "fixture", "--stage", "initial"]
     count = 0
@@ -88,29 +92,96 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
         return checked([*reference, *options], work, reference_env)
 
     def commit(*paths):
-        checked([git, "add", *paths], work, env)
-        checked([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "-qm", "fixture"], work, env)
+        git_output([git, "add", *paths], work, env)
+        git_output([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "fixture"], work, env)
 
-    compare("help outside Git", ["--help"], 0, cwd=home)
+    help_bytes = compare("help outside Git", ["--help"], 0, cwd=home)
+    help_result = (0, help_bytes, b"")
+    leaf_usage = help_bytes.split(b"\n\n", 1)[0]
+    root_usage = b"usage: oah [-h] [--version] <command> ..."
+
+    def usage_error(message, *, root=False):
+        usage, program = (root_usage, "oah") if root else (leaf_usage, "oah skills plan")
+        return 2, b"", usage + f"\n{program}: error: {message}\n".encode()
+
+    def compare_version_difference(label, options, baseline, newer, *, since=(3, 12), command=route):
+        nonlocal count
+        public, candidate = run(options, command=command)
+        expected = newer if sys.version_info >= since else baseline
+        assert public == expected, (label, public, expected)
+        assert candidate == baseline, (label, candidate, baseline)
+        count += 1
+        print(f"PASS {label}: native exit {candidate[0]}, public exit {public[0]}"
+              + (f" (CPython {sys.version_info.major}.{sys.version_info.minor} differs)" if public != candidate else ""))
+
     compare("short attached help", ["-hx"], 0)
+    compare("abbreviated help", ["--he"], 0)
     compare("invalid explicit help value", ["--help=x"], 2)
+    compare_version_difference("Unicode 15 character in an explicit help value", ["--help=\U0001fae8"],
+                               usage_error(r"argument -h/--help: ignored explicit argument '\U0001fae8'"),
+                               usage_error("argument -h/--help: ignored explicit argument '\U0001fae8'"))
     compare("invalid flag value", [*initial, "--json=false"], 2)
     compare("both required", [], 2)
     compare("stage required before unknown", ["--task", "fixture", "--unknown"], 2)
     compare("task required", ["--stage", "review"], 2)
     compare("ambiguous stage or needs", ["--s"], 2)
     compare("ambiguity before help", ["--s", "-h"], 2)
-    compare("help before later ambiguity", ["-h", "--s"], 0)
-    compare("explicit ambiguous long option", ["--=x"], 2)
-    compare("invalid stage before help", ["--stage", "invented", "--help"], 2)
-    compare("invalid engine", [*initial, "--engine=다른"], 2)
+    ambiguous = usage_error("ambiguous option: --s could match --stage, --skill-needs")
+    compare_version_difference("help before later ambiguity", ["-h", "--s"], ambiguous, help_result)
+    compare_version_difference("missing task value before later ambiguity", ["--task", "--s"], ambiguous,
+                               usage_error("argument --task: expected one argument"))
+    stage_error = "argument --stage: invalid choice: 'invented' (choose from {})"
+    invalid_stage = usage_error(stage_error.format("initial, correction, review"))
+    baseline_invalid_stage = usage_error(stage_error.format("'initial', 'correction', 'review'"))
+    compare_version_difference("invalid stage before later ambiguity", ["--stage", "invented", "--s"],
+                               ambiguous, invalid_stage)
+    compare_version_difference("explicit flag value before later ambiguity", ["--json=false", "--s"], ambiguous,
+                               usage_error("argument --json: ignored explicit argument 'false'"))
+    option_list = "--help, --task, --stage, --engine, --skill-needs, --json"
+    root_ambiguity = usage_error("ambiguous option: --=x could match --help, --version", root=True)
+    compare_version_difference("explicit ambiguous long option", ["--=x"], root_ambiguity,
+                               usage_error(f"ambiguous option: --=x could match {option_list}"))
+    compare_version_difference("root ambiguity before leaf ambiguity", ["--s", "--=x"], root_ambiguity, ambiguous)
+    compare_version_difference("single dash with equals before help", ["-=x", "-h"], help_result,
+                               usage_error(f"ambiguous option: -=x could match -h, {option_list}"))
+    compare("unknown short help suffix with equals", ["-hx=y"], 0)
+    compare("repeated short help", ["-hhh"], 0)
+    compare("repeated short help rejects an explicit value", ["-hh=x"], 2)
+    compare("short help rejects a dash-prefixed tail", ["-hh-xx=x"], 2)
+    compare_version_difference("invalid stage before help", ["--stage", "invented", "--help"],
+                               baseline_invalid_stage, invalid_stage)
+    engine_error = "argument --engine: invalid choice: '다른' (choose from {})"
+    compare_version_difference("invalid engine", [*initial, "--engine=다른"],
+                               usage_error(engine_error.format("'claude', 'codex'")),
+                               usage_error(engine_error.format("claude, codex")))
     compare("missing option value before help", ["--task", "--help"], 2)
-    compare("signed exponent is an argument", ["--task", "-1e3", "--stage", "review"], 1)
+    compare("separator cannot supply an option value", ["--task", "--", "fixture"], 2)
+    compare("unknown option prevents taking a value", ["--task", "--extra", "--help"], 2)
+    compare("unknown option with a space can be a value", ["--task", "--extra words", "--help"], 0)
+    compare("unknown option before help", ["--extra", "값", "--help"], 0)
+    for word in ("-1e3", "-1x", "-1."):
+        compare_version_difference(f"signed token {word} before help", ["--task", word, "--help"],
+                                   usage_error("argument --task: expected one argument"), help_result, since=(3, 14))
+    compare("attached signed exponent is an argument", ["--task=-1e3", "--stage", "review"], 1)
+    compare("signed integer is an argument", ["--task", "-1", "--stage", "review"], 1)
     compare("signed decimal is an argument", ["--task", "-.5", "--stage", "review"], 1)
+    compare("signed Unicode decimal with a final newline", ["--task", "-١.٢\n", "--help"], 0)
+    compare_version_difference("signed decimal introduced in Unicode 15", ["--task", "-\U00011f50", "--help"],
+                               usage_error("argument --task: expected one argument"), help_result)
     compare("unknown arguments use root usage", [*initial, "--extra", "값"], 2)
     compare("separator retains trailing words", [*initial, "--", "값"], 2)
-    compare("bare global separator", ["--help"], 0, command=["--", *route])
+    compare("separator hides later ambiguities from help", ["-h", "--", "--s", "--=x"], 0)
+    compare("separator retains later ambiguous spellings", [*initial, "--", "--s", "--=x"], 2)
+    root_commands = (
+        "bridge call wait worker-run capabilities check ci design doctor eval fix gates graph hook hooks "
+        "impact init intent land start renew status finish release log models packet preflight recommend "
+        "review rules skills sources update wiki"
+    )
+    choices = ", ".join(repr(name) for name in root_commands.split())
+    compare_version_difference("bare global separator", ["--help"],
+                               usage_error(f"argument <command>: invalid choice: '--' (choose from {choices})", root=True),
+                               help_result, command=["--", *route])
     compare("outside Git precedes lease and needs", [*initial, "--skill-needs", "absent"], 69,
             prefix=b"OAH_NOT_A_REPO:", cwd=home)
     compare("no lease precedes missing needs", [*initial, "--skill-needs", "absent", "--json"], 1,
@@ -126,7 +197,7 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
     assert json.loads(compare("default Claude without skill texts", [*initial, "--json"], 0)) == no_skills
     compare("no skill texts in Codex review", ["--task=fixture", "--stage=review", "--engine=codex"], 0)
     compare("option abbreviations, repeated values and empty needs file argument",
-            ["--task=wrong", "--ta=fixture", "--skill-n=", "--stag=initial", "--j"], 0)
+            ["--task=wrong", "--t=fixture", "--sk=", "--st=initial", "--e=claude", "--j"], 0)
     compare("missing explicit needs file", [*initial, "--skill-needs", "absent"], 1,
             prefix=b"OAH_SKILL_NEEDS_INVALID(malformed):")
     needs_file = folder / "néeds.json"
@@ -135,7 +206,7 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
     compare("invalid explicit needs JSON", [*explicit, "--json"], 1, prefix=b"OAH_SKILL_NEEDS_INVALID(malformed):")
 
     owner = folder / "worktree owner"
-    checked([git, "worktree", "add", "--detach", owner, "HEAD"], work, env)
+    git_output([git, "worktree", "add", "--detach", owner, "HEAD"], work, env)
     compare("wrong worktree for initial", initial, 1, prefix=b"OAH_WORKTREE_LEASE_MISMATCH:", cwd=owner)
     compare("registered second worktree for review", ["--task=fixture", "--stage=review", "--json"], 0, cwd=owner)
     (owner / packet.name).unlink()
@@ -195,8 +266,8 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
     compare("explicit need with stale packet scope", explicit, 1, prefix=b"OAH_SKILL_NEEDS_INVALID(stale):")
     packet.write_bytes(saved_packet)
 
-    fixture = json.loads(checked([git, "show", f"{RELEASE}:conformance/v0.4.0/review/record-mit-reviewed/expect.json"],
-                                 ROOT, env))["ok"]
+    fixture = json.loads(git_output([git, "show", f"{RELEASE}:conformance/v0.4.0/review/record-mit-reviewed/expect.json"],
+                                    ROOT, env))["ok"]
     sources = State(store.root(state))
 
     def review(name, entries=(), *, keep=False, padding=b""):
@@ -354,11 +425,11 @@ def compare_plans(folder, work, home, state, git, env, reference, reference_env,
             assert snapshot(folder) == before
         print(f"DELTA capability admission with identical files{' (same in approved R4)' if approved else ''}: {delta!r}")
     compare("accepted coverage for a different dispatch stage", ["--task=designed", "--stage=review", "--json"], 0)
-    print(f"{count} paired cases with byte-identical streams and snapshots; Python unavailable to the native CLI")
+    print(f"{count} paired cases with verified streams and unchanged snapshots; Python unavailable to the native CLI")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare native Skills plan with public v1.7.14 on CPython 3.14.")
+    parser = argparse.ArgumentParser(description="Compare native Skills plan with public v1.7.14, using CPython 3.11 precedence.")
     parser.add_argument("--native", required=True, type=Path)
     parser.add_argument("--approved-capability", type=Path)
     opts = parser.parse_args()

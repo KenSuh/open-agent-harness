@@ -34,6 +34,10 @@ const OPTIONS: &[&str] = &[
     "--skill-needs",
     "--json",
 ];
+const ROOT_CHOICES: &str = "'bridge', 'call', 'wait', 'worker-run', 'capabilities', 'check', 'ci', \
+    'design', 'doctor', 'eval', 'fix', 'gates', 'graph', 'hook', 'hooks', 'impact', 'init', 'intent', \
+    'land', 'start', 'renew', 'status', 'finish', 'release', 'log', 'models', 'packet', 'preflight', \
+    'recommend', 'review', 'rules', 'skills', 'sources', 'update', 'wiki'";
 
 fn bad(message: &str) -> ExitCode {
     emit(
@@ -43,28 +47,27 @@ fn bad(message: &str) -> ExitCode {
     ExitCode::from(USAGE)
 }
 
-fn unknown(extra: &[&str]) -> ExitCode {
+fn root_error(message: &str) -> ExitCode {
     emit(
         io::stderr(),
-        &format!(
-            "usage: oah [-h] [--version] <command> ...\noah: error: unrecognized arguments: {}\n",
-            extra.join(" ")
-        ),
+        &format!("usage: oah [-h] [--version] <command> ...\noah: error: {message}\n"),
     );
     ExitCode::from(USAGE)
 }
 
 pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
-    let args = if args.first().is_some_and(|arg| arg == "--") {
-        &args[1..]
-    } else {
-        args
-    };
+    let leading_separator = args.first().is_some_and(|arg| arg == "--");
+    let args = &args[usize::from(leading_separator)..];
     let [group, command, rest @ ..] = args else {
         return None;
     };
     if group != "skills" || command != "plan" {
         return None;
+    }
+    if leading_separator {
+        return Some(root_error(&format!(
+            "argument <command>: invalid choice: '--' (choose from {ROOT_CHOICES})"
+        )));
     }
     let words: Vec<_> = rest.iter().map(|arg| arg.to_string_lossy()).collect();
     Some(run(&words))
@@ -72,16 +75,15 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
 
 enum Word<'a> {
     Option(&'static str, Option<&'a str>),
-    Ambiguous(Vec<&'static str>),
     Unknown,
     Value,
 }
 
-fn classify(word: &str) -> Word<'_> {
+fn classify(word: &str) -> Result<Word<'_>, String> {
     let (name, attached) = word
         .split_once('=')
         .map_or((word, None), |(name, value)| (name, Some(value)));
-    if name.starts_with("--") && word != "--" {
+    if name.starts_with("--") {
         let matches: Vec<_> = OPTIONS
             .iter()
             .copied()
@@ -89,55 +91,91 @@ fn classify(word: &str) -> Word<'_> {
             .collect();
         match matches.as_slice() {
             [] => (),
-            [option] => return Word::Option(option, attached),
-            _ => return Word::Ambiguous(matches),
+            [option] => return Ok(Word::Option(option, attached)),
+            _ => {
+                return Err(format!(
+                    "ambiguous option: {word} could match {}",
+                    matches.join(", ")
+                ));
+            }
         }
-    } else if name.starts_with("-h") {
-        return Word::Option("--help", attached);
+    } else if let Some(tail) = word.strip_prefix("-h") {
+        let tail = tail.trim_start_matches('h');
+        let value = tail
+            .strip_prefix('=')
+            .or_else(|| tail.starts_with('-').then_some(tail));
+        return Ok(Word::Option("--help", value));
     }
-    static NEGATIVE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^-\.?\d").expect("negative argument prefix"));
+    static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A-(?:[\d&&\p{Age:14.0}]+|[\d&&\p{Age:14.0}]*\.[\d&&\p{Age:14.0}]+)\n?\z")
+            .expect("negative argument")
+    });
     if !word.starts_with('-')
         || word == "-"
         || word.contains(' ')
         || NEGATIVE.is_match(word).unwrap_or(false)
     {
-        Word::Value
+        Ok(Word::Value)
     } else {
-        Word::Unknown
+        Ok(Word::Unknown)
     }
+}
+
+fn argument_repr(value: &str) -> String {
+    static UNASSIGNED_311: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\P{Age:14.0}").expect("unassigned in Unicode 14"));
+    UNASSIGNED_311
+        .replace_all(
+            &python_repr(value),
+            |captures: &fancy_regex::Captures<'_, str>| {
+                let code = u32::from(captures[0].chars().next().expect("one Unicode character"));
+                if code <= 0xffff {
+                    format!("\\u{code:04x}")
+                } else {
+                    format!("\\U{code:08x}")
+                }
+            },
+        )
+        .into_owned()
 }
 
 fn choice(option: &str, value: &str, choices: &str) -> ExitCode {
     bad(&format!(
         "argument {option}: invalid choice: {} (choose from {choices})",
-        python_repr(value)
+        argument_repr(value)
     ))
 }
 
 fn run(words: &[Cow<'_, str>]) -> ExitCode {
-    let mut words = words.iter().map(Cow::as_ref).peekable();
+    let end = words
+        .iter()
+        .position(|word| word == "--")
+        .unwrap_or(words.len());
+    let (options, trailing) = words.split_at(end);
+    if let Some(word) = options.iter().find(|word| word.starts_with("--=")) {
+        return root_error(&format!(
+            "ambiguous option: {word} could match --help, --version"
+        ));
+    }
+    // CPython 3.11 rejects lexical ambiguities before evaluating actions, including help.
+    let mut tokens = Vec::with_capacity(options.len());
+    for word in options.iter().map(Cow::as_ref) {
+        match classify(word) {
+            Ok(token) => tokens.push((word, token)),
+            Err(error) => return bad(&error),
+        }
+    }
+    let mut tokens = tokens.into_iter().peekable();
     let (mut task, mut stage, mut needs_file) = (None, None, None);
     let mut engine = Engine::default();
     let mut json = false;
     let mut extra = Vec::new();
-    while let Some(word) = words.next() {
-        if word == "--" {
-            extra.push(word);
-            extra.extend(words);
-            break;
-        }
-        let (option, attached) = match classify(word) {
+    while let Some((word, token)) = tokens.next() {
+        let (option, attached) = match token {
             Word::Option(option, attached) => (option, attached),
             Word::Value | Word::Unknown => {
                 extra.push(word);
                 continue;
-            }
-            Word::Ambiguous(choices) => {
-                return bad(&format!(
-                    "ambiguous option: {word} could match {}",
-                    choices.join(", ")
-                ));
             }
         };
         if matches!(option, "--help" | "--json") {
@@ -149,7 +187,7 @@ fn run(words: &[Cow<'_, str>]) -> ExitCode {
                 };
                 return bad(&format!(
                     "argument {label}: ignored explicit argument {}",
-                    python_repr(value)
+                    argument_repr(value)
                 ));
             }
             if option == "--help" {
@@ -159,11 +197,11 @@ fn run(words: &[Cow<'_, str>]) -> ExitCode {
             json = true;
             continue;
         }
-        let value = match (attached, words.peek()) {
+        let value = match (attached, tokens.peek()) {
             (Some(value), _) => value,
-            (None, Some(value)) if matches!(classify(value), Word::Value) => {
+            (None, Some((value, Word::Value))) => {
                 let value = *value;
-                words.next();
+                tokens.next();
                 value
             }
             _ => return bad(&format!("argument {option}: expected one argument")),
@@ -175,14 +213,14 @@ fn run(words: &[Cow<'_, str>]) -> ExitCode {
                     "initial" => Stage::Initial,
                     "correction" => Stage::Correction,
                     "review" => Stage::Review,
-                    _ => return choice(option, value, "initial, correction, review"),
+                    _ => return choice(option, value, "'initial', 'correction', 'review'"),
                 })
             }
             "--engine" => {
                 engine = match value {
                     "claude" => Engine::Claude,
                     "codex" => Engine::Codex,
-                    _ => return choice(option, value, "claude, codex"),
+                    _ => return choice(option, value, "'claude', 'codex'"),
                 }
             }
             "--skill-needs" => needs_file = Some(Path::new(value)),
@@ -197,8 +235,9 @@ fn run(words: &[Cow<'_, str>]) -> ExitCode {
         };
         return bad(&format!("the following arguments are required: {missing}"));
     };
+    extra.extend(trailing.iter().map(Cow::as_ref));
     if !extra.is_empty() {
-        return unknown(&extra);
+        return root_error(&format!("unrecognized arguments: {}", extra.join(" ")));
     }
     execute(task, stage, engine, needs_file, json)
 }
