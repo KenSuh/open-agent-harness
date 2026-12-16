@@ -96,16 +96,9 @@ pub(super) fn inspect(
             Some(effective),
             vec!["disabled-override".into()],
         )
-    } else if python.is_none() {
-        missing.push("compat-python");
-        (
-            "unverifiable",
-            Some(effective),
-            vec!["missing:compat-python".into()],
-        )
-    } else {
+    } else if let Some(python) = python {
         let registered = effective["program"].as_str();
-        let identity = interpreter::compare(python.expect("configured Python"), registered);
+        let identity = interpreter::compare(python, registered);
         let mut comparison = desired.clone();
         if identity != Identity::Different {
             comparison["program"] = json!(registered);
@@ -133,6 +126,13 @@ pub(super) fn inspect(
             }
         };
         (state, Some(effective), reasons)
+    } else {
+        missing.push("compat-python");
+        (
+            "unverifiable",
+            Some(effective),
+            vec!["missing:compat-python".into()],
+        )
     };
     let mut inspection = Inspection::new(
         state,
