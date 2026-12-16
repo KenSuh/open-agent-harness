@@ -38,10 +38,19 @@ def snapshot(root):
 
 
 def invoke(argv, cwd, env):
-    run = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, timeout=30, encoding="utf-8")
+    run = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, timeout=30)
     assert not run.stderr, (argv, run.stderr)
-    assert SENTINEL not in run.stdout, argv
+    assert SENTINEL.encode("utf-8") not in run.stdout, argv
     return run.returncode, run.stdout
+
+
+def invoke_doctor(argv, cwd, env):
+    status, stdout = invoke(argv, cwd, env)
+    ending = b"\r\n" if WINDOWS else b"\n"
+    content = stdout.replace(ending, b"")
+    assert stdout.endswith(ending) and b"\r" not in content and b"\n" not in content, (
+        f"Expected {ending!r} throughout Doctor stdout, including its final newline", cwd, argv)
+    return status, stdout.decode("utf-8").replace("\r\n", "\n")
 
 
 def text_parts(stdout):
@@ -91,7 +100,7 @@ class Fixture:
         run = "import sys; sys.path.insert(0, sys.argv[1]); " + code
         status, stdout = invoke([*PYTHON, "-c", run, str(self.source)], self.cwd, self.env)
         assert status == 0
-        return stdout
+        return stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     def tools(self, *, node=False, signed_out=False):
         for name in ("git", "claude", "codex"):
@@ -111,23 +120,23 @@ class Fixture:
         native = self.native if native is None else native
         before = snapshot(self.root)
         source_argv = [*PYTHON, "-c", SOURCE, str(self.source), "doctor"]
-        source_code, source_json = invoke([*source_argv, "--json"], cwd, self.env)
-        native_code, native_json = invoke([native, "doctor", "--json"], cwd, self.env)
+        source_code, source_json = invoke_doctor([*source_argv, "--json"], cwd, self.env)
+        native_code, native_json = invoke_doctor([native, "doctor", "--json"], cwd, self.env)
+        source_text_code, source_text = invoke_doctor(source_argv, cwd, self.env)
+        native_text_code, native_text = invoke_doctor([native, "doctor"], cwd, self.env)
         release, actual = json.loads(source_json), json.loads(native_json)
         assert [row["name"] for row in release["tools"]].count("python") == 1
         release["tools"] = [row for row in release["tools"] if row["name"] != "python"]
         assert len(actual["tools"]) == 13, actual
         assert actual["ok"] is (exit_code == 0), (name, actual["tools"])
         assert actual == release, (name, release, actual)
-        source_text_code, source_text = invoke(source_argv, cwd, self.env)
-        native_text_code, native_text = invoke([native, "doctor"], cwd, self.env)
         assert source_code == native_code == source_text_code == native_text_code == exit_code, name
         source_parts, native_parts = text_parts(source_text), text_parts(native_text)
         assert source_parts == native_parts, (name, source_text, native_text)
         assert snapshot(self.root) == before, name
         assert name not in self.checked_cases, name
         self.checked_cases.append(name)
-        print(f"{name}: exit {exit_code}, JSON and text checked against {RELEASE[:8]}, no file changes")
+        print(f"{name}: exit {exit_code}, JSON, text and line endings checked against {RELEASE[:8]}, no file changes")
         return actual, native_text
 
 

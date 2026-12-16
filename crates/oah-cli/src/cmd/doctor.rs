@@ -80,7 +80,11 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
     }
     if !(matches.get_flag("agents") || use_project_commands || opencode_details) {
         let (report, exit) = app::doctor_tool_report(&env, json);
-        println!("{report}");
+        if cfg!(windows) {
+            print!("{}\r\n", report.replace('\n', "\r\n"));
+        } else {
+            println!("{report}");
+        }
         return ExitCode::from(exit);
     }
     let session = Session::new(env);
