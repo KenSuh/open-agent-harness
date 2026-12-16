@@ -104,9 +104,11 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         _ => {}
     }
-    let tail = match args {
-        [sources, tail @ ..] if sources == "sources" => tail,
-        [separator, sources, tail @ ..] if separator == "--" && sources == "sources" => tail,
+    let (tail, root_separator) = match args {
+        [sources, tail @ ..] if sources == "sources" => (tail, false),
+        [separator, sources, tail @ ..] if separator == "--" && sources == "sources" => {
+            (tail, true)
+        }
         _ => return None,
     };
     let args: Vec<_> = tail.iter().map(|word| word.to_string_lossy()).collect();
@@ -141,6 +143,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             "materials" => Some(materials::dispatch(&args[index + 1..], unknown)),
             "proposals" => proposals::dispatch(&args[index + 1..], unknown),
             "schedule" => schedule::dispatch(&args[index + 1..], unknown),
+            "check" if root_separator || separated => Some(check::reject_separator(root_separator)),
             "check" => check::dispatch(&args[index + 1..], unknown),
             _ => Some(usage(
                 SOURCES,

@@ -2,13 +2,15 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
+use fancy_regex::Regex;
 use oah_core::design_sources::{CheckResult, NativeCheck, NativeCheckReport, SourceReader};
 use oah_core::intent::python_repr;
 use serde::Serialize;
 
-use super::{ROOT, dispatch_with_env, emit, json_text, usage};
-use crate::cmd::argparse_option_like;
+use super::{ACTIONS, ROOT, SOURCES, dispatch_with_env, emit, json_text, usage};
+use crate::cmd::ROOT_COMMANDS;
 
 const COMMAND: &str = " sources check";
 const USAGE: &str = "usage: oah sources check [-h] [--scheduled] [--json] [id ...]";
@@ -25,6 +27,24 @@ options:
 pub(super) fn help() -> ExitCode {
     emit(io::stdout(), &format!("{USAGE}\n{HELP}"));
     ExitCode::SUCCESS
+}
+
+pub(super) fn reject_separator(root: bool) -> ExitCode {
+    let (line, command, argument, choices) = if root {
+        (ROOT, "", "<command>", ROOT_COMMANDS)
+    } else {
+        (SOURCES, " sources", "<sources command>", ACTIONS)
+    };
+    let choices = choices
+        .split(", ")
+        .map(python_repr)
+        .collect::<Vec<_>>()
+        .join(", ");
+    usage(
+        line,
+        command,
+        &format!("argument {argument}: invalid choice: '--' (choose from {choices})"),
+    )
 }
 
 enum Ids {
@@ -52,7 +72,7 @@ pub(super) fn dispatch<'a>(
             continue;
         }
         let (flag, attached) = option(word);
-        if !separated && (flag.is_some() || argparse_option_like(word)) {
+        if !separated && (flag.is_some() || option_like(word)) {
             if matches!(position, Ids::Reading) {
                 position = Ids::After;
             }
@@ -98,6 +118,21 @@ pub(super) fn dispatch<'a>(
             .check_native(mode, env)?
             .map(|report| render(report, json)))
     })
+}
+
+fn option_like(word: &str) -> bool {
+    // CPython 3.11 argparse matches a complete negative integer or decimal.
+    // Its \d uses Unicode 14, and its $ also accepts a single final LF.
+    static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A-(?:[\d&&\p{Age:14.0}]*\.)?[\d&&\p{Age:14.0}]+\n?\z")
+            .expect("CPython 3.11 negative number")
+    });
+    word.starts_with('-')
+        && word.len() > 1
+        && !word.contains(' ')
+        && !NEGATIVE
+            .is_match(word)
+            .expect("CPython 3.11 negative number")
 }
 
 fn option(word: &str) -> (Option<&'static str>, Option<&str>) {

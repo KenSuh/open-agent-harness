@@ -102,6 +102,26 @@ def replay(root: Path, repo: Path, native: Path) -> None:
         return actual[1]
 
     check = ["sources", "check"]
+    root_usage = "usage: oah [-h] [--version] <command> ...\n"
+
+    def not_found(token: str) -> str:
+        return f"OAH_SOURCES_NOT_FOUND: no registered source {token!r}; oah sources list shows them\n"
+
+    def compare_versioned(args: list[str], baseline_error: str, newer_error: str) -> None:
+        baseline = (2, b"", baseline_error.replace("\n", os.linesep).encode())
+        newer = (1, b"", newer_error.replace("\n", os.linesep).encode())
+        wanted = run([*legacy, *args], ref_dir, env)
+        actual = run([native, *args], native_dir, env)
+        expected = newer if sys.version_info >= (3, 14) else baseline
+        assert actual == baseline and wanted == expected, (args, baseline, expected, wanted, actual)
+        print(f"PASS versioned argv {args!r}: released={wanted!r}, native={actual!r}", flush=True)
+
+    def compare_numeric_prefix(token: str, *, scheduled: bool = False) -> None:
+        args = [*check, "--scheduled", token] if scheduled else [*check, token]
+        newer_error = ("OAH_SOURCES_USAGE: --scheduled checks the persistent queue; give no source IDs\n"
+                       if scheduled else not_found(token))
+        compare_versioned(args, f"{root_usage}oah: error: unrecognized arguments: {token}\n", newer_error)
+
     compare("check help outside Git", [*check, "--help"], outside=True)
     compare("help prefix overrides unknown", [*check, "--stray", "--he"], outside=True)
     compare("attached value before help", [*check, "--sch=one", "-h"], 2, outside=True)
@@ -114,9 +134,34 @@ def replay(root: Path, repo: Path, native: Path) -> None:
             outside=True)
     compare("scheduled rejects explicit IDs", [*check, "--scheduled", "alpha", "--json"], 1)
     compare("first requested unknown wins", [*check, "--json", "--", "missing-z", "missing-a"], 1)
-    compare("dash-leading numeric prefix is an ID", [*check, "-０fixture"], 1)
+    for zero, one in (("0", "1"), ("０", "١")):
+        for token in (f"-{zero}{one}", f"-{zero}.{one}", f"-.{one}", f"-{one}\n"):
+            compare(f"negative numeric ID {token!r}", [*check, "--json", token], 1)
+        prefix = f"-{zero}fixture"
+        for token in (prefix, f"-.{one}fixture", f"-{zero}.", f"-{one}e2"):
+            compare_numeric_prefix(token)
+        compare_numeric_prefix(prefix, scheduled=True)
+        compare(f"explicit literal ID {prefix!r}", [*check, "--", prefix], 1)
+        compare(f"attached flag value {prefix!r}", [*check, f"--j={prefix}", "-h"], 2)
+        compare(f"attached short cluster value {prefix!r}", [*check, f"-hh={prefix}"], 2)
+        compare(f"short cluster tail {prefix!r}", [*check, f"-hh{prefix}"], 2)
+        compare(f"short cluster as a literal ID {prefix!r}", [*check, "--", f"-hh{prefix}"], 1)
+    compare("non-decimal superscript is an option", [*check, "-²"], 2)
+    unicode_15_kawi_zero = "\U00011f50"
+    compare_numeric_prefix(f"-{unicode_15_kawi_zero}")
     compare("unknown dash-leading value with a space is an ID", [*check, "--my id"], 1)
-    compare("root and group separators", ["--", "sources", "--", "check", "--", "-missing"], 1)
+    root_choices = ("bridge call wait worker-run capabilities check ci design doctor eval fix gates graph hook hooks "
+                    "impact init intent land start renew status finish release log models packet preflight recommend "
+                    "review rules skills sources update wiki")
+    source_choices = "register remove list show check diff proposals dismiss materials schedule"
+    root_error = (f"{root_usage}oah: error: argument <command>: invalid choice: '--' "
+                  f"(choose from {', '.join(map(repr, root_choices.split()))})\n")
+    source_error = ("usage: oah sources [-h] <sources command> ...\n"
+                    "oah sources: error: argument <sources command>: invalid choice: '--' "
+                    f"(choose from {', '.join(map(repr, source_choices.split()))})\n")
+    compare_versioned(["--", *check, "--", "-missing"], root_error, not_found("-missing"))
+    compare_versioned(["sources", "--", "check", "--", "-missing"], source_error, not_found("-missing"))
+    compare_versioned(["--", "sources", "--", "check", "--", "-missing"], root_error, not_found("-missing"))
     assert not calls.exists()
 
     def state(directory: Path) -> Path:
@@ -246,7 +291,7 @@ def replay(root: Path, repo: Path, native: Path) -> None:
     assert code == 69 and not out and err.startswith(b"OAH_SOURCE_PYTHON_INVALID:")
     assert inventory(raced) == before
     print("PASS source added during a pass remains pending for compatibility", flush=True)
-    print(f"v1.7.14 {PIN} source check oracle on {sys.platform}", flush=True)
+    print(f"v1.7.14 {PIN} source check oracle on {sys.platform} with CPython {sys.version.split()[0]}", flush=True)
 
 
 if __name__ == "__main__":
