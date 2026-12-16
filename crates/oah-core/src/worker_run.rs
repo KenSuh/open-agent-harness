@@ -4,18 +4,19 @@ mod signals;
 use crate::config::{ConfigFile, Value as ConfigValue};
 use crate::fsx::{Fingerprint, LockOptions, write_private_atomic_until};
 use crate::lease_document::{
-    DesignField, StateLock, lease_expired, open_single_state_file, read_lease_document,
-    read_lease_snapshot, source_decode_reason,
+    DesignField, StateLock, lease_expired, open_single_state_file, ordered_wtf8_members,
+    read_lease_document, read_lease_snapshot, source_decode_reason, source_string,
 };
 use crate::paths::{Env, find_git, git_worktree_paths};
 use crate::proc::tree::{TreeError, TreeRun, check_budget, run_tree_input_guarded};
 use crate::saved_runs::{SavedRun, WaitErrorKind, find_run};
 use crate::tasks::CancelToken;
 use crate::{Coded, intent, proc, worker_effort};
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, statat};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -168,6 +169,56 @@ impl<'a> RunDir<'a> {
         )
     }
 
+    fn recheck_queue(&self, expected: &Value, budget: &Budget) -> Checked<Value> {
+        let record = self.record(budget)?;
+        check_queued(&record, self.run)?;
+        if queue_identity(&record) != queue_identity(expected) {
+            return Err(INVALID);
+        }
+        self.unclaimed()?;
+        Ok(record)
+    }
+
+    fn unclaimed(&self) -> Checked<()> {
+        self.verify().map_err(|_| INVALID)?;
+        match statat(&self.directory, "worker.claim", AtFlags::SYMLINK_NOFOLLOW) {
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            Ok(_) => Err(NOT_QUEUED),
+            Err(_) => Err(STORAGE),
+        }
+    }
+
+    fn refuse(
+        &self,
+        current: &Value,
+        error: &Refusal,
+        lock: &StateLock,
+        budget: &Budget,
+    ) -> Checked<()> {
+        let before = self.recheck_queue(current, budget)?;
+        let mut record = before.clone();
+        record["status"] = json!("refused");
+        record["error"] = json!(error.text());
+        self.write_checked(
+            "result.json",
+            &result::line(&record),
+            lock,
+            budget.at,
+            || {
+                let latest = self
+                    .recheck_queue(&before, budget)
+                    .map_err(|error| io::Error::other(error.text()))?;
+                if latest == before {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(
+                        "queued result changed before refusal publication",
+                    ))
+                }
+            },
+        )
+    }
+
     fn claim(&self) -> Checked<()> {
         self.verify().map_err(|_| INVALID)?;
         let claim = openat(
@@ -189,10 +240,22 @@ impl<'a> RunDir<'a> {
     }
 
     fn write(&self, name: &str, bytes: &[u8], lock: &StateLock, deadline: Instant) -> Checked<()> {
+        self.write_checked(name, bytes, lock, deadline, || Ok(()))
+    }
+
+    fn write_checked(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        lock: &StateLock,
+        deadline: Instant,
+        check: impl Fn() -> io::Result<()>,
+    ) -> Checked<()> {
         self.verify().map_err(|_| INVALID)?;
         write_private_atomic_until(&self.run.path().join(name), bytes, deadline, || {
             lock.verify_named(state(self.run), OsStr::new(".lock"))?;
-            self.verify()
+            self.verify()?;
+            check()
         })
         .map_err(|_| STORAGE)
     }
@@ -312,14 +375,10 @@ fn run_authorized(
             )
         })?;
     let state_lock = lock_state(state, &budget)?;
-    let current = dir.record(&budget)?;
-    check_queued(&current, run)?;
-    if seal.version != 1 || queue_identity(&current) != queue_identity(queued) {
+    if seal.version != 1 {
         return Err(INVALID);
     }
-    if dir.read("worker.claim", 0, &budget)?.is_some() {
-        return Err(NOT_QUEUED);
-    }
+    let current = dir.recheck_queue(queued, &budget)?;
     let launch_raw = sealed(
         dir.read("launch.json", STATE_LIMIT, &budget)?,
         &seal.launch,
@@ -327,23 +386,29 @@ fn run_authorized(
     )?;
     let launch: Launch = serde_json::from_value(object(&launch_raw)?).map_err(|_| INVALID)?;
     check_launch(&launch, &current, run, root, seconds)?;
-    verify_command_config(root, &seal, &budget)?;
-    let expiry = check_lease(&dir, root, &seal, &budget)?;
-    let rounds = check_task(&env, &dir, root, &seal, &review, &budget)?;
-    let args = verify_target(&dir, root, &seal, &launch, &budget)?;
-    let input = sealed(
-        dir.read("prompt.md", PROMPT_LIMIT, &budget)?,
-        &seal.prompt,
-        INVALID,
-    )?;
-    std::str::from_utf8(&input).map_err(|_| INVALID)?;
-    let last = dir.record(&budget)?;
-    check_queued(&last, run)?;
-    if queue_identity(&last) != queue_identity(&current) {
-        return Err(INVALID);
-    }
-    budget.check()?;
-    unexpired(&expiry)?;
+    let prepared = (|| {
+        verify_command_config(root, &seal, &budget)?;
+        let expiry = check_lease(&dir, root, &seal, &budget)?;
+        let rounds = check_task(&env, &dir, root, &seal, &review, &budget)?;
+        let args = verify_target(&dir, root, &seal, &launch, &budget)?;
+        let input = sealed(
+            dir.read("prompt.md", PROMPT_LIMIT, &budget)?,
+            &seal.prompt,
+            INVALID,
+        )?;
+        std::str::from_utf8(&input).map_err(|_| INVALID)?;
+        let last = dir.recheck_queue(&current, &budget)?;
+        budget.check()?;
+        unexpired(&expiry)?;
+        Ok((expiry, rounds, args, input, last))
+    })();
+    let (expiry, rounds, args, input, last) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = dir.refuse(&current, &error, &state_lock, &budget);
+            return Err(error);
+        }
+    };
     dir.claim()?;
     let started = Instant::now();
     let started_at = result::now();
@@ -555,41 +620,8 @@ fn check_task(
     let run = dir.run;
     let state = state(run);
     absent(&review.join("index.jsonl"), POLICY)?;
-    let rounds = sealed(
-        read(&review.join("rounds.jsonl"), STATE_LIMIT, budget)?,
-        &seal.rounds,
-        POLICY,
-    )?;
-    let mut reservation = false;
-    let mut limit = None::<u64>;
-    for line in rounds
-        .strip_suffix(b"\n")
-        .ok_or(POLICY)?
-        .split(|byte| *byte == b'\n')
-    {
-        budget.check()?;
-        let row = object(line).map_err(|_| POLICY)?;
-        if !row["max_rounds"].is_null() {
-            let current = row["max_rounds"]
-                .as_u64()
-                .filter(|limit| *limit > 0)
-                .ok_or(POLICY)?;
-            limit = Some(limit.map_or(current, |seen| seen.min(current)));
-        }
-        if row["run_id"] == run.id() {
-            if row["event"] != "reservation"
-                || row["stage"] != "review"
-                || row["task"] != run.task()
-                || reservation
-            {
-                return Err(POLICY);
-            }
-            reservation = true;
-        }
-    }
-    if !reservation {
-        return Err(POLICY);
-    }
+    let rounds = read(&review.join("rounds.jsonl"), STATE_LIMIT, budget)?.ok_or(POLICY)?;
+    let limit = check_rounds(&rounds, &seal.rounds, run, budget)?;
     let events = read(&state.join("events.jsonl"), STATE_LIMIT, budget)?.ok_or(INTENT)?;
     if !events.ends_with(b"\n") {
         return Err(INTENT);
@@ -597,7 +629,7 @@ fn check_task(
     let mut task_events = Sha256::new();
     for line in events.split_inclusive(|byte| *byte == b'\n') {
         budget.check()?;
-        if object(line).map_err(|_| INTENT)?["task"] == run.task() {
+        if task_event(line, run.task())? {
             task_events.update(line);
         }
     }
@@ -664,6 +696,109 @@ fn check_task(
         _ => return Err(SKILLS),
     }
     Ok((rounds, limit))
+}
+
+fn task_event(line: &[u8], task: &str) -> Checked<bool> {
+    if let Ok(row) = object(line) {
+        return Ok(row["task"] == task);
+    }
+    let text = std::str::from_utf8(line).map_err(|_| INTENT)?;
+    if source_decode_reason(text).is_none()
+        && let Some(fields) = ordered_wtf8_members(text)
+        && fields.iter().any(|(key, value)| {
+            key.as_ref() == b"task"
+                && source_string(value).is_some_and(|name| name.as_ref() != task.as_bytes())
+        })
+    {
+        return Ok(false);
+    }
+    Err(INTENT)
+}
+
+fn check_rounds(
+    bytes: &[u8],
+    expected: &str,
+    run: &SavedRun,
+    budget: &Budget,
+) -> Checked<Option<u64>> {
+    let (prefix, appended) = bytes.split_at(sealed_rounds_len(bytes, expected, budget)?);
+    if !appended.is_empty()
+        && !crate::review_records::valid_worker_round_append(appended, run.task())
+    {
+        return Err(POLICY);
+    }
+    let mut reservation = false;
+    let mut reserved = HashSet::new();
+    let mut unnamed_starts = 0;
+    let mut limit = None::<u64>;
+    let rows = [(true, prefix), (false, appended)]
+        .into_iter()
+        .flat_map(|(in_prefix, part)| {
+            part.split_inclusive(|byte| *byte == b'\n')
+                .map(move |line| (in_prefix, line))
+        });
+    for (in_prefix, line) in rows {
+        budget.check()?;
+        let row = object(line.strip_suffix(b"\n").ok_or(POLICY)?).map_err(|_| POLICY)?;
+        if !row["max_rounds"].is_null() {
+            let current = row["max_rounds"]
+                .as_u64()
+                .filter(|limit| *limit > 0)
+                .ok_or(POLICY)?;
+            limit = Some(limit.map_or(current, |seen| seen.min(current)));
+        }
+        let event = row["event"].as_str();
+        if row["run_id"] == run.id() {
+            if !in_prefix
+                || reservation
+                || event != Some("reservation")
+                || row["stage"] != "review"
+                || row["task"] != run.task()
+            {
+                return Err(POLICY);
+            }
+            reservation = true;
+        } else if !appended.is_empty()
+            && (event == Some("start")
+                || matches!(event, Some("reservation" | "dispatch")) && row["stage"] == "review")
+        {
+            if let Some(id) = row["run_id"].as_str() {
+                reserved.insert(id.to_owned());
+            } else {
+                unnamed_starts += 1;
+            }
+        }
+    }
+    if !reservation {
+        return Err(POLICY);
+    }
+    if !appended.is_empty()
+        && limit.is_some_and(|limit| (reserved.len() + unnamed_starts) as u64 >= limit)
+    {
+        return Err(Refusal(
+            "OAH_REVIEW_ROUNDS_EXHAUSTED",
+            "the task has reached its saved max_rounds limit",
+        ));
+    }
+    Ok(limit)
+}
+
+fn sealed_rounds_len(bytes: &[u8], expected: &str, budget: &Budget) -> Checked<usize> {
+    if digest_is(bytes, expected) {
+        return Ok(bytes.len());
+    }
+    let expected = Fingerprint::from_hex(expected).ok_or(POLICY)?;
+    let mut hash = Sha256::new();
+    let mut len = 0;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        budget.check()?;
+        len += line.len();
+        hash.update(line);
+        if line.ends_with(b"\n") && expected.as_bytes() == hash.clone().finalize().as_slice() {
+            return Ok(len);
+        }
+    }
+    Err(POLICY)
 }
 
 fn verify_command_config(root: &Path, seal: &Authority, budget: &Budget) -> Checked<()> {

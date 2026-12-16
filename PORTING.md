@@ -134,7 +134,12 @@ route. That includes task selections, reviewed or installed inline skill
 texts, multi-skill bundles, auxiliary inline files, references, plugin
 fingerprints and native host offers. v1.7.14 exposes Gemini, Copilot, OpenCode
 and Antigravity as configured owners and refuses them at the source runtime
-boundary. An authorized run whose evidence changes must be prepared again.
+boundary. An authorized run can spend its own reservation after ordinary
+round-log entries are appended to its sealed history, subject to the current
+round limit. The task binding uses only that task's events. When the sealed
+launch still identifies an unclaimed queued run and the worker can safely
+update it within its deadline, a verification refusal records its diagnostic
+in the run result. A launch whose sealed evidence changes must be prepared again.
 
 Run the offline capture and compatibility fixture with
 `cargo build --offline --locked -p oah-cli` and

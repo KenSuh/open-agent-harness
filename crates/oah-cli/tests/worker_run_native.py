@@ -103,15 +103,17 @@ class NativeWorker(unittest.TestCase):
         assert git is not None
         (path / "git").symlink_to(git)
 
-    def queue(self, seconds: float = 12):
-        with patch.object(fixture, "FAKE_CODEX", [str(self.program)]):
-            project = fixture.OrcaProject(self, "\n[models]\nfetch_scores = false\n")
-        project.env = {key: value for key, value in project.env.items() if key in {
-            "HOME", "USERPROFILE", "PATH", "CODEX_HOME", "FAKE_RECORD", "FAKE_ORCA_STATE",
-        }}
+    def queue(self, seconds: float = 12, *, project=None, review_settings=""):
+        if project is None:
+            with patch.object(fixture, "FAKE_CODEX", [str(self.program)]):
+                project = fixture.OrcaProject(self, "\n[models]\nfetch_scores = false\n" + review_settings)
+            project.env = {key: value for key, value in project.env.items() if key in {
+                "HOME", "USERPROFILE", "PATH", "CODEX_HOME", "FAKE_RECORD", "FAKE_ORCA_STATE",
+            }}
+        previous = set(project.runs())
         prompt = self.tmp / "round.md"
-        prompt.write_bytes("fixture 한국어\r\nbackticks ```\r\nlast line".encode())
-        project.orca_state.mkdir()
+        prompt.write_bytes(f"fixture 한국어\r\nbackticks ```\r\nlast line {len(previous)}".encode())
+        project.orca_state.mkdir(exist_ok=True)
         (project.orca_state / "controls.json").write_text('{"FAKE_ORCA_HOLD": "1"}\n')
         queued_cli = subprocess.run([
             sys.executable, "-B", "-m", "oah", "call", "codex", "--stage", "review", "--task", "t1", "--tier", "high",
@@ -120,7 +122,7 @@ class NativeWorker(unittest.TestCase):
         ], cwd=project.repo, env=dict(project.env, PYTHONPATH=str(ROOT / "src")), capture_output=True, timeout=15)
         self.assertEqual(queued_cli.returncode, 0, queued_cli.stderr)
         self.assertIn(b"OAH_RUN_STARTED", queued_cli.stdout)
-        run = next(path for path in project.runs() if path.parent.name == "t1")
+        run, = set(project.runs()) - previous
         from oah.runs import Run
         queued = Run(run.name, "t1", run)
         authority = queued.read()["launcher"].get("worker_authorization")
@@ -144,6 +146,7 @@ class NativeWorker(unittest.TestCase):
         queued_bytes = run.result_path.read_bytes()
         wrong = self.worker(project, run, env, stage="initial")
         self.assertTrue(wrong.stderr.startswith(b"OAH_RUN_LAUNCH_INVALID"), wrong)
+        self.assertEqual(run.result_path.read_bytes(), queued_bytes)
         self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
         argv = [PRODUCT, "worker-run", run.id, "--stage", "review"]
         with (subprocess.Popen(argv, cwd=project.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as one,
@@ -181,12 +184,15 @@ class NativeWorker(unittest.TestCase):
         ]
         for path, delta, diagnostic in cases:
             with self.subTest(path=path.name):
+                queued = run.result_path.read_bytes()
                 raw = path.read_bytes()
                 path.write_bytes(raw + delta)
                 refused = self.worker(project, run, env)
                 self.assertEqual(refused.returncode, 1, refused)
                 self.assertTrue(refused.stderr.startswith(diagnostic), refused)
                 self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
+                self.assertEqual(run.read()["status"], "queued" if path == run.launch_path else "refused")
+                run.result_path.write_bytes(queued)
                 path.write_bytes(raw)
         shadow = project.state / "skills/task-selections/index.json"
         shadow.parent.mkdir(parents=True)
@@ -194,22 +200,57 @@ class NativeWorker(unittest.TestCase):
         refused = self.worker(project, run, env)
         self.assertTrue(refused.stderr.startswith(b"OAH_SKILL_NOT_DELIVERABLE"), refused)
         self.assertFalse(project.record.exists())
+        self.assertEqual(run.read()["status"], "refused")
 
     def test_renewal_refuses_before_process_start(self):
-        project, run, env = self.queue()
-        leases = project.state / "leases.json"
-        original = leases.read_bytes()
-        document = json.loads(original)
-        next(lease for lease in document["leases"] if lease["task"] == "t1")["scope"] = ["README.md"]
-        leases.write_text(json.dumps(document))
-        refused = self.worker(project, run, env)
-        self.assertTrue(refused.stderr.startswith(b"OAH_LEASE_CHANGED"), refused)
-        self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
-        leases.write_bytes(original)
-        fixture.Store(project.state).renew(task="t1", agent="codex", ttl_hours=1)
-        refused = self.worker(project, run, env)
-        self.assertTrue(refused.stderr.startswith(b"OAH_LEASE_CHANGED"), refused)
-        self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
+        for change in ("scope", "renewal", "expiry"):
+            with self.subTest(change=change):
+                project, run, env = self.queue()
+                if change == "renewal":
+                    fixture.Store(project.state).renew(task="t1", agent="codex", ttl_hours=1)
+                else:
+                    leases = project.state / "leases.json"
+                    document = json.loads(leases.read_bytes())
+                    lease = next(lease for lease in document["leases"] if lease["task"] == "t1")
+                    if change == "scope":
+                        lease["scope"] = ["README.md"]
+                    else:
+                        lease["expires_at"] = "2000-01-01T00:00:00Z"
+                    leases.write_text(json.dumps(document))
+                queued = run.result_path.read_bytes()
+                rounds = project.state / "reviews/t1/rounds.jsonl"
+                reservation = rounds.read_bytes()
+                refused = self.worker(project, run, env)
+                self.assertEqual(refused.returncode, 1, refused)
+                self.assertTrue(refused.stderr.startswith(b"OAH_LEASE_CHANGED"), refused)
+                result = run.read()
+                self.assertEqual(result["status"], "refused")
+                self.assertEqual(result["error"], refused.stderr.decode().strip())
+                self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
+                self.assertEqual(rounds.read_bytes(), reservation)
+                waited = subprocess.run([PRODUCT, "wait", run.id, "--json"], cwd=project.repo,
+                                        env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(waited.returncode, 0, waited)
+                self.assertEqual(json.loads(waited.stdout)["error"], result["error"])
+                replay = self.worker(project, run, env)
+                self.assertTrue(replay.stderr.startswith(b"OAH_RUN_NOT_QUEUED"), replay)
+                self.assertEqual(run.read(), result)
+
+                run.result_path.write_bytes(queued)
+                claim = run.file_path("worker.claim")
+                claim.touch()
+                claimed = self.worker(project, run, env)
+                self.assertTrue(claimed.stderr.startswith(b"OAH_RUN_NOT_QUEUED"), claimed)
+                self.assertEqual(run.result_path.read_bytes(), queued)
+                self.assertTrue(claim.exists())
+                self.assertFalse(project.record.exists())
+                if change == "renewal":
+                    claim.unlink()
+                    released = self.released_worker(project, run, env)
+                    self.assertEqual(released.returncode, 1, released)
+                    self.assertTrue(released.stderr.startswith(b"OAH_LEASE_CHANGED"), released)
+                    self.assertEqual(run.read()["status"], result["status"])
+                    self.assertEqual(run.read()["error"].split(":", 1)[0], result["error"].split(":", 1)[0])
 
     def test_deadline_runs_during_state_lock_wait(self):
         import fcntl
@@ -223,15 +264,8 @@ class NativeWorker(unittest.TestCase):
         self.assertTrue(refused.stderr.startswith(b"OAH_RUN_TIMEOUT"), refused)
         self.assertFalse(run.file_path("worker.claim").exists() or project.record.exists())
 
-    def test_public_compatibility_and_native_result_parity(self):
-        project, old, env = self.queue()
-        data = old.read()
-        launcher = data["launcher"]
-        launcher.pop("worker_authorization")
-        old.result(launcher=launcher)
-        unsupported = self.worker(project, old, env)
-        self.assertTrue(unsupported.stderr.startswith(b"OAH_WORKER_COMPAT_REQUIRED"), unsupported)
-        self.assertFalse(old.file_path("worker.claim").exists())
+    @cached_property
+    def source_python(self):
         interpreter = self.tmp / "source-python"
         venv.EnvBuilder(with_pip=False).create(interpreter)
         python = interpreter / "bin/python3"
@@ -243,7 +277,25 @@ class NativeWorker(unittest.TestCase):
         archive = subprocess.check_output(["git", "archive", RELEASE, "src/oah"], cwd=ROOT, timeout=10)
         subprocess.run(["/usr/bin/tar", "-xf", "-", "-C", release], input=archive, check=True, timeout=10)
         (packages / "oah-fixture.pth").write_text(str(release / "src") + "\n", encoding="utf-8")
-        source = self.worker(project, old, dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python), WRONG_MODEL="1"))
+        return str(python)
+
+    def released_worker(self, project, run, env):
+        launcher = run.read()["launcher"]
+        launcher.pop("worker_authorization")
+        run.result(launcher=launcher)
+        return self.worker(project, run, dict(env, OPEN_AGENT_HARNESS_PYTHON=self.source_python))
+
+    def test_public_compatibility_and_native_result_parity(self):
+        project, old, env = self.queue()
+        launcher = old.read()["launcher"]
+        authorization = launcher.pop("worker_authorization")
+        old.result(launcher=launcher)
+        unsupported = self.worker(project, old, env)
+        self.assertTrue(unsupported.stderr.startswith(b"OAH_WORKER_COMPAT_REQUIRED"), unsupported)
+        self.assertFalse(old.file_path("worker.claim").exists())
+        launcher["worker_authorization"] = authorization
+        old.result(launcher=launcher)
+        source = self.released_worker(project, old, dict(env, WRONG_MODEL="1"))
         self.assertEqual(source.returncode, 1, source)
         self.assertIn(b"OAH_MODEL_MISMATCH", source.stderr)
         native_project, new, native_env = self.queue()
@@ -255,6 +307,79 @@ class NativeWorker(unittest.TestCase):
         self.assertEqual({key: new.read()[key] for key in fields}, {key: old.read()[key] for key in fields})
         self.assertEqual(new.stdout_path.read_bytes(), old.stdout_path.read_bytes())
         self.assertEqual(new.stderr_path.read_bytes(), old.stderr_path.read_bytes())
+
+    def test_two_queued_reviews_keep_both_exact_inputs(self):
+        for released in (True, False):
+            with self.subTest(released=released):
+                project, first, first_env = self.queue(review_settings="\n[review]\nmax_rounds = 2\n")
+                _, second, second_env = self.queue(project=project)
+                first_bytes, second_bytes = first.prompt_path.read_bytes(), second.prompt_path.read_bytes()
+                self.assertNotEqual(first_bytes, second_bytes)
+                second_result = second.result_path.read_bytes()
+                launch = self.released_worker if released else self.worker
+                for run, env, expected in ((first, first_env, first_bytes), (second, second_env, second_bytes)):
+                    result = launch(project, run, env)
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(run.read()["status"], "finished")
+                    self.assertEqual(Path(env["CAPTURE_STDIN"]).read_bytes(), expected)
+                    self.assertEqual(project.record.read_bytes().split(b"\0")[-2], run.id.encode())
+                    if run == first:
+                        self.assertEqual(second.result_path.read_bytes(), second_result)
+                        self.assertFalse(second.file_path("worker.claim").exists())
+                    project.record.unlink()
+                journal = (project.state / "reviews/t1/rounds.jsonl").read_text().splitlines()
+                events = [(row["event"], row["run_id"]) for line in journal
+                          if (row := json.loads(line))["event"] != "limit"]
+                self.assertEqual(events, [("reservation", first.id), ("reservation", second.id),
+                                          ("dispatch", first.id), ("dispatch", second.id)])
+
+    def test_round_appends_preserve_the_sealed_prefix_and_current_limit(self):
+        project, first, env = self.queue(review_settings="\n[review]\nmax_rounds = 2\n")
+        _, second, _ = self.queue(project=project)
+        rounds = project.state / "reviews/t1/rounds.jsonl"
+        journal = rounds.read_bytes()
+        queued = first.result_path.read_bytes()
+        other = second.result_path.read_bytes()
+        for contents, code in (
+            (b" " + journal, b"OAH_REVIEW_STATE_INVALID"),
+            (journal + b'{"event":"limit","max_rounds":1,"task":"t1"}\n', b"OAH_REVIEW_ROUNDS_EXHAUSTED"),
+        ):
+            with self.subTest(code=code):
+                rounds.write_bytes(contents)
+                refused = self.worker(project, first, env)
+                self.assertEqual(refused.returncode, 1, refused)
+                self.assertTrue(refused.stderr.startswith(code), refused)
+                self.assertEqual(first.read()["status"], "refused")
+                self.assertEqual(second.result_path.read_bytes(), other)
+                self.assertEqual(rounds.read_bytes(), contents)
+                self.assertFalse(project.record.exists() or first.file_path("worker.claim").exists())
+                first.result_path.write_bytes(queued)
+
+    def test_unrelated_event_text_does_not_change_task_binding(self):
+        unrelated = b'{"task":"adhoc","note":"\\ud800"}\n'
+        for released in (True, False):
+            with self.subTest(released=released):
+                project, _, _ = self.queue()
+                events = project.state / "events.jsonl"
+                with events.open("ab") as log:
+                    log.write(unrelated)
+                _, run, env = self.queue(project=project)
+                original = events.read_bytes()
+                launch = self.released_worker if released else self.worker
+                result = launch(project, run, env)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(run.read()["status"], "finished")
+                self.assertEqual(Path(env["CAPTURE_STDIN"]).read_bytes(), run.prompt_path.read_bytes())
+                self.assertEqual(events.read_bytes(), original)
+                if not released:
+                    project.record.unlink()
+                    _, bound, env = self.queue(project=project)
+                    with events.open("ab") as log:
+                        log.write(unrelated.replace(b'"adhoc"', b'"t1"'))
+                    refused = self.worker(project, bound, env)
+                    self.assertEqual(refused.returncode, 1, refused)
+                    self.assertTrue(refused.stderr.startswith(b"OAH_INTENT_NOT_CURRENT"), refused)
+                    self.assertFalse(project.record.exists() or bound.file_path("worker.claim").exists())
 
     def test_tree_cleanup_for_timeout_and_cancel(self):
         for interrupt in (False, True):
