@@ -33,13 +33,13 @@ pub(crate) mod windows_path;
 
 #[cfg(unix)]
 pub(crate) use atomic::{Access, file_identity};
+pub(crate) use atomic::{
+    CheckedStage, ObservedFile, RegularOpenError, check_preservable_access, open_regular,
+    open_regular_file, read_regular_optional, regular_file_metadata,
+    write_atomic_preserving_access, write_private_atomic, write_private_atomic_until,
+};
 pub use atomic::{
     Fingerprint, WriteReceipt, publish_executable, publish_new, read_optional, write_atomic,
-};
-pub(crate) use atomic::{
-    RegularOpenError, check_preservable_access, open_regular, open_regular_file,
-    read_regular_optional, regular_file_metadata, write_atomic_preserving_access,
-    write_private_atomic, write_private_atomic_until,
 };
 pub use error::{FsxError, FsxErrorKind};
 pub use lock::{FileLock, LockOptions};

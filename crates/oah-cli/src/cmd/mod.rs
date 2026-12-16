@@ -7,6 +7,7 @@ pub mod design;
 pub mod doctor;
 pub mod eval;
 pub mod finish;
+pub mod fix;
 pub mod gates;
 pub mod graph;
 pub mod hook;

@@ -113,7 +113,7 @@ pub(super) fn lease_root(project: &Project) -> Result<&Path, Error> {
         .ok_or_else(|| io::Error::other("expected a located Git state directory").into())
 }
 
-pub(super) fn check_pending(dir: &Path) -> Result<(), Error> {
+pub(crate) fn check_pending(dir: &Path) -> Result<(), Error> {
     platform::check_directory(dir)?;
     let raw = read_bounded(&dir.join("transaction.json"), JOURNAL_LIMIT)?;
     if read_lease_journal(raw.as_deref())

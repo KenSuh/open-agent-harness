@@ -54,6 +54,7 @@ fn cli(root_help: bool) -> Command {
         command
             .subcommand(cmd::capabilities::command())
             .subcommand(cmd::review_summary::group())
+            .subcommand(cmd::fix::group())
     } else {
         command
     }
@@ -125,6 +126,9 @@ fn main() -> ExitCode {
     }
     if args.get(1).is_some_and(|arg| arg == "finish") {
         return cmd::finish::run(&args[2..]);
+    }
+    if let Some(status) = cmd::fix::dispatch(&args[1..]) {
+        return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
         return status;

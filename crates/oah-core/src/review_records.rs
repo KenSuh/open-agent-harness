@@ -2,6 +2,7 @@
 //! task record store used by review summary and land, separate from skill review.
 
 mod history;
+pub mod manual_fix;
 mod round_log;
 mod shape;
 pub mod summary;
@@ -57,6 +58,14 @@ pub struct Records {
     round_log_invalid: bool,
     problems: Vec<String>,
     history_digests: HashMap<String, String>,
+}
+
+struct Capture {
+    records: Records,
+    index: Option<Vec<u8>>,
+    rounds: Option<Vec<u8>>,
+    record_problem_count: usize,
+    record_read_blocker: Option<&'static str>,
 }
 
 impl Records {
@@ -133,30 +142,55 @@ impl std::error::Error for ReadError {}
 /// creating or repairing any state. The supplied state root is trusted. As
 /// with the released reader, this is not a lock or a transactional snapshot.
 pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
+    Ok(capture(state, task)?.records)
+}
+
+fn capture(state: &Path, task: &str) -> Result<Capture, ReadError> {
+    capture_ignoring_unindexed(state, task, &[])
+}
+
+fn capture_ignoring_unindexed(
+    state: &Path,
+    task: &str,
+    owned: &[&str],
+) -> Result<Capture, ReadError> {
     if !crate::intent::valid_id(task) {
         return Err(ReadError::InvalidTask(task.into()));
     }
-    let mut records = Records {
-        task: task.into(),
-        entries: Vec::new(),
-        round_log: Vec::new(),
-        round_log_invalid: false,
-        problems: Vec::new(),
-        history_digests: HashMap::new(),
+    let mut captured = Capture {
+        records: Records {
+            task: task.into(),
+            entries: Vec::new(),
+            round_log: Vec::new(),
+            round_log_invalid: false,
+            problems: Vec::new(),
+            history_digests: HashMap::new(),
+        },
+        index: None,
+        rounds: None,
+        record_problem_count: 0,
+        record_read_blocker: None,
     };
     let root = match state.canonicalize() {
         Ok(root) => root,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(records),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(captured),
         Err(error) => return Err(storage(state, error)),
     };
     let reviews = root.join("reviews");
     let folder = reviews.join(task);
     if !directory(&reviews)? || !directory(&folder)? {
-        return Ok(records);
+        return Ok(captured);
     }
 
-    let lines = match read_file(&folder, INDEX).and_then(|bytes| {
-        bytes
+    let records = &mut captured.records;
+    let index = read_file(&folder, INDEX);
+    if index.is_err() {
+        captured.record_read_blocker = Some(read_blocker(&folder.join(INDEX)));
+    }
+    let lines = match index.and_then(|bytes| {
+        captured.index = bytes;
+        captured
+            .index
             .as_deref()
             .map(jsonl)
             .transpose()
@@ -174,7 +208,10 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
     for (offset, line) in lines.into_iter().enumerate() {
         match read_entry(&folder, task, offset + 1, line, &mut seen) {
             Ok(entry) => records.entries.push(entry),
-            Err(problem) => records.problems.push(problem),
+            Err(problem) => {
+                captured.record_read_blocker = captured.record_read_blocker.or(problem.blocker);
+                records.problems.push(problem.message);
+            }
         }
     }
 
@@ -198,7 +235,9 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
     let mut unindexed: Vec<_> = children
         .iter()
         .filter_map(|name| name.to_str())
-        .filter(|&name| shape::name(name).is_some() && !seen.contains(name))
+        .filter(|&name| {
+            shape::name(name).is_some() && !seen.contains(name) && !owned.contains(&name)
+        })
         .collect();
     unindexed.sort_unstable();
     for name in unindexed {
@@ -208,17 +247,43 @@ pub fn load(state: &Path, task: &str) -> Result<Records, ReadError> {
     }
 
     records.history_digests = history::validate(&records.entries, &mut records.problems);
-    match round_log::read(&folder, task) {
+    captured.record_problem_count = records.problems.len();
+    match read_file(&folder, round_log::LOG).and_then(|bytes| {
+        captured.rounds = bytes;
+        round_log::parse(captured.rounds.as_deref(), task)
+    }) {
         Ok(log) => {
             round_log::check_receipts(&log, &records.entries, &mut records.problems);
             records.round_log = log;
         }
         Err(problem) => {
             records.round_log_invalid = true;
-            records.problems.push(problem);
+            records.problems.push(round_log::invalid(&problem));
         }
     }
-    Ok(records)
+    Ok(captured)
+}
+
+struct EntryProblem {
+    message: String,
+    blocker: Option<&'static str>,
+}
+
+impl From<String> for EntryProblem {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            blocker: None,
+        }
+    }
+}
+
+fn read_blocker(path: &Path) -> &'static str {
+    if fs::symlink_metadata(path).is_ok_and(|meta| manual_fix::linked(&meta)) {
+        "OAH_RUN_PATH_UNSAFE"
+    } else {
+        "OAH_STATE_IO"
+    }
 }
 
 fn read_entry(
@@ -227,13 +292,13 @@ fn read_entry(
     number: usize,
     line: Value,
     seen: &mut HashSet<String>,
-) -> Result<Entry, String> {
+) -> Result<Entry, EntryProblem> {
     let (Some(kind), Some(name), Some(expected)) = (
         line["kind"].as_str(),
         line["name"].as_str(),
         line["digest"].as_str(),
     ) else {
-        return Err(format!("{INDEX} line {number} is not a review record line"));
+        return Err(format!("{INDEX} line {number} is not a review record line").into());
     };
     if !shape::is_digest(expected)
         || !matches!(
@@ -241,28 +306,35 @@ fn read_entry(
             "receipt" | "attempt-start" | "attempt-outcome" | "attempt-head"
         )
     {
-        return Err(format!("{INDEX} line {number} is not a review record line"));
+        return Err(format!("{INDEX} line {number} is not a review record line").into());
     }
     let (parsed, ident) = shape::name(name)
         .ok_or_else(|| format!("{INDEX} line {number}: {name:?} is not a review record name"))?;
     if kind != parsed.wire() {
-        return Err(format!(
-            "{INDEX} line {number} calls {name} a {kind} record"
-        ));
+        return Err(format!("{INDEX} line {number} calls {name} a {kind} record").into());
     }
     if !seen.insert(name.into()) {
-        return Err(format!("{INDEX} lists {name} more than once"));
+        return Err(format!("{INDEX} lists {name} more than once").into());
     }
     let bytes = read_file(folder, name)
-        .map_err(|error| format!("{name} cannot be read ({error})"))?
+        .map_err(|error| EntryProblem {
+            message: format!("{name} cannot be read ({error})"),
+            blocker: Some(read_blocker(&folder.join(name))),
+        })?
         .ok_or_else(|| format!("{name} is listed in {INDEX} but the file is missing"))?;
+    let record = serde_json::from_slice(&bytes);
     if digest(&bytes) != expected {
-        return Err(format!(
-            "{name} no longer matches its indexed digest {expected}; it was changed after publication"
-        ));
+        return Err(EntryProblem {
+            message: format!(
+                "{name} no longer matches its indexed digest {expected}; it was changed after publication"
+            ),
+            blocker: record.is_err().then_some("OAH_STATE_CORRUPT"),
+        });
     }
-    let record: Value =
-        serde_json::from_slice(&bytes).map_err(|_| format!("{name} is not UTF-8 JSON"))?;
+    let record: Value = record.map_err(|_| EntryProblem {
+        message: format!("{name} is not UTF-8 JSON"),
+        blocker: Some("OAH_STATE_CORRUPT"),
+    })?;
     shape::check_record(&record, parsed, ident, task)
         .map_err(|why| format!("{name} is not a valid {kind} record: {why}"))?;
     for field in [
@@ -274,7 +346,7 @@ fn read_entry(
         "outcome",
     ] {
         if line.get(field).is_some_and(|value| *value != record[field]) {
-            return Err(format!("{INDEX} disagrees with {name} on {field}"));
+            return Err(format!("{INDEX} disagrees with {name} on {field}").into());
         }
     }
     Ok(Entry {
