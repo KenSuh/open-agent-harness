@@ -100,8 +100,18 @@ impl ScheduleError {
     pub fn is_environment_error(&self) -> bool {
         matches!(
             self.code,
-            "OAH_SCHEDULE_UNSUPPORTED" | "OAH_SCHEDULE_TOOL_MISSING" | "OAH_SKILLS_IO"
+            "OAH_SCHEDULE_UNSUPPORTED"
+                | "OAH_SCHEDULE_TOOL_MISSING"
+                | "OAH_SKILLS_IO"
+                | "OAH_SOURCES_IO"
         )
+    }
+
+    pub fn for_sources(mut self) -> Self {
+        if self.code == "OAH_SKILLS_IO" {
+            self.code = "OAH_SOURCES_IO";
+        }
+        self
     }
 
     pub fn is_interrupted(&self) -> bool {
@@ -220,13 +230,23 @@ impl Entry {
     }
 
     pub fn describe(&self) -> String {
+        self.describe_with_python(None)
+    }
+
+    pub fn describe_with_python(&self, python: Option<&Path>) -> String {
         let where_ = self.plist.as_ref().map_or_else(
             || format!("Task Scheduler task {}", self.name),
             |path| format!("launchd agent {}", path.display()),
         );
-        let command = self
-            .argv
-            .iter()
+        let prefix = python.map(|path| [path.as_os_str(), OsStr::new("-m"), OsStr::new("oah")]);
+        let command = prefix
+            .into_iter()
+            .flatten()
+            .chain(
+                self.argv[usize::from(python.is_some())..]
+                    .iter()
+                    .map(OsString::as_os_str),
+            )
             .map(|arg| quote_arg(&arg.to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" ");
@@ -398,6 +418,14 @@ impl Entry {
             if !path.try_exists()? {
                 return Ok(false);
             }
+            if matches!(self.purpose, Purpose::Sources)
+                && !source_plist_has_label(path, &self.name)?
+            {
+                return Err(ScheduleError::new(
+                    "OAH_SCHEDULE_FAILED",
+                    format!("cannot verify the launchd label for {}", path.display()),
+                ));
+            }
             run(
                 "launchctl",
                 &["bootout".as_ref(), domain().as_ref(), path.as_os_str()],
@@ -492,6 +520,57 @@ impl Entry {
 <Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task" version="1.2"><RegistrationInfo><Description>{description}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>{start}</StartBoundary>{enabled}<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers><Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT1H</ExecutionTimeLimit>{enabled}</Settings><Actions Context="Author"><Exec><Command>{program}</Command><Arguments>{command} {subcommand} {flag}</Arguments><WorkingDirectory>{project}</WorkingDirectory></Exec></Actions></Task>"#
         )
     }
+}
+
+fn source_plist_has_label(path: &Path, expected: &str) -> io::Result<bool> {
+    use crate::fsx::{RegularOpenError, open_regular};
+    use roxmltree::{Document, ParsingOptions};
+
+    let (file, _) = open_regular(path).map_err(|error| match error {
+        RegularOpenError::Open(error) | RegularOpenError::Inspect(error) => error,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(TOOL_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let Some(document) = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|xml| xml.len() <= TOOL_LIMIT)
+        .and_then(|xml| Document::parse_with_options(xml, options).ok())
+    else {
+        return Ok(false);
+    };
+    let plist = document.root_element();
+    let mut dictionaries = plist.children().filter(|node| node.is_element());
+    let Some(dict) = dictionaries.next() else {
+        return Ok(false);
+    };
+    if !plist.has_tag_name("plist") || !dict.has_tag_name("dict") || dictionaries.next().is_some() {
+        return Ok(false);
+    }
+    let mut fields = dict.children().filter(|node| node.is_element());
+    let mut matched = false;
+    while let Some(key) = fields.next() {
+        let Some(value) = fields.next() else {
+            return Ok(false);
+        };
+        if !key.has_tag_name("key") || key.children().count() != 1 {
+            return Ok(false);
+        }
+        if key.text() == Some("Label") {
+            if matched
+                || !value.has_tag_name("string")
+                || value.children().count() != 1
+                || value.text() != Some(expected)
+            {
+                return Ok(false);
+            }
+            matched = true;
+        }
+    }
+    Ok(matched)
 }
 
 #[cfg(unix)]
