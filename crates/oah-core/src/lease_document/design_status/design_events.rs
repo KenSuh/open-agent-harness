@@ -220,17 +220,17 @@ fn repr(value: &Value) -> String {
     }
 }
 
-fn exact(value: &Value, keys: &[&str]) -> bool {
+pub(super) fn exact(value: &Value, keys: &[&str]) -> bool {
     value
         .as_object()
         .is_some_and(|obj| obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k)))
 }
 
-fn valid(v: &Value, check: impl FnOnce(&[u8]) -> bool) -> bool {
+pub(super) fn valid(v: &Value, check: impl FnOnce(&[u8]) -> bool) -> bool {
     v.as_str().is_some_and(|s| check(s.as_bytes()))
 }
 
-fn identity(v: &Value) -> Result<(), String> {
+pub(super) fn identity(v: &Value) -> Result<(), String> {
     if !exact(v, &["repo_common_identity", "task_id", "task_instance_id"]) {
         return Err(
             "a task identity holds exactly repo_common_identity, task_id and task_instance_id"

@@ -13,6 +13,7 @@ from .design_carry_oracle import AGENT, GENERATION, PACKET, SEED, TASK, encode_e
 from .design_read_oracle import RELEASE, SOURCE_TREE, inventory
 from .design_recovery_oracle import capture, checked, environments, git_run
 from .design_task_argument_cases import ORDERED_OPTION_CASES
+from .design_task_run_oracle import draft_run, recorded_runs
 from .lease_start_oracle import packet
 from .lease_start_readout import canonical, framed, materials
 
@@ -42,7 +43,8 @@ def replay(fixtures, source, native, *, arguments_only=False):
     legacy_reference = dict(reference, OAH_WORKER="1")
     legacy_env = dict(legacy_reference, OPEN_AGENT_HARNESS_PYTHON=str(interpreter))
 
-    def observe(label, *suffix, cwd=repo, code: int | None = 0, contains="", compatibility: bool = False):
+    def observe(label, *suffix, cwd=repo, code: int | None = 0, contains="", compatibility: bool = False,
+                checked_boundary: str | None = None):
         args = ("design", "task", *suffix)
         before = inventory(fixtures)
         expect = capture([*oracle, *args], cwd=cwd, env=legacy_reference if compatibility else reference)
@@ -52,13 +54,18 @@ def replay(fixtures, source, native, *, arguments_only=False):
         explicit = capture([native, *args], cwd=cwd, env=blocked)
         assert inventory(fixtures) == before, (label, "native read with explicit interpreter changed the fixture")
         assert (code is None or expect[0] == code) and contains in expect[1] + expect[2], (label, expect[0], expect[2], expect[1][:900])
-        assert actual[:1] == expect[:1] and actual[2] == expect[2], (label, expect[:1], actual[:1], expect[2], actual[2])
-        wanted, found = expect[1], actual[1]
-        assert wanted == found, (label, "".join(unified_diff(wanted.splitlines(True), found.splitlines(True)))[:8000])
+        if checked_boundary:
+            assert actual[:2] == (69, "") and actual[2].startswith(checked_boundary), (label, actual)
+        else:
+            assert actual[:1] == expect[:1] and actual[2] == expect[2], (label, expect[:1], actual[:1], expect[2], actual[2])
+            wanted, found = expect[1], actual[1]
+            assert wanted == found, (label, "".join(unified_diff(wanted.splitlines(True), found.splitlines(True)))[:8000])
         case: dict[str, str | int | tuple[str, ...]] = dict(
             name=label, args=args, inventory="unchanged", code=actual[0],
-            stdout=actual[1], stderr=actual[2], oracle_stdout=expect[1], oracle_stderr=expect[2],
+            stdout=actual[1], stderr=actual[2], oracle_code=expect[0], oracle_stdout=expect[1], oracle_stderr=expect[2],
         )
+        if checked_boundary:
+            case["checked_boundary"] = checked_boundary
         if compatibility:
             assert explicit[0] == 69 and explicit[2].startswith("OAH_SOURCE_PYTHON_INVALID:"), (label, explicit)
             case.update(blocked_code=explicit[0], blocked_stderr=explicit[2])
@@ -93,7 +100,9 @@ def replay(fixtures, source, native, *, arguments_only=False):
     for label, suffix, code, message in ORDERED_OPTION_CASES:
         observe(label, *suffix, code=code, contains=message)
     for spelling in ("--run", "--ru"):
-        task(f"inline-run-{spelling[2:]}", f"{spelling}=some run", compatibility=True, contains="run=some run")
+        task(f"inline-run-{spelling[2:]}", f"{spelling}=some run", contains="run=some run origins=0")
+    task("empty-run-value", "--run=", "--json", contains='"run": ""')
+    task("run-last-value-wins", "--run=first", "--ru=second", "--check", contains="run=second origins=0")
     if arguments_only:
         return cases
 
@@ -126,6 +135,7 @@ def replay(fixtures, source, native, *, arguments_only=False):
     task("current-abbreviated-help", "--he", contains="usage: oah design task")
     task("current-abbreviated-flag-value", "--j=true", code=2, contains="ignored explicit argument 'true'")
     task("ordinary-ignores-run-companions", "--evidence-plan", "unused", "--retain", "--transport-cleanup", contains="state=current")
+    recorded_runs(task, observe, repo, state, write, lease, started)
     write([dict(lease, expires_at="2020-01-01T00:00:00Z")], [started])
     task("expired-open", "--json", "--check", code=1, contains="OAH_DESIGN_CHANGED")
     write([dict(lease, scope=["other"])], [started])
@@ -187,6 +197,7 @@ print(new.digest)
     digest = advance("Revised 계획 🚀\n\n```text\nfixture\n```\n", "Review wording")
     task("newer-draft", "--check", code=1, contains="since r1: r2")
     task("newer-draft-json", "--json", contains="OAH_DESIGN_NEEDS_REVIEW")
+    draft_run(task, write, lease, started)
     write([dict(lease, worktree=str(side))], [started])
     task("holder-worktree-authority", "--json", contains='"source": "authority"')
     write([lease], [started])
@@ -234,11 +245,13 @@ print(new.digest)
     task("gate-history-abbreviation", "--gate-h", contains="page=live entries=0")
     task("gate-history-invalid-page", "--gate-history", "--page", "fixture", code=1, contains="64-hex sha256")
     task("gate-history-missing-current", "--restore-gate-history=fixture", code=1, contains="needs --expect-current")
-    selectors = (["--run=fixture"], ["--ru", "fixture", "--blob", "part"],
-                 ["--run", "fixture", "--transport-cleanup"],
-                 ["--gate-history", "--restore-gate-history=fixture", "--run=fixture"])
-    for suffix in selectors:
-        task("compatibility-read-or-refusal", *suffix, code=None, compatibility=True)
+    task("run-before-history", "--gate-history", "--restore-gate-history=fixture", "--run=fixture", contains="origins=0")
+    task("blob-handoff", "--ru", "some run", "--blo=part with spaces", "--offset=+01",
+         code=1, contains="--blob needs --evidence-plan", compatibility=True)
+    task("cleanup-handoff", "--run", "some run", "--transport-c", "--json",
+         code=1, contains="dispatched workers do not clean design transport data", compatibility=True)
+    observe("blob-handoff-before-project", TASK, "--run=x", "--blob=x", cwd=home,
+            code=69, contains="OAH_NOT_A_REPO", compatibility=True)
     return cases
 
 

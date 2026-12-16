@@ -283,6 +283,15 @@ pub fn with_lease_status_entries<T: AsRef<[u8]>, R>(
     read_status_with(state_dir, now, read_bounded, project).map(|(_, projected)| projected)
 }
 
+pub(super) fn with_regular_lease_status_entries<T: AsRef<[u8]>, R>(
+    state_dir: &Path,
+    now: impl FnOnce() -> T,
+    project: impl FnOnce(&LeaseDocumentV1<'_>, &[LeaseStatusEntry<'_, '_>]) -> R,
+) -> Result<R, LeaseStatusSnapshotError> {
+    read_status_with(state_dir, now, read_regular_state_file, project)
+        .map(|(_, projected)| projected)
+}
+
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn with_desktop_lease_entries<T: AsRef<[u8]>, R>(
     state_dir: &Path,
@@ -391,6 +400,26 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, LeaseSnaps
         limit,
         || fs::metadata(path).map(|metadata| metadata.len()),
         || options.open(path),
+    )
+}
+
+pub(super) fn read_regular_state_file(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, LeaseSnapshotError> {
+    use crate::fsx::{RegularOpenError, open_regular};
+
+    read_bounded_with(
+        path,
+        limit,
+        || fs::symlink_metadata(path).map(|metadata| metadata.len()),
+        || {
+            open_regular(path)
+                .map(|(file, _)| file)
+                .map_err(|error| match error {
+                    RegularOpenError::Inspect(error) | RegularOpenError::Open(error) => error,
+                })
+        },
     )
 }
 
