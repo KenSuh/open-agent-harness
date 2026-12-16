@@ -3,11 +3,10 @@ from __future__ import annotations
 import argparse
 import ast
 from contextlib import nullcontext
-import fcntl
 import json
+import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -17,22 +16,8 @@ import tempfile
 STAMP = "2020-01-01T12:00:00Z"
 FRESH_STAMP = re.compile(rb'20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?Z')
 RUN_ID = "r20260101T010101Z-0123abcd"
-GIT = "#!/bin/sh\n" + r"""[ "$1" = "-C" ] || exit 99
-case "$2" in
-    "$FIXTURE_REPO"|"$FIXTURE_REPO/."|"$FIXTURE_REPO/subdir"|"$FIXTURE_REPO/subdir/."|.) ;;
-    *) printf 'fatal: not a git repository\n' >&2; exit 128 ;;
-esac
-shift 2
-case "$*" in
-    'rev-parse --path-format=absolute --show-toplevel --git-common-dir')
-        printf '%s\n' "$FIXTURE_REPO" "$FIXTURE_REPO/.git" ;;
-    'rev-parse --show-toplevel') printf '%s\n' "$FIXTURE_REPO" ;;
-    'rev-parse --path-format=absolute --git-common-dir') printf '%s\n' "$FIXTURE_REPO/.git" ;;
-    'symbolic-ref --quiet --short HEAD') printf 'main\n' ;;
-    'rev-parse --verify --quiet HEAD') exit 1 ;;
-    *) exit 99 ;;
-esac
-"""
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
 
 
 def source_fixtures(reference: Path) -> dict[str, object]:
@@ -48,11 +33,6 @@ def source_fixtures(reference: Path) -> dict[str, object]:
     return values
 
 
-def executable(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8")
-    path.chmod(0o755)
-
-
 def existing_records() -> tuple[dict[str, object], list[dict[str, object]]]:
     entry = dict(status="current", before="old", after="old", settled_version="old", next_step="", checked_at=STAMP)
     common = dict(version=1, trigger="manual", outcome="complete", models_refresh=[],
@@ -62,7 +42,8 @@ def existing_records() -> tuple[dict[str, object], list[dict[str, object]]]:
     return dict(common, last_started=STAMP, last_finished=STAMP), runs
 
 
-def replay(base: Path, executable_argv: list[str], reference: Path, case: str
+def replay(base: Path, executable_argv: list[str], reference: Path, fixture_bin: Path,
+           fixtures: dict[str, object], case: str
            ) -> tuple[list[tuple[int, bytes, bytes]], dict[str, bytes | str | None]]:
     home, bin_dir, repo = (base / name for name in ("home", "bin", "repo"))
     updates = home / ".oah" / "updates"
@@ -71,19 +52,21 @@ def replay(base: Path, executable_argv: list[str], reference: Path, case: str
     project_state = repo / ".git" / "oah"
     for directory in (home, bin_dir, repo / ".git", repo / "subdir", repo / ".oah"):
         directory.mkdir(parents=True)
+    fake_script = base / "fake tools.py"
+    fake_script.write_text(str(fixtures["FAKE_TOOL"]), encoding="utf-8")
     env = dict(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / "xdg"),
                OAH_HOME=str(home / "other-oah"), TMPDIR=str(home), PATH=str(bin_dir),
                CODEX_HOME=str(home / "codex fixture"), FIXTURE_REPO=str(repo),
+               FIXTURE_PYTHON=sys.executable, FIXTURE_SCRIPT=str(fake_script),
                FAKE_TOOLS_WORLD=str(world_path), PYTHONPATH=str(reference / "src"),
                PYTHONUTF8="1", PYTHONIOENCODING="utf-8", NO_COLOR="1", LC_ALL="C",
                OPEN_AGENT_HARNESS_PYTHON=str(bin_dir / "unavailable-python"))
-    fixtures = source_fixtures(reference)
-    fake_script = base / "fake.py"
-    fake_script.write_text(str(fixtures["FAKE_TOOL"]), encoding="utf-8")
-    executable(bin_dir / "git", GIT)
-    for tool in ("claude", "codex"):
-        executable(bin_dir / tool,
-                   f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -S -B {shlex.quote(str(fake_script))} {tool} "$@"\n')
+    if WINDOWS:
+        env.update({key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ})
+        env.update(PATHEXT=".EXE", TEMP=str(home), TMP=str(home),
+                   APPDATA=str(home / "appdata"), LOCALAPPDATA=str(home / "localappdata"))
+    for tool in ("git", "claude", "codex"):
+        shutil.copy2(fixture_bin, bin_dir / f"{tool}{EXE}")
 
     market_head = base / "market/.git/HEAD"
     market_head.parent.mkdir(parents=True)
@@ -177,7 +160,7 @@ def replay(base: Path, executable_argv: list[str], reference: Path, case: str
         argv = ["--after-finish"]
     elif case == "missing tools":
         for tool in ("claude", "codex"):
-            (bin_dir / tool).unlink()
+            (bin_dir / f"{tool}{EXE}").unlink()
     elif case == "legacy state":
         run = project_state / "runs" / "busy" / RUN_ID
         run.mkdir(parents=True)
@@ -188,21 +171,32 @@ def replay(base: Path, executable_argv: list[str], reference: Path, case: str
 
     def invoke(args: list[str]) -> tuple[int, bytes, bytes]:
         result = subprocess.run([*executable_argv, "update", *args], cwd=cwd, env=env, capture_output=True, timeout=25)
+        if WINDOWS:
+            for stream in (result.stdout, result.stderr):
+                assert b"\n" not in stream.replace(b"\r\n", b""), (case, stream)
         return result.returncode, result.stdout, result.stderr
 
-    with ((updates / "pass.lock").open("wb") if case == "busy" else nullcontext()) as lock:
+    with ((updates / "pass.lock").open("w+b") if case == "busy" else nullcontext()) as lock:
         if lock is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if WINDOWS:
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
         results = [invoke(argv)]
     if case == "background interval":
-        assert log.read_bytes() == results[0][1]
+        logged_stdout = results[0][1].replace(b"\r\n", b"\n") if WINDOWS else results[0][1]
+        assert log.read_bytes() == logged_stdout
         results.append(invoke(argv))
         assert b"less than 24.1235 hours ago" in results[1][1]
-        assert log.read_bytes() == results[0][1]
+        assert log.read_bytes() == logged_stdout
         assert len(history.read_bytes().splitlines()) == 1
         cwd = repo
         results.append(invoke([]))
-        assert log.read_bytes() == results[0][1]
+        assert log.read_bytes() == logged_stdout
         assert len(history.read_bytes().splitlines()) == 2
         expected_codes.extend([0, 0])
     assert [row[0] for row in results] == expected_codes, (case, results)
@@ -217,6 +211,9 @@ def replay(base: Path, executable_argv: list[str], reference: Path, case: str
         assert b"fixturesecret" not in state.read_bytes() + history.read_bytes()
     if case == "interval overflow":
         assert b"(OverflowError)" in results[0][1] and not log.exists()
+    if case == "busy":
+        assert results[0][1].startswith(b"OAH_UPDATE_BUSY:"), results
+        assert all(value is None for value in artifacts.values()), artifacts
     if case == "failed and confirmation":
         record = json.loads(state.read_bytes())
         assert record["components"]["claude-plugin:alpha@fixture"]["status"] == "needs-confirmation"
@@ -236,17 +233,25 @@ def main() -> None:
     parser.add_argument("--reference", type=Path, required=True)
     args = parser.parse_args()
     native, reference = args.native.resolve(strict=True), args.reference.resolve(strict=True)
+    fixtures = source_fixtures(reference)
     cases = ("current", "off", "worker", "invalid settings", "outside", "manual ignores repo",
              "background invalid repo", "changed", "redacted output", "attention", "background attention", "background interval",
              "interval overflow", "failed and confirmation",
              "deferred", "deferred log", "unreadable run", "busy", "history", "with stale state",
              "log error", "history publication blocked", "state publication blocked", "missing tools", "legacy state")
     with tempfile.TemporaryDirectory(prefix="oah-pass-oracle-") as temp:
-        base = Path(temp).resolve() / "fixture"
+        folder = Path(temp).resolve()
+        base = folder / "fixture root"
+        fixture_bin = folder / f"update_pass{EXE}"
+        fixture_source = Path(__file__).resolve().parent / "fixtures" / "update_pass.rs"
+        rustc = os.environ.get("RUSTC", "rustc")
+        subprocess.run([rustc, "--edition=2024", str(fixture_source), "-o", str(fixture_bin)],
+                       cwd=folder, check=True, timeout=60)
         for case in cases:
-            expected = replay(base, [sys.executable, "-P", "-S", "-B", "-m", "oah"], reference, case)
+            expected = replay(base, [sys.executable, "-P", "-S", "-B", "-m", "oah"],
+                              reference, fixture_bin, fixtures, case)
             shutil.rmtree(base)
-            actual = replay(base, [str(native)], reference, case)
+            actual = replay(base, [str(native)], reference, fixture_bin, fixtures, case)
             shutil.rmtree(base)
             assert actual[0] == expected[0], (case, "CLI output", expected[0], actual[0])
             for name, content in actual[1].items():
