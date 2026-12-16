@@ -42,6 +42,38 @@ pub(super) fn with_context<T>(
         &str,
     ) -> T,
 ) -> Result<T, Judgment> {
+    with_observed_context(
+        env,
+        root,
+        state,
+        project_id,
+        design,
+        |resolved, reader, page, recovery, wiki| {
+            if recovery {
+                return Err(unknown(
+                    "an interrupted design write is pending; run oah design recover",
+                ));
+            }
+            let edited = matches!(page.state, "edited" | "foreign");
+            Ok(use_context(
+                resolved,
+                reader,
+                edited.then_some(page.path),
+                if edited { "edited" } else { page.state },
+                wiki,
+            ))
+        },
+    )?
+}
+
+pub(super) fn with_observed_context<T>(
+    env: &Env,
+    root: &Path,
+    state: &Path,
+    project_id: &str,
+    design: &str,
+    use_context: impl FnOnce(&ResolvedDesign<'_>, &WorktreeReader, Page, bool, &str) -> T,
+) -> Result<T, Judgment> {
     read_consistently(
         env,
         root,
@@ -66,22 +98,10 @@ pub(super) fn with_context<T>(
             Ok((page, pending(state, project_id, design)))
         },
         |resolved, reader, wiki, (page, recovery)| {
-            if recovery {
-                return Err(unknown(
-                    "an interrupted design write is pending; run oah design recover",
-                ));
-            }
-            let edited = matches!(page.state, "edited" | "foreign");
-            Ok(use_context(
-                resolved,
-                reader,
-                edited.then_some(page.path),
-                if edited { "edited" } else { page.state },
-                wiki,
-            ))
+            use_context(resolved, reader, page, recovery, wiki)
         },
     )
-    .map_err(diagnostic)?
+    .map_err(diagnostic)
 }
 
 pub(super) fn read_consistently<T, U>(

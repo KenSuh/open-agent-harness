@@ -10,6 +10,7 @@ pub(super) struct History {
     pub problem: Option<String>,
     pub(super) identity: Option<Value>,
     pub(super) epoch: Option<Value>,
+    pub(super) epoch_inputs: Value,
     pub(super) output_baseline: Option<Value>,
     pub(super) ended: Option<(&'static str, Value)>,
     pub(super) closed: Option<&'static str>,
@@ -103,6 +104,10 @@ impl History {
                 return Ok(());
             }
             "lease_started" => {
+                self.epoch_inputs = serde_json::json!({
+                    "worktree": event["worktree"], "intent": event["intent"],
+                    "scope": event["scope"], "gates": event["gates"],
+                });
                 self.epoch = Some(event["lease_id"].take());
                 self.output_baseline = take_baseline(event);
                 self.closing = None;
@@ -119,6 +124,13 @@ impl History {
                 }
             }
             "intent_bound" | "intent_rebound" | "lease_renewed" => {
+                if self.epoch.as_ref() == Some(&event["lease_id"]) {
+                    for key in ["scope", "gates", "intent"] {
+                        if let Some(value) = event.get(key) {
+                            self.epoch_inputs[key] = value.clone();
+                        }
+                    }
+                }
                 if self.epoch.as_ref() == Some(&event["lease_id"]) && self.output_baseline.is_none()
                 {
                     self.output_baseline = take_baseline(event);

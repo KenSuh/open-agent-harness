@@ -5,6 +5,14 @@ use regex::Regex;
 use crate::intent::python_space;
 
 pub(crate) fn screen_hit(text: &str) -> Option<&'static str> {
+    screen(text, false)
+}
+
+pub(crate) fn screen_local(text: &str) -> Option<&'static str> {
+    screen(text, true)
+}
+
+fn screen(text: &str, local: bool) -> Option<&'static str> {
     static RULES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
             ("home-path", r#"(?:^|[^A-Za-z0-9_])/(?:Users|home)/[\p{L}\p{N}_.-]+|(?i:(?:^|[^A-Za-z0-9])[A-Z]:\\{1,2}Users\\{1,2}[^\\/\s\x1c-\x1f"'<>]+)"#),
@@ -12,7 +20,7 @@ pub(crate) fn screen_hit(text: &str) -> Option<&'static str> {
             ("keychain", r"security[\s\x1c-\x1f]+find-(?:generic|internet)-password"),
         ].into_iter().map(|(name, pattern)| (name, Regex::new(pattern).expect("privacy rule"))).collect()
     });
-    for (name, pattern) in RULES.iter().take(2) {
+    for (name, pattern) in RULES.iter().take(2).skip(usize::from(local)) {
         if pattern.is_match(text) {
             return Some(name);
         }

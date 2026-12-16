@@ -8,7 +8,7 @@ use oah_core::lease_document::{
     DesignCarryRequest, carry_design, read_design_context, read_design_revision,
     read_design_status, reconcile_design, recover_design, write_design_project,
 };
-use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project};
+use oah_core::paths::{Env, PathsErrorKind, Project, ProjectKind, locate_project};
 use oah_core::{Coded, design_records::DesignReadError};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -294,15 +294,21 @@ fn design_args(args: &[OsString]) -> Option<(&[OsString], bool)> {
 }
 
 pub fn handles(args: &[OsString]) -> bool {
-    design_args(args)
-        .is_some_and(|(tail, _)| !matches!(tail.first().and_then(|arg| arg.to_str()), Some("task")))
+    design_args(args).is_some_and(|(tail, direct_help)| match tail {
+        [action, options @ ..] if action == "task" => {
+            !matches!(task::parse(options, direct_help), task::Route::Legacy)
+        }
+        _ => true,
+    })
 }
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
-    if !handles(args) {
-        return None;
-    }
     let (tail, direct_help) = design_args(args)?;
+    if let [action, options @ ..] = tail
+        && action == "task"
+    {
+        return task::dispatch(options, direct_help);
+    }
     let (usage, help, name, depth) = match tail.first().and_then(|arg| arg.to_str()) {
         Some("new") => (write::NEW_USAGE, write::NEW_HELP, "oah design new", 1),
         Some("save") => (write::SAVE_USAGE, write::SAVE_HELP, "oah design save", 1),
@@ -595,22 +601,7 @@ fn execute(action: &str, args: &ArgMatches) -> Result<(ExitCode, String), (u8, S
             ),
         ));
     }
-    let not_a_repo = || {
-        environment(format!(
-            "OAH_NOT_A_REPO: {} is not inside a git repository",
-            env.cwd().display()
-        ))
-    };
-    let project = locate_project(&env, env.cwd()).map_err(|error| match error.kind() {
-        PathsErrorKind::GitMissing => {
-            environment("OAH_GIT_MISSING: git was not found on PATH".into())
-        }
-        PathsErrorKind::GitProbeFailed => not_a_repo(),
-        _ => environment(error.to_string()),
-    })?;
-    if !matches!(project.kind, ProjectKind::Git { .. }) {
-        return Err(not_a_repo());
-    }
+    let project = git_project(&env)?;
     if action == "carry" {
         let required = |name| args.get_one::<String>(name).expect("required argument");
         return carry_design(
@@ -745,5 +736,27 @@ fn emit(mut stream: impl Write, text: &str) {
         let _ = stream.write_all(text.as_bytes());
     }
 }
+
+fn git_project(env: &Env) -> Result<Project, (u8, String)> {
+    let environment = |message| (super::ENVIRONMENT, message);
+    let not_a_repo = || {
+        environment(format!(
+            "OAH_NOT_A_REPO: {} is not inside a git repository",
+            env.cwd().display()
+        ))
+    };
+    let project = locate_project(env, env.cwd()).map_err(|error| match error.kind() {
+        PathsErrorKind::GitMissing => {
+            environment("OAH_GIT_MISSING: git was not found on PATH".into())
+        }
+        PathsErrorKind::GitProbeFailed => not_a_repo(),
+        _ => environment(error.to_string()),
+    })?;
+    if !matches!(project.kind, ProjectKind::Git { .. }) {
+        return Err(not_a_repo());
+    }
+    Ok(project)
+}
 mod coverage;
+mod task;
 mod write;

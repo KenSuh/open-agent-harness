@@ -57,43 +57,138 @@ pub(super) fn render(
     record: &Value,
     context: &ResolvedDesign<'_>,
     page_state: &str,
-    accepted_ref: &Value,
-    working_ref: &Value,
 ) -> Result<Readout, LeaseWriteError> {
+    let view = render_view(
+        task,
+        "current",
+        None,
+        "",
+        record,
+        Some((context, page_state)),
+    )?;
+    let ReadoutView {
+        information,
+        block,
+        plan,
+    } = view;
+    let json = raw_value(&json!({
+        "state": "current", "delivered": false, "offered": block.is_some(), "block": block, "record": information, "plan": plan
+    }));
+    Ok(Readout {
+        action,
+        named: binding_line(&record["binding"]),
+        instance: string(&record["task_identity"], "task_instance_id").to_owned(),
+        block,
+        plan,
+        json,
+    })
+}
+
+pub(in crate::lease_document::design_status) struct ReadoutView {
+    pub information: Value,
+    pub block: Option<String>,
+    pub plan: Option<String>,
+}
+
+pub(in crate::lease_document::design_status) fn binding_line(binding: &Value) -> String {
+    format!(
+        "DESIGN {}/{}@r{} {}",
+        string(binding, "project"),
+        string(binding, "design"),
+        binding["revision"],
+        string(binding, "digest")
+    )
+}
+
+pub(in crate::lease_document::design_status) fn render_view(
+    task: &str,
+    verdict: &str,
+    code: Option<&str>,
+    reason: &str,
+    record: &Value,
+    observed: Option<(&ResolvedDesign<'_>, &str)>,
+) -> Result<ReadoutView, LeaseWriteError> {
     let binding = &record["binding"];
+    let (accepted_ref, working_ref, page_state, source, freshness) = match observed {
+        Some((context, page)) => (
+            context.record.accepted().map(|accepted| json!({"revision": u32::try_from(&accepted.revision).expect("revision"), "digest": accepted.digest})),
+            Some(revision_ref(context.record.current())), Some(page),
+            Some(context.source.as_str()), Some(context.freshness.as_str()),
+        ),
+        None => (None, None, None, None, None),
+    };
+    let mut information = json!({
+        "version": 2, "state": verdict, "code": code, "task": record,
+        "evidence_key": (!record.is_null()).then(|| super::super::gate_design_key(record, binding)),
+        "accepted": accepted_ref, "working": working_ref,
+        "page_state": page_state, "source": source, "freshness": freshness,
+        "fingerprint": canonical_digest(json!({"state": verdict, "task": record, "accepted": accepted_ref, "working": working_ref})),
+        "limit": LIMIT, "included": [], "shared": [], "omitted": [], "block_bytes": 0,
+        "block_sha256": null, "delivered": false, "inline_complete": false
+    });
+    let Some((context, _)) = observed.filter(|_| !record.is_null()) else {
+        let plan = if record.is_null() {
+            "no design is bound to this task".into()
+        } else {
+            format!("the design cannot be read ({verdict}: {reason})")
+        };
+        block::screen_local_metadata(&plan, &information)?;
+        return Ok(ReadoutView {
+            information,
+            block: None,
+            plan: Some(plan),
+        });
+    };
     let project = &context.record.project;
-    let accepted_number = binding["revision"].as_u64().expect("binding revision");
-    let accepted = context
-        .record
-        .revision(&accepted_number.into())
-        .expect("verified acceptance");
+    let bound = binding["revision"].as_u64().expect("binding revision");
+    let accepted = context.record.accepted().map(|accepted| {
+        context
+            .record
+            .revision(&accepted.revision)
+            .expect("verified acceptance")
+    });
     let working = context.record.current();
     let design = &working.design;
-    let named = format!(
-        "DESIGN {}/{design}@r{accepted_number} {}",
-        project.id, accepted.digest
-    );
-    let instance = string(&record["task_identity"], "task_instance_id").to_owned();
+    let named = binding_line(binding);
     let mut header = format!(
-        "<!-- OAH_DESIGN_CONTEXT:BEGIN -->\n## Design context\n- Bound: {named} (project {}, uid {}); state current\n- Accepted: r{accepted_number} {}\n",
-        project.id, project.uid, accepted.digest
+        "<!-- OAH_DESIGN_CONTEXT:BEGIN -->\n## Design context\n- Bound: {named} (project {}, uid {}); state {verdict}\n",
+        project.id, project.uid
     );
-    if working.revision != accepted.revision {
+    if let Some(accepted) = accepted {
+        write!(
+            header,
+            "- Accepted: r{} {}",
+            accepted.revision, accepted.digest
+        )
+        .unwrap();
+        if accepted.revision != bound.into() {
+            write!(
+                header,
+                " — the task is still bound to r{bound}; work waits until it is carried or rebound"
+            )
+            .unwrap();
+        }
+        header.push('\n');
+    }
+    if accepted.is_none_or(|accepted| working.revision != accepted.revision) {
         writeln!(
             header,
             "- Working: r{} {} — a newer draft, not accepted; its parts follow the accepted ones",
             working.revision, working.digest
         )
         .unwrap();
-        for info in context
-            .record
-            .chain()
-            .iter()
-            .rev()
-            .filter(|info| info.revision > accepted.revision)
-        {
-            writeln!(header, "  - r{}: {}", info.revision, info.reason).unwrap();
-        }
+    }
+    let baseline = accepted.map_or(0, |info| {
+        bound.min(u64::try_from(&info.revision).expect("revision"))
+    });
+    for info in context
+        .record
+        .chain()
+        .iter()
+        .rev()
+        .filter(|info| info.revision > baseline.into())
+    {
+        writeln!(header, "  - r{}: {}", info.revision, info.reason).unwrap();
     }
     let ack = &record["draft_ack"];
     if !ack.is_null() {
@@ -125,14 +220,19 @@ pub(super) fn render(
     }
     let mut shared = Vec::new();
     let mut required = Vec::new();
-    for (role, info) in [("accepted", accepted), ("draft", working)] {
-        if role == "draft" && working.revision == accepted.revision {
-            continue;
-        }
+    let draft = accepted
+        .is_none_or(|info| working.revision != info.revision)
+        .then_some(working);
+    for (role, info) in [("accepted", accepted), ("draft", draft)] {
+        let Some(info) = info else { continue };
         for name in part_order(info) {
             let part_digest = &info.parts[name];
             let revision: u32 = (&info.revision).try_into().expect("profile revision");
-            if role == "draft" && accepted.parts.get(name) == Some(part_digest) {
+            if role == "draft"
+                && let Some(accepted) =
+                    accepted.filter(|info| info.parts.get(name) == Some(part_digest))
+            {
+                let accepted_number = u32::try_from(&accepted.revision).expect("revision");
                 writeln!(header, "- Draft r{revision} {name}: the same text as accepted r{accepted_number} ({part_digest}), shown once below").unwrap();
                 shared.push(json!({"revision": revision, "part": name, "digest": part_digest, "same_as": accepted_number}));
                 continue;
@@ -170,17 +270,9 @@ pub(super) fn render(
     let block = assemble(&header, required.iter().map(Required::whole), None)?;
     let size = block.len();
     let inline = size <= LIMIT;
-    let mut information = json!({
-        "version": 2, "state": "current", "code": null, "task": record,
-        "evidence_key": canonical_digest(json!({
-            "version": 2, "task_identity": record["task_identity"], "task_basis_digest": record["basis"], "design_binding": binding
-        })),
-        "accepted": accepted_ref, "working": working_ref,
-        "page_state": page_state, "source": source, "freshness": freshness,
-        "fingerprint": canonical_digest(json!({"state": "current", "task": record, "accepted": accepted_ref, "working": working_ref})),
-        "limit": LIMIT, "included": [], "shared": shared, "omitted": [], "block_bytes": size,
-        "block_sha256": null, "delivered": false, "inline_complete": inline
-    });
+    information["shared"] = json!(shared);
+    information["block_bytes"] = json!(size);
+    information["inline_complete"] = json!(inline);
     let (block, plan) = if inline {
         information["included"] = json!(
             required
@@ -222,17 +314,15 @@ pub(super) fn render(
             }
         }
     };
-    let json = raw_value(&json!({
-        "state": "current", "delivered": false, "offered": block.is_some(), "block": block, "record": information, "plan": plan
-    }));
-    Ok(Readout {
-        action,
-        named,
-        instance,
+    Ok(ReadoutView {
+        information,
         block,
         plan,
-        json,
     })
+}
+
+fn revision_ref(info: &RevisionInfo) -> Value {
+    json!({"revision": u32::try_from(&info.revision).expect("revision"), "digest": info.digest})
 }
 
 fn part_order(info: &RevisionInfo) -> impl Iterator<Item = &str> {

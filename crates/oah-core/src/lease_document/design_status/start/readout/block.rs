@@ -4,7 +4,11 @@ use serde_json::{Value, json};
 
 use crate::lease_document::LeaseWriteError;
 
-use super::{LIMIT, PRIVACY_CODE, materials::Screened, privacy::screen_hit};
+use super::{
+    LIMIT, PRIVACY_CODE,
+    materials::Screened,
+    privacy::{screen_hit, screen_local},
+};
 
 const END: &str = "<!-- OAH_DESIGN_CONTEXT:END -->\n";
 
@@ -136,7 +140,12 @@ pub(super) fn assemble(
         output.push('\n');
         output.push_str(END);
     }
-    if let Some(rule) = screen_hit(&inspection) {
+    screen(screen_hit(&inspection))?;
+    Ok(text)
+}
+
+fn screen(rule: Option<&str>) -> Result<(), LeaseWriteError> {
+    if let Some(rule) = rule {
         return Err(LeaseWriteError::new(
             PRIVACY_CODE,
             format!(
@@ -144,7 +153,24 @@ pub(super) fn assemble(
             ),
         ));
     }
-    Ok(text)
+    Ok(())
+}
+
+pub(super) fn screen_local_metadata(plan: &str, record: &Value) -> Result<(), LeaseWriteError> {
+    fn append_strings(value: &Value, out: &mut String) {
+        match value {
+            Value::String(text) => {
+                out.push('\n');
+                out.push_str(text);
+            }
+            Value::Array(items) => items.iter().for_each(|item| append_strings(item, out)),
+            Value::Object(items) => items.values().for_each(|item| append_strings(item, out)),
+            _ => {}
+        }
+    }
+    let mut text = plan.to_owned();
+    append_strings(record, &mut text);
+    screen(screen_local(&text))
 }
 
 pub(super) fn fence(text: &str) -> String {

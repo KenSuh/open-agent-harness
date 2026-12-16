@@ -1,4 +1,4 @@
-mod readout;
+pub(super) mod readout;
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -527,13 +527,7 @@ fn bind(
         ));
     }
     output.output = Some(readout::render(
-        input.task,
-        action,
-        &record,
-        context,
-        page.1,
-        &accepted_ref,
-        &working_ref,
+        input.task, action, &record, context, page.1,
     )?);
     output.fields = Event::from([
         ("design", record_raw),
