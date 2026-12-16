@@ -9,6 +9,7 @@ mod link_plan;
 pub mod roots;
 pub mod selection;
 pub mod task_needs;
+pub mod task_selection;
 pub mod toolkit;
 
 pub use hash::computed_hash;

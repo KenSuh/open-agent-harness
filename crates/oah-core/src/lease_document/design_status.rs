@@ -53,6 +53,52 @@ use crate::intent::python_space;
 use crate::paths::{Env, canonical_folder, verify_lease_worktree};
 
 type Judgment = (&'static str, String);
+type SelectionDesign = (bool, Option<(Value, String)>);
+
+pub(crate) fn selection_design(
+    env: &Env,
+    common_dir: &Path,
+    state: &Path,
+    document: &LeaseDocumentV1<'_>,
+    entry: &LeaseStatusEntry<'_, '_>,
+    packet_names_design: bool,
+) -> Result<SelectionDesign, String> {
+    let mut coverage: Result<_, String> = Ok(None);
+    let (judgment, _) = entry.design_decision(
+        env,
+        common_dir,
+        state,
+        document,
+        || packet_names_design.then(|| required("the packet names a design")),
+        |resolved| {
+            let Some(accepted) = resolved.record.accepted() else {
+                return;
+            };
+            let info = resolved
+                .record
+                .revision(&accepted.revision)
+                .expect("verified acceptance");
+            if !info.parts.contains_key("coverage") {
+                return;
+            }
+            coverage = (|| {
+                let revision = u64::try_from(&accepted.revision).map_err(|_| {
+                    "the accepted design revision exceeds the supported range".to_owned()
+                })?;
+                let text = design_context::part_text(resolved.source, info, "coverage")
+                    .map_err(|error| error.to_string())?;
+                Ok(Some((
+                    json!({
+                        "project": info.project, "design": info.design,
+                        "revision": revision, "digest": accepted.digest,
+                    }),
+                    text,
+                )))
+            })();
+        },
+    );
+    Ok((judgment.0 != "unbound", coverage?))
+}
 
 pub(crate) fn gate_design_keys(
     env: &Env,
