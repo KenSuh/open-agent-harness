@@ -97,6 +97,19 @@ impl StatusJson {
     }
 
     pub(crate) fn write(&self, out: &mut impl Write, windows: bool) -> io::Result<()> {
+        self.write_with_encoding(out, windows, true)
+    }
+
+    pub(crate) fn write_utf8(&self, out: &mut impl Write) -> io::Result<()> {
+        self.write_with_encoding(out, false, false)
+    }
+
+    fn write_with_encoding(
+        &self,
+        out: &mut impl Write,
+        windows: bool,
+        ascii: bool,
+    ) -> io::Result<()> {
         let newline: &[u8] = if windows { b"\r\n" } else { b"\n" };
         let mut depth = 0;
         let mut tokens = json::tokens(&self.0).peekable();
@@ -124,6 +137,10 @@ impl StatusJson {
                 Token::Raw(":") => out.write_all(b": ")?,
                 Token::Raw("-0") => out.write_all(b"0")?,
                 Token::Raw(token) => out.write_all(token.as_bytes())?,
+                Token::String(text) if !ascii => {
+                    let text = std::str::from_utf8(&text).map_err(io::Error::other)?;
+                    serde_json::to_writer(&mut *out, text)?;
+                }
                 Token::String(text) => write_string(out, &text)?,
                 Token::Float(value) => write_float(out, value)?,
             }

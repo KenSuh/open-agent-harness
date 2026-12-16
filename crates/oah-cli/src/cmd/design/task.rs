@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use oah_core::{
     gates::binding::{read_task_gate_history, restore_task_gate_history},
-    lease_document::read_task_design,
+    lease_document::{read_task_design, read_task_design_run},
     paths::{Env, Project},
 };
 
@@ -80,6 +80,9 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
         Route::Read { name, json, check } => {
             with_project(|env, project| read_task_design(env, project, &name, json, check))
         }
+        Route::Run { name, run, json } => with_project(|env, project| {
+            read_task_design_run(env, project, &name, &run, json).map(|text| (0, text))
+        }),
         Route::History { name, page, json } => with_project(|_, project| {
             read_task_gate_history(project, &name, page.as_deref(), json).map(|text| (0, text))
         }),

@@ -15,6 +15,11 @@ pub(in crate::cmd::design) enum Route {
         json: bool,
         check: bool,
     },
+    Run {
+        name: String,
+        run: String,
+        json: bool,
+    },
     History {
         name: String,
         page: Option<String>,
@@ -39,12 +44,14 @@ enum Flag {
     Json,
     Check,
     GateHistory,
-    TransportCompanion,
+    Cleanup,
+    Retain,
 }
 
 #[derive(Clone, Copy)]
 enum Value {
     Run,
+    Blob,
     Page,
     RestorePage,
     ExpectCurrent,
@@ -60,18 +67,15 @@ const OPTIONS: &[(&str, Action)] = &[
     ("--check", Action::Flag(Flag::Check)),
     ("--run", Action::Value(Value::Run)),
     ("--evidence-plan", Action::Value(Value::Companion)),
-    ("--blob", Action::Value(Value::Companion)),
+    ("--blob", Action::Value(Value::Blob)),
     ("--offset", Action::Value(Value::Integer)),
     ("--length", Action::Value(Value::Integer)),
-    (
-        "--transport-cleanup",
-        Action::Flag(Flag::TransportCompanion),
-    ),
+    ("--transport-cleanup", Action::Flag(Flag::Cleanup)),
     ("--expect-origin", Action::Value(Value::Companion)),
     ("--expect-record", Action::Value(Value::Companion)),
     ("--expect-task-basis", Action::Value(Value::Companion)),
     ("--settle", Action::Value(Value::Settlement)),
-    ("--retain", Action::Flag(Flag::TransportCompanion)),
+    ("--retain", Action::Flag(Flag::Retain)),
     ("--gate-history", Action::Flag(Flag::GateHistory)),
     ("--page", Action::Value(Value::Page)),
     ("--restore-gate-history", Action::Value(Value::RestorePage)),
@@ -150,7 +154,8 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     let mut name = None;
     let mut json = false;
     let mut check = false;
-    let mut run = false;
+    let mut run = None;
+    let mut transport_handoff = false;
     let mut history = false;
     let mut page = None;
     let mut restore_page = None;
@@ -203,7 +208,8 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
                     Flag::Json => json = true,
                     Flag::Check => check = true,
                     Flag::GateHistory => history = true,
-                    Flag::TransportCompanion => (),
+                    Flag::Cleanup => transport_handoff = true,
+                    Flag::Retain => (),
                 }
             }
             Token::Known {
@@ -218,7 +224,8 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
                     return Route::Usage(format!("argument {name}: expected one argument"));
                 };
                 match kind {
-                    Value::Run => run = true,
+                    Value::Run => run = Some(value.into_owned()),
+                    Value::Blob => transport_handoff = true,
                     Value::Page => page = Some(value.into_owned()),
                     Value::RestorePage => restore_page = Some(value.into_owned()),
                     Value::ExpectCurrent => expect_current = Some(value.into_owned()),
@@ -246,8 +253,12 @@ pub(in crate::cmd::design) fn parse(options: &[OsString], direct_help: bool) -> 
     if !unknown.is_empty() {
         return Route::Unknown(unknown);
     }
-    if run {
-        Route::Legacy
+    if let Some(run) = run {
+        if transport_handoff {
+            Route::Legacy
+        } else {
+            Route::Run { name, run, json }
+        }
     } else if let Some(page) = restore_page {
         Route::Restore {
             name,
