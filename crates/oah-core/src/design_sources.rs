@@ -22,7 +22,7 @@ use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 
 pub use check::{
     CheckClock, CheckOneOptions, CheckOptions, CheckResult, Observation, ObservationError,
-    ObservationKind, SourceObserver, SystemCheckClock,
+    ObservationKind, ScanReport, ScheduledCheckOptions, SourceObserver, SystemCheckClock,
 };
 pub use diff::escape as escape_diff_text;
 pub use model::{RegistrationInput, SourceSpec};
@@ -93,10 +93,16 @@ pub struct SourceDetails {
 }
 
 pub struct SourceReader {
-    root: PathBuf,
     state: State,
+    root: PathBuf,
+    schedule: ScheduleSettings,
     fresh_for: TimeDelta,
     license_allow: Vec<String>,
+}
+
+struct ScheduleSettings {
+    enabled: bool,
+    interval: TimeDelta,
 }
 
 impl SourceReader {
@@ -120,10 +126,11 @@ impl SourceReader {
             .var("OAH_STATE_DIR")
             .filter(|value| !value.is_empty())
             .map_or_else(|| common_dir.join("oah"), PathBuf::from);
-        let (fresh_for, license_allow) = source_settings(&root)?;
+        let (schedule, fresh_for, license_allow) = source_settings(&root)?;
         Ok(Self {
-            root,
             state: State::new(env.cwd().into(), state),
+            root,
+            schedule,
             fresh_for,
             license_allow,
         })
@@ -318,17 +325,19 @@ fn freshness(head: &Value, now: DateTime<Utc>, fresh_for: TimeDelta) -> &'static
     }
 }
 
-fn source_settings(root: &Path) -> Result<(TimeDelta, Vec<String>), ReadError> {
+fn source_settings(root: &Path) -> Result<(ScheduleSettings, TimeDelta, Vec<String>), ReadError> {
     let config =
         SourceConfig::load(root).map_err(|error| ReadError::environment(error.to_string()))?;
     source_settings_from(&config)
 }
 
 pub fn source_license_allow(config: &SourceConfig) -> Result<Vec<String>, ReadError> {
-    source_settings_from(config).map(|(_, allow)| allow)
+    source_settings_from(config).map(|(_, _, allow)| allow)
 }
 
-fn source_settings_from(config: &SourceConfig) -> Result<(TimeDelta, Vec<String>), ReadError> {
+fn source_settings_from(
+    config: &SourceConfig,
+) -> Result<(ScheduleSettings, TimeDelta, Vec<String>), ReadError> {
     let mut defaults = SourceTable::new();
     for (key, value) in [
         ("auto_check", Setting::Boolean(true)),
@@ -355,21 +364,20 @@ fn source_settings_from(config: &SourceConfig) -> Result<(TimeDelta, Vec<String>
             "OAH_CONFIG_INVALID: .oah/config.toml: sources.{key} must be {what}; change it, or remove it to use the default"
         ))
     };
-    let mut hours = 24.0;
-    for (key, high) in [
-        ("check_interval_hours", 720),
-        ("fresh_hours", 720),
-        ("timeout_seconds", 600),
-    ] {
-        let number = value(key)
+    let enabled = value("auto_check")
+        .as_bool()
+        .ok_or_else(|| bad("auto_check", "true or false"))?;
+    let number = |key, high| {
+        value(key)
             .as_float()
             .or_else(|| value(key).as_integer().map(|int| int as f64))
             .filter(|number| (1.0..=f64::from(high)).contains(number))
-            .ok_or_else(|| bad(key, &format!("a number from 1 to {high}")))?;
-        if key == "fresh_hours" {
-            hours = number;
-        }
-    }
+            .ok_or_else(|| bad(key, &format!("a number from 1 to {high}")))
+    };
+    let hours = |n: f64| TimeDelta::microseconds((n * 3_600_000_000.0).round_ties_even() as i64);
+    let interval = hours(number("check_interval_hours", 720)?);
+    let fresh_for = hours(number("fresh_hours", 720)?);
+    number("timeout_seconds", 600)?;
     if !value("max_document_bytes")
         .as_integer()
         .is_some_and(|n| (1024..=8 << 20).contains(&n))
@@ -400,7 +408,8 @@ fn source_settings_from(config: &SourceConfig) -> Result<(TimeDelta, Vec<String>
     license_allow.sort_unstable();
     license_allow.dedup();
     Ok((
-        TimeDelta::microseconds((hours * 3_600_000_000.0).round_ties_even() as i64),
+        ScheduleSettings { enabled, interval },
+        fresh_for,
         license_allow,
     ))
 }

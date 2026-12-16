@@ -1,14 +1,15 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use oah_core::design_sources::{
     CheckClock, CheckOneOptions, CheckOptions, Observation, ObservationError, ObservationKind,
-    RegistrationInput, SourceReader, SourceSpec, register,
+    RegistrationInput, ScheduledCheckOptions, SourceReader, SourceSpec, register,
 };
 use oah_core::paths::Env;
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ struct Clock {
     tick: Cell<u64>,
     step: Cell<u64>,
     hour: i64,
+    interrupt: Option<PathBuf>,
 }
 
 impl Clock {
@@ -30,6 +32,7 @@ impl Clock {
             tick: Cell::new(0),
             step: Cell::new(0),
             hour,
+            interrupt: None,
         }
     }
 }
@@ -40,6 +43,19 @@ impl CheckClock for Clock {
     }
 
     fn monotonic(&self) -> Instant {
+        if let Some(path) = &self.interrupt {
+            let schedule: Value =
+                serde_json::from_slice(&fs::read(path).unwrap_or(b"null".to_vec())).unwrap();
+            let scan = &schedule["scan"];
+            if scan["reservation"]["run"].is_string()
+                && scan["reservation"]["source"].is_null()
+                && scan["cycle"]["done"]
+                    .as_array()
+                    .is_some_and(|done| !done.is_empty())
+            {
+                panic!("synthetic interruption");
+            }
+        }
         let tick = self.tick.get();
         self.tick.set(tick + self.step.get());
         self.base + Duration::from_secs(tick)
@@ -146,8 +162,122 @@ fn a_refusal_leaves_no_head_and_a_slower_failure_cannot_replace_a_concurrent_com
 }
 
 #[test]
+fn closing_after_a_takeover_keeps_the_successors_in_flight_turn() {
+    struct TakeoverClock<'a> {
+        base: Instant,
+        reader: &'a SourceReader,
+        takeover: Cell<bool>,
+    }
+
+    impl CheckClock for TakeoverClock<'_> {
+        fn now(&self) -> DateTime<Utc> {
+            wall(0)
+        }
+
+        fn monotonic(&self) -> Instant {
+            let state = self.reader.schedule_state().unwrap();
+            let scan = &state["scan"];
+            if scan["reservation"]["run"].is_string()
+                && scan["reservation"]["source"].is_null()
+                && scan["cycle"]["done"]
+                    .as_array()
+                    .is_some_and(|done| done.len() == 1)
+                && !self.takeover.replace(true)
+            {
+                let result = self.reader.scheduled(
+                    ScheduledCheckOptions::default(),
+                    &mut |_: &SourceSpec, _: Option<&Value>, _: Instant| {
+                        Err(ObservationError::Refused(REFUSAL.into()))
+                    },
+                    &Clock::new(1),
+                );
+                assert!(result.unwrap_err().is_refusal());
+            }
+            self.base + Duration::from_secs(if self.takeover.get() { 5 } else { 0 })
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let env = repository(root.path());
+    let reader = SourceReader::open(&env).unwrap();
+    assert_eq!(reader.schedule_state().unwrap()["scan"]["generation"], 0);
+    assert!(!root.path().join("isolated-state").exists());
+    for id in ["a", "b"] {
+        register(
+            &env,
+            RegistrationInput {
+                url: &format!("https://example.com/{id}"),
+                id: Some(id),
+                ..RegistrationInput::default()
+            },
+        )
+        .unwrap();
+    }
+    let report = reader
+        .scheduled(
+            ScheduledCheckOptions {
+                budget: Duration::from_secs(5),
+                scheduled: true,
+            },
+            &mut |_: &SourceSpec, _: Option<&Value>, _: Instant| Ok(failure("network")),
+            &TakeoverClock {
+                base: Instant::now(),
+                reader: &reader,
+                takeover: Cell::new(false),
+            },
+        )
+        .unwrap();
+    assert_eq!(report.outcome, "partial(interrupted)");
+    assert_eq!(report.results[0].source, "a");
+    let state = reader.schedule_state().unwrap();
+    assert_eq!(state["scan"]["reservation"]["source"]["id"], "b");
+    assert_eq!(
+        state["scan"]["reservation"]["started_at"],
+        wall(1).to_rfc3339()
+    );
+    assert_eq!(state["scan"]["generation"], 5);
+    assert!(state["scan"]["last_complete_scan_at"].is_null());
+    assert_eq!(
+        state["source_command_run"]["outcome"],
+        "partial(interrupted)"
+    );
+}
+
+#[test]
+fn a_schedule_at_its_counter_limit_is_preserved() {
+    let root = tempfile::tempdir().unwrap();
+    let env = repository(root.path());
+    let reader = SourceReader::open(&env).unwrap();
+    let path = root.path().join("isolated-state/sources/schedule.json");
+    let mut schedule = reader.schedule_state().unwrap();
+    schedule["scan"]["generation"] = json!(999_999_999_999u64);
+    let bytes = serde_json::to_vec(&schedule).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let error = reader
+        .scheduled(
+            ScheduledCheckOptions::default(),
+            &mut |_: &SourceSpec, _: Option<&Value>, _: Instant| panic!("no reserved turn"),
+            &Clock::new(0),
+        )
+        .unwrap_err();
+    assert!(error.to_string().starts_with("OAH_SOURCES_LIMIT:"));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
 #[ignore = "requires Python and the pinned v1.7.14 Git object"]
 fn replay_source_turns_against_pinned_python() {
+    assert_eq!(run_oracle(&[]), (6, 36));
+}
+
+#[test]
+#[ignore = "requires Python and the pinned v1.7.14 Git object"]
+fn replay_scheduled_source_checks_against_pinned_python() {
+    assert_eq!(run_oracle(&["scheduled"]), (7, 25));
+}
+
+fn run_oracle(args: &[&str]) -> (usize, usize) {
     let oracle = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/design_sources_check_oracle.py");
     let default_python = if cfg!(windows) {
         "python"
@@ -159,6 +289,7 @@ fn replay_source_turns_against_pinned_python() {
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(["-X", "utf8", "-I", "-S", "-B"])
         .arg(oracle)
+        .args(args)
         .output()
         .expect("run pinned source check oracle");
     assert!(
@@ -173,13 +304,22 @@ fn replay_source_turns_against_pinned_python() {
         turns += replay(&scenario);
         scenarios += 1;
     }
-    assert_eq!((scenarios, turns), (6, 36));
+    (scenarios, turns)
 }
 
 fn replay(scenario: &Value) -> usize {
     let root = tempfile::tempdir().unwrap();
     let env = repository(root.path());
     let state = root.path().join("isolated-state/sources");
+    let mut config = String::from("[sources]\n");
+    for (key, value) in scenario["settings"].as_object().unwrap() {
+        use std::fmt::Write;
+        writeln!(config, "{key} = {value}").unwrap();
+    }
+    if config != "[sources]\n" {
+        fs::create_dir(root.path().join(".oah")).unwrap();
+        fs::write(root.path().join(".oah/config.toml"), config).unwrap();
+    }
     for (name, bytes) in scenario["initial"].as_object().unwrap() {
         let path = state.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -191,10 +331,20 @@ fn replay(scenario: &Value) -> usize {
     let results = scenario["results"].as_array().unwrap();
     assert_eq!(operations.len(), results.len(), "{name}");
     let snapshot = json!({"kind": "snapshot", "verified": true, "seen": "a".repeat(64)});
+    let mut worktree_before = BTreeMap::new();
+    inventory(root.path(), root.path(), &mut worktree_before);
+    worktree_before.retain(|path, _| !path.starts_with("isolated-state/sources/"));
+    let mut tokens = BTreeMap::new();
     let mut hour = 0;
     for (index, (operation, expected)) in operations.iter().zip(results).enumerate() {
         hour = operation["hour"].as_i64().unwrap_or(hour);
-        let clock = Clock::new(hour);
+        let mut clock = Clock::new(hour);
+        if operation["interrupt"] == "after-source" {
+            clock.interrupt = Some(state.join("schedule.json"));
+        }
+        for (path, bytes) in operation["write"].as_object().into_iter().flatten() {
+            fs::write(state.join(path), bytes.as_str().unwrap()).unwrap();
+        }
         let ids: Option<Vec<_>> = operation["ids"]
             .as_array()
             .map(|ids| ids.iter().map(|id| id.as_str().unwrap()).collect());
@@ -235,6 +385,20 @@ fn replay(scenario: &Value) -> usize {
                 Some("block-observation-store") => {
                     fs::write(state.join("observations"), "occupied").unwrap();
                 }
+                Some("scheduled-busy") => {
+                    let before = fs::read(state.join("schedule.json")).unwrap();
+                    let busy = reader
+                        .scheduled(
+                            ScheduledCheckOptions::default(),
+                            &mut |_: &SourceSpec, _: Option<&Value>, _: Instant| {
+                                panic!("busy observer")
+                            },
+                            &clock,
+                        )
+                        .unwrap();
+                    assert_eq!(busy.outcome, "busy");
+                    assert_eq!(fs::read(state.join("schedule.json")).unwrap(), before);
+                }
                 None => {}
                 effect => panic!("unknown fixture effect {effect:?}"),
             }
@@ -246,7 +410,31 @@ fn replay(scenario: &Value) -> usize {
             }
             observation(plan, scenario)
         };
-        let result = if let Some(id) = operation["one"].as_str() {
+        let result = if let Some(scheduled) = operation["scheduled"].as_bool() {
+            let run = || {
+                reader
+                    .scheduled(
+                        ScheduledCheckOptions {
+                            budget: budget.unwrap_or(ScheduledCheckOptions::default().budget),
+                            scheduled,
+                        },
+                        &mut observer,
+                        &clock,
+                    )
+                    .map(|report| json!(report))
+            };
+            if clock.interrupt.is_some() {
+                let event = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
+                assert_eq!(
+                    event.downcast_ref::<&str>(),
+                    Some(&"synthetic interruption")
+                );
+                Ok(json!({"interrupted": "synthetic interruption"}))
+            } else {
+                let mut run = run;
+                run()
+            }
+        } else if let Some(id) = operation["one"].as_str() {
             reader
                 .check_one(
                     &spec(&reader, id),
@@ -286,14 +474,71 @@ fn replay(scenario: &Value) -> usize {
             "{name} step {index}: state paths",
         );
         for (path, bytes) in files {
-            assert_eq!(
-                bytes,
-                expected_files[&path].as_str().unwrap(),
-                "{name} step {index}: {path}"
-            );
+            let expected = expected_files[&path].as_str().unwrap();
+            let expected =
+                if path == "schedule.json" && operation["write"]["schedule.json"] != expected {
+                    normalize_schedule(expected, &bytes, root.path(), &mut tokens)
+                } else {
+                    expected.to_string()
+                };
+            assert_eq!(bytes, expected, "{name} step {index}: {path}");
         }
     }
+    let mut worktree_after = BTreeMap::new();
+    inventory(root.path(), root.path(), &mut worktree_after);
+    worktree_after.retain(|path, _| !path.starts_with("isolated-state/sources/"));
+    assert_eq!(
+        worktree_before, worktree_after,
+        "{name}: files outside source state"
+    );
     operations.len()
+}
+
+fn normalize_schedule(
+    expected: &str,
+    native: &str,
+    root: &Path,
+    tokens: &mut BTreeMap<String, String>,
+) -> String {
+    let expected_value: Value = serde_json::from_str(expected).unwrap();
+    let native_value: Value = serde_json::from_str(native).unwrap();
+    let mut bytes = expected.to_owned();
+    for path in ["/scan/cycle/id", "/scan/reservation/run"] {
+        if let Some(reference) = expected_value.pointer(path).and_then(Value::as_str) {
+            let actual = native_value.pointer(path).and_then(Value::as_str).unwrap();
+            assert_eq!(actual.len(), 16);
+            assert!(
+                actual
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+            if let Some(previous) = tokens.get(reference) {
+                assert_eq!(actual, previous);
+            } else {
+                assert!(!tokens.values().any(|token| token == actual));
+                tokens.insert(reference.to_owned(), actual.to_owned());
+            }
+            bytes = bytes.replace(&json!(reference).to_string(), &json!(actual).to_string());
+        }
+    }
+    if let Some(command) = expected_value["source_command_run"].as_object() {
+        let actual = &native_value["source_command_run"];
+        assert_eq!(
+            actual["executable"],
+            json!(std::env::current_exe().unwrap())
+        );
+        assert_eq!(
+            fs::canonicalize(actual["root"].as_str().unwrap()).unwrap(),
+            fs::canonicalize(root).unwrap()
+        );
+        assert_eq!(actual["version"], oah_core::VERSION);
+        for field in ["executable", "root", "version"] {
+            let old = format!("\"{field}\": {}", command[field]);
+            let new = format!("\"{field}\": {}", actual[field]);
+            bytes = bytes.replace(&old, &new);
+        }
+    }
+    bytes
 }
 
 fn observation(plan: &Value, scenario: &Value) -> Result<Observation, ObservationError> {
