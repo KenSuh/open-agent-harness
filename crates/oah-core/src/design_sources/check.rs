@@ -1,3 +1,6 @@
+mod queue;
+
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -6,11 +9,15 @@ use serde_json::{Value, json};
 
 use crate::intent::python_repr;
 use crate::lease_document::StateLock;
+use crate::review::json::pretty_bytes;
 
+use self::queue::{Queue, RUN_BUDGET};
 use super::model::{FAILURES, POLICY, PROBLEMS, validate_head};
 use super::{ReadError, SourceReader, SourceSpec, StateError, freshness, timestamp};
 
 const SOURCE_DEADLINE: Duration = Duration::from_secs(600);
+const SCHEDULE: &str = "schedule.json";
+const SCHEDULE_LIMIT: usize = 1 << 20;
 
 /// Wall time for persisted timestamps and monotonic time for budgets.
 pub trait CheckClock {
@@ -44,6 +51,41 @@ pub struct CheckOneOptions {
     /// Absolute deadline in the same monotonic clock as the observer.
     pub deadline: Option<Instant>,
     pub skip_fresh: bool,
+}
+
+pub struct ScheduledCheckOptions {
+    /// Monotonic time available for one pass. Its reservation expires after this budget plus two minutes.
+    pub budget: Duration,
+    /// Record that the caller requested scheduled mode, which is also available to manual callers.
+    pub scheduled: bool,
+}
+
+impl Default for ScheduledCheckOptions {
+    fn default() -> Self {
+        Self {
+            budget: RUN_BUDGET,
+            scheduled: true,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScanReport {
+    pub outcome: &'static str,
+    pub results: Vec<CheckResult>,
+    pub outstanding: Vec<String>,
+    pub retry_after: Option<String>,
+}
+
+impl ScanReport {
+    fn idle(outcome: &'static str) -> Self {
+        Self {
+            outcome,
+            results: Vec::new(),
+            outstanding: Vec::new(),
+            retry_after: None,
+        }
+    }
 }
 
 pub enum ObservationKind {
@@ -139,6 +181,216 @@ impl CheckResult {
 }
 
 impl SourceReader {
+    /// Read the persisted v1 queue, or its initial state if there is no schedule file.
+    pub fn schedule_state(&self) -> Result<Value, ReadError> {
+        Ok(self.read_schedule()?.0)
+    }
+
+    /// Run one cooperative pass using the caller's clock and observer. A fatal check error
+    /// leaves the reservation in place so the next owner can recover the in-flight turn.
+    pub fn scheduled(
+        &self,
+        options: ScheduledCheckOptions,
+        observer: &mut dyn SourceObserver,
+        clock: &dyn CheckClock,
+    ) -> Result<ScanReport, ReadError> {
+        let started = clock.now();
+        if !self.schedule.enabled {
+            self.record_command(
+                "disabled",
+                started,
+                &BTreeMap::new(),
+                options.scheduled,
+                clock,
+            )?;
+            return Ok(ScanReport::idle("disabled"));
+        }
+        let deadline = clock
+            .monotonic()
+            .checked_add(options.budget)
+            .ok_or_else(|| {
+                ReadError::refuse("OAH_SOURCES_USAGE: source check deadline is out of range")
+            })?;
+        let run = {
+            let lock = self.state.lock()?;
+            let mut queue = self.read_schedule()?;
+            let registry = self.registry()?;
+            let Some(run) = queue.reserve(started, options.budget)? else {
+                return Ok(ScanReport::idle("busy"));
+            };
+            if queue.outstanding().is_empty() {
+                if !queue.due(started, self.schedule.interval) {
+                    queue.0["scan"]["reservation"] = Value::Null;
+                    self.command_evidence(
+                        &mut queue,
+                        "not-due",
+                        started,
+                        &BTreeMap::new(),
+                        options.scheduled,
+                        clock,
+                    );
+                    self.write_schedule(&lock, &queue)?;
+                    return Ok(ScanReport::idle("not-due"));
+                }
+                queue.start_cycle(&registry, started)?;
+            }
+            queue.reconcile(&registry);
+            self.write_schedule(&lock, &queue)?;
+            run
+        };
+
+        let mut results = Vec::new();
+        while clock.monotonic() < deadline {
+            let (flight, registry) = {
+                let lock = self.state.lock()?;
+                let mut queue = self.read_schedule()?;
+                if !queue.owns(&run) {
+                    break;
+                }
+                let registry = self.registry()?;
+                queue.reconcile(&registry);
+                let flight = queue.next(clock.now());
+                self.write_schedule(&lock, &queue)?;
+                (flight, registry)
+            };
+            let Some(flight) = flight else {
+                break;
+            };
+            let id = flight["id"].as_str().expect("queued id");
+            let result = match registry.get(id).and_then(Option::as_ref) {
+                Some(spec) if flight["registration"] == spec.registration => self.check_one(
+                    spec,
+                    CheckOneOptions {
+                        deadline: Some(deadline),
+                        skip_fresh: true,
+                    },
+                    observer,
+                    clock,
+                )?,
+                _ => CheckResult::new(id, "superseded", false),
+            };
+            let outcome = match result.result {
+                "skipped-fresh" => "reused",
+                "failed"
+                    if result
+                        .problems
+                        .iter()
+                        .any(|problem| problem == "rate-limited") =>
+                {
+                    "rate-limited"
+                }
+                other => other,
+            };
+            let lock = self.state.lock()?;
+            let mut queue = self.read_schedule()?;
+            if !queue.owns(&run) {
+                results.push(result);
+                break;
+            }
+            queue.finish(&flight, outcome, clock.now(), result.retry_after.as_deref());
+            self.write_schedule(&lock, &queue)?;
+            results.push(result);
+        }
+        let (outcome, queue) = {
+            let lock = self.state.lock()?;
+            let mut queue = self.read_schedule()?;
+            let outcome = queue.close(&run, clock.now());
+            self.write_schedule(&lock, &queue)?;
+            (outcome, queue)
+        };
+        let pending = queue.outstanding();
+        let outstanding = pending
+            .iter()
+            .filter_map(|entry| text(&entry["id"]))
+            .collect();
+        let retry_after = pending
+            .iter()
+            .filter_map(|entry| entry["not_before"].as_str())
+            .min()
+            .map(str::to_owned);
+        let mut counts = BTreeMap::new();
+        for result in &results {
+            *counts.entry(result.result).or_insert(0) += 1;
+        }
+        self.record_command(outcome, started, &counts, options.scheduled, clock)?;
+        Ok(ScanReport {
+            outcome,
+            results,
+            outstanding,
+            retry_after,
+        })
+    }
+
+    /// Record a command's outcome. The scheduled flag is cooperative evidence and carries
+    /// no OS job identity. Corrupt schedule state and a lock timeout skip the receipt.
+    pub fn record_command(
+        &self,
+        outcome: &str,
+        started: DateTime<Utc>,
+        counts: &BTreeMap<&str, usize>,
+        scheduled: bool,
+        clock: &dyn CheckClock,
+    ) -> Result<(), ReadError> {
+        let record = || {
+            let lock = self.state.lock()?;
+            let mut queue = self.read_schedule()?;
+            self.command_evidence(&mut queue, outcome, started, counts, scheduled, clock);
+            self.write_schedule(&lock, &queue)
+        };
+        match record() {
+            Ok(()) | Err(StateError::Corrupt(_)) => Ok(()),
+            Err(StateError::Io(message)) if message.starts_with("OAH_STATE_LOCK_TIMEOUT:") => {
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn read_schedule(&self) -> Result<Queue, StateError> {
+        let Some(data) = self.state.json(SCHEDULE, SCHEDULE_LIMIT)? else {
+            return Ok(Queue::empty());
+        };
+        if !Queue::well_formed(&data) {
+            return Err(StateError::bad(
+                SCHEDULE,
+                "is not a version-1 schedule state; oah never resets it",
+            ));
+        }
+        Ok(Queue(data))
+    }
+
+    fn write_schedule(&self, lock: &StateLock, queue: &Queue) -> Result<(), StateError> {
+        let bytes = pretty_bytes(&queue.0, 2);
+        if bytes.len() > SCHEDULE_LIMIT || !Queue::well_formed(&queue.0) {
+            return Err(StateError::Io(
+                "OAH_SOURCES_LIMIT: the source schedule exceeds its version-1 limits".into(),
+            ));
+        }
+        self.state.write(lock, SCHEDULE, bytes.as_bytes())
+    }
+
+    fn command_evidence(
+        &self,
+        queue: &mut Queue,
+        outcome: &str,
+        started: DateTime<Utc>,
+        counts: &BTreeMap<&str, usize>,
+        scheduled: bool,
+        clock: &dyn CheckClock,
+    ) {
+        queue.0["source_command_run"] = json!({
+            "command": if scheduled { "sources check --scheduled" } else { "sources check" },
+            "started_at": iso(started), "ended_at": iso(clock.now()), "outcome": outcome, "counts": counts,
+            "executable": std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),
+            "root": self.root.to_string_lossy(), "version": crate::VERSION,
+        });
+        if scheduled {
+            queue.0["cooperative_scheduled_run"] = json!({
+                "at": iso(started), "flag": "--scheduled", "job": null, "definition_digest": null,
+            });
+        }
+    }
+
     /// Check a registration previously returned by the registry. A removed or replaced
     /// registration can still be observed, but its result cannot publish.
     pub fn check_one(
