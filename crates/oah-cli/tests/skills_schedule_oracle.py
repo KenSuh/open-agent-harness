@@ -8,10 +8,13 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -232,14 +235,216 @@ def cli_parity(binary, source, root, git):
     assert not plist_path.exists()
 
 
+def correction_fixture(root, git):
+    home, tools, project = [root / name for name in ("home", "tools", "project")]
+    for folder in (home, tools, project):
+        folder.mkdir()
+    (tools / "git").symlink_to(git)
+    env = {
+        "HOME": str(home), "PATH": str(tools), "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1", "SCHEDULE_CALLS": str(root / "calls"),
+        "SCHEDULE_REGISTERED": str(root / "registered"),
+    }
+    subprocess.run([git, "init", "--quiet", project], env=env, check=True, timeout=10)
+    launchctl = tools / "launchctl"
+    launchctl.write_text(
+        """#!/bin/sh
+set -eu
+printf '%s\\n' "$1" >> "$SCHEDULE_CALLS"
+test -f "$3"
+case "$1" in
+  bootstrap)
+    test ! -e "$SCHEDULE_REGISTERED"
+    if [ "${SCHEDULE_MODE:-}" = fail ]; then
+      printf 'denied\\n' >&2
+      exit 5
+    fi
+    : > "$SCHEDULE_REGISTERED"
+    case "${SCHEDULE_MODE:-}" in
+      interrupt)
+        trap '' TERM
+        /bin/sleep 8 &
+        printf '%s\\n' "$!" > "$SCHEDULE_REGISTERED"
+        wait
+        ;;
+      exit-after-signal) kill -INT "$PPID" ;;
+      slow) /bin/sleep 0.3 ;;
+    esac
+    ;;
+  bootout)
+    if [ "${SCHEDULE_MODE:-}" = slow ]; then /bin/sleep 0.3; fi
+    /bin/rm "$SCHEDULE_REGISTERED"
+    ;;
+  *) exit 100 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    launchctl.chmod(0o700)
+    return env, project, home / "Library" / "LaunchAgents"
+
+
+def correction_run(binary, env, project, *args, code=0, message=b"", **settings):
+    result = subprocess.run(
+        [binary, "skills", "schedule", *args], env=env | settings, cwd=project,
+        capture_output=True, timeout=10,
+    )
+    assert result.returncode == code and message in result.stdout + result.stderr, result
+    return result
+
+
+@contextmanager
+def correction_start(binary, env, project, action, **settings):
+    with subprocess.Popen(
+        [binary, "skills", "schedule", action, "--yes"], env=env | settings,
+        cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.communicate(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate(timeout=2)
+
+
+def wait_until(predicate):
+    deadline = time.monotonic() + 4
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out waiting for the fake scheduler"
+        time.sleep(0.01)
+
+
+def correction_lifecycle(binary, root, git):
+    env, project, folder = correction_fixture(root, git)
+    calls, registered = [Path(env[key]) for key in ("SCHEDULE_CALLS", "SCHEDULE_REGISTERED")]
+
+    def expect_absent():
+        assert not any(folder.iterdir()) and not registered.exists()
+        correction_run(binary, env, project, "status", message=b"OAH_SCHEDULE absent")
+
+    def finish(process, code, message):
+        stdout, stderr = process.communicate(timeout=4)
+        assert process.returncode == code and message in stdout + stderr, (stdout, stderr, process.returncode)
+
+    launchctl = Path(env["PATH"]) / "launchctl"
+    disabled = launchctl.with_suffix(".disabled")
+    launchctl.rename(disabled)
+    correction_run(binary, env, project, "install", "--yes", code=69, message=b"OAH_SCHEDULE_TOOL_MISSING")
+    expect_absent()
+    assert not calls.exists()
+    disabled.rename(launchctl)
+
+    correction_run(
+        binary, env, project, "install", "--yes", code=1,
+        message=b"OAH_SCHEDULE_FAILED: launchctl bootstrap failed: denied", SCHEDULE_MODE="fail",
+    )
+    expect_absent()
+    assert calls.read_text().splitlines() == ["bootstrap"]
+    calls.unlink()
+
+    for interrupt_group in (False, True):
+        with correction_start(binary, env, project, "install", SCHEDULE_MODE="interrupt") as process:
+            wait_until(lambda: registered.exists() and registered.read_text().strip().isdigit())
+            pid = registered.read_text().strip()
+            assert len(list(folder.glob("*.plist"))) == 1
+            if interrupt_group:
+                os.killpg(process.pid, signal.SIGINT)
+            else:
+                process.send_signal(signal.SIGINT)
+            finish(process, 130, b"OAH_SCHEDULE_INTERRUPTED")
+
+        def stopped():
+            status = subprocess.run(["/bin/ps", "-o", "state=", "-p", pid], capture_output=True, timeout=2)
+            return status.returncode == 1 or status.stdout.strip().startswith(b"Z")
+
+        wait_until(stopped)
+        expect_absent()
+        assert calls.read_text().splitlines() == ["bootstrap", "bootout"]
+        calls.unlink()
+
+    correction_run(
+        binary, env, project, "install", "--yes", code=130,
+        message=b"OAH_SCHEDULE_INTERRUPTED", SCHEDULE_MODE="exit-after-signal",
+    )
+    expect_absent()
+    assert calls.read_text().splitlines() == ["bootstrap", "bootout"]
+    calls.unlink()
+
+    with (
+        correction_start(binary, env, project, "install", SCHEDULE_MODE="slow") as first,
+        correction_start(binary, env, project, "install", SCHEDULE_MODE="slow") as second,
+        correction_start(binary, env, project, "install", SCHEDULE_MODE="slow") as third,
+    ):
+        for process in (first, second, third):
+            finish(process, 0, b"OAH_SCHEDULE_INSTALLED")
+    [installed] = folder.iterdir()
+    assert installed.stat().st_mode & 0o777 == 0o600 and registered.exists()
+    assert calls.read_text().splitlines() == ["bootstrap"]
+    correction_run(binary, env, project, "status", message=b"OAH_SCHEDULE installed")
+
+    with correction_start(binary, env, project, "remove", SCHEDULE_MODE="slow") as remover:
+        wait_until(lambda: calls.read_text().endswith("bootout\n"))
+        with correction_start(binary, env, project, "install") as installer:
+            finish(remover, 0, b"OAH_SCHEDULE_REMOVED")
+            finish(installer, 0, b"OAH_SCHEDULE_INSTALLED")
+    assert list(folder.iterdir()) == [installed] and registered.exists()
+    assert calls.read_text().splitlines() == ["bootstrap", "bootout", "bootstrap"]
+    print("scheduler lifecycle passed: missing tool, failure, SIGINT rollback, success and concurrency")
+
+
+def correction_identity(binary, root, git):
+    env, project, folder = correction_fixture(root, git)
+    installed_cli = Path(env["HOME"]) / ".oah" / "bin" / binary.name
+    installed_cli.parent.mkdir(parents=True)
+    binary = binary.replace(installed_cli)
+    alias = Path(env["PATH"]) / "oah"
+    alias.symlink_to(binary)
+    relative_dir = os.path.relpath(binary.parent, project)
+    dotted = f"./{relative_dir}/./{binary.name}"
+    correction_run("oah", env, project, "install", "--yes", message=b"OAH_SCHEDULE_INSTALLED")
+    [installed] = folder.iterdir()
+    definition = installed.read_bytes()
+    first = installed.stat()
+    program, *args = plistlib.loads(definition)["ProgramArguments"]
+    assert program == str(binary) and args == ["skills", "update", "--scheduled"]
+    for spelling in (binary, dotted):
+        correction_run(spelling, env, project, "install", "--yes", message=b"OAH_SCHEDULE_INSTALLED")
+    replacement = binary.with_suffix(".new")
+    shutil.copy2(binary, replacement)
+    previous_inode = binary.stat().st_ino
+    replacement.replace(binary)
+    assert previous_inode != binary.stat().st_ino
+    subprocess.run([program, "--version"], env=env, cwd=project, check=True, capture_output=True, timeout=10)
+    correction_run(alias, env, project, "install", "--yes", message=b"OAH_SCHEDULE_INSTALLED")
+    assert installed.stat().st_mtime_ns == first.st_mtime_ns
+    assert installed.read_bytes() == definition
+    assert Path(env["SCHEDULE_CALLS"]).read_text().splitlines() == ["bootstrap"]
+    print("scheduler executable identity passed: symlink, dot components and binary replacement")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path, nargs="?")
     parser.add_argument("--print-fixtures", action="store_true")
+    parser.add_argument("--correction", choices=("lifecycle", "identity"))
     options = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     git = shutil.which("git")
     assert git
+    if options.correction:
+        assert options.binary and sys.platform == "darwin"
+        with tempfile.TemporaryDirectory(prefix="skills-schedule-correction-") as directory:
+            root = Path(directory).resolve()
+            binary = root / "native tools & kit" / "oah"
+            binary.parent.mkdir()
+            shutil.copy2(options.binary.resolve(strict=True), binary)
+            guard = correction_lifecycle if options.correction == "lifecycle" else correction_identity
+            guard(binary, root, git)
+        return
     assert subprocess.check_output([git, "rev-parse", f"{PIN}:src/oah"], cwd=repo).decode().strip() == SOURCE_TREE
     with tempfile.TemporaryDirectory(prefix="skills-schedule-parity-") as directory:
         root = Path(directory).resolve()

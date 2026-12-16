@@ -3,7 +3,8 @@ use crate::fsx::scratch::create_eval;
 use crate::paths::Env;
 use crate::proc::{
     self, ProcError,
-    resolve::{Resolution, Rule, resolve},
+    resolve::{Resolution, Resolved, Rule, resolve},
+    tree::{TreeError, TreeRun, run_tree_until},
 };
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -14,7 +15,10 @@ use std::time::Duration;
 
 const DAY_SECONDS: u32 = 86_400;
 const TIMEOUT: Duration = Duration::from_secs(60);
+const TOOL_LIMIT: usize = 256 * 1024;
 
+#[cfg(target_os = "macos")]
+mod interrupt;
 #[cfg(test)]
 mod tests;
 
@@ -95,6 +99,14 @@ impl ScheduleError {
             self.code,
             "OAH_SCHEDULE_UNSUPPORTED" | "OAH_SCHEDULE_TOOL_MISSING" | "OAH_SKILLS_IO"
         )
+    }
+
+    pub fn is_interrupted(&self) -> bool {
+        self.code == "OAH_SCHEDULE_INTERRUPTED"
+    }
+
+    fn interrupted() -> Self {
+        Self::new("OAH_SCHEDULE_INTERRUPTED", "scheduler install cancelled")
     }
 }
 
@@ -234,8 +246,18 @@ impl Entry {
             if self.check_existing_plist(path, &desired)? {
                 return Ok(());
             }
+            let launchctl = resolve_tool(env, "launchctl")?;
+            #[cfg(target_os = "macos")]
+            let interrupt = interrupt::Interrupt::install()?;
+            #[cfg(target_os = "macos")]
+            let cancelled = || interrupt.pending();
+            #[cfg(not(target_os = "macos"))]
+            let cancelled = || false;
             let mut staged = tempfile::NamedTempFile::new_in(folder)?;
             staged.write_all(&desired)?;
+            if cancelled() {
+                return Err(ScheduleError::interrupted());
+            }
             match staged.persist_noclobber(path) {
                 Ok(_) => {}
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -246,11 +268,30 @@ impl Entry {
                 }
                 Err(error) => return Err(error.error.into()),
             }
-            let result = run(
-                "launchctl",
-                &["bootstrap".as_ref(), domain().as_ref(), path.as_os_str()],
-            )
-            .and_then(|output| output.check("launchctl bootstrap"));
+            let domain = domain();
+            let args = |operation: &'static str| {
+                [OsStr::new(operation), domain.as_ref(), path.as_os_str()]
+            };
+            let ready = !cancelled();
+            let mut result = if ready {
+                run_launchctl(env, &launchctl, &args("bootstrap"), cancelled)
+                    .and_then(|output| output.check("launchctl bootstrap"))
+            } else {
+                Err(ScheduleError::interrupted())
+            };
+            if cancelled() {
+                let mut error = ScheduleError::interrupted();
+                // A cancelled bootstrap may have registered the job before its process stopped.
+                if ready
+                    && let Err(cleanup) = run_launchctl(env, &launchctl, &args("bootout"), || false)
+                        .and_then(|output| output.check("launchctl bootout"))
+                {
+                    error
+                        .detail
+                        .push_str(&format!("; could not confirm unload: {cleanup}"));
+                }
+                result = Err(error);
+            }
             if let Err(mut error) = result {
                 if let Err(cleanup) = fs::remove_file(path)
                     && cleanup.kind() != io::ErrorKind::NotFound
@@ -524,6 +565,25 @@ struct ToolOutput {
 }
 
 impl ToolOutput {
+    fn from_process(output: proc::Output) -> Self {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Self {
+            success: output.status.success(),
+            detail: if stderr.trim().is_empty() {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            } else {
+                stderr.into_owned()
+            },
+        }
+    }
+
+    fn timed_out() -> Self {
+        Self {
+            success: false,
+            detail: String::new(),
+        }
+    }
+
     fn check(self, operation: &str) -> Result<(), ScheduleError> {
         if self.success {
             return Ok(());
@@ -542,50 +602,74 @@ type Runner<'a> = dyn FnMut(&str, &[&OsStr]) -> Result<ToolOutput, ScheduleError
 
 fn invoke(env: &Env) -> impl FnMut(&str, &[&OsStr]) -> Result<ToolOutput, ScheduleError> + '_ {
     |tool: &str, args: &[&OsStr]| {
-        let found = match resolve(env, tool, Rule::host()) {
-            Resolution::Found(found) => found,
-            Resolution::Missing => {
-                return Err(ScheduleError::new(
-                    "OAH_SCHEDULE_TOOL_MISSING",
-                    format!("{tool} was not found; the OS scheduler is unavailable"),
-                ));
-            }
-            Resolution::UnsupportedShim { path, reason } => {
-                return Err(ScheduleError::new(
-                    "OAH_SCHEDULE_TOOL_MISSING",
-                    format!(
-                        "OAH_UNSUPPORTED_BATCH_SHIM: {}: {reason}. {}",
-                        path.display(),
-                        crate::error::hint_for("OAH_UNSUPPORTED_BATCH_SHIM").unwrap_or_default()
-                    ),
-                ));
-            }
-        };
-        let (program, prefix) = found.argv.split_first().expect("resolved program");
-        let args: Vec<_> = prefix
-            .iter()
-            .map(OsString::as_os_str)
-            .chain(args.iter().copied())
-            .collect();
-        let output = match proc::run_args(env, Path::new(program), &args, TIMEOUT, 256 * 1024) {
-            Ok(output) => output,
-            Err(ProcError::Timeout) => {
-                return Ok(ToolOutput {
-                    success: false,
-                    detail: String::new(),
-                });
-            }
-            Err(ProcError::Spawn(error) | ProcError::Wait(error)) => return Err(error.into()),
-            Err(error) => return Err(io::Error::other(error.to_string()).into()),
-        };
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Ok(ToolOutput {
-            success: output.status.success(),
-            detail: if stderr.trim().is_empty() {
-                String::from_utf8_lossy(&output.stdout).into_owned()
-            } else {
-                stderr.into_owned()
-            },
-        })
+        let found = resolve_tool(env, tool)?;
+        let (program, args) = tool_argv(&found, args);
+        match proc::run_args(env, program, &args, TIMEOUT, TOOL_LIMIT) {
+            Ok(output) => Ok(ToolOutput::from_process(output)),
+            Err(ProcError::Timeout) => Ok(ToolOutput::timed_out()),
+            Err(ProcError::Spawn(error) | ProcError::Wait(error)) => Err(error.into()),
+            Err(error) => Err(io::Error::other(error.to_string()).into()),
+        }
+    }
+}
+
+fn resolve_tool(env: &Env, tool: &str) -> Result<Resolved, ScheduleError> {
+    match resolve(env, tool, Rule::host()) {
+        Resolution::Found(found) => Ok(found),
+        Resolution::Missing => Err(ScheduleError::new(
+            "OAH_SCHEDULE_TOOL_MISSING",
+            format!("{tool} was not found; the OS scheduler is unavailable"),
+        )),
+        Resolution::UnsupportedShim { path, reason } => Err(ScheduleError::new(
+            "OAH_SCHEDULE_TOOL_MISSING",
+            format!(
+                "OAH_UNSUPPORTED_BATCH_SHIM: {}: {reason}. {}",
+                path.display(),
+                crate::error::hint_for("OAH_UNSUPPORTED_BATCH_SHIM").unwrap_or_default()
+            ),
+        )),
+    }
+}
+
+fn tool_argv<'a>(found: &'a Resolved, args: &[&'a OsStr]) -> (&'a Path, Vec<&'a OsStr>) {
+    let (program, prefix) = found.argv.split_first().expect("resolved program");
+    let args = prefix
+        .iter()
+        .map(OsString::as_os_str)
+        .chain(args.iter().copied())
+        .collect();
+    (Path::new(program), args)
+}
+
+fn run_launchctl(
+    env: &Env,
+    found: &Resolved,
+    args: &[&OsStr],
+    cancelled: impl Fn() -> bool,
+) -> Result<ToolOutput, ScheduleError> {
+    let (program, args) = tool_argv(found, args);
+    let vars = env
+        .vars()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect::<Vec<_>>();
+    let run = TreeRun {
+        program,
+        args: &args,
+        env: &vars,
+        cwd: env.cwd(),
+        deadline: TIMEOUT,
+        stdout_limit: TOOL_LIMIT,
+        stderr_limit: TOOL_LIMIT,
+        grace: Duration::from_millis(100),
+    };
+    match run_tree_until(&run, cancelled) {
+        Ok(output) => Ok(ToolOutput::from_process(output)),
+        Err(TreeError::Cancelled) => Err(ScheduleError::interrupted()),
+        Err(TreeError::Timeout) => Ok(ToolOutput::timed_out()),
+        Err(TreeError::Spawn(error) | TreeError::Wait(error)) => Err(error.into()),
+        Err(TreeError::NotAbsolute) => {
+            Err(io::Error::other("the program path is not absolute").into())
+        }
+        Err(TreeError::TooLarge) => Err(io::Error::other("it printed more than expected").into()),
     }
 }

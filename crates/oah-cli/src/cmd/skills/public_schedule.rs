@@ -134,7 +134,10 @@ fn execute(action: Action, yes: bool) -> ExitCode {
             "OAH_HOME_UNAVAILABLE: cannot determine the user home",
         );
     };
-    let entry = std::env::current_exe()
+    let executable = std::env::current_exe();
+    #[cfg(target_os = "macos")]
+    let executable = executable.and_then(std::fs::canonicalize);
+    let entry = executable
         .map_err(ScheduleError::from)
         .and_then(|executable| {
             Entry::plan(
@@ -215,7 +218,9 @@ fn confirm(action: Action, yes: bool) -> Result<(), String> {
 }
 
 fn report_error(env: &Env, error: ScheduleError) -> ExitCode {
-    let code = if error.is_environment_error() {
+    let code = if error.is_interrupted() {
+        130
+    } else if error.is_environment_error() {
         ENVIRONMENT
     } else {
         REFUSED
