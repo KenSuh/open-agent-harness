@@ -23,9 +23,9 @@ const AGENT: &str = "oah";
 const NOTE: &str = "oah skills install";
 const RELEASE_REASON: &str = "oah skills install finished";
 
-struct Lease {
+pub(in crate::skills::toolkit) struct Lease {
     id: String,
-    scope: Vec<String>,
+    pub(in crate::skills::toolkit) scope: Vec<String>,
     worktree: String,
 }
 
@@ -101,7 +101,9 @@ pub(super) fn apply(
         })
         .collect::<Result<BTreeMap<_, _>, InstallError>>()?;
     let state = project.state_dir.parent().expect("located Git state");
-    let lease = project_level.then(|| take_lease(env, &scope)).transpose()?;
+    let lease = project_level
+        .then(|| take_lease(env, &scope, NOTE))
+        .transpose()?;
     let result: Result<_, InstallError> = (|| {
         if targets
             .iter()
@@ -167,13 +169,17 @@ pub(super) fn apply(
                 (Path::new(key), &*data)
             };
             payloads.push(Some(build_copy(
-                copy,
+                (&copy.skill, &copy.dest),
                 item,
                 path,
                 data,
                 &plan.commits[&copy.item],
                 &stamp,
-                !sources.contains_key(key),
+                if sources.contains_key(key) {
+                    CopyBuild::LocalInstall
+                } else {
+                    CopyBuild::FetchedInstall
+                },
             )?));
         }
         let mut paths = Vec::new();
@@ -303,13 +309,17 @@ pub(in crate::skills::toolkit) fn verify_locks(
         .map_err(io_error)
 }
 
-fn take_lease(env: &Env, scope: &[String]) -> Result<Lease, InstallError> {
+pub(in crate::skills::toolkit) fn take_lease(
+    env: &Env,
+    scope: &[String],
+    note: &str,
+) -> Result<Lease, InstallError> {
     let started = start_lease(
         env,
         LeaseStart {
             task: TASK,
             agent: AGENT,
-            note: NOTE,
+            note,
             ttl_hours: 1.0,
             scope,
             gates: &[],
@@ -329,7 +339,22 @@ fn take_lease(env: &Env, scope: &[String]) -> Result<Lease, InstallError> {
     })
 }
 
-fn verify_lease(state: &Path, lease: &Lease) -> Result<(), InstallError> {
+impl Lease {
+    pub(in crate::skills::toolkit) fn release(
+        self,
+        env: &Env,
+        reason: &str,
+    ) -> Result<Vec<String>, InstallError> {
+        release_owned_lease(env, TASK, AGENT, reason, &self.id)
+            .map_err(|error| InstallError(error.code(), error.message()))?;
+        Ok(self.scope)
+    }
+}
+
+pub(in crate::skills::toolkit) fn verify_lease(
+    state: &Path,
+    lease: &Lease,
+) -> Result<(), InstallError> {
     let scope = json!(lease.scope);
     let current = with_lease_status_entries(
         state,
@@ -434,14 +459,21 @@ fn copy_below(data: &Payload, folder: &str, to: &str, target: &mut Payload) {
     }
 }
 
-fn build_copy(
-    copy: &SkillCopy,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::skills::toolkit) enum CopyBuild {
+    LocalInstall,
+    FetchedInstall,
+    Update,
+}
+
+pub(in crate::skills::toolkit) fn build_copy(
+    (relative, destination): (&str, &Path),
     item: &Bundled,
     source: &Path,
     data: &Payload,
     commit: &str,
     stamp: &str,
-    fetched: bool,
+    build: CopyBuild,
 ) -> Result<Payload, InstallError> {
     let invalid = |error| {
         InstallError(
@@ -450,14 +482,13 @@ fn build_copy(
         )
     };
     let upstream: Value =
-        serde_json::from_slice(bytes(data, UPSTREAM).ok_or_else(|| changed(&copy.dest))?)
+        serde_json::from_slice(bytes(data, UPSTREAM).ok_or_else(|| changed(destination))?)
             .map_err(|error| invalid(error.to_string()))?;
     if upstream_commit_from(&upstream).map_err(&invalid)? != commit {
-        return Err(changed(&copy.dest));
+        return Err(changed(destination));
     }
     let record = upstream.as_object().expect("validated toolkit receipt");
-    let where_ = copy.dest.join("SKILL.md");
-    let skill = if copy.skill == "." { "" } else { &copy.skill };
+    let skill = if relative == "." { "" } else { relative };
     let mut target = Payload::new();
     copy_below(data, skill, "", &mut target);
     if bytes(&target, "SKILL.md").is_none() {
@@ -497,7 +528,7 @@ fn build_copy(
             executables.insert(basename(path).into());
         }
     }
-    for folder in item.support.get(&copy.skill).into_iter().flatten() {
+    for folder in item.support.get(relative).into_iter().flatten() {
         let name = basename(folder);
         if !target.contains_key(name) {
             if !matches!(data.get(folder), Some(Entry::Directory)) {
@@ -521,7 +552,7 @@ fn build_copy(
         .collect::<Vec<_>>()
         .join("/");
     let marker = json!({
-        "kit": KIT_MARK, "item": item.name, "skill": copy.skill, "repository": upstream["repository"],
+        "kit": KIT_MARK, "item": item.name, "skill": relative, "repository": upstream["repository"],
         "subpath": subpath, "commit": commit, "spdx": upstream["spdx"], "license_file": basename(license),
         "license_sha256": upstream["license_sha256"], "executables": executables, "installed_at": stamp,
     });
@@ -542,8 +573,10 @@ fn build_copy(
             *mode &= if cfg!(unix) { 0o777 } else { 0 };
         }
     }
-    verify_skill(&target, &where_)?;
-    if fetched {
+    if build != CopyBuild::Update {
+        verify_skill(&target, &destination.join("SKILL.md"))?;
+    }
+    if build == CopyBuild::FetchedInstall {
         stage::verify_copy(&target, data, &extras, &executables)?;
     }
     Ok(target)

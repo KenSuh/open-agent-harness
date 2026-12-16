@@ -201,7 +201,6 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
     for args in [
         &["skills"][..],
         &["skills", "check-update"],
-        &["skills", "update", "--check"],
         &["skills", "install-reviewed", "--agent", "claude"],
         &["skills", "install-reviewed", "review-id"],
         &["skills", "install-reviewed", "review-id", "--user"],
@@ -249,6 +248,40 @@ fn a_missing_option_or_subcommand_is_a_usage_error() {
     assert!(unknown_agent.stdout.is_empty());
     assert!(text(&unknown_agent.stderr).contains("possible values: claude, codex"));
     assert!(!home.path().join("oah").exists());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn toolkit_update_help_and_validation_run_without_python_or_git() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        oah_command(home.path(), home.path(), args)
+            .env(
+                "OPEN_AGENT_HARNESS_PYTHON",
+                home.path().join("missing-python"),
+            )
+            .env("PATH", home.path())
+            .output()
+            .unwrap()
+    };
+    let help = run(&["help", "skills", "update"]);
+    assert!(help.status.success());
+    for option in [
+        "--check",
+        "--project",
+        "--global",
+        "--scheduled",
+        "--vendored",
+    ] {
+        assert!(text(&help.stdout).contains(option));
+    }
+    let invalid = run(&["skills", "update", "--scheduled", "--check"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(text(&invalid.stderr).contains("OAH_SKILLS_USAGE"));
+    let check = run(&["skills", "update", "--check"]);
+    assert_eq!(check.status.code(), Some(69));
+    assert!(text(&check.stderr).contains("OAH_GIT_MISSING"));
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]

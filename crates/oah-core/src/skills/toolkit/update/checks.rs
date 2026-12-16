@@ -1,4 +1,4 @@
-use super::super::{Bundled, UPSTREAM, frontmatter, install::publication::bytes, stage};
+use super::super::{Bundled, MARKER, UPSTREAM, frontmatter, install::publication::bytes, stage};
 use super::{DiffSummary, Settings};
 use crate::fsx::skill_publish::SkillLeaf;
 use crate::fsx::skill_publish::toolkit::{Entry, Payload, Root};
@@ -90,35 +90,51 @@ pub(super) struct Inspection {
     pub reasons: Vec<String>,
 }
 
+pub(super) fn privacy(env: &Env, staged: &Payload, work: &Path) -> Vec<String> {
+    let mut reasons = builtin_privacy(&files(staged));
+    if let Some(reason) = gitleaks(env, staged, work) {
+        reasons.push(reason);
+    }
+    reasons
+}
+
 pub(super) fn inspect(
-    env: &Env,
     item: &Bundled,
-    before: &Payload,
+    (before, before_receipt): (&Payload, &Value),
     after: &Payload,
     settings: &Settings,
-    work: &Path,
+    display: &Path,
+    installed: bool,
+    mut reasons: Vec<String>,
 ) -> Inspection {
     let old = files(before);
     let new = files(after);
-    let mut reasons = builtin_privacy(&new);
-    if let Some(reason) = gitleaks(env, after, work) {
-        reasons.push(reason);
-    }
-    let receipt = |payload| {
-        serde_json::from_slice::<Value>(
-            bytes(payload, UPSTREAM).expect("baseline or staged receipt"),
-        )
-        .expect("validated receipt")
+    let receipt_file = if installed { MARKER } else { UPSTREAM };
+    let after_receipt: Value =
+        serde_json::from_slice(bytes(after, receipt_file).expect("staged receipt"))
+            .expect("validated receipt");
+    let license = after_receipt["license_file"]
+        .as_str()
+        .expect("license path");
+    let Some(license_bytes) = bytes(after, license) else {
+        reasons.push(format!(
+            "the license file {license} is missing from the new copy"
+        ));
+        return Inspection {
+            diff: diff_with_limit(&old, &new, receipt_file, &mut reasons),
+            reasons,
+        };
     };
-    let before_receipt = receipt(before);
-    let after_receipt = receipt(after);
-    if before_receipt["spdx"] != after_receipt["spdx"] {
+    let actual_license = stage::identify_license(license_bytes);
+    if before_receipt["spdx"].as_str() != actual_license {
         reasons.push(format!(
             "license changed from {} to {}",
             before_receipt["spdx"].as_str().unwrap_or_default(),
-            after_receipt["spdx"].as_str().unwrap_or_default()
+            actual_license.unwrap_or("an unrecognized license")
         ));
-    } else if before_receipt["license_sha256"] != after_receipt["license_sha256"] {
+    } else if before_receipt["license_sha256"].as_str()
+        != Some(stage::text_digest(license_bytes).as_str())
+    {
         reasons.push("license text changed".into());
     }
     let executable = |record: &Value| {
@@ -148,19 +164,31 @@ pub(super) fn inspect(
     if let Err(error) = stage::verify_copy(after, after, &[], &executable(&after_receipt)) {
         reasons.push(error.to_string());
     }
-    for relative in &item.skills {
-        check_skill(after, relative, &work.join("new-0"), &mut reasons);
+    if installed {
+        check_skill(after, ".", display, &mut reasons);
+    } else {
+        for relative in &item.skills {
+            check_skill(after, relative, display, &mut reasons);
+        }
     }
-    let diff = diff_summary(&old, &new);
-    let diff = diff.unwrap_or_else(|| {
+    let diff = diff_with_limit(&old, &new, receipt_file, &mut reasons);
+    Inspection { diff, reasons }
+}
+
+fn diff_with_limit(
+    old: &BTreeMap<&str, &[u8]>,
+    new: &BTreeMap<&str, &[u8]>,
+    receipt_file: &str,
+    reasons: &mut Vec<String>,
+) -> DiffSummary {
+    diff_summary(old, new, receipt_file).unwrap_or_else(|| {
         reasons.push("the line diff exceeds the native toolkit comparison limit".into());
         DiffSummary {
             files_changed: 0,
             added: 0,
             removed: 0,
         }
-    });
-    Inspection { diff, reasons }
+    })
 }
 
 fn files(payload: &Payload) -> BTreeMap<&str, &[u8]> {
@@ -185,11 +213,15 @@ fn text_lines(text: &str) -> impl Iterator<Item = &str> {
     ])
 }
 
-fn diff_summary(old: &BTreeMap<&str, &[u8]>, new: &BTreeMap<&str, &[u8]>) -> Option<DiffSummary> {
+fn diff_summary(
+    old: &BTreeMap<&str, &[u8]>,
+    new: &BTreeMap<&str, &[u8]>,
+    receipt_file: &str,
+) -> Option<DiffSummary> {
     let names: BTreeSet<_> = old
         .keys()
         .chain(new.keys())
-        .filter(|&&name| name != UPSTREAM)
+        .filter(|&&name| name != receipt_file)
         .collect();
     let mut diff = DiffSummary {
         files_changed: 0,
