@@ -182,8 +182,8 @@ impl SourceReader {
                                        "verification_policy": "source-verification-v1"}),
         );
         let policy = format!("sha256:{}", sha256_hex(policy.as_bytes()));
-        let eligible_from = self.diff_eligibility(old_license)?;
-        let eligible_to = self.diff_eligibility(new_license)?;
+        let eligible_from = self.eligibility(old_license)?;
+        let eligible_to = self.eligibility(new_license)?;
         let problems = diffs.problems();
         let summary = |snapshot: &str, value: &Value| {
             json!({
@@ -211,7 +211,10 @@ impl SourceReader {
         }))
     }
 
-    fn diff_eligibility(&self, evidence: &Value) -> Result<license::EligibilityStatus, ReadError> {
+    pub(super) fn eligibility(
+        &self,
+        evidence: &Value,
+    ) -> Result<license::EligibilityStatus, ReadError> {
         let read_error = OnceCell::new();
         let verdict = license::verdict(Some(evidence), &|hash| match self.state.blob(hash) {
             Ok(bytes) => bytes,

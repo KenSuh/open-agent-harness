@@ -15,8 +15,8 @@ use crate::paths::Env;
 
 const FILE: &str = "registry.json";
 const KIND: &str = "oah-sources-registry";
-const DISMISSALS: &str = "dismissals.json";
-const DISMISSALS_LIMIT: usize = 1 << 20;
+pub(super) const DISMISSALS: &str = "dismissals.json";
+pub(super) const DISMISSALS_LIMIT: usize = 1 << 20;
 const MAX_DISMISSALS: usize = 10_000;
 
 #[derive(Serialize)]
@@ -261,7 +261,9 @@ impl SourceReader {
     }
 }
 
-fn dismissal_entries(bytes: Option<&[u8]>) -> Result<BTreeMap<String, &RawValue>, ReadError> {
+pub(super) fn dismissal_entries(
+    bytes: Option<&[u8]>,
+) -> Result<BTreeMap<String, &RawValue>, state::StateError> {
     let Some(bytes) = bytes else {
         return Ok(BTreeMap::new());
     };
@@ -279,7 +281,10 @@ fn dismissal_entries(bytes: Option<&[u8]>) -> Result<BTreeMap<String, &RawValue>
     {
         return Ok(serde_json::from_str(raw.get()).expect("validated dismissal object"));
     }
-    Err(state::StateError::bad(DISMISSALS, "is not a version-1 dismissal list").into())
+    Err(state::StateError::bad(
+        DISMISSALS,
+        "is not a version-1 dismissal list",
+    ))
 }
 
 #[derive(Serialize)]
