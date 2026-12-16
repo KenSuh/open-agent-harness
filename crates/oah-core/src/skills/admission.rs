@@ -14,6 +14,7 @@ use crate::capabilities::{Engine, assess::Stage};
 use crate::design_coverage::{self as coverage, Evidence, review_pin};
 use crate::review::{ReviewedSkillV1, Store, record::ReviewStatus};
 
+pub(super) use task::admit_with_budget;
 pub use task::{AdmittedDispatch, DispatchRequest, admit_dispatch};
 
 const MISSING: &str = "OAH_SKILL_MANDATORY_MISSING";
@@ -21,7 +22,7 @@ const NOT_DELIVERABLE: &str = "OAH_SKILL_NOT_DELIVERABLE";
 const REFERENCE: &str = "OAH_SKILL_REFERENCE_UNAVAILABLE";
 const BUDGET: &str = "OAH_SKILLS_BUDGET_EXCEEDED";
 const ITEM_LIMIT: usize = 128;
-const SKILL_BUDGET: usize = 196_608;
+pub(super) const SKILL_BUDGET: usize = 196_608;
 
 pub struct AdmittedSkill {
     pub skill: String,
@@ -35,6 +36,9 @@ pub struct AdmittedSkill {
     pub origin: String,
     pub body: InlineText,
     pub auxiliary: Vec<Auxiliary>,
+    pub(super) lf_sha256: String,
+    pub(super) note: Option<String>,
+    pub(super) installed_body: Option<std::path::PathBuf>,
 }
 
 pub struct InlineText {
@@ -49,6 +53,7 @@ pub struct Auxiliary {
     pub body: InlineText,
 }
 
+#[derive(serde::Serialize)]
 pub struct SkippedSkill {
     pub need_id: String,
     pub skill: Option<String>,
@@ -92,13 +97,48 @@ fn required(need: &Value) -> bool {
     need["required"] == true
 }
 
-fn refusal(code: &str, reason: &str, detail: impl std::fmt::Display) -> SelectionError {
+pub(super) fn refusal(code: &str, reason: &str, detail: impl std::fmt::Display) -> SelectionError {
     let suffix = if reason.is_empty() {
         String::new()
     } else {
         format!("({reason})")
     };
     SelectionError::refused(format!("{code}{suffix}: {detail}"))
+}
+
+pub(super) fn check_item_limit(items: &[AdmittedSkill]) -> Result<(), SelectionError> {
+    let payloads: usize = items.iter().map(|item| 1 + item.auxiliary.len()).sum();
+    if payloads > ITEM_LIMIT {
+        return Err(refusal(
+            BUDGET,
+            "items",
+            format!(
+                "{payloads} skill bodies and auxiliary payloads exceed {ITEM_LIMIT}; split the task"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn over_budget<'a>(
+    total: usize,
+    sizes: impl IntoIterator<Item = (&'a AdmittedSkill, usize)>,
+) -> SelectionError {
+    use std::fmt::Write as _;
+
+    let mut detail = format!(
+        "the skill texts take {total} bytes, over the {SKILL_BUDGET}-byte skill budget; nothing was launched"
+    );
+    for (item, bytes) in sizes {
+        let kind = if item.required {
+            "required"
+        } else {
+            "optional, can be unlinked"
+        };
+        let _ = write!(detail, "\n  {}: {bytes} bytes ({kind})", item.skill);
+    }
+    detail.push_str("\n  split the task so each part needs fewer skills, or unlink optional skills in the coverage");
+    refusal(BUDGET, "skills", detail)
 }
 
 impl Admission<'_> {

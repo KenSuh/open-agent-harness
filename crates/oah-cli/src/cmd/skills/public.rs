@@ -51,6 +51,9 @@ options:
 ";
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
+    if let Some(status) = super::public_plan::dispatch(args) {
+        return Some(status);
+    }
     match args {
         [help, skills] if help == "help" && skills == "skills" => Some(group_help()),
         [help, skills, list] if help == "help" && skills == "skills" && list == "list" => {

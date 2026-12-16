@@ -3,9 +3,9 @@ use std::fs;
 use serde_json::Value;
 
 use super::{
-    Admission, AdmittedSkill, Auxiliary, BUDGET, ITEM_LIMIT, InlineText, MISSING, NOT_DELIVERABLE,
-    REFERENCE, SKILL_BUDGET, SelectionError, array, coverage_location, field, refusal, required,
-    short_need,
+    Admission, AdmittedSkill, Auxiliary, InlineText, MISSING, NOT_DELIVERABLE, REFERENCE,
+    SKILL_BUDGET, SelectionError, array, check_item_limit, coverage_location, field, over_budget,
+    refusal, required, short_need,
 };
 use crate::capabilities::Engine;
 use crate::intent::{normalize_newlines, python_space};
@@ -48,10 +48,9 @@ fn digest(raw: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(raw))
 }
 
-fn matching_lf(raw: &[u8], pin: &Value) -> bool {
-    let text = String::from_utf8_lossy(raw);
+fn lf_digest(text: &str) -> String {
     let normalized = normalize_newlines(text.trim_start_matches('\u{feff}'));
-    pin["lf_sha256"] == digest(normalized.as_bytes())
+    digest(normalized.as_bytes())
 }
 
 fn marker(text: &str) -> bool {
@@ -119,11 +118,18 @@ impl Admission<'_> {
         }
         let installed = installed(self.installed(), delivery.skill).and_then(|skill| {
             let raw = fs::read(&skill.path).ok()?;
-            matching_lf(&raw, &delivery.pin).then(|| (raw, format!("installed {}", skill.label)))
+            let lf_sha256 = lf_digest(&String::from_utf8_lossy(&raw));
+            Some((skill, raw, lf_sha256))
         });
+        let installed_body = installed.as_ref().map(|(skill, _, _)| skill.path.clone());
+        let mut note = None;
         let (raw, origin) = match installed {
-            Some(found) => found,
-            None => {
+            Some((skill, raw, lf_sha256)) if delivery.pin["lf_sha256"] == lf_sha256 => {
+                (raw, format!("installed {}", skill.label))
+            }
+            other => {
+                note =
+                    other.map(|(_, _, lf_sha256)| format!("installed copy differs: {lf_sha256}"));
                 let raw = self
                     .store
                     .verified_blob(&review.source.skill_sha256)
@@ -167,8 +173,11 @@ impl Admission<'_> {
             pin: delivery.pin.clone(),
             seed: delivery.seed.clone(),
             origin,
+            lf_sha256: lf_digest(&text),
             body: inline(&raw, text.into_owned()),
             auxiliary,
+            note,
+            installed_body,
         })
     }
 
@@ -220,16 +229,7 @@ fn item_bytes(item: &AdmittedSkill) -> usize {
 }
 
 pub(super) fn check_budget(items: &[AdmittedSkill], engine: Engine) -> Result<(), SelectionError> {
-    let payloads: usize = items.iter().map(|item| 1 + item.auxiliary.len()).sum();
-    if payloads > ITEM_LIMIT {
-        return Err(refusal(
-            BUDGET,
-            "items",
-            format!(
-                "{payloads} skill bodies and auxiliary payloads exceed {ITEM_LIMIT}; split the task"
-            ),
-        ));
-    }
+    check_item_limit(items)?;
     let total: usize = items.iter().map(item_bytes).sum();
     if total <= SKILL_BUDGET {
         return Ok(());
@@ -265,21 +265,8 @@ pub(super) fn check_budget(items: &[AdmittedSkill], engine: Engine) -> Result<()
             ),
         ));
     }
-    let mut detail = format!(
-        "the skill texts take {total} bytes, over the {SKILL_BUDGET}-byte skill budget; nothing was launched"
-    );
-    for item in items {
-        let kind = if item.required {
-            "required"
-        } else {
-            "optional, can be unlinked"
-        };
-        detail.push_str(&format!(
-            "\n  {}: {} bytes ({kind})",
-            item.skill,
-            item_bytes(item)
-        ));
-    }
-    detail.push_str("\n  split the task so each part needs fewer skills, or unlink optional skills in the coverage");
-    Err(refusal(BUDGET, "skills", detail))
+    Err(over_budget(
+        total,
+        items.iter().map(|item| (item, item_bytes(item))),
+    ))
 }
