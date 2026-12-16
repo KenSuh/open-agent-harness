@@ -114,6 +114,7 @@ pub struct Assessment {
     pub changed: Vec<String>,
     pub commits: usize,
     pub impact: Option<Value>,
+    pub git_context: Option<String>,
     pub required: Vec<Value>,
     pub checks: Vec<Check>,
     pub warnings: Vec<String>,
@@ -135,6 +136,7 @@ impl Assessment {
             changed: vec![],
             commits: 0,
             impact: None,
+            git_context: None,
             required: vec![],
             checks: vec![],
             warnings: vec![],
@@ -195,7 +197,25 @@ impl Assessment {
             .enumerate()
             .map(|(i, v)| required_json(v, i + 1))
             .collect::<Vec<_>>();
-        json!({"task":reference(&self.task,1),"head":self.head,"remote":opt_ref(&self.remote),"branch":opt_ref(&self.branch),"default_branch":self.fetched,"base":self.base,"changed":self.changed.iter().enumerate().map(|(i,p)|reference(p,i+1)).collect::<Vec<_>>(),"commits":self.commits,"impact":self.impact,"git_context":Value::Null,"required_checks":req,"land_policy":self.land_policy.as_ref().map(|p|p.value.clone()),"checks":self.checks,"ready":self.ready(),"code":self.code(),"ci_exception":self.ci_exception.as_ref().map(|e|json!({"source":e.get("source"),"head":e.get("head")})),"warnings":self.warnings.iter().map(|_|"OAH_LAND_IMPACT_WARNING: impact reported a warning; inspect the impact configuration").collect::<Vec<_>>()})
+        json!({
+            "task": reference(&self.task, 1),
+            "head": self.head,
+            "remote": opt_ref(&self.remote),
+            "branch": opt_ref(&self.branch),
+            "default_branch": self.fetched,
+            "base": self.base,
+            "changed": self.changed.iter().enumerate().map(|(i, p)| reference(p, i + 1)).collect::<Vec<_>>(),
+            "commits": self.commits,
+            "impact": self.impact.as_ref().and_then(|value| (!is_empty(value)).then(|| value.clone())),
+            "git_context": self.git_context,
+            "required_checks": req,
+            "land_policy": self.land_policy.as_ref().and_then(|p| (!is_empty(&p.value)).then(|| p.value.clone())),
+            "checks": self.checks,
+            "ready": self.ready(),
+            "code": self.code(),
+            "ci_exception": self.ci_exception.as_ref().map(|e| json!({"source": e.get("source"), "head": e.get("head")})),
+            "warnings": self.warnings.iter().map(|_| "OAH_LAND_IMPACT_WARNING: impact reported a warning; inspect the impact configuration").collect::<Vec<_>>()
+        })
     }
 }
 pub fn reference(v: &str, p: usize) -> Value {
@@ -211,13 +231,23 @@ fn hex(v: impl AsRef<[u8]>) -> String {
     v.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 fn safe_label(v: &str) -> Value {
-    if v.len() <= 80
+    if (1..=80).contains(&v.len())
         && v.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._#:-".contains(c))
     {
         json!(v)
     } else {
         Value::Null
+    }
+}
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Bool(value) => !value,
+        Value::Number(value) => value.as_f64() == Some(0.0),
+        Value::String(value) => value.is_empty(),
+        Value::Array(value) => value.is_empty(),
+        Value::Object(value) => value.is_empty(),
     }
 }
 fn gate_ref(v: &str, p: usize) -> Value {
@@ -238,8 +268,28 @@ fn ref_text(v: &Value) -> String {
         v["digest"].as_str().unwrap_or("")
     )
 }
+pub fn deferred_text(entry: &Value, many: bool) -> String {
+    let runs = if entry["checks"] == 1 {
+        "1 named check run".to_owned()
+    } else {
+        format!("{} named check runs", entry["checks"])
+    };
+    let ledger = if many {
+        format!(" in ledger {}", entry["ledger"])
+    } else {
+        String::new()
+    };
+    format!("gate {}{} ({})", ref_text(entry), ledger, runs)
+}
 fn required_json(v: &Value, p: usize) -> Value {
-    json!({"position":p,"gate":gate_ref(v["gate"].as_str().unwrap_or(""),p),"binding":v["binding"],"definition":v["definition"],"state":v["state"],"targets":v["targets"].as_array().cloned().unwrap_or_default().iter().enumerate().map(|(i,t)|reference(t.as_str().unwrap_or(""),i+1)).collect::<Vec<_>>()})
+    json!({
+        "position": p,
+        "gate": gate_ref(v["gate"].as_str().unwrap_or(""), p),
+        "binding": v["binding"],
+        "definition": v["definition"],
+        "state": v["state"],
+        "targets": v["targets"].as_array().cloned().unwrap_or_default().iter().enumerate().map(|(i, t)| reference(t.as_str().unwrap_or(""), i + 1)).collect::<Vec<_>>()
+    })
 }
 fn required_text(v: &[Value]) -> Vec<String> {
     v.iter()
