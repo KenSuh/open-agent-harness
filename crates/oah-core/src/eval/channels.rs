@@ -90,11 +90,11 @@ fn utf16(
     data: &[u8],
     little: bool,
 ) -> impl Iterator<Item = Result<char, std::char::DecodeUtf16Error>> + '_ {
-    char::decode_utf16(data.chunks_exact(2).map(move |pair| {
+    char::decode_utf16(data.as_chunks::<2>().0.iter().map(move |&pair| {
         if little {
-            u16::from_le_bytes([pair[0], pair[1]])
+            u16::from_le_bytes(pair)
         } else {
-            u16::from_be_bytes([pair[0], pair[1]])
+            u16::from_be_bytes(pair)
         }
     }))
 }

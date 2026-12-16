@@ -54,11 +54,9 @@ impl HookKind {
     }
 
     pub const fn available(self) -> bool {
-        match self {
-            Self::ImpactHint => false,
-            Self::PostCommit | Self::PostMerge => cfg!(any(target_os = "macos", windows)),
-            _ => true,
-        }
+        !matches!(self, Self::ImpactHint)
+            && (cfg!(any(target_os = "macos", windows))
+                || !matches!(self, Self::PostCommit | Self::PostMerge))
     }
 }
 
