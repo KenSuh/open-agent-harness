@@ -54,7 +54,7 @@ pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
 }
 
 #[cfg(windows)]
-pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     let information = winapi_util::file::information(file)?;
     Ok(FileIdentity(
         information.volume_serial_number(),
@@ -63,7 +63,7 @@ pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn file_identity(_file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(_file: &File) -> io::Result<FileIdentity> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

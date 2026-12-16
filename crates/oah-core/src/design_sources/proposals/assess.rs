@@ -120,7 +120,7 @@ impl SourceReader {
         let Some((latest, fields)) = prepare()? else {
             return Ok(None);
         };
-        let applied = self.apply_assessment(&judgement, &latest, &fields, policy)?;
+        let applied = self.apply_assessment(&judgement, &latest, &fields, policy, None)?;
         let saved_application = match &applied {
             Ok(advice) => json!({
                 "applied": true, "reason": "current", "policy_digest": digest(&judgement["identity"]),

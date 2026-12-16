@@ -116,6 +116,7 @@ pub struct SourceReader {
 struct ScheduleSettings {
     enabled: bool,
     interval: TimeDelta,
+    hours: f64,
 }
 
 struct SourceSettings {
@@ -128,6 +129,15 @@ struct SourceSettings {
 type Registry = BTreeMap<String, Option<SourceSpec>>;
 
 impl SourceReader {
+    pub fn schedule_context(&self) -> (&Path, &Path, bool, f64) {
+        (
+            &self.root,
+            self.state.state_dir(),
+            self.schedule.enabled,
+            self.schedule.hours,
+        )
+    }
+
     pub fn open(env: &Env) -> Result<Self, ReadError> {
         let not_a_repo = || {
             ReadError::environment(format!(
@@ -388,7 +398,8 @@ fn source_settings_from(config: &SourceConfig) -> Result<SourceSettings, ReadErr
             .ok_or_else(|| bad(key, &format!("a number from 1 to {high}")))
     };
     let hours = |n: f64| TimeDelta::microseconds((n * 3_600_000_000.0).round_ties_even() as i64);
-    let interval = hours(number("check_interval_hours", 720)?);
+    let interval_hours = number("check_interval_hours", 720)?;
+    let interval = hours(interval_hours);
     let fresh_for = hours(number("fresh_hours", 720)?);
     let source_timeout = Duration::from_secs_f64(number("timeout_seconds", 600)?);
     if !value("max_document_bytes")
@@ -421,7 +432,11 @@ fn source_settings_from(config: &SourceConfig) -> Result<SourceSettings, ReadErr
     license_allow.sort_unstable();
     license_allow.dedup();
     Ok(SourceSettings {
-        schedule: ScheduleSettings { enabled, interval },
+        schedule: ScheduleSettings {
+            enabled,
+            interval,
+            hours: interval_hours,
+        },
         fresh_for,
         license_allow,
         source_timeout,

@@ -2,10 +2,9 @@
 use super::error::{FsxError, FsxErrorKind};
 #[cfg(not(unix))]
 pub(super) use access::Access;
-#[cfg(not(unix))]
-use access::file_identity;
 #[cfg(unix)]
-pub(crate) use access::{Access, file_identity};
+pub(crate) use access::Access;
+pub(crate) use access::file_identity;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};

@@ -182,6 +182,11 @@ each difference. The state is `scheduled`, `scheduled-different`, `disabled`, `u
 
 Only the third shows that the OS ran it.
 
+The interpreter path matches as written, or through a verified macOS Homebrew alias in `/opt/homebrew` or
+`/usr/local` into the same active Python framework and runtime context. When different paths cannot be verified,
+for example with a wrapper, virtual environment alias, or unsupported Windows alias, the status is `unverifiable` with
+`missing:compat-python-identity`. Status checks the registration without running either interpreter.
+
 ## Optional judgements
 
 oah can ask a judge (TypeSafe Jev, see [keys](keys.md)) whether a source change matters to a design. Besides
