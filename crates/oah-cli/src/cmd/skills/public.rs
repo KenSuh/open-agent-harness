@@ -1,7 +1,8 @@
-use crate::cmd::{ENVIRONMENT, USAGE};
+use crate::cmd::{ENVIRONMENT, REFUSED, USAGE, capabilities::redact};
 use oah_core::intent::python_repr;
+use oah_core::lease_document::read_skill_design_coverage;
 use oah_core::paths::{Env, PathsErrorKind, ProjectKind, locate_project, user_home};
-use oah_core::skills::toolkit;
+use oah_core::skills::{candidates, toolkit};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,15 @@ options:
   -h, --help  show this help message and exit
   --json      print machine-readable JSON
 ";
+const CANDIDATES_USAGE: &str =
+    "usage: oah skills candidates [-h] [--design P/D] [--design-stage S] [--json]";
+const CANDIDATES_OPTIONS: &str = "
+options:
+  -h, --help        show this help message and exit
+  --design P/D      judge against this design's decisions
+  --design-stage S  only this design stage
+  --json            print machine-readable JSON
+";
 
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     match args {
@@ -48,6 +58,11 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         }
         [help, skills, install] if help == "help" && skills == "skills" && install == "install" => {
             Some(super::public_install::help())
+        }
+        [help, skills, candidates]
+            if help == "help" && skills == "skills" && candidates == "candidates" =>
+        {
+            Some(candidates_help())
         }
         [skills, help, ..] if skills == "skills" && is_help(&help.to_string_lossy()) => {
             Some(group_help())
@@ -65,6 +80,9 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
         ),
         [skills, install, rest @ ..] if skills == "skills" && install == "install" => {
             Some(super::public_install::run(rest))
+        }
+        [skills, candidates, rest @ ..] if skills == "skills" && candidates == "candidates" => {
+            Some(candidates_command(rest))
         }
         _ => None,
     }
@@ -86,6 +104,170 @@ fn group_help() -> ExitCode {
 fn list_help() -> ExitCode {
     emit(io::stdout(), &format!("{LIST_USAGE}\n{LIST_OPTIONS}"));
     ExitCode::SUCCESS
+}
+
+fn candidates_help() -> ExitCode {
+    emit(
+        io::stdout(),
+        &format!("{CANDIDATES_USAGE}\n{CANDIDATES_OPTIONS}"),
+    );
+    ExitCode::SUCCESS
+}
+
+fn candidates_command(args: &[OsString]) -> ExitCode {
+    let mut json = false;
+    let mut design = None;
+    let mut stage = None;
+    let mut unknown = Vec::new();
+    let mut words = args.iter().map(|word| word.to_string_lossy()).peekable();
+    let arg_error = |message: &str| {
+        emit(
+            io::stderr(),
+            &format!("{CANDIDATES_USAGE}\noah skills candidates: error: {message}\n"),
+        );
+        ExitCode::from(USAGE)
+    };
+    while let Some(word) = words.next() {
+        if word == "--" {
+            unknown.push(word);
+            unknown.extend(words);
+            break;
+        }
+        if let Some(suffix) = word.strip_prefix("-h") {
+            if suffix.bytes().all(|byte| byte == b'h') {
+                return candidates_help();
+            }
+            return arg_error(&format!(
+                "argument -h/--help: ignored explicit argument {}",
+                python_repr(suffix.strip_prefix('=').unwrap_or(suffix))
+            ));
+        }
+        let (name, attached) = word
+            .split_once('=')
+            .map_or((&*word, None), |(name, value)| (name, Some(value)));
+        let options = ["--help", "--design", "--design-stage", "--json"];
+        let option = if let Some(exact) = options.iter().find(|&&option| name == option) {
+            *exact
+        } else {
+            let matches: Vec<_> = options
+                .into_iter()
+                .filter(|option| abbreviation(name, option))
+                .collect();
+            match matches.as_slice() {
+                [option] => *option,
+                [] => {
+                    unknown.push(word);
+                    continue;
+                }
+                _ => {
+                    return arg_error(&format!(
+                        "ambiguous option: {word} could match {}",
+                        matches.join(", ")
+                    ));
+                }
+            }
+        };
+        if matches!(option, "--help" | "--json") {
+            if let Some(value) = attached {
+                let label = if option == "--help" {
+                    "-h/--help"
+                } else {
+                    option
+                };
+                return arg_error(&format!(
+                    "argument {label}: ignored explicit argument {}",
+                    python_repr(value)
+                ));
+            }
+            if option == "--help" {
+                return candidates_help();
+            }
+            json = true;
+            continue;
+        }
+        let value = attached.map(str::to_owned).or_else(|| {
+            let next = words.peek()?;
+            let value = next.strip_prefix('-').is_none_or(|rest| {
+                rest.is_empty() || {
+                    let (integer, fraction) = rest.split_once('.').unwrap_or((rest, ""));
+                    if rest.contains('.') {
+                        !fraction.is_empty()
+                            && integer
+                                .bytes()
+                                .chain(fraction.bytes())
+                                .all(|byte| byte.is_ascii_digit())
+                    } else {
+                        integer.bytes().all(|byte| byte.is_ascii_digit())
+                    }
+                }
+            });
+            value.then(|| words.next().expect("peeked argument").into_owned())
+        });
+        let Some(value) = value else {
+            return arg_error(&format!("argument {option}: expected one argument"));
+        };
+        if option == "--design" {
+            design = Some(value);
+        } else {
+            stage = Some(value);
+        }
+    }
+    if !unknown.is_empty() {
+        emit(
+            io::stderr(),
+            &format!(
+                "usage: oah [-h] [--version] <command> ...\noah: error: unrecognized arguments: {}\n",
+                unknown.join(" ")
+            ),
+        );
+        return ExitCode::from(USAGE);
+    }
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(error) => {
+            emit(io::stderr(), &format!("{error}\n"));
+            return ExitCode::from(ENVIRONMENT);
+        }
+    };
+    match stored_candidates(&env, design.as_deref(), stage.as_deref(), json) {
+        Ok(text) => {
+            emit(io::stdout(), &text);
+            ExitCode::SUCCESS
+        }
+        Err((code, message)) => {
+            emit(io::stderr(), &format!("{}\n", redact(&env, message)));
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn stored_candidates(
+    env: &Env,
+    design: Option<&str>,
+    stage: Option<&str>,
+    json: bool,
+) -> Result<String, (u8, String)> {
+    if env.var("OAH_WORKER").is_some_and(|value| value == "1") {
+        return Err((REFUSED, "OAH_SKILLS_WORKER_REFUSED: dispatched workers do not run oah skills candidates; nothing was searched, fetched or read. Skills reach a worker only through its run's managed bundle (oah skills read --run RUN --item N)".into()));
+    }
+    let (repo, state, _) = toolkit_context(env).map_err(|message| (ENVIRONMENT, message))?;
+    let coverage = if let Some(design) = design.filter(|design| !design.is_empty()) {
+        let (project, design) = design.split_once('/').ok_or_else(|| {
+            (
+                REFUSED,
+                "OAH_SKILLS_USAGE: --design is PROJECT/DESIGN, such as acme/booking".into(),
+            )
+        })?;
+        Some(
+            read_skill_design_coverage(env, &repo.root, &state, project, design)
+                .map_err(|error| (error.exit_code(), error.to_string()))?
+                .map_err(|error| (REFUSED, error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    candidates::render(&state, coverage.as_ref(), stage, json)
+        .map_err(|message| (ENVIRONMENT, message))
 }
 
 pub(super) fn desktop_command(args: &[OsString]) -> ExitCode {

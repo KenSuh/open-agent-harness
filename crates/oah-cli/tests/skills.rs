@@ -406,6 +406,31 @@ fn public_list_and_help_bypass_source_compatibility() {
         assert!(rows.iter().any(|row| row["status"] == status));
     }
     assert!(!cwd.join(".git/oah").exists());
+    let out = oah_command(root.path(), &cwd, &["skills", "candidates", "--json"])
+        .env(
+            "OPEN_AGENT_HARNESS_PYTHON",
+            root.path().join("missing-python"),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).lines().collect::<Vec<_>>(),
+        ["{", "  \"candidates\": []", "}"]
+    );
+    assert!(!cwd.join(".git/oah").exists());
+    let out = oah_command(
+        root.path(),
+        root.path(),
+        &["skills", "candidates", "--design=invalid"],
+    )
+    .env("PATH", root.path())
+    .env("OAH_WORKER", "1")
+    .output()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).starts_with("OAH_SKILLS_WORKER_REFUSED:"));
     for flag in ["--installed", "--user"] {
         let out = oah_command(root.path(), &cwd, &["skills", "list", flag, "--json"])
             .env(
@@ -429,6 +454,10 @@ fn public_list_and_help_bypass_source_compatibility() {
         (
             &["skills", "install", "--help"][..],
             "usage: oah skills install [-h] [--all]",
+        ),
+        (
+            &["skills", "candidates", "--help"][..],
+            "usage: oah skills candidates [-h] [--design P/D]",
         ),
     ] {
         let out = oah_command(root.path(), root.path(), args)

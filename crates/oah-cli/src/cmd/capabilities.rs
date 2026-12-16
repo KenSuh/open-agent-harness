@@ -431,7 +431,7 @@ fn inventory(engine: Engine, env: &Env) -> Result<Inventory, String> {
     ))
 }
 
-fn redact(env: &Env, mut message: String) -> String {
+pub(super) fn redact(env: &Env, mut message: String) -> String {
     let mut values: Vec<_> = env
         .vars()
         .filter_map(|(name, value)| {

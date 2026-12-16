@@ -285,6 +285,11 @@ pub(crate) fn configured_dir(root: &Path, raw: Vec<u8>) -> Result<String, WikiEr
     relative_configured_dir(root, &settings.dir)
 }
 
+pub(crate) fn design_read_dir(root: &Path) -> Result<Option<String>, WikiError> {
+    let settings = LintConfig::load(root)?;
+    Ok(relative_configured_dir(root, &settings.dir).ok())
+}
+
 pub(crate) fn relative_configured_dir(root: &Path, requested: &str) -> Result<String, WikiError> {
     let root = paths::canonical_folder(root)
         .map_err(|error| WikiError::environment(error.code(), error.message()))?;
