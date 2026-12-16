@@ -337,7 +337,7 @@ fn reference(track: &str, value: &Value) -> Option<String> {
     }
 }
 
-fn falsy(value: &Value) -> bool {
+pub(super) fn falsy(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Bool(boolean) => !boolean,

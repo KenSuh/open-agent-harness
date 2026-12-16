@@ -1,5 +1,6 @@
 mod diff;
 mod model;
+mod proposals;
 mod registry;
 mod snapshot;
 mod state;
@@ -19,6 +20,7 @@ use crate::paths::{Env, PathsErrorKind, git_worktree_paths};
 pub use diff::escape as escape_diff_text;
 pub use model::{RegistrationInput, SourceSpec};
 use model::{timestamp, version_one};
+pub use proposals::{Finding, Proposal, ProposalReport};
 pub use registry::{Registration, register};
 use state::{State, StateError};
 
@@ -209,19 +211,8 @@ impl SourceReader {
 
     fn status(&self, source: SourceSpec) -> Result<SourceStatus, ReadError> {
         let now = Utc::now();
-        let read = || -> Result<_, StateError> {
-            let head = self.head(&source)?;
-            if let Some(head) = &head {
-                for pointer in ["verified", "discovered"] {
-                    if let Some(digest) = head[pointer]["snapshot"].as_str() {
-                        self.snapshot(digest)?;
-                    }
-                }
-            }
-            Ok(head)
-        };
-        let (head, problem) = match read() {
-            Ok(head) => (head, None),
+        let (head, problem) = match self.head_and_verified(&source) {
+            Ok((head, _)) => (head, None),
             Err(StateError::Corrupt(problem)) => (None, Some(problem)),
             Err(error) => return Err(error.into()),
         };
@@ -234,6 +225,24 @@ impl SourceReader {
             problem,
             head,
         })
+    }
+
+    fn head_and_verified(
+        &self,
+        spec: &SourceSpec,
+    ) -> Result<(Option<Value>, Option<Value>), StateError> {
+        let head = self.head(spec)?;
+        let Some(value) = &head else {
+            return Ok((None, None));
+        };
+        let verified = match value["verified"]["snapshot"].as_str() {
+            Some(digest) => self.snapshot(digest)?,
+            None => None,
+        };
+        if let Some(digest) = value["discovered"]["snapshot"].as_str() {
+            self.snapshot(digest)?;
+        }
+        Ok((head, verified))
     }
 
     fn snapshot(&self, digest: &str) -> Result<Option<Value>, StateError> {
