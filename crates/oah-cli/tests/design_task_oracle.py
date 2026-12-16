@@ -88,6 +88,8 @@ def replay(fixtures, source, native, *, arguments_only=False):
     observe("end-of-options", "--", "--gate-history", code=1, contains="OAH_TASK_INVALID")
     task("end-of-options-after-option", "--json", "--", code=2, contains="unrecognized arguments: --")
     task("never-leased", "--check", code=1, contains="OAH_LEASE_NOT_FOUND")
+    task("history-companions-alone", "--page=fixture", "--expect-current=absent", code=1,
+         contains="OAH_LEASE_NOT_FOUND")
     for label, suffix, code, message in ORDERED_OPTION_CASES:
         observe(label, *suffix, code=code, contains=message)
     for spelling in ("--run", "--ru"):
@@ -229,9 +231,12 @@ print(new.digest)
     advance(private_assignment, "Privacy test")
     task("privacy-refusal", "--json", code=1, contains="privacy rule env-secret")
 
-    selectors = (["--run=fixture"], ["--ru", "fixture", "--blob", "part"], ["--gate-h"],
-                 ["--run", "fixture", "--transport-cleanup"], ["--restore-gate-history=fixture"],
-                 ["--gate-history", "--page", "fixture"])
+    task("gate-history-abbreviation", "--gate-h", contains="page=live entries=0")
+    task("gate-history-invalid-page", "--gate-history", "--page", "fixture", code=1, contains="64-hex sha256")
+    task("gate-history-missing-current", "--restore-gate-history=fixture", code=1, contains="needs --expect-current")
+    selectors = (["--run=fixture"], ["--ru", "fixture", "--blob", "part"],
+                 ["--run", "fixture", "--transport-cleanup"],
+                 ["--gate-history", "--restore-gate-history=fixture", "--run=fixture"])
     for suffix in selectors:
         task("compatibility-read-or-refusal", *suffix, code=None, compatibility=True)
     return cases

@@ -112,6 +112,11 @@ impl<'a> Node<'a> {
         self.document.write_python_repr(self.index, 0, &mut text)?;
         Some(text)
     }
+
+    pub(crate) fn write_pretty(self, depth: usize, output: &mut String) -> Result<(), String> {
+        self.document
+            .write_json(self.index, Some(&HashSet::new()), false, depth, output)
+    }
 }
 
 enum Value {
