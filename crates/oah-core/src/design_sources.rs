@@ -220,8 +220,19 @@ impl SourceReader {
 
     fn status(&self, source: SourceSpec) -> Result<SourceStatus, ReadError> {
         let now = Utc::now();
-        let (head, problem) = match self.head_and_verified(&source) {
-            Ok((head, _)) => (head, None),
+        let read = || -> Result<_, StateError> {
+            let head = self.head(&source)?;
+            if let Some(head) = &head {
+                for pointer in ["verified", "discovered"] {
+                    if let Some(digest) = head[pointer]["snapshot"].as_str() {
+                        self.snapshot(digest)?;
+                    }
+                }
+            }
+            Ok(head)
+        };
+        let (head, problem) = match read() {
+            Ok(head) => (head, None),
             Err(StateError::Corrupt(problem)) => (None, Some(problem)),
             Err(error) => return Err(error.into()),
         };
@@ -308,6 +319,16 @@ fn freshness(head: &Value, now: DateTime<Utc>, fresh_for: TimeDelta) -> &'static
 }
 
 fn source_settings(root: &Path) -> Result<(TimeDelta, Vec<String>), ReadError> {
+    let config =
+        SourceConfig::load(root).map_err(|error| ReadError::environment(error.to_string()))?;
+    source_settings_from(&config)
+}
+
+pub fn source_license_allow(config: &SourceConfig) -> Result<Vec<String>, ReadError> {
+    source_settings_from(config).map(|(_, allow)| allow)
+}
+
+fn source_settings_from(config: &SourceConfig) -> Result<(TimeDelta, Vec<String>), ReadError> {
     let mut defaults = SourceTable::new();
     for (key, value) in [
         ("auto_check", Setting::Boolean(true)),
@@ -322,8 +343,8 @@ fn source_settings(root: &Path) -> Result<(TimeDelta, Vec<String>), ReadError> {
     ] {
         defaults.insert(key, SourceValue::from(value));
     }
-    let settings = SourceConfig::load(root)
-        .and_then(|config| config.section("sources", &defaults))
+    let settings = config
+        .section("sources", &defaults)
         .map_err(|error| ReadError::environment(error.to_string()))?;
     let value = |key| match settings.get(key) {
         Some(SourceValue::Value(leaf)) => leaf.value(),

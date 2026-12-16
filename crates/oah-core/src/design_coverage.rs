@@ -23,6 +23,7 @@ mod advisory;
 pub use advisory::advise_stage;
 pub(crate) use advisory::judgement_identity_settings;
 pub use catalog::WantedQuery;
+pub use catalog::review_seed_source;
 pub(crate) use catalog::{QUERY_TEMPLATES, discovery_needs, discovery_seed, query_templates};
 pub use edit::{CoverageEditRef, CoverageEditV1, apply, check_envelope, summary};
 pub use evaluate::{
@@ -33,6 +34,7 @@ pub use semantic::materials_projection;
 pub(crate) use semantic::validated_materials;
 pub use semantic::{
     Evidence, LinkedSkill, NeedView, StageDigests, basis, digests, links, needs, resolve_ref,
+    review_pin,
 };
 
 pub const PART: &str = "coverage";
