@@ -1,5 +1,6 @@
 use super::native::{Dir, FileAccess, Kind, LockAttempt};
 use super::{ObjectId, PublishError};
+use crate::fsx::atomic::Access;
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -317,6 +318,17 @@ pub(super) fn plain_payload(file: &File) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn init_plain_payload(file: &File) -> Result<()> {
+    plain_payload(file).map_err(|error| match error {
+        PublishError::Changed => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "replacement cannot preserve NTFS alternate data streams",
+        )
+        .into(),
+        other => other,
+    })
+}
+
 fn delete_on_close(file: &File) -> Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo};
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -403,7 +415,6 @@ pub(super) fn stage(dir: &Dir, name: &str, private: bool) -> Result<File> {
 }
 
 pub(super) fn stage_init(dir: &Dir, name: &str, old: Option<&File>) -> Result<File> {
-    use crate::fsx::atomic::Access;
     use crate::fsx::validation::create_private_stage;
 
     let path = dir.path().join(name);
@@ -429,6 +440,68 @@ pub(super) fn stage_init(dir: &Dir, name: &str, old: Option<&File>) -> Result<Fi
         return Err(err.into());
     }
     Ok(private)
+}
+
+pub(super) fn probe_init_stage(
+    dir: &Dir,
+    scratch: &Path,
+    old: &File,
+    access: &Access,
+) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, WRITE_DAC};
+
+    let source = open_directory(
+        dir.path(),
+        FILE_READ_ATTRIBUTES | READ_CONTROL | FILE_ADD_FILE,
+    )?;
+    if &identity(&source)? != dir.id() {
+        return Err(PublishError::Changed);
+    }
+    let parent_access = Access::read(&source)?;
+    let scratch = Dir::open(scratch)?;
+    let temp = tempfile::tempdir_in(scratch.path())?;
+    let probe = Dir::open(temp.path())?;
+    let name = probe
+        .path()
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(PublishError::UnsafePath)?
+        .to_owned();
+    let _ = temp.keep();
+    let result = (|| {
+        let handle = open_directory(
+            probe.path(),
+            FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
+        )?;
+        if &identity(&handle)? != probe.id() {
+            return Err(PublishError::Changed);
+        }
+        let initial = Access::read(&handle)?;
+        if initial == parent_access {
+            return trial_init_stage(&probe, old, access);
+        }
+        parent_access.copy_probe_dacl(&handle)?;
+        let staged = parent_access
+            .prepare(&handle)
+            .map_err(|_| {
+                io::Error::other("cannot reproduce the destination folder's access protection")
+            })
+            .map_err(PublishError::from)
+            .and_then(|()| trial_init_stage(&probe, old, access));
+        staged.and(initial.copy_probe_dacl(&handle).map_err(PublishError::from))
+    })();
+    let id = probe.id().clone();
+    drop(probe);
+    result.and(scratch.remove_empty(&name, &id))
+}
+
+fn trial_init_stage(probe: &Dir, old: &File, access: &Access) -> Result<()> {
+    let name = "replacement";
+    let stage = stage_init(probe, name, Some(old))?;
+    access
+        .prepare(&stage)
+        .map_err(PublishError::from)
+        .and(remove_file(probe, name, &stage))
 }
 
 pub(super) fn copy_permissions(from: &File, to: &File) -> io::Result<()> {

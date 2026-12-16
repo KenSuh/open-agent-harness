@@ -63,12 +63,13 @@ pub fn apply_local(
         Ok(paths) => paths,
         Err(error) => return local_refusal.then_some(Err(error)),
     };
-    let scratch = crate::paths::canonical_folder(&std::env::temp_dir()).ok()?;
-    if scratch.starts_with(&root)
-        || common
-            .parent()
-            .is_some_and(|main| scratch.starts_with(main))
-    {
+    let scratch = crate::paths::canonical_folder(&std::env::temp_dir())
+        .ok()
+        .filter(|path| {
+            !path.starts_with(&root) && common.parent().is_none_or(|main| !path.starts_with(main))
+        });
+    #[cfg(target_os = "macos")]
+    if scratch.is_none() {
         return None;
     }
     let existing = match preview::project_config(&root, force) {
@@ -118,10 +119,35 @@ pub fn apply_local(
             .unlazy
             .as_ref()
             .is_some_and(|step| step.action != "present")
-        || !preservable_replacements(&root, render)
     {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if !replacements(render).all(|(target, _)| {
+        crate::fsx::open_regular_file(&root.join(target))
+            .is_ok_and(|file| crate::fsx::check_preservable_access(&file).is_ok())
+    }) {
+        return None;
+    }
+    let folder = Folder::open_checked(&root);
+    #[cfg(windows)]
+    for (target, before) in replacements(render) {
+        let Some(scratch) = scratch.as_deref() else {
+            let cause = io::Error::other("a temporary folder outside the project is required");
+            return Some(Err(replacement_error(target, &cause.into())));
+        };
+        let checked = match &folder {
+            Ok(folder) => destination(folder, target, false).and_then(|(parent, name)| {
+                parent.preflight_init_replacement(name, before, scratch)
+            }),
+            Err(error) => return Some(Err(replacement_error(target, error))),
+        };
+        if let Err(error) = checked {
+            return Some(Err(replacement_error(target, &error)));
+        }
+    }
+    #[cfg(windows)]
+    scratch?;
     let mut impact_env = planning.clone();
     if let Some(value) = env.non_empty("OAH_STATE_DIR") {
         impact_env.set("OAH_STATE_DIR", env.cwd().join(value));
@@ -143,7 +169,7 @@ pub fn apply_local(
     if !signed_in_tools(env) {
         return None;
     }
-    let folder = Folder::open_checked(&root).ok()?;
+    let folder = folder.ok()?;
 
     out(&banner);
     preview::show_plan(render, &mut out);
@@ -235,29 +261,68 @@ fn signed_in_tools(env: &Env) -> bool {
         })
 }
 
-fn preservable_replacements(root: &Path, plan: &RenderPlan) -> bool {
+fn replacements(plan: &RenderPlan) -> impl Iterator<Item = (&str, &[u8])> {
     let rules = &plan.rules;
-    let mut replacements: Vec<&str> = plan
-        .files
+    plan.files
         .iter()
         .filter(|file| matches!(file.action, FileAction::Replace | FileAction::Update))
-        .map(|file| file.target.as_str())
-        .collect();
-    if rules.agents == "update" {
-        replacements.push(&rules.target_agents);
+        .map(|file| {
+            (
+                file.target.as_str(),
+                file.before.as_deref().expect("replacement bytes"),
+            )
+        })
+        .chain(
+            [
+                (&rules.agents, &rules.target_agents, &rules.agents_before),
+                (&rules.claude, &rules.target_claude, &rules.claude_before),
+            ]
+            .into_iter()
+            .filter(|(action, _, _)| *action == "update")
+            .map(|(_, target, before)| {
+                (
+                    target.as_str(),
+                    before.as_deref().expect("replacement bytes"),
+                )
+            }),
+        )
+        .chain(
+            plan.ci
+                .iter()
+                .filter(|ci| ci.action == "replace")
+                .map(|ci| {
+                    (
+                        ci.target.as_str(),
+                        ci.before.as_deref().expect("replacement bytes"),
+                    )
+                }),
+        )
+}
+
+#[cfg(windows)]
+fn replacement_error(target: &str, cause: &PublishError) -> PreviewError {
+    let detail = match cause {
+        PublishError::Changed => "the file differs from the one read for the plan".into(),
+        _ => metadata(&cause.to_string()),
+    };
+    PreviewError::new(
+        69,
+        format!(
+            "OAH_INIT_REPLACEMENT_UNSAFE: cannot verify that replacing {} preserves its existing data and access protection ({detail})",
+            metadata(target),
+        ),
+    )
+}
+
+fn write_problem(path: &str, error: PublishError, changed: impl FnOnce() -> String) -> String {
+    match error {
+        PublishError::Changed => changed(),
+        _ => format!(
+            "OAH_INIT_WRITE_FAILED: {}: {}",
+            metadata(path),
+            metadata(&error.to_string()),
+        ),
     }
-    if rules.claude == "update" {
-        replacements.push(&rules.target_claude);
-    }
-    if let Some(ci) = &plan.ci
-        && ci.action == "replace"
-    {
-        replacements.push(&ci.target);
-    }
-    replacements.into_iter().all(|target| {
-        crate::fsx::open_regular_file(&root.join(target))
-            .is_ok_and(|file| crate::fsx::check_preservable_access(&file).is_ok())
-    })
 }
 
 fn apply_files(
@@ -301,17 +366,17 @@ fn apply_files(
             lock.verify_named(&state, OsStr::new(WIKI_LOCK))
                 .map_err(|_| state_changed())?;
         }
-        if publish(
+        match publish(
             folder,
             &file.target,
             file.before.as_deref(),
             file.data.as_deref().expect("planned bytes"),
         )
-        .is_ok()
         {
-            written.push(format!("  {verb} {}", metadata(&file.path)));
-        } else {
-            problems.push(format!("  OAH_INIT_CHANGED: {} changed after the plan was shown, so init left it as it is. Run oah init again to see the new plan.", metadata(&file.path)));
+            Ok(()) => written.push(format!("  {verb} {}", metadata(&file.path))),
+            Err(error) => problems.push(format!("  {}", write_problem(&file.path, error, || {
+                format!("OAH_INIT_CHANGED: {} changed after the plan was shown, so init left it as it is. Run oah init again to see the new plan.", metadata(&file.path))
+            }))),
         }
     }
     drop(lock);
@@ -338,21 +403,23 @@ fn apply_files(
         if action == "unchanged" {
             continue;
         }
-        if publish(
+        match publish(
             folder,
             target,
             before.as_deref(),
             after.as_deref().expect("planned rules bytes"),
-        )
-        .is_ok()
-        {
-            rules_written.push(format!("  updated {name} ({label})"));
-        } else {
-            problems.push(format!(
-                "  OAH_INIT_CHANGED: {name} changed; run oah init again to see the new plan"
-            ));
-            rules_written.clear();
-            break;
+        ) {
+            Ok(()) => rules_written.push(format!("  updated {name} ({label})")),
+            Err(error) => {
+                problems.push(format!(
+                    "  {}",
+                    write_problem(name, error, || format!(
+                        "OAH_INIT_CHANGED: {name} changed; run oah init again to see the new plan"
+                    ))
+                ));
+                rules_written.clear();
+                break;
+            }
         }
     }
     outcome.changed += changed + rules_written.len();
@@ -400,19 +467,23 @@ fn apply_ci(folder: &Folder, plan: &RenderPlan, outcome: &mut Outcome, mut out: 
     out("CI starter:");
     let problem = if step.action == "skipped" {
         format!("not written: {}", step.note)
-    } else if publish(
-        folder,
-        &step.target,
-        step.before.as_deref(),
-        step.text.as_bytes(),
-    )
-    .is_err()
-    {
-        "OAH_INIT_CHANGED: the CI workflow or its parents changed; run oah init again".into()
     } else {
-        outcome.changed += 1;
-        out(&format!("  wrote {}", ci::WORKFLOW_PATH));
-        return;
+        match publish(
+            folder,
+            &step.target,
+            step.before.as_deref(),
+            step.text.as_bytes(),
+        ) {
+            Ok(()) => {
+                outcome.changed += 1;
+                out(&format!("  wrote {}", ci::WORKFLOW_PATH));
+                return;
+            }
+            Err(error) => write_problem(ci::WORKFLOW_PATH, error, || {
+                "OAH_INIT_CHANGED: the CI workflow or its parents changed; run oah init again"
+                    .into()
+            }),
+        }
     };
     out(&format!("  {problem}"));
     outcome.pending.push("ci".into());
@@ -424,15 +495,28 @@ fn publish(
     before: Option<&[u8]>,
     bytes: &[u8],
 ) -> Result<(), PublishError> {
-    let (parents, name) = target.rsplit_once('/').unwrap_or(("", target));
-    let mut folder = root.clone();
-    for part in parents.split('/').filter(|part| !part.is_empty()) {
-        folder = child_or_create(&folder, part, false)?;
-    }
+    let (folder, name) = destination(root, target, true)?;
     match before {
         None => folder.publish_init_file(name, bytes),
         Some(before) => folder.replace_init_file(name, before, bytes),
     }
+}
+
+fn destination<'a>(
+    root: &Folder,
+    target: &'a str,
+    create: bool,
+) -> Result<(Folder, &'a str), PublishError> {
+    let (parents, name) = target.rsplit_once('/').unwrap_or(("", target));
+    let mut folder = root.clone();
+    for part in parents.split('/').filter(|part| !part.is_empty()) {
+        folder = if create {
+            child_or_create(&folder, part, false)?
+        } else {
+            folder.folder(part)?
+        };
+    }
+    Ok((folder, name))
 }
 
 fn child_or_create(parent: &Folder, name: &str, private: bool) -> Result<Folder, PublishError> {

@@ -31,6 +31,11 @@ impl Access {
             ))
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+        self.0.copy_probe_dacl(probe)
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -185,7 +190,7 @@ mod platform {
     use windows_sys::Win32::Security::{
         ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
         GetKernelObjectSecurity, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        SCOPE_SECURITY_INFORMATION,
+        SCOPE_SECURITY_INFORMATION, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
@@ -247,6 +252,22 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self(descriptor))
+        }
+
+        pub(super) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+            // SAFETY: the handle is live and the aligned security descriptor was read by Windows.
+            // This call consumes only the DACL and leaves the input descriptor untouched.
+            if unsafe {
+                SetKernelObjectSecurity(
+                    probe.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    self.0.as_ptr().cast_mut().cast(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 }

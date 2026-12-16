@@ -423,6 +423,42 @@ class NativeInitApply(InitFixture):
         self.assertEqual(maps, {})
         self.assertIn(b"OAH_INIT_UNCHANGED impact=unavailable", rerun[1])
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
+    def test_windows_protected_replacement_preflight(self):
+        for protection, diagnostic in (("stream", b"alternate data streams"),
+                                       ("integrity", b"temporary file access protection differs")):
+            with self.subTest(protection=protection):
+                area, root, env = self.fixture(
+                    files={".gitignore": b"# Existing ignore rules\r\n"},
+                    tools=LOCAL_TOOLS, signed_in=True,
+                )
+                target = root / ".gitignore"
+                stream = Path(f"{target}:oah-fixture")
+                icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
+
+                def access():
+                    return subprocess.check_output([icacls, target], timeout=10)
+
+                if protection == "stream":
+                    stream.write_bytes(b"attached data")
+                else:
+                    ordinary_access = access()
+                    subprocess.run([icacls, target, "/setintegritylevel", "L"],
+                                   check=True, capture_output=True, timeout=10)
+                    self.assertNotEqual(access(), ordinary_access)
+                before = self.inventory(area)
+                descriptor = access()
+                status, stdout, stderr = self.run_cli([self.native], APPLY, root, env)
+
+                self.assertEqual((status, stdout), (69, b""), stderr.decode())
+                self.assertIn(b"OAH_INIT_REPLACEMENT_UNSAFE: ", stderr)
+                self.assertIn(b".gitignore", stderr)
+                self.assertIn(diagnostic, stderr)
+                self.assertEqual(self.inventory(area), before)
+                self.assertEqual(access(), descriptor)
+                if protection == "stream":
+                    self.assertEqual(stream.read_bytes(), b"attached data")
+
     def test_force_and_storage_retry(self):
         journal = ".git/oah/wiki/rollover-journal.json"
 

@@ -821,23 +821,46 @@ struct FileWrite<'a> {
     init: bool,
 }
 
+fn open_init_replacement(dir: &Dir, name: &str, expected: &[u8]) -> Result<BoundFile> {
+    open_bound_file(dir, name, true, Some(expected.len()))?
+        .filter(|found| found.bytes() == expected)
+        .ok_or(PublishError::Changed)
+}
+
+fn init_access(file: &File) -> Result<crate::fsx::atomic::Access> {
+    #[cfg(windows)]
+    os::init_plain_payload(file)?;
+    Ok(crate::fsx::atomic::Access::read(file)?)
+}
+
+#[cfg(windows)]
+pub(super) fn preflight_init_replacement(
+    dir: &Dir,
+    name: &str,
+    expected: &[u8],
+    scratch: &Path,
+) -> Result<()> {
+    let old = open_init_replacement(dir, name, expected)?;
+    let access = init_access(&old.file)?;
+    os::probe_init_stage(dir, scratch, &old.file, &access)?;
+    if init_access(&old.file)? != access {
+        return Err(PublishError::Changed);
+    }
+    Ok(())
+}
+
 pub(super) fn write_init_file(
     dir: &Dir,
     name: &str,
     expected: Option<&[u8]>,
     data: &[u8],
 ) -> Result<()> {
-    let before = match expected {
-        Some(expected) => Some(
-            open_bound_file(dir, name, true, Some(expected.len()))?
-                .filter(|found| found.bytes() == expected)
-                .ok_or(PublishError::Changed)?,
-        ),
-        None => None,
-    };
+    let before = expected
+        .map(|expected| open_init_replacement(dir, name, expected))
+        .transpose()?;
     let access = before
         .as_ref()
-        .map(|old| crate::fsx::atomic::Access::read(&old.file))
+        .map(|old| init_access(&old.file))
         .transpose()?;
     let held = before
         .as_ref()
@@ -853,13 +876,16 @@ pub(super) fn write_init_file(
         let Some((access, held)) = access.zip(held) else {
             return Ok(());
         };
-        if access != crate::fsx::atomic::Access::read(&held)?
-            || access != crate::fsx::atomic::Access::read(staged)?
-        {
+        if access != init_access(&held)? {
             return Err(PublishError::Changed);
         }
-        #[cfg(windows)]
-        os::plain_payload(&held)?;
+        if access != crate::fsx::atomic::Access::read(staged)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "temporary file access protection differs from the original",
+            )
+            .into());
+        }
         Ok(())
     })
     .map(drop)
@@ -1083,6 +1109,12 @@ mod bound_tests {
         assert_eq!(os::identity(&unchanged.file).unwrap(), identity);
         drop(unchanged);
 
+        let scratch = tempfile::tempdir().unwrap();
+        preflight_init_replacement(&dir, NAME, b"old", scratch.path()).unwrap();
+        assert!(entries(scratch.path()).is_empty());
+        assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
+        assert_eq!(entries(&location), [NAME]);
+
         write_init_file(&dir, NAME, Some(b"old"), b"updated").unwrap();
 
         let after = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
@@ -1132,7 +1164,9 @@ mod bound_tests {
 
         assert!(matches!(
             write_init_file(&dir, NAME, Some(b"old"), b"updated"),
-            Err(PublishError::Changed)
+            Err(PublishError::Io(err))
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    && err.to_string().contains("alternate data streams")
         ));
         assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
         assert_eq!(fs::read(stream).unwrap(), b"attached data");

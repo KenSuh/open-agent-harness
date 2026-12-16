@@ -387,6 +387,16 @@ impl Folder {
         native::write_init_file(&self.dir, name, Some(before), bytes)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn preflight_init_replacement(
+        &self,
+        name: &str,
+        before: &[u8],
+        scratch: &std::path::Path,
+    ) -> Result<()> {
+        native::preflight_init_replacement(&self.dir, name, before, scratch)
+    }
+
     /// Reads the regular file spelled exactly `name` when it holds at most `limit` bytes. Other programs can keep
     /// writing or renaming the file meanwhile; a caller that needs exact bytes compares a digest.
     pub fn read(&self, name: &str, limit: u64) -> Result<Content> {
