@@ -705,7 +705,11 @@ fn open_root(root: &Path) -> Result<(OwnedFd, PosixIdentity, PathBuf), ()> {
 fn read_leaf_at(dir: &OwnedFd, name: &str, limit: u64) -> Result<LeafIdentity, ()> {
     let info = stat_at(Some(dir), OsStr::new(name))?;
     if !is_reg(info.st_mode)
-        || info.st_nlink as u64 != 1
+        || {
+            #[allow(clippy::unnecessary_cast)]
+            let nlink = info.st_nlink as u64;
+            nlink != 1
+        }
         || info.st_size < 0
         || info.st_size as u64 > limit
     {
@@ -968,7 +972,7 @@ fn decode_hex(text: &str) -> Result<Vec<u8>, ()> {
     };
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
     }
     Ok(out)

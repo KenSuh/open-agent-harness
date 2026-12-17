@@ -64,7 +64,7 @@ fn object_id_from_statx(stat: &Statx) -> Result<ObjectId> {
     let birth_seconds =
         u64::try_from(stat.stx_btime.tv_sec).map_err(|_| PublishError::Unsupported)?;
     Ok(ObjectId {
-        volume: u64::from(rx::makedev(stat.stx_dev_major, stat.stx_dev_minor)),
+        volume: rx::makedev(stat.stx_dev_major, stat.stx_dev_minor),
         index: stat.stx_ino,
         birth_seconds,
         birth_nanos: stat.stx_btime.tv_nsec,
