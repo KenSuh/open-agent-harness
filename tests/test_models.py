@@ -84,7 +84,8 @@ class RunnableTest(unittest.TestCase):
         short = ModelInfo("short", ("medium", "high"))
         tall = ModelInfo("tall", ("low", "medium", "high", "max"))
         rows = ((short, "highest", "highest", "high", "high", None),
-                (tall, "highest", "highest", "high", None, "cap-below-floor"),
+                (tall, "highest", "highest", "high", "high", None),
+                (tall, "highest", "highest", "medium", None, "cap-below-floor"),
                 (short, "highest", "medium", "xhigh", "high", None),
                 (tall, "highest", "medium", "xhigh", "high", None),
                 (short, "max", "medium", None, None, "unsupported"),
@@ -394,7 +395,7 @@ class ModelsCliTest(unittest.TestCase):
         codex_tiers = data["engines"]["codex"]["tiers"]
         self.assertEqual(codex_tiers["low"]["model"], "gpt-pinned")
         self.assertEqual(codex_tiers["low"]["model_source"], "pin")
-        self.assertEqual((codex_tiers["max"]["model"], codex_tiers["max"]["effort"]), ("gpt-a", "max"))
+        self.assertEqual((codex_tiers["max"]["model"], codex_tiers["max"]["effort"]), ("gpt-a", "high"))
         self.assertEqual(data["engines"]["codex"]["cli_version"], "0.163.0")
         self.assertEqual(data["engines"]["claude"]["tiers"]["high"]["model_source"], "scored")
         self.assertIn("gpt-a", [m["name"] for m in data["engines"]["codex"]["models"]])
@@ -533,21 +534,37 @@ class CandidateTableTest(unittest.TestCase):
     def test_highest_floor_and_caps_use_each_candidates_own_levels(self):
         for engine in ("codex", "claude"):
             for mode in ("ranked", "pools", "scored"):
-                with self.subTest(engine=engine, mode=mode):
+                with self.subTest(engine=engine, mode=mode, case="auto-cap"):
                     entry = Entry(engine, "1", "x", (ModelInfo("tall", ("low", "high", "max")),
                                                       ModelInfo("short", ("low", "high"))), "test")
                     scores = scoring.ScoreSet(engine, "test", "2026-11-02", "credit", (
                         scoring.Scored("tall", "sol", (6, 0), 90, 1),
                         scoring.Scored("short", "terra", (6, 0), 90, 2)), {})
-                    built = build_candidates(engine, entry=entry, deterministic=Pair("tall", "max"),
-                        tier="high", floor_tier="medium", floor=Pair("short", "high") if mode == "ranked" else Pair("tall", "max"),
+                    built = build_candidates(engine, entry=entry, deterministic=Pair("tall", "high"),
+                        tier="high", floor_tier="medium", floor=Pair("short", "high") if mode == "ranked" else Pair("tall", "high"),
                         quality_order=["tall", "short"] if mode == "ranked" else [], allowed_models=[],
                         effort_caps={"short": "high"},
                         tier_pools={"medium": ["tall", "short"], "high": ["tall", "short"]} if mode == "pools" else {},
                         scores=scores if mode == "scored" else None, tier_effort="highest", floor_effort="highest")
-                    self.assertEqual(pairs(built), [("tall", "max"), ("short", "high")])
+                    self.assertEqual(pairs(built), [("tall", "high"), ("short", "high")])
                     self.assertIsNone(built.reject_reason("short", "high"))
-                    self.assertEqual(built.reject_reason("tall", "high"), "below-floor")
+                    self.assertIsNone(built.reject_reason("tall", "high"))
+                    self.assertEqual(built.reject_reason("tall", "max"), "above-cap")
+                with self.subTest(engine=engine, mode=mode, case="own-levels"):
+                    entry = Entry(engine, "1", "x", (ModelInfo("tall", ("low", "medium", "high")),
+                                                      ModelInfo("short", ("low", "medium"))), "test")
+                    scores = scoring.ScoreSet(engine, "test", "2026-11-02", "credit", (
+                        scoring.Scored("tall", "sol", (6, 0), 90, 1),
+                        scoring.Scored("short", "terra", (6, 0), 90, 2)), {})
+                    built = build_candidates(engine, entry=entry, deterministic=Pair("tall", "high"),
+                        tier="high", floor_tier="medium", floor=Pair("short", "medium") if mode == "ranked" else Pair("tall", "high"),
+                        quality_order=["tall", "short"] if mode == "ranked" else [], allowed_models=[],
+                        effort_caps={"short": "medium"},
+                        tier_pools={"medium": ["tall", "short"], "high": ["tall", "short"]} if mode == "pools" else {},
+                        scores=scores if mode == "scored" else None, tier_effort="highest", floor_effort="highest")
+                    self.assertEqual(pairs(built), [("tall", "high"), ("short", "medium")])
+                    self.assertIsNone(built.reject_reason("short", "medium"))
+                    self.assertEqual(built.reject_reason("tall", "medium"), "below-floor")
 
     def test_hidden_models_are_parsed_and_kept_out_of_candidates(self):
         parsed = codex.parse_models_cache(json.dumps({"models": [
@@ -616,18 +633,18 @@ class CandidateTableTest(unittest.TestCase):
 
     def test_candidate_table(self):
         rows = [
-            ("ranked, floor medium", {}, [("m-strong", "medium"), ("m-strong", "high"), ("m-strong", "xhigh"),
-                                          ("m-strong", "max"), ("m-mid", "medium"), ("m-mid", "high")]),
+            ("ranked, floor medium", {}, [("m-strong", "medium"), ("m-strong", "high"),
+                                          ("m-mid", "medium"), ("m-mid", "high")]),
             ("ranked with a cap", {"caps": {"m-strong": "high"}},
              [("m-strong", "medium"), ("m-strong", "high"), ("m-mid", "medium"), ("m-mid", "high")]),
             ("ranked with an allow list", {"allowed": ["m-mid", "m-hidden"]}, [("m-mid", "medium"), ("m-mid", "high")]),
             ("ranked, floor low", {"floor": ("m-light", "low"), "floor_tier": "low"},
-             [("m-strong", e) for e in ("low", "medium", "high", "xhigh", "max")]
+             [("m-strong", e) for e in ("low", "medium", "high")]
              + [("m-mid", e) for e in ("low", "medium", "high")] + [("m-light", e) for e in ("low", "medium")]),
             ("no ranking: the model stays deterministic", {"ranking": [], "floor": ("m-strong", "medium")},
-             [("m-strong", "medium"), ("m-strong", "high"), ("m-strong", "xhigh"), ("m-strong", "max")]),
+             [("m-strong", "medium"), ("m-strong", "high")]),
             ("ranking names no listed model", {"ranking": ["m-hidden", "m-gone"], "floor": ("m-strong", "medium")},
-             [("m-strong", "medium"), ("m-strong", "high"), ("m-strong", "xhigh"), ("m-strong", "max")]),
+             [("m-strong", "medium"), ("m-strong", "high")]),
             ("floor model unranked: effort only", {"floor": ("m-extra", "medium"), "deterministic": ("m-mid", "high")},
              [("m-mid", "medium"), ("m-mid", "high")]),
             ("cap below the floor leaves nothing for that model",
@@ -637,7 +654,7 @@ class CandidateTableTest(unittest.TestCase):
             ("pools: floor and call tier pools both hold",
              {"ranking": [], "floor": ("m-strong", "medium"),
               "pools": {"medium": ["m-mid", "m-light", "m-strong"], "high": ["m-strong", "m-mid"]}},
-             [("m-strong", e) for e in ("medium", "high", "xhigh", "max")] + [("m-mid", "medium"), ("m-mid", "high")]),
+             [("m-strong", e) for e in ("medium", "high")] + [("m-mid", "medium"), ("m-mid", "high")]),
             ("a cap bounds a pool model",
              {"ranking": [], "floor": ("m-strong", "medium"), "tier": "medium",
               "pools": {"medium": ["m-mid", "m-extra"]}, "caps": {"m-extra": "medium"}},
@@ -708,7 +725,8 @@ class CandidateTableTest(unittest.TestCase):
             (pools, ("m-extra", "high"), "above-cap"),
             (pools, ("m-hidden", "high"), "outside-candidates"),
             (pools, ("m-strong", "ultra"), "unsupported-effort"),
-            (pools, ("m-strong", "xhigh"), None),
+            (pools, ("m-strong", "xhigh"), "above-cap"),
+            (pools, ("m-strong", "high"), None),
             (pools, ("m-extra", "medium"), None),
             (pinned_pool, ("m-extra", "medium"), "not-allowed"),
         ]

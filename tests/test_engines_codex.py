@@ -63,7 +63,7 @@ class ResolveEffortTest(unittest.TestCase):
             model("gpt-test-a", ["low", "medium", "high", "xhigh", "max", "ultra"]), {"slug": "gpt-test-c"}))
 
     def test_resolve_effort_from_cache(self):
-        self.assertEqual(codex.resolve_effort("gpt-test-a", "highest", cache=self.cache).launch, "max")
+        self.assertEqual(codex.resolve_effort("gpt-test-a", "highest", cache=self.cache).launch, "high")
         self.assertEqual(codex.resolve_effort("gpt-test-a", "xhigh", cache=self.cache).launch, "xhigh")
         with self.assertRaises(EngineError) as ctx:
             codex.resolve_effort("gpt-test-a", "minimal", cache=self.cache)

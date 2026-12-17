@@ -83,10 +83,10 @@ class ConfigTest(unittest.TestCase):
                     self.assertEqual(claude["quality_order"], [])
                     self.assertEqual(found["call"].models["profile"], "balanced")
                     self.assertEqual({tier: claude["tiers"][tier]["effort"] for tier in claude["tiers"]},
-                                     {"low": "low", "medium": "medium", "high": "high", "max": "max"})
+                                     {"low": "low", "medium": "medium", "high": "high", "max": "high"})
                     codex = found["call"].engines["codex"]
                     self.assertEqual(codex["quality_order"], [])
-                    self.assertEqual(codex["tiers"]["max"]["effort"], "highest")
+                    self.assertEqual(codex["tiers"]["max"]["effort"], "high")
                     self.assertEqual(found["preflight"]["default_branch"], "trunk")
                     self.assertIs(found["skills"]["auto_update"], updates)
                     self.assertEqual(found["skills"]["update_interval_days"], 1)
@@ -231,7 +231,7 @@ class AgentFilesTest(unittest.TestCase):
         self.assertEqual({path.rsplit("/", 1)[1]: (meta["name"], meta["model"], meta["effort"])
                           for path, meta in found.items()},
                          {"oah-low.md": ("oah-low", "haiku", "low"), "oah-medium.md": ("oah-medium", "sonnet", "medium"),
-                          "oah-high.md": ("oah-high", "sonnet", "high"), "oah-max.md": ("oah-max", "opus", "max")})
+                          "oah-high.md": ("oah-high", "sonnet", "high"), "oah-max.md": ("oah-max", "opus", "high")})
         for path, data in files.items():
             with self.subTest(path=path):
                 text = data.decode("utf-8")

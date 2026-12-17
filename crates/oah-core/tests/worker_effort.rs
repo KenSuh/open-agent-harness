@@ -5,7 +5,10 @@ use oah_core::Coded;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{env, process::Command};
-use worker_effort::{EffortResolution, Metadata, Runnable, highest, rank, resolve, runnable};
+use worker_effort::{
+    AUTO_EFFORT_CAP, EffortResolution, Metadata, Runnable, cap_auto_effort, cap_auto_label,
+    effective_auto_cap, highest, rank, resolve, runnable,
+};
 
 const RELEASED: &str = "a02ace8a61a86562eced2d32a093739584f47150";
 
@@ -28,16 +31,33 @@ fn ranks_only_ordinary_levels_and_takes_the_highest_available() {
     }
     assert_eq!(
         highest(Some(&["low", "medium", "high", "xhigh", "max", "ultra"])),
-        Some("max")
+        Some("high")
     );
     assert_eq!(highest(Some(&["ultra", "high", "low"])), Some("high"));
     assert_eq!(highest(Some(&["medium", "turbo"])), Some("medium"));
+    assert_eq!(highest(Some(&["xhigh", "max", "ultra"])), None);
+    assert_eq!(AUTO_EFFORT_CAP, "high");
+    assert_eq!(effective_auto_cap(None), "high");
+    assert_eq!(effective_auto_cap(Some("xhigh")), "high");
+    assert_eq!(effective_auto_cap(Some("max")), "high");
+    assert_eq!(effective_auto_cap(Some("medium")), "medium");
+    assert_eq!(effective_auto_cap(Some("low")), "low");
+    assert_eq!(cap_auto_effort("max"), "high");
+    assert_eq!(cap_auto_effort("xhigh"), "high");
+    assert_eq!(cap_auto_effort("high"), "high");
+    assert_eq!(cap_auto_effort("medium"), "medium");
+    assert_eq!(cap_auto_effort("highest"), "highest");
+    assert_eq!(cap_auto_label("max"), "high");
+    assert_eq!(cap_auto_label("xhigh"), "high");
+    assert_eq!(cap_auto_label("highest"), "high");
+    assert_eq!(cap_auto_label("ultra"), "high");
+    assert_eq!(cap_auto_label("medium"), "medium");
 }
 
 #[test]
 fn resolves_a_literal_or_highest_and_reports_the_metadata_used() {
     let levels = ["low", "medium", "high", "xhigh", "max", "ultra"];
-    for (requested, launch) in [("high", "high"), ("highest", "max"), ("ultra", "ultra")] {
+    for (requested, launch) in [("high", "high"), ("highest", "high"), ("ultra", "ultra")] {
         assert_eq!(
             resolve(requested, Some(&levels), None).unwrap(),
             EffortResolution {
@@ -81,6 +101,7 @@ fn distinguishes_invalid_unsupported_and_missing_resolution_errors() {
         Some(&[][..]),
         Some(&["ultra"][..]),
         Some(&["turbo"][..]),
+        Some(&["xhigh", "max"][..]),
     ] {
         let error = resolve("highest", levels, Some("m1")).unwrap_err();
         assert_eq!(error.code(), "OAH_EFFORT_METADATA_MISSING", "{levels:?}");
@@ -116,7 +137,7 @@ fn resolves_clamps_and_checks_the_floor_with_the_same_candidate() {
             Some("high"),
             comparable("high"),
         ),
-        (tall, "highest", "highest", Some("high"), CapBelowFloor),
+        (tall, "highest", "highest", Some("high"), comparable("high")),
         (
             short,
             "highest",
@@ -125,6 +146,21 @@ fn resolves_clamps_and_checks_the_floor_with_the_same_candidate() {
             comparable("high"),
         ),
         (tall, "highest", "medium", Some("xhigh"), comparable("high")),
+        (
+            &["xhigh", "max"],
+            "highest",
+            "medium",
+            Some("high"),
+            Unsupported,
+        ),
+        (&["xhigh", "max"], "max", "high", Some("high"), Unsupported),
+        (
+            &["xhigh", "max"],
+            "max",
+            "xhigh",
+            Some("high"),
+            CapBelowFloor,
+        ),
         (short, "max", "medium", None, Unsupported),
         (short, "high", "low", None, Unsupported),
         (tall, "low", "high", None, Unsupported),

@@ -135,7 +135,12 @@ v0.2.0에서 v0.3.0으로 올리면 자동 모델 선택이 벤치마크 점수 
 
 `oah`는 내 설정을 고치지 않고, 설정은 그대로 동작한다.
 
-- 고정한 모델, `tier_pools`, 내가 적은 `quality_order`, `allowed_models`, `effort_caps`는 뜻이 그대로다.
+- 고정한 모델, `tier_pools`, 내가 적은 `quality_order`, `allowed_models`, `effort_caps`는 뜻이 그대로이며, 전 엔진의 자동
+  추론 강도 상한은 `high`로 고정된다(`xhigh`, `max`, `ultra`는 자동 선택되지 않으며 `high` 이하 지원 강도가 없는 모델은
+  fail-closed로 거절된다). 과거 영수증, 승인 이력, 카탈로그 메타데이터는 그대로 호환된다.
+- **정책 변경 뒤 Jev 정책 다이제스트 재결속.** TypeSafe Jev(`[rerank] enabled = true`)를 쓰는 프로젝트에서 라우팅·강도
+  정책 갱신으로 승인된 Jev 범위의 정책 다이제스트가 바뀌어 `consent_stale`로 표시되면(`oah doctor` 또는 프로젝트 도구 상태),
+  프로젝트 설정에서 갱신된 Jev 정책 범위를 다시 승인(재결속)해야 새 다이제스트 기준으로 Jev 난이도·모델 판정이 재개된다.
 - 옛 기본값 `quality_order = ["opus", "sonnet", "haiku"]`는 설정하지 않은 것으로 치므로 점수가 고른다.
   `oah models`에서 `OAH_MODEL_ORDER_IGNORED`로 알려 준다. 그 줄을 지우거나 다른 모델을 적어 직접 순서를 정한다.
 - Codex의 기본값 표시와 내 Codex 설정의 모델은 더 이상 모델을 고르지 않는다. 모델 하나를 계속 쓰려면

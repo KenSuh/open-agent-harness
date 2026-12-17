@@ -2,15 +2,50 @@ use oah_core::Coded;
 use std::{ascii, fmt, slice};
 
 const ORDINARY: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const AUTO_EFFORT_CAP: &str = "high";
 
 pub fn rank(label: Option<&str>) -> Option<usize> {
     let label = label?;
     ORDINARY.iter().position(|&ordinary| ordinary == label)
 }
 
+pub fn auto_cap_rank() -> usize {
+    rank(Some(AUTO_EFFORT_CAP)).expect("AUTO_EFFORT_CAP is an ordinary level")
+}
+
+/// Clamp an optional user-configured effort cap so automatic selection never exceeds `high`.
+pub fn effective_auto_cap(cap: Option<&str>) -> &str {
+    let max_rank = auto_cap_rank();
+    match cap.and_then(|label| rank(Some(label)).map(|level_rank| (label, level_rank))) {
+        Some((label, level_rank)) if level_rank <= max_rank => label,
+        _ => AUTO_EFFORT_CAP,
+    }
+}
+
+/// Clamp an automatic effort/floor value above `high` down to `high`.
+/// Symbolic `"highest"` stays `"highest"` so `resolve` validates model metadata fail-closed;
+/// non-ordinary labels such as `"ultra"` stay unchanged so `runnable` refuses them under the cap.
+pub fn cap_auto_effort(requested: &str) -> &str {
+    let max_rank = auto_cap_rank();
+    match rank(Some(requested)) {
+        Some(level_rank) if level_rank > max_rank => AUTO_EFFORT_CAP,
+        _ => requested,
+    }
+}
+
+/// Clamp a static effort label (where no model metadata list is resolved, e.g. agent files or
+/// native review profiles) so automatic selection never emits `xhigh`, `max`, `ultra`, or `highest`.
+pub fn cap_auto_label(requested: &str) -> &str {
+    if requested == "highest" || requested == "ultra" {
+        return AUTO_EFFORT_CAP;
+    }
+    cap_auto_effort(requested)
+}
+
 pub fn highest(levels: Option<&[&str]>) -> Option<&'static str> {
     let levels = levels?;
-    ORDINARY
+    let max_rank = auto_cap_rank();
+    ORDINARY[..=max_rank]
         .iter()
         .copied()
         .rev()

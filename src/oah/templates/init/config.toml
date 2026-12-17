@@ -48,7 +48,7 @@ allowed_models = []
 low = { model = "", effort = "low", timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high = { model = "", effort = "high", timeout_min = 60 }
-max = { model = "", effort = "max", timeout_min = 90 }
+max = { model = "", effort = "high", timeout_min = 90 }
 
 [engines.codex]
 command = ["codex"]
@@ -73,12 +73,13 @@ allowed_models = []
 # equals. Empty: scores choose.
 [engines.codex.tier_pools]
 
-# "highest" is the highest reasoning effort the resolved model supports.
+# Automatic effort is capped at "high" (xhigh/max/ultra are never auto-selected).
+# "highest" resolves to the highest ordinary reasoning effort at or below "high".
 [engines.codex.tiers]
 low = { model = "", effort = "low", timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high = { model = "", effort = "high", timeout_min = 60 }
-max = { model = "", effort = "highest", timeout_min = 90 }
+max = { model = "", effort = "high", timeout_min = 90 }
 
 [preflight]
 # The branch work lands on ({{BRANCH_HOW}}). Change it if your default branch has another name.

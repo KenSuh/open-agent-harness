@@ -199,8 +199,9 @@ class AgentFileHookTest(unittest.TestCase):
 
     def test_a_generated_stale_file_is_rewritten_with_one_line(self):
         path = self.write("max", "opus")
-        self.assertEqual(self.refresh(), [f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet {self.scores}"])
-        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "max"))
+        self.assertEqual(self.refresh(),
+                         [f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet, effort max -> high {self.scores}"])
+        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "high"))
         self.assertEqual(self.refresh(), [], "a current file is left alone")
 
     def test_windows_newlines_are_recognised_and_kept(self):
@@ -346,8 +347,8 @@ class AgentFileHookTest(unittest.TestCase):
         with mock.patch.object(hook_session_start, "agent_lines", side_effect=offline_refresh), \
                 mock.patch("subprocess.Popen", wraps=subprocess.Popen) as processes:
             found = hook_session_start.lines(self.repo, {})
-        self.assertIn(f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet {self.scores}", found)
-        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "max"))
+        self.assertIn(f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet, effort max -> high {self.scores}", found)
+        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "high"))
         self.assertGreater(processes.call_count, 0, "the hook must exercise its real Git repository lookup")
         for invocation in processes.call_args_list:
             argv = invocation.args[0] if invocation.args else invocation.kwargs["args"]
@@ -365,9 +366,10 @@ class AgentFileHookTest(unittest.TestCase):
         path = self.write("max", "opus")
         result = run_hook(self.repo, worker=False)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
-        self.assertIn(f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet {self.scores}".encode("utf-8"),
-                      result.stdout)
-        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "max"))
+        self.assertIn(
+            f"oah: updated .claude/agents/oah-max.md: model opus -> sonnet, effort max -> high {self.scores}".encode("utf-8"),
+            result.stdout)
+        self.assertEqual(path.read_bytes(), init.agent_text("max", "sonnet", "high"))
 
 
 if __name__ == "__main__":

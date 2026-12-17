@@ -44,7 +44,7 @@ class EffortTest(unittest.TestCase):
     def test_resolve_effort(self):
         efforts = ("low", "medium", "high", "xhigh", "max")
         self.assertEqual(claude.resolve_effort("max", efforts=efforts, model="opus").launch, "max")
-        self.assertEqual(claude.resolve_effort("highest", efforts=efforts, model="opus").launch, "max")
+        self.assertEqual(claude.resolve_effort("highest", efforts=efforts, model="opus").launch, "high")
         with self.assertRaises(EngineError) as ctx:
             claude.resolve_effort("ultra", efforts=efforts, model="opus")
         self.assertEqual(ctx.exception.code, "OAH_EFFORT_UNSUPPORTED")

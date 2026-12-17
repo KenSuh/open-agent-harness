@@ -36,7 +36,7 @@ from oah import call, ci, hooks, intent, models, rerank, routing, rules, scoring
 from oah.atomic import StateCorrupt, StorageError
 from oah.config import Config, ConfigError, parse_config
 from oah.engines import proc
-from oah.engines.effort import EngineError
+from oah.engines.effort import EngineError, cap_auto_label
 from oah.engines.proc import UnsupportedBatchShim, resolve_command, run_command
 from oah.impact import mapstore
 from oah.impact.errors import ImpactError
@@ -350,7 +350,7 @@ def tier_agents(engines: Mapping, *, profile: str = scoring.DEFAULT_PROFILE, mod
                                              allowed=claude["allowed_models"])
         except EngineError:
             model = "inherit"  # nothing resolves: the subagent uses the session's model
-        files[f"{AGENTS_DIR}/oah-{tier}.md"] = agent_text(tier, model, values["effort"])
+        files[f"{AGENTS_DIR}/oah-{tier}.md"] = agent_text(tier, model, cap_auto_label(values["effort"]))
     label = f"{scores.source} {scores.date}" if scores is not None and scores.source else "none"
     return TierAgents(files, label)
 

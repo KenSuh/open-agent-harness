@@ -1,6 +1,6 @@
 use super::{Tier, prepared::Prepared, report::Ordered};
 use crate::{
-    worker_effort::{Runnable, rank, runnable},
+    worker_effort::{Runnable, cap_auto_effort, rank, runnable},
     worker_scoring::{choose, required_score},
 };
 use serde::Serialize;
@@ -120,7 +120,12 @@ impl Prepared<'_> {
                     }) {
                         Some("below-floor")
                     } else {
-                        match runnable(&levels, effort, &settings.effort, self.cap(name)) {
+                        match runnable(
+                            &levels,
+                            effort,
+                            cap_auto_effort(&settings.effort),
+                            Some(self.effective_cap(name)),
+                        ) {
                             Runnable::Launch { launch, .. } if launch == effort => None,
                             Runnable::Launch { .. } | Runnable::CapBelowFloor => Some("above-cap"),
                             Runnable::Unsupported => Some("below-floor"),

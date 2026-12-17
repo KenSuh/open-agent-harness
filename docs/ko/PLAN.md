@@ -351,7 +351,7 @@ quality_order = ["opus", "sonnet", "haiku"]  # strongest first; CLI aliases, edi
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "max",    timeout_min = 90 }
+max    = { model = "", effort = "high",   timeout_min = 90 }  # 자동 추론 강도 상한: high (xhigh/max/ultra 자동 선택 금지)
 
 [engines.codex]
 command = ["codex"]
@@ -360,7 +360,7 @@ quality_order = []  # default: effective configured model; user may name an orde
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest effort the model supports
+max    = { model = "", effort = "high",   timeout_min = 90 }  # 자동 추론 강도 상한: high (xhigh/max/ultra 자동 선택 금지)
 ```
 
 - **난이도를 tier로 바꾼다.** `oah recommend --kind <k> --intensity <i> --reasoning <r> --risk <r>`를
@@ -393,7 +393,7 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
 - **명령줄.** 어댑터이며 2026-10-23에 공식 CLI 참조 문서와 대조했다.
   - Codex: `codex exec -C <dir> -s read-only|workspace-write [-m M] [-c model_reasoning_effort="E"] [--output-schema F] -o <out> [--ephemeral] -`. 프롬프트는 stdin으로 보낸다.
   - Claude: `claude -p --output-format json [--model M] [--effort E] --permission-mode <mode> [--tools …]`. 프롬프트는 stdin으로 보낸다. `--tools`는 사용할 수 있는 도구 자체를 제한하고 `--allowedTools`는 사전 승인만 한다.
-- **추론 강도는 모델이 지원하는 값에서 정하며 고정 상한이 없다.**
+- **자동 추론 강도 상한은 전 엔진에서 `high`로 고정한다.**
   - tier의 model이 비어 있지 않으면 명시적 핀이며 항상 우선한다. 아니면 A14의 자동
     카탈로그 매핑을 쓰고, 그다음으로 선택한 프로필을 포함해 실행 디렉터리에 적용되는 엔진의
     실제 설정을 쓴다. Codex 어댑터는 구체적으로 정한 모델을 `-m`으로 전달하고 기록한다.
@@ -402,10 +402,11 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
   - `oah`는 `$CODEX_HOME/models_cache.json`에서 그 모델의 `supported_reasoning_levels`를 읽는다.
   - 쓸 수 있는 메타데이터가 있으면 tier에 직접 적은 추론 강도가 그 목록에 있어야 하며, 없으면
     `OAH_EFFORT_UNSUPPORTED`다.
-  - `highest`는 목록에서 가장 높은 추론 강도로 정한다. 작업 위임을 추가하는 `ultra`처럼
-    동작을 바꾸는 모드는 건너뛴다. 2026-10-23의 `gpt-6.1-sol`에서는 `max`다.
-  - 원본의 옛 "max → xhigh" 상한은 실측 결과 낡은 규칙이었다. Codex CLI와 Orca 1.4.237은
-    `gpt-6.1-sol`의 `max`를 받아들인다.
+  - `highest`는 목록에서 `high` 이하인 가장 높은 일반 추론 강도로 정한다. `high` 초과
+    단계(`xhigh`, `max`)와 작업 위임을 추가하는 `ultra`처럼 동작을 바꾸는 모드는 건너뛰며,
+    `high` 이하 일반 추론 강도를 지원하지 않는 모델은 fail-closed로 거절한다.
+  - 과거 영수증, 승인 이력, 모델 카탈로그 메타데이터 행의 `xhigh`/`max` 라벨은 하위 호환을
+    위해 유지하되, 런타임 자동 선택 상한은 `high`로 제한한다.
   - 캐시가 없거나 해당 모델에 쓸 수 있는 항목이 없으면 직접 적은 강도를 그대로 아래 검사에
     전달한다. 일반 추론 단계를 읽을 수 없을 때 `highest`는 실행 전에
     `OAH_EFFORT_METADATA_MISSING`으로 거절한다. 메시지는 Codex 모델 메타데이터를 갱신하거나
@@ -1339,7 +1340,7 @@ oah init [--lang en|ko] [--with-agents] [--with-hooks] [--with-unlazy] [--with-g
 
 | # | 규칙 | 절 | 단계 |
 |---|---|---|---|
-| A1 | 추론 강도는 모델 지원값에서 정하며 고정 상한이 없다. `highest`는 지원하는 가장 높은 추론 강도이며 `gpt-6.1-sol`에서는 `max`다. 실행 전에 모델을 정해야 하고 `highest`에는 쓸 수 있는 모델 메타데이터가 필요하다. 헤더는 실행 설정을 검증하고 버전별 정규화는 예상 추론 강도를 따로 기록한다. 강도가 낮아지면 실행을 실패시키고 미검증 강도는 정직하게 표시한다. 강도를 알리지 않고 낮추지 않는다. | 5.5, 11 | P2 리뷰, P3, P6, 이 저장소 실행기 |
+| A1 | **개정됨 — 현재 전 엔진의 자동 추론 강도 상한은 `high`다(5.5절).** 원래 규칙은 모델 지원값에서 고정 상한 없이 정하는 것이었으나, 현재 `highest`는 `high` 이하에서 지원하는 가장 높은 일반 추론 강도로 해석하고 `high` 이하 지원 강도가 없는 모델은 fail-closed로 거절한다. 실행 전에 모델을 정해야 하고 `highest`에는 쓸 수 있는 모델 메타데이터가 필요하다. 헤더는 실행 설정을 검증하고 버전별 정규화는 예상 추론 강도를 따로 기록한다. 강도가 낮아지면 실행을 실패시키고 미검증 강도는 정직하게 표시한다. 강도를 알리지 않고 낮추지 않는다. | 5.5, 11 | P2 리뷰, P3, P6, 이 저장소 실행기 |
 | A2 | "네트워크 금지"는 `oah impact`나 동의받아 켠 재정렬기를 끄지 않는다. 제공자에는 명시적 활성화와 키가 필요하며(A9), 브리프에서 끌 수 있다. 모든 결과는 `used` 또는 `unused(reason)`을 보고하며 `unused(not-enabled)`, `unused(no key)`도 포함한다. | 4(17행), 5.6, 5.10 | P4, P7 |
 | A3 | DB 테이블, 루틴, GRANT를 건드리는 작업이나 리뷰는 DB 백엔드 플러그인을 질의하고 질의와 그래프 신원(커밋 SHA, 다이제스트)을 반환한다. 플러그인이 없으면 없다고 밝힌다. | 5.6, 5.10 | P4, P6, P7 |
 | A4 | 빈 `## Scope`는 뚜렷이 경고한다(`OAH_SCOPE_EMPTY`). Scope의 파일 종류에 의존하는 선택은 조용히 빈 결과를 선택하지 않는다. | 5.6 | P4, P7 |
@@ -1351,7 +1352,7 @@ oah init [--lang en|ko] [--with-agents] [--with-hooks] [--with-unlazy] [--with-g
 ### 단계별 체크리스트
 
 **P2**
-- [ ] 지원하는 가장 높은 추론 강도(`max`)로 리뷰한다. 실행기의 헤더 설정 검사와 추론 정규화를 검증한다(5.5). (A1)
+- [ ] 허용된 최고 자동 추론 강도(자동 `high` 상한 아래 `high`, 원래는 `max`)로 리뷰한다. 실행기의 헤더 설정 검사와 추론 정규화를 검증한다(5.5). (A1)
 
 **P3**
 P3b는 호출 어댑터와 브리프 구성을 담당한다. P4b는 아래 호출 거절과 공유 푸터 통합을 포함해
@@ -1415,7 +1416,7 @@ P4a는 패킷, 의도, 사전 점검 핵심을 담당한다. P4b는 `start`, `st
 | C2 | 브리프 배치는 고정한다. 워커 줄, 사전 안내문, 의도 절 원문, 라운드 지시, 검증 푸터(바뀐 만큼만 검증, 5.11), 의도 푸터 순이다. 이전 기준본과 비교하는 테스트는 그 위치에서 의도 푸터를 정확히 하나 제거하며 푸터가 없거나 중복이면 실패한다. | P3, P6 |
 | C3 | 저장한 브리프나 명세를 재사용하는 배정도 정본 의도 푸터를 담은 전달용 브리프를 구성한다. 전달할 수 없으면 `OAH_FOOTER_NOT_APPENDED`로 배정을 거절한다. | P3 |
 | C4 | 푸터 시작 마커가 줄 시작에서 줄 전체를 차지할 때만 푸터가 있는 것으로 센다. 마커를 언급만 하는 브리프에도 푸터를 붙인다. tier 동기화는 관리 블록에 같은 규칙을 쓴다. | P3, P7 |
-| C5 | 현재 문서는 "max is rejected" 같은 고정 추론 강도 상한을 주장하지 않는다. P9에서 쓰는 문서와 이후 편집은 지원 강도 규칙(A1)을 따른다. | P9 |
+| C5 | **자동 `high` 추론 강도 상한 도입으로 대체했다(5.5절).** 현재 문서는 전 엔진의 자동 추론 강도가 `high`로 제한된다(`xhigh`, `max`, `ultra` 자동 선택 금지)고 명시하며, 과거 영수증과 카탈로그 메타데이터 호환성을 함께 설명한다. *원래 규칙은* 현재 문서가 "max is rejected" 같은 고정 추론 강도 상한을 주장하지 않는 것이었다. | P9 |
 | C6 | 앞으로의 스킬 선택 문구는 실제 선택(종류, 단계, 위험, 가용성)을 설명하고 선택형 스킬을 하나도 쓰지 않는다고 약속하지 않는다. | 나중에 |
 
 **후보 체크리스트 줄**은 각 단계를 계획할 때 그 단계 체크리스트에 복사한다.

@@ -39,6 +39,7 @@ from importlib import resources
 from typing import Mapping, Sequence
 
 ORDINARY = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+AUTO_EFFORT_CAP = "high"
 BEHAVIOUR_CHANGING = frozenset({"ultra"})
 HIGHEST = "highest"
 UNVERIFIED = "unverified"
@@ -95,9 +96,39 @@ def rank(label: str | None) -> int | None:
     return ORDINARY.index(label) if label in ORDINARY else None
 
 
+def effective_auto_cap(cap: str | None) -> str:
+    """Clamp an optional user cap so automatic selection never exceeds `AUTO_EFFORT_CAP` (`high`)."""
+    cap_rank = rank(cap)
+    max_rank = rank(AUTO_EFFORT_CAP)
+    assert max_rank is not None
+    if cap is not None and cap_rank is not None and cap_rank <= max_rank:
+        return cap
+    return AUTO_EFFORT_CAP
+
+
+def cap_auto_effort(requested: str) -> str:
+    """Clamp an automatic effort/floor above `high` to `high`; keep `highest` and unknown labels for fail-closed checks."""
+    level_rank = rank(requested)
+    max_rank = rank(AUTO_EFFORT_CAP)
+    assert max_rank is not None
+    if level_rank is not None and level_rank > max_rank:
+        return AUTO_EFFORT_CAP
+    return requested
+
+
+def cap_auto_label(requested: str) -> str:
+    """Clamp a static effort label (no model metadata) so automatic output never exceeds `high`."""
+    if requested in (HIGHEST, "ultra"):
+        return AUTO_EFFORT_CAP
+    return cap_auto_effort(requested)
+
+
 def highest(levels: Sequence[str] | None) -> str | None:
-    """The top ordinary level in `levels`; behaviour-changing and unknown labels are skipped."""
-    ranked = [label for label in levels or () if rank(label) is not None]
+    """The top ordinary level at or below `AUTO_EFFORT_CAP` (`high`); higher, behaviour-changing and unknown labels are skipped."""
+    max_rank = rank(AUTO_EFFORT_CAP)
+    assert max_rank is not None
+    ranked = [label for label in levels or ()
+              if (level_rank := rank(label)) is not None and level_rank <= max_rank]
     return max(ranked, key=rank) if ranked else None
 
 
