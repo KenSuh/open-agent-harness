@@ -10,7 +10,6 @@ use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
 use std::ptr::{NonNull, null_mut};
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
@@ -58,7 +57,11 @@ struct OwnerOnlyDescriptor(NonNull<c_void>);
 impl OwnerOnlyDescriptor {
     fn current_user() -> io::Result<Self> {
         let sid = crate::fsx::current_user_sid()?;
-        if !is_valid_sid(&sid) {
+        Self::for_sid(&sid)
+    }
+
+    fn for_sid(sid: &str) -> io::Result<Self> {
+        if !is_valid_sid(sid) {
             return Err(unauthenticated("Invalid current user SID string."));
         }
         // Explicit owner + Protected DACL (P blocks inherited ACEs) granting GENERIC_ALL only to the current user SID.
@@ -286,4 +289,198 @@ pub fn is_busy_error(err: &io::Error) -> bool {
 
 fn pipe_error(err: &io::Error, code: u32) -> bool {
     err.raw_os_error().and_then(|c| u32::try_from(c).ok()) == Some(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervisor::ipc::{read_reply, read_request, write_reply, write_request};
+    use crate::supervisor::protocol::{IpcRequest, IpcResponse, RequestOp, ResponsePayload};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
+        GetAclInformation, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, SE_DACL_PRESENT, SE_DACL_PROTECTED,
+    };
+
+    struct LocalMemGuard(*mut c_void);
+
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by Win32 `GetSecurityInfo` or
+                // `ConvertSecurityDescriptorToStringSecurityDescriptorW`.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+
+    fn inspect_pipe_security(handle: *mut c_void) -> (u16, u32, String) {
+        let mut dacl: *mut ACL = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: `handle` is a live named pipe server handle and outputs are writable.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS, "GetSecurityInfo failed: {status}");
+        let _sd_guard = LocalMemGuard(descriptor);
+        assert!(!descriptor.is_null());
+        assert!(!dacl.is_null(), "pipe must have an explicit non-null DACL");
+
+        let (mut control, mut revision) = (0u16, 0u32);
+        // SAFETY: `descriptor` is live and non-null.
+        let got_ctrl =
+            unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) };
+        assert_ne!(got_ctrl, 0, "GetSecurityDescriptorControl failed");
+
+        let mut acl_size = ACL_SIZE_INFORMATION::default();
+        // SAFETY: `dacl` points into `descriptor`, which stays alive for this scope.
+        let got_acl = unsafe {
+            GetAclInformation(
+                dacl,
+                (&raw mut acl_size).cast(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        };
+        assert_ne!(got_acl, 0, "GetAclInformation failed");
+
+        let mut sddl_ptr: *mut u16 = null_mut();
+        let mut sddl_len = 0u32;
+        // SAFETY: `descriptor` is live; `sddl_ptr` receives a LocalAlloc UTF-16 string.
+        let got_sddl = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut sddl_ptr,
+                &mut sddl_len,
+            )
+        };
+        assert_ne!(
+            got_sddl, 0,
+            "ConvertSecurityDescriptorToStringSecurityDescriptorW failed"
+        );
+        let _sddl_guard = LocalMemGuard(sddl_ptr.cast());
+        // SAFETY: `sddl_ptr` holds `sddl_len` valid UTF-16 code units while `_sddl_guard` is alive.
+        let slice = unsafe { std::slice::from_raw_parts(sddl_ptr, sddl_len as usize) };
+        let sddl = String::from_utf16_lossy(slice)
+            .trim_end_matches('\0')
+            .to_string();
+        (control, acl_size.AceCount, sddl)
+    }
+
+    #[tokio::test]
+    async fn windows_named_pipe_enforces_owner_only_protected_dacl_and_mutual_peer_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::new(dir.path()).unwrap();
+        let key = format!("win-dacl-test-{}", std::process::id());
+        let mut listener = IpcListener::bind(&key, &env).unwrap();
+
+        let sid = crate::fsx::current_user_sid().unwrap();
+        let (control, ace_count, sddl) = inspect_pipe_security(listener.accepting.as_raw_handle());
+        assert_ne!(
+            control & SE_DACL_PRESENT,
+            0,
+            "pipe security descriptor must have DACL present: {sddl}"
+        );
+        assert_ne!(
+            control & SE_DACL_PROTECTED,
+            0,
+            "pipe DACL must be protected (no inherited ACEs): {sddl}"
+        );
+        assert_eq!(
+            ace_count, 1,
+            "pipe DACL must grant access to exactly one owner ACE: {sddl}"
+        );
+        assert!(
+            sddl.contains("D:P("),
+            "pipe SDDL must carry protected DACL marker D:P: {sddl}"
+        );
+        assert!(
+            sddl.contains(&format!(";;;{sid})")),
+            "pipe SDDL ACE must target only current user SID {sid}: {sddl}"
+        );
+
+        let key_c = key.clone();
+        let env_c = env.clone();
+        let client_task = tokio::spawn(async move {
+            let mut client = connect(&key_c, &env_c).await.unwrap();
+            let server_peer = authenticate_server(&mut client).await.unwrap();
+            assert_eq!(server_peer.pid, std::process::id());
+            assert_eq!(server_peer.uid_or_sid, sid);
+            write_request(&mut client, &IpcRequest::new(1, RequestOp::Ping))
+                .await
+                .unwrap();
+            let reply: IpcResponse = read_reply(&mut client).await.unwrap();
+            assert_eq!(reply.request_id, 1);
+        });
+
+        let mut server = listener.accept().await.unwrap();
+        let (peer, proof) = authenticate_client_initial(&mut server).await.unwrap();
+        assert_eq!(peer.pid, std::process::id());
+        let req: IpcRequest = read_request(&mut server).await.unwrap();
+        reverify_client_after_frame(&server, &peer, proof)
+            .await
+            .unwrap();
+        assert_eq!(req.request_id, 1);
+        write_reply(
+            &mut server,
+            &IpcResponse::ok(
+                1,
+                ResponsePayload::Acked {
+                    seq: 1,
+                    acked: true,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+        client_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_named_pipe_rejects_duplicate_first_pipe_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::new(dir.path()).unwrap();
+        let key = format!("win-first-instance-{}", std::process::id());
+
+        let _first = IpcListener::bind(&key, &env).unwrap();
+        let err = IpcListener::bind(&key, &env)
+            .err()
+            .expect("second first_pipe_instance bind on an active pipe must be rejected");
+        assert!(
+            err.kind() == io::ErrorKind::PermissionDenied || pipe_error(&err, ERROR_ACCESS_DENIED),
+            "expected access denied for duplicate first_pipe_instance, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn owner_only_descriptor_rejects_malformed_and_injected_sids() {
+        for bad in [
+            "",
+            "not-a-sid",
+            "S-1-5-21-abc",
+            "S-1-5-21-1000)(A;;GA;;;WD",
+            "S-1-5-21-1000\0",
+        ] {
+            let err = OwnerOnlyDescriptor::for_sid(bad)
+                .err()
+                .expect("invalid SID must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
 }

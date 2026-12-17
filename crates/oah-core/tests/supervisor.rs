@@ -1,6 +1,7 @@
 // Supervisor 통합 시험: 단일 인스턴스 동시 시작 수렴·stale 소켓/PID 복구·비활성화 우선순위·유휴 종료·
 // 프로세스 트리 종료·이벤트 기반 Watchdog(스톨/stderr 트랩/비정상 종료/리스 만료)·Unix 소켓 권한(0600)을 검증한다.
 
+#[cfg(unix)]
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use oah_core::Coded;
 use oah_core::error::codes;
@@ -9,16 +10,25 @@ use oah_core::supervisor::config::EffectiveSupervisorConfig;
 use oah_core::supervisor::daemon::{
     self, ServeOptions, ensure_started_async, ping_once, request_once,
 };
-use oah_core::supervisor::ipc::{self, IO_TIMEOUT, read_reply, write_request};
+use oah_core::supervisor::ipc::IO_TIMEOUT;
+#[cfg(unix)]
+use oah_core::supervisor::ipc::{self, read_reply, write_request};
+#[cfg(unix)]
 use oah_core::supervisor::protocol::{
-    AckAlertParams, CheckinParams, DaemonMetadata, EventKind, EventSeverity, EventsParams,
-    HeartbeatParams, InspectParams, IpcRequest, IpcResponse, KillParams, OutputStream, RequestOp,
-    ResponsePayload, SpawnParams, StatusParams, StopParams, StreamItem, SubscribeParams,
-    WorkerHealth, WorkerState,
+    AckAlertParams, DaemonMetadata, EventSeverity, HeartbeatParams, IpcRequest, IpcResponse,
+    StopParams, StreamItem, SubscribeParams, WorkerHealth,
 };
-use oah_core::supervisor::state::{StatePaths, write_daemon_metadata};
+use oah_core::supervisor::protocol::{
+    CheckinParams, EventKind, EventsParams, InspectParams, KillParams, OutputStream, RequestOp,
+    ResponsePayload, SpawnParams, StatusParams, WorkerState,
+};
+use oah_core::supervisor::state::StatePaths;
+#[cfg(unix)]
+use oah_core::supervisor::state::write_daemon_metadata;
 use oah_core::supervisor::{ClientOptions, StartReason};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,7 +42,17 @@ fn test_env(base: &Path) -> (Env, PathBuf) {
     let mut env = Env::new(base).unwrap();
     env.set("HOME", base);
     env.set("OAH_HOME", &home);
+    #[cfg(unix)]
     env.set("PATH", "/usr/bin:/bin");
+    #[cfg(windows)]
+    {
+        env.set("USERPROFILE", base);
+        for key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP"] {
+            if let Some(val) = std::env::var_os(key) {
+                env.set(key, val);
+            }
+        }
+    }
     (env, home)
 }
 
@@ -467,6 +487,17 @@ async fn supervisor_managed_spawn_output_capture_effort_clamp_and_tree_kill() {
     };
     assert_eq!(killed.state, WorkerState::Killed);
 
+    // Terminal state MUST already be durably persisted in state.json before Kill acknowledges.
+    let persisted: oah_core::supervisor::state::PersistedState =
+        serde_json::from_slice(&fs::read(cfg.state_dir.join("state.json")).unwrap()).unwrap();
+    let rec = persisted
+        .workers
+        .iter()
+        .find(|w| w.worker_id == spawned.worker_id)
+        .expect("killed worker must be recorded in state.json");
+    assert_eq!(rec.state, WorkerState::Killed);
+    assert_eq!(rec.health, WorkerHealth::Finished);
+
     time::sleep(Duration::from_millis(100)).await;
     // SAFETY: kill(pid, 0) probes process liveness without delivering a signal.
     assert_ne!(
@@ -794,4 +825,430 @@ async fn supervisor_external_checkin_heartbeat_and_detach_on_shutdown() {
         .find(|w| w.worker_id == checked_in.worker_id)
         .unwrap();
     assert_eq!(rec.state, WorkerState::DetachedOnShutdown);
+}
+
+#[tokio::test]
+async fn supervisor_dropped_external_shutdown_sender_does_not_spin_or_block_idle_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, info) =
+        start_in_process_daemon(&env, Some(Duration::from_millis(300))).await;
+
+    // Dropping the optional external shutdown sender closes the watch channel without sending
+    // `true`. The daemon select loop must disarm the closed branch instead of busy-spinning.
+    drop(shutdown_tx);
+
+    let pinged = ping_once(&cfg.instance_key, &env, Duration::from_secs(2))
+        .await
+        .expect("daemon must remain responsive after external shutdown sender drops");
+    assert_eq!(pinged.pid, info.pid);
+
+    time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("daemon must still idle-shutdown cleanly after external shutdown sender drops")
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_watchdog_keeps_stall_lease_and_heartbeat_active_after_pipe_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let mut sub_stream = daemon::connect_authenticated(&cfg.instance_key, &env, IO_TIMEOUT)
+        .await
+        .unwrap();
+    write_request(
+        &mut sub_stream,
+        &IpcRequest::new(
+            1,
+            RequestOp::Subscribe(SubscribeParams {
+                since_seq: Some(0),
+                worker_id: None,
+                project_id: None,
+                min_severity: None,
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+
+    // Worker closes stdout & stderr immediately (causing pipe EOF) while staying alive for 30s.
+    let lease_exp =
+        (Utc::now() + ChronoDuration::seconds(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let worker = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Spawn(SpawnParams {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec >/dev/null 2>&1; sleep 30".into()],
+            cwd: dir.path().display().to_string(),
+            env_overrides: BTreeMap::new(),
+            project_id: Some("proj-eof".into()),
+            task: "T-EOF".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: Some("lease-eof".into()),
+            lease_expires_at: Some(lease_exp),
+            scope: vec![],
+            bundle_digest: None,
+            timeout_secs: Some(60),
+            stall_warn_secs: Some(1),
+            stall_timeout_secs: Some(2),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Spawned(s) => s,
+        other => panic!("expected Spawned, got {other:?}"),
+    };
+
+    // Even though stdout/stderr hit EOF immediately, stall warn, stall timeout, and lease expiry
+    // MUST still fire while the process is running.
+    let mut saw_stall_warn = false;
+    let mut saw_stall_timeout = false;
+    let mut saw_lease_expired = false;
+    let deadline = time::Instant::now() + Duration::from_secs(8);
+    while !(saw_stall_warn && saw_stall_timeout && saw_lease_expired) {
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "missing post-EOF watchdog events: stall_warn={saw_stall_warn} stall_timeout={saw_stall_timeout} lease_expired={saw_lease_expired}"
+        );
+        let resp: IpcResponse = time::timeout(remaining, read_reply(&mut sub_stream))
+            .await
+            .expect("subscribe read timeout")
+            .unwrap();
+        if let ResponsePayload::StreamItem(StreamItem::Event(ev)) = resp.payload
+            && ev.worker_id.as_deref() == Some(worker.worker_id.as_str())
+        {
+            match ev.kind {
+                EventKind::WorkerStalledWarn => saw_stall_warn = true,
+                EventKind::WorkerStalled => saw_stall_timeout = true,
+                EventKind::LeaseExpired => saw_lease_expired = true,
+                _ => {}
+            }
+        }
+    }
+
+    // Heartbeat after pipe EOF MUST still be honored, update note/lease, and restore Healthy.
+    let renewed_exp =
+        (Utc::now() + ChronoDuration::seconds(60)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let hb_resp = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Heartbeat(HeartbeatParams {
+            worker_id: worker.worker_id.clone(),
+            note: Some("alive-after-pipe-eof".into()),
+            lease_expires_at: Some(renewed_exp.clone()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(hb_resp, ResponsePayload::HeartbeatAck { .. }));
+
+    let detail = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Inspect(InspectParams {
+            worker_id: worker.worker_id.clone(),
+            tail_lines: Some(10),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Inspect(d) => d,
+        other => panic!("expected Inspect, got {other:?}"),
+    };
+    assert_eq!(detail.summary.health, WorkerHealth::Healthy);
+    assert_eq!(detail.last_note.as_deref(), Some("alive-after-pipe-eof"));
+    assert_eq!(
+        detail.summary.lease_expires_at.as_deref(),
+        Some(renewed_exp.as_str())
+    );
+
+    let killed = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: worker.worker_id.clone(),
+            force: true,
+            reason: Some("test cleanup".into()),
+            project_id: Some("proj-eof".into()),
+        }),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Killed(s) => s,
+        other => panic!("expected Killed, got {other:?}"),
+    };
+    assert_eq!(killed.state, WorkerState::Killed);
+
+    drop(sub_stream);
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_graceful_kill_escalates_when_leader_exits_with_live_descendant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let pid_file = dir.path().join("stubborn_child.pid");
+    // Leader exits immediately upon SIGTERM, while its child ignores SIGTERM and sleeps.
+    let script = format!(
+        "trap 'exit 0' TERM; (trap '' TERM; sleep 30) & echo $! > \"{}\"; echo ready; wait",
+        pid_file.display()
+    );
+    let spawned = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Spawn(SpawnParams {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: dir.path().display().to_string(),
+            env_overrides: BTreeMap::new(),
+            project_id: Some("proj-grace".into()),
+            task: "T-GRACE".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec![],
+            bundle_digest: None,
+            timeout_secs: Some(60),
+            stall_warn_secs: Some(30),
+            stall_timeout_secs: Some(45),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Spawned(s) => s,
+        other => panic!("expected Spawned, got {other:?}"),
+    };
+
+    let deadline = time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if pid_file.exists() {
+            let detail = match request_once(
+                &cfg.instance_key,
+                &env,
+                RequestOp::Inspect(InspectParams {
+                    worker_id: spawned.worker_id.clone(),
+                    tail_lines: Some(10),
+                }),
+                IO_TIMEOUT,
+            )
+            .await
+            .unwrap()
+            {
+                ResponsePayload::Inspect(d) => d,
+                other => panic!("expected Inspect, got {other:?}"),
+            };
+            if detail.summary.tail.iter().any(|l| l.text.contains("ready")) {
+                break;
+            }
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "timed out waiting for ready marker"
+        );
+        time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let child_pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    // Graceful kill (force = false) must NOT stop when the leader exits; it must escalate to
+    // SIGKILL on the full PGID and durably persist Killed in state.json before replying.
+    let killed = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: spawned.worker_id.clone(),
+            force: false,
+            reason: Some("graceful escalation regression".into()),
+            project_id: Some("proj-grace".into()),
+        }),
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Killed(s) => s,
+        other => panic!("expected Killed, got {other:?}"),
+    };
+    assert_eq!(killed.state, WorkerState::Killed);
+
+    // SAFETY: kill(pid, 0) only probes process liveness.
+    assert_ne!(
+        unsafe { libc::kill(child_pid, 0) },
+        0,
+        "stubborn descendant {child_pid} must be terminated after graceful kill escalation"
+    );
+
+    let persisted: oah_core::supervisor::state::PersistedState =
+        serde_json::from_slice(&fs::read(cfg.state_dir.join("state.json")).unwrap()).unwrap();
+    let rec = persisted
+        .workers
+        .iter()
+        .find(|w| w.worker_id == spawned.worker_id)
+        .unwrap();
+    assert_eq!(rec.state, WorkerState::Killed);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn supervisor_windows_managed_spawn_output_capture_effort_clamp_and_job_tree_kill() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let late = dir.path().join("late.cmd");
+    fs::write(
+        &late,
+        "@echo off\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 4 127.0.0.1 >NUL\r\necho late>\"%~dp0mark.txt\"\r\n",
+    )
+    .unwrap();
+    let helper = dir.path().join("helper.cmd");
+    fs::write(
+        &helper,
+        "@echo off\r\necho stdout-marker\r\necho stderr-marker 1>&2\r\nstart \"\" /B \"%SystemRoot%\\System32\\cmd.exe\" /D /C \"%~dp0late.cmd\"\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 30 127.0.0.1 >NUL\r\n",
+    )
+    .unwrap();
+
+    let system_root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
+    let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
+
+    let spawned = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Spawn(SpawnParams {
+            program: cmd_exe.display().to_string(),
+            args: vec!["/D".into(), "/C".into(), helper.display().to_string()],
+            cwd: dir.path().display().to_string(),
+            env_overrides: BTreeMap::new(),
+            project_id: Some("proj-win".into()),
+            task: "T-WIN-TREE".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("max".into()),
+            worktree: None,
+            lease_id: Some("lease-win".into()),
+            lease_expires_at: None,
+            scope: vec!["src/**".into()],
+            bundle_digest: None,
+            timeout_secs: Some(60),
+            stall_warn_secs: Some(30),
+            stall_timeout_secs: Some(45),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Spawned(s) => s,
+        other => panic!("expected Spawned, got {other:?}"),
+    };
+    assert_eq!(spawned.effort, "high");
+    assert_eq!(spawned.effort_clamped_from.as_deref(), Some("max"));
+
+    let deadline = time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let detail = match request_once(
+            &cfg.instance_key,
+            &env,
+            RequestOp::Inspect(InspectParams {
+                worker_id: spawned.worker_id.clone(),
+                tail_lines: Some(20),
+            }),
+            IO_TIMEOUT,
+        )
+        .await
+        .unwrap()
+        {
+            ResponsePayload::Inspect(d) => d,
+            other => panic!("expected Inspect, got {other:?}"),
+        };
+        let has_out = detail
+            .summary
+            .tail
+            .iter()
+            .any(|l| l.stream == OutputStream::Stdout && l.text.contains("stdout-marker"));
+        let has_err = detail
+            .summary
+            .tail
+            .iter()
+            .any(|l| l.stream == OutputStream::Stderr && l.text.contains("stderr-marker"));
+        if has_out && has_err {
+            break;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "timed out waiting for captured Windows stdout/stderr"
+        );
+        time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let killed = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: spawned.worker_id.clone(),
+            force: false,
+            reason: Some("windows job tree kill".into()),
+            project_id: Some("proj-win".into()),
+        }),
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Killed(s) => s,
+        other => panic!("expected Killed, got {other:?}"),
+    };
+    assert_eq!(killed.state, WorkerState::Killed);
+
+    let persisted: oah_core::supervisor::state::PersistedState =
+        serde_json::from_slice(&fs::read(cfg.state_dir.join("state.json")).unwrap()).unwrap();
+    let rec = persisted
+        .workers
+        .iter()
+        .find(|w| w.worker_id == spawned.worker_id)
+        .unwrap();
+    assert_eq!(rec.state, WorkerState::Killed);
+
+    time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !dir.path().join("mark.txt").exists(),
+        "Windows Job Object descendant must not outlive Kill"
+    );
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
 }

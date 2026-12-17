@@ -49,6 +49,7 @@ const START_LOCK_WAIT: Duration = Duration::from_secs(8);
 const UPGRADE_DRAIN_WAIT: Duration = Duration::from_secs(3);
 const EVENT_BROADCAST_CAPACITY: usize = 1024;
 const MAX_WAIT_EVENTS_SECS: u64 = 120;
+const KILL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sanitized allowlist of environment variables inherited by the detached Supervisor daemon (§3.3, §10.3 #4).
 const DAEMON_ENV_ALLOWLIST: &[&str] = &[
@@ -495,6 +496,7 @@ struct DaemonRuntime {
     workers: Arc<Mutex<HashMap<String, mpsc::Sender<WatchdogCommand>>>>,
     worker_seq: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
+    kill_timeout: Duration,
 }
 
 impl DaemonRuntime {
@@ -658,6 +660,7 @@ pub async fn serve(
         workers: Arc::new(Mutex::new(HashMap::new())),
         worker_seq: AtomicU64::new(0),
         shutdown_tx,
+        kill_timeout: KILL_REPLY_TIMEOUT,
     });
 
     runtime.watchdog_ctx().emit(
@@ -684,6 +687,7 @@ pub async fn serve(
     }
 
     let mut external_shutdown = options.shutdown_rx;
+    let mut internal_shutdown_open = true;
     let conn_semaphore = Arc::new(Semaphore::new(MAX_IPC_CONNECTIONS));
 
     // Idle auto-shutdown sleep (armed only when idle_shutdown > 0 and runtime.is_idle()).
@@ -695,53 +699,74 @@ pub async fn serve(
     });
     tokio::pin!(idle_sleep);
 
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok(stream) => stream,
-                    Err(_) => continue,
-                };
-                if idle_enabled {
+    let already_shutdown =
+        *shutdown_rx.borrow() || external_shutdown.as_ref().is_some_and(|rx| *rx.borrow());
+
+    if !already_shutdown {
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let stream = match accepted {
+                        Ok(stream) => stream,
+                        Err(_) => continue,
+                    };
+                    if idle_enabled {
+                        idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+                    }
+                    if let Ok(permit) = conn_semaphore.clone().try_acquire_owned() {
+                        let rt = Arc::clone(&runtime);
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            handle_connection(stream, rt).await;
+                        });
+                    }
+                }
+                _ = runtime.activity_notify.notified() => {
+                    if idle_enabled {
+                        idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+                    }
+                }
+                _ = &mut idle_sleep, if idle_enabled => {
+                    if runtime.is_idle() {
+                        break;
+                    }
+                    // Still active; re-arm timer until next quiet period.
                     idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
                 }
-                if let Ok(permit) = conn_semaphore.clone().try_acquire_owned() {
-                    let rt = Arc::clone(&runtime);
-                    tokio::spawn(async move {
-                        let _permit = permit;
-                        handle_connection(stream, rt).await;
-                    });
+                changed = shutdown_rx.changed(), if internal_shutdown_open => {
+                    match changed {
+                        Ok(()) => {
+                            if *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            internal_shutdown_open = false;
+                        }
+                    }
                 }
-            }
-            _ = runtime.activity_notify.notified() => {
-                if idle_enabled {
-                    idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+                changed = async {
+                    match external_shutdown.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if external_shutdown.is_some() => {
+                    match changed {
+                        Ok(()) => {
+                            if external_shutdown.as_ref().is_some_and(|rx| *rx.borrow()) {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            // Sender dropped without triggering shutdown; disarm this branch so
+                            // `tokio::select!` cannot busy-spin on a closed channel.
+                            external_shutdown = None;
+                        }
+                    }
                 }
-            }
-            _ = &mut idle_sleep, if idle_enabled => {
-                if runtime.is_idle() {
+                _ = wait_for_termination_signal() => {
                     break;
                 }
-                // Still active; re-arm timer until next quiet period.
-                idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
-            }
-            changed = shutdown_rx.changed() => {
-                if changed.is_ok() && *shutdown_rx.borrow() {
-                    break;
-                }
-            }
-            changed = async {
-                match external_shutdown.as_mut() {
-                    Some(rx) => rx.changed().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if changed.is_ok() && external_shutdown.as_ref().is_some_and(|rx| *rx.borrow()) {
-                    break;
-                }
-            }
-            _ = wait_for_termination_signal() => {
-                break;
             }
         }
     }
@@ -834,8 +859,13 @@ async fn drain_workers_on_shutdown(runtime: &Arc<DaemonRuntime>) {
             }
         }
     }
+    let deadline = time::Instant::now() + runtime.kill_timeout;
     for rx in waiters {
-        let _ = time::timeout(Duration::from_secs(10), rx).await;
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let _ = time::timeout(remaining, rx).await;
     }
 }
 
@@ -915,6 +945,17 @@ async fn handle_subscribe(
         }
     }
 
+    if *shutdown_rx.borrow() {
+        let frame = IpcResponse::ok(
+            request_id,
+            ResponsePayload::StreamItem(StreamItem::End {
+                reason: String::from("daemon draining"),
+            }),
+        );
+        let _ = time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await;
+        return;
+    }
+
     let mut keepalive = time::interval(STREAM_KEEPALIVE_INTERVAL);
     keepalive.tick().await; // consume immediate first tick
 
@@ -952,7 +993,7 @@ async fn handle_subscribe(
                 }
             }
             changed = shutdown_rx.changed() => {
-                if changed.is_ok() && *shutdown_rx.borrow() {
+                if changed.is_err() || *shutdown_rx.borrow() {
                     let frame = IpcResponse::ok(
                         request_id,
                         ResponsePayload::StreamItem(StreamItem::End {
@@ -1328,20 +1369,50 @@ async fn handle_heartbeat(
             crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
         );
     };
-    let _ = tx
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if tx
         .send(WatchdogCommand::Heartbeat {
             note: params.note.as_deref().map(redact_secrets),
             lease_expires_at: params.lease_expires_at,
+            reply: reply_tx,
         })
-        .await;
-    let now = now_rfc3339();
-    IpcResponse::ok(
-        request_id,
-        ResponsePayload::HeartbeatAck {
-            worker_id: params.worker_id,
-            last_activity_at: now,
-        },
-    )
+        .await
+        .is_err()
+    {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("no active worker with id {}", params.worker_id),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        );
+    }
+    match time::timeout(IO_TIMEOUT, reply_rx).await {
+        Ok(Ok(last_activity_at)) => IpcResponse::ok(
+            request_id,
+            ResponsePayload::HeartbeatAck {
+                worker_id: params.worker_id,
+                last_activity_at,
+            },
+        ),
+        Ok(Err(_)) => IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!(
+                "worker {} exited before applying heartbeat",
+                params.worker_id
+            ),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        ),
+        Err(_) => IpcResponse::err(
+            request_id,
+            codes::SUP_IO,
+            format!(
+                "timed out waiting for worker {} heartbeat acknowledgement",
+                params.worker_id
+            ),
+            crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+        ),
+    }
 }
 
 async fn handle_events(
@@ -1406,6 +1477,17 @@ async fn handle_events(
         );
     }
 
+    if *shutdown_rx.borrow() {
+        return IpcResponse::ok(
+            request_id,
+            ResponsePayload::Events(EventsBatch {
+                next_seq: since_seq,
+                timed_out: true,
+                events: Vec::new(),
+            }),
+        );
+    }
+
     let sleep = time::sleep(Duration::from_secs(wait_secs));
     tokio::pin!(sleep);
     loop {
@@ -1451,7 +1533,7 @@ async fn handle_events(
                 );
             }
             changed = shutdown_rx.changed() => {
-                if changed.is_ok() && *shutdown_rx.borrow() {
+                if changed.is_err() || *shutdown_rx.borrow() {
                     return IpcResponse::ok(
                         request_id,
                         ResponsePayload::Events(EventsBatch {
@@ -1535,18 +1617,66 @@ async fn handle_kill(
                 reply: reply_tx,
             })
             .await
-            .is_ok()
+            .is_err()
         {
-            let _ = time::timeout(Duration::from_secs(10), reply_rx).await;
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_IO,
+                format!(
+                    "failed to deliver kill command to worker {}: watchdog channel closed",
+                    params.worker_id
+                ),
+                crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+            );
         }
+        return match time::timeout(runtime.kill_timeout, reply_rx).await {
+            Ok(Ok(Ok(summary))) => IpcResponse::ok(request_id, ResponsePayload::Killed(summary)),
+            Ok(Ok(Err(err))) => IpcResponse::err(
+                request_id,
+                err.code(),
+                err.message(),
+                crate::error::hint_for(err.code()).map(ToOwned::to_owned),
+            ),
+            Ok(Err(_)) => IpcResponse::err(
+                request_id,
+                codes::SUP_IO,
+                format!(
+                    "worker {} watchdog closed before recording terminal state",
+                    params.worker_id
+                ),
+                crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+            ),
+            Err(_) => IpcResponse::err(
+                request_id,
+                codes::SUP_IO,
+                format!(
+                    "timed out waiting for worker {} termination and durable state persistence",
+                    params.worker_id
+                ),
+                crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+            ),
+        };
     }
 
     let summary = {
         let guard = runtime.state.lock().expect("state lock");
-        guard.worker(&params.worker_id).map(|w| w.summary(0))
+        guard
+            .worker(&params.worker_id)
+            .map(|w| (w.state, w.summary(0)))
     };
     match summary {
-        Some(summary) => IpcResponse::ok(request_id, ResponsePayload::Killed(summary)),
+        Some((state, summary)) if state.is_terminal() => {
+            IpcResponse::ok(request_id, ResponsePayload::Killed(summary))
+        }
+        Some(_) => IpcResponse::err(
+            request_id,
+            codes::SUP_IO,
+            format!(
+                "worker {} is still marked active but has no active watchdog channel",
+                params.worker_id
+            ),
+            crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
+        ),
         None => IpcResponse::err(
             request_id,
             codes::SUP_WORKER_NOT_FOUND,
@@ -1643,5 +1773,194 @@ fn clamp_effort(requested: &str, project_cap: &str) -> String {
         (Some(r), Some(c)) if r > c => max_cap.to_string(),
         (Some(_), _) => capped_global.to_string(),
         (None, _) => max_cap.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervisor::protocol::HeartbeatParams;
+
+    fn test_runtime(dir: &Path, kill_timeout: Duration) -> Arc<DaemonRuntime> {
+        let home = dir.join("oah-home");
+        fs::create_dir_all(&home).unwrap();
+        let mut env = Env::new(dir).unwrap();
+        env.set("HOME", dir);
+        env.set("OAH_HOME", &home);
+        let cfg = EffectiveSupervisorConfig::resolve(&env, Some(dir), false, true).unwrap();
+        let paths = StatePaths::new(cfg.state_dir.clone());
+        let store = StateStore::load(paths).unwrap();
+        let (events_tx, _) = broadcast::channel(32);
+        let (shutdown_tx, _) = watch::channel(false);
+        Arc::new(DaemonRuntime {
+            env,
+            cfg,
+            started_at: now_rfc3339(),
+            started_instant: Instant::now(),
+            pid: std::process::id(),
+            pid_started_at: 0,
+            binary_sha256: String::from("test"),
+            generation: 1,
+            endpoint: String::from("test-endpoint"),
+            idle_shutdown: Duration::ZERO,
+            state: Arc::new(Mutex::new(store)),
+            events_tx,
+            activity_notify: Arc::new(Notify::new()),
+            subscribers: Arc::new(AtomicUsize::new(0)),
+            workers: Arc::new(Mutex::new(HashMap::new())),
+            worker_seq: AtomicU64::new(0),
+            shutdown_tx,
+            kill_timeout,
+        })
+    }
+
+    fn insert_active_worker(runtime: &Arc<DaemonRuntime>, worker_id: &str) {
+        let now = now_rfc3339();
+        let record = WorkerRecord {
+            worker_id: worker_id.to_string(),
+            origin: WorkerOrigin::Managed,
+            multiplexer: String::from("oah"),
+            external_id: None,
+            project_id: Some(String::from("proj-test")),
+            task: String::from("T-KILL"),
+            engine: String::from("codex"),
+            role: String::from("implementation"),
+            state: WorkerState::Running,
+            health: WorkerHealth::Healthy,
+            pid: Some(std::process::id()),
+            pid_started_at: None,
+            cwd: runtime.env.cwd().display().to_string(),
+            worktree: None,
+            scope: vec![],
+            lease_id: None,
+            lease_expires_at: None,
+            bundle_digest: None,
+            effort: String::from("high"),
+            effort_clamped_from: None,
+            started_at: now.clone(),
+            last_activity_at: now,
+            finished_at: None,
+            exit_code: None,
+            last_note: None,
+            alerts_count: 0,
+            tail: Default::default(),
+        };
+        let mut guard = runtime.state.lock().expect("state lock");
+        guard.insert_worker(record);
+        guard.flush().unwrap();
+    }
+
+    #[tokio::test]
+    async fn handle_kill_returns_error_on_timeout_channel_drop_and_closed_watchdog() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = test_runtime(dir.path(), Duration::from_millis(60));
+
+        // 1. Timeout waiting for watchdog reply must return Error (never Killed).
+        insert_active_worker(&runtime, "wrk_timeout");
+        let (tx_timeout, mut rx_timeout) = mpsc::channel(4);
+        runtime
+            .workers
+            .lock()
+            .unwrap()
+            .insert("wrk_timeout".into(), tx_timeout);
+        let stall_task = tokio::spawn(async move {
+            let _cmd = rx_timeout.recv().await;
+            time::sleep(Duration::from_millis(250)).await;
+        });
+        let resp = handle_kill(
+            1,
+            KillParams {
+                worker_id: "wrk_timeout".into(),
+                force: true,
+                reason: None,
+                project_id: Some("proj-test".into()),
+            },
+            &runtime,
+        )
+        .await;
+        match resp.payload {
+            ResponsePayload::Error(err) => {
+                assert_eq!(err.code, codes::SUP_IO);
+                assert!(err.message.contains("timed out"));
+            }
+            other => panic!("expected Error on kill timeout, got {other:?}"),
+        }
+        stall_task.abort();
+
+        // 2. Reply channel dropped without persisting terminal state must return Error.
+        insert_active_worker(&runtime, "wrk_drop");
+        let (tx_drop, mut rx_drop) = mpsc::channel(4);
+        runtime
+            .workers
+            .lock()
+            .unwrap()
+            .insert("wrk_drop".into(), tx_drop);
+        let drop_task = tokio::spawn(async move {
+            let _cmd = rx_drop.recv().await;
+            // Drop command (and its oneshot reply sender) without replying.
+        });
+        let resp = handle_kill(
+            2,
+            KillParams {
+                worker_id: "wrk_drop".into(),
+                force: true,
+                reason: None,
+                project_id: Some("proj-test".into()),
+            },
+            &runtime,
+        )
+        .await;
+        drop_task.await.unwrap();
+        match resp.payload {
+            ResponsePayload::Error(err) => {
+                assert_eq!(err.code, codes::SUP_IO);
+                assert!(err.message.contains("closed before recording"));
+            }
+            other => panic!("expected Error on reply drop, got {other:?}"),
+        }
+
+        // 3. Closed command receiver (send failure) must return Error.
+        insert_active_worker(&runtime, "wrk_closed");
+        let (tx_closed, rx_closed) = mpsc::channel(4);
+        drop(rx_closed);
+        runtime
+            .workers
+            .lock()
+            .unwrap()
+            .insert("wrk_closed".into(), tx_closed);
+        let resp = handle_kill(
+            3,
+            KillParams {
+                worker_id: "wrk_closed".into(),
+                force: true,
+                reason: None,
+                project_id: Some("proj-test".into()),
+            },
+            &runtime,
+        )
+        .await;
+        match resp.payload {
+            ResponsePayload::Error(err) => {
+                assert_eq!(err.code, codes::SUP_IO);
+                assert!(err.message.contains("channel closed"));
+            }
+            other => panic!("expected Error on closed command channel, got {other:?}"),
+        }
+
+        // 4. Closed heartbeat channel must return SUP_WORKER_NOT_FOUND instead of fake ack.
+        let hb_resp = handle_heartbeat(
+            4,
+            HeartbeatParams {
+                worker_id: "wrk_closed".into(),
+                note: Some("still here".into()),
+                lease_expires_at: None,
+            },
+            &runtime,
+        )
+        .await;
+        match hb_resp.payload {
+            ResponsePayload::Error(err) => assert_eq!(err.code, codes::SUP_WORKER_NOT_FOUND),
+            other => panic!("expected SUP_WORKER_NOT_FOUND on closed heartbeat, got {other:?}"),
+        }
     }
 }

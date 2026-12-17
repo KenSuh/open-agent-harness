@@ -22,6 +22,13 @@ pub const MAX_CAPTURED_LINE_BYTES: usize = 16 * 1024;
 pub const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(5);
 /// Brief drain grace for pipe readers after the leader process exits.
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
+/// Poll interval while waiting for remaining process-tree members to exit during shutdown.
+const TREE_EXIT_POLL: Duration = Duration::from_millis(20);
+/// Bounded settle window after forced termination (`SIGKILL` / `TerminateJobObject`).
+const FORCE_SETTLE_WINDOW: Duration = Duration::from_millis(500);
+/// Brief grace given to leftover descendants after a leader exits naturally before escalating.
+#[cfg(unix)]
+const NATURAL_EXIT_CLEANUP_GRACE: Duration = Duration::from_millis(250);
 
 /// Validated non-shell spawn specification for a managed worker process.
 #[derive(Debug, Clone)]
@@ -94,6 +101,8 @@ pub struct ManagedProcess {
     child: Child,
     pid: u32,
     reaped: bool,
+    tree_terminated: bool,
+    last_status: Option<ExitStatus>,
     #[cfg(unix)]
     pgid: rustix::process::Pid,
     #[cfg(windows)]
@@ -175,6 +184,8 @@ impl ManagedProcess {
             child,
             pid,
             reaped: false,
+            tree_terminated: false,
+            last_status: None,
             #[cfg(unix)]
             pgid,
             #[cfg(windows)]
@@ -187,64 +198,199 @@ impl ManagedProcess {
         self.pid
     }
 
-    /// Awaits natural exit of the leader process (zero polling; event-driven OS wait).
-    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+    /// Awaits natural exit of the leader process (zero polling; cancellation-safe for `select!`).
+    /// Callers using this inside `tokio::select!` must call [`Self::cleanup_after_leader_exit`]
+    /// once it returns so any lingering descendants are terminated and pipes are drained.
+    pub async fn wait_leader(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.last_status {
+            return Ok(status);
+        }
         let status = self.child.wait().await?;
         self.reaped = true;
-        #[cfg(windows)]
-        {
-            // Ensure any grandchildren inside the Job Object end with the leader.
-            let _ = self.job.terminate();
+        self.last_status = Some(status);
+        Ok(status)
+    }
+
+    /// Ensures any descendants still alive after the leader exited are terminated cleanly and
+    /// drains pipe readers.
+    pub async fn cleanup_after_leader_exit(&mut self) {
+        if !self.tree_terminated {
+            #[cfg(unix)]
+            {
+                if process_group_has_members(self.pgid) {
+                    let _ = rustix::process::kill_process_group(
+                        self.pgid,
+                        rustix::process::Signal::TERM,
+                    );
+                    wait_unix_group_exit(
+                        self.pgid,
+                        time::Instant::now() + NATURAL_EXIT_CLEANUP_GRACE,
+                    )
+                    .await;
+                    if process_group_has_members(self.pgid) {
+                        let _ = rustix::process::kill_process_group(
+                            self.pgid,
+                            rustix::process::Signal::KILL,
+                        );
+                        wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                            .await;
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                if self.job.has_active_processes().unwrap_or(true) {
+                    let _ = self.job.terminate();
+                    wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                        .await;
+                }
+            }
+            self.tree_terminated = true;
         }
         self.drain_or_abort_readers().await;
+    }
+
+    /// Awaits natural exit of the leader process and cleans up any remaining process-tree members.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.wait_leader().await?;
+        self.cleanup_after_leader_exit().await;
         Ok(status)
     }
 
     /// Gracefully terminates the entire process tree:
-    /// - Unix: sends `SIGTERM` to the PGID, awaits `grace`, then escalates to `SIGKILL` on the PGID.
-    /// - Windows: terminates the Job Object and reaps the child.
+    /// - Unix: sends `SIGTERM` to the PGID, awaits `grace` for BOTH the leader AND all process
+    ///   group members to exit, then escalates to `SIGKILL` on the full PGID if any member remains.
+    /// - Windows: checks Job Object active processes, terminates the Job Object, and confirms
+    ///   all members have exited.
     pub async fn terminate_graceful(&mut self, grace: Duration) -> io::Result<ExitStatus> {
-        if self.reaped {
-            return self.child.wait().await;
-        }
         #[cfg(unix)]
         {
-            let _ = rustix::process::kill_process_group(self.pgid, rustix::process::Signal::TERM);
-            match time::timeout(grace, self.child.wait()).await {
-                Ok(result) => {
-                    // Also clean up any remaining processes in the group if not yet reaped;
-                    // `wait()` already reaped the leader so mark reaped before draining readers.
-                    self.reaped = true;
-                    self.drain_or_abort_readers().await;
-                    result
-                }
-                Err(_) => self.terminate_force().await,
+            let deadline = time::Instant::now() + grace;
+            if !self.tree_terminated && (!self.reaped || process_group_has_members(self.pgid)) {
+                let _ =
+                    rustix::process::kill_process_group(self.pgid, rustix::process::Signal::TERM);
             }
+            let status = if let Some(status) = self.last_status {
+                status
+            } else {
+                match time::timeout_at(deadline, self.child.wait()).await {
+                    Ok(Ok(status)) => {
+                        self.reaped = true;
+                        self.last_status = Some(status);
+                        status
+                    }
+                    Ok(Err(err)) => {
+                        let _ = rustix::process::kill_process_group(
+                            self.pgid,
+                            rustix::process::Signal::KILL,
+                        );
+                        self.drain_or_abort_readers().await;
+                        return Err(err);
+                    }
+                    Err(_) => return self.terminate_force().await,
+                }
+            };
+
+            if !self.tree_terminated {
+                wait_unix_group_exit(self.pgid, deadline).await;
+                if process_group_has_members(self.pgid) {
+                    let _ = rustix::process::kill_process_group(
+                        self.pgid,
+                        rustix::process::Signal::KILL,
+                    );
+                    wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                        .await;
+                    if process_group_has_members(self.pgid) {
+                        let _ = rustix::process::kill_process_group(
+                            self.pgid,
+                            rustix::process::Signal::KILL,
+                        );
+                        wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                            .await;
+                    }
+                }
+                self.tree_terminated = true;
+            }
+            self.drain_or_abort_readers().await;
+            Ok(status)
         }
 
         #[cfg(windows)]
         {
-            let _ = grace;
+            let deadline = time::Instant::now() + grace;
+            if let Some(status) = self.last_status {
+                if !self.tree_terminated && self.job.has_active_processes().unwrap_or(true) {
+                    wait_windows_job_exit(&self.job, deadline).await;
+                    if self.job.has_active_processes().unwrap_or(true) {
+                        let _ = self.job.terminate();
+                        wait_windows_job_exit(
+                            &self.job,
+                            time::Instant::now() + FORCE_SETTLE_WINDOW,
+                        )
+                        .await;
+                    }
+                }
+                self.tree_terminated = true;
+                self.drain_or_abort_readers().await;
+                return Ok(status);
+            }
+            let _ = deadline;
             self.terminate_force().await
         }
     }
 
     /// Immediately force-kills the entire process tree and reaps the leader.
     pub async fn terminate_force(&mut self) -> io::Result<ExitStatus> {
-        if !self.reaped {
+        if !self.tree_terminated {
             #[cfg(unix)]
             {
-                let _ =
-                    rustix::process::kill_process_group(self.pgid, rustix::process::Signal::KILL);
+                if !self.reaped || process_group_has_members(self.pgid) {
+                    let _ = rustix::process::kill_process_group(
+                        self.pgid,
+                        rustix::process::Signal::KILL,
+                    );
+                }
             }
             #[cfg(windows)]
             {
                 let _ = self.job.terminate();
-                let _ = self.child.start_kill();
+                if !self.reaped {
+                    let _ = self.child.start_kill();
+                }
             }
         }
-        let status = self.child.wait().await?;
-        self.reaped = true;
+        let status = if let Some(status) = self.last_status {
+            status
+        } else {
+            let status = self.child.wait().await?;
+            self.reaped = true;
+            self.last_status = Some(status);
+            status
+        };
+        if !self.tree_terminated {
+            #[cfg(unix)]
+            {
+                wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW).await;
+                if process_group_has_members(self.pgid) {
+                    let _ = rustix::process::kill_process_group(
+                        self.pgid,
+                        rustix::process::Signal::KILL,
+                    );
+                    wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                        .await;
+                }
+            }
+            #[cfg(windows)]
+            {
+                wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW).await;
+                if self.job.has_active_processes().unwrap_or(false) {
+                    let _ = self.job.terminate();
+                    wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                        .await;
+                }
+            }
+            self.tree_terminated = true;
+        }
         self.drain_or_abort_readers().await;
         Ok(status)
     }
@@ -260,18 +406,54 @@ impl ManagedProcess {
     }
 }
 
+#[cfg(unix)]
+fn process_group_has_members(pgid: rustix::process::Pid) -> bool {
+    matches!(
+        rustix::process::test_kill_process_group(pgid),
+        Ok(()) | Err(rustix::io::Errno::PERM)
+    )
+}
+
+#[cfg(unix)]
+async fn wait_unix_group_exit(pgid: rustix::process::Pid, deadline: time::Instant) {
+    while process_group_has_members(pgid) {
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        time::sleep(TREE_EXIT_POLL.min(remaining)).await;
+    }
+}
+
+#[cfg(windows)]
+async fn wait_windows_job_exit(job: &windows_job::JobHandle, deadline: time::Instant) {
+    while job.has_active_processes().unwrap_or(false) {
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        time::sleep(TREE_EXIT_POLL.min(remaining)).await;
+    }
+}
+
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
-        if !self.reaped {
+        if !self.tree_terminated {
             #[cfg(unix)]
             {
-                let _ =
-                    rustix::process::kill_process_group(self.pgid, rustix::process::Signal::KILL);
+                if !self.reaped || process_group_has_members(self.pgid) {
+                    let _ = rustix::process::kill_process_group(
+                        self.pgid,
+                        rustix::process::Signal::KILL,
+                    );
+                }
             }
             #[cfg(windows)]
             {
                 let _ = self.job.terminate();
-                let _ = self.child.start_kill();
+                if !self.reaped {
+                    let _ = self.child.start_kill();
+                }
             }
         }
         for handle in self.readers.drain(..) {
@@ -383,18 +565,18 @@ pub fn validate_executable(path: &Path) -> Result<(), SupervisorError> {
 
 #[cfg(windows)]
 mod windows_job {
-    use std::ffi::c_void;
     use std::io;
     use std::mem::size_of;
-    use std::ptr::null;
+    use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -428,16 +610,31 @@ mod windows_job {
             Ok(job)
         }
 
-        pub(super) fn assign_and_resume(
-            &self,
-            proc_handle: *mut c_void,
-            pid: u32,
-        ) -> io::Result<()> {
+        pub(super) fn assign_and_resume(&self, proc_handle: HANDLE, pid: u32) -> io::Result<()> {
             // SAFETY: Both handles are live; child was spawned with CREATE_SUSPENDED.
-            if unsafe { AssignProcessToJobObject(self.0, proc_handle as HANDLE) } == 0 {
+            if unsafe { AssignProcessToJobObject(self.0, proc_handle) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             resume_process_threads(pid)
+        }
+
+        pub(super) fn has_active_processes(&self) -> io::Result<bool> {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: `self.0` is a live job object handle and `info` matches `JobObjectBasicAccountingInformation`.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicAccountingInformation,
+                    (&raw mut info).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    null_mut(),
+                )
+            };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(info.ActiveProcesses > 0)
+            }
         }
 
         pub(super) fn terminate(&self) -> io::Result<()> {
@@ -577,6 +774,98 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn graceful_shutdown_escalates_when_leader_exits_immediately_leaving_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("detached_sleeper.pid");
+        let (tx, mut rx) = mpsc::channel(32);
+        // Leader spawns a descendant that ignores SIGTERM and exits immediately.
+        let script = format!(
+            "(trap '' TERM; sleep 30) & echo $! > \"{}\"; echo ready; exit 0",
+            pid_file.display()
+        );
+        let spec = ProcessSpawnSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script],
+            cwd: dir.path().to_path_buf(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let line = time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.text, "ready");
+        let gc_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // Give the leader a moment to exit completely before graceful shutdown starts.
+        time::sleep(Duration::from_millis(80)).await;
+        // SAFETY: kill(pid, 0) only probes process existence.
+        assert_eq!(
+            unsafe { libc::kill(gc_pid, 0) },
+            0,
+            "descendant {gc_pid} should still be alive after leader exited"
+        );
+
+        let grace = Duration::from_millis(200);
+        let started = time::Instant::now();
+        let status = proc.terminate_graceful(grace).await.unwrap();
+        assert!(status.success());
+        assert!(
+            started.elapsed() >= Duration::from_millis(150),
+            "graceful shutdown should wait grace period while descendant remains alive"
+        );
+
+        // SAFETY: kill(pid, 0) only probes process existence.
+        let still_alive = unsafe { libc::kill(gc_pid, 0) == 0 };
+        assert!(
+            !still_alive,
+            "descendant {gc_pid} must be terminated by SIGKILL escalation after grace period"
+        );
+    }
+
+    #[tokio::test]
+    async fn natural_leader_exit_cleans_up_leftover_descendant_in_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("orphan_sleeper.pid");
+        let (tx, mut rx) = mpsc::channel(32);
+        let script = format!(
+            "(trap '' TERM; sleep 30) & echo $! > \"{}\"; echo ready; exit 0",
+            pid_file.display()
+        );
+        let spec = ProcessSpawnSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script],
+            cwd: dir.path().to_path_buf(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let line = time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.text, "ready");
+        let gc_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        let status = proc.wait().await.unwrap();
+        assert!(status.success());
+
+        // SAFETY: kill(pid, 0) only probes process existence.
+        let still_alive = unsafe { libc::kill(gc_pid, 0) == 0 };
+        assert!(
+            !still_alive,
+            "descendant {gc_pid} must not outlive ManagedProcess::wait()"
+        );
+    }
+
     #[test]
     fn rejects_relative_program_and_nul_args() {
         let dir = tempfile::tempdir().unwrap();
@@ -595,5 +884,150 @@ mod tests {
             env: BTreeMap::new(),
         };
         assert!(nul.validate().is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+
+    fn system32(name: &str) -> PathBuf {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot is set on Windows");
+        PathBuf::from(root).join("System32").join(name)
+    }
+
+    fn windows_env() -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        for key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP"] {
+            if let Ok(val) = std::env::var(key) {
+                env.insert(key.to_string(), val);
+            }
+        }
+        env
+    }
+
+    #[tokio::test]
+    async fn captures_stdout_and_stderr_lines_and_exit_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::channel(32);
+        let spec = ProcessSpawnSpec {
+            program: system32("cmd.exe"),
+            args: vec![
+                "/D".into(),
+                "/C".into(),
+                "echo hello-out & echo hello-err 1>&2 & exit /B 7".into(),
+            ],
+            cwd: dir.path().to_path_buf(),
+            env: windows_env(),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let status = proc.wait().await.unwrap();
+        assert_eq!(status.code(), Some(7));
+
+        let mut lines = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            lines.push(line);
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.stream == OutputStream::Stdout && l.text.trim() == "hello-out")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.stream == OutputStream::Stderr && l.text.trim() == "hello-err")
+        );
+    }
+
+    #[tokio::test]
+    async fn job_object_terminates_leader_and_descendant_on_force_kill() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late.cmd");
+        fs::write(
+            &late,
+            "@echo off\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 4 127.0.0.1 >NUL\r\necho late>\"%~dp0mark.txt\"\r\n",
+        )
+        .unwrap();
+        let helper = dir.path().join("helper.cmd");
+        fs::write(
+            &helper,
+            "@echo off\r\nstart \"\" /B \"%SystemRoot%\\System32\\cmd.exe\" /D /C \"%~dp0late.cmd\"\r\necho ready\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 30 127.0.0.1 >NUL\r\n",
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let spec = ProcessSpawnSpec {
+            program: system32("cmd.exe"),
+            args: vec!["/D".into(), "/C".into(), helper.display().to_string()],
+            cwd: dir.path().to_path_buf(),
+            env: windows_env(),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let line = time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.text.trim(), "ready");
+
+        let _status = proc.terminate_force().await.unwrap();
+        assert!(
+            !proc.job.has_active_processes().unwrap_or(true),
+            "Job Object must have zero active processes after force kill"
+        );
+        time::sleep(Duration::from_secs(5)).await;
+        assert!(
+            !dir.path().join("mark.txt").exists(),
+            "descendant inside Job Object must not survive force kill"
+        );
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_terminates_descendant_after_leader_exits_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late.cmd");
+        fs::write(
+            &late,
+            "@echo off\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 4 127.0.0.1 >NUL\r\necho late>\"%~dp0mark.txt\"\r\n",
+        )
+        .unwrap();
+        let helper = dir.path().join("helper.cmd");
+        // Leader spawns background descendant and exits immediately.
+        fs::write(
+            &helper,
+            "@echo off\r\nstart \"\" /B \"%SystemRoot%\\System32\\cmd.exe\" /D /C \"%~dp0late.cmd\"\r\necho ready\r\nexit /B 0\r\n",
+        )
+        .unwrap();
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let spec = ProcessSpawnSpec {
+            program: system32("cmd.exe"),
+            args: vec!["/D".into(), "/C".into(), helper.display().to_string()],
+            cwd: dir.path().to_path_buf(),
+            env: windows_env(),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let line = time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.text.trim(), "ready");
+
+        // Let the leader exit first, leaving the descendant running in the Job Object.
+        time::sleep(Duration::from_millis(150)).await;
+        let _status = proc
+            .terminate_graceful(Duration::from_millis(250))
+            .await
+            .unwrap();
+        assert!(
+            !proc.job.has_active_processes().unwrap_or(true),
+            "Job Object must have zero active processes after graceful shutdown"
+        );
+        time::sleep(Duration::from_secs(5)).await;
+        assert!(
+            !dir.path().join("mark.txt").exists(),
+            "descendant must be terminated even after leader exited immediately"
+        );
     }
 }
