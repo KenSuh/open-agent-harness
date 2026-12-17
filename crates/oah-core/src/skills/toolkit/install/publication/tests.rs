@@ -1,5 +1,5 @@
 use super::*;
-use crate::paths::locate_project;
+use crate::paths::{canonical_folder, locate_project};
 use crate::skills::toolkit::{InstallRequest, InstallTarget, fetch, shipped_catalog};
 use std::fs;
 use std::process::Command;
@@ -23,26 +23,20 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let base = root.path();
-        #[cfg(unix)]
-        let base = base.canonicalize().unwrap();
+        let base = canonical_folder(root.path()).unwrap();
         let home = base.join("home");
         let repo = base.join("project");
         let upstream = base.join("upstream");
-        for dir in [&home, &repo, &upstream] {
+        for dir in [&repo, &upstream] {
             fs::create_dir(dir).unwrap();
         }
+        #[cfg(unix)]
+        fs::create_dir(&home).unwrap();
+        #[cfg(windows)]
+        crate::fsx::create_test_private_directory(&home).unwrap();
         let host = Env::from_process().unwrap();
         let mut env = Env::new(&repo).unwrap();
-        for name in [
-            "PATH",
-            "SYSTEMROOT",
-            "WINDIR",
-            "SYSTEMDRIVE",
-            "PATHEXT",
-            "TEMP",
-            "TMP",
-        ] {
+        for name in ["PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATHEXT"] {
             if let Some(value) = host.var(name) {
                 env.set(name, value);
             }
@@ -50,6 +44,8 @@ impl Fixture {
         env.set("HOME", &home);
         env.set("USERPROFILE", &home);
         env.set("LOCALAPPDATA", &home);
+        env.set("TEMP", &home);
+        env.set("TMP", &home);
         env.set("GIT_CONFIG_NOSYSTEM", "1");
         env.set(
             "GIT_CONFIG_GLOBAL",
@@ -279,7 +275,9 @@ fn staged_tree_refuses_reserved_names_and_a_different_commit() {
     let fixture = Fixture::new();
     let item: Bundled = serde_json::from_value(fixture.entry("fixture")).unwrap();
     let date = Utc::now().date_naive();
-    let scratch = fixture.root.path().join("probe");
+    let scratch = fixture.home.join("probe");
+    #[cfg(windows)]
+    crate::fsx::create_test_private_directory(&scratch).unwrap();
     let tree = fetch::fetch(
         &fixture.env,
         &item.repository,

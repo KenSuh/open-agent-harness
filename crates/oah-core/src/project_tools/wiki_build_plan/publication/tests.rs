@@ -6,7 +6,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::super::tests::{Fixture, model};
+#[cfg(windows)]
+use super::super::tests::fixture_owner;
+use super::super::tests::{Fixture, model, write_private_fixture};
 use super::records::Unindexed;
 use super::*;
 use crate::project_tools::{
@@ -209,11 +211,19 @@ fn interrupted_build(mut read_back: impl FnMut(&Fixture, &Snapshot)) {
 
 #[test]
 fn interrupted_progress_resumes_beside_current_and_then_publishes() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     interrupted_build(|_, _| {});
 }
 
 #[test]
 fn private_location_is_shared_by_build_resume_publication_and_query() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     use crate::app::{Session, project_open};
     use crate::project_tools::{
         wiki_build_lock,
@@ -229,16 +239,7 @@ fn private_location_is_shared_by_build_resume_publication_and_query() {
         .join(INDEX_FOLDER)
         .join(legacy.index_id())
         .join(CURRENT);
-    #[cfg(target_os = "macos")]
-    fs::write(&legacy_pointer, b"{").unwrap();
-    #[cfg(windows)]
-    {
-        use std::io::Write;
-        crate::fsx::create_test_private_file(&legacy_pointer)
-            .unwrap()
-            .write_all(b"{")
-            .unwrap();
-    }
+    write_private_fixture(&legacy_pointer, b"{");
     drop(legacy);
 
     let model = model();
@@ -304,6 +305,10 @@ fn private_location_is_shared_by_build_resume_publication_and_query() {
 
 #[test]
 fn explicit_rebuild_publishes_beside_incomplete_generations_then_reuses() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -368,13 +373,17 @@ fn explicit_rebuild_publishes_beside_incomplete_generations_then_reuses() {
 
 #[test]
 fn first_progress_respects_observed_absence_of_either_pointer() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     for name in [CURRENT, PENDING] {
         let f = Fixture::new();
         let source = f.snapshot(&[]);
         let lock = f.lock();
         let mut build = Writer::open(f.plan(&lock, &source, false), when(1)).unwrap();
         let path = f.index.join(name);
-        fs::write(&path, b"new record").unwrap();
+        write_private_fixture(&path, b"new record");
         assert!(matches!(
             build.note(Phase::Mirror, when(1)),
             Err(Error::Changed | Error::Filesystem(PublishError::Changed))
@@ -388,13 +397,17 @@ fn first_progress_respects_observed_absence_of_either_pointer() {
 fn exchange_for_same_bytes(path: &Path) -> Vec<u8> {
     let bytes = fs::read(path).unwrap();
     let sibling = path.with_file_name("same-bytes");
-    fs::write(&sibling, &bytes).unwrap();
+    write_private_fixture(&sibling, &bytes);
     fs::rename(sibling, path).unwrap();
     bytes
 }
 
 #[test]
 fn equal_bytes_at_a_new_pending_identity_block_progress() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -411,6 +424,10 @@ fn equal_bytes_at_a_new_pending_identity_block_progress() {
 
 #[test]
 fn incomplete_cancelled_or_changed_generation_cannot_publish() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -451,6 +468,10 @@ fn incomplete_cancelled_or_changed_generation_cannot_publish() {
 
 #[test]
 fn retry_cleans_matching_pending_after_current_committed_without_removal() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -491,6 +512,10 @@ fn retry_cleans_matching_pending_after_current_committed_without_removal() {
 #[test]
 #[ignore = "requires CPython 3.14.4 and the published 1.7.14 commit in local Git"]
 fn pinned_release_reads_native_pending_error_resume_and_ready() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     interrupted_build(|f, source| {
         let archive = source.worktree.with_file_name("release.zip");
         let output = Command::new("python3.14")

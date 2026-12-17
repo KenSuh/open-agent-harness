@@ -41,6 +41,10 @@ fn refuses_a_generation_link_without_touching_its_target() {
 
 #[test]
 fn rejects_a_corrupt_source_object_that_git_returns_with_the_expected_header() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new("sha1");
     let replacement = b"x".repeat(FIRST.len());
     let replacement_oid = f.repo.blob(&replacement);

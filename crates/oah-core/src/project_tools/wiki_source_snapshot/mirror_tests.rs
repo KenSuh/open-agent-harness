@@ -8,6 +8,10 @@ use crate::project_tools::wiki_state_acquisition::{
     open_private_generation, read_generation_manifest,
 };
 
+#[cfg(windows)]
+#[path = "../windows_fixture_owner.rs"]
+mod fixture_owner;
+
 const SALT: u64 = 0x1234_5678_9abc_def0;
 const FIRST: &[u8] = b"# Original\r\n\xff\0stable text\r\n";
 const SECOND: &[u8] = "두 번째 노트\n".as_bytes();
@@ -140,6 +144,10 @@ fn reopen(f: &Fixture, prepared: &Prepared) -> Vec<(String, String)> {
 
 #[test]
 fn reopens_exact_historical_bytes_in_both_source_formats() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     for format in ["sha1", "sha256"] {
         let f = Fixture::new(format);
         let prepared = f.prepare();
@@ -193,6 +201,10 @@ fn reopens_exact_historical_bytes_in_both_source_formats() {
 
 #[test]
 fn readback_refuses_same_length_changes_to_a_committed_note() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     use crate::project_tools::wiki_generation_mirror::{Note, verify_notes};
 
     let f = Fixture::new("sha1");
