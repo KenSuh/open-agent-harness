@@ -29,8 +29,12 @@ test("Tauri packages only the native CLI sidecar", () => {
   const config = JSON.parse(readFileSync(join(tauri, "tauri.conf.json"), "utf8"));
   assert.deepEqual(config.bundle.externalBin, ["binaries/oah"]);
   assert.equal(config.bundle.resources, undefined);
+  assert.equal(config.bundle.category, "DeveloperTool");
+  assert.equal(config.bundle.linux?.deb?.section, "devel");
+  assert.equal(config.bundle.linux?.appimage?.bundleMediaFramework, false);
   assert.equal(existsSync(join(tauri, "tauri.macos.conf.json")), false);
   assert.equal(existsSync(join(tauri, "tauri.windows.conf.json")), false);
+  assert.equal(existsSync(join(tauri, "tauri.linux.conf.json")), false);
 });
 
 test("options are parsed strictly and the former builder options are rejected", () => {
@@ -120,7 +124,7 @@ test("a cross target is staged without running it", (t) => {
   const source = join(root, "foreign");
   const out = join(root, "stage");
   const host = hostTriple();
-  const other = host.includes("windows") ? "aarch64-apple-darwin" : "x86_64-pc-windows-msvc";
+  const other = host === "x86_64-unknown-linux-gnu" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-gnu";
   writeFileSync(source, "foreign architecture");
   const result = stage({ source, triple: other, host, out, expectedVersion: "999.0.0" });
   assert.equal(result.version, null);

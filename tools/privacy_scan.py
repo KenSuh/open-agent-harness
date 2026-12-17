@@ -233,6 +233,7 @@ def scan_repo(repo: pathlib.Path, git: str, terms: list[Term]) -> tuple[list[Hit
 HISTORICAL_MERGE_COMMIT_IDENTITIES = frozenset({
     "9863545eb89763e6fddc8df542079eababb5e18e",
     "3e4184cf424136f9fa8ada9f0cde3f7b48487e88",
+    "239e6bb63cd27593ed3591116fa7cdd14cf59369",
 })
 
 

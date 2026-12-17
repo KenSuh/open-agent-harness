@@ -1,6 +1,6 @@
 use super::Shell;
 use crate::MAIN_WINDOW;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use crate::bundled;
 use oah_core::ErrorDto;
 use oah_core::app::{

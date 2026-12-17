@@ -95,6 +95,57 @@ For projects accepted by the SignPath Foundation, use its open-source signing se
 approved project signing policy. Sign the same installer and executables and run the same
 Windows verification against the certificate issued for the project. <https://signpath.org/>
 
+## Linux x86_64 bundles and standalone CLI
+
+The pinned installer workflow (`rust.yml` with `installers=true` and the full 40-character candidate
+`SHA`) builds three Linux x86_64 (`x86_64-unknown-linux-gnu`) release artifacts on `ubuntu-latest`
+and combines them with the macOS DMG and Windows NSIS installer into the single `SHA256SUMS` and
+`SOURCE.txt` output:
+
+- `OAH_<version>_amd64.AppImage` — portable OAH Desktop AppImage containing `oah-desktop` and the
+  bundled `oah` sidecar
+- `OAH_<version>_amd64.deb` — Debian/Ubuntu package installing `/usr/bin/oah-desktop` and `/usr/bin/oah`
+- `oah-<version>-linux-x86_64.tar.gz` — standalone Pure Rust `oah` CLI archive (single `oah` binary)
+
+For a local build on Ubuntu 24.04 / Debian x86_64, install the Tauri v2 system packages and run the
+locked build commands from a clean checkout:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev libxdo-dev libssl-dev patchelf file xvfb
+
+npm ci --prefix apps/desktop
+npm ci --prefix apps/desktop/ui
+APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=true \
+  npm --prefix apps/desktop run tauri -- build --ci --bundles appimage,deb \
+    --target x86_64-unknown-linux-gnu -- --locked
+```
+
+Verify both bundles and the standalone CLI archive before publishing:
+
+```sh
+# 1. Verify checksums against the combined SHA256SUMS
+sha256sum --check --strict SHA256SUMS
+
+# 2. Extract and verify the .deb layout and headless startup smoke
+dpkg-deb -x "OAH_${version}_amd64.deb" /tmp/oah-deb-check
+node apps/desktop/scripts/native-package.mjs /tmp/oah-deb-check/usr/bin/oah-desktop
+WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a \
+  node apps/desktop/scripts/smoke-start.mjs --native-release --app /tmp/oah-deb-check/usr/bin/oah-desktop
+
+# 3. Extract and verify the .AppImage layout and headless startup smoke
+chmod +x "OAH_${version}_amd64.AppImage"
+./"OAH_${version}_amd64.AppImage" --appimage-extract
+node apps/desktop/scripts/native-package.mjs squashfs-root/usr/bin/oah-desktop
+WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a \
+  node apps/desktop/scripts/smoke-start.mjs --native-release --app squashfs-root/usr/bin/oah-desktop
+```
+
+End-user installation and SHA-256 verification steps are documented in
+[Install on Linux](install-linux.md) and [Linux(x86_64)에 설치하기](ko/install-linux.md).
+
 ## Assemble the stable release
 
 Install Cargo and the Rust toolchain on the publisher Mac. Set `TAURI_SIGNING_PRIVATE_KEY_PATH` and,

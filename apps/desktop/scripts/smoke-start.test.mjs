@@ -8,14 +8,15 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
+import { appLaunchOptions, nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
 import { workspaceVersion } from "./stage-cli.mjs";
 
 const smokeCommand = fileURLToPath(new URL("./smoke-start.mjs", import.meta.url));
 const run = promisify(execFile);
 const mac = { skip: process.platform !== "darwin" || process.arch !== "arm64" };
+const linux = { skip: process.platform !== "linux" || process.arch !== "x64" };
 const previousVersion = "1.7.14";
-const candidateVersion = "1.8.0";
+const candidateVersion = "1.8.1";
 
 function tempDir(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "oah-smoke-fixture-"));
@@ -202,7 +203,61 @@ test("the Windows release environment creates AppData directories inside the dis
   assert.ok(statSync(env.APPDATA, { throwIfNoEntry: false })?.isDirectory(), "Roaming AppData must exist");
 });
 
-test("native mode validates the canonical Windows and macOS executable layouts", (t) => {
+test("the Linux release environment forwards display settings while isolating XDG and OAH paths", (t) => {
+  const root = tempDir(t);
+  const overrides = {
+    DISPLAY: ":99",
+    XAUTHORITY: "/tmp/xauth-test",
+    WEBKIT_DISABLE_DMABUF_RENDERER: "1",
+    OPEN_AGENT_HARNESS_PYTHON: "wrong-python",
+    OAH_DEV_CLI: "wrong-cli",
+  };
+  for (const [name, value] of Object.entries(overrides)) {
+    const saved = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    });
+  }
+  const { env } = releaseEnvironment(root, "linux");
+  assert.equal(env.DISPLAY, ":99");
+  assert.equal(env.XAUTHORITY, "/tmp/xauth-test");
+  assert.equal(env.WEBKIT_DISABLE_DMABUF_RENDERER, "1");
+  assert.equal(env.HOME, join(root, "user"));
+  assert.equal(env.XDG_CONFIG_HOME, join(root, "user", "config"));
+  assert.equal(env.OAH_HOME, join(root, "oah"));
+  assert.equal(env.OAH_STATE_DIR, join(root, "lease-state"));
+  assert.equal(env.OPEN_AGENT_HARNESS_PYTHON, undefined);
+  assert.equal(env.OAH_DEV_CLI, undefined);
+});
+
+test("Linux AppImage launches from squashfs-root/usr with APPDIR while deb keeps repo cwd", (t) => {
+  const root = tempDir(t);
+  const isolation = releaseEnvironment(root, "linux");
+
+  const debBin = join(root, "extracted-deb", "usr", "bin");
+  mkdirSync(debBin, { recursive: true });
+  const debApp = join(debBin, "oah-desktop");
+  writeFileSync(debApp, "");
+  const debLaunch = appLaunchOptions(debApp, isolation, "linux");
+  assert.equal(debLaunch.cwd, isolation.cwd);
+  assert.equal(debLaunch.env.APPDIR, undefined);
+
+  const appDir = join(root, "squashfs-root");
+  const appBin = join(appDir, "usr", "bin");
+  mkdirSync(appBin, { recursive: true });
+  writeFileSync(join(appDir, "AppRun"), "#!/bin/sh\n");
+  const appImageApp = join(appBin, "oah-desktop");
+  writeFileSync(appImageApp, "");
+  const appImageLaunch = appLaunchOptions(appImageApp, isolation, "linux");
+  assert.equal(appImageLaunch.cwd, join(appDir, "usr"));
+  assert.equal(appImageLaunch.env.APPDIR, appDir);
+  assert.equal(appImageLaunch.env.OAH_HOME, isolation.env.OAH_HOME);
+  assert.equal(appImageLaunch.env.OAH_STATE_DIR, isolation.env.OAH_STATE_DIR);
+});
+
+test("native mode validates the canonical Windows, macOS and Linux executable layouts", (t) => {
   const root = tempDir(t);
   const windows = join(root, "Windows installation");
   mkdirSync(windows);
@@ -212,6 +267,14 @@ test("native mode validates the canonical Windows and macOS executable layouts",
     app, bundled_cli: join(windows, "oah.exe"), legacy_runner: join(windows, "oah-project-tools.exe"),
   });
   assert.throws(() => nativeAppLayout(windows, "win32"), /expected a regular Desktop executable/);
+  const linuxBin = join(root, "extracted-deb", "usr", "bin");
+  mkdirSync(linuxBin, { recursive: true });
+  const linuxApp = join(linuxBin, "oah-desktop");
+  writeFileSync(linuxApp, "");
+  assert.deepEqual(nativeAppLayout(linuxApp, "linux"), {
+    app: linuxApp, bundled_cli: join(linuxBin, "oah"), legacy_runner: join(linuxBin, "oah-project-tools"),
+  });
+  assert.throws(() => nativeAppLayout(linuxBin, "linux"), /expected a regular Desktop executable/);
   if (process.platform !== "win32") {
     const fake = join(root, "oah-desktop");
     writeFileSync(fake, "");
@@ -220,7 +283,50 @@ test("native mode validates the canonical Windows and macOS executable layouts",
     mkdirSync(dirname(alias), { recursive: true });
     symlinkSync(fake, alias);
     assert.throws(() => nativeAppLayout(alias, "darwin"), /expected a regular Desktop executable/);
+    const linuxAlias = join(root, "linux-alias", "oah-desktop");
+    mkdirSync(dirname(linuxAlias), { recursive: true });
+    symlinkSync(fake, linuxAlias);
+    assert.throws(() => nativeAppLayout(linuxAlias, "linux"), /expected a regular Desktop executable/);
   }
+});
+
+test("a native Linux x64 candidate starts and restarts with a stable CLI and read-only status", linux, async (t) => {
+  const root = tempDir(t);
+  const bin = join(root, "squashfs-root", "usr", "bin");
+  const app = join(bin, "oah-desktop");
+  const cli = join(bin, "oah");
+  const launches = join(root, "linux-launches");
+  mkdirSync(bin, { recursive: true });
+  executable(cli, `
+    const assert = require("node:assert/strict");
+    const path = require("node:path");
+    ${assertIsolation}
+    if (process.argv[1] === "--version") console.log(${JSON.stringify(`oah ${candidateVersion}`)});
+    else {
+      assert.deepEqual(process.argv.slice(1), ["status", "--json"]);
+      console.log(JSON.stringify({leases: []}));
+    }
+  `);
+  executable(app, `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    ${assertIsolation}
+    const installed = path.join(process.env.OAH_HOME, "bin", "oah");
+    const source = ${JSON.stringify(cli)};
+    if (!fs.existsSync(installed) || !fs.readFileSync(installed).equals(fs.readFileSync(source))) {
+      fs.mkdirSync(path.dirname(installed), { recursive: true });
+      fs.copyFileSync(source, installed);
+      fs.chmodSync(installed, 0o755);
+    }
+    fs.appendFileSync(${JSON.stringify(launches)}, "started\\n");
+    setInterval(() => {}, 1000);
+  `);
+  const summary = await runNative(app);
+  assertCandidate(summary);
+  assert.equal(summary.platform, "linux/x64");
+  assert.equal(summary.candidate.app, app);
+  assert.equal(readFileSync(launches, "utf8"), "started\nstarted\n");
 });
 
 test("the original command still emits its original startup JSON", { skip: process.platform === "win32" }, async (t) => {

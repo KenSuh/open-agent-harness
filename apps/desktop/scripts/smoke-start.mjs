@@ -4,15 +4,16 @@
 // Native release: add --native-release [--expected-version <version>]
 //                [--previous-app <installed app> --previous-version <version>]
 //
-// Used by the manual desktop workflow job on macOS and Windows. It starts the app with OAH_HOME set to a new
+// Used by the manual desktop workflow job on macOS, Windows and Linux. It starts the app with OAH_HOME set to a new
 // empty temporary folder, waits for OAH_HOME/bin/oah[.exe] to appear, runs it with --version and requires
 // `oah <workspace version>`, and checks the app is still running. It stops the app, starts it again, and requires
 // the copied file to keep its bytes and modification time. It prints one JSON summary line and exits non-zero on
 // any failure. It observes the app; it does not stand in for the real-machine checks of a person using it.
 //
-// Native release mode takes a macOS arm64 .app (or its Contents/MacOS/oah-desktop) or an installed Windows x64
-// oah-desktop.exe. Run it on an idle test machine with Git on PATH: Desktop uses an OS-level single-instance
-// lock. Upgrade means starting the separately supplied apps in sequence with the same disposable OAH_HOME.
+// Native release mode takes a macOS arm64 .app (or its Contents/MacOS/oah-desktop), an installed Windows x64
+// oah-desktop.exe, or an installed/extracted Linux x86_64 oah-desktop. Run it on an idle test machine with Git on
+// PATH: Desktop uses an OS-level single-instance lock. Upgrade means starting the separately supplied apps in
+// sequence with the same disposable OAH_HOME.
 // It checks the old and new Desktop-created CLI copies, not installer/update behavior or existing user data.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -172,7 +173,7 @@ function assertDesktopIdle() {
   const result = windows
     ? checkedOutput(join(process.env.SystemRoot || "C:\\Windows", "System32", "tasklist.exe"),
         ["/FI", "IMAGENAME eq oah-desktop.exe", "/FO", "CSV", "/NH"], {}, "Desktop process check")
-    : checkedOutput("/bin/ps", ["-ax", "-o", "comm="], {}, "Desktop process check");
+    : checkedOutput("/bin/ps", ["-e", "-o", "comm="], {}, "Desktop process check");
   const running = result.stdout.split(/\r?\n/).some((line) => windows
     ? /^"oah-desktop\.exe",/i.test(line)
     : basename(line.trim()) === "oah-desktop");
@@ -186,10 +187,15 @@ export function releaseEnvironment(root, platform = process.platform) {
   const oahHome = join(root, "oah");
   const state = join(root, "lease-state");
   for (const dir of [home, temp, cwd, oahHome]) mkdirSync(dir);
+  const linuxDisplay = platform === "linux"
+    ? /^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|WEBKIT_DISABLE_DMABUF_RENDERER)$/
+    : null;
   const env = {
-    // Forward only system and command-discovery settings. Keep developer overrides and user tool settings out.
+    // Forward only system and command-discovery settings (plus display session variables on Linux).
+    // Keep developer overrides and user tool settings out.
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-      /^(PATH|SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|PROGRAMFILES(\(X86\))?|PROGRAMW6432)$/i.test(name))),
+      /^(PATH|SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|PROGRAMFILES(\(X86\))?|PROGRAMW6432)$/i.test(name)
+      || Boolean(linuxDisplay?.test(name)))),
     HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"),
     LOCALAPPDATA: join(home, "AppData", "Local"), WEBVIEW2_USER_DATA_FOLDER: join(home, "WebView2"),
     XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
@@ -205,8 +211,20 @@ export function releaseEnvironment(root, platform = process.platform) {
   return { cwd, env };
 }
 
+export function appLaunchOptions(app, isolation, platform = process.platform) {
+  if (platform === "linux") {
+    const binDir = dirname(resolve(app));
+    const usrDir = dirname(binDir);
+    const appDir = dirname(usrDir);
+    if (basename(binDir) === "bin" && basename(usrDir) === "usr" && existsSync(join(appDir, "AppRun"))) {
+      return { ...isolation, cwd: usrDir, env: { ...isolation.env, APPDIR: appDir } };
+    }
+  }
+  return isolation;
+}
+
 async function withReleaseApp(app, isolation, label, check) {
-  const running = startApp(app, isolation.env.OAH_HOME, { ...isolation, stdio: ["ignore", 2, 2] });
+  const running = startApp(app, isolation.env.OAH_HOME, { ...appLaunchOptions(app, isolation), stdio: ["ignore", 2, 2] });
   try {
     await check(running);
     if (running.state.exited) throw new Error(`${label} Desktop exited prematurely (code ${running.state.code})`);
@@ -262,8 +280,8 @@ export async function nativeReleaseSmoke(
   const platform = `${process.platform}/${process.arch}`;
   let root;
   try {
-    if (!["darwin/arm64", "win32/x64"].includes(platform)) {
-      throw new Error(`native release smoke requires macOS arm64 or Windows x64, found ${platform}`);
+    if (!["darwin/arm64", "win32/x64", "linux/x64"].includes(platform)) {
+      throw new Error(`native release smoke requires macOS arm64, Windows x64 or Linux x64, found ${platform}`);
     }
     summary.platform = platform;
     summary.candidate = releaseApp(app);
