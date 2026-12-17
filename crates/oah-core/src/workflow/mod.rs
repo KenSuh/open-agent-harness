@@ -24,8 +24,9 @@ pub mod status;
 mod tools;
 
 pub use ops::{
-    preset_apply, rules_check, rules_check_at, rules_sync, rules_sync_at, rules_sync_for_project,
-    sections_show, sections_show_for_project, set_stages, stages_set, view, workflow_status,
+    preset_apply, rules_check, rules_check_at, rules_check_with_lang, rules_sync, rules_sync_at,
+    rules_sync_for_project, rules_sync_with_lang, sections_show, sections_show_for_project,
+    set_stages, stages_set, view, workflow_status,
 };
 pub use presets::{PRESETS, Preset};
 pub use status::{independence_breaks, status};

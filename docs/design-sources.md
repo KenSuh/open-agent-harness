@@ -182,6 +182,11 @@ each difference. The state is `scheduled`, `scheduled-different`, `disabled`, `u
 
 Only the third shows that the OS ran it.
 
+The interpreter path matches as written, or through a verified macOS Homebrew alias in `/opt/homebrew` or
+`/usr/local` into the same active Python framework and runtime context. When different paths cannot be verified,
+for example with a wrapper, virtual environment alias, or unsupported Windows alias, the status is `unverifiable` with
+`missing:compat-python-identity`. Status checks the registration without running either interpreter.
+
 ## Optional judgements
 
 oah can ask a judge (TypeSafe Jev, see [keys](keys.md)) whether a source change matters to a design. Besides
@@ -245,3 +250,15 @@ All keys live under `[sources]` in `.oah/config.toml`; `OAH_CONFIG_INVALID` name
 - Native Windows filesystem and scheduler behavior requires platform qualification; API mocks do not prove it.
 - `schedule status` reads `launchctl print` on macOS and the Task Scheduler on Windows. A fact it cannot read
   makes the state `unverifiable`; it is never assumed. A failed Windows query cannot prove an entry absent.
+
+## Native adapter integration
+
+Rust callers can pair `SourceReader::native_observer` with `SourceReader::check_one` or `check` for
+GitHub release and commit sources. The caller supplies `GitObservation`, `MetadataObservation`, and
+a shared `CheckClock`. The observer collects and stores evidence, and the check publishes the head
+after rechecking the registration and generation under the state lock.
+
+Production integration still needs bounded, credential-free Git advertisement and scratch fetch,
+plus the JSON transport with destination validation and redirects disabled. The Git adapter must
+return the fetched ref object, peeled commit and tree from the same fetch, and keep the object store
+available until collection ends.

@@ -96,18 +96,17 @@ class InputContractTest(DeliveryTask, unittest.TestCase):
 
     def test_new_run_output_metadata_keeps_the_storage_io_contract(self):
         self.build_skills(PLAIN)
-        original, reached = os.stat, []
+        lstat, reached = pathlib.Path.lstat, []
 
-        def denied(raw, *args, **options):
-            target = isinstance(raw, (str, bytes, os.PathLike)) and pathlib.Path(os.fsdecode(raw)).name == 'prompt.md'
-            writing = target and any(frame.f_code.co_name == 'write_prompt' and
+        def denied(path):
+            writing = path.name == 'prompt.md' and any(frame.f_code.co_name == 'write_prompt' and
                 frame.f_code.co_filename.replace('\\', '/').endswith('/oah/runs.py') for frame, _line in traceback.walk_stack(None))
             if writing:
-                reached.append(str(raw))
-                raise PermissionError(errno.EACCES, 'fixture new prompt output metadata denied', str(raw))
-            return original(raw, *args, **options)
+                reached.append(str(path))
+                raise PermissionError(errno.EACCES, 'fixture new prompt output metadata denied', str(path))
+            return lstat(path)
 
-        with mock.patch.object(os, 'stat', denied):
+        with mock.patch.object(pathlib.Path, 'lstat', denied):
             result = cli_result(self.repo, self.env, 'call', 'claude', '--stage', 'initial', '--task', 't1',
                                 '--tier', 'low', '--json')
         self.assertTrue(reached)

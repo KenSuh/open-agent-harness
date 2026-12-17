@@ -31,9 +31,120 @@ fixed CLI observations byte for byte with zero native fallback or skips. The
 checks, its held-out cases and both raw and decoded recording scans. Mutations
 compare successful values, stable error codes and exception categories.
 
-Doctor is the next source CLI consumer. Check both the source tool report and the
-existing native agent report before changing routing. Include the inherited TOML
-reader depth boundary in the routing checks.
+Public `oah doctor` and `oah doctor --json` use the native 1.7.14 tool report.
+Exit 1 means a required tool is unusable. Node becomes required when the project
+uses Gates. The native report omits the Python interpreter row. Compare parsed
+JSON objects because Rust and Python differ in key order, escaping and formatting.
+`doctor --agents` gives the Desktop roster and stage-based exit status, including
+the existing JSON array when requested. `--use-project-commands` and
+`--opencode-details` also select that agent report. The explicit scratch options
+check the selected folder or a candidate path. The tool report counts leftovers
+without creating the folder.
+
+The [Doctor oracle](crates/oah-cli/tests/doctor_oracle.py) compares the built
+binary with a clean 1.7.14 source export at `a02ace8a61a86562eced2d32a093739584f47150`,
+using temporary homes and tool stubs. It compares the text and JSON from both
+runtimes and checks that each fixture stays unchanged. The native report reads
+saved MCP, update, and unpooled-model notices, plus Bridge state. Its text includes
+the reviewer digest and Jev breaker.
+The [stored selection backend](crates/oah-core/src/stored_models.rs) uses the local
+Claude and Codex catalog and the stored or packaged benchmarks to report tier
+choices. Doctor also classifies generated Claude tier files and checks whether
+the configured SessionStart hook will update a stale file. These checks are
+read-only and run offline. The backend exposes per-tier previews for later use by
+`models` and `recommend`. CLI registration and the full recommendation admission
+path are separate porting work.
+Native probes use the [bounded process runner](crates/oah-core/src/app/doctor/tools.rs).
+Injected child exits and launch failures are covered. Real launch boundaries,
+Windows execution and Desktop UI verification remain open.
+
+### Public skills inventory
+
+`oah skills list [--json]` uses the built-in 1.7.14 toolkit catalog and reads the
+bundled receipts, Git common-directory cache and four project/user skill folders.
+It needs Git on PATH for the project root and shared state directory. Help and
+listing use the native binary, with no Python, agent CLI or project-tools helper.
+Desktop keeps its separate installed inventory. CLI consumers of that inventory
+can use `oah skills list --installed [--json]` or the user-only `--global` / `--user`.
+
+To show local bundled locations, package the release's `skills/` (including each
+`UPSTREAM.json`) alongside the binary or as a sibling of its `bin/` directory.
+`OAH_KIT_DIR` points to a kit root containing `skills/` and takes precedence
+even if the directory is missing. A binary distributed without those assets
+still shows the embedded catalog, including linked installers and MCP pins.
+
+Replay the release comparison offline from a checkout containing the pinned
+commit `a02ace8a61a86562eced2d32a093739584f47150`. On Windows, use Git for Windows
+and Python 3.11+ for the oracle, with the built native executable.
+
+```powershell
+cargo test --locked --offline -j 1 -p oah-cli --test skills list_
+py -3 -B crates/oah-cli/tests/skills_list_oracle.py target/debug/oah.exe
+```
+
+On macOS, use the same Cargo command and run the oracle with `python3 -B` and
+`target/debug/oah`. It runs both CLIs in disposable fixtures and compares exit
+status, stdout and stderr. Windows execution is tracked separately.
+
+### Public skills installation
+
+Run `oah skills install NAME` from a Git worktree to copy a toolkit skill into
+the project. `--all` selects the default bundles. Opt-in items and linked
+installers require their names. Use `--global` or `--user` for the user folders
+and `--yes` to consent to writes outside the project in a script.
+
+`oah skills install --starter NAME --global` selects the Desktop starter
+installer. Existing single-name user invocations for the four starters also
+select that installer. Pass `--toolkit` to use the public toolkit lookup for
+those names. The toolkit resolves local sources from the kit cache and
+`OAH_KIT_DIR` or the packaged `skills/` directory. When no local source exists,
+the native command fetches the catalog's exact commit, validates the selected
+files and license, and installs the skill.
+
+Run the isolated comparison with
+`python3 -B -X utf8 crates/oah-cli/tests/skills_install_oracle.py target/debug/oah`.
+On Windows, use `py -3 -B -X utf8` and `target/debug/oah.exe`.
+
+### Queued Orca worker transport
+
+The source contract is v1.7.14 at `a02ace8a61a86562eced2d32a093739584f47150`.
+`oah call --launcher orca` still prepares and queues the run in the source CLI.
+On macOS, `oah worker-run` can launch an ordinary Codex review in the existing
+leased worktree when the project config names one absolute, regular Mach-O
+executable. This form uses read-only Codex permissions and a retained ordinary
+worker result. It admits a skill-free preparation, including empty advisory
+selection metadata, with an ordinary review reservation and a timeout up to
+540 seconds.
+
+The queue writer adds `launcher.worker_authorization` to the existing
+`result.json` under the released admission checks. It binds `launch.json`,
+`prompt.md`, `lease.json`, `intent-binding.json`, the accepted packet and
+Git HEAD, any empty advisory `skills.json`, the project config and executable,
+and the task's review reservation and event history. The native runner
+rechecks those records, the active lease in `leases.json`, and absence of
+managed delivery under the task and state locks. It takes the existing
+exclusive `worker.claim`, publishes the dispatch row, and keeps both locks
+through contained process creation. The queue case uses the absolute deadline
+from the saved timeout for the verification and process run.
+
+Older queue records, new review worktrees, Claude, Codex initial and correction
+stages, stage overrides, command shims and prefixes, Windows, and tasks with
+managed Design, capability or skill inputs keep the source compatibility
+route. That includes task selections, reviewed or installed inline skill
+texts, multi-skill bundles, auxiliary inline files, references, plugin
+fingerprints and native host offers. v1.7.14 exposes Gemini, Copilot, OpenCode
+and Antigravity as configured owners and refuses them at the source runtime
+boundary. An authorized run can spend its own reservation after ordinary
+round-log entries are appended to its sealed history, subject to the current
+round limit. The task binding uses only that task's events. When the sealed
+launch still identifies an unclaimed queued run and the worker can safely
+update it within its deadline, a verification refusal records its diagnostic
+in the run result. A launch whose sealed evidence changes must be prepared again.
+
+Run the offline capture and compatibility fixture with
+`cargo build --offline --locked -p oah-cli` and
+`python3 -B crates/oah-cli/tests/worker_run_native.py`. The fixture reads the
+v1.7.14 commit from the local Git object store for the source comparison.
 
 ## Coverage and routing
 
@@ -73,6 +184,21 @@ gitleaks, Node/TypeScript, graphify, indexing and search tools, Jev, HTTP provid
 engine CLIs, MCP, Orca, Aside, browser integration, OS scheduling, notifications and
 installers. Use synthetic adapters for recordings and separate platform tests for
 the real process contracts. Keep optional dependencies optional.
+
+### Gate status and binding inputs
+
+Native `oah gates status` reads the version-1 binding file and compares each
+gate against a version-2 input manifest tied to the native executable, Git,
+Node, shell and pinned unlazy scripts. Python-authored bindings stay stale even
+when a Python compatibility executable is configured. The CLI keeps the
+structural report when unlazy or Node is unavailable.
+
+Native status accepts current design evidence and same-basis carry keys for a
+verified open lease or finished design record in the selected worktree.
+Unresolved design authority leaves the gate stale. Input collection refuses
+submodules, non-UTF-8 Git paths, and Git listings beyond the capture limit.
+Gate execution and publication of native bindings remain part of the
+`gates check` port.
 
 ## Rules for each slice
 

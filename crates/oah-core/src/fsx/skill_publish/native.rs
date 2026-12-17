@@ -10,6 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, PublishError>;
 
+mod observed;
+pub(crate) use observed::FileRevision;
+pub(super) use observed::{remove_observed, write_observed};
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum FileAccess {
     Read,
@@ -90,7 +94,16 @@ impl Selection {
 }
 
 impl Dir {
-    fn open(path: &Path) -> Result<Self> {
+    #[cfg(windows)]
+    pub(super) fn from_scratch(scratch: &crate::fsx::scratch::ScratchDirectory) -> Result<Self> {
+        Self::pin(
+            None,
+            scratch.environment_path().to_owned(),
+            scratch.folder_handle().try_clone()?,
+        )
+    }
+
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let dir = Self::walk(path)?;
         #[cfg(windows)]
         let dir = {
@@ -181,6 +194,14 @@ impl Dir {
         &self.0.id
     }
 
+    pub(super) fn bind_file(&self, held: File) -> Result<Self> {
+        let bound = Self::pin(self.0.parent.clone(), self.0.path.clone(), held)?;
+        if bound.id() != self.id() {
+            return Err(PublishError::Changed);
+        }
+        Ok(bound)
+    }
+
     pub(super) fn lineage(&self, root: &Self) -> Result<Vec<ObjectId>> {
         let mut ids = Vec::new();
         for dir in self.ancestors() {
@@ -199,6 +220,19 @@ impl Dir {
             dir = parent;
         }
         Ok(())
+    }
+
+    pub(super) fn check_user_ancestry(&self, home: &Dir) -> Result<()> {
+        self.check()?;
+        let mut above_home = false;
+        for dir in self.ancestors() {
+            os::verify_user_skill_directory(dir, above_home)?;
+            above_home |= Arc::ptr_eq(&dir.0, &home.0);
+        }
+        if !above_home {
+            return Err(PublishError::UnsafePath);
+        }
+        self.check()
     }
 
     pub(super) fn names(&self) -> Result<Vec<OsString>> {
@@ -250,10 +284,19 @@ impl Dir {
     }
 
     pub(super) fn create_dir(&self, name: &str) -> Result<Self> {
+        let child = self.create_dir_bound(name)?;
+        self.sync()?;
+        Ok(child)
+    }
+
+    pub(super) fn create_dir_bound(&self, name: &str) -> Result<Self> {
         self.check()?;
         os::mkdir(self, name)?;
-        self.sync()?;
         self.child(name)
+            .map_err(|cause| PublishError::AtDestination {
+                path: self.path().join(name),
+                cause: Box::new(cause),
+            })
     }
 
     pub(super) fn regular(&self, name: &str, access: FileAccess) -> Result<File> {
@@ -310,6 +353,17 @@ impl Dir {
         to: &str,
         expected: &ObjectId,
     ) -> Result<()> {
+        self.move_new_and_check(from, dest, to, expected, || Ok(()))
+    }
+
+    pub(super) fn move_new_and_check(
+        &self,
+        from: &str,
+        dest: &Dir,
+        to: &str,
+        expected: &ObjectId,
+        check_installed: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.check()?;
         dest.check()?;
         if !self.contains(from)? {
@@ -319,21 +373,18 @@ impl Dir {
             return Err(PublishError::Occupied);
         }
         os::rename_new(self, from, dest, to, expected)?;
-        let landed = dest.contains(to).and_then(|present| {
-            if present {
-                Ok(dest.child(to)?.id() == expected)
-            } else {
-                Ok(false)
+        let verify = || {
+            if !dest.contains(to)? || dest.child(to)?.id() != expected {
+                return Err(PublishError::Changed);
             }
-        });
-        if !matches!(landed, Ok(true)) {
-            return Err(PublishError::MovedUnverified {
-                path: dest.path().join(to),
-            });
-        }
-        dest.sync()?;
-        self.sync()?;
-        dest.check()
+            dest.sync()?;
+            self.sync()?;
+            dest.check()?;
+            check_installed()
+        };
+        verify().map_err(|_| PublishError::MovedUnverified {
+            path: dest.path().join(to),
+        })
     }
 
     pub(super) fn sync(&self) -> Result<()> {
@@ -343,6 +394,20 @@ impl Dir {
     pub(super) fn remove_empty(&self, name: &str, expected: &ObjectId) -> Result<()> {
         self.check()?;
         os::remove_empty(self, name, expected)?;
+        self.sync()
+    }
+
+    pub(super) fn remove_regular(&self, name: &str, expected: &ObjectId) -> Result<()> {
+        self.check()?;
+        if !self.contains(name)? {
+            return Err(PublishError::Changed);
+        }
+        let file = self.regular(name, FileAccess::Remove)?;
+        if &os::identity(&file)? != expected {
+            return Err(PublishError::Changed);
+        }
+        os::remove_file(self, name, &file)?;
+        drop(file);
         self.sync()
     }
 
@@ -369,7 +434,7 @@ impl Dir {
     /// Writes a complete new file under `name` and never replaces one: the bytes go to a staged sibling that is
     /// flushed and then given the name without replacement, the way [`BoundFolder::publish_new`] does it.
     /// `Occupied` when the name is taken.
-    pub(super) fn publish_new(&self, name: &str, data: &[u8]) -> Result<()> {
+    pub(super) fn publish_new(&self, name: &str, data: &[u8], private: bool) -> Result<()> {
         use std::collections::hash_map::RandomState;
         use std::hash::BuildHasher;
 
@@ -379,12 +444,18 @@ impl Dir {
             ".oah-{:016x}.tmp",
             RandomState::new().hash_one(std::process::id())
         );
-        let mut file = os::stage(self, &staged, false)?;
-        let landed = file
-            .write_all(data)
-            .and_then(|()| file.sync_all())
-            .map_err(PublishError::from)
-            .and_then(|()| install_shared(self, &staged, &file, name));
+        let mut file = os::stage(self, &staged, private)?;
+        let landed = (|| {
+            #[cfg(target_os = "macos")]
+            if private {
+                use std::os::unix::fs::PermissionsExt;
+
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(data)?;
+            file.sync_all()?;
+            install_shared(self, &staged, &file, name)
+        })();
         if let Err(err) = landed {
             let _ = os::remove_file(self, &staged, &file);
             return Err(err);
@@ -525,6 +596,23 @@ impl BoundFolder {
         })
     }
 
+    pub(crate) fn subfolder(&self, name: &str) -> Result<Self> {
+        leaf(name)?;
+        let root = self.dir.as_ref().ok_or(PublishError::Changed)?.clone();
+        let dir = root.directory(name, false)?;
+        Ok(Self {
+            root,
+            name: name.to_owned(),
+            dir,
+            created: None,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pinned_existing_folder(&self) -> bool {
+        self.dir.is_some()
+    }
+
     /// The identity of the pinned root folder on its volume: the same text for the same folder as long as it
     /// exists, and another text for any other folder, also one later put at the same path.
     pub fn root_identity(&self) -> String {
@@ -613,7 +701,7 @@ impl BoundFolder {
         if dir.contains(name)? {
             return Err(PublishError::Occupied);
         }
-        let (staged, file) = stage(dir, name, data, None)?;
+        let (staged, file) = stage(dir, name, data, StageAccess::Ordinary)?;
         if let Err(err) = os::install_file(dir, &staged, &file, name) {
             let _ = os::remove_file(dir, &staged, &file);
             return Err(err);
@@ -708,32 +796,141 @@ fn replace_bound_file(
     data: &[u8],
     preserve_permissions: bool,
 ) -> Result<()> {
-    dir.check()?;
-    let BoundFile {
-        file: mut old,
-        bytes: expected,
-    } = before;
-    let (staged, new) = stage(dir, name, data, preserve_permissions.then_some(&old))?;
-    let aside = match os::exchange_file(dir, &staged, &new, name, &old) {
-        Ok(aside) => aside,
-        Err(err) => {
-            let _ = os::remove_file(dir, &staged, &new);
-            return Err(err);
-        }
+    commit_file::<PublishError>(
+        dir,
+        name,
+        FileWrite {
+            before: Some(before),
+            data,
+            private: preserve_permissions,
+            init: false,
+        },
+        |_| Ok(()),
+    )
+    .map(drop)
+    .map_err(|error| match error {
+        PublishError::AtDestination { cause, .. } => *cause,
+        other => other,
+    })
+}
+
+struct FileWrite<'a> {
+    before: Option<BoundFile>,
+    data: &'a [u8],
+    private: bool,
+    init: bool,
+}
+
+fn open_init_replacement(dir: &Dir, name: &str, expected: &[u8]) -> Result<BoundFile> {
+    open_bound_file(dir, name, true, Some(expected.len()))?
+        .filter(|found| found.bytes() == expected)
+        .ok_or(PublishError::Changed)
+}
+
+fn init_access(file: &File) -> Result<crate::fsx::atomic::Access> {
+    #[cfg(windows)]
+    os::init_plain_payload(file)?;
+    Ok(crate::fsx::atomic::Access::read(file)?)
+}
+
+#[cfg(windows)]
+pub(super) fn preflight_init_replacement(
+    dir: &Dir,
+    name: &str,
+    expected: &[u8],
+    scratch: &Path,
+) -> Result<bool> {
+    let old = open_init_replacement(dir, name, expected)?;
+    let access = init_access(&old.file)?;
+    let verified = os::probe_init_stage(dir, scratch, &old.file, &access)?;
+    if init_access(&old.file)? != access {
+        return Err(PublishError::Changed);
+    }
+    Ok(verified)
+}
+
+#[cfg(windows)]
+pub(super) fn check_init_handoff(path: &Path, expected: &[u8]) -> Result<()> {
+    let mut file = os::regular_at(path, FileAccess::Read)?;
+    if read_file(&mut file, Some(expected.len()))? != expected {
+        return Err(PublishError::Changed);
+    }
+    init_access(&file)?.check_init_handoff()?;
+    Ok(())
+}
+
+pub(super) fn write_init_file(
+    dir: &Dir,
+    name: &str,
+    expected: Option<&[u8]>,
+    data: &[u8],
+) -> Result<()> {
+    let before = expected
+        .map(|expected| open_init_replacement(dir, name, expected))
+        .transpose()?;
+    let access = before
+        .as_ref()
+        .map(|old| init_access(&old.file))
+        .transpose()?;
+    let held = before
+        .as_ref()
+        .map(|old| old.file.try_clone())
+        .transpose()?;
+    let write = FileWrite {
+        before,
+        data,
+        private: true,
+        init: true,
     };
-    if aside {
-        // The replaced file now sits under the staged name. Without a deny-write open (macOS) an edit in
-        // place could have landed just before the exchange, so its bytes are compared once more.
-        if !read_file(&mut old, Some(expected.len())).is_ok_and(|bytes| bytes == expected) {
-            os::revert_file(dir, &staged, &new, name, &old)?;
-            let _ = os::remove_file(dir, &staged, &new);
+    commit_file(dir, name, write, |staged| {
+        let Some((access, held)) = access.zip(held) else {
+            return Ok(());
+        };
+        if access != init_access(&held)? {
             return Err(PublishError::Changed);
         }
-        if os::remove_file(dir, &staged, &old).is_err() {
-            return Err(PublishError::MovedUnverified {
-                path: dir.path().join(staged),
-            });
+        if access != crate::fsx::atomic::Access::read(staged)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "temporary file access protection differs from the original",
+            )
+            .into());
         }
+        Ok(())
+    })
+    .map(drop)
+}
+
+fn commit_file<E: From<PublishError>>(
+    dir: &Dir,
+    name: &str,
+    mut write: FileWrite<'_>,
+    check: impl FnOnce(&File) -> std::result::Result<(), E>,
+) -> std::result::Result<ObjectId, E> {
+    dir.check()?;
+    let old = write.before.as_ref().map(|old| &old.file);
+    let access = if write.init {
+        StageAccess::Init(old)
+    } else if write.private {
+        StageAccess::Private(old)
+    } else {
+        StageAccess::Ordinary
+    };
+    let (staged, new) = stage(dir, name, write.data, access)?;
+    if let Err(err) = dir.check().map_err(E::from).and_then(|()| check(&new)) {
+        let _ = os::remove_file(dir, &staged, &new);
+        return Err(err);
+    }
+    let installed = match &mut write.before {
+        Some(old) => exchange_staged(dir, name, (&staged, &new), old),
+        None => os::install_file(dir, &staged, &new, name),
+    };
+    if let Err(err) = installed {
+        // On NTFS removal follows the handle. A rename with an uncertain outcome may have published it.
+        if !matches!(err, PublishError::MovedUnverified { .. }) {
+            let _ = os::remove_file(dir, &staged, &new);
+        }
+        return Err(err.into());
     }
     // The identity is read from the open handle after the exchange, never before it: NTFS gives a file
     // renamed onto a name the creation time of the file that had the name (tunnelling), so an identity read
@@ -742,18 +939,42 @@ fn replace_bound_file(
         path: dir.path().join(name),
     })?;
     // On Windows a reader cannot open the name while this handle, which may delete, is open.
-    drop((new, old));
-    dir.sync()?;
-    verify(dir, name, &id, data)
+    drop((new, write.before));
+    dir.sync().map_err(|cause| PublishError::AtDestination {
+        path: dir.path().join(name),
+        cause: Box::new(cause),
+    })?;
+    verify(dir, name, &id, write.data)?;
+    Ok(id)
+}
+
+fn exchange_staged(
+    dir: &Dir,
+    name: &str,
+    (staged, new): (&str, &File),
+    old: &mut BoundFile,
+) -> Result<()> {
+    if os::exchange_file(dir, staged, new, name, &old.file)? {
+        // On APFS the displaced file is still available to catch a last-moment in-place edit.
+        if !read_file(&mut old.file, Some(old.bytes.len())).is_ok_and(|bytes| bytes == old.bytes) {
+            os::revert_file(dir, staged, new, name, &old.file)?;
+            return Err(PublishError::Changed);
+        }
+        os::remove_file(dir, staged, &old.file).map_err(|_| PublishError::MovedUnverified {
+            path: dir.path().join(staged),
+        })?;
+    }
+    Ok(())
 }
 
 /// Creates a uniquely named sibling of `name` holding `data`, flushed to disk.
-fn stage(
-    dir: &Dir,
-    name: &str,
-    data: &[u8],
-    permissions_from: Option<&File>,
-) -> Result<(String, File)> {
+enum StageAccess<'a> {
+    Ordinary,
+    Private(Option<&'a File>),
+    Init(Option<&'a File>),
+}
+
+fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<(String, File)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     for _ in 0..16 {
         let nanos = SystemTime::now()
@@ -764,13 +985,40 @@ fn stage(
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
         );
-        let mut file = match os::stage(dir, &staged, permissions_from.is_some()) {
+        let private = !matches!(access, StageAccess::Ordinary);
+        #[cfg(target_os = "macos")]
+        let opened = os::stage(dir, &staged, private);
+        #[cfg(windows)]
+        let opened = match access {
+            StageAccess::Init(old) => os::stage_init(dir, &staged, old),
+            _ => os::stage(dir, &staged, private),
+        };
+        let mut file = match opened {
             Ok(file) => file,
             Err(PublishError::Occupied) => continue,
             Err(err) => return Err(err),
         };
-        let written = permissions_from
-            .map_or(Ok(()), |old| os::copy_permissions(old, &file))
+        let permissions = match access {
+            #[cfg(target_os = "macos")]
+            StageAccess::Init(Some(old)) => crate::fsx::atomic::Access::read(old)
+                .and_then(|protection| protection.prepare(&file)),
+            StageAccess::Private(Some(old)) => os::copy_permissions(old, &file),
+            #[cfg(target_os = "macos")]
+            StageAccess::Init(None) => {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .and_then(|()| crate::fsx::atomic::Access::read(&file).map(drop))
+            }
+            #[cfg(target_os = "macos")]
+            StageAccess::Private(None) => {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            }
+            #[cfg(windows)]
+            StageAccess::Init(_) | StageAccess::Private(None) => Ok(()),
+            StageAccess::Ordinary => Ok(()),
+        };
+        let written = permissions
             .and_then(|()| file.write_all(data).and_then(|()| file.sync_all()))
             .map_err(PublishError::from)
             .and_then(|()| match os::identity(&file)?.volume == dir.id().volume {
@@ -845,6 +1093,93 @@ mod bound_tests {
         let error = replace_if_bytes(&dir, NAME, b"reviewed", b"updated").unwrap_err();
         assert!(matches!(error, PublishError::Changed));
         assert_eq!(fs::read(location.join(NAME)).unwrap(), b"a concurrent edit");
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_replaces_an_ordinary_file_with_the_same_access() {
+        use crate::fsx::atomic::Access;
+
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let dir = Dir::open(&location).unwrap();
+        let directory_id = dir.id().clone();
+        let before = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        let access = Access::read(&before.file).unwrap();
+        let identity = os::identity(&before.file).unwrap();
+        drop(before);
+
+        assert!(matches!(
+            write_init_file(&dir, NAME, Some(b"stale"), b"updated"),
+            Err(PublishError::Changed)
+        ));
+        let unchanged = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        assert_eq!(unchanged.bytes(), b"old");
+        assert_eq!(os::identity(&unchanged.file).unwrap(), identity);
+        drop(unchanged);
+
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(preflight_init_replacement(&dir, NAME, b"old", scratch.path()).unwrap());
+        assert!(entries(scratch.path()).is_empty());
+        assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
+        assert_eq!(entries(&location), [NAME]);
+
+        write_init_file(&dir, NAME, Some(b"old"), b"updated").unwrap();
+
+        let after = open_bound_file(&dir, NAME, false, None).unwrap().unwrap();
+        assert_eq!(after.bytes(), b"updated");
+        assert!(Access::read(&after.file).unwrap() == access);
+        assert_ne!(os::identity(&after.file).unwrap().index, identity.index);
+        assert_eq!(Dir::open(&location).unwrap().id(), &directory_id);
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_refuses_to_replace_a_file_with_a_different_integrity_label() {
+        use crate::fsx::atomic::Access;
+        use std::process::Command;
+
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let path = location.join(NAME);
+        let status = Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/setintegritylevel", "L"])
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "icacls: {status:?}");
+        let dir = Dir::open(&location).unwrap();
+        let access = Access::read(&File::open(&path).unwrap()).unwrap();
+
+        let error = write_init_file(&dir, NAME, Some(b"old"), b"updated").unwrap_err();
+
+        assert!(
+            matches!(error, PublishError::Io(err) if err.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(Access::read(&File::open(&path).unwrap()).unwrap() == access);
+        assert_eq!(entries(&location), [NAME]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_refuses_to_discard_an_alternate_data_stream() {
+        let project = project(Some(b"old"));
+        let location = project.root.join(".oah");
+        let stream = location.join(format!("{NAME}:fixture"));
+        fs::write(&stream, b"attached data").unwrap();
+        let dir = Dir::open(&location).unwrap();
+
+        assert!(matches!(
+            write_init_file(&dir, NAME, Some(b"old"), b"updated"),
+            Err(PublishError::Io(err))
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    && err.to_string().contains("alternate data streams")
+        ));
+        assert_eq!(fs::read(location.join(NAME)).unwrap(), b"old");
+        assert_eq!(fs::read(stream).unwrap(), b"attached data");
         assert_eq!(entries(&location), [NAME]);
     }
 

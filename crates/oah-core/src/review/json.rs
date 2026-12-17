@@ -13,16 +13,26 @@ use serde_json::{Number, Value};
 use sha2::{Digest, Sha256};
 
 /// The compact sorted form.
-pub(super) fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, None, 0);
+    write_value(&mut out, value, Layout::Compact, 0);
+    out
+}
+
+pub(crate) fn spaced(value: &Value) -> String {
+    let mut out = String::new();
+    write_value(&mut out, value, Layout::Spaced, 0);
     out
 }
 
 /// The stored form of an immutable record: one-space indent, sorted keys, final newline.
-pub(super) fn record_bytes(value: &Value) -> String {
+pub(crate) fn record_bytes(value: &Value) -> String {
+    pretty_bytes(value, 1)
+}
+
+pub(crate) fn pretty_bytes(value: &Value, indent: usize) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, Some(1), 0);
+    write_value(&mut out, value, Layout::Pretty(indent), 0);
     out.push('\n');
     out
 }
@@ -33,14 +43,21 @@ pub(super) fn digest(value: &Value) -> String {
 }
 
 /// The lower-case hex SHA-256 of bytes.
-pub(super) fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
-fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: usize) {
+#[derive(Clone, Copy)]
+enum Layout {
+    Compact,
+    Spaced,
+    Pretty(usize),
+}
+
+fn write_value(out: &mut String, value: &Value, layout: Layout, level: usize) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
@@ -55,12 +72,12 @@ fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: us
             out.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    comma(out, layout);
                 }
-                break_line(out, indent, level + 1);
-                write_value(out, item, indent, level + 1);
+                break_line(out, layout, level + 1);
+                write_value(out, item, layout, level + 1);
             }
-            break_line(out, indent, level);
+            break_line(out, layout, level);
             out.push(']');
         }
         Value::Object(map) => {
@@ -73,21 +90,32 @@ fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: us
             out.push('{');
             for (index, (key, item)) in entries.into_iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    comma(out, layout);
                 }
-                break_line(out, indent, level + 1);
+                break_line(out, layout, level + 1);
                 write_text(out, key);
-                out.push_str(if indent.is_some() { ": " } else { ":" });
-                write_value(out, item, indent, level + 1);
+                out.push_str(if matches!(layout, Layout::Compact) {
+                    ":"
+                } else {
+                    ": "
+                });
+                write_value(out, item, layout, level + 1);
             }
-            break_line(out, indent, level);
+            break_line(out, layout, level);
             out.push('}');
         }
     }
 }
 
-fn break_line(out: &mut String, indent: Option<usize>, level: usize) {
-    if let Some(width) = indent {
+fn comma(out: &mut String, layout: Layout) {
+    out.push(',');
+    if matches!(layout, Layout::Spaced) {
+        out.push(' ');
+    }
+}
+
+fn break_line(out: &mut String, layout: Layout, level: usize) {
+    if let Layout::Pretty(width) = layout {
         out.push('\n');
         out.extend(std::iter::repeat_n(' ', width * level));
     }
@@ -126,7 +154,7 @@ pub(super) fn number_text(number: &Number) -> String {
 
 /// Python's `repr(float)`: the shortest round-trip digits (Rust's `{:e}` gives the same digits), fixed notation
 /// when the decimal point falls within 16 digits and after the fourth place past zero, else `d.ddde+XX`.
-fn python_float(value: f64) -> String {
+pub(crate) fn python_float(value: f64) -> String {
     let text = format!("{value:e}");
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
     let exponent: i64 = exponent.parse().unwrap_or(0);
@@ -161,7 +189,7 @@ fn python_float(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical, python_float, record_bytes};
+    use super::{canonical, python_float, record_bytes, spaced};
     use serde_json::json;
 
     #[test]
@@ -174,12 +202,13 @@ mod tests {
     }
 
     #[test]
-    fn record_bytes_indent_one_space() {
+    fn record_json_matches_python_spacing_and_indent() {
         let value = json!({"b": [], "a": {"x": [true]}, "c": {}});
         assert_eq!(
             record_bytes(&value),
             "{\n \"a\": {\n  \"x\": [\n   true\n  ]\n },\n \"b\": [],\n \"c\": {}\n}\n"
         );
+        assert_eq!(spaced(&value), r#"{"a": {"x": [true]}, "b": [], "c": {}}"#);
     }
 
     #[test]

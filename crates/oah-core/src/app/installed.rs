@@ -99,6 +99,13 @@ pub fn skills_installed(ctx: &Ctx<'_>, _req: Empty) -> Result<Vec<InstalledSkill
         .collect())
 }
 
+pub fn user_skills_installed(ctx: &Ctx<'_>) -> Result<Vec<InstalledSkillDto>, Error> {
+    Ok(scan(ctx, None)?
+        .into_iter()
+        .map(|skill| skill.dto)
+        .collect())
+}
+
 pub(super) struct InstalledLocation {
     pub folder: PathBuf,
     pub dto: InstalledSkillDto,

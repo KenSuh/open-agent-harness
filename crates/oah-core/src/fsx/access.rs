@@ -4,10 +4,10 @@ use std::io;
 use platform::Protection;
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Access(Protection);
+pub(crate) struct Access(Protection);
 
 impl Access {
-    pub(super) fn read(file: &File) -> io::Result<Self> {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
         Protection::read(file).map(Self)
     }
 
@@ -20,7 +20,7 @@ impl Access {
         let _ = options;
     }
 
-    pub(super) fn prepare(&self, empty: &File) -> io::Result<()> {
+    pub(crate) fn prepare(&self, empty: &File) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.0.prepare(empty)?;
         if *self == Self::read(empty)? {
@@ -31,20 +31,30 @@ impl Access {
             ))
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+        self.0.copy_probe_dacl(probe)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_init_handoff(&self) -> io::Result<()> {
+        self.0.check_init_handoff()
+    }
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct FileIdentity(u64, u64);
+pub(crate) struct FileIdentity(u64, u64);
 
 #[cfg(unix)]
-pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata()?;
     Ok(FileIdentity(metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]
-pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     let information = winapi_util::file::information(file)?;
     Ok(FileIdentity(
         information.volume_serial_number(),
@@ -53,7 +63,7 @@ pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn file_identity(_file: &File) -> io::Result<FileIdentity> {
+pub(crate) fn file_identity(_file: &File) -> io::Result<FileIdentity> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -183,9 +193,9 @@ mod platform {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Security::{
-        ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
-        GetKernelObjectSecurity, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        SCOPE_SECURITY_INFORMATION,
+        ACL, ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
+        GetKernelObjectSecurity, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, SCOPE_SECURITY_INFORMATION, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
@@ -247,6 +257,46 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self(descriptor))
+        }
+
+        pub(super) fn check_init_handoff(&self) -> io::Result<()> {
+            let (mut present, mut defaulted, mut acl) = (0, 0, null_mut::<ACL>());
+            // SAFETY: the aligned descriptor was read by Windows and stays live while the ACL is inspected.
+            let ok = unsafe {
+                GetSecurityDescriptorSacl(
+                    self.0.as_ptr().cast_mut().cast(),
+                    &mut present,
+                    &mut acl,
+                    &mut defaulted,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The compatibility writer copies owner and effective DACL only, so system ACL
+            // entries such as mandatory integrity labels make the handoff unsafe.
+            if present != 0 && !acl.is_null() && unsafe { (*acl).AceCount } != 0 {
+                return Err(refusal(
+                    "compatibility replacement cannot preserve the file's system access protection",
+                ));
+            }
+            Ok(())
+        }
+
+        pub(super) fn copy_probe_dacl(&self, probe: &File) -> io::Result<()> {
+            // SAFETY: the handle is live and the aligned security descriptor was read by Windows.
+            // This call consumes only the DACL and leaves the input descriptor untouched.
+            if unsafe {
+                SetKernelObjectSecurity(
+                    probe.as_raw_handle(),
+                    DACL_SECURITY_INFORMATION,
+                    self.0.as_ptr().cast_mut().cast(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 }

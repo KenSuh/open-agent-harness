@@ -18,6 +18,8 @@
 //!
 //! Nothing here starts a process, uses the network, or turns a key or an optional feature on.
 
+use super::jev_project::wiki_classification;
+use super::wiki::import::automatic::{self, JevLookup};
 use super::wiki::{
     self, ApplyItem, CopyAction, FileAction, ItemStatus, SetupMode, WikiCopyPlan, WikiCopyRequest,
     WikiError, WikiNoteRequest, WikiSearchRequest, WikiSetupPlan, WikiSetupRequest,
@@ -31,11 +33,11 @@ use crate::config::{
 use crate::dto::{
     Empty, ProjectWikiDto, SignInDto, WikiActionKind, WikiActionReq, WikiApplyDto, WikiApplyReq,
     WikiBackupDto, WikiBackupState, WikiConfiguredDto, WikiCountsDto, WikiFileAction,
-    WikiImportDto, WikiImportJevAvailability, WikiImportReply, WikiImportReq, WikiImportRunDto,
-    WikiImportRunReq, WikiNoteDto, WikiNoteReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode,
-    WikiProblemDto, WikiSearchDto, WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto,
-    WikiSettingValue, WikiSettingsPlanDto, WikiSettingsResultDto, WikiSettingsState, WikiTargetDto,
-    WikiTargetState, WikiUpgradeDto, WorkflowProjectReq, rfc3339_utc,
+    WikiImportDto, WikiImportReply, WikiImportReq, WikiImportRunDto, WikiImportRunReq, WikiNoteDto,
+    WikiNoteReq, WikiPlanDto, WikiPlanFileDto, WikiPlanMode, WikiProblemDto, WikiSearchDto,
+    WikiSearchReq, WikiSettingChangeDto, WikiSettingKeptDto, WikiSettingValue, WikiSettingsPlanDto,
+    WikiSettingsResultDto, WikiSettingsState, WikiTargetDto, WikiTargetState, WikiUpgradeDto,
+    WorkflowProjectReq, rfc3339_utc,
 };
 use crate::error::{Coded, Error, ProjectSkillError};
 use crate::fsx::skill_publish::{ProjectRoot, PublishError};
@@ -949,7 +951,9 @@ pub fn project_wiki_import(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<WikiImportReq>,
 ) -> Result<WikiImportDto, Error> {
-    import_request(ctx, req, None)
+    import_request(ctx, req, &|root, input| {
+        wiki_classification(ctx, root, input)
+    })
 }
 
 pub fn project_wiki_import_with_runner(
@@ -957,13 +961,16 @@ pub fn project_wiki_import_with_runner(
     req: WorkflowProjectReq<WikiImportReq>,
     runner: PathBuf,
 ) -> Result<WikiImportDto, Error> {
-    import_request(ctx, req, Some(super::runner::ProjectTools::new(runner)))
+    let runner = super::runner::ProjectTools::new(runner);
+    import_request(ctx, req, &|root, input| {
+        Ok(runner.wiki_jev(ctx, root, input)?)
+    })
 }
 
 fn import_request(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<WikiImportReq>,
-    runner: Option<super::runner::ProjectTools>,
+    lookup: &JevLookup<'_>,
 ) -> Result<WikiImportDto, Error> {
     let (selection, scope) = open_scope(ctx, &req.project_id)?;
     let selected = || {
@@ -982,12 +989,8 @@ fn import_request(
     let reply = match req.input {
         WikiImportReq::Scan { folder } => destination.scan(folder.as_deref())?,
         WikiImportReq::Options => WikiImportReply::Options {
-            agents: wiki::import::automatic::agents(ctx)?,
-            jev: runner
-                .as_ref()
-                .map_or(WikiImportJevAvailability::Unavailable, |runner| {
-                    wiki::import::automatic::jev_availability(ctx, &scope.root, runner)
-                }),
+            agents: automatic::agents(ctx)?,
+            jev: automatic::jev_availability(ctx, &scope.root, lookup)?,
         },
         WikiImportReq::Plan {
             folder,
@@ -1094,6 +1097,26 @@ pub fn run_project_wiki_import(
     req: WorkflowProjectReq<WikiImportRunReq>,
     runner: PathBuf,
 ) -> Result<WikiImportRunDto, Error> {
+    let runner = super::runner::ProjectTools::new(runner);
+    run_wiki_import(ctx, req, &|root, input| {
+        Ok(runner.wiki_jev(ctx, root, input)?)
+    })
+}
+
+pub fn run_project_wiki_import_native(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportRunReq>,
+) -> Result<WikiImportRunDto, Error> {
+    run_wiki_import(ctx, req, &|root, input| {
+        wiki_classification(ctx, root, input)
+    })
+}
+
+fn run_wiki_import(
+    ctx: &Ctx<'_>,
+    req: WorkflowProjectReq<WikiImportRunReq>,
+    lookup: &JevLookup<'_>,
+) -> Result<WikiImportRunDto, Error> {
     let (selection, scope) = open_scope(ctx, &req.project_id)?;
     let config = plan_tools_save(&scope.binding(), &[])?;
     let dir = configured_dir(&config);
@@ -1109,16 +1132,16 @@ pub fn run_project_wiki_import(
         }
         Ok(())
     };
-    wiki::import::automatic::run(
+    automatic::run(
         ctx,
-        wiki::import::automatic::RunTarget {
+        automatic::RunTarget {
             destination: &destination,
             root: &scope.root,
             project_id: &req.project_id,
         },
         req.input,
         &today,
-        &super::runner::ProjectTools::new(runner),
+        lookup,
         selected,
     )
 }

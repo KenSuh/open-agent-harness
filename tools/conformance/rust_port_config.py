@@ -378,6 +378,7 @@ def product_inputs():
         "crates/oah-conformance/src/runner.rs", "crates/oah-conformance/tests/config.rs",
         "crates/oah-conformance/tests/config_source.rs", "crates/oah-core/tests/config_read.rs",
         "crates/oah-core/tests/config_save.rs",
+        "src/oah/impact/ts_project_host.cjs", "src/oah/impact/ts_call_sites.cjs",
     )] + [OBSERVER]
     for folder in ("crates/oah-core/src", "src/oah/templates", "skills/mattpocock-skills"):
         names.extend(p.relative_to(phase.ROOT) for p in (phase.ROOT / folder).rglob("*") if p.is_file())
@@ -396,7 +397,7 @@ def read_closure(work, inputs):
         path.write_bytes(phase.pinned(work / "candidate" / product, inputs[str(product)]))
 
     error = CORE / "src/error.rs"
-    code = phase.pinned(work / "candidate" / error, "5d7c4934dcce3a387d121919b52c7d437b8d59f6933b2caa4f3fdb10392dde95")
+    code = phase.pinned(work / "candidate" / error, "6f8ef3cba40d723366e2fdc3e1beb2e22e9ffa819ef35e471e842f315206e414")
     lines = code.splitlines(keepends=True)
     spans = {}
     declarations = []

@@ -1,4 +1,5 @@
 use super::Shell;
+#[cfg(not(any(target_os = "macos", windows)))]
 use crate::bundled;
 use oah_core::dto::{
     ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
@@ -18,7 +19,14 @@ pub async fn project_activity(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::project_activity(ctx, req, bundled::project_tools_source()))
+        shell.call(|ctx| {
+            app::project_activity(
+                ctx,
+                req,
+                #[cfg(not(any(target_os = "macos", windows)))]
+                bundled::project_tools_source,
+            )
+        })
     })
     .await
     .map_err(|_| ErrorDto {
@@ -37,7 +45,7 @@ pub async fn project_jev_action(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::project_jev_action(ctx, req, bundled::project_tools_source()))
+        shell.call(|ctx| app::project_jev_action(ctx, req))
     })
     .await
     .map_err(|_| ErrorDto {
@@ -56,7 +64,7 @@ pub async fn device_jev_action(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::device_jev_action(ctx, &req, bundled::project_tools_source()))
+        shell.call(|ctx| app::device_jev_action(ctx, &req))
     })
     .await
     .map_err(|_| ErrorDto {
@@ -88,10 +96,18 @@ pub fn start_wiki_index(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 app::run_task(&session, handle, |ctx| {
-                    app::project_wiki_index(ctx, req, bundled::project_tools_source())
+                    app::project_wiki_index(
+                        ctx,
+                        req,
+                        #[cfg(not(any(target_os = "macos", windows)))]
+                        bundled::project_tools_source,
+                    )
                 });
             });
             Ok(id)
         }
     }
 }
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests;

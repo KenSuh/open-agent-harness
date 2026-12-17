@@ -17,8 +17,9 @@ use std::ptr::{NonNull, null_mut};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    EqualSid, GetLengthSid, GetTokenInformation, IsValidSid, IsWellKnownSid, PSID, TOKEN_QUERY,
-    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    EqualSid, GetLengthSid, GetTokenInformation, IsValidSid, IsWellKnownSid, PSID, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER, TokenOwner as TokenOwnerClass, TokenUser, WinAuthenticatedUserSid,
+    WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{
@@ -132,71 +133,111 @@ impl User {
     }
 
     fn of_process(process: HANDLE) -> io::Result<User> {
-        let mut raw = null_mut();
-        // SAFETY: The caller holds the process handle; `raw` is writable.
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-            return Err(invalid_data("OpenProcessToken returned an invalid handle"));
-        }
-        // SAFETY: non-null, non-invalid token handle returned by a successful `OpenProcessToken`.
-        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut buffer = vec![0_u64; 64];
-        let buf_len = buffer.len() * size_of::<u64>();
-        let (size, mut returned) = (u32::try_from(buf_len).unwrap_or(u32::MAX), 0_u32);
-        // SAFETY: `buffer` is writable, 8-byte aligned and `size` bytes long.
-        if unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                size,
-                &mut returned,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let returned = usize::try_from(returned)
-            .map_err(|_| invalid_data("GetTokenInformation returned an invalid size"))?;
-        let base = buffer.as_ptr().cast::<u8>();
-        if returned < size_of::<TOKEN_USER>() || returned > buf_len {
-            return Err(invalid_data(
-                "GetTokenInformation returned an out-of-range buffer size",
-            ));
-        }
-        // SAFETY: `buffer` is 8-byte aligned and `returned >= size_of::<TOKEN_USER>()`.
-        let sid_ptr = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        let sid_offset = validate_token_sid_bounds(
-            base.addr(),
-            buf_len,
-            returned,
-            size_of::<TOKEN_USER>(),
-            sid_ptr.addr(),
-            sid_ptr.cast::<u32>().is_aligned(),
-        )
-        .map_err(invalid_data)?;
-        // SAFETY: `sid_offset + SID_HEADER_BYTES <= returned <= buf_len`, derived from `base`.
-        let checked = unsafe { base.add(sid_offset) };
-        let (revision, sub_auth_count) = unsafe { (*checked, *checked.add(1)) };
-        let expected_len = validate_sid_layout(sid_offset, returned, revision, sub_auth_count)
-            .map_err(invalid_data)?;
-        let sid_psid: PSID = checked.cast_mut().cast();
-        // SAFETY: `sid_psid` is aligned and bounded for its full Win32 SID layout inside `buffer`.
-        if unsafe { IsValidSid(sid_psid) } == 0
-            || usize::try_from(unsafe { GetLengthSid(sid_psid) }).ok() != Some(expected_len)
-        {
-            return Err(invalid_data("GetTokenInformation returned an invalid SID"));
-        }
-        let mut sid = vec![0_u32; expected_len / 4];
-        // SAFETY: `checked` has `expected_len` initialized bytes and `sid` has exact writable capacity.
-        unsafe {
-            std::ptr::copy_nonoverlapping(checked, sid.as_mut_ptr().cast::<u8>(), expected_len);
-        }
-        Ok(User { sid })
+        Ok(Self {
+            sid: token_sid(process, TokenSid::User)?,
+        })
+    }
+}
+
+pub(super) struct TokenOwner(Vec<u32>);
+
+impl TokenOwner {
+    pub(super) fn current() -> io::Result<Self> {
+        // SAFETY: GetCurrentProcess returns this process's valid pseudo-handle.
+        let process = unsafe { GetCurrentProcess() };
+        Ok(Self(token_sid(process, TokenSid::Owner)?))
     }
 
+    /// # Safety
+    /// sid must point to a live, validated SID.
+    pub(super) unsafe fn matches(&self, sid: PSID) -> bool {
+        // SAFETY: both the snapshot and the caller's SID are validated.
+        unsafe { EqualSid(self.0.as_ptr().cast_mut().cast(), sid) != 0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TokenSid {
+    User,
+    Owner,
+}
+
+fn token_sid(process: HANDLE, kind: TokenSid) -> io::Result<Vec<u32>> {
+    let (class, header_len) = match kind {
+        TokenSid::User => (TokenUser, size_of::<TOKEN_USER>()),
+        TokenSid::Owner => (TokenOwnerClass, size_of::<TOKEN_OWNER>()),
+    };
+    let mut raw = null_mut();
+    // SAFETY: The caller holds the process handle; `raw` is writable.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(invalid_data("OpenProcessToken returned an invalid handle"));
+    }
+    // SAFETY: non-null, non-invalid token handle returned by a successful `OpenProcessToken`.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut buffer = vec![0_u64; 64];
+    let buf_len = buffer.len() * size_of::<u64>();
+    let (size, mut returned) = (u32::try_from(buf_len).unwrap_or(u32::MAX), 0_u32);
+    // SAFETY: `buffer` is writable, 8-byte aligned and `size` bytes long.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut returned,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let returned = usize::try_from(returned)
+        .map_err(|_| invalid_data("GetTokenInformation returned an invalid size"))?;
+    let base = buffer.as_ptr().cast::<u8>();
+    if returned < header_len || returned > buf_len {
+        return Err(invalid_data(
+            "GetTokenInformation returned an out-of-range buffer size",
+        ));
+    }
+    // SAFETY: the aligned buffer contains the header for the queried token class.
+    let sid_ptr = unsafe {
+        match kind {
+            TokenSid::User => (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            TokenSid::Owner => (*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner,
+        }
+    };
+    let sid_offset = validate_token_sid_bounds(
+        base.addr(),
+        buf_len,
+        returned,
+        header_len,
+        sid_ptr.addr(),
+        sid_ptr.cast::<u32>().is_aligned(),
+    )
+    .map_err(invalid_data)?;
+    // SAFETY: `sid_offset + SID_HEADER_BYTES <= returned <= buf_len`, derived from `base`.
+    let checked = unsafe { base.add(sid_offset) };
+    let (revision, sub_auth_count) = unsafe { (*checked, *checked.add(1)) };
+    let expected_len = validate_sid_layout(sid_offset, returned, revision, sub_auth_count)
+        .map_err(invalid_data)?;
+    let sid_psid: PSID = checked.cast_mut().cast();
+    // SAFETY: `sid_psid` is aligned and bounded for its full Win32 SID layout inside `buffer`.
+    if unsafe { IsValidSid(sid_psid) } == 0
+        || usize::try_from(unsafe { GetLengthSid(sid_psid) }).ok() != Some(expected_len)
+    {
+        return Err(invalid_data("GetTokenInformation returned an invalid SID"));
+    }
+    let mut sid = vec![0_u32; expected_len / 4];
+    // SAFETY: `checked` has `expected_len` initialized bytes and `sid` has exact writable capacity.
+    unsafe {
+        std::ptr::copy_nonoverlapping(checked, sid.as_mut_ptr().cast::<u8>(), expected_len);
+    }
+    Ok(sid)
+}
+
+impl User {
     fn sid(&self) -> PSID {
         self.sid.as_ptr().cast_mut().cast()
     }
@@ -231,6 +272,12 @@ impl User {
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
             {
                 Ok(Who::Trusted)
+            } else if IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0 {
+                Ok(Who::OwnerRights)
+            } else if IsWellKnownSid(sid, WinAuthenticatedUserSid) != 0 {
+                Ok(Who::AuthenticatedUsers)
+            } else if EqualSid(sid, TRUSTED_INSTALLER.as_ptr().cast_mut().cast()) != 0 {
+                Ok(Who::Installer)
             } else {
                 Ok(Who::Other)
             }
@@ -254,6 +301,11 @@ impl User {
         Ok(sid.encode_wide().collect())
     }
 }
+
+// S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
+static TRUSTED_INSTALLER: [u32; 8] = [
+    0x601, 0x05000000, 80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464,
+];
 
 pub(crate) fn process_uses_current_user(pid: u32) -> io::Result<bool> {
     // SAFETY: OpenProcess takes scalar inputs and returns a handle or null.

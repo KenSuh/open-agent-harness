@@ -6,7 +6,7 @@ mod acl;
 use super::rules::{CleanupCheck, location_rule, may_cleanup};
 use super::{NAME_ATTEMPTS, io_error, refuse, unique_name};
 use crate::fsx::error::FsxError;
-use rustix::fd::OwnedFd;
+use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{self as rx, AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
@@ -69,28 +69,116 @@ fn open_location(raw: &Path) -> Result<Location, FsxError> {
     }
     let canonical = std::fs::canonicalize(raw)
         .map_err(|error| io_error(raw, "cannot resolve the private check location", error))?;
+    walk_location(&canonical, false, verify_location)
+}
+
+/// Unlike the OS temporary location, an environment-selected path may not resolve
+/// through a link. Check the filesystem of every opened directory, including
+/// nested mounts. The reader separately verifies current-user ownership of state.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_state_directory(path: &Path) -> Result<File, FsxError> {
+    if !path.is_absolute() || rustix::process::getuid() != rustix::process::geteuid() {
+        return Err(refuse(path, "unverified user state location"));
+    }
+    let location = walk_location(path, false, |fd, path, user| {
+        let volume = rx::fstatfs(fd)
+            .map_err(|err| io_error(path, "cannot inspect the state volume", err.into()))?;
+        if volume.f_fstypename.get(..5) != Some(&b"apfs\0".map(u8::cast_signed))
+            || volume.f_flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32
+                != libc::MNT_LOCAL as u32
+        {
+            return Err(refuse(
+                path,
+                "state needs local APFS with ownership enabled",
+            ));
+        }
+        verify_location(fd, path, user)
+    })?;
+    Ok(location.fd.into())
+}
+
+fn walk_location(
+    path: &Path,
+    create_missing: bool,
+    verify: impl Fn(&OwnedFd, &Path, u32) -> Result<(), FsxError>,
+) -> Result<Location, FsxError> {
     let user = rustix::process::geteuid().as_raw();
     let mut walked = PathBuf::from("/");
     let mut base =
         rx::open(&walked, DIRECTORY, Mode::empty()).map_err(|err| open_error(&walked, err))?;
-    verify_location(&base, &walked, user)?;
-    for component in canonical.components() {
+    verify(&base, &walked, user)?;
+    for component in path.components() {
         match component {
             Component::RootDir => {}
             Component::Normal(name) => {
                 walked.push(name);
-                base = rx::openat(&base, name, DIRECTORY, Mode::empty())
-                    .map_err(|err| open_error(&walked, err))?;
-                verify_location(&base, &walked, user)?;
+                let mut next = rx::openat(&base, name, DIRECTORY, Mode::empty());
+                if create_missing && matches!(next, Err(Errno::NOENT)) {
+                    match rx::mkdirat(&base, name, Mode::RWXU) {
+                        Ok(()) | Err(Errno::EXIST) => {}
+                        Err(err) => return Err(open_error(&walked, err)),
+                    }
+                    next = rx::openat(&base, name, DIRECTORY, Mode::empty());
+                }
+                base = next.map_err(|err| open_error(&walked, err))?;
+                verify(&base, &walked, user)?;
             }
-            _ => return Err(refuse(&canonical, "the location is not a canonical path")),
+            _ => return Err(refuse(path, "the location is not a canonical path")),
         }
     }
     Ok(Location {
         fd: base,
-        path: canonical,
+        path: path.to_path_buf(),
         user,
     })
+}
+
+pub(in crate::fsx) fn check_scratch(path: &Path) -> Result<PathBuf, FsxError> {
+    scratch_path(path, false)
+}
+
+pub(in crate::fsx) fn prepare_scratch(path: &Path) -> Result<PathBuf, FsxError> {
+    scratch_path(path, true)
+}
+
+fn scratch_path(path: &Path, create_missing: bool) -> Result<PathBuf, FsxError> {
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err(refuse(
+            path,
+            "the scratch base must be an absolute, non-root path",
+        ));
+    }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(refuse(
+            path,
+            "the scratch base must not contain a parent component",
+        ));
+    }
+    let location = walk_location(path, create_missing, |fd, checked, user| {
+        #[cfg(target_os = "macos")]
+        {
+            let volume = rx::fstatfs(fd).map_err(|err| {
+                io_error(checked, "cannot inspect the scratch volume", err.into())
+            })?;
+            if volume.f_flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32
+                != libc::MNT_LOCAL as u32
+            {
+                return Err(refuse(
+                    checked,
+                    "the volume must be local and enforce ownership",
+                ));
+            }
+        }
+        verify_location(fd, checked, user)
+    })?;
+    let stat = fstat(&location.fd, path)?;
+    if stat.st_uid != location.user || Mode::from_raw_mode(stat.st_mode) != Mode::RWXU {
+        return Err(refuse(
+            path,
+            "the scratch base must be owned by this user with mode 0700",
+        ));
+    }
+    Ok(location.path)
 }
 
 struct VerifiedCopy {
@@ -115,7 +203,7 @@ impl Private {
     /// and no granting ACL. If the post-create open or ownership check fails, the entry is left untouched.
     pub(super) fn create(base: Location) -> Result<Private, FsxError> {
         for _ in 0..NAME_ATTEMPTS {
-            let name = unique_name();
+            let name = unique_name("oah-validate");
             let path = base.path.join(&name);
             match rx::mkdirat(&base.fd, name.as_str(), Mode::RWXU) {
                 Ok(()) => {}
@@ -241,7 +329,25 @@ impl Drop for Private {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_user_skill_directory(
+    file: &File,
+    path: &Path,
+    above_home: bool,
+) -> Result<(), FsxError> {
+    verify_directory(file, path, rustix::process::geteuid().as_raw(), above_home)
+}
+
 fn verify_location(fd: &OwnedFd, path: &Path, user: u32) -> Result<(), FsxError> {
+    verify_directory(fd, path, user, true)
+}
+
+fn verify_directory(
+    fd: &impl AsFd,
+    path: &Path,
+    user: u32,
+    allow_sticky: bool,
+) -> Result<(), FsxError> {
     let stat = fstat(fd, path)?;
     let mode = Mode::from_raw_mode(stat.st_mode);
     let others_write = mode.intersects(Mode::WGRP | Mode::WOTH);
@@ -250,13 +356,13 @@ fn verify_location(fd: &OwnedFd, path: &Path, user: u32) -> Result<(), FsxError>
         stat.st_uid,
         user,
         others_write,
-        mode.contains(Mode::SVTX),
+        allow_sticky && mode.contains(Mode::SVTX),
     )
     .map_err(|why| refuse(path, why))?;
     acl::require_no_grants(fd, path)
 }
 
-fn fstat(fd: &OwnedFd, path: &Path) -> Result<Stat, FsxError> {
+fn fstat(fd: &impl AsFd, path: &Path) -> Result<Stat, FsxError> {
     rx::fstat(fd).map_err(|err| io_error(path, "cannot inspect", err.into()))
 }
 

@@ -12,7 +12,9 @@ use crate::dto::{
     Empty, SignInDto, WikiImportAgentDto, WikiImportJevAvailability, WikiImportJevResult,
     WikiImportRow, WikiImportRunDto, WikiImportRunReq,
 };
-use crate::project_tools::runner::{ProjectTools, WikiJevDocument, WikiJevState};
+use crate::project_tools::jev_project::{
+    WikiJevDocument, WikiJevInput, WikiJevReply, WikiJevState,
+};
 use crate::project_tools::wiki::WikiError;
 use crate::tasks::Progress;
 use serde::{Deserialize, Serialize};
@@ -90,18 +92,22 @@ fn agent_for_run(ctx: &Ctx<'_>, id: AgentId) -> Result<agent::ImportAgent, Error
     Ok(agent::available(ctx, id).ok_or(unavailable)?)
 }
 
+pub(crate) type JevLookup<'a> = dyn Fn(&Path, WikiJevInput<'_>) -> Result<WikiJevReply, Error> + 'a;
+
 pub(crate) fn jev_availability(
     ctx: &Ctx<'_>,
     root: &Path,
-    runner: &ProjectTools,
-) -> WikiImportJevAvailability {
-    match runner.wiki_jev(ctx, root, None).map(|reply| reply.status) {
+    lookup: &JevLookup<'_>,
+) -> Result<WikiImportJevAvailability, Error> {
+    let reply = lookup(root, WikiJevInput::Status);
+    ctx.cancel.check()?;
+    Ok(match reply.map(|reply| reply.status) {
         Ok(WikiJevState::Ready) => WikiImportJevAvailability::Ready,
         Ok(WikiJevState::Off) => WikiImportJevAvailability::Off,
         Ok(WikiJevState::Unavailable | WikiJevState::Used) | Err(_) => {
             WikiImportJevAvailability::Unavailable
         }
-    }
+    })
 }
 
 pub(crate) struct RunTarget<'a> {
@@ -115,7 +121,7 @@ pub(crate) fn run(
     target: RunTarget<'_>,
     req: WikiImportRunReq,
     today: &str,
-    runner: &ProjectTools,
+    lookup: &JevLookup<'_>,
     selected: impl Fn() -> Result<(), Error>,
 ) -> Result<WikiImportRunDto, Error> {
     let RunTarget {
@@ -202,7 +208,9 @@ pub(crate) fn run(
     }
     checkpoint()?;
     let jev = match req.jev {
-        WikiImportJevAvailability::Ready => use_jev(ctx, root, runner, &mut rows, &checkpoint)?,
+        WikiImportJevAvailability::Ready => {
+            use_jev(ctx, root, lookup, req.approved, &mut rows, &checkpoint)?
+        }
         WikiImportJevAvailability::Off => WikiImportJevResult::Off,
         WikiImportJevAvailability::Unavailable => WikiImportJevResult::Unavailable,
     };
@@ -341,11 +349,12 @@ fn plain(value: &str, limit: usize) -> bool {
 fn use_jev(
     ctx: &Ctx<'_>,
     root: &Path,
-    runner: &ProjectTools,
+    lookup: &JevLookup<'_>,
+    approved: bool,
     rows: &mut [Reviewed],
     checkpoint: &impl Fn() -> Result<(), Error>,
 ) -> Result<WikiImportJevResult, Error> {
-    match jev_availability(ctx, root, runner) {
+    match jev_availability(ctx, root, lookup)? {
         WikiImportJevAvailability::Ready => {}
         WikiImportJevAvailability::Off | WikiImportJevAvailability::Unavailable => {
             return Ok(WikiImportJevResult::Unavailable);
@@ -363,7 +372,13 @@ fn use_jev(
                 topic: &entry.row.topic,
             })
             .collect();
-        let judged = runner.wiki_jev(ctx, root, Some(&input));
+        let judged = lookup(
+            root,
+            WikiJevInput::Judge {
+                approved,
+                documents: &input,
+            },
+        );
         checkpoint()?;
         match judged {
             Ok(reply) if reply.status == WikiJevState::Used => supported.extend(reply.supported),

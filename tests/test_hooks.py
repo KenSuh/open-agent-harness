@@ -255,12 +255,14 @@ class HookDispatchTest(unittest.TestCase):
                 seen["args"] = args.hook_args
                 return 7
 
-        args = build_args(["hook", "pre-push", "origin", "url"])
-        with patch.object(hook_cli.importlib, "import_module", return_value=Fake) as importer, \
-                patch.object(hook_cli, "known_hooks", return_value=("pre-push", "stop")):
-            code = hook_cli.run(args)
-        importer.assert_called_with("oah.hook_pre_push")
-        self.assertEqual((code, seen["args"]), (7, ["origin", "url"]))
+        for tail in ([], ["origin", "url"], ["--help", "literal space", "--", ""]):
+            with self.subTest(tail=tail):
+                args = build_args(["hook", "pre-push", *tail])
+                with patch.object(hook_cli.importlib, "import_module", return_value=Fake) as importer, \
+                        patch.object(hook_cli, "known_hooks", return_value=("pre-push", "stop")):
+                    code = hook_cli.run(args)
+                importer.assert_called_once_with("oah.hook_pre_push")
+                self.assertEqual((code, seen["args"]), (7, tail))
 
 
 FAKE_GITLEAKS = """import json, os, sys

@@ -552,6 +552,10 @@ export function createFakeTransport(initial: { project?: ProjectDto | null; task
       fake.calls.push("app_info");
       return fake.override.appInfo ? fake.override.appInfo() : sampleAppInfo;
     },
+    async retryCliSetup() {
+      fake.calls.push("retry_cli_setup");
+      return fake.override.retryCliSetup ? fake.override.retryCliSetup() : sampleAppInfo;
+    },
     async checkAppUpdate() {
       return fake.override.checkAppUpdate?.() ?? null;
     },

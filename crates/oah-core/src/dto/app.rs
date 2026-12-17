@@ -37,9 +37,11 @@ pub enum CliState {
     /// The installed copy was not run, so a policy that applies only to its path (a `noexec` mount, access
     /// control lists or mandatory access control, quarantine, or AppLocker on Windows) is not observed.
     Unchanged,
-    /// A step before publishing failed, the private check included; the previous copy, or none, is in place.
+    /// A step before publishing failed. A regular executable candidate is still at the managed path.
     KeptPrevious,
-    /// A step after the rename failed; the copy may hold the old or the new bytes.
+    /// A step before publishing failed and there is no file at the managed path.
+    Missing,
+    /// The readiness of the managed copy could not be determined.
     Unknown,
 }
 

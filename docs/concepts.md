@@ -915,7 +915,7 @@ and license, is on the [Toolkit](toolkit.md) page.
 
 ## Scratch folders
 
-Some commands need a short-lived folder of their own: a review snapshot, the copy a correction works in, an
+Some Python source commands need a short-lived folder of their own: a review snapshot, the copy a correction works in, an
 evaluation workspace, or an empty home for a `git` or `gitleaks` run. These **scratch folders** live only under a
 folder that belongs to you, never in the system temp folder (`/tmp`, `%TEMP%`), where another account on the same
 computer could swap or read what `oah` puts there.
@@ -940,6 +940,43 @@ computer could swap or read what `oah` puts there.
 **What this costs you.** Leftovers from interrupted runs stay until you remove them, and `oah doctor` lists them. On
 macOS and Linux scratch moves out of `/tmp` into your home folder's cache, so the system's `/tmp` cleanup no longer
 removes it. On Windows the paths are a little longer than under `%TEMP%`.
+
+### Native Windows project tools
+
+The bundled project-tools runner in Windows Desktop uses a private working area for its temporary files.
+It defaults to `oah\scratch` under the Windows Local App Data known folder. The runner creates the default
+scratch directory on first use if its existing ancestors pass the checks.
+
+Use the native `oah` CLI. `--scratch-only` checks the selected base and `--scratch-path` inspects a candidate.
+
+```powershell
+oah doctor --scratch-only --json
+oah doctor --scratch-path 'D:\OAH Scratch' --json
+```
+
+Both checks are read-only. `ready` exits 0. `missing` and `unsafe` exit 1. In the JSON report, `base` is the
+requested folder and `checked_path` is the path Doctor inspected. For `unsafe`, `failed_path` identifies the
+refused folder, which can be an ancestor of `base`, and `reason` explains the refusal. A directory below that
+same refused ancestor will also be refused, even if the directory itself has a private ACL.
+
+Choose an existing, dedicated directory outside project folders. It must use an absolute path on a fixed
+local NTFS drive. Each ancestor, including the drive root, must have a trusted owner and must prevent other
+accounts from replacing its children. The dedicated directory must belong to your account and have a protected
+ACL that grants access only to you. Directory junctions and other reparse points are refused.
+After Doctor reports `ready`, set `OAH_SCRATCH_DIR` in the PowerShell session that launches OAH Desktop.
+
+```powershell
+$env:OAH_SCRATCH_DIR = 'D:\OAH Scratch'
+oah doctor --scratch-only --json
+```
+
+Restart Desktop from that environment so it can read the selection. If the selected path fails its checks,
+the bundled project-tools run stops with `OAH_SCRATCH_UNSAFE`. The variable applies to the Windows Desktop
+runner's temporary working area. Hook CLI validation uses the Windows known folder directly. Bridge
+installers, Wiki agent working directories, and skill publication use their own staging locations.
+Wiki indexing inside the bundled tool still uses Python scratch for its own cache and generation work.
+On macOS and Linux the native Doctor scratch checks inspect the cache paths above and the Desktop runner
+keeps its existing temporary-file behavior.
 
 ## CI for your project
 

@@ -164,14 +164,17 @@ mod cli_copy {
     #[test]
     fn identical_bytes_that_fail_the_version_check_keep_the_copy_and_raise_a_notice() {
         let current = format!("oah {}", oah_core::VERSION);
-        for (printed, mode) in [(current.as_str(), 0o644), ("oah 9.9.9", 0o755)] {
+        for (printed, mode, expected_state) in [
+            (current.as_str(), 0o644, CliState::Unknown),
+            ("oah 9.9.9", 0o755, CliState::KeptPrevious),
+        ] {
             let (_dir, session, bundled, dest) = installed(printed, mode);
             let before = fs::read(&dest).unwrap();
             let modified = fs::metadata(&dest).unwrap().modified().unwrap();
             let cancel = CancelToken::new();
             let ctx = session.ctx(&cancel, &NoProgress);
             let copy = app::cli_copy(&ctx, &bundled);
-            assert_eq!(copy.state, CliState::KeptPrevious, "{printed}: {copy:?}");
+            assert_eq!(copy.state, expected_state, "{printed}: {copy:?}");
             assert_eq!(copy.version, None);
             let notice = copy.notice.clone().unwrap();
             assert_eq!(notice.code, "OAH_CLI_COPY_FAILED");

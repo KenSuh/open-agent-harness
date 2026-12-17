@@ -3,6 +3,7 @@
 
 use super::super::windows_rules::{DescriptorTarget, private_sddl_units};
 use super::ffi::{LocalMem, User, invalid_data};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
@@ -85,15 +86,45 @@ impl Descriptor {
         }
     }
 
+    pub(super) fn create_directory_at(&self, parent: &File, name: &OsStr) -> io::Result<File> {
+        use crate::fsx::windows_handle::{self, ChildOpenError};
+
+        if self.target != DescriptorTarget::Directory {
+            return Err(invalid_data(
+                "wrong descriptor target for directory creation",
+            ));
+        }
+        // SAFETY: the Windows-allocated descriptor belongs to self and remains live for the call.
+        unsafe { windows_handle::create_directory(parent, name, self.mem.as_ptr()) }
+            .map_err(ChildOpenError::into_io)
+    }
+
+    pub(super) fn open_or_create_lock_at(&self, parent: &File, name: &OsStr) -> io::Result<File> {
+        use crate::fsx::windows_handle::{self, ChildOpenError};
+
+        if self.target != DescriptorTarget::File {
+            return Err(invalid_data("wrong descriptor target for file creation"));
+        }
+        // SAFETY: self owns the valid Windows descriptor through the synchronous relative open.
+        unsafe { windows_handle::open_or_create_file(parent, name, self.mem.as_ptr()) }
+            .map_err(ChildOpenError::into_io)
+    }
+
     /// Exclusively creates the private copy `path` with explicit current-user ownership, open-final-entry semantics,
     /// and handle rights sufficient for writing, identity inspection, and read-only owner verification.
     pub(super) fn create_file(&self, path: &Path) -> io::Result<File> {
+        self.create_file_with_access(
+            path,
+            FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        )
+    }
+
+    pub(super) fn create_file_with_access(&self, path: &Path, access: u32) -> io::Result<File> {
         if self.target != DescriptorTarget::File {
             return Err(invalid_data("wrong descriptor target for file creation"));
         }
         let wide = encode_wide_path(path)?;
         let attributes = self.security_attributes();
-        let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL;
         let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
         // SAFETY: `wide` is NUL-terminated, and `attributes` and `self.mem` live until the call returns.
         let raw = unsafe {

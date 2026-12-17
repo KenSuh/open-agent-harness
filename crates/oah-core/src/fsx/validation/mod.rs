@@ -7,7 +7,8 @@
 //!
 //! * macOS: the per-user temporary folder the system assigns under `/var/folders` (`_CS_DARWIN_USER_TEMP_DIR`).
 //! * Linux: `/run/user/<effective uid>` when it exists, or else `/tmp`.
-//! * Windows: `Temp` in the user's local application data folder (`FOLDERID_LocalAppData`).
+//! * Windows: a fresh private directory directly in the user's local application data folder
+//!   (`FOLDERID_LocalAppData`).
 //!
 //! The location must not be `OAH_HOME` or inside it, and its authority is bound to opened handles before anything is
 //! written:
@@ -16,12 +17,11 @@
 //!   or this user, must not be writable by others unless it is sticky (as `/tmp` is), and must have no access
 //!   control list granting more (extended POSIX ACLs on Linux, allowing entries on macOS). The copy then runs by
 //!   that same path, and only root or this user could change it meanwhile.
-//! * Windows: the local application data folder and its `Temp`, as the shell names them and before anything
-//!   resolves them, must each be a folder that is not a reparse point, owned by this user, SYSTEM or
-//!   Administrators, with an access list that lets nobody else use the folder itself. Both the named path and the
-//!   final canonical path resolved directly from the opened handles must lie on a fixed local drive (`DRIVE_FIXED`).
-//!   The verified `Temp` handle and its handle-resolved canonical path are retained directly into private folder
-//!   creation without a detached canonicalization. The folders above the local application data folder belong to
+//! * Windows: the local application data folder, as the shell names it, must be a folder that is not a reparse
+//!   point, owned by this user, SYSTEM or Administrators, with an access list that lets nobody else use the
+//!   folder itself. Its named path and the final canonical path resolved directly from the opened handle must
+//!   lie on a fixed local drive (`DRIVE_FIXED`). The verified handle and its final path are retained during
+//!   private folder creation. The folders above the local application data folder belong to
 //!   the operating system's profile, and the supported account model is assumed to keep other users who are not
 //!   administrators from changing them. That is not inspected.
 //!
@@ -55,10 +55,29 @@ mod windows_rules;
 
 #[cfg(unix)]
 use unix as platform;
+#[cfg(unix)]
+pub(super) use unix::check_scratch as check_unix_scratch;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::open_state_directory;
+#[cfg(unix)]
+pub(super) use unix::prepare_scratch as prepare_unix_scratch;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;
 #[cfg(windows)]
-pub(crate) use windows::process_uses_current_user;
+pub(super) use windows::scratch as windows_scratch;
+#[cfg(windows)]
+pub(crate) use windows::verify_user_skill_directory;
+#[cfg(windows)]
+pub(crate) use windows::{
+    create_private_directory_at, create_private_stage, open_or_create_private_lock_at,
+    verify_private_state_folder,
+};
+#[cfg(all(test, windows))]
+pub(crate) use windows::{create_test_private_directory, create_test_private_file};
+#[cfg(windows)]
+pub(crate) use windows::{current_user_sid, process_uses_current_user};
 
 /// How many fresh names are tried when a private folder name is already taken.
 const NAME_ATTEMPTS: usize = 16;
@@ -127,12 +146,12 @@ fn validate_selected<T, E>(
 }
 
 /// A folder name nobody else is expected to hold: the process id, a counter and a per-process random value.
-fn unique_name() -> String {
+fn unique_name(prefix: &str) -> String {
     use std::hash::BuildHasher;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let random = std::collections::hash_map::RandomState::new().hash_one(count);
-    format!("oah-validate.{}.{count}.{random:016x}", std::process::id())
+    format!("{prefix}.{}.{count}.{random:016x}", std::process::id())
 }
 
 fn refuse(path: &Path, why: &str) -> FsxError {

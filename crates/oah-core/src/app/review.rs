@@ -8,16 +8,25 @@
 //! between requests and before publication. Each review uses the selected project's license policy or the defaults
 //! of DESIGN-C2 §5.2.
 
-use super::Ctx;
+use super::{Ctx, skills_installed};
 use crate::config::{AgentId, ProjectConfig};
-use crate::dto::{ReviewOutcomeDto, ReviewReq, SkillScopeDto};
-use crate::error::{Coded, Error};
+use crate::dto::{
+    Empty, GateDecisionDto, InstalledSkillDto, ReviewOutcomeDto, ReviewReq, ReviewSpecDto,
+    SkillScopeDto,
+};
+use crate::error::{Coded, Error, ProjectSkillError};
+use crate::fsx::skill_publish::PublishError;
 use crate::net::Token;
 use crate::paths;
 use crate::registry::github::{Cause, GitHub};
-use crate::review::gate::DEFAULT_LICENSE_ALLOW;
+use crate::review::delivery::GitHubSkillSource;
+use crate::review::gate::{DEFAULT_LICENSE_ALLOW, GateResult};
 use crate::review::identity::source_spec;
-use crate::review::{FailReason, Failure, ReviewError, ReviewRequest, Store, commit, prepare};
+use crate::review::record::{RecordLicense, ReviewStatus};
+use crate::review::store::same_review;
+use crate::review::{
+    FailReason, Failure, Prepared, ReviewError, ReviewRequest, Store, commit, prepare,
+};
 use crate::tasks::{Progress, TaskKey};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -146,6 +155,16 @@ pub(super) fn license_allow(configured: &[String]) -> Cow<'_, [String]> {
 /// `OAH_HOME/state`, and returns the record with the gate's decision. A branch, tag or commit the spec names must
 /// be at that same commit, or the review is refused as an unsupported source before any file is read.
 pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> {
+    with_prepared_review(ctx, req, |store, prepared| {
+        commit(store, prepared, &AgentId::ALL).map(ReviewOutcomeDto::from)
+    })
+}
+
+fn with_prepared_review<T>(
+    ctx: &Ctx<'_>,
+    req: ReviewReq,
+    finish: impl FnOnce(&Store, Prepared) -> Result<T, Failure>,
+) -> Result<T, Error> {
     ctx.cancel.check()?;
     let reference = named_reference(req.spec.reference.as_deref())?;
     if req.search_name.is_some() {
@@ -206,11 +225,108 @@ pub fn review(ctx: &Ctx<'_>, req: ReviewReq) -> Result<ReviewOutcomeDto, Error> 
         total: Some(2),
     });
     ctx.cancel.check()?;
-    let outcome = commit(&store, prepared, &AgentId::ALL).map_err(failed)?;
+    let outcome = finish(&store, prepared).map_err(failed)?;
     ctx.progress.progress(Progress {
         phase: PHASE,
         done: 2,
         total: Some(2),
     });
-    Ok(ReviewOutcomeDto::from(outcome))
+    Ok(outcome)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillUpdateStatus {
+    Current,
+    Reviewed,
+    Mismatch,
+    Blocked,
+    Incompatible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillUpdateCheck {
+    pub status: SkillUpdateStatus,
+    pub installed_commit: String,
+    pub upstream_commit: String,
+    pub license: RecordLicense,
+    pub policy_digest: String,
+    pub gate: GateDecisionDto,
+}
+
+fn update_target(ctx: &Ctx<'_>, location: &str) -> Result<InstalledSkillDto, Error> {
+    let mut rows = skills_installed(ctx, Empty {})?
+        .into_iter()
+        .filter(|row| row.location == location);
+    let row = rows.next().ok_or(PublishError::StaleRevision)?;
+    if rows.next().is_some() {
+        return Err(PublishError::UnsafePath.into());
+    }
+    Ok(row)
+}
+
+/// Reviews the default branch of the installed receipt's exact GitHub source without storing or applying the review.
+pub fn check_skill_update(ctx: &Ctx<'_>, location: &str) -> Result<SkillUpdateCheck, Error> {
+    ctx.cancel.check()?;
+    let project = ctx.session.project_pin();
+    let row = update_target(ctx, location)?;
+    let receipt = row.managed.as_ref().ok_or(PublishError::InvalidReceipt)?;
+    let store = Store::new(&paths::user_state_dir(ctx.env)?);
+    let installed = store
+        .review(&receipt.review_id)?
+        .ok_or(PublishError::InvalidReceipt)?;
+    let installed_commit = installed
+        .source
+        .commit
+        .clone()
+        .ok_or(PublishError::InvalidReceipt)?;
+    let req = ReviewReq {
+        spec: ReviewSpecDto {
+            repo: receipt.repo.clone(),
+            path: receipt.path.clone(),
+            reference: None,
+        },
+        scope: Some(row.scope),
+        search_name: None,
+    };
+    let outcome = with_prepared_review(ctx, req, |_, prepared| {
+        let record = prepared.record();
+        let gate = prepared.decision(&AgentId::ALL);
+        let same_source = GitHubSkillSource::from_record(record)
+            .is_ok_and(|source| source.repo() == receipt.repo && source.path() == receipt.path);
+        let status =
+            if !same_source || record.frontmatter.name.as_deref() != Some(row.name.as_str()) {
+                SkillUpdateStatus::Mismatch
+            } else if same_review(&installed, record) {
+                SkillUpdateStatus::Current
+            } else if gate.result == GateResult::Block || record.status != ReviewStatus::Reviewed {
+                SkillUpdateStatus::Blocked
+            } else if !gate.compatible.contains(&row.engine.0) {
+                SkillUpdateStatus::Incompatible
+            } else {
+                SkillUpdateStatus::Reviewed
+            };
+        let upstream_commit = record.source.commit.clone().ok_or_else(|| {
+            Failure::Review(ReviewError::Failed {
+                reason: FailReason::Collector,
+                detail: "the collector did not return an upstream commit".to_string(),
+            })
+        })?;
+        Ok(SkillUpdateCheck {
+            status,
+            installed_commit,
+            upstream_commit,
+            license: record.license.clone(),
+            policy_digest: record.policy_digest.clone(),
+            gate: GateDecisionDto::from(&gate),
+        })
+    })?;
+    if row.scope == SkillScopeDto::Project
+        && !project.is_some_and(|pin| ctx.session.holds_selection(pin.selection, &pin.project_id))
+    {
+        return Err(ProjectSkillError::ProjectChanged.into());
+    }
+    if update_target(ctx, location)? != row {
+        return Err(PublishError::StaleRevision.into());
+    }
+    Ok(outcome)
 }

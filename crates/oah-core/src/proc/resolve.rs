@@ -59,11 +59,21 @@ const BATCH: [&str; 2] = [".bat", ".cmd"];
 
 /// Looks `name` up on the `PATH` of `env` under `rule`.
 pub fn resolve(env: &Env, name: &str, rule: Rule) -> Resolution {
+    resolve_checked(env, name, rule, &|_| true)
+}
+
+/// Reject a tool and any npm discovery path before reading a shim's package metadata.
+pub(crate) fn resolve_checked(
+    env: &Env,
+    name: &str,
+    rule: Rule,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Resolution {
     let found = match rule {
         Rule::Unix => find_unix(env, name),
         Rule::Windows => find_windows(env, name),
     };
-    classify(env, found, name, rule)
+    classify(env, found.filter(|file| allowed(file)), name, rule, allowed)
 }
 
 /// Looks `name` up in the absolute `folder` alone, with the rules of a `PATH` lookup: a documented install
@@ -74,16 +84,22 @@ pub fn resolve_in(env: &Env, folder: &Path, name: &str, rule: Rule) -> Resolutio
         Rule::Unix => Some(folder.join(name)).filter(|candidate| is_executable(candidate)),
         Rule::Windows => find_in(folder, &windows_names(env, name)),
     };
-    classify(env, found, name, rule)
+    classify(env, found, name, rule, &|_| true)
 }
 
 /// The program for a found file: a Windows batch file becomes `node` plus the npm script, or is refused.
-fn classify(env: &Env, found: Option<PathBuf>, name: &str, rule: Rule) -> Resolution {
+fn classify(
+    env: &Env,
+    found: Option<PathBuf>,
+    name: &str,
+    rule: Rule,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Resolution {
     let Some(found) = found else {
         return Resolution::Missing;
     };
     if rule == Rule::Windows && has_suffix(&found, &BATCH) {
-        return match shim::npm_command(env, &found, name) {
+        return match shim::npm_command(env, &found, name, allowed) {
             Ok(argv) => Resolution::Found(Resolved {
                 argv,
                 source: found,
@@ -118,6 +134,39 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(unix)]
+pub(crate) fn check_executable_format(path: &Path) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Read};
+
+    // execvp can pass an unrecognized executable to /bin/sh. Python reports ENOEXEC instead.
+    let mut header = [0; 4];
+    let complete = match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header))
+    {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error),
+    };
+    let valid = complete
+        && (header.starts_with(b"#!")
+            || header == *b"\x7fELF"
+            || matches!(
+                u32::from_be_bytes(header),
+                0xfeedface
+                    | 0xfeedfacf
+                    | 0xcefaedfe
+                    | 0xcffaedfe
+                    | 0xcafebabe
+                    | 0xcafebabf
+                    | 0xbebafeca
+                    | 0xbfbafeca
+            ));
+    if !valid {
+        return Err(rustix::io::Errno::NOEXEC.into());
+    }
+    Ok(())
 }
 
 /// v0.4.0's Windows search: per absolute folder, the `PATHEXT` names in order, matched without regard to case.

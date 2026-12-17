@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+mod lease_worktree;
+pub use lease_worktree::{LeaseWorktreeError, verify_lease_worktree};
+
 /// The environment variables and invocation folder one resolution works from.
 ///
 /// Nothing in this module reads the process environment on its own; the CLI builds an `Env` once with
@@ -278,6 +281,56 @@ impl Project {
     }
 }
 
+pub fn git_worktree_root(env: &Env, folder: &Path) -> Result<Option<PathBuf>, PathsError> {
+    match probe_git(env, &absolute_in(env, folder))? {
+        GitProbe::WorkTree { root, .. } => Ok(Some(root)),
+        GitProbe::NotARepository => Ok(None),
+    }
+}
+
+pub fn git_hook_path(env: &Env, root: &Path, hook: &str) -> Result<PathBuf, PathsError> {
+    let git = find_git(env)?;
+    let failed = |detail: &str| {
+        PathsError::new(
+            PathsErrorKind::GitProbeFailed,
+            format!("git could not name the hooks folder: {detail}"),
+        )
+    };
+    let output = proc::run_args_in(
+        env,
+        &git,
+        &["rev-parse", "--git-path", &format!("hooks/{hook}")],
+        Duration::from_secs(30),
+        64 * 1024,
+        Some(root),
+        None,
+    )
+    .map_err(|error| failed(&error.to_string()))?;
+    let path = String::from_utf8_lossy(&output.stdout);
+    let path = path.trim();
+    if !output.status.success() || path.is_empty() {
+        return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(root.join(native_git_path(path.as_bytes())?))
+}
+
+pub(crate) fn git_worktree_paths(env: &Env) -> Result<Option<(PathBuf, PathBuf)>, PathsError> {
+    match probe_git(env, env.cwd())? {
+        GitProbe::WorkTree { root, common_dir } => Ok(Some((root, common_dir))),
+        GitProbe::NotARepository => Ok(None),
+    }
+}
+
+pub(crate) fn git_run_state(env: &Env) -> Result<Option<PathBuf>, PathsError> {
+    match probe_git(env, env.cwd())? {
+        GitProbe::NotARepository => Ok(None),
+        GitProbe::WorkTree { common_dir, .. } => Ok(Some(
+            env.non_empty("OAH_STATE_DIR")
+                .map_or_else(|| common_dir.join("oah"), PathBuf::from),
+        )),
+    }
+}
+
 /// Finds the project that `folder` (resolved against the invocation folder) belongs to.
 ///
 /// Git is asked first, through its argument vector and never a shell. Inside a work tree the root is Git's top
@@ -338,7 +391,7 @@ pub fn canonical_folder(folder: &Path) -> Result<PathBuf, PathsError> {
 }
 
 #[cfg(windows)]
-fn simplify_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify_verbatim(path: PathBuf) -> PathBuf {
     let Some(text) = path.to_str() else {
         return path;
     };
@@ -484,13 +537,13 @@ fn split_lines(stdout: &[u8]) -> Vec<&[u8]> {
 }
 
 #[cfg(unix)]
-fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
+pub(crate) fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
     use std::os::unix::ffi::OsStrExt;
     Ok(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 #[cfg(not(unix))]
-fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
+pub(crate) fn native_git_path(bytes: &[u8]) -> Result<PathBuf, PathsError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         PathsError::new(
             PathsErrorKind::GitProbeFailed,
@@ -547,7 +600,7 @@ fn outdated_git_version(stdout: &str) -> Option<GitVersionMismatch> {
 
 /// Resolves `git` on the environment's `PATH`. On Windows only `.exe` and `.com` files qualify; batch shims are
 /// never launched.
-fn find_git(env: &Env) -> Result<PathBuf, PathsError> {
+pub(crate) fn find_git(env: &Env) -> Result<PathBuf, PathsError> {
     let missing = || {
         PathsError::new(
             PathsErrorKind::GitMissing,

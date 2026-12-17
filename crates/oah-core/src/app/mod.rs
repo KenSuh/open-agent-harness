@@ -33,7 +33,7 @@ mod trending;
 pub use crate::project_tools::wiki_actions::{
     WIKI_APPLY, project_wiki_apply, project_wiki_import, project_wiki_import_with_runner,
     project_wiki_note, project_wiki_overview, project_wiki_plan, project_wiki_search,
-    run_project_wiki_import, wiki_apply_key, wiki_import_key,
+    run_project_wiki_import, run_project_wiki_import_native, wiki_apply_key, wiki_import_key,
 };
 pub use crate::workflow::{
     preset_apply, project_tools_apply, project_tools_apply_in, project_tools_plan,
@@ -45,14 +45,14 @@ pub use agents::{
     AGENTS_PROBE, SIGN_IN_INTERVAL, agents_list, agents_probe, agents_probe_key, agents_probe_with,
     sign_in_due,
 };
-pub use cli_copy::{CliCopy, cli_copy};
+pub use cli_copy::{CliCopy, cli_copy, retry_cli_setup};
 pub use cli_path::{cli_path_install, cli_path_status};
 pub use doctor::{
     Doctor, doctor, doctor_exit, doctor_project_commands, doctor_project_commands_with,
-    doctor_with, doctor_with_options,
+    doctor_tool_report, doctor_with, doctor_with_options,
 };
 pub use impact_map::{impact_map_key, project_impact_query, run_impact_map};
-pub use installed::skills_installed;
+pub use installed::{skills_installed, user_skills_installed};
 pub use installed_management::{
     inspect_installed_skill, register_skill_source, remove_installed_skill,
 };
@@ -64,12 +64,19 @@ pub use recent_projects::{
     project_open_picked, project_open_recent, project_recent, project_restore_recent,
 };
 pub use refresh::{REFRESH, refresh, refresh_key};
-pub use review::{REVIEW, ReviewFailed, review, review_key};
+pub use review::{
+    REVIEW, ReviewFailed, SkillUpdateCheck, SkillUpdateStatus, check_skill_update, review,
+    review_key,
+};
 pub use settings::{settings_get, settings_set};
-pub use skill_apply::{apply_project_skill, apply_user_skill, skill_destinations};
+pub use skill_apply::{
+    ProjectSkillUpdateTarget, UserSkillUpdateTarget, apply_project_skill, apply_user_skill,
+    project_skill_update_target, skill_destinations, user_skill_update_target,
+};
 pub use skill_discovery::{CANDIDATE_LIMIT, DISCOVER_SKILLS, discover_skills, discover_skills_key};
 pub use starter_skills::{
-    InstallStarterSkillsReq, StarterSkillGroup, install_starter_skills, starter_skills_status,
+    BundledSkill, BundledSkillPlan, InstallStarterSkillsReq, StarterSkillGroup,
+    install_starter_skills, starter_skills_status,
 };
 pub use trending::github_trending;
 

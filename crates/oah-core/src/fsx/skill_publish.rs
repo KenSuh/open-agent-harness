@@ -17,7 +17,11 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", windows))]
+mod bundled;
 mod folder;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use folder::EntryType;
 pub(crate) use folder::Lookup;
 pub use folder::{Content, Entry, EntryKind, Folder, Listing};
 #[cfg(any(target_os = "macos", windows))]
@@ -26,6 +30,8 @@ mod local_skill;
 pub use local_skill::LocalSkill;
 #[cfg(any(target_os = "macos", windows))]
 mod native;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use native::FileRevision;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use native::{BoundFile, BoundFolder};
 #[cfg(target_os = "macos")]
@@ -37,7 +43,14 @@ mod os;
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests;
 #[cfg(any(target_os = "macos", windows))]
+pub(crate) mod toolkit;
+#[cfg(any(target_os = "macos", windows))]
 mod transaction;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use transaction::UpdatePreview;
+#[cfg(not(any(target_os = "macos", windows)))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdatePreview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +58,24 @@ pub enum Engine {
     Claude,
     Codex,
 }
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub(crate) fn skill_folder(self) -> &'static str {
+        match self {
+            Self::Claude => ".claude",
+            Self::Codex => ".agents",
+        }
+    }
+}
+
+pub(crate) type BundledPreview = Vec<String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,6 +157,7 @@ pub enum PublishStatus {
 pub enum PublishError {
     Unsupported,
     UnsafePath,
+    UntrustedDirectory(super::FsxError),
     InvalidPayload,
     InvalidReceipt,
     Occupied,
@@ -135,8 +167,22 @@ pub enum PublishError {
     SharedConfirmationRequired,
     Busy,
     Pending,
-    Recovery { path: PathBuf, cause: Box<Self> },
-    MovedUnverified { path: PathBuf },
+    Recovery {
+        path: PathBuf,
+        cause: Box<Self>,
+    },
+    MovedUnverified {
+        path: PathBuf,
+    },
+    AtDestination {
+        path: PathBuf,
+        cause: Box<Self>,
+    },
+    BundledRecovery {
+        cause: Box<Self>,
+        published: Vec<(Engine, PathBuf)>,
+        retained: Vec<PathBuf>,
+    },
     Io(io::Error),
 }
 
@@ -144,7 +190,7 @@ impl PublishError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Unsupported => "OAH_SKILL_FS_UNSUPPORTED",
-            Self::UnsafePath => "OAH_SKILL_PATH_UNSAFE",
+            Self::UnsafePath | Self::UntrustedDirectory(_) => "OAH_SKILL_PATH_UNSAFE",
             Self::InvalidPayload => "OAH_SKILL_PAYLOAD_INVALID",
             Self::InvalidReceipt => "OAH_SKILL_RECEIPT_INVALID",
             Self::Occupied => "OAH_SKILL_DESTINATION_OCCUPIED",
@@ -156,6 +202,8 @@ impl PublishError {
             Self::Pending => "OAH_SKILL_TRANSACTION_PENDING",
             Self::Recovery { .. } => "OAH_SKILL_RECOVERY_REQUIRED",
             Self::MovedUnverified { .. } => "OAH_SKILL_MOVED_UNVERIFIED",
+            Self::AtDestination { cause, .. } => cause.code(),
+            Self::BundledRecovery { .. } => "OAH_SKILL_RECOVERY_REQUIRED",
             Self::Io(_) => "OAH_SKILL_FS_IO",
         }
     }
@@ -170,6 +218,29 @@ impl fmt::Display for PublishError {
             }
             Self::Io(err) => write!(f, " ({err})"),
             Self::MovedUnverified { path } => write!(f, " (inspect {})", path.display()),
+            Self::UntrustedDirectory(err) => {
+                write!(f, " ({}: {})", err.path().display(), err.detail())
+            }
+            Self::AtDestination { path, cause } => write!(f, " ({}: {cause})", path.display()),
+            Self::BundledRecovery {
+                cause,
+                published,
+                retained,
+            } => {
+                write!(f, " ({cause})")?;
+                for (engine, path) in published {
+                    write!(
+                        f,
+                        ". {} publication reached {}. Inspect that path before retrying this target",
+                        engine.name(),
+                        path.display()
+                    )?;
+                }
+                for path in retained {
+                    write!(f, ". Cleanup could not be verified at {}", path.display())?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -179,7 +250,10 @@ impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
-            Self::Recovery { cause, .. } => Some(cause),
+            Self::Recovery { cause, .. }
+            | Self::AtDestination { cause, .. }
+            | Self::BundledRecovery { cause, .. } => Some(cause),
+            Self::UntrustedDirectory(error) => Some(error),
             _ => None,
         }
     }
@@ -245,6 +319,27 @@ impl ProjectRoot {
         self.with_project(|dir| transaction::occupied(dir, engine, leaf))
     }
 
+    pub(crate) fn preview_update(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        previous: &ReviewBinding,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
+        self.with_project(|dir| {
+            transaction::preview_update(
+                dir,
+                transaction::PreviewScope::Project,
+                engine,
+                leaf,
+                previous,
+                binding,
+                files,
+            )
+        })
+    }
+
     /// With no expected revision, installs into a vacant location or verifies an exact duplicate.
     /// An update requires the previously installed review ID and the same source. Identical files keep
     /// the existing acquisition and review ID. A retry after publication may supply the original expected revision.
@@ -262,9 +357,12 @@ impl ProjectRoot {
                 &transaction::PROJECT_STATE,
                 engine,
                 leaf,
-                binding,
-                files,
-                expected_review_id,
+                transaction::Request {
+                    binding,
+                    files,
+                    expected: expected_review_id,
+                },
+                None,
             )
         })
     }
@@ -305,21 +403,69 @@ impl UserRoot {
         operation(&self.home.pin()?)
     }
 
+    pub(crate) fn verify_selection(&self) -> Result<(), PublishError> {
+        self.with_home(|_| Ok(()))
+    }
+
+    pub(crate) fn preview_update(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        previous: &ReviewBinding,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
+        self.with_home(|dir| {
+            transaction::preview_update(
+                dir,
+                transaction::PreviewScope::User,
+                engine,
+                leaf,
+                previous,
+                binding,
+                files,
+            )
+        })
+    }
+
     pub(crate) fn starter_status(
         &self,
         engine: Engine,
         leaf: &SkillLeaf,
     ) -> Result<StarterSkillStatus, PublishError> {
-        self.with_home(|dir| transaction::starter_status(dir, engine, leaf))
+        self.with_home(|dir| bundled::starter_status(dir, engine, leaf))
     }
 
     pub(crate) fn install_starter(
         &self,
         engine: Engine,
         leaf: &SkillLeaf,
-        files: &[(&str, &[u8])],
+        files: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), PublishError> {
-        self.with_home(|dir| transaction::install_starter(dir, engine, leaf, files))
+        self.with_home(|dir| bundled::install_starter(dir, engine, leaf, files))
+    }
+
+    pub(crate) fn preview_bundled(
+        &self,
+        engines: &[Engine],
+        leaf: &SkillLeaf,
+    ) -> Result<BundledPreview, PublishError> {
+        self.with_home(|dir| bundled::preview(dir, engines, leaf))
+    }
+
+    pub(crate) fn install_bundled(
+        &self,
+        engines: &[Engine],
+        leaf: &SkillLeaf,
+        preview: &BundledPreview,
+        files: &BTreeMap<String, Vec<u8>>,
+        mut installed: impl FnMut(Engine),
+    ) -> Result<(), PublishError> {
+        self.with_home(|dir| bundled::install(dir, engines, leaf, preview, files))?;
+        for &engine in engines {
+            installed(engine);
+        }
+        Ok(())
     }
 
     /// Returns a managed acquisition only after verifying the receipt, live object and complete inventory.
@@ -336,6 +482,33 @@ impl UserRoot {
         self.with_home(|dir| transaction::occupied(dir, engine, leaf))
     }
 
+    pub(crate) fn apply_with_preview(
+        &self,
+        engine: Engine,
+        leaf: &SkillLeaf,
+        binding: &ReviewBinding,
+        files: &BTreeMap<String, Vec<u8>>,
+        expected_review_id: Option<&str>,
+        confirmed: Option<&UpdatePreview>,
+    ) -> Result<PublishStatus, PublishError> {
+        self.with_home(|dir| {
+            transaction::apply(
+                dir,
+                &transaction::USER_STATE,
+                engine,
+                leaf,
+                transaction::Request {
+                    binding,
+                    files,
+                    expected: expected_review_id,
+                },
+                confirmed,
+            )
+        })
+    }
+}
+
+impl UserRoot {
     /// As [`ProjectRoot::apply`], in the engine's user-level skill folder.
     pub fn apply(
         &self,
@@ -345,23 +518,26 @@ impl UserRoot {
         files: &BTreeMap<String, Vec<u8>>,
         expected_review_id: Option<&str>,
     ) -> Result<PublishStatus, PublishError> {
-        self.with_home(|dir| {
-            transaction::apply(
-                dir,
-                &transaction::USER_STATE,
-                engine,
-                leaf,
-                binding,
-                files,
-                expected_review_id,
-            )
-        })
+        self.apply_with_preview(engine, leaf, binding, files, expected_review_id, None)
     }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 impl UserRoot {
     pub fn open(_: &Path) -> Result<Self, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn verify_selection(&self) -> Result<(), PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_update(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub(crate) fn starter_status(
@@ -375,7 +551,24 @@ impl UserRoot {
         &self,
         _: Engine,
         _: &SkillLeaf,
-        _: &[(&str, &[u8])],
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_bundled(
+        &self,
+        _: &[Engine],
+        _: &SkillLeaf,
+    ) -> Result<BundledPreview, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn install_bundled(
+        &self,
+        _: &[Engine],
+        _: &SkillLeaf,
+        _: &BundledPreview,
+        _: &BTreeMap<String, Vec<u8>>,
+        _: impl FnMut(Engine),
     ) -> Result<(), PublishError> {
         Err(PublishError::Unsupported)
     }
@@ -385,13 +578,14 @@ impl UserRoot {
     pub fn occupied(&self, _: Engine, _: &SkillLeaf) -> Result<bool, PublishError> {
         Err(PublishError::Unsupported)
     }
-    pub fn apply(
+    pub(crate) fn apply_with_preview(
         &self,
         _: Engine,
         _: &SkillLeaf,
         _: &ReviewBinding,
         _: &BTreeMap<String, Vec<u8>>,
         _: Option<&str>,
+        _: Option<&UpdatePreview>,
     ) -> Result<PublishStatus, PublishError> {
         Err(PublishError::Unsupported)
     }
@@ -409,6 +603,16 @@ impl ProjectRoot {
         Err(PublishError::Unsupported)
     }
     pub fn installed(&self, _: Engine, _: &SkillLeaf) -> Result<Option<Acquisition>, PublishError> {
+        Err(PublishError::Unsupported)
+    }
+    pub(crate) fn preview_update(
+        &self,
+        _: Engine,
+        _: &SkillLeaf,
+        _: &ReviewBinding,
+        _: &ReviewBinding,
+        _: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<UpdatePreview, PublishError> {
         Err(PublishError::Unsupported)
     }
     pub fn apply(

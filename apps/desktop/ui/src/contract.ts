@@ -18,7 +18,11 @@ export interface NoticeDto {
   actions: string[];
 }
 
-export type CliState = "copied" | "unchanged" | "kept-previous" | "unknown";
+/**
+ * `copied` and `unchanged` mean the bundled bytes were verified at `path`; `kept-previous` means an existing candidate
+ * was left in place; `missing` means no managed executable exists at `path`; `unknown` means core could not verify.
+ */
+export type CliState = "copied" | "unchanged" | "kept-previous" | "missing" | "unknown";
 
 export interface CliDto {
   state: CliState;

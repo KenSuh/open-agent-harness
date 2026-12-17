@@ -4,6 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { assertNativeAppPackage, hasNativeWindowsReleaseLayout, nativeAppLayout } from "./native-package.mjs";
+
 const desktop = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
 const fromCi = args[0] === "--from-ci";
@@ -50,6 +52,9 @@ const source = readFileSync(join(ciAssets, "SOURCE.txt"), "utf8").split(/\r?\n/)
 if (!source.includes("commit: " + head)) {
   throw new Error("The installers were not built from the requested commit.");
 }
+if (!source.includes("windows-payload: native-only installation verified")) {
+  throw new Error("The CI artifacts have no native Windows installation verification.");
+}
 const ciSums = readFileSync(join(ciAssets, "SHA256SUMS"), "utf8").split(/\r?\n/);
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const checksum = (assets, file) => digest(join(assets, file)) + "  " + file;
@@ -62,14 +67,23 @@ let windowsReceipt;
 if (!fromCi) {
   for (const file of [apps.dmg, apps.setup]) verifyCiFile(ciAssets, file);
   windowsReceipt = JSON.parse(readFileSync(join(dirname(resolve(signedSetup)), "windows-signing.json"), "utf8").replace(/^\uFEFF/, ""));
-  const expectedWindowsFiles = [apps.setup, "oah-desktop.exe", "oah.exe", "oah-project-tools.exe"];
   if (windowsReceipt?.commit !== head || windowsReceipt.installer !== apps.setup ||
       windowsReceipt.certificate_thumbprint !== windowsThumbprint ||
-      !Array.isArray(windowsReceipt.verified) || expectedWindowsFiles.some((file) => !windowsReceipt.verified.includes(file))) {
+      !hasNativeWindowsReleaseLayout(windowsReceipt, apps.setup)) {
     throw new Error("The Windows signature verification record does not match this release.");
   }
 }
 const run = (command, args, options = {}) => execFileSync(command, args, { stdio: "inherit", ...options });
+
+function verifyMacPayload(app) {
+  const layout = nativeAppLayout(app, "darwin");
+  assertNativeAppPackage(layout, "darwin");
+  for (const executable of [layout.app, layout.bundled_cli]) {
+    const architectures = execFileSync("/usr/bin/lipo", ["-archs", executable], { encoding: "utf8" }).trim();
+    if (architectures !== "arm64") throw new Error("Expected only arm64 in " + executable);
+  }
+}
+
 function hasWindowsSignature(bytes) {
   if (bytes.length < 64 || bytes.readUInt16LE(0) !== 0x5a4d) return false;
   const pe = bytes.readUInt32LE(0x3c);
@@ -127,6 +141,7 @@ try {
   mounted = true;
   try {
     const app = join(mount, "OAH.app");
+    verifyMacPayload(app);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
     if (!fromCi) {
       verifyIdentity(app);
@@ -151,6 +166,7 @@ try {
   mkdirSync(extracted);
   run("/usr/bin/tar", ["-xzf", join(assets, apps.update), "-C", extracted]);
   const extractedApp = join(extracted, "OAH.app");
+  verifyMacPayload(extractedApp);
   if (fromCi) {
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", extractedApp]);
   } else {
@@ -158,12 +174,27 @@ try {
   }
 
   const cli = join(desktop, "node_modules", ".bin", "tauri");
+  const verifier = join(desktop, "scripts", "verify-updater", "Cargo.toml");
+  // Allow toolchain settings without forwarding any of the publisher's signing credentials.
+  const verifierEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    CARGO_HOME: process.env.CARGO_HOME,
+    RUSTUP_HOME: process.env.RUSTUP_HOME,
+    RUSTUP_TOOLCHAIN: process.env.RUSTUP_TOOLCHAIN,
+  };
   const releaseUrl = "https://github.com/KenSuh/open-agent-harness/releases/download/v" + version + "/";
   const platforms = {};
   for (const [platform, file] of [["darwin-aarch64", apps.update], ["windows-x86_64", apps.setup]]) {
     const asset = join(assets, file);
     run(cli, ["signer", "sign", "--app-version", version, asset], { stdio: ["ignore", "ignore", "inherit"] });
-    platforms[platform] = { url: releaseUrl + file, signature: readFileSync(asset + ".sig", "utf8").trim() };
+    const signature = readFileSync(asset + ".sig", "utf8").trim();
+    run("cargo", [
+      "run", "--locked", "--release", "--manifest-path", verifier,
+      "--target-dir", join(desktop, "..", "..", "target", "verify-updater"),
+      "--", version, asset,
+    ], { cwd: desktop, env: verifierEnv, stdio: ["pipe", "inherit", "inherit"], input: signature });
+    platforms[platform] = { url: releaseUrl + file, signature };
   }
   writeFileSync(join(assets, "latest.json"), JSON.stringify({ version, platforms }, null, 2) + "\n");
   writeFileSync(join(assets, "SHA256SUMS"), [...Object.values(apps), "latest.json"]

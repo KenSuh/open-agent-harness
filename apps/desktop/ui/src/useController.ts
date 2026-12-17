@@ -27,6 +27,9 @@ import { toErrorDto, type Transport } from "./transport/types";
 import { useAgents } from "./useAgents";
 import { useSkillConfirmations, type CompletedOperation } from "./useApply";
 
+/** The last press of Retry CLI setup: idle, running, or refused with core's error (cleared by the next press). */
+export type CliRetry = { phase: "idle" | "busy" } | { phase: "error"; error: ErrorDto };
+
 export type Load<T> =
   | { status: "loading" }
   | { status: "ready"; value: T }
@@ -232,6 +235,26 @@ export function useController(transport: Transport) {
     );
   }, [transport]);
 
+  // One retry of the managed hook CLI setup at a time; the native answer replaces the app information (and its notices).
+  const cliRetryBusy = useRef(false);
+  const [cliRetry, setCliRetry] = useState<CliRetry>({ phase: "idle" });
+  const retryCliSetup = useCallback(() => {
+    if (cliRetryBusy.current) return;
+    cliRetryBusy.current = true;
+    setCliRetry({ phase: "busy" });
+    transport.retryCliSetup().then(
+      (value) => {
+        cliRetryBusy.current = false;
+        setInfo({ status: "ready", value });
+        setCliRetry({ phase: "idle" });
+      },
+      (error) => {
+        cliRetryBusy.current = false;
+        setCliRetry({ phase: "error", error: toErrorDto(error) });
+      },
+    );
+  }, [transport]);
+
   const loadSettings = useCallback(() => {
     // The window can read twice at startup. A read that answers after a newer read, or after a save, holds an
     // older snapshot: used, it would put a saved choice back on screen while the settings file is right.
@@ -425,6 +448,8 @@ export function useController(transport: Transport) {
     toasts: toasts.filter(({ operation }) => !operation || confirmations.operations[operation.confirmation.destination] === operation),
     agents,
     reloadInfo: loadInfo,
+    cliRetry,
+    retryCliSetup,
     reloadSettings: loadSettings,
     notifyConfigUpgrade,
     openProject,

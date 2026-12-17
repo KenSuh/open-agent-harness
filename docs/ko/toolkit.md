@@ -31,7 +31,24 @@
 | `oah skills read` | 검토했거나 설치된 스킬 본문, 또는 run 스킬 묶음의 항목 하나를 데이터로 출력한다. |
 | `oah skills plan` | 작업의 다음 발주가 어떤 스킬 본문을 담을지, 아니면 왜 거절될지 보여 준다. 아무것도 쓰지 않는다. |
 
-`install` 에 `--dry-run` 을 붙이면 계획만 보여 주고 아무것도 쓰지 않는다. 거절할 때는 다음에 실행할 명령을 함께 알려 준다.
+`install` 에 `--dry-run` 을 붙이면 계획만 보여 주고 아무것도 쓰지 않는다.
+
+macOS와 Windows의 데스크톱 CLI는 내장 시작 스킬을 이름으로 하나씩 설치할 수 있다.
+프로젝트를 열기 전에 `oah skills install tdd --target codex --global --dry-run`을 실행하면 설치 위치와
+출처 커밋이 나온다. 설치하려면 `--dry-run`을 빼고 묻는 말에 답하거나, 스크립트에서 `--yes`로 동의한다.
+`--user`도 사용자 폴더를 선택한다. 기본 대상은 `both`다. 프로젝트를 열거나 Git을 설치하지 않아도
+`oah skills list --global`로 사용자 폴더의 설치 결과를 확인할 수 있다.
+
+내장 스킬은 `diagnosing-bugs`, `tdd`, `code-review`, `writing-for-agents`다. Git 작업 트리의
+프로젝트 설치, 전체 `mattpocock-skills` 묶음, 다른 툴킷 항목에는 소스 CLI를 사용한다.
+각 시작 스킬의 고정된 카탈로그 출처 기록을 통해 소스 CLI가 목록, 재설치, 업데이트 계획에서
+OAH 관리 사본을 알아본다. 데스크톱 CLI는 관리 사본이나 편집된 사본이 있는 경로에도 덮어쓰지 않는다.
+소스 CLI는 동의를 받은 뒤 재설치 과정에서 관리 중인 사용자 사본을 교체할 수 있다.
+
+`--target both`는 두 사본을 모두 준비한 뒤 설치 경로에 놓는다. 오류에 사본이 놓인 경로가 나오면
+그 경로를 확인하고 이미 편집한 내용은 보존한다. 설치 경로가 비어 있는 대상만
+`--target claude` 또는 `--target codex`로 다시 시도할 수 있다.
+
 `find`, `review`, `plan`이 설계와 워커가 받는 스킬 본문을 어떻게 잇는지는 [스킬과 능력](skills-and-capabilities.md)에서
 설명한다.
 

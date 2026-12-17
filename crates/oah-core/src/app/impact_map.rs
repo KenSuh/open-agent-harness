@@ -6,12 +6,16 @@ use crate::dto::{
     ImpactMapSummaryDto, ImpactQueryDto, ImpactQueryReq, WorkflowProjectReq,
 };
 use crate::paths::ProjectKind;
+#[cfg(any(target_os = "macos", windows))]
+use crate::project_tools::impact_map_manifest::{self as manifest, desktop};
 use crate::project_tools::runner::{
-    GraphState, ImpactAction, ImpactRequest, MapState, Performed, ProjectTools, QUERY_TARGET_MAX,
-    QueryRequest,
+    GraphState, ImpactReply, MapState, Performed, QUERY_TARGET_MAX,
 };
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::project_tools::runner::{ImpactAction, ImpactRequest, ProjectTools, QueryRequest};
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
+#[cfg(not(any(target_os = "macos", windows)))]
 use std::path::PathBuf;
 
 fn map_timestamp(stamp: &str) -> bool {
@@ -44,10 +48,10 @@ pub fn impact_map_key(
 pub fn run_impact_map(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactMapRunReq>,
-    runner: PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactMapRunDto, Error> {
     ctx.cancel.check()?;
-    let (root, pin) = {
+    let (_root, pin, _selection) = {
         let selected = lock(&ctx.session.project);
         let held = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
         if held.opened.id != req.project_id {
@@ -64,24 +68,98 @@ pub fn run_impact_map(
                 graph_summary: None,
             });
         }
-        (held.opened.project.root.clone(), held.skill_root.clone()?)
+        (
+            held.opened.project.root.clone(),
+            held.skill_root.clone()?,
+            held.stamp.selection,
+        )
     };
     pin.verify_selection()?;
-    let action = match req.input.action {
-        ImpactMapAction::Status => ImpactAction::Status,
-        ImpactMapAction::Refresh => ImpactAction::Refresh,
-    };
-    let runner = ProjectTools::new(runner);
-    let result = runner.impact(
-        ctx,
-        &ImpactRequest {
-            action,
-            root: &root,
-            git: None,
-        },
-    )?;
-    Ok(ImpactMapRunDto {
-        project_id: req.project_id,
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        use crate::error::{Coded, codes};
+        use crate::project_tools::impact_map_store::RefreshError;
+        use crate::tasks::Progress;
+
+        let phase = match req.input.action {
+            ImpactMapAction::Status => "impact-status",
+            ImpactMapAction::Refresh => "impact-refresh",
+        };
+        let progress = |done| {
+            ctx.progress.progress(Progress {
+                phase,
+                done,
+                total: Some(2),
+            })
+        };
+        let check_selection = || -> Result<(), Error> {
+            if !ctx.session.holds_selection(_selection, &req.project_id) {
+                return Err(WorkflowError::ProjectChanged.into());
+            }
+            pin.verify_selection()?;
+            Ok(())
+        };
+        let check = || {
+            ctx.cancel.check()?;
+            check_selection()
+        };
+        progress(0);
+        check()?;
+        progress(1);
+        check()?;
+        let reply = match req.input.action {
+            ImpactMapAction::Status => {
+                desktop::status(ctx, &req.project_id).map_err(RefreshError::Capture)
+            }
+            ImpactMapAction::Refresh => desktop::refresh(ctx, &req.project_id, _selection),
+        };
+        let result = match reply {
+            Ok(reply) => run_dto(&req, reply),
+            Err(error) => match error.code() {
+                codes::TASK_CANCELLED => return Err(crate::tasks::Cancelled.into()),
+                codes::PROJECT_NOT_OPEN => return Err(WorkflowError::NoProject.into()),
+                codes::PROJECT_CHANGED => return Err(WorkflowError::ProjectChanged.into()),
+                code => ImpactMapRunDto {
+                    project_id: req.project_id.clone(),
+                    action: req.input.action,
+                    changed: false,
+                    graph: None,
+                    refusal: Some(code.into()),
+                    map: None,
+                    graph_summary: None,
+                },
+            },
+        };
+        progress(2);
+        if result.changed {
+            check_selection()?;
+        } else {
+            check()?;
+        }
+        Ok(result)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let action = match req.input.action {
+            ImpactMapAction::Status => ImpactAction::Status,
+            ImpactMapAction::Refresh => ImpactAction::Refresh,
+        };
+        let runner = ProjectTools::new(runner());
+        let result = runner.impact(
+            ctx,
+            &ImpactRequest {
+                action,
+                root: &_root,
+                git: None,
+            },
+        )?;
+        Ok(run_dto(&req, result))
+    }
+}
+
+fn run_dto(req: &WorkflowProjectReq<ImpactMapRunReq>, result: ImpactReply) -> ImpactMapRunDto {
+    ImpactMapRunDto {
+        project_id: req.project_id.clone(),
         action: req.input.action,
         changed: matches!(result.performed, Performed::Built | Performed::Refreshed),
         graph: result.graph.map(|graph| match graph.state {
@@ -105,7 +183,7 @@ pub fn run_impact_map(
                 nodes: graph.nodes,
                 edges: graph.edges,
             }),
-    })
+    }
 }
 
 /// Whether core sends a query target to the tool: a `db_table:`, `db_routine:` or `db_grant:` entity, or a file
@@ -134,8 +212,9 @@ fn query_target(target: &str) -> bool {
 pub fn project_impact_query(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactQueryReq>,
-    runner: PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactQueryDto, Error> {
+    ctx.cancel.check()?;
     let refused = |code: &str| ImpactQueryDto {
         project_id: req.project_id.clone(),
         target: req.input.target.clone(),
@@ -149,10 +228,10 @@ pub fn project_impact_query(
     if held.project_id != req.project_id {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    let (root, pin) = {
+    let (_root, pin) = {
         let selected = lock(&ctx.session.project);
         let open = selected.held.as_ref().ok_or(WorkflowError::NoProject)?;
-        if open.opened.id != req.project_id {
+        if open.opened.id != req.project_id || open.stamp.selection != held.selection {
             return Err(WorkflowError::ProjectChanged.into());
         }
         if !matches!(open.opened.project.kind, ProjectKind::Git { .. }) {
@@ -164,20 +243,56 @@ pub fn project_impact_query(
         return Ok(refused("OAH_IMPACT_TARGET_INVALID"));
     }
     pin.verify_selection()?;
-    let answer = ProjectTools::new(runner).impact_query(
+    #[cfg(any(target_os = "macos", windows))]
+    let answer = {
+        use crate::project_tools::runner::{
+            ReplyProblem, RunnerError, is_commit_id, validate_query,
+        };
+        use crate::tasks::Progress;
+
+        let progress = |done| {
+            ctx.progress.progress(Progress {
+                phase: "impact-query",
+                done,
+                total: Some(2),
+            });
+        };
+        progress(0);
+        progress(1);
+        if !ctx.session.holds_selection(held.selection, &req.project_id) {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        let answer = desktop::query(ctx, &req.project_id, &req.input).map_err(read_error)?;
+        if let Some(query) = &answer.query {
+            validate_query(query, req.input.offset.unwrap_or(0), req.input.group)?;
+        }
+        if answer
+            .reply
+            .map
+            .as_ref()
+            .is_some_and(|map| !is_commit_id(&map.commit))
+        {
+            return Err(RunnerError::from(ReplyProblem::Value).into());
+        }
+        progress(2);
+        answer
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let answer = ProjectTools::new(runner()).impact_query(
         ctx,
         &QueryRequest {
-            root: &root,
+            root: &_root,
             git: None,
             target: &req.input.target,
             offset: req.input.offset.unwrap_or(0),
             group: req.input.group,
         },
     )?;
-    // A project opened while the tool ran makes this answer another project's.
+    pin.verify_selection()?;
     if !ctx.session.holds_selection(held.selection, &req.project_id) {
         return Err(WorkflowError::ProjectChanged.into());
     }
+    ctx.cancel.check()?;
     Ok(ImpactQueryDto {
         project_id: req.project_id,
         target: req.input.target,
@@ -192,15 +307,41 @@ pub fn project_impact_query(
 pub fn project_database_graph(
     ctx: &Ctx<'_>,
     project: &GraphProject,
-    runner: PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<GraphData, Error> {
+    ctx.cancel.check()?;
     let held = project.pin(ctx)?;
     if !project.is_git {
         return Ok(GraphData::unavailable(WindowGraphState::Missing));
     }
     let root = held.pin?;
     root.verify_selection()?;
-    let graph = ProjectTools::new(runner).database_graph(ctx, &held.root)?;
+    #[cfg(any(target_os = "macos", windows))]
+    let graph = desktop::database_graph(ctx, &held.project_id).map_err(read_error)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let graph = ProjectTools::new(runner()).database_graph(ctx, &held.root)?;
     root.verify_selection()?;
+    if !ctx
+        .session
+        .holds_selection(held.selection, &held.project_id)
+    {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    ctx.cancel.check()?;
     Ok(graph)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn read_error(error: manifest::Error) -> Error {
+    use crate::error::Coded;
+    use crate::project_tools::impact_map_store::Error as Selection;
+    use crate::project_tools::runner::{RunnerError, SidecarRefusal};
+    match error {
+        manifest::Error::Cancelled => crate::tasks::Cancelled.into(),
+        manifest::Error::Selection(Selection::NoProject) => WorkflowError::NoProject.into(),
+        manifest::Error::Selection(Selection::ProjectChanged) => {
+            WorkflowError::ProjectChanged.into()
+        }
+        _ => RunnerError::Refused(SidecarRefusal::native_impact(error.code())).into(),
+    }
 }

@@ -86,6 +86,10 @@ impl FsxError {
         &self.path
     }
 
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
+    }
+
     /// The operating-system error, when one caused this.
     pub fn io_error(&self) -> Option<&io::Error> {
         self.source.as_ref()

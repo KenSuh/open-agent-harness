@@ -27,7 +27,7 @@ pub enum JevInput {
     },
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevApprovalScope {
     Impact,
@@ -44,6 +44,10 @@ where
 }
 
 impl JevInput {
+    pub(crate) fn valid_token_handoff(token: &str) -> bool {
+        token.len() <= 128 && token.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+
     pub(crate) fn action(&self) -> &'static str {
         match self {
             Self::Status => "status",
@@ -130,6 +134,25 @@ pub struct JevResult {
     pub timeout_seconds: Option<f64>,
 }
 
+impl JevResult {
+    pub(crate) fn new(ok: bool, status: impl Into<String>) -> Self {
+        Self {
+            ok,
+            status: status.into(),
+            destination: None,
+            consent: None,
+            scopes: None,
+            auto_enabled: None,
+            active_scopes: None,
+            token: None,
+            key_state: None,
+            source: None,
+            requests: None,
+            timeout_seconds: None,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JevDestination {
@@ -195,7 +218,7 @@ pub struct JevKeyState {
     pub device: JevDeviceKey,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevDeviceKey {
     Present,
@@ -209,6 +232,7 @@ pub enum JevDeviceKey {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JevKeySource {
+    Environment,
     Device,
 }
 
@@ -222,6 +246,12 @@ pub enum WikiIndexInput {
 }
 
 impl WikiIndexInput {
+    pub(crate) fn desktop_query(query: &str) -> Option<&str> {
+        let query = query.trim();
+        (!query.is_empty() && query.chars().count() <= 300 && !query.chars().any(char::is_control))
+            .then_some(query)
+    }
+
     pub(crate) fn action(&self) -> &'static str {
         match self {
             Self::Status => "status",

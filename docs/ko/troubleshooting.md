@@ -30,7 +30,15 @@
 | `OAH_EFFORT_METADATA_MISSING` | tier가 `highest` 강도를 요청했는데 엔진이 모델의 추론 단계를 알려 주지 않았다. `oah`는 짐작하지 않는다. | 엔진을 한 번 실행해 모델 목록을 저장하게 한 뒤 `oah models --refresh`를 실행한다. 아니면 그 tier에 강도를 직접 적는다. |
 | `OAH_EFFORT_UNSUPPORTED` | tier의 강도가 모델이 밝힌 단계에 없다. | 메시지에 나온 단계 가운데 하나나 `highest`로 바꾼다. |
 | `OAH_STATE_LOCK_TIMEOUT` | 다른 `oah` 명령이 상태 잠금을 쥐고 있다. | 그 명령이 끝나기를 기다렸다가 다시 실행한다. |
-| `OAH_SCRATCH_UNSAFE` | `oah`가 잠깐 쓰는 작업 폴더(scratch)가 내 계정 전용인지 증명하지 못했다. 그 위의 폴더를 다른 계정이 바꿀 수 있거나, 작업 폴더의 소유자나 권한이 틀렸다. `oah`는 시스템 임시 폴더를 대신 쓰지 않고 멈춘다. | 메시지가 짚은 폴더를 고친다. 그 폴더와 위의 폴더는 내 계정이나 시스템 소유이고 다른 계정의 쓰기 권한이 없어야 하며, 작업 폴더 자체는 내 계정 전용이어야 한다(macOS와 Linux는 `chmod 700`). 그렇게 만들어지지 않은 작업 폴더는 실행 중인 `oah` 명령이 없을 때 지우면 `oah`가 올바르게 다시 만든다. Windows에서는 `LOCALAPPDATA`가 내 `AppData\Local` 폴더를 가리키는지도 확인한다. 확인 방법은 [임시 작업 폴더](concepts.md#임시-작업-폴더)에 있다. |
+| `OAH_SCRATCH_UNSAFE` | `oah`가 임시 작업 폴더와 그 상위 폴더를 안전하게 쓸 수 있는지 확인하지 못했다. 명령은 시스템 임시 폴더를 사용하지 않고 멈춘다. | Windows용 OAH Desktop에 포함된 프로젝트 도구는 아래 절차를 따른다. Python 소스 명령은 메시지에 나온 폴더를 확인한다. 그 상위 폴더는 내 계정이나 시스템 소유이고 다른 계정에 쓰기 권한이 없어야 한다. 작업 폴더는 내 계정 전용이어야 한다(macOS와 Linux에서는 `chmod 700`). Windows에서는 `LOCALAPPDATA`가 내 `AppData\Local`을 가리키는지도 확인한다. 작업 폴더 자체에만 문제가 있다면 모든 `oah` 명령이 끝난 뒤 그 폴더를 지워 `oah`가 다시 만들게 할 수 있다. [임시 작업 폴더](concepts.md#임시-작업-폴더)를 참고한다. |
+
+Windows용 OAH Desktop에 포함된 프로젝트 도구는 Windows의 Local App Data 알려진 폴더 아래
+`oah\scratch`를 기본으로 쓴다. Desktop과 같은 환경에서 `oah doctor --scratch-only --json`을 실행한다.
+보고서의 `base`는 요청한 폴더이고 `failed_path`는 거부된 폴더다. `failed_path`가 `base`의 상위 폴더라면
+그 상위 폴더 밖의 전용 폴더를 골라 `oah doctor --scratch-path 'D:\OAH Scratch' --json`으로 검사한다.
+`ready`가 나오면 Desktop을 시작할 환경에서 `OAH_SCRATCH_DIR`를 설정한다. 훅 CLI 검증은
+Windows의 Local App Data 알려진 폴더를 직접 쓴다.
+[Windows 네이티브 프로젝트 도구](concepts.md#windows-네이티브-프로젝트-도구)를 참고한다.
 
 `oah sources check`, `oah land`, `oah fix`는 텍스트와 JSON에 `OAH_SCRATCH_UNSAFE`, 거부한 기준
 폴더, 이유와 scratch 모듈의 복구 안내를 그대로 전달한다. 수정 명령에 작업 폴더를 따로 넘겼다면

@@ -5,7 +5,7 @@
 //! block's language; section labels and skill names come from config in both languages.
 
 use super::plan::{BlockBodies, Lang};
-use crate::config::{AgentId, Effective};
+use crate::config::{AgentId, Effective, Section};
 
 /// The section id whose skills make it end with a work packet (§3.4, §6.2).
 const PACKET_SECTION: &str = "plan";
@@ -32,8 +32,11 @@ pub struct SkillsForBlock {
 impl SkillsForBlock {
     /// Section names always come from `sections.<id>.skills`; `always` is the caller's lock-derived list.
     pub fn from_config(effective: &Effective, always: Vec<AlwaysSkill>) -> SkillsForBlock {
-        let sections = effective
-            .sections
+        Self::from_sections(&effective.sections, always)
+    }
+
+    pub(super) fn from_sections(sections: &[Section], always: Vec<AlwaysSkill>) -> SkillsForBlock {
+        let sections = sections
             .iter()
             .map(|s| (s.id.clone(), s.skills.clone()))
             .collect();
@@ -109,13 +112,30 @@ fn cell(text: &str) -> String {
 
 /// The body in `lang`, ending with one LF.
 pub fn render_body(effective: &Effective, skills: &SkillsForBlock, lang: Lang) -> String {
+    render_sections(
+        &effective.sections,
+        |id| effective.agent_for(id),
+        skills,
+        lang,
+    )
+}
+
+pub(super) fn is_workflow_heading(line: &str) -> bool {
+    line == EN.heading || line == KO.heading
+}
+
+pub(super) fn render_sections(
+    sections: &[Section],
+    agent_for: impl Fn(&str) -> Option<AgentId>,
+    skills: &SkillsForBlock,
+    lang: Lang,
+) -> String {
     let texts = match lang {
         Lang::En => &EN,
         Lang::Ko => &KO,
     };
     let label = |id: &str| {
-        effective
-            .sections
+        sections
             .iter()
             .find(|s| s.id == id)
             .map(|s| one_line(&s.label))
@@ -126,14 +146,12 @@ pub fn render_body(effective: &Effective, skills: &SkillsForBlock, lang: Lang) -
         texts.header.to_string(),
         "|---|---|".to_string(),
     ];
-    for section in &effective.sections {
-        let agent = effective
-            .agent_for(&section.id)
-            .map_or(texts.unassigned, agent_name);
+    for section in sections {
+        let agent = agent_for(&section.id).map_or(texts.unassigned, agent_name);
         lines.push(format!("| {} | {agent} |", cell(&section.label)));
     }
     lines.extend([String::new(), texts.listed.to_string()]);
-    for section in &effective.sections {
+    for section in sections {
         for other in section
             .independent_of
             .iter()
@@ -161,7 +179,7 @@ pub fn render_body(effective: &Effective, skills: &SkillsForBlock, lang: Lang) -
             )
         })
         .collect();
-    for section in &effective.sections {
+    for section in sections {
         let names = skills.section(&section.id);
         if !names.is_empty() {
             let names: Vec<String> = names.iter().map(|n| format!("`{}`", one_line(n))).collect();

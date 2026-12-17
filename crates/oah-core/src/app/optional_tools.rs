@@ -5,24 +5,37 @@ use crate::dto::{
     ActivityInput, ActivityReply, JevDeviceReply, JevInput, JevReply, WikiIndexInput,
     WikiIndexReply, WorkflowProjectReq,
 };
+use crate::paths::Env;
+#[cfg(not(any(target_os = "macos", windows)))]
 use crate::project_tools::runner::ProjectTools;
-use crate::tasks::TaskKey;
+use crate::project_tools::{
+    jev_auto, jev_device_keys::device_key_action, jev_probe, jev_project, runner::RunnerError,
+};
+use crate::tasks::{CancelToken, TaskKey};
 use crate::workflow::WorkflowError;
+#[cfg(not(any(target_os = "macos", windows)))]
 use std::path::PathBuf;
+
+#[cfg(any(target_os = "macos", windows))]
+mod activity;
 
 pub fn project_activity(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<ActivityInput>,
-    runner: PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ActivityReply, Error> {
     ctx.cancel.check()?;
     let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
     if held.project_id != request.project_id {
         return Err(WorkflowError::ProjectChanged.into());
     }
-    let pin = held.pin?;
+    let pin = held.pin.as_ref().map_err(Clone::clone)?;
     pin.verify_selection()?;
-    let report = ProjectTools::new(runner).activity(ctx, &held.root, &request.input)?;
+    #[cfg(any(target_os = "macos", windows))]
+    let report = activity::run(ctx, &held, pin, &request.input)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let report = ProjectTools::new(runner()).activity(ctx, &held.root, &request.input)?;
+    ctx.cancel.check()?;
     pin.verify_selection()?;
     if !ctx
         .session
@@ -36,6 +49,7 @@ pub fn project_activity(
     })
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 fn root(ctx: &Ctx<'_>, project_id: &str) -> Result<PathBuf, Error> {
     let (folder, pin) = {
         let selected = lock(&ctx.session.project);
@@ -52,29 +66,80 @@ fn root(ctx: &Ctx<'_>, project_id: &str) -> Result<PathBuf, Error> {
 pub fn project_jev_action(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<JevInput>,
-    runner: PathBuf,
+) -> Result<JevReply, Error> {
+    project_jev_action_with(ctx, request, || jev_project::device_available(ctx))
+}
+
+fn project_jev_action_with(
+    ctx: &Ctx<'_>,
+    request: WorkflowProjectReq<JevInput>,
+    device_available: impl FnOnce() -> bool,
 ) -> Result<JevReply, Error> {
     ctx.cancel.check()?;
     if request.input.device_only() {
-        return Err(crate::project_tools::runner::RunnerError::Request.into());
+        return Err(RunnerError::Request.into());
     }
-    let folder = root(ctx, &request.project_id)?;
-    let runner = ProjectTools::new(runner);
-    let result = runner.jev(ctx, &folder, &request.input)?;
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != request.project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let pin = held.pin?;
+    pin.verify_selection()?;
+    let result = jev_project::run(ctx, &held.root, &request.input, device_available)?;
+
+    let selected = lock(&ctx.session.project);
+    if !selected.held.as_ref().is_some_and(|current| {
+        current.stamp.selection == held.selection
+            && current.opened.id == request.project_id
+            && current.skill_root.is_ok()
+    }) {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    pin.verify_selection()?;
+    ctx.cancel.check()?;
     Ok(JevReply {
         project_id: request.project_id,
         action: request.input.action(),
-        result,
+        result: result.finish(),
     })
 }
 
-pub fn device_jev_action(
+pub fn device_jev_action(ctx: &Ctx<'_>, input: &JevInput) -> Result<JevDeviceReply, Error> {
+    device_jev_action_with(ctx, input, device_key_action)
+}
+
+fn device_jev_action_with(
     ctx: &Ctx<'_>,
     input: &JevInput,
-    runner: PathBuf,
+    key_action: impl FnOnce(&Env, &CancelToken, &JevInput) -> Result<JevDeviceReply, Error>,
 ) -> Result<JevDeviceReply, Error> {
     ctx.cancel.check()?;
-    let result = ProjectTools::new(runner).jev_device(ctx, input)?;
+    let result = match input {
+        JevInput::KeyState | JevInput::StoreKey { .. } | JevInput::DeleteKey => {
+            let mut reply = key_action(ctx.env, ctx.cancel, input)?;
+            // Desktop reports the device slot only, as it did through the packaged runner.
+            if let Some(state) = &mut reply.result.key_state {
+                state.environment = false;
+            }
+            return Ok(reply);
+        }
+        JevInput::PrepareTest => jev_probe::prepare_test(),
+        JevInput::Test { token } => {
+            if !JevInput::valid_token_handoff(token) {
+                return Err(RunnerError::Request.into());
+            }
+            jev_probe::run_test(ctx, token, None)?
+        }
+        JevInput::AutoStatus => jev_auto::preference(ctx.env, ctx.cancel, None)?,
+        JevInput::AutoEnable => jev_auto::preference(ctx.env, ctx.cancel, Some(true))?,
+        JevInput::AutoDisable => jev_auto::preference(ctx.env, ctx.cancel, Some(false))?,
+        JevInput::Status
+        | JevInput::Prepare { .. }
+        | JevInput::Enable { .. }
+        | JevInput::Disable => {
+            return Err(RunnerError::Request.into());
+        }
+    };
     Ok(JevDeviceReply {
         action: input.action(),
         result,
@@ -95,14 +160,30 @@ pub fn wiki_index_key(
 pub fn project_wiki_index(
     ctx: &Ctx<'_>,
     request: WorkflowProjectReq<WikiIndexInput>,
-    runner: PathBuf,
+    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<WikiIndexReply, Error> {
     ctx.cancel.check()?;
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        wiki_index_native(ctx, &request.project_id, &request.input)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        wiki_index_runner(ctx, request, runner)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn wiki_index_runner(
+    ctx: &Ctx<'_>,
+    request: WorkflowProjectReq<WikiIndexInput>,
+    runner: impl FnOnce() -> PathBuf,
+) -> Result<WikiIndexReply, Error> {
     let folder = root(ctx, &request.project_id)?;
     let binding = ToolsBinding::new(request.project_id.clone(), folder.clone());
     let plan = plan_tools_save(&binding, &[])?;
     let machine = UserSettings::read(&crate::paths::settings_file(ctx.env)?)?;
-    let runner = ProjectTools::new(runner);
+    let runner = ProjectTools::new(runner());
     let result = runner.wiki_index(
         ctx,
         &folder,
@@ -116,3 +197,84 @@ pub fn project_wiki_index(
         result,
     })
 }
+
+#[cfg(any(target_os = "macos", windows))]
+fn wiki_index_native(
+    ctx: &Ctx<'_>,
+    project_id: &str,
+    action: &WikiIndexInput,
+) -> Result<WikiIndexReply, Error> {
+    use crate::project_tools::{
+        wiki_build, wiki_index_probe, wiki_index_search, wiki_index_status,
+    };
+    use crate::tasks::Progress;
+
+    let held = ctx.session.project_pin().ok_or(WorkflowError::NoProject)?;
+    if held.project_id != project_id {
+        return Err(WorkflowError::ProjectChanged.into());
+    }
+    let pin = held.pin?;
+    let check = || -> Result<(), Error> {
+        ctx.cancel.check()?;
+        if !ctx.session.holds_selection(held.selection, project_id) {
+            return Err(WorkflowError::ProjectChanged.into());
+        }
+        pin.verify_selection()?;
+        Ok(())
+    };
+    let progress = |done| {
+        ctx.progress.progress(Progress {
+            phase: "wiki-index",
+            done,
+            total: Some(2),
+        })
+    };
+    progress(0);
+    check()?;
+    let binding = ToolsBinding::new(project_id, held.root.clone());
+    let plan = plan_tools_save(&binding, &[])?;
+    let machine = UserSettings::read(&crate::paths::settings_file(ctx.env)?)?;
+    progress(1);
+    check()?;
+    let device = &machine.values().wiki_index;
+    let result = match action {
+        WikiIndexInput::Status => {
+            wiki_index_status::read(ctx, project_id, &held.root, plan.tools(), device)
+                .map_err(Error::from)
+        }
+        WikiIndexInput::Probe => {
+            wiki_index_probe::run(ctx, project_id, &held.root, plan.tools(), device, &check)
+        }
+        WikiIndexInput::Search { query } => wiki_index_search::run(
+            ctx,
+            wiki_index_search::Request {
+                project_id,
+                root: &held.root,
+                pin: &pin,
+                query,
+            },
+            plan.tools(),
+            device,
+            &check,
+        ),
+        WikiIndexInput::Build => {
+            wiki_build::desktop(ctx, &binding, &plan, &machine, check, || progress(2))
+        }
+    };
+    if !matches!(action, WikiIndexInput::Build) {
+        progress(2);
+    }
+    check()?;
+    Ok(WikiIndexReply {
+        project_id: project_id.to_owned(),
+        action: action.action(),
+        result: result?,
+    })
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[path = "optional_tools/jev_project_tests.rs"]
+mod jev_project_tests;

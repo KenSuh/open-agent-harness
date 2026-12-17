@@ -1,4 +1,5 @@
 use super::Shell;
+#[cfg(not(any(target_os = "macos", windows)))]
 use crate::bundled;
 use oah_core::ErrorDto;
 use oah_core::app;
@@ -32,7 +33,12 @@ pub fn start_impact_map(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 app::run_task(&session, handle, |ctx| {
-                    app::run_impact_map(ctx, req, bundled::project_tools_source())
+                    app::run_impact_map(
+                        ctx,
+                        req,
+                        #[cfg(not(any(target_os = "macos", windows)))]
+                        bundled::project_tools_source,
+                    )
                 });
             });
             Ok(id)
@@ -51,7 +57,14 @@ pub async fn project_impact_query(
         session: Arc::clone(&shell.session),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        shell.call(|ctx| app::project_impact_query(ctx, req, bundled::project_tools_source()))
+        shell.call(|ctx| {
+            app::project_impact_query(
+                ctx,
+                req,
+                #[cfg(not(any(target_os = "macos", windows)))]
+                bundled::project_tools_source,
+            )
+        })
     })
     .await
     .map_err(|_| ErrorDto {

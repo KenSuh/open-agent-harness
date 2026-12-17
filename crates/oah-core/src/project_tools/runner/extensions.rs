@@ -8,8 +8,11 @@ use crate::config::{ProjectTools as ToolsSettings, WikiIndexDevice};
 use crate::dto::{
     ActivityInput, ActivityReport, JevInput, JevResult, WikiIndexInput, WikiIndexResult,
 };
+use crate::net::jev_probe::WikiJevBatch;
 use crate::paths::oah_home;
 use crate::proc::tree::TreeRun;
+use crate::project_tools::is_relative_note;
+use crate::project_tools::jev_project::{WikiJevInput, WikiJevReply, WikiJevState};
 use crate::tasks::{NoProgress, Progress};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::ffi::{OsStr, OsString};
@@ -51,29 +54,6 @@ struct Call<'a> {
 struct ActivityResult {
     ok: bool,
     report: ActivityReport,
-}
-
-#[derive(Serialize)]
-pub(crate) struct WikiJevDocument<'a> {
-    pub(crate) excerpt: &'a str,
-    pub(crate) topic: &'a str,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct WikiJevReply {
-    ok: bool,
-    pub(crate) status: WikiJevState,
-    pub(crate) supported: Vec<bool>,
-}
-
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum WikiJevState {
-    Ready,
-    Used,
-    Off,
-    Unavailable,
 }
 
 impl ProjectTools {
@@ -146,19 +126,25 @@ impl ProjectTools {
         &self,
         ctx: &Ctx<'_>,
         root: &Path,
-        documents: Option<&[WikiJevDocument<'_>]>,
+        request: WikiJevInput<'_>,
     ) -> Result<WikiJevReply, RunnerError> {
         let input;
-        let (action, bytes) = match documents {
-            None => ("wiki-status", &[][..]),
-            Some(documents) if !documents.is_empty() && documents.len() <= 12 => {
+        let (action, bytes, count) = match request {
+            WikiJevInput::Status => ("wiki-status", &[][..], None),
+            WikiJevInput::Judge {
+                approved,
+                documents,
+            } => {
+                let batch = WikiJevBatch::new(documents).ok_or(RunnerError::Request)?;
+                if !approved {
+                    return Ok(WikiJevReply::state(WikiJevState::Off));
+                }
                 input = serde_json::to_vec(
-                    &serde_json::json!({ "approved": true, "documents": documents }),
+                    &serde_json::json!({ "approved": approved, "documents": documents }),
                 )
                 .map_err(|_| RunnerError::Request)?;
-                ("wiki-judge", input.as_slice())
+                ("wiki-judge", input.as_slice(), Some(batch.len()))
             }
-            Some(_) => return Err(RunnerError::Request),
         };
         let quiet = Ctx {
             progress: &NoProgress,
@@ -175,9 +161,9 @@ impl ProjectTools {
                 changes: false,
             },
         )?;
-        let valid = match (reply.status, documents) {
+        let valid = match (reply.status, count) {
             (WikiJevState::Ready, None) => reply.supported.is_empty(),
-            (WikiJevState::Used, Some(values)) => reply.supported.len() == values.len(),
+            (WikiJevState::Used, Some(count)) => reply.supported.len() == count,
             (WikiJevState::Off | WikiJevState::Unavailable, _) => reply.supported.is_empty(),
             (WikiJevState::Ready, Some(_)) | (WikiJevState::Used, None) => false,
         };
@@ -228,7 +214,7 @@ impl ProjectTools {
                 key.as_bytes()
             }
             JevInput::Enable { token } | JevInput::Test { token } => {
-                if token.len() > 128 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+                if !JevInput::valid_token_handoff(token) {
                     return Err(RunnerError::Request);
                 }
                 token.as_bytes()
@@ -277,14 +263,7 @@ impl ProjectTools {
     ) -> Result<WikiIndexResult, RunnerError> {
         let query = match request {
             WikiIndexInput::Search { query } => {
-                let query = query.trim();
-                if query.is_empty()
-                    || query.chars().count() > 300
-                    || query.chars().any(char::is_control)
-                {
-                    return Err(RunnerError::Request);
-                }
-                Some(query)
+                Some(WikiIndexInput::desktop_query(query).ok_or(RunnerError::Request)?)
             }
             _ => None,
         };
@@ -434,16 +413,4 @@ impl ProjectTools {
         }
         Ok(())
     }
-}
-
-fn is_relative_note(file: &str) -> bool {
-    file.len() <= 1024
-        && !file.contains(['\\', ':'])
-        && !file.chars().any(char::is_control)
-        && Path::new(file)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        && file
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.'))
 }

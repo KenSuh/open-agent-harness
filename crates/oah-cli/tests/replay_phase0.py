@@ -99,13 +99,18 @@ class Product(unittest.TestCase):
 
         repo = make_git_repo(self)
         for args in ([], ["--help"], ["-h"], ["--version"], ["no-such-command", "--json"],
-                     ["--help", "bridge"], ["hook"], ["doctor", "--help"], ["rules", "check", "--lang", "ko"],
+                     ["--help", "bridge"], ["hook"], ["rules", "check", "--lang", "ko"],
                      ["skills", "install", "--help"], ["worker-run", "--help"]):
             with self.subTest(args=args):
                 source = invoke(SOURCE, *args, cwd=repo, env=self.env)
                 actual = invoke(PRODUCT, *args, cwd=repo, env=self.env)
                 self.assertTrue(source == actual, "parser status or byte mismatch")
                 self.assertIn(actual[0], (0, 1, 2))
+        for args in (["doctor", "--help"], ["help", "doctor"]):
+            native = invoke(PRODUCT, *args, cwd=repo, env=self.env)
+            self.assertEqual(native[0], 0)
+            self.assertIn(b"--json", native[1])
+            self.assertIn(b"--agents", native[1])
 
     def test_native_routes_and_bridge_forwarding(self):
         from tests.helpers import make_git_repo
@@ -115,8 +120,8 @@ class Product(unittest.TestCase):
         del native[ROUTE]
         invalid = dict(self.env, **{ROUTE: str(self.work / "absent")})
         status, _, err = invoke(PRODUCT, "hook", "unknown", cwd=repo, env=native)
-        self.assertEqual(status, 0)
-        self.assertIn(b"did not run", err)
+        self.assertEqual(status, 2)
+        self.assertTrue(err.startswith(b"OAH_HOOK_UNKNOWN:"))
         desktop = Path(self.env["OAH_HOME"]) / "bin" / NAME
         desktop.parent.mkdir(parents=True)
         missing = invoke(SOURCE, "bridge", "status", cwd=repo, env=self.env)
@@ -148,15 +153,22 @@ class Product(unittest.TestCase):
         desktop = Path(self.env["OAH_HOME"]) / "bin" / NAME
         desktop.parent.mkdir(parents=True)
         shutil.copy2(PRODUCT, desktop)
-        path = os.pathsep.join((str(SOURCE.parent), self.env["PATH"]))
-        env = dict(self.env, PATH=path)
+        env = dict(self.env, PATH=str(SOURCE.parent))
+        if WINDOWS:
+            # shutil.which spells the source suffix from PATHEXT; Rust uses the on-disk name.
+            env["PATHEXT"] = ".exe"
         source = invoke(SOURCE, "doctor", "--json", cwd=repo, env=env)
         self.assertTrue(source[1].startswith(b"{"), "source doctor did not return JSON")
-        bridge = json.loads(source[1])["bridge"]
+        source_report = json.loads(source[1])
+        bridge = source_report["bridge"]
         self.assertTrue(bridge and "warning" in bridge, "source doctor omitted Bridge diagnostics")
         self.assertTrue(Path(bridge["native_cli"]).samefile(desktop), "source found the wrong Desktop CLI")
-        self.assertTrue(invoke(desktop, "doctor", "--json", cwd=repo, env=env) == source,
-                        "Desktop dispatch changed source doctor status or bytes")
+        native = invoke(desktop, "doctor", "--json", cwd=repo, env=env)
+        self.assertEqual((native[0], native[2]), (source[0], source[2]))
+        native_report = json.loads(native[1])
+        self.assertEqual(native_report["bridge"], bridge)
+        self.assertEqual(native_report["tools"], [row for row in source_report["tools"] if row["name"] != "python"])
+        self.assertEqual(native_report["ok"], source_report["ok"])
 
     def test_git_hook_dry_run_refusal_and_restoration(self):
         from tests.test_launcher_orca import OrcaProject
@@ -319,7 +331,8 @@ class Product(unittest.TestCase):
                 targets[ext] = batch
 
         def refused(target):
-            result = invoke(dispatcher, "hook", "stop", cwd=self.work, env=dict(self.env, **{ROUTE: str(target)}))
+            result = invoke(dispatcher, "worker-run", "--help", cwd=self.work,
+                            env=dict(self.env, **{ROUTE: str(target)}))
             self.assertTrue(result[:2] == (69, b""), "invalid interpreter changed status or stdout")
             self.assertTrue(result[2].startswith(b"OAH_SOURCE_PYTHON_INVALID"))
             self.assertEqual(len(result[2].splitlines()), 1, "invalid interpreter printed extra diagnostics")
@@ -350,9 +363,14 @@ class Product(unittest.TestCase):
         shutil.copy2(sys.executable, self.work / NAME)
         env = dict(self.env, PATH=str(self.work), PYTHONPATH=str(self.work), PYTHONHOME=str(self.work),
                    PYTHONEXECUTABLE=str(self.work / "fake"), __PYVENV_LAUNCHER__=str(self.work / "fake"))
-        actual = invoke(PRODUCT, "hook", "unknown", cwd=self.work, env=env)
-        self.assertTrue(actual == invoke(SOURCE, "hook", "unknown", cwd=self.work, env=self.env))
+        args = ("land", "--check")
+        actual = invoke(PRODUCT, *args, cwd=self.work, env=env)
+        self.assertTrue(actual == invoke(SOURCE, *args, cwd=self.work, env=self.env))
         self.assertEqual(actual[0], 2)
+        invalid = dict(env, **{ROUTE: str(self.work / "absent")})
+        refused = invoke(PRODUCT, *args, cwd=self.work, env=invalid)
+        self.assertEqual(refused[:2], (69, b""))
+        self.assertTrue(refused[2].startswith(b"OAH_SOURCE_PYTHON_INVALID:"))
         self.assertFalse((self.work / "shadow").exists())
 
     def probe(self, *, system_site_packages: bool = False) -> dict[str, str]:
@@ -366,7 +384,7 @@ class Product(unittest.TestCase):
             with self.subTest(utf8_mode=mode):
                 env = dict(self.env, PYTHONIOENCODING="ascii", PYTHONUTF8=mode,
                            PYTHONUNBUFFERED="1", PYTHONWARNINGS="ignore::RuntimeWarning")
-                args = ("hook", "한글")
+                args = ("skills", "read", "--run", "fixture", "--item", "한글")
                 expected = invoke(SOURCE, *args, cwd=self.work, env=env)
                 self.assertTrue(expected[0] == 2 and b"\\ud55c\\uae00" in expected[2],
                                 "source did not exercise the encoding")
@@ -486,7 +504,7 @@ class Product(unittest.TestCase):
         args.append("\ud800" if WINDOWS else os.fsdecode(b"raw-\xff"))
         data = b"stdin\x00\xff\r\n"
         for count, code in enumerate([1, 2, 69, 75, 0x1234 if WINDOWS else 255], 1):
-            status, stdout, stderr = invoke(PRODUCT, "hook", str(code), *args, cwd=self.work, env=env, data=data)
+            status, stdout, stderr = invoke(PRODUCT, "land", str(code), *args, cwd=self.work, env=env, data=data)
             self.assertEqual(status, code)
             self.assertEqual(stderr, b"stderr\x00\xfe\r\n")
             self.assertEqual(stdout, json.dumps(args).encode() + b"\n" + data)

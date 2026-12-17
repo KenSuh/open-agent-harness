@@ -1,5 +1,6 @@
 use super::native::{Dir, FileAccess, Kind, LockAttempt};
 use super::{ObjectId, PublishError};
+use crate::fsx::atomic::Access;
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -20,8 +21,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, GetDriveTypeW,
-    GetVolumeInformationByHandleW, SetFileInformationByHandle,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileRenameInfo,
+    GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, SetFileInformationByHandle,
 };
 
 type Result<T> = std::result::Result<T, PublishError>;
@@ -127,9 +128,29 @@ pub(super) fn open_dir(dir: &Dir, name: &OsStr) -> Result<File> {
     pin_directory(&dir.path().join(name))
 }
 
+pub(super) fn open_dir_for_security_check(dir: &Dir) -> Result<File> {
+    // Keep the delete-sharing pin while permitting ACL queries and handle-relative opens.
+    open_directory(
+        dir.path(),
+        FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | READ_CONTROL | FILE_TRAVERSE,
+    )
+}
+
 pub(super) fn check_named(_parent: &Dir, dir: &Dir) -> Result<()> {
     // All ancestor handles deny delete sharing, including on the source's path while it is renamed.
     plain(dir.file(), true)
+}
+
+pub(super) fn verify_user_skill_directory(dir: &Dir, above_home: bool) -> Result<()> {
+    if above_home {
+        return plain(dir.file(), true);
+    }
+    let file = open_directory(dir.path(), READ_CONTROL)?;
+    if &identity(&file)? != dir.id() {
+        return Err(PublishError::Changed);
+    }
+    crate::fsx::validation::verify_user_skill_directory(&file, dir.path())
+        .map_err(PublishError::UntrustedDirectory)
 }
 
 pub(super) fn names(dir: &Dir) -> Result<Vec<std::ffi::OsString>> {
@@ -143,6 +164,10 @@ pub(super) fn mkdir(dir: &Dir, name: &str) -> Result<()> {
 }
 
 pub(super) fn regular(dir: &Dir, name: &str, access: FileAccess) -> Result<File> {
+    regular_at(&dir.path().join(name), access)
+}
+
+pub(super) fn regular_at(path: &Path, access: FileAccess) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -164,7 +189,7 @@ pub(super) fn regular(dir: &Dir, name: &str, access: FileAccess) -> Result<File>
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
         }
     }
-    let file = opts.open(dir.path().join(name))?;
+    let file = opts.open(path)?;
     plain(&file, false)?;
     Ok(file)
 }
@@ -297,6 +322,17 @@ pub(super) fn plain_payload(file: &File) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn init_plain_payload(file: &File) -> Result<()> {
+    plain_payload(file).map_err(|error| match error {
+        PublishError::Changed => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "replacement cannot preserve NTFS alternate data streams",
+        )
+        .into(),
+        other => other,
+    })
+}
+
 fn delete_on_close(file: &File) -> Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo};
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -380,6 +416,110 @@ pub(super) fn stage(dir: &Dir, name: &str, private: bool) -> Result<File> {
         .open(dir.path().join(name))?;
     plain(&file, false)?;
     Ok(file)
+}
+
+pub(super) fn stage_init(dir: &Dir, name: &str, old: Option<&File>) -> Result<File> {
+    use crate::fsx::validation::create_private_stage;
+
+    let path = dir.path().join(name);
+    let Some(old) = old else {
+        return Ok(create_private_stage(&path)?);
+    };
+    let protection = Access::read(old)?;
+    let inherited = stage(dir, name, true)?;
+    // Reapplying the DACL of an ordinarily inherited file to a private stage can change its
+    // descriptor. Keep the inherited descriptor when it already matches, before writing any data.
+    if Access::read(&inherited).is_ok_and(|access| access == protection) {
+        return Ok(inherited);
+    }
+    remove_file(dir, name, &inherited)?;
+    drop(inherited);
+
+    let private = create_private_stage(&path)?;
+    if Access::read(&private).is_ok_and(|access| access == protection) {
+        return Ok(private);
+    }
+    if let Err(err) = copy_permissions(old, &private).and_then(|()| protection.prepare(&private)) {
+        let _ = remove_file(dir, name, &private);
+        return Err(err.into());
+    }
+    Ok(private)
+}
+
+/// Returns false when the scratch environment cannot model the destination's inheritance.
+/// Once the model is available, failures staging the file itself are replacement errors.
+pub(super) fn probe_init_stage(
+    dir: &Dir,
+    scratch: &Path,
+    old: &File,
+    access: &Access,
+) -> Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, WRITE_DAC};
+
+    let source = open_directory(
+        dir.path(),
+        FILE_READ_ATTRIBUTES | READ_CONTROL | FILE_ADD_FILE,
+    )?;
+    if &identity(&source)? != dir.id() {
+        return Err(PublishError::Changed);
+    }
+    let parent_access = Access::read(&source)?;
+    let Ok(scratch) = Dir::open(scratch) else {
+        return Ok(false);
+    };
+    let Ok(temp) = tempfile::tempdir_in(scratch.path()) else {
+        return Ok(false);
+    };
+    let Ok(probe) = Dir::open(temp.path()) else {
+        return Ok(false);
+    };
+    let name = probe
+        .path()
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(PublishError::UnsafePath)?
+        .to_owned();
+    let _ = temp.keep();
+    let result = (|| {
+        let Ok(handle) = open_directory(
+            probe.path(),
+            FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
+        ) else {
+            return Ok(false);
+        };
+        if &identity(&handle)? != probe.id() {
+            return Err(PublishError::Changed);
+        }
+        let Ok(initial) = Access::read(&handle) else {
+            return Ok(false);
+        };
+        if initial == parent_access {
+            return trial_init_stage(&probe, old, access).map(|()| true);
+        }
+        if parent_access.copy_probe_dacl(&handle).is_err() {
+            return Ok(false);
+        }
+        let staged = if parent_access.prepare(&handle).is_ok() {
+            trial_init_stage(&probe, old, access).map(|()| true)
+        } else {
+            Ok(false)
+        };
+        let restored = initial.copy_probe_dacl(&handle).map_err(PublishError::from);
+        staged.and_then(|verified| restored.map(|()| verified))
+    })();
+    let id = probe.id().clone();
+    drop(probe);
+    let removed = scratch.remove_empty(&name, &id);
+    result.and_then(|verified| removed.map(|()| verified))
+}
+
+fn trial_init_stage(probe: &Dir, old: &File, access: &Access) -> Result<()> {
+    let name = "replacement";
+    let stage = stage_init(probe, name, Some(old))?;
+    access
+        .prepare(&stage)
+        .map_err(PublishError::from)
+        .and(remove_file(probe, name, &stage))
 }
 
 pub(super) fn copy_permissions(from: &File, to: &File) -> io::Result<()> {
@@ -552,7 +692,7 @@ pub(super) fn exchange_file(
             Err(err) => return Err(err),
         }
     }
-    if links(old)? != 0 {
+    if !links(old).is_ok_and(|count| count == 0) {
         return Err(PublishError::MovedUnverified { path: target });
     }
     Ok(false)

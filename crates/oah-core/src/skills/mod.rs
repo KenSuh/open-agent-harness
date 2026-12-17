@@ -2,8 +2,19 @@
 //! Facts about a skill folder. [`hash`] computes the public `computedHash` of a skill's files; [`link_plan`] plans
 //! which installed agents read a store directly, need a link or a switch, or stay visible.
 
+pub mod admission;
+pub mod candidates;
+pub mod find;
 pub mod hash;
+pub mod inventory;
 mod link_plan;
+pub mod plan;
+pub mod roots;
+pub mod schedule;
+pub mod selection;
+pub mod task_needs;
+pub mod task_selection;
+pub mod toolkit;
 
 pub use hash::computed_hash;
 pub use link_plan::{

@@ -105,6 +105,8 @@ export interface GraphOpenReq {
 /** One method per M1-S1, M1-S2, M1-S3 (start_review) and M2-S1 command of CONTRACTS C15, plus the three global events. */
 export interface Transport {
   appInfo(): Promise<AppInfoDto>;
+  /** Repeats the managed hook CLI setup once and answers the full app information afterwards. Sends `{ req: {} }`. */
+  retryCliSetup(): Promise<AppInfoDto>;
   checkAppUpdate(): Promise<{ readonly version: string } | null>;
   installAppUpdate(version: string): Promise<void>;
   projectOpenDialog(): Promise<ProjectDto | null>;

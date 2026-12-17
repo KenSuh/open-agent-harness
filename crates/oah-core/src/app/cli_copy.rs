@@ -1,15 +1,13 @@
 // CLI 복사: 번들 CLI 를 OAH_HOME/bin 에 두되, OAH_HOME 밖의 비공개 사본에서만 --version 으로 확인하고 결과를 정직하게 분류한다.
 use super::Ctx;
-use crate::dto::{CliState, NoticeDto, display_path, display_text};
+use crate::dto::{AppInfoDto, CliState, Empty, NoticeDto, display_path, display_text};
 use crate::error::{Coded, Error, codes};
-use crate::fsx::{self, Fingerprint, FsxError, FsxErrorKind, WriteReceipt};
+use crate::fsx::{self, Fingerprint, FsxError, FsxErrorKind, RegularOpenError, WriteReceipt};
 use crate::paths;
 use crate::proc::{self, Run};
 use std::convert::Infallible;
 use std::fs;
-use std::path::Path;
-#[cfg(any(target_os = "macos", windows))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a `--version` run may take.
@@ -23,7 +21,6 @@ const SUBJECT: &str = "cli-copy";
 #[derive(Debug)]
 pub(super) struct StartedCli {
     pub copy: CliCopy,
-    #[cfg(any(target_os = "macos", windows))]
     pub bundled: PathBuf,
     #[cfg(any(target_os = "macos", windows))]
     pub verified: Option<(Fingerprint, u64)>,
@@ -36,7 +33,7 @@ pub struct CliCopy {
     /// The version the bundled bytes printed for `--version`, run from a private copy this start (`copied` and
     /// `unchanged`). `None` when no run was observed. The installed copy itself is never run.
     pub version: Option<String>,
-    /// `OAH_CLI_COPY_FAILED` (`kept-previous`) or `OAH_FILE_UNVERIFIED` (`unknown`).
+    /// `OAH_CLI_COPY_FAILED` before publishing, or `OAH_FILE_UNVERIFIED` after publishing.
     pub notice: Option<NoticeDto>,
 }
 
@@ -45,17 +42,17 @@ pub struct CliCopy {
 ///
 /// Nothing under `OAH_HOME` runs. The bundled bytes must print `oah <app version>` for `--version` when run from
 /// a private copy in a new folder of their own inside the operating system's per-user location
-/// (`fsx::validate_private_copy`). A check that cannot be set up or that the bytes fail is `kept-previous`, with
-/// nothing written under `OAH_HOME`. The installed copy is read once, without following its final link:
+/// (`fsx::validate_private_copy`). A failed check writes nothing under `OAH_HOME`. The installed copy is read
+/// without following its final link:
 ///
 /// * The same bytes are `unchanged` and nothing is written. On Unix the mode of that same opened file must also
 ///   let this user run it (the owner, group or others bit that applies, any bit for root); a copy without it is
-///   `kept-previous`. The installed copy is not run, so a policy that applies only to its path is not observed:
+///   reported as `unknown`. The installed copy is not run, so a policy that applies only to its path is not observed:
 ///   a `noexec` mount, access control lists or mandatory access control, quarantine or Gatekeeper on macOS, and
 ///   AppLocker, WDAC or SmartScreen rules on Windows.
 /// * Other bytes go to a temporary sibling that is renamed into place and read back without following the final
-///   link; the sibling is not run. A failure before the rename keeps the previous copy (`kept-previous`); a
-///   failure after it is `unknown`, and the next start compares the bytes again.
+///   link; the sibling is not run. A failure before the rename reports whether a previous candidate remains.
+///   A failure after the rename is `unknown`, and the next attempt compares the bytes again.
 pub fn cli_copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
     let mut slot = super::lock(&ctx.session.cli);
     #[cfg(any(target_os = "macos", windows))]
@@ -68,12 +65,21 @@ pub fn cli_copy(ctx: &Ctx<'_>, bundled: &Path) -> CliCopy {
     );
     *slot = Some(StartedCli {
         copy: copy.clone(),
-        #[cfg(any(target_os = "macos", windows))]
         bundled: bundled.into(),
         #[cfg(any(target_os = "macos", windows))]
         verified,
     });
     copy
+}
+
+pub fn retry_cli_setup(ctx: &Ctx<'_>, req: Empty) -> Result<AppInfoDto, Error> {
+    let bundled = super::lock(&ctx.session.cli)
+        .as_ref()
+        .map(|start| start.bundled.clone());
+    if let Some(bundled) = bundled {
+        cli_copy(ctx, &bundled);
+    }
+    super::app_info(ctx, req)
 }
 
 fn copy(
@@ -83,19 +89,21 @@ fn copy(
 ) -> CliCopy {
     let (home, dest) = match (paths::oah_home(ctx.env), paths::cli_bin(ctx.env)) {
         (Ok(home), Ok(dest)) => (home, dest),
-        (Err(error), _) | (_, Err(error)) => return kept(ctx, "finding OAH_HOME", error.message()),
+        (Err(error), _) | (_, Err(error)) => {
+            return failed_copy(ctx, "finding OAH_HOME", error.message());
+        }
     };
     if !fs::metadata(bundled).is_ok_and(|metadata| metadata.is_file()) {
-        return kept(ctx, "bundled CLI not found", &bundled.display().to_string());
+        return failed_copy(ctx, "bundled CLI not found", &bundled.display().to_string());
     }
     let bytes = match fs::read(bundled) {
         Ok(bytes) => bytes,
-        Err(error) => return kept(ctx, "reading the bundled CLI", &error.to_string()),
+        Err(error) => return failed_copy(ctx, "reading the bundled CLI", &error.to_string()),
     };
     let existing = match fsx::read_regular_optional(&dest) {
         Ok(existing) => existing,
         Err(error) => {
-            return kept(
+            return failed_copy(
                 ctx,
                 "inspecting the installed CLI path",
                 &Error::from(error).message(),
@@ -109,7 +117,7 @@ fn copy(
     if let Some(metadata) = &same
         && let Err(reason) = may_execute(metadata)
     {
-        return kept(ctx, "checking the installed copy", &reason);
+        return failed_copy(ctx, "checking the installed copy", &reason);
     }
     let name = dest.file_name().unwrap_or_default();
     let failed = match fsx::validate_private_copy(&home, name, &bytes, |copy| check(ctx, copy)) {
@@ -119,7 +127,7 @@ fn copy(
         Err(error) => Some(("preparing the private check", Error::from(error).message())),
     };
     if let Some((step, reason)) = failed {
-        return kept(ctx, step, &reason);
+        return failed_copy(ctx, step, &reason);
     }
     #[cfg(any(target_os = "macos", windows))]
     {
@@ -136,7 +144,7 @@ fn copy(
         && let Err(error) = fs::create_dir_all(folder)
     {
         let detail = format!("{}: {error}", folder.display());
-        return kept(ctx, "creating the bin folder", &detail);
+        return failed_copy(ctx, "creating the bin folder", &detail);
     }
     // These bytes already passed the private check; the temporary sibling is published without running it.
     let published = fsx::publish_executable(&dest, &bytes, |_| Ok::<(), Infallible>(()));
@@ -234,29 +242,38 @@ fn classify(ctx: &Ctx<'_>, dest: &Path, published: Result<WriteReceipt, FsxError
         },
         Err(error) if error.kind() == FsxErrorKind::Unverified => {
             let message = format!(
-                "{}: the CLI copy may be the old or the new version ({}); the next start checks it again",
+                "{}: the CLI copy may be the old or the new version ({})",
                 display_path(ctx.env, dest),
                 display_text(ctx.env, &Error::from(error).message()),
             );
+            let mut notice = NoticeDto::warning(FsxErrorKind::Unverified.code(), SUBJECT, message);
+            notice.hint = crate::error::hint_for(codes::CLI_COPY_FAILED).map(str::to_string);
             CliCopy {
                 state: CliState::Unknown,
                 version: None,
-                notice: Some(NoticeDto::warning(
-                    FsxErrorKind::Unverified.code(),
-                    SUBJECT,
-                    message,
-                )),
+                notice: Some(notice),
             }
         }
-        Err(error) => kept(ctx, "publishing the copy", &Error::from(error).message()),
+        Err(error) => failed_copy(ctx, "publishing the copy", &Error::from(error).message()),
     }
 }
 
-/// `kept-previous` with `OAH_CLI_COPY_FAILED` naming the step that failed. No version: none was observed.
-fn kept(ctx: &Ctx<'_>, step: &str, detail: &str) -> CliCopy {
+fn failed_copy(ctx: &Ctx<'_>, step: &str, detail: &str) -> CliCopy {
+    let state = match paths::cli_bin(ctx.env) {
+        Ok(path) => match fsx::open_regular(&path) {
+            Ok((_, metadata)) if may_execute(&metadata).is_ok() => CliState::KeptPrevious,
+            Err(RegularOpenError::Inspect(error) | RegularOpenError::Open(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                CliState::Missing
+            }
+            _ => CliState::Unknown,
+        },
+        Err(_) => CliState::Unknown,
+    };
     let message = format!("the CLI copy was not updated ({step}): {detail}");
     CliCopy {
-        state: CliState::KeptPrevious,
+        state,
         version: None,
         notice: Some(NoticeDto::warning(
             codes::CLI_COPY_FAILED,
@@ -297,6 +314,7 @@ mod tests {
         assert_eq!(copy.version, None);
         let notice = copy.notice.unwrap();
         assert_eq!(notice.code, "OAH_FILE_UNVERIFIED");
+        assert!(notice.hint.unwrap().contains("Retry CLI setup"));
         let shown = std::path::Path::new("~")
             .join(".oah")
             .join("bin")
@@ -310,10 +328,17 @@ mod tests {
 
     #[test]
     fn a_failure_before_the_rename_keeps_the_previous_copy_with_no_version() {
-        let (dir, session) = session();
+        let (_dir, session) = session();
         let cancel = CancelToken::new();
         let ctx = session.ctx(&cancel, &NoProgress);
-        let dest = dir.path().join(".oah").join("bin").join("oah");
+        let dest = paths::cli_bin(ctx.env).unwrap();
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, b"previous copy").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let failed = FsxError::new(FsxErrorKind::Io, &dest, "cannot replace");
         let copy = classify(&ctx, &dest, Err(failed));
         assert_eq!(copy.state, CliState::KeptPrevious);

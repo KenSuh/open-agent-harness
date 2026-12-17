@@ -1,4 +1,3 @@
-// oah doctor: 일곱 에이전트를 앱과 같은 핵심 작업으로 확인해 상태를 글이나 JSON 으로 보이고, 단계 에이전트가 모두 쓸 수 있을 때만 0 으로 끝낸다.
 use super::refuse;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use oah_core::Error;
@@ -6,30 +5,58 @@ use oah_core::agents::Status;
 use oah_core::app::{self, Doctor, Session};
 use oah_core::bridge;
 use oah_core::dto::{AgentStatusDto, display_path};
+use oah_core::fsx::scratch::{self, Report, Status as ScratchStatus};
 use oah_core::paths::Env;
 use oah_core::tasks::{CancelToken, NoProgress};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn command() -> Command {
     Command::new("doctor")
-        .about("Show whether each agent is installed and signed in")
+        .about("Check that the tools OAH needs are installed")
         .arg(
             Arg::new("json")
                 .long("json")
                 .action(ArgAction::SetTrue)
-                .help("Print the statuses as JSON"),
+                .help("Print the report as JSON"),
+        )
+        .arg(
+            Arg::new("agents")
+                .long("agents")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
+                .help("Show whether each Desktop agent is installed and signed in"),
+        )
+        .arg(
+            Arg::new("scratch-only")
+                .long("scratch-only")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("scratch-path")
+                .help("Check only the selected private scratch folder"),
+        )
+        .arg(
+            Arg::new("scratch-path")
+                .long("scratch-path")
+                .value_name("PATH")
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("Check a private scratch candidate without creating or using it"),
         )
         .arg(
             Arg::new("use-project-commands")
                 .long("use-project-commands")
                 .action(ArgAction::SetTrue)
-                .help("Use [agents.<id>] command overrides from this project's .oah/config.toml instead of installed machine lookups"),
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
+                .help("Report Desktop agents using [agents.<id>] command overrides from .oah/config.toml"),
         )
         .arg(
             Arg::new("opencode-details")
                 .long("opencode-details")
                 .action(ArgAction::SetTrue)
-                .help("Read OpenCode provider connections and the default model (may start its background service)"),
+                .conflicts_with("scratch-only")
+                .conflicts_with("scratch-path")
+                .help("Report Desktop agents with OpenCode provider connections and the default model (may start its background service)"),
         )
 }
 
@@ -41,8 +68,27 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
         Ok(env) => env,
         Err(error) => return refuse(&fallback_env(), &Error::from(error), json),
     };
+    let candidate = matches.get_one::<PathBuf>("scratch-path");
+    if matches.get_flag("scratch-only") || candidate.is_some() {
+        let report = scratch::diagnose(&env, candidate.map(PathBuf::as_path));
+        print_scratch(&report, json);
+        return if report.status == ScratchStatus::Ready {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if !(matches.get_flag("agents") || use_project_commands || opencode_details) {
+        let (report, exit) = app::doctor_tool_report(&env, json);
+        if cfg!(windows) {
+            print!("{}\r\n", report.replace('\n', "\r\n"));
+        } else {
+            println!("{report}");
+        }
+        return ExitCode::from(exit);
+    }
     let session = Session::new(env);
-    match doctor(&session, use_project_commands, opencode_details) {
+    match agent_doctor(&session, use_project_commands, opencode_details) {
         Ok(doctor) => {
             print(&doctor.agents, json);
             if !json {
@@ -51,6 +97,46 @@ pub fn run(matches: &ArgMatches) -> ExitCode {
             ExitCode::from(u8::try_from(doctor.exit).unwrap_or(super::REFUSED))
         }
         Err(error) => refuse(session.env(), &error, json),
+    }
+}
+
+fn print_scratch(report: &Report, json: bool) {
+    if json {
+        println!("{}", serde_json::json!(report));
+        return;
+    }
+    let printable = |text: &str| {
+        let mut line = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch.is_control() {
+                line.extend(ch.escape_default());
+            } else {
+                line.push(ch);
+            }
+        }
+        line
+    };
+    println!("Scratch folder: {}", printable(&report.base));
+    if let Some(path) = &report.failed_path {
+        println!("Failed path: {}", printable(path));
+    } else {
+        println!("Checked path: {}", printable(&report.checked_path));
+    }
+    println!("Status: {}", report.status.as_str());
+    if let Some(reason) = &report.reason {
+        match report.error {
+            Some(code) => println!("{code}: {}", printable(reason)),
+            None => println!("{}", printable(reason)),
+        }
+    }
+    if let Some(hint) = report.hint {
+        println!("{hint}");
+    }
+    if !report.example_operations.is_empty() {
+        println!(
+            "Operations using scratch: {}",
+            report.example_operations.join(", ")
+        );
     }
 }
 
@@ -100,7 +186,7 @@ fn print_bridge(env: &Env) {
 /// The probe of the app, with the project at the invocation folder open when it can be, so its stages
 /// apply; `[agents.<id>] command` overrides apply only when `use_project_commands` is explicitly set.
 /// A folder that cannot be opened leaves the built-in defaults.
-fn doctor(
+fn agent_doctor(
     session: &Session,
     use_project_commands: bool,
     opencode_details: bool,

@@ -23,7 +23,7 @@ use super::text::split_lines;
 use super::thin::{
     CURSOR_MDC, GEMINI_MD, IMPORT, ThinFilePlan, ThinInput, cursor_trigger, plan_thin,
 };
-use crate::config::{AgentId, ProjectConfig};
+use crate::config::{AgentId, ConfigFile, ProjectConfig};
 use crate::error::Error;
 use crate::fsx::{self, FsxError, FsxErrorKind, LockOptions, WriteReceipt, links::Entry};
 use crate::plan::{
@@ -179,7 +179,7 @@ impl LocalRulesBasis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncPlan {
     root: PathBuf,
-    pub(crate) config_source: Basis,
+    pub(crate) config_source: Option<Basis>,
     pub(crate) local_rules_source: LocalRulesBasis,
     pub rules: RulesPlan,
     pub thin: Vec<ThinFilePlan>,
@@ -239,7 +239,10 @@ impl SyncPlan {
                 .map(|file| file.plan_item(&self.root))
                 .collect(),
             warnings: Vec::new(),
-            basis: std::iter::once(self.config_source.clone())
+            basis: self
+                .config_source
+                .clone()
+                .into_iter()
                 .chain(self.writes().map(|file| file.basis(&self.root)))
                 .collect(),
         }
@@ -285,8 +288,8 @@ fn refuse_local_rules_link(entry: &'static str) -> RulesError {
     RulesError::new(Kind::Link, message)
 }
 
-const SOURCE_EN: &str = include_str!("../../../../src/oah/templates/rules/block.en.md");
-const SOURCE_KO: &str = include_str!("../../../../src/oah/templates/rules/block.ko.md");
+pub(super) const SOURCE_EN: &str = include_str!("../../../../src/oah/templates/rules/block.en.md");
+pub(super) const SOURCE_KO: &str = include_str!("../../../../src/oah/templates/rules/block.ko.md");
 
 fn uses_source_rules(files: &RulesFiles) -> bool {
     let Some(text) = files
@@ -353,6 +356,22 @@ fn plan_with_bodies(
         gemini_md: &snapshot.gemini_md,
         cursor_mdc: &snapshot.cursor_mdc,
     })?;
+    sync_plan(
+        &snapshot.root,
+        &snapshot.files,
+        rules,
+        thin,
+        Some(input.config.file()),
+    )
+}
+
+pub(super) fn sync_plan(
+    root: &Path,
+    inputs: &RulesFiles,
+    rules: RulesPlan,
+    thin: Vec<ThinFilePlan>,
+    config: Option<&ConfigFile>,
+) -> Result<SyncPlan, RulesError> {
     let agents_action = match rules.agents_before.as_deref() {
         None => Action::Create,
         Some(bytes) => match find_block(&split_lines(decode(bytes, AGENTS_MD)?))? {
@@ -391,17 +410,12 @@ fn plan_with_bodies(
             after: thin.after.clone(),
         });
     }
-    let config = input.config.file();
     Ok(SyncPlan {
-        root: snapshot.root.clone(),
-        config_source: basis(config.path().to_path_buf(), config.source_bytes()),
+        root: root.to_path_buf(),
+        config_source: config.map(|file| basis(file.path().to_path_buf(), file.source_bytes())),
         local_rules_source: LocalRulesBasis {
-            root: snapshot.root.clone(),
-            fingerprint: snapshot
-                .files
-                .local_rules
-                .as_deref()
-                .map(fsx::Fingerprint::of),
+            root: root.to_path_buf(),
+            fingerprint: inputs.local_rules.as_deref().map(fsx::Fingerprint::of),
         },
         rules,
         thin,

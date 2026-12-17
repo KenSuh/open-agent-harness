@@ -301,7 +301,7 @@ fn rules_plan(ctx: &Ctx<'_>, project: &SyncProject) -> Result<StepPlan, Error> {
     Ok(StepPlan {
         items,
         notices: Vec::new(),
-        source_basis: vec![planned.config_source],
+        source_basis: planned.config_source.into_iter().collect(),
         local_rules_source: Some(planned.local_rules_source),
     })
 }

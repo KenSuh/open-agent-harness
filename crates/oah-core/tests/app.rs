@@ -818,7 +818,7 @@ fn cli_copy_preserves_a_directory_at_the_install_location() {
 
     let copy = with_ctx(&fixture, |ctx| app::cli_copy(ctx, &bundled));
 
-    assert_eq!(copy.state, oah_core::dto::CliState::KeptPrevious);
+    assert_eq!(copy.state, oah_core::dto::CliState::Unknown);
     assert_eq!(copy.version, None);
     let notice = copy.notice.unwrap();
     assert_eq!(notice.code, "OAH_CLI_COPY_FAILED");
@@ -851,7 +851,7 @@ fn cli_copy_preserves_an_existing_link_and_its_data() {
 
     let copy = with_ctx(&fixture, |ctx| app::cli_copy(ctx, &bundled));
 
-    assert_eq!(copy.state, CliState::KeptPrevious);
+    assert_eq!(copy.state, CliState::Unknown);
     assert_eq!(copy.version, None);
     assert!(
         copy.notice
@@ -896,12 +896,12 @@ mod cli_copy {
     }
 
     #[test]
-    fn a_missing_bundled_cli_keeps_what_is_there_and_reports_no_version() {
+    fn a_missing_bundle_and_install_are_reported_without_writes() {
         let fixture = Fixture::new();
         let before = tree(&fixture.root);
         let missing = fixture.root.join("bundle").join("oah");
         let copy = with_ctx(&fixture, |ctx| app::cli_copy(ctx, &missing));
-        assert_eq!(copy.state, CliState::KeptPrevious);
+        assert_eq!(copy.state, CliState::Missing);
         assert_eq!(copy.version, None);
         let notice = copy.notice.clone().unwrap();
         assert_eq!(notice.code, "OAH_CLI_COPY_FAILED");
@@ -910,14 +910,10 @@ mod cli_copy {
             "{}",
             notice.message
         );
-        assert_eq!(
-            tree(&fixture.root),
-            before,
-            "nothing may be read, run or written"
-        );
+        assert_eq!(tree(&fixture.root), before, "nothing may be written");
         let info = with_ctx(&fixture, |ctx| app::app_info(ctx, Empty {})).unwrap();
         let cli = info.cli.unwrap();
-        assert_eq!(cli.state, CliState::KeptPrevious);
+        assert_eq!(cli.state, CliState::Missing);
         assert_eq!(cli.path, "~/.oah/bin/oah");
         assert_eq!(cli.version, None);
         assert_eq!(info.notices, [notice]);
@@ -928,6 +924,7 @@ mod cli_copy {
         let fixture = Fixture::new();
         fs::create_dir_all(dest(&fixture).parent().unwrap()).unwrap();
         fs::write(dest(&fixture), "previous copy").unwrap();
+        fs::set_permissions(dest(&fixture), fs::Permissions::from_mode(0o755)).unwrap();
         let wrong = script(&fixture, "oah", "oah 9.9.9");
         let copy = with_ctx(&fixture, |ctx| app::cli_copy(ctx, &wrong));
         assert_eq!(copy.state, CliState::KeptPrevious);

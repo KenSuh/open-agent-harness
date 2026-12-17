@@ -93,10 +93,48 @@ fn status_of<'a>(rows: &'a [serde_json::Value], id: &str) -> &'a str {
 }
 
 #[test]
+fn public_doctor_uses_the_native_tool_report_and_required_tool_exit_status() {
+    let machine = Machine::new(0);
+    let before = tree(&machine.root);
+    let missing = machine.oah(&["doctor", "--json"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    let tools = report["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 13);
+    assert!(!tools.iter().any(|tool| tool["name"] == "python"));
+    let git = tools.iter().find(|tool| tool["name"] == "git").unwrap();
+    assert_eq!(git["status"], "missing");
+    assert_eq!(git["requirement"], "required");
+    assert_eq!(report["scratch"]["exists"], false);
+    assert!(
+        !String::from_utf8(missing.stdout)
+            .unwrap()
+            .contains(SENTINEL)
+    );
+    assert_eq!(tree(&machine.root), before);
+
+    machine.script(
+        "git",
+        "[ \"$1\" = --version ] || exit 1\necho 'git version 2.42.0'\n",
+    );
+    let before = tree(&machine.root);
+    let ready = machine.oah(&["doctor"]);
+    assert_eq!(ready.status.code(), Some(0));
+    assert!(ready.stderr.is_empty());
+    let stdout = String::from_utf8(ready.stdout).unwrap();
+    assert!(stdout.starts_with("oah doctor ("), "{stdout}");
+    assert!(stdout.ends_with("DOCTOR_OK\n"), "{stdout}");
+    assert!(!stdout.contains(SENTINEL), "{stdout}");
+    assert_eq!(tree(&machine.root), before);
+}
+
+#[test]
 fn doctor_json_prints_every_agent_and_fails_while_a_stage_agent_is_signed_out() {
     let machine = Machine::new(1);
     let before = tree(&machine.root);
-    let out = machine.oah(&["doctor", "--json"]);
+    let out = machine.oah(&["doctor", "--agents", "--json"]);
     assert_eq!(
         tree(&machine.root),
         before,
@@ -143,7 +181,7 @@ fn doctor_json_prints_every_agent_and_fails_while_a_stage_agent_is_signed_out() 
 #[test]
 fn doctor_exits_zero_once_every_stage_agent_is_usable() {
     let machine = Machine::new(0);
-    let out = machine.oah(&["doctor"]);
+    let out = machine.oah(&["doctor", "--agents"]);
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
@@ -165,7 +203,7 @@ fn doctor_exits_zero_once_every_stage_agent_is_usable() {
 
 #[test]
 fn a_signed_out_agent_shows_how_to_sign_in() {
-    let out = Machine::new(1).oah(&["doctor"]);
+    let out = Machine::new(1).oah(&["doctor", "--agents"]);
     let stdout = String::from_utf8(out.stdout).unwrap();
     let codex = stdout
         .lines()
@@ -182,7 +220,12 @@ fn a_signed_out_agent_shows_how_to_sign_in() {
 fn a_core_error_is_one_coded_value_on_stdout_with_json_and_one_line_on_stderr_without() {
     let machine = Machine::new(0);
     let gone = machine.root.join("gone");
-    for (args, json) in [("doctor --json", true), ("doctor", false)] {
+    for (args, json) in [
+        ("doctor --agents --json", true),
+        ("doctor --agents", false),
+        ("doctor --json", true),
+        ("doctor", false),
+    ] {
         fs::create_dir_all(&gone).unwrap();
         let script = format!(
             "cd '{}' && /bin/rmdir '{}' && exec '{}' {args}",
@@ -221,35 +264,58 @@ fn a_core_error_is_one_coded_value_on_stdout_with_json_and_one_line_on_stderr_wi
 }
 
 #[test]
-fn a_legacy_hook_call_exits_zero_with_one_line_and_runs_nothing() {
+fn invalid_hook_names_exit_with_usage_and_run_nothing() {
     let machine = Machine::new(0);
     let before = tree(&machine.root);
-    for args in [
-        &["hook", "stop"][..],
-        &[
-            "hook",
-            "pre-push",
-            "origin",
-            "https://example.invalid/r.git",
-        ],
-        &["hook", "a\nb"],
-    ] {
-        let out = machine.oah(args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert!(
-            stderr.contains("0.4") && stderr.contains("did not run"),
-            "{stderr}"
-        );
-    }
-    assert_eq!(tree(&machine.root), before);
+    let unknown = machine.oah(&["hook", "a\nb"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(unknown.stdout.is_empty());
+    let stderr = String::from_utf8(unknown.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("OAH_HOOK_UNKNOWN: 'a\\nb'"), "{stderr}");
     assert_eq!(
         machine.oah(&["hook"]).status.code(),
         Some(2),
         "the kind is required"
     );
+    assert_eq!(tree(&machine.root), before);
+}
+
+#[test]
+fn native_hooks_report_missing_git_without_writing() {
+    let machine = Machine::new(0);
+    let before = tree(&machine.root);
+
+    let pre_commit = machine.oah(&["hook", "pre-commit"]);
+    assert_eq!(pre_commit.status.code(), Some(69));
+    assert!(pre_commit.stdout.is_empty());
+    assert_eq!(
+        pre_commit.stderr,
+        b"OAH_GIT_MISSING: git was not found on PATH\n"
+    );
+
+    let pre_push = machine.oah(&[
+        "hook",
+        "pre-push",
+        "origin",
+        "https://example.invalid/r.git",
+    ]);
+    assert_eq!(pre_push.status.code(), Some(1));
+    assert!(pre_push.stdout.is_empty());
+    assert_eq!(
+        pre_push.stderr,
+        b"OAH_GIT_MISSING: git was not found on PATH; install Git or add it to PATH\n"
+    );
+
+    let stop = machine.oah(&["hook", "stop"]);
+    assert_eq!(stop.status.code(), Some(0));
+    assert!(stop.stderr.is_empty());
+    let response: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(
+        response,
+        serde_json::json!({"systemMessage": "oah: the Stop hook could not check the gates (GitMissing: OAH_GIT_MISSING: git was not found on PATH); not blocking. Run oah gates status to see why."})
+    );
+    assert_eq!(tree(&machine.root), before);
 }
 
 #[test]
@@ -258,6 +324,7 @@ fn doctor_help_identifies_the_project_commands_source() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let help = String::from_utf8(out.stdout).unwrap();
+    assert!(help.contains("--agents"), "{help}");
     assert!(help.contains("--use-project-commands"), "{help}");
     assert!(
         help.contains(".oah/config.toml") && help.contains("[agents.<id>] command"),
@@ -283,7 +350,7 @@ fn doctor_ignores_project_commands_by_default_and_opts_in_with_flag() {
     .unwrap();
     let before = tree(&machine.root);
 
-    let default_out = machine.oah(&["doctor", "--json"]);
+    let default_out = machine.oah(&["doctor", "--agents", "--json"]);
     assert_eq!(
         tree(&machine.root),
         before,

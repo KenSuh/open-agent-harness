@@ -849,7 +849,7 @@ check run 중 성공하지 않은 개수를 알려 준다. `--accept-unverified-
 
 ## 임시 작업 폴더
 
-몇몇 명령은 잠깐 쓰고 지우는 자기만의 폴더가 필요하다. 리뷰 스냅숏, 수정 작업이 쓰는 사본, 평가 작업 공간,
+일부 Python 명령은 잠깐 쓰고 지우는 자기만의 폴더가 필요하다. 리뷰 스냅숏, 수정 작업이 쓰는 사본, 평가 작업 공간,
 `git`이나 `gitleaks`를 내 설정 없이 돌릴 빈 홈 폴더 같은 것이다. 이 **임시 작업 폴더(scratch)** 는 언제나 내
 계정의 폴더 아래에만 만들고 시스템 임시 폴더(`/tmp`, `%TEMP%`)에는 두지 않는다. 시스템 임시 폴더에서는 같은
 컴퓨터의 다른 계정이 `oah`가 넣은 것을 바꿔치기하거나 읽을 수 있기 때문이다.
@@ -874,6 +874,42 @@ check run 중 성공하지 않은 개수를 알려 준다. `--accept-unverified-
 **사용자가 치르는 비용.** 중단된 실행이 남긴 폴더는 지울 때까지 남고 `oah doctor`가 목록을 보여 준다. macOS와
 Linux에서는 작업 폴더가 `/tmp`를 떠나 홈 폴더의 캐시로 옮겨 가므로 시스템의 `/tmp` 정리가 더는 지워 주지 않는다.
 Windows에서는 경로가 `%TEMP%` 아래보다 조금 길어진다.
+
+### Windows 네이티브 프로젝트 도구
+
+Windows용 OAH Desktop에 포함된 프로젝트 도구 실행기는 임시 파일을 전용 작업 폴더에 둔다.
+기본 위치는 Windows의 Local App Data 알려진 폴더 아래 `oah\scratch`다. 기존 상위 폴더들이 검사를
+통과하면 실행기는 처음 사용할 때 기본 작업 폴더를 만든다.
+
+네이티브 `oah` CLI에서 `--scratch-only`는 현재 선택된 폴더를 확인하고, `--scratch-path`는 지정한 후보를 검사한다.
+
+```powershell
+oah doctor --scratch-only --json
+oah doctor --scratch-path 'D:\OAH Scratch' --json
+```
+
+두 검사는 읽기 전용이다. `ready`의 종료 코드는 0이고, `missing`과 `unsafe`는 1이다. JSON에서 `base`는
+요청한 폴더이고 `checked_path`는 Doctor가 검사한 경로다. `unsafe`일 때 `failed_path`는 거부된 폴더를,
+`reason`은 거부 이유를 보여 준다. 거부된 폴더가 `base`의 상위 폴더라면 그 아래의 다른 폴더도
+자체 접근 제어 목록(ACL)이 계정 전용이어도 거부된다.
+
+프로젝트 폴더 밖에 이미 있는 전용 폴더를 고른다. 로컬 고정 NTFS 드라이브의 절대 경로여야 한다.
+드라이브 루트를 포함한 상위 폴더는 모두 신뢰할 수 있는 계정이 소유하고, 다른 계정이 그 아래 항목을
+바꿔치기할 수 없도록 보호되어야 한다. 전용 폴더는 내 계정 소유여야 하며 보호된 ACL이 내 계정에만
+접근을 허용해야 한다. 디렉터리 정션과 그 밖의 리파스 지점은 거부된다.
+Doctor가 `ready`를 보고하면 OAH Desktop을 시작할 PowerShell 세션에서 `OAH_SCRATCH_DIR`를 설정한다.
+
+```powershell
+$env:OAH_SCRATCH_DIR = 'D:\OAH Scratch'
+oah doctor --scratch-only --json
+```
+
+이 설정을 읽을 수 있도록 같은 환경에서 OAH Desktop을 다시 시작한다. 선택한 폴더가 검사를 통과하지 못하면
+프로젝트 도구 실행은 `OAH_SCRATCH_UNSAFE`로 멈춘다. 이 설정은 Windows용 OAH Desktop 프로젝트 도구
+실행기의 임시 작업 공간에 적용된다. 훅 CLI 검증은 Windows의 Local App Data 알려진 폴더를 직접 쓴다.
+Bridge 설치 프로그램, Wiki 에이전트 작업 폴더, 스킬 게시에는 각각 별도의 작업 위치가 있다. 번들 도구
+안의 Wiki 색인도 자체 캐시와 생성 작업에 Python 임시 작업 폴더를 쓴다. macOS와 Linux의 네이티브
+Doctor는 위 표의 캐시 경로를 검사하며 Desktop 실행기는 기존 방식으로 임시 파일을 처리한다.
 
 ## 내 프로젝트의 CI
 

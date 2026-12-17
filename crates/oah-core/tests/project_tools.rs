@@ -66,6 +66,7 @@ impl Fixture {
                 "user.email=example@example.invalid",
             ])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .env_clear()
             .envs(self.session.env().vars())
@@ -582,6 +583,8 @@ fn a_configured_wiki_folder_is_used_as_set_and_its_problems_are_told_apart() {
         )
     );
     assert_eq!(state(set("\"../outside\""), &[]).0, "invalid");
+    assert_eq!(state(set("\" \""), &[]).0, "invalid");
+    assert_eq!(state(set("\" /\""), &[]).0, "invalid");
     assert_eq!(state(set("7"), &[]).0, "invalid");
     assert_eq!(state(String::from("wiki = 1\n"), &[]).0, "invalid");
     assert_eq!(

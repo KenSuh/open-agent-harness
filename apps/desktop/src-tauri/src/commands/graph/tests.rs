@@ -12,6 +12,9 @@ use tauri::test::{
 };
 use tauri::webview::InvokeRequest;
 
+#[path = "impact_read_tests.rs"]
+mod impact_read;
+
 struct Fixture(PathBuf);
 
 #[derive(Default)]

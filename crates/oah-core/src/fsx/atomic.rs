@@ -1,6 +1,10 @@
 // 원자적 바이트 쓰기: 같은 폴더의 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣고, 되읽어 같은지 확인한다.
 use super::error::{FsxError, FsxErrorKind};
-use access::{Access, file_identity};
+#[cfg(not(unix))]
+pub(super) use access::Access;
+#[cfg(unix)]
+pub(crate) use access::Access;
+pub(crate) use access::file_identity;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -11,6 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[path = "access.rs"]
 mod access;
+mod checked;
+pub(crate) use checked::{CheckedStage, ObservedFile};
 
 /// How long a replace or read retries a transient Windows sharing failure (another process has the file open).
 const RETRY_FOR: Duration = Duration::from_secs(2);
@@ -147,13 +153,23 @@ pub(crate) enum RegularOpenError {
 
 /// Opens a regular file without following its final link and returns metadata from that file handle.
 pub(crate) fn open_regular(path: &Path) -> Result<(fs::File, fs::Metadata), RegularOpenError> {
+    let file = open_regular_file(path)?;
+    let metadata = regular_file_metadata(&file).map_err(RegularOpenError::Open)?;
+    Ok((file, metadata))
+}
+
+/// Call `regular_file_metadata` on the returned handle before reading it.
+pub(crate) fn open_regular_file(path: &Path) -> Result<fs::File, RegularOpenError> {
     fs::symlink_metadata(path)
         .and_then(|metadata| require_regular(&metadata))
         .map_err(RegularOpenError::Inspect)?;
-    let file = open_without_following(path).map_err(RegularOpenError::Open)?;
-    let metadata = file.metadata().map_err(RegularOpenError::Open)?;
-    require_regular(&metadata).map_err(RegularOpenError::Open)?;
-    Ok((file, metadata))
+    open_without_following(path).map_err(RegularOpenError::Open)
+}
+
+pub(crate) fn regular_file_metadata(file: &fs::File) -> io::Result<fs::Metadata> {
+    let metadata = file.metadata()?;
+    require_regular(&metadata)?;
+    Ok(metadata)
 }
 
 fn optional_read<T>(
@@ -231,6 +247,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<WriteReceipt, FsxError>
     verify(path, bytes, || fs::read(path))
 }
 
+/// Publishes a private state file without reading back a potentially newer concurrent write.
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsxError> {
+    let folder = parent_of(path)?;
+    let temp = create_temp(&folder, path, bytes, TempUse::Private)?;
+    install_replacement(path, &temp, || Ok(()))
+}
+
+pub(crate) fn write_private_atomic_until(
+    path: &Path,
+    bytes: &[u8],
+    deadline: Instant,
+    check_original: impl FnMut() -> io::Result<()>,
+) -> Result<(), FsxError> {
+    let folder = parent_of(path)?;
+    let temp = create_temp(&folder, path, bytes, TempUse::Private)?;
+    install_replacement_until(path, &temp, Some(deadline), check_original)
+}
+
 pub(crate) fn check_preservable_access(file: &fs::File) -> io::Result<()> {
     Access::read(file).map(|_| ())
 }
@@ -282,11 +316,23 @@ pub(crate) fn write_atomic_preserving_access(
 fn install_replacement(
     path: &Path,
     temp: &Path,
+    check_original: impl FnMut() -> io::Result<()>,
+) -> Result<(), FsxError> {
+    install_replacement_until(path, temp, None, check_original)
+}
+
+fn install_replacement_until(
+    path: &Path,
+    temp: &Path,
+    deadline: Option<Instant>,
     mut check_original: impl FnMut() -> io::Result<()>,
 ) -> Result<(), FsxError> {
     let folder = parent_of(path)?;
-    if let Err(error) = retry_sharing(|| {
+    if let Err(error) = retry_sharing_until(deadline, || {
         check_original()?;
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         fs::rename(temp, path)
     }) {
         let _ = fs::remove_file(temp);
@@ -425,6 +471,7 @@ fn write_temp(folder: &Path, path: &Path, bytes: &[u8]) -> Result<PathBuf, FsxEr
 #[derive(Clone, Copy)]
 enum TempUse<'a> {
     Data,
+    Private,
     Protected(&'a Access),
     Executable,
 }
@@ -433,7 +480,9 @@ impl TempUse<'_> {
     fn suffix(self) -> &'static str {
         match self {
             TempUse::Executable if cfg!(windows) => ".tmp.exe",
-            TempUse::Data | TempUse::Protected(_) | TempUse::Executable => ".tmp",
+            TempUse::Data | TempUse::Private | TempUse::Protected(_) | TempUse::Executable => {
+                ".tmp"
+            }
         }
     }
 }
@@ -443,7 +492,7 @@ fn set_temp_mode(file: &fs::File, usage: TempUse<'_>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     match usage {
         TempUse::Executable => file.set_permissions(fs::Permissions::from_mode(0o755)),
-        TempUse::Data | TempUse::Protected(_) => Ok(()),
+        TempUse::Data | TempUse::Private | TempUse::Protected(_) => Ok(()),
     }
 }
 
@@ -458,6 +507,16 @@ fn create_temp(
     bytes: &[u8],
     usage: TempUse<'_>,
 ) -> Result<PathBuf, FsxError> {
+    create_temp_file(folder, path, bytes, usage, false).map(|(path, _)| path)
+}
+
+fn create_temp_file(
+    folder: &Path,
+    path: &Path,
+    bytes: &[u8],
+    usage: TempUse<'_>,
+    keep_open: bool,
+) -> Result<(PathBuf, fs::File), FsxError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let name = path
         .file_name()
@@ -483,14 +542,18 @@ fn create_temp(
         ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        if let TempUse::Protected(_) = usage {
+        // A checked stage holds its handle across the rename. Windows must share delete
+        // access for that rename and read access for the identity check on the new name.
+        if matches!(usage, TempUse::Private | TempUse::Protected(_))
+            && !(cfg!(windows) && keep_open)
+        {
             Access::configure(&mut options);
         }
         match options.open(&temp) {
             Ok(mut file) => {
                 let prepared = match usage {
                     TempUse::Protected(access) => access.prepare(&file),
-                    TempUse::Data | TempUse::Executable => Ok(()),
+                    TempUse::Data | TempUse::Private | TempUse::Executable => Ok(()),
                 };
                 let written = prepared
                     .map_err(|error| ("cannot match the temporary file access protection", error))
@@ -506,11 +569,15 @@ fn create_temp(
                         file.sync_all()
                             .map_err(|error| ("cannot write the temporary file", error))
                     });
-                drop(file);
                 return match written {
-                    Ok(()) => Ok(temp),
+                    Ok(()) => Ok((temp, file)),
                     Err((what, error)) => {
-                        let _ = fs::remove_file(&temp);
+                        if keep_open {
+                            let _ = checked::remove_named(&temp, &file);
+                        } else {
+                            drop(file);
+                            let _ = fs::remove_file(&temp);
+                        }
                         Err(FsxError::io(FsxErrorKind::Io, path, what, error))
                     }
                 };
@@ -570,15 +637,24 @@ fn sync_folder(_folder: &Path) -> io::Result<()> {
 
 /// Retries an operation for a short while when Windows reports a sharing violation (another process has the
 /// file open), which clears by itself. Elsewhere it runs once.
-fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let deadline = Instant::now() + RETRY_FOR;
+fn retry_sharing<T>(operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_sharing_until(None, operation)
+}
+
+fn retry_sharing_until<T>(
+    deadline: Option<Instant>,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let retry_until = Instant::now() + RETRY_FOR;
+    let stop = deadline.map_or(retry_until, |deadline| deadline.min(retry_until));
     loop {
         match operation() {
             Err(error) if cfg!(windows) && is_transient_sharing(&error) => {
-                if Instant::now() >= deadline {
+                let remaining = stop.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     return Err(error);
                 }
-                std::thread::sleep(RETRY_SLEEP);
+                std::thread::sleep(RETRY_SLEEP.min(remaining));
             }
             other => return other,
         }

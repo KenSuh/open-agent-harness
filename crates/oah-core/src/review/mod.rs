@@ -19,7 +19,7 @@
 //! Errors keep v0.4.0's codes and texts: [`ReviewError`]'s `Display` is the exact v0.4.0 exception text, and
 //! [`Coded::message`] the part after the code.
 
-mod json;
+pub(crate) mod json;
 mod license_texts;
 mod pattern;
 mod pystr;

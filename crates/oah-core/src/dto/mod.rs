@@ -227,8 +227,21 @@ mod tests {
     }
 }
 mod optional_tools;
+pub(crate) use optional_tools::{
+    JevApprovalScope, JevBound, JevConsent, JevDestination, JevDestinationKind, JevDeviceKey,
+    JevKeySource, JevKeyState, JevScope, JevScopeState,
+};
 pub use optional_tools::{
     JevDeviceReply, JevInput, JevReply, JevResult, WikiIndexInput, WikiIndexReply, WikiIndexResult,
 };
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use optional_tools::{
+    WikiIndexHit, WikiIndexMode, WikiIndexModel, WikiIndexSource, WikiIndexState,
+};
 mod desktop_activity;
-pub use desktop_activity::{ActivityInput, ActivityReply, ActivityReport};
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use desktop_activity::{ActivityBinding, ActivityEdge, ActivityImpactState};
+pub use desktop_activity::{
+    ActivityGate, ActivityGateState, ActivityInput, ActivityReply, ActivityReport, ActivitySession,
+    ActivitySessionState, SnapshotState,
+};

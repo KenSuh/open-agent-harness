@@ -70,6 +70,22 @@ pub trait Coded {
     fn message(&self) -> String;
 }
 
+pub(crate) fn python_utf8_error(data: &[u8], error: std::str::Utf8Error) -> String {
+    let start = error.valid_up_to();
+    let byte = data[start];
+    let (length, reason) = match error.error_len() {
+        None => (data.len() - start, "unexpected end of data"),
+        Some(1) if !(0xc2..=0xf4).contains(&byte) => (1, "invalid start byte"),
+        Some(length) => (length, "invalid continuation byte"),
+    };
+    let location = if length == 1 {
+        format!("byte 0x{byte:02x} in position {start}")
+    } else {
+        format!("bytes in position {start}-{}", start + length - 1)
+    };
+    format!("'utf-8' codec can't decode {location}: {reason}")
+}
+
 /// Every failure a core operation can return.
 #[derive(Debug)]
 pub enum Error {
@@ -136,7 +152,7 @@ pub fn hint_for(code: &str) -> Option<&'static str> {
             "Files changed after the plan was made. Review the new plan, then apply it again."
         }
         codes::CLI_COPY_FAILED => {
-            "OAH keeps working. Agent hooks use the previous copy until a later start copies it again."
+            "Check the hook CLI status in Desktop. Select Retry CLI setup to try again."
         }
         codes::PROJECT_NOT_FOLDER => "Choose a folder, not a file.",
         codes::AGENT_PROBE_FAILED => {
@@ -431,6 +447,11 @@ impl Coded for ProjectSkillError {
             Self::Publish(error) => match error.as_ref() {
                 Publish::Unsupported => "This filesystem cannot publish project skills safely.",
                 Publish::UnsafePath => "The skill destination contains an unsafe path component.",
+                Publish::UntrustedDirectory(_)
+                | Publish::AtDestination { .. }
+                | Publish::BundledRecovery { .. } => {
+                    return error.to_string();
+                }
                 Publish::InvalidPayload => {
                     "The reviewed files could not be used for this destination."
                 }
@@ -495,7 +516,7 @@ impl UserSkillError {
                 "Check that your home folder is accessible, then try again."
             }
             "OAH_SKILL_PATH_UNSAFE" => {
-                "Keep the agent's skills folder in your home folder a plain folder, not a link."
+                "Check the owner and permissions of the named directory and use plain directories for your skill paths."
             }
             "OAH_SKILL_FS_UNSUPPORTED" => {
                 "Keep your home folder on APFS or a fixed local NTFS drive."
@@ -532,6 +553,31 @@ impl Coded for UserSkillError {
                 Publish::Unsupported => "This filesystem cannot publish user skills safely.",
                 Publish::UnsafePath => {
                     "The user skills folder contains a link or another unsafe path component."
+                }
+                Publish::UntrustedDirectory(error) => {
+                    return format!(
+                        "The user skill path failed its ownership or access check at {}: {}.",
+                        error.path().display(),
+                        error.detail()
+                    );
+                }
+                Publish::AtDestination { path, cause } => {
+                    return match cause.as_ref() {
+                        Publish::Occupied => format!(
+                            "A skill already occupies {}. OAH did not change it.",
+                            path.display()
+                        ),
+                        Publish::Changed => format!(
+                            "The destination changed during installation at {}. Check it before retrying.",
+                            path.display()
+                        ),
+                        other => format!("OAH could not prepare {} ({other}).", path.display()),
+                    };
+                }
+                Publish::BundledRecovery { .. } => {
+                    return format!(
+                        "The starter install stopped. {error}. Retry only a vacant destination with --target claude or --target codex."
+                    );
                 }
                 Publish::InvalidPayload => {
                     "The reviewed files could not be used for this destination."

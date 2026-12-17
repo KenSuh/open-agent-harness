@@ -18,7 +18,9 @@ NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 def register(commands: argparse._SubParsersAction) -> None:
     hook = commands.add_parser("hook", help="run one hook (called by the installed Claude Code and git hooks)")
     hook.add_argument("name", help="the hook to run, for example stop or pre-push")
-    hook.add_argument("hook_args", nargs=argparse.REMAINDER, help="arguments the caller passes through")
+    tail = hook.add_argument("hook_args", nargs=argparse.REMAINDER, help="arguments the caller passes through")
+    # Python 3.11 marks REMAINDER required even though it accepts an empty tail.
+    tail.required = False
 
 
 def known_hooks() -> tuple[str, ...]:

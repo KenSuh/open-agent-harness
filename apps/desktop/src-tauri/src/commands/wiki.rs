@@ -73,16 +73,13 @@ pub async fn project_wiki_note(
 }
 
 #[tauri::command]
-pub async fn project_wiki_import(
+pub async fn project_wiki_import<R: tauri::Runtime>(
     req: WorkflowProjectReq<WikiImportReq>,
-    app: AppHandle,
+    app: AppHandle<R>,
     shell: State<'_, Shell>,
 ) -> Result<WikiImportDto, ErrorDto> {
     let applying = matches!(&req.input, WikiImportReq::Apply { approved: true, .. });
-    let result = read(shell, move |ctx| {
-        app::project_wiki_import_with_runner(ctx, req, crate::bundled::project_tools_source())
-    })
-    .await;
+    let result = read(shell, move |ctx| app::project_wiki_import(ctx, req)).await;
     if applying
         && match &result {
             Ok(dto) => matches!(dto.reply, WikiImportReply::Apply { changed: true, .. }),
@@ -95,10 +92,10 @@ pub async fn project_wiki_import(
 }
 
 #[tauri::command]
-pub fn start_project_wiki_import(
+pub fn start_project_wiki_import<R: tauri::Runtime>(
     req: WorkflowProjectReq<WikiImportRunReq>,
     on_event: Channel<TaskEvent<WikiImportRunDto>>,
-    app: AppHandle,
+    app: AppHandle<R>,
     shell: State<'_, Shell>,
 ) -> Result<TaskId, ErrorDto> {
     let key = shell.call(|ctx| app::wiki_import_key(ctx, &req))?;
@@ -118,7 +115,7 @@ pub fn start_project_wiki_import(
             let session = Arc::clone(&shell.session);
             tauri::async_runtime::spawn_blocking(move || {
                 let state = app::run_task(&session, handle, |ctx| {
-                    app::run_project_wiki_import(ctx, req, crate::bundled::project_tools_source())
+                    app::run_project_wiki_import_native(ctx, req)
                 });
                 if matches!(state, TaskState::Done | TaskState::Failed) {
                     emit_scan_changed(&app);
@@ -184,9 +181,13 @@ mod tests {
     use oah_core::dto::{WikiSettingsState, WikiTargetState};
     use oah_core::error::codes;
     use oah_core::paths::Env;
+    use serde_json::{Value, json};
     use std::sync::mpsc;
     use std::time::Duration;
     use tauri::Manager;
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
+    use tauri::webview::InvokeRequest;
 
     /// The real handlers, called with Tauri's own managed state, work on the session's open project: the overview
     /// and the plan read it, the apply task writes it and reports through its listener, and another project's id
@@ -214,10 +215,26 @@ mod tests {
         env.set("HOME", &home);
         env.set("USERPROFILE", &home);
         env.set("GIT_CEILING_DIRECTORIES", &base);
-        let app = tauri::test::mock_app();
-        app.manage(Shell {
-            session: Arc::new(oah_core::app::Session::new(env)),
-        });
+        let (sent_import, import_events) = mpsc::channel();
+        let app = mock_builder()
+            .manage(Shell {
+                session: Arc::new(oah_core::app::Session::new(env)),
+            })
+            .channel_interceptor(move |_, callback, _, body| {
+                if callback.0 != 2 {
+                    return false;
+                }
+                sent_import
+                    .send(body.clone().deserialize::<Value>().unwrap())
+                    .unwrap();
+                true
+            })
+            .invoke_handler(crate::commands::graph::guard(tauri::generate_handler![
+                project_wiki_import,
+                start_project_wiki_import
+            ]))
+            .build(mock_context(noop_assets()))
+            .unwrap();
         let shell = || app.state::<Shell>();
         let id = shell()
             .call(|ctx| app::project_open(ctx, &project))
@@ -317,6 +334,51 @@ mod tests {
         );
         let late = wait(project_wiki_search(req("another", search), shell())).unwrap_err();
         assert_eq!(late.code, codes::PROJECT_CHANGED);
+
+        let window = tauri::WebviewWindowBuilder::new(&app, crate::MAIN_WINDOW, Default::default())
+            .build()
+            .unwrap();
+        let invoke = |command: &str, args: Value| {
+            get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: command.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: window.url().unwrap(),
+                    body: InvokeBody::Json(args),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|reply| reply.deserialize::<Value>().unwrap())
+        };
+        let options = invoke(
+            "project_wiki_import",
+            json!({"req": {"project_id": id, "input": {"action": "options"}}}),
+        )
+        .unwrap();
+        assert_eq!(options["project_id"], id);
+        assert_eq!(options["action"], "options");
+        assert_eq!(options["agents"], json!([]));
+        assert_eq!(options["jev"], "off");
+
+        let start = |project_id: &str| {
+            invoke(
+                "start_project_wiki_import",
+                json!({"req": {"project_id": project_id, "input": {
+                    "paths": ["draft.md"], "agent": "codex", "jev": "off", "approved": false
+                }}, "onEvent": "__CHANNEL__:2"}),
+            )
+        };
+        assert_eq!(
+            start("another").unwrap_err()["code"],
+            codes::PROJECT_CHANGED
+        );
+        assert!(start(&id).unwrap().is_string());
+        let refused = import_events.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(refused["event"], "failed");
+        assert_eq!(refused["data"]["code"], "OAH_WIKI_IMPORT_INVALID");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

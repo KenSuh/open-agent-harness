@@ -29,7 +29,7 @@ impl ReviewBinding {
     }
 }
 
-fn valid_names<'a>(paths: impl Iterator<Item = &'a String>) -> bool {
+pub(super) fn valid_names<'a>(paths: impl Iterator<Item = &'a String>) -> bool {
     let paths: Vec<_> = paths.cloned().collect();
     paths.len() <= FILE_COUNT_LIMIT
         && paths.iter().any(|p| p == "SKILL.md")
@@ -58,7 +58,9 @@ fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-fn layout<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+pub(super) fn layout<'a>(
+    paths: impl Iterator<Item = &'a String>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
     let mut folders = BTreeMap::<_, BTreeSet<_>>::new();
     for path in paths {
         let mut entry = path.as_str();
@@ -83,7 +85,7 @@ fn descend(root: &Dir, path: &str) -> Result<Dir> {
     Ok(dir)
 }
 
-fn relative(parent: &str, name: &str) -> String {
+pub(super) fn relative(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_owned()
     } else {
@@ -183,8 +185,12 @@ impl Acquisition {
         self.visit(root, Visit::Verify)
     }
 
+    pub(super) fn verify_remaining(&self, root: &Dir) -> Result<()> {
+        self.visit(root, Visit::VerifyRemaining)
+    }
+
     pub(super) fn prune(&self, root: &Dir) -> Result<()> {
-        self.visit(root, Visit::VerifyRemaining)?;
+        self.verify_remaining(root)?;
         self.visit(root, Visit::RemoveRemaining)
     }
 

@@ -53,6 +53,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Install the stable toolchain
         shell: bash
         run: |
@@ -116,11 +117,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
-      - name: Sidecar staging tests against the built CLI
+      - name: Native packaging tests against the built CLI
         shell: bash
         run: |
           cargo build -p oah-cli --locked
-          OAH_STAGE_TEST_CLI="$PWD/target/debug/oah" node --test apps/desktop/scripts/stage-cli.test.mjs
+          OAH_STAGE_TEST_CLI="$PWD/target/debug/oah" node --test apps/desktop/scripts/{stage-cli,native-package}.test.mjs
 
   desktop:
     name: desktop (${{ matrix.os }}, manual)
@@ -146,31 +147,19 @@ jobs:
           rustup default stable
           rustc --version
           cargo --version
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-      # stage-cli.mjs freezes the project-tools runner with exactly this Python and the PyInstaller version the
-      # hash-locked file pins; it installs nothing itself and refuses any other builder.
-      - name: Install the pinned project-tools builder
-        run: python -m pip install --disable-pip-version-check --require-hashes -r apps/desktop/scripts/project-tools-requirements.txt
       - name: Build the UI
         working-directory: apps/desktop/ui
         run: |
           npm ci
           npm run build
-      - name: Stage the bundled CLI and the project-tools runner
-        env:
-          OAH_PROJECT_TOOLS_PYTHON: python
+      - name: Stage the native CLI
         run: node apps/desktop/scripts/stage-cli.mjs
-      # The frozen runner must name the same map generator as the Python source and accept its maps.
-      - name: Check the staged project-tools runner against the Python source
+      - name: Test native staging, package layout and startup
         shell: bash
         run: |
-          runner="apps/desktop/src-tauri/binaries/oah-project-tools-macos"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            runner="apps/desktop/src-tauri/binaries/oah-project-tools-$(rustc -vV | sed -n 's/^host: //p').exe"
-          fi
-          OAH_PROJECT_TOOLS_BIN="$runner" python -m unittest -v tests.test_project_tools_runner.BinaryTest
+          cli="target/release/oah"
+          if [ "$RUNNER_OS" = "Windows" ]; then cli="$cli.exe"; fi
+          OAH_STAGE_TEST_CLI="$cli" node --test apps/desktop/scripts/{stage-cli,native-package,smoke-start}.test.mjs
       - name: Build the desktop app
         run: cargo build -p oah-desktop --release --locked --features tauri/custom-protocol
       - name: Lint the Windows desktop shell
@@ -179,8 +168,7 @@ jobs:
         run: |
           rustup component add --toolchain stable clippy
           cargo clippy -p oah-desktop --release --locked --features tauri/custom-protocol --all-targets -- -D warnings
-      - name: Test the Windows desktop shell
-        if: matrix.os == 'windows-latest'
+      - name: Test the native Desktop IPC and shell
         shell: bash
         run: cargo test -p oah-desktop --lib --release --locked --features tauri/custom-protocol
       - name: Start, check the CLI copy, stop, start again
@@ -190,13 +178,6 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then app="$app.exe"; fi
           node apps/desktop/scripts/smoke-start.mjs --app "$app"
 
-  # Opt-in packaging for a pinned candidate: Run workflow, tick "installers" and give the full commit SHA the chosen
-  # branch is at. Each runner builds only its own native architecture with the locked Tauri CLI, which also stages
-  # the bundled CLI and the project-tools runner (beforeBuildCommand). No signing credentials are used: the macOS
-  # app gets an ad-hoc signature only (not Developer ID, not notarized) and the Windows setup is not signed. The
-  # artifacts are disposable rehearsal or release-candidate files; publishing a release stays a separate, manual
-  # step. On macOS the runner is placed by tauri.macos.conf.json and keeps its own ad-hoc signature without the
-  # hardened runtime (stage-cli.mjs says why); the app and the CLI are signed as before.
   installer:
     name: installer (${{ matrix.platform }}, manual)
     if: github.event_name == 'workflow_dispatch' && inputs.installers
@@ -271,13 +252,6 @@ jobs:
       - name: Install the locked Tauri CLI
         working-directory: apps/desktop
         run: npm ci
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-      # stage-cli.mjs freezes the project-tools runner with exactly this Python and the PyInstaller version the
-      # hash-locked file pins; it installs nothing itself and refuses any other builder.
-      - name: Install the pinned project-tools builder
-        run: python -m pip install --disable-pip-version-check --require-hashes -r apps/desktop/scripts/project-tools-requirements.txt
       - name: Build the installer
         shell: bash
         working-directory: apps/desktop
@@ -285,7 +259,6 @@ jobs:
           TARGET: ${{ matrix.target }}
           BUNDLE: ${{ matrix.bundle }}
           CONFIG: ${{ matrix.config }}
-          OAH_PROJECT_TOOLS_PYTHON: python
         run: |
           set -- build --ci --verbose --bundles "$BUNDLE" --target "$TARGET"
           if [ -n "$CONFIG" ]; then set -- "$@" --config "$CONFIG"; fi
@@ -354,7 +327,6 @@ jobs:
             }
             check_pe_x64 "target/$TARGET/release/oah-desktop.exe"
             check_pe_x64 "apps/desktop/src-tauri/binaries/oah-$TARGET.exe"
-            check_pe_x64 "apps/desktop/src-tauri/binaries/oah-project-tools-$TARGET.exe"
           fi
           out="$workspace/installer-out"
           mkdir "$out"
@@ -366,7 +338,7 @@ jobs:
           fi
           printf '%s  %s\n' "$hash" "$name" > "$out/$name.sha256"
           cat "$out/$name.sha256"
-      - name: Start the app inside the DMG, check the CLI copy and the project-tools runner, stop, start again
+      - name: Verify and start the native app inside the DMG
         if: matrix.bundle == 'dmg'
         shell: bash
         run: |
@@ -378,10 +350,8 @@ jobs:
           trap 'hdiutil detach "$mnt"' EXIT
           for file in "$mnt"/OAH.app/Contents/MacOS/*; do [ "$(lipo -archs "$file")" = arm64 ]; done
           codesign --verify --deep --strict --verbose=2 "$mnt/OAH.app"
-          # The packaged runner itself: it starts, prints the version and builds the same map as the Python source.
-          OAH_PROJECT_TOOLS_BIN="$mnt/OAH.app/Contents/MacOS/oah-project-tools" python -m unittest -v tests.test_project_tools_runner.BinaryTest
-          node apps/desktop/scripts/smoke-start.mjs --app "$mnt/OAH.app/Contents/MacOS/oah-desktop"
-      - name: Install the Windows app, verify it starts and check the project-tools runner
+          node apps/desktop/scripts/smoke-start.mjs --native-release --app "$mnt/OAH.app"
+      - name: Install, verify and start the native Windows app
         if: matrix.bundle == 'nsis'
         shell: pwsh
         run: |
@@ -395,11 +365,7 @@ jobs:
           if ($setup.ExitCode -ne 0) {
             throw "NSIS installation failed with exit code $($setup.ExitCode)"
           }
-          node apps/desktop/scripts/smoke-start.mjs --app (Join-Path $destination 'oah-desktop.exe')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The installed runner itself: it starts, prints the version and builds the same map as the Python source.
-          $env:OAH_PROJECT_TOOLS_BIN = Join-Path $destination 'oah-project-tools.exe'
-          python -m unittest -v tests.test_project_tools_runner.BinaryTest
+          node apps/desktop/scripts/smoke-start.mjs --native-release --app (Join-Path $destination 'oah-desktop.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -450,6 +416,7 @@ jobs:
             echo "commit: $GITHUB_SHA"
             echo "source: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)"
+            echo "windows-payload: native-only installation verified"
             echo "signing: macOS ad-hoc only (no Developer ID, not notarized); Windows unsigned"
           } > SOURCE.txt
           cat SHA256SUMS SOURCE.txt | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,131 @@
+{
+  ".oah/designs/acme/booking/acceptances/a2.json": {
+    "at": "2026-01-02T03:04:05+00:00",
+    "design": "booking",
+    "digest": "sha256:210ba0483a289e9d813f3f0f5764cccc6971b9bfdce7c731e923b54ed006d82d",
+    "event": "A-2",
+    "kind": "oah-design-acceptance",
+    "manifest": "sha256:de8e34225e8c0a773b631a503d58359505507211add1787af1c0790d83e12231",
+    "previous": null,
+    "project": "acme",
+    "reason": "Owner approved",
+    "revision": 1,
+    "sequence": 2,
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/booking/acceptances/a7.json": {
+    "at": "2026-01-02T03:04:05+00:00",
+    "design": "booking",
+    "digest": "sha256:1457b5aa395601df1abcdd3bdbb81dd570560c87892ccea494730fe15c392311",
+    "event": "A-7",
+    "kind": "oah-design-acceptance",
+    "manifest": "sha256:9fe271f0c39425c60d8ef075d37c8c0e27b3de31157dc77b436235c70e6b232a",
+    "previous": {
+      "record": "sha256:1b84b4309ca838675d37d47a101aca2ba49b5b712589f9426c8d4e7ed1341516",
+      "sequence": 2
+    },
+    "project": "acme",
+    "reason": "Owner approved",
+    "revision": 3,
+    "sequence": 7,
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/booking/design.json": {
+    "accepted": {
+      "digest": "sha256:1457b5aa395601df1abcdd3bdbb81dd570560c87892ccea494730fe15c392311",
+      "record": "sha256:91a1f74a1808a96b652f77278043f2c0f77d3fecdc9df78fc6e10a220182cea8",
+      "revision": 3,
+      "sequence": 7
+    },
+    "created_at": "2026-01-02T03:04:05+00:00",
+    "current": {
+      "digest": "sha256:b01d1677725f15f916cdf4240ef4e6dc1b62fd6d00b7de7a2fdc4e3f1823b03b",
+      "manifest": "sha256:01b3f3f1644028fe46944058754797b036001323ece33f9adb5040a6b322129a",
+      "revision": 10
+    },
+    "id": "booking",
+    "kind": "oah-design",
+    "project": "acme",
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/booking/revisions/r1/revision.json": {
+    "at": "2026-01-02T03:04:05+00:00",
+    "design": "booking",
+    "digest": "sha256:210ba0483a289e9d813f3f0f5764cccc6971b9bfdce7c731e923b54ed006d82d",
+    "event": "R_1",
+    "kind": "oah-design-revision",
+    "origin": "new",
+    "parent": null,
+    "parts": {
+      "design": "sha256:4a8f51858ad3b4a9ef5b672d446f0c380b5f01ff54d625112ed85c491230ee4f",
+      "request": "sha256:048436a4ae6128513025342498fef51092e32c1a3c264ab0744350528bc07715"
+    },
+    "project": "acme",
+    "reason": " Initial ",
+    "revision": 1,
+    "title": "예약 🚀 \"Book\" \\ 1",
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/booking/revisions/r10/revision.json": {
+    "at": "2026-01-02T03:04:05+00:00",
+    "design": "booking",
+    "digest": "sha256:b01d1677725f15f916cdf4240ef4e6dc1b62fd6d00b7de7a2fdc4e3f1823b03b",
+    "event": "R_10",
+    "kind": "oah-design-revision",
+    "origin": "wiki-edit",
+    "parent": {
+      "manifest": "sha256:9fe271f0c39425c60d8ef075d37c8c0e27b3de31157dc77b436235c70e6b232a",
+      "revision": 3
+    },
+    "parts": {
+      "design": "sha256:ce3ff5d377d0154dc7240cd9308f6f2a2b9f59d49594c37eab4f55c99dd64784",
+      "request": "sha256:048436a4ae6128513025342498fef51092e32c1a3c264ab0744350528bc07715"
+    },
+    "project": "acme",
+    "reason": "두 번째",
+    "revision": 10,
+    "title": "예약 🚀 \"Book\" \\ 10",
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/booking/revisions/r3/revision.json": {
+    "at": "2026-01-02T03:04:05+00:00",
+    "design": "booking",
+    "digest": "sha256:1457b5aa395601df1abcdd3bdbb81dd570560c87892ccea494730fe15c392311",
+    "event": "R_3",
+    "kind": "oah-design-revision",
+    "origin": "wiki-edit",
+    "parent": {
+      "manifest": "sha256:de8e34225e8c0a773b631a503d58359505507211add1787af1c0790d83e12231",
+      "revision": 1
+    },
+    "parts": {
+      "design": "sha256:838a9e6a61707bd82d3931c2447e35a98e6efcc5ce6b08e0e3541467af3533f8",
+      "request": "sha256:048436a4ae6128513025342498fef51092e32c1a3c264ab0744350528bc07715"
+    },
+    "project": "acme",
+    "reason": "두 번째",
+    "revision": 3,
+    "title": "예약 🚀 \"Book\" \\ 3",
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  },
+  ".oah/designs/acme/project.json": {
+    "authority": "refs/heads/정본",
+    "created_at": "2026-01-02T03:04:05+00:00",
+    "event": "p.1",
+    "former_titles": [
+      "School"
+    ],
+    "id": "acme",
+    "kind": "oah-design-project",
+    "title": "새 학원",
+    "title_revision": 2,
+    "uid": "0123456789abcdef0123456789abcdef",
+    "version": 1
+  }
+}

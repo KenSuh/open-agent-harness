@@ -1,0 +1,13 @@
+[package]
+name = "verify-updater"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+base64 = "=0.23.1"
+minisign-verify = "=0.3.0"
+semver = "=1.0.28"
+serde_json = "=1.0.154"

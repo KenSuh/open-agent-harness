@@ -1,10 +1,11 @@
-// Windows 비공개 확인 폴더: 셸이 정한 로컬 앱 데이터 Temp 의 핸들에서 최종 경로·고정 볼륨·소유자·접근 목록을 확인해 유지하고, 신원이 확인된 항목만 핸들로 정리한다.
+// Windows 비공개 확인 폴더: 셸이 정한 로컬 앱 데이터 폴더의 핸들에서 최종 경로·고정 볼륨·소유자·접근 목록을 확인해 유지하고, 신원이 확인된 항목만 핸들로 정리한다.
 //! The Windows side of [`super::validate_private_copy`].
 
 mod acl;
 mod descriptor;
 mod ffi;
 mod handle;
+pub(in crate::fsx) mod scratch;
 
 use super::rules::{CleanupCheck, Who, may_cleanup, private_folder_rule, trusted_location_rule};
 use super::{NAME_ATTEMPTS, io_error, refuse, unique_name};
@@ -27,14 +28,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
 };
 
-/// Verified Windows location: retains the opened `Temp` handle (and `LocalAppData` handle when selected via the
-/// shell), the handle-resolved canonical final path on a fixed local drive, its volume serial, and the current user.
+pub(crate) fn current_user_sid() -> io::Result<String> {
+    String::from_utf16(&User::current()?.sid_units()?).map_err(io::Error::other)
+}
+
+/// Verified Windows location: retains the opened folder, its handle-resolved final path on a fixed local
+/// drive, its volume serial, and the current user.
 pub(super) struct Location {
     path: PathBuf,
     _handle: File,
-    _parent: Option<File>,
+    _ancestors: Vec<File>,
     volume: u64,
     user: User,
+}
+
+pub(crate) fn verify_user_skill_directory(file: &File, path: &Path) -> Result<(), FsxError> {
+    let user = User::current().map_err(|error| io_error(path, "cannot read this user", error))?;
+    let security = acl::read_security(file, path, &user)?;
+    super::rules::trusted_user_skill_directory_rule(&security).map_err(|why| refuse(path, why))
 }
 
 impl Location {
@@ -43,30 +54,23 @@ impl Location {
     }
 }
 
-/// `Temp` in the user's local application data folder, as the shell's known-folder list names it. Both folders are
-/// opened as named with `FILE_FLAG_OPEN_REPARSE_POINT`, checked for owner and DACL, resolved via
-/// `GetFinalPathNameByHandleW`, and confirmed to lie on a fixed local drive. The verified handles are kept open.
+/// The shell's per-user Local App Data folder. The private directory is created directly in this verified
+/// location, independently of the permissions on its `Temp` child.
 pub(super) fn location() -> Result<Location, FsxError> {
     let local = ffi::local_app_data()?;
     require_fixed_drive(&local)?;
     let user = User::current().map_err(|error| io_error(&local, "cannot read this user", error))?;
-    let temp = local.join("Temp");
-    let (local_handle, _) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE)?;
+    let (local_handle, local_id) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE)?;
     let local_security = acl::read_security(&local_handle, &local, &user)?;
     trusted_location_rule(&local_security).map_err(|why| refuse(&local, why))?;
     let local_final = final_path_by_handle(&local_handle, &local)?;
     require_fixed_drive(&local_final)?;
 
-    let (temp_handle, temp_id) = open_folder(&temp, READ_CONTROL, FILE_SHARE_DELETE)?;
-    let temp_security = acl::read_security(&temp_handle, &temp, &user)?;
-    trusted_location_rule(&temp_security).map_err(|why| refuse(&temp, why))?;
-    let temp_final = final_path_by_handle(&temp_handle, &temp)?;
-    require_fixed_drive(&temp_final)?;
     Ok(Location {
-        path: temp_final,
-        _handle: temp_handle,
-        _parent: Some(local_handle),
-        volume: temp_id.volume,
+        path: local_final,
+        _handle: local_handle,
+        _ancestors: Vec::new(),
+        volume: local_id.volume,
         user,
     })
 }
@@ -88,10 +92,81 @@ pub(super) fn open_base_for_test(base: &Path) -> Result<Location, FsxError> {
     Ok(Location {
         path: final_path,
         _handle: handle,
-        _parent: None,
+        _ancestors: Vec::new(),
         volume: id.volume,
         user,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn create_test_private_directory(path: &Path) -> io::Result<()> {
+    Descriptor::for_directory(&User::current()?)?.create_directory(path)
+}
+
+#[cfg(test)]
+pub(crate) fn create_test_private_file(path: &Path) -> io::Result<File> {
+    Descriptor::for_file(&User::current()?)?.create_file(path)
+}
+
+pub(crate) fn create_private_directory_at(parent: &File, name: &OsStr) -> io::Result<File> {
+    Descriptor::for_directory(&User::current()?)?.create_directory_at(parent, name)
+}
+
+pub(crate) fn create_private_stage(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC,
+    };
+    Descriptor::for_file(&User::current()?)?.create_file_with_access(
+        path,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | WRITE_DAC,
+    )
+}
+
+pub(crate) fn verify_private_state_folder(file: &File, path: &Path) -> Result<(), FsxError> {
+    let user = User::current().map_err(|error| io_error(path, "cannot read this user", error))?;
+    let security = acl::read_security(file, path, &user)?;
+    if security.owner != Who::User || !security.protected {
+        return Err(refuse(
+            path,
+            "the state folder lacks a protected user-owned access list",
+        ));
+    }
+    super::rules::allows_only(&security, &[Who::User, Who::OwnerRights], false)
+        .map_err(|why| refuse(path, why))
+}
+
+pub(crate) fn open_or_create_private_lock_at(parent: &File, name: &OsStr) -> io::Result<File> {
+    Descriptor::for_file(&User::current()?)?.open_or_create_lock_at(parent, name)
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_relative_lock_has_an_explicit_owner_and_protected_dacl() {
+    let scratch = tempfile::tempdir().unwrap();
+    let index = scratch.path().join("index");
+    create_test_private_directory(&index).unwrap();
+    let (parent, _) = open_folder(&index, FILE_LIST_DIRECTORY | READ_CONTROL, 0).unwrap();
+
+    let lock = open_or_create_private_lock_at(&parent, OsStr::new("build.lock")).unwrap();
+
+    let user = User::current().unwrap();
+    let security = acl::read_security(&lock, &index.join("build.lock"), &user).unwrap();
+    private_folder_rule(&security).unwrap();
+    assert_eq!(security.entries.len(), 1);
+    assert!(!security.entries[0].inherit_only);
+}
+
+#[cfg(test)]
+#[test]
+fn the_shell_location_is_local_app_data_itself() {
+    let local = ffi::local_app_data().unwrap();
+    let (handle, id) = open_folder(&local, READ_CONTROL, FILE_SHARE_DELETE).unwrap();
+    let selected = location().unwrap();
+    assert_eq!(
+        selected.path(),
+        final_path_by_handle(&handle, &local).unwrap()
+    );
+    assert_eq!(selected.volume, id.volume);
 }
 
 struct VerifiedCopy {
@@ -116,10 +191,14 @@ impl Private {
     /// left untouched; an entry whose owner and directory identity are proven but whose ACL policy is insufficient
     /// is deleted through its verified handle.
     pub(super) fn create(base: Location) -> Result<Private, FsxError> {
+        Self::create_named(base, "oah-validate")
+    }
+
+    fn create_named(base: Location, prefix: &str) -> Result<Private, FsxError> {
         let descriptor = Descriptor::for_directory(&base.user)
             .map_err(|error| io_error(base.path(), "cannot describe a private folder", error))?;
         for _ in 0..NAME_ATTEMPTS {
-            let path = base.path().join(unique_name());
+            let path = base.path().join(unique_name(prefix));
             match descriptor.create_directory(&path) {
                 Ok(()) => {}
                 Err(error) if error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) => continue,
@@ -259,6 +338,12 @@ fn remove_verified_copy(copy: &VerifiedCopy, user: &User) -> io::Result<()> {
 /// Re-verifies the already-open directory handle (`plain directory`, `owner == Who::User`, `WinId == expected`)
 /// and marks that exact handle for deletion on close. Unverified handles are left untouched.
 fn cleanup_verified_dir(folder: &File, path: &Path, expected: WinId, user: &User) {
+    if verified_dir(folder, path, expected, user) {
+        let _ = retry_removal(|| mark_delete_on_close(folder));
+    }
+}
+
+fn verified_dir(folder: &File, path: &Path, expected: WinId, user: &User) -> bool {
     let check = match (
         winapi_util::file::information(folder),
         acl::read_owner(folder, path, user),
@@ -271,7 +356,5 @@ fn cleanup_verified_dir(folder: &File, path: &Path, expected: WinId, user: &User
         },
         _ => CleanupCheck::unverified(),
     };
-    if may_cleanup(check) {
-        let _ = retry_removal(|| mark_delete_on_close(folder));
-    }
+    may_cleanup(check)
 }

@@ -90,8 +90,46 @@ pub(crate) fn run_tree(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output
     run_tree_input(run, cancel, &[])
 }
 
+pub(crate) fn run_tree_until(
+    run: &TreeRun<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &cancelled,
+        &[],
+        Stdio::null(),
+        Streams::Both,
+        None,
+        None::<(Instant, ())>,
+    )
+}
+
 pub(crate) fn run_tree_quiet(run: &TreeRun<'_>, cancel: &CancelToken) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, &[], Stdio::null)
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Streams::Quiet,
+        None,
+        None::<(Instant, ())>,
+    )
+}
+
+pub(crate) fn run_tree_stdout(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Streams::Stdout,
+        None,
+        None::<(Instant, ())>,
+    )
 }
 
 pub(crate) fn run_tree_input(
@@ -99,40 +137,148 @@ pub(crate) fn run_tree_input(
     cancel: &CancelToken,
     input: &[u8],
 ) -> Result<Output, TreeError> {
-    run_with_stdio(run, cancel, input, Stdio::piped)
+    let stdin = if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    };
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        input,
+        stdin,
+        Streams::Both,
+        None,
+        None::<(Instant, ())>,
+    )
 }
 
-fn run_with_stdio(
+#[cfg(target_os = "macos")]
+pub(crate) fn run_tree_input_guarded<G>(
     run: &TreeRun<'_>,
     cancel: &CancelToken,
     input: &[u8],
-    output: fn() -> Stdio,
+    deadline: Instant,
+    guard: G,
+    timeout_output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        input,
+        Stdio::piped(),
+        Streams::Both,
+        Some(timeout_output),
+        Some((deadline, guard)),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn check_budget(deadline: Instant, cancel: &CancelToken) -> Result<(), TreeError> {
+    check_budget_until(deadline, &|| cancel.is_cancelled())
+}
+
+fn check_budget_until(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Result<(), TreeError> {
+    if cancelled() {
+        Err(TreeError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(TreeError::Timeout)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn run_tree_with_timeout_output(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        Stdio::null(),
+        Streams::Both,
+        Some(output),
+        None::<(Instant, ())>,
+    )
+}
+
+pub(crate) fn run_tree_file_with_timeout_output(
+    run: &TreeRun<'_>,
+    cancel: &CancelToken,
+    input: std::fs::File,
+    output: &mut [Vec<u8>; 2],
+) -> Result<Output, TreeError> {
+    run_with_stdio(
+        run,
+        &|| cancel.is_cancelled(),
+        &[],
+        input.into(),
+        Streams::Both,
+        Some(output),
+        None::<(Instant, ())>,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Streams {
+    Both,
+    Quiet,
+    Stdout,
+}
+
+fn run_with_stdio<G>(
+    run: &TreeRun<'_>,
+    cancelled: &dyn Fn() -> bool,
+    input: &[u8],
+    stdin: Stdio,
+    streams: Streams,
+    timeout_output: Option<&mut [Vec<u8>; 2]>,
+    guarded: Option<(Instant, G)>,
 ) -> Result<Output, TreeError> {
     if !run.program.is_absolute() {
         return Err(TreeError::NotAbsolute);
     }
-    let deadline = Instant::now() + run.deadline;
+    let deadline = guarded
+        .as_ref()
+        .map_or_else(|| Instant::now() + run.deadline, |(deadline, _)| *deadline);
+    let (stdout, stderr) = match streams {
+        Streams::Both => (Stdio::piped(), Stdio::piped()),
+        Streams::Quiet => (Stdio::null(), Stdio::null()),
+        Streams::Stdout => (Stdio::piped(), Stdio::null()),
+    };
     let mut command = Command::new(run.program);
     command
         .args(run.args)
         .env_clear()
         .envs(run.env.iter().map(|(name, value)| (name, value)))
         .current_dir(run.cwd)
-        .stdin(if input.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
-        .stdout(output())
-        .stderr(output());
-    let mut tree = os::Tree::spawn(&mut command).map_err(TreeError::Spawn)?;
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr);
+    if guarded.is_some() {
+        check_budget_until(deadline, cancelled)?;
+    }
+    let started = os::Tree::spawn(&mut command);
+    drop(guarded);
+    let mut tree = started.map_err(TreeError::Spawn)?;
     let mut stdout = Pipe::new(tree.take_stdout(), run.stdout_limit);
     let mut stderr = Pipe::new(tree.take_stderr(), run.stderr_limit);
     std::thread::scope(|scope| {
         let writer = tree
             .take_stdin()
             .map(|mut pipe| scope.spawn(move || pipe.write_all(input)));
-        let output = finish_run(tree, run, &mut stdout, &mut stderr, deadline, cancel)?;
+        let bound_drain = matches!(streams, Streams::Stdout) || timeout_output.is_some();
+        let output = finish_run(
+            tree,
+            run,
+            (&mut stdout, &mut stderr),
+            deadline,
+            cancelled,
+            bound_drain,
+            timeout_output,
+        )?;
         if let Some(writer) = writer {
             match writer.join() {
                 Ok(Ok(())) => {}
@@ -153,12 +299,14 @@ fn run_with_stdio(
 fn finish_run(
     mut tree: os::Tree,
     run: &TreeRun<'_>,
-    stdout: &mut Pipe<impl Source>,
-    stderr: &mut Pipe<impl Source>,
+    pipes: (&mut Pipe<impl Source>, &mut Pipe<impl Source>),
     deadline: Instant,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
+    bound_drain: bool,
+    timeout_output: Option<&mut [Vec<u8>; 2]>,
 ) -> Result<Output, TreeError> {
-    match watch(&mut tree, stdout, stderr, deadline, cancel) {
+    let (stdout, stderr) = pipes;
+    match watch(&mut tree, stdout, stderr, deadline, cancelled, bound_drain) {
         Ok(()) => {
             let status = tree.finish().map_err(TreeError::Wait)?;
             Ok(Output {
@@ -178,6 +326,15 @@ fn finish_run(
             }
             // Dropping the tree kills what is left of it and waits for the program.
             drop(tree);
+            if let (TreeError::Timeout, Some(output)) = (&error, timeout_output) {
+                let until = Instant::now() + TICK;
+                let _ = stdout.pump(Some(until));
+                let _ = stderr.pump(Some(until));
+                *output = [
+                    std::mem::take(&mut stdout.bytes),
+                    std::mem::take(&mut stderr.bytes),
+                ];
+            }
             Err(error)
         }
     }
@@ -189,22 +346,19 @@ fn watch(
     stdout: &mut Pipe<impl Source>,
     stderr: &mut Pipe<impl Source>,
     deadline: Instant,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
+    bound_drain: bool,
 ) -> Result<(), TreeError> {
     loop {
         // Asked before the streams are read: what the program wrote before it ended is then already waiting.
         let exited = tree.exited().map_err(TreeError::Wait)?;
-        stdout.pump()?;
-        stderr.pump()?;
+        let drain_deadline = bound_drain.then_some(deadline);
+        stdout.pump(drain_deadline)?;
+        stderr.pump(drain_deadline)?;
         if exited {
             return Ok(());
         }
-        if cancel.is_cancelled() {
-            return Err(TreeError::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(TreeError::Timeout);
-        }
+        check_budget_until(deadline, cancelled)?;
         std::thread::sleep(TICK);
     }
 }
@@ -226,9 +380,12 @@ impl<S: Source> Pipe<S> {
     }
 
     /// Moves everything that is waiting into `bytes` without blocking; `TooLarge` once that passes the limit.
-    fn pump(&mut self) -> Result<(), TreeError> {
+    fn pump(&mut self, deadline: Option<Instant>) -> Result<(), TreeError> {
         let mut chunk = [0u8; 8192];
         while let Some(source) = self.source.as_mut() {
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                return Err(TreeError::Timeout);
+            }
             match source.read_ready(&mut chunk).map_err(TreeError::Wait)? {
                 Ready::Data(count) if self.bytes.len() + count > self.limit => {
                     return Err(TreeError::TooLarge);
