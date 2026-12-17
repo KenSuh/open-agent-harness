@@ -85,13 +85,13 @@ chmod +x "./OAH_<version>_amd64.AppImage"
 "./OAH_<version>_amd64.AppImage"
 ```
 
-If your distribution does not have FUSE 2 (`libfuse2` / `libfuse2t64`) installed — common on Ubuntu 24.04+ and container environments — either run without FUSE using `--appimage-extract-and-run` or extract once:
+If your distribution does not have FUSE 2 (`libfuse2` / `libfuse2t64`) installed — common on Ubuntu 24.04+ and container environments — you can run without FUSE using `--appimage-extract-and-run`:
 
 ```bash
 "./OAH_<version>_amd64.AppImage" --appimage-extract-and-run
 ```
 
-Then follow the [first-run setup](../README.md#desktop-app-path-set-up-your-team) to open a Git project, apply rules, and connect your agents. To expose the bundled CLI to your terminal, choose **Settings → General → Terminal command → Install 'oah' CLI to PATH** in OAH Desktop.
+Then follow the [first-run setup](../README.md#desktop-app-path-set-up-your-team) to open a Git project, apply rules, and connect your agents. To use `oah` directly in a terminal with the AppImage, add `~/.oah/bin` to your `PATH` (or install the standalone `.tar.gz` CLI into `~/.local/bin`; the `.deb` package already installs `/usr/bin/oah`).
 
 ## 4. Build from source
 

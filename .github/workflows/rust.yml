@@ -455,25 +455,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           version="$(node -e 'import("./apps/desktop/scripts/stage-cli.mjs").then((m) => process.stdout.write(m.workspaceVersion()))')"
 
           cli_dir="$RUNNER_TEMP/oah-cli-verify"
           mkdir -p "$cli_dir"
-          tar -xzf installer-out/oah-*-linux-x86_64.tar.gz -C "$cli_dir"
+          tar -xzf "installer-out/oah-${version}-linux-x86_64.tar.gz" -C "$cli_dir"
           [ "$("$cli_dir/oah" --version)" = "oah $version" ]
           cli_state="$RUNNER_TEMP/oah-cli-state"
           cli_status="$(OAH_STATE_DIR="$cli_state" "$cli_dir/oah" status --json)"
           node -e 'const s = JSON.parse(process.argv[1]); if (!Array.isArray(s.leases) || s.leases.length !== 0) process.exit(1);' "$cli_status"
           [ ! -e "$cli_state" ]
 
-          deb="$(ls installer-out/*.deb)"
+          debs=(installer-out/*.deb)
+          [ "${#debs[@]}" -eq 1 ] || { echo "::error::expected 1 .deb in installer-out, found ${#debs[@]}"; exit 1; }
+          deb="${debs[0]}"
           deb_dir="$RUNNER_TEMP/oah-deb-verify"
           mkdir -p "$deb_dir"
           dpkg-deb -x "$deb" "$deb_dir"
           node apps/desktop/scripts/native-package.mjs "$deb_dir/usr/bin/oah-desktop"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node apps/desktop/scripts/smoke-start.mjs --native-release --app "$deb_dir/usr/bin/oah-desktop"
 
-          appimage="$(ls installer-out/*.AppImage)"
+          appimages=(installer-out/*.AppImage)
+          [ "${#appimages[@]}" -eq 1 ] || { echo "::error::expected 1 .AppImage in installer-out, found ${#appimages[@]}"; exit 1; }
+          appimage="${appimages[0]}"
           ai_dir="$RUNNER_TEMP/oah-appimage-verify"
           mkdir -p "$ai_dir"
           cp "$appimage" "$ai_dir/OAH.AppImage"

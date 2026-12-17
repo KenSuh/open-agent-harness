@@ -91,7 +91,7 @@ Ubuntu 24.04 이상이나 컨테이너 환경처럼 FUSE 2(`libfuse2` / `libfuse
 "./OAH_<version>_amd64.AppImage" --appimage-extract-and-run
 ```
 
-실행한 뒤에는 [처음 실행하기](../../README.ko.md#데스크톱-앱-경로-팀-구성하기)를 따라 Git 프로젝트를 열고 규칙을 적용하며 에이전트를 연결한다. 동봉된 CLI를 터미널에서 바로 쓰려면 OAH 데스크톱의 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**를 선택한다.
+실행한 뒤에는 [처음 실행하기](../../README.ko.md#데스크톱-앱-경로-팀-구성하기)를 따라 Git 프로젝트를 열고 규칙을 적용하며 에이전트를 연결한다. AppImage 환경에서 `oah` CLI를 터미널에서 바로 쓰려면 `~/.oah/bin`을 `PATH`에 추가하거나 단독 `.tar.gz` CLI를 `~/.local/bin`에 설치한다(`.deb` 패키지는 이미 `/usr/bin/oah`를 설치한다).
 
 ## 4. 소스에서 빌드하기
 
