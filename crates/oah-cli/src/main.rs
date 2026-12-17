@@ -1,6 +1,5 @@
 // oah 명령줄 진입점: clap 으로 인자를 읽어 --version, doctor, sections, rules, project-tools, skills, status, 옛 hook 답을 핵심 작업에 넘기고 종료 코드를 정한다.
 mod cmd;
-mod source_compat;
 mod wait;
 mod worker_run;
 
@@ -42,6 +41,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
+        .subcommand(cmd::context_mode::command())
         .subcommand(cmd::skills::command())
         .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
@@ -139,9 +139,6 @@ fn main() -> ExitCode {
     if let Some(status) = worker_run::dispatch(&args[1..], entered) {
         return status;
     }
-    if let Some(status) = source_compat::dispatch(&args[1..]) {
-        return status;
-    }
     if let Some(status) = cmd::call::help(&args[1..]) {
         return status;
     }
@@ -201,6 +198,7 @@ fn main() -> ExitCode {
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),
+        Some(("context-mode", matches)) => cmd::context_mode::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
         Some(("start", matches)) => cmd::start::run(matches),
         Some(("status", matches)) => cmd::status::run(matches),

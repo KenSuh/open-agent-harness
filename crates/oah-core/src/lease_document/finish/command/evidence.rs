@@ -208,6 +208,13 @@ impl Evidence {
         Ok(())
     }
 
+    pub(super) fn watch_transport(&mut self, paths: &[PathBuf]) -> io::Result<()> {
+        for path in paths {
+            self.paths.watch_reference(path)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn ready(&mut self, inputs: &FinishInputs<'_>) -> Result<(), FinishCommandError> {
         let task = inputs.options.task;
         self.wiki.ready(task)?;

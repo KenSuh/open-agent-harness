@@ -153,6 +153,7 @@ change in your MCP config; oah never edits the pin for you.
 | `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.9.7` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
 | `mcp-openai` | <https://github.com/mzxrai/mcp-openai> | `@mzxrai/mcp-openai@0.1.1` | MIT | template | `mcp/claude/mcp-openai.json`, `mcp/codex/mcp-openai.toml` |
 | `aside` | <https://aside.com/> | CLI 1.26.1010.1739 | LicenseRef-Proprietary | link | Download it from <https://aside.com/download>, then run `aside mcp` to register it |
+| `context-mode` | <https://github.com/mksglu/context-mode> | `2.2.20` (npm `context-mode@2.2.20`) | Elastic-2.0 | link | `npm install -g context-mode@2.2.20`, then opt in with `oah context-mode on --dry-run` / `--yes` (Option A: `PreToolUse` hooks OFF, never run `context-mode setup`, URL fetch unused, evidence commands keep raw output) |
 | `openaiDeveloperDocs` | <https://developers.openai.com/mcp> | hosted service | NOASSERTION | link | `codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` |
 
 ## Command-line tools
@@ -175,6 +176,7 @@ change in your MCP config; oah never edits the pin for you.
 | `orca` | <https://github.com/stablyai/orca> | 1.4.237 | MIT | link | Download from https://github.com/stablyai/orca/releases (note: the Homebrew cask named 'orca' is a different project) |
 | `jq` | <https://github.com/jqlang/jq> | 1.8.1 | MIT | link | brew install jq |
 | `rg` | <https://github.com/BurntSushi/ripgrep> | 15.2.0 | Unlicense OR MIT | link | brew install ripgrep |
+| `context-mode` | <https://github.com/mksglu/context-mode> | 2.2.20 | Elastic-2.0 | link | npm install -g context-mode@2.2.20 (Option A stdio MCP only; do not run `context-mode setup`) |
 
 ## Excluded
 

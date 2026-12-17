@@ -4,7 +4,7 @@ use crate::config::{
     is_section_id,
 };
 use crate::intent::python_repr;
-use crate::worker_effort::rank;
+use crate::worker_effort::{AUTO_EFFORT_CAP, cap_auto_label, rank};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
@@ -79,7 +79,7 @@ impl SelectionSettings {
             } else {
                 &values.pin
             },
-            &values.effort,
+            cap_auto_label(&values.effort),
             warnings,
         ))
     }
@@ -411,8 +411,8 @@ static DEFAULTS: LazyLock<(SourceTable, SourceTable)> = LazyLock::new(|| {
         let mut tiers = Table::new();
         for (tier, timeout) in TIERS.into_iter().zip([15.0, 30.0, 60.0, 90.0]) {
             let mut values = Table::new();
-            let effort = match (engine, tier) {
-                (Engine::Codex, Tier::Max) => "highest",
+            let effort = match tier {
+                Tier::Max => AUTO_EFFORT_CAP,
                 _ => tier.as_str(),
             };
             values.insert("model", string_value(""));
@@ -432,4 +432,25 @@ static DEFAULTS: LazyLock<(SourceTable, SourceTable)> = LazyLock::new(|| {
 
 fn string_value(value: &str) -> Value {
     Value::String(value.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_review_profile_caps_legacy_efforts_to_high() {
+        for legacy in ["highest", "xhigh", "max", "ultra"] {
+            let text = format!("[engines.codex.tiers.max]\neffort = \"{legacy}\"\n");
+            let config = SourceConfig::parse(text.into_bytes(), None, None).expect("parse config");
+            let settings = SelectionSettings::from_config(&config).expect("selection settings");
+            let (_, effort, _) = settings
+                .native_review_profile(Tier::Max)
+                .expect("codex native review profile");
+            assert_eq!(
+                effort, "high",
+                "legacy codex effort {legacy} must cap to high in native_review_profile"
+            );
+        }
+    }
 }

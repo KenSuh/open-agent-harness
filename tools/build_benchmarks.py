@@ -1,5 +1,5 @@
 # 벤치마크 자료 생성 도구 — Epoch AI CSV 에서 허용한 과제의 최대 강도 점수만 골라 패키지에 싣는 benchmarks.json 을 만든다.
-"""Rebuild `src/oah/templates/engines/benchmarks.json` from a downloaded Epoch AI CSV.
+"""Rebuild `crates/oah-core/templates/engines/benchmarks.json` from a downloaded Epoch AI CSV.
 
     python tools/build_benchmarks.py <epoch.csv> --date YYYY-MM-DD [--output PATH]
 

@@ -7,7 +7,7 @@ TypeSafe Jev를 권장 선택형 판정기로 함께 쓸 수 있다. git과 pull
 자기 컴퓨터에서 실무 수준의 검토 절차를 지키도록 돕는다. AI 코딩 결과가 아쉽거나 처음 하네스를
 꾸리는 사람을 가장 먼저 생각하고 만들었다. 현재 릴리스는 여전히 git과 pull request에 익숙한 사용자를 전제로 한다.
 
-Python 3.11 이상과 표준 라이브러리만 쓰며 macOS와 Windows에서 WSL 없이 바로 돈다.
+Python 런타임 의존성이 없는 100% Pure Rust 네이티브 바이너리(`oah-core` + `oah-cli` + OAH 데스크톱)로, macOS, Linux(CLI), Windows에서 WSL 없이 바로 돈다.
 사용자가 직접 설치하고 로그인한 Claude Code와 Codex를 움직이고 작업 기록을 남긴다.
 
 ## 각 부분이 연결되는 방식
@@ -71,7 +71,7 @@ TypeSafe Jev는 권장 선택형 판정기다. `oah init`이 쓸지 한 번 묻�
 위에서 설명한 난이도 판정과 모델 선택은 v0.3.0에 포함돼 있다. v0.4.0은 설계 출처와 스킬에 쓰는 조언형 Jev 단계를
 더하며, 모두 자기 스위치가 따로 있다([설계 출처](design-sources.md#선택-사항인-판정),
 [이 단계들에서 Jev](skills-and-capabilities.md#이-단계들에서-jev)). 장애가 반복되면 Jev를 잠시 쉬게 한다
-([Jev가 난이도를 판정한다](concepts.md#jev가-난이도를-판정한다)). 선택한 에이전트에서 Python 소스 CLI로
+([Jev가 난이도를 판정한다](concepts.md#jev가-난이도를-판정한다)). 선택한 에이전트에서 네이티브 `oah` CLI로
 프로젝트 설계 대화를 시작하거나 이어갈 수 있다. [안내형 설계 사용법](skills-and-capabilities.md#안내형-설계)
 
 ## 강점
@@ -200,8 +200,8 @@ CI 시작 워크플로, 동반 앱 Orca와 Aside, TypeSafe Jev 재정렬기, 스
 
 | 항목 | 요구 사항 | 필요한 곳 |
 |---|---|---|
-| 운영체제 | **macOS 13 이상**이나 **Windows 11** 네이티브(WSL 불필요). Windows 10 22H2는 되는 데까지만 지원한다. Linux는 아직 지원하지 않는다. | 전부 |
-| 런타임 | **Python 3.11 이상**. 실행에 외부 파이썬 패키지가 필요 없다. | 전부 |
+| 운영체제 | 데스크톱과 CLI는 **macOS 13 이상**이나 **Windows 11** 네이티브(WSL 불필요, Windows 10 22H2는 되는 데까지만 지원)이며, 네이티브 Rust CLI(`oah impact`, 리스, 규칙, 게이트, 위키)는 **Linux**에서도 동작한다. | 전부 |
+| 런타임 | **Pure Rust 네이티브 바이너리**. Python 런타임이 필요 없다. | 전부 |
 | 버전 관리 | **git**과 GitHub 저장소 같은 원격 | 전부 |
 | 엔진 | 사용자가 설치하고 로그인한 **Claude Code**와 **Codex CLI** | 구현, 리뷰, 수정 |
 | 게이트 | **unlazy**와 그것이 쓰는 **Node.js** | 게이트와 Stop 훅 |
@@ -236,17 +236,16 @@ CI 시작 워크플로, 동반 앱 Orca와 Aside, TypeSafe Jev 재정렬기, 스
 
 ## 개발
 
-테스트는 Python 3.11로 돌리고, 가진 것 가운데 가장 새 Python으로 한 번 더 돌린다. 테스트가 쓰는 파일이 모두
-체크아웃 안에 남도록 `TMPDIR`을 git이 무시하는 `.tmp/` 폴더로 지정한다. Python은 없는 `TMPDIR`을 무시하므로 폴더를
-먼저 만든다. 다음 명령을 쓴다.
+pull request를 열기 전에 Rust 검사, 데스크톱 UI 테스트, 문서·개인정보 검사를 돌린다.
 
 ```sh
-mkdir -p .tmp/test-tmp
-TMPDIR="$PWD/.tmp/test-tmp" python3.11 -m unittest discover -s tests -t .
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --exclude oah-desktop -- -D warnings
+cargo test --workspace --exclude oah-desktop
+python3 -m unittest tests/test_docs.py tests/test_privacy_scan.py
 ```
 
-- **CI**는 `main`으로 가는 pull request마다 macOS와 Windows에서 테스트를 돌린다. 문서만 바꾸는 pull request는
-  테스트를 건너뛴다.
+- **CI**는 `main`으로 가는 pull request마다 Rust 포맷, Clippy, 워크스페이스 테스트, 데스크톱 UI 테스트, 문서·개인정보 검사를 실행한다.
 - **비밀 스캔.** 별도 워크플로가 pull request와 push마다 gitleaks로 전체 이력을 검사하고 개인정보 스캔을 돌린다.
   문서만 바꿔도 돈다. 하나라도 걸리면 실패한다.
 - **push하기 전에는 언제나** gitleaks를 필수로 해서 개인정보 스캔을 돌리고 `PRIVACY_SCAN_CLEAN`이 나와야 한다.

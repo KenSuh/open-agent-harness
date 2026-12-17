@@ -590,8 +590,8 @@ fn help_and_source_compatibility_modes_route_before_state_access() {
             .args(mode)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(69));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("OAH_SOURCE_PYTHON_INVALID"));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(!out.stderr.is_empty());
     }
     let before = fixture.snapshot();
     let out = fixture

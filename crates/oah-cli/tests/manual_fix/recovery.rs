@@ -296,7 +296,7 @@ fn abort_refuses_foreign_run_identity_and_preserves_outcome_when_run_replacement
 }
 
 #[test]
-fn legacy_run_payload_uses_source_compatibility_before_writing() {
+fn legacy_run_payload_refuses_natively_before_writing() {
     let fixture = Fixture::new();
     fixture.start(Some(RUN));
     let mut data = result(RUN, TASK, "running");
@@ -304,23 +304,8 @@ fn legacy_run_payload_uses_source_compatibility_before_writing() {
     let path = save_run(&fixture, RUN, "result.json", &data);
     let before = fixture.snapshot();
     let blocked = invoke(&fixture, false, &["--abort", "--json"]);
-    assert_eq!(blocked.status.code(), Some(69));
-    assert!(blocked.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(!blocked.stderr.is_empty());
     assert_eq!(fixture.snapshot(), before);
     assert_eq!(fs::read(&path).unwrap(), json_bytes(&data));
-    if let Some(python) = std::env::var_os("OAH_FIX_COMPAT_PYTHON") {
-        let out = fixture
-            .native()
-            .env("OPEN_AGENT_HARNESS_PYTHON", python)
-            .args(["fix", "--task", TASK, "--abort", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            published(&fixture, &out, &["A1-outcome.json"])["code"],
-            "OAH_FIX_ABORTED"
-        );
-        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(saved["cwd"], digest(b"legacy fixture value"));
-        assert_eq!(saved["status"], "lost");
-    }
 }

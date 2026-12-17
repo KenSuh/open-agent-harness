@@ -10,8 +10,8 @@ use crate::config::{AgentId, Effective, Section};
 /// The section id whose skills make it end with a work packet (§3.4, §6.2).
 const PACKET_SECTION: &str = "plan";
 
-const TASK_LOOP_EN: &str = include_str!("../../../../src/oah/templates/rules/workflow.en.md");
-const TASK_LOOP_KO: &str = include_str!("../../../../src/oah/templates/rules/workflow.ko.md");
+const TASK_LOOP_EN: &str = include_str!("../../templates/rules/workflow.en.md");
+const TASK_LOOP_KO: &str = include_str!("../../templates/rules/workflow.ko.md");
 
 /// An always-on project skill, as the project lock describes it (empty until `skills::lock` exists, D-14).
 #[derive(Debug, Clone, PartialEq, Eq)]

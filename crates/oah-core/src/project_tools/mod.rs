@@ -2,23 +2,23 @@
 //! The local operations behind the Team Workflow project tools.
 
 pub(crate) mod graph;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::review::json as canonical_json;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod impact_map_manifest;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod impact_map_store;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[allow(
     dead_code,
     reason = "Default-branch and projection consumers are not routed yet"
 )]
 mod impact_map_validate;
 pub mod impact_sql;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub const NATIVE_IMPACT_UNAVAILABLE: (&str, &str) = (
     "OAH_IMPACT_PLATFORM_UNSUPPORTED",
-    "the native Impact Map requires macOS or Windows. Use the Python source CLI on this platform.",
+    "the native Impact Map requires macOS, Linux or Windows. Use the Python source CLI on this platform.",
 );
 pub(crate) mod jev_auto;
 pub mod jev_device_keys;
@@ -59,9 +59,23 @@ pub mod wiki_ollama_metadata;
 mod wiki_result_projection;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_semantic_passage;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(
+    target_os = "linux",
+    allow(
+        dead_code,
+        reason = "Only lower_hex is used by impact_map_manifest on Linux"
+    )
+)]
 mod wiki_source_rules;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(
+    target_os = "linux",
+    allow(
+        dead_code,
+        reason = "Only glob compilation is used by impact_map_manifest on Linux"
+    )
+)]
 mod wiki_source_selection;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod wiki_source_snapshot;
@@ -78,17 +92,31 @@ pub(crate) fn verify_wiki_state_dir(path: &std::path::Path, owned: bool) -> bool
         wiki_state_acquisition::open_state_ancestor(path).is_ok()
     }
 }
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod wiki_state_decode;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(
+    target_os = "linux",
+    allow(
+        dead_code,
+        reason = "Imported by wiki_mirror_content for shared git_blob_oid"
+    )
+)]
 mod wiki_gbrain_results;
 #[cfg(any(target_os = "macos", windows))]
 #[allow(dead_code, reason = "Native Build routing is a later step")]
 mod wiki_generation_mirror;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_manifest;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(
+    target_os = "linux",
+    allow(
+        dead_code,
+        reason = "Only git_blob_oid is used by impact_map_manifest on Linux"
+    )
+)]
 mod wiki_mirror_content;
 #[cfg(any(target_os = "macos", windows))]
 mod wiki_mirror_reader;

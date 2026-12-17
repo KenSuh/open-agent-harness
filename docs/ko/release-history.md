@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.7.15 네이티브 CLI 확대와 데스크톱 도구
+
+- 내장 Rust CLI에서 프로젝트 초기화, 설계 작업, 리스와 작업 완료, 스킬과 소스 관리를 지원하는 범위를 넓혔습니다.
+- macOS와 Windows의 OAH 데스크톱에서 Wiki 인덱스, Impact Map, Jev 기기 설정을 네이티브 코드로 처리했습니다.
+- **설정 → 일반**에서 동봉 `oah` CLI를 `PATH`에 설치하고, **프로젝트 설정**에서 프로젝트별 도구와 연결을 관리하며, **설정 → 일반**에서 데스크톱 업데이트를 확인할 수 있습니다(Windows에서는 `oah.exe` 실행 여부를 먼저 확인). [v1.7.15 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15)
+
 ## v1.7.14 번들 CLI 설치와 프로젝트 설정
 
 - macOS와 Windows에서 **설정 → 일반**의 CLI 설치 기능을 사용하면 앱에 포함된 `oah` 명령을 새 터미널에서 쓸 수 있습니다.

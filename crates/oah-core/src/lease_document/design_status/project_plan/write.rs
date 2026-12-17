@@ -33,8 +33,7 @@ use crate::{Coded, proc};
 
 const JOURNAL: &str = "design-journal.json";
 const README: &str = ".oah/designs/README.md";
-const README_BYTES: &str =
-    include_str!("../../../../../../src/oah/templates/design/registry-readme.md");
+const README_BYTES: &str = include_str!("../../../../templates/design/registry-readme.md");
 
 pub fn write_design_project(
     env: &Env,

@@ -190,7 +190,7 @@ mod tests {
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>()
         };
-        if !cfg!(any(target_os = "macos", windows)) {
+        if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             assert_eq!(original.project().unwrap().id, second.id);
             assert!(ids(&ctx).is_empty());
             assert!(!store(&ctx).unwrap().exists());

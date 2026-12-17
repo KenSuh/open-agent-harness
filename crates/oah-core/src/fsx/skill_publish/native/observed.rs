@@ -1,7 +1,6 @@
-use super::{
-    Dir, FileAccess, FileWrite, ObjectId, PublishError, Result, commit_file, open_bound_file, os,
-    read_file,
-};
+use super::{Dir, FileWrite, ObjectId, PublishError, Result, commit_file, open_bound_file, os};
+#[cfg(any(target_os = "macos", windows))]
+use super::{FileAccess, read_file};
 use std::fs::File;
 
 /// Identity and contents observed together through a checked open file.
@@ -54,6 +53,7 @@ pub(in crate::fsx::skill_publish) fn write_observed<E: From<PublishError>>(
     Ok(FileRevision { identity, bytes })
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(in crate::fsx::skill_publish) fn remove_observed<E: From<PublishError>>(
     dir: &Dir,
     name: &str,

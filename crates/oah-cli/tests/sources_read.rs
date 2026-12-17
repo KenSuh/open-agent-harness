@@ -69,8 +69,8 @@ fn sources_reads_run_with_an_unavailable_python_and_preserve_state() {
         serde_json::json!({"proposals": [], "findings": []})
     );
     let assess = native(&["sources", "proposals", "--json", "assess"]);
-    assert_eq!(assess.status.code(), Some(69));
-    assert!(assess.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    assert_eq!(assess.status.code(), Some(2));
+    assert!(!assess.stderr.is_empty());
     assert!(!state.exists());
 
     let sources = state.join("sources");

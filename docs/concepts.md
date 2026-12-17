@@ -118,9 +118,11 @@ each engine.
   overrides that choice for the run. With TypeSafe Jev on, Jev's judgement of the task can move the tier within its
   floor ([Jev judges difficulty](#jev-judges-difficulty)). Routing and overrides are recorded in run state; the packet
   is not rewritten.
-- **Effort is what the model supports, with no fixed cap.** A tier's effort is a level the engine lists for the
-  model. `highest` means the top reasoning level Codex lists for the resolved model; when Codex has not reported
-  the levels, `oah` refuses with `OAH_EFFORT_METADATA_MISSING` instead of guessing.
+- **Automatic effort is capped at `high`.** A tier's automatic effort is a supported ordinary level at or below
+  `high` (`xhigh`, `max`, and behaviour-changing `ultra` are never selected automatically). `highest` means the top
+  ordinary reasoning level at or below `high` that the engine lists for the resolved model; when no ordinary level at
+  or below `high` is reported, `oah` fails closed with `OAH_EFFORT_METADATA_MISSING` instead of guessing. Historical
+  receipts, approval records, and model catalog metadata rows keep higher labels readable for backward compatibility.
 - **Effort is verified, never lowered silently.** When Codex's header reports a lower effort than requested,
   the run fails with `OAH_EFFORT_DOWNGRADED`. An effort that cannot be observed, such as Claude Code's, is
   recorded as `unverified`.
@@ -240,11 +242,13 @@ within 2 percent of the scale below the mark, because a gap that small should no
 no such margin, and a floor never has one. When nothing that may be picked reaches the step, the strongest model that
 meets the floor runs. The tier still sets the effort.
 
-Every profile first skips models that cannot run the tier's effort at the floor. Both efforts, including `highest`,
-resolve against each model's own supported levels. `effort_caps` clamps to a supported level; a cap below that model's
-floor skips it. If none can run, a review stops with `OAH_MODEL_BELOW_FLOOR`, and another call with
-`OAH_MODEL_UNRESOLVED`, naming the tier effort or cap to change. An unrunnable pin stops with `OAH_CONFIG_INVALID`.
-Clamps still record `OAH_EFFORT_CAPPED`, and `left_out` reports `not-runnable` with the reason.
+Every profile first skips models that cannot run the tier's effort at the floor under the automatic `high` effort cap
+(and any stricter per-model `effort_caps`). Both efforts, including `highest`, resolve against each model's own
+supported levels; models with no supported ordinary effort at or below `high` are refused fail-closed. `effort_caps`
+clamps to a supported level at or below `high`; a cap below that model's floor skips it. If none can run, a review
+stops with `OAH_MODEL_BELOW_FLOOR`, and another call with `OAH_MODEL_UNRESOLVED`, naming the tier effort or cap to
+change. An unrunnable pin stops with `OAH_CONFIG_INVALID`. Clamps stricter than `high` still record
+`OAH_EFFORT_CAPPED`, and `left_out` reports `not-runnable` with the reason.
 
 `efficient` weighs the score itself, and a model last on every common task scores 0. So it takes another model that
 clears, even where `balanced` would take the last one, and it can cost more than `balanced` at a low tier.

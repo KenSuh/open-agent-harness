@@ -146,10 +146,8 @@ fn first_header<'a>(text: &'a str, field: &str) -> Option<&'a str> {
 
 fn header(stderr: &str, launch: &Launch) -> Value {
     static RULES: LazyLock<Value> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../../src/oah/templates/engines/normalization.json"
-        ))
-        .expect("packaged normalization rules")
+        serde_json::from_str(include_str!("../../templates/engines/normalization.json"))
+            .expect("packaged normalization rules")
     });
     let model = first_header(stderr, "model");
     let effort = first_header(stderr, "reasoning effort").unwrap_or("unverified");

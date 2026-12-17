@@ -12,7 +12,9 @@ type Result<T> = std::result::Result<T, PublishError>;
 
 mod observed;
 pub(crate) use observed::FileRevision;
-pub(super) use observed::{remove_observed, write_observed};
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use observed::remove_observed;
+pub(super) use observed::write_observed;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum FileAccess {
@@ -55,7 +57,7 @@ struct Pinned {
 
 #[derive(Clone, Debug)]
 pub(super) struct Selection {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     dir: Dir,
     #[cfg(windows)]
     path: PathBuf,
@@ -67,7 +69,7 @@ impl Selection {
     pub(super) fn open(path: &Path) -> Result<(Self, Dir)> {
         let dir = Dir::open(path)?;
         let selection = Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             dir: dir.clone(),
             #[cfg(windows)]
             path: path.to_owned(),
@@ -86,7 +88,7 @@ impl Selection {
         Ok(dir)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) fn pin(&self) -> Result<Dir> {
         self.dir.check()?;
         Ok(self.dir.clone())
@@ -194,6 +196,7 @@ impl Dir {
         &self.0.id
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn bind_file(&self, held: File) -> Result<Self> {
         let bound = Self::pin(self.0.parent.clone(), self.0.path.clone(), held)?;
         if bound.id() != self.id() {
@@ -446,7 +449,7 @@ impl Dir {
         );
         let mut file = os::stage(self, &staged, private)?;
         let landed = (|| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if private {
                 use std::os::unix::fs::PermissionsExt;
 
@@ -548,6 +551,7 @@ pub struct BoundLock {
     file: Option<File>,
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 impl BoundLock {
     /// Releases the lock and removes the lock file.
     pub fn release(mut self) -> Result<()> {
@@ -574,6 +578,7 @@ impl Drop for BoundLock {
 /// accepts (`Unsupported` otherwise).
 ///
 /// [`ProjectRoot`]: super::ProjectRoot
+#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Debug)]
 pub struct BoundFolder {
     root: Dir,
@@ -582,6 +587,7 @@ pub struct BoundFolder {
     created: Option<ObjectId>,
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
 impl BoundFolder {
     /// Pins `root` and, when it is there, its folder `name`. Writes nothing.
     pub fn open(root: &Path, name: &str) -> Result<Self> {
@@ -596,6 +602,7 @@ impl BoundFolder {
         })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn subfolder(&self, name: &str) -> Result<Self> {
         leaf(name)?;
         let root = self.dir.as_ref().ok_or(PublishError::Changed)?.clone();
@@ -615,6 +622,7 @@ impl BoundFolder {
 
     /// The identity of the pinned root folder on its volume: the same text for the same folder as long as it
     /// exists, and another text for any other folder, also one later put at the same path.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn root_identity(&self) -> String {
         let id = self.root.id();
         format!(
@@ -821,12 +829,14 @@ struct FileWrite<'a> {
     init: bool,
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn open_init_replacement(dir: &Dir, name: &str, expected: &[u8]) -> Result<BoundFile> {
     open_bound_file(dir, name, true, Some(expected.len()))?
         .filter(|found| found.bytes() == expected)
         .ok_or(PublishError::Changed)
 }
 
+#[cfg(any(target_os = "macos", windows))]
 fn init_access(file: &File) -> Result<crate::fsx::atomic::Access> {
     #[cfg(windows)]
     os::init_plain_payload(file)?;
@@ -859,6 +869,7 @@ pub(super) fn check_init_handoff(path: &Path, expected: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn write_init_file(
     dir: &Dir,
     name: &str,
@@ -986,7 +997,7 @@ fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<
             COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
         );
         let private = !matches!(access, StageAccess::Ordinary);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let opened = os::stage(dir, &staged, private);
         #[cfg(windows)]
         let opened = match access {
@@ -999,17 +1010,17 @@ fn stage(dir: &Dir, name: &str, data: &[u8], access: StageAccess<'_>) -> Result<
             Err(err) => return Err(err),
         };
         let permissions = match access {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             StageAccess::Init(Some(old)) => crate::fsx::atomic::Access::read(old)
                 .and_then(|protection| protection.prepare(&file)),
             StageAccess::Private(Some(old)) => os::copy_permissions(old, &file),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             StageAccess::Init(None) => {
                 use std::os::unix::fs::PermissionsExt;
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
                     .and_then(|()| crate::fsx::atomic::Access::read(&file).map(drop))
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             StageAccess::Private(None) => {
                 use std::os::unix::fs::PermissionsExt;
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))
@@ -1183,7 +1194,7 @@ mod bound_tests {
         assert_eq!(entries(&location), [NAME]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn replacing_a_private_index_preserves_its_mode_and_private_staging() {
         use std::os::unix::fs::PermissionsExt;
@@ -1258,8 +1269,8 @@ mod bound_tests {
         assert!(entries(&oah).is_empty());
     }
 
-    // Windows refuses a write in place while the file is held, so only macOS can reach this path.
-    #[cfg(target_os = "macos")]
+    // Windows refuses a write in place while the file is held, so only Unix can reach this path.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_edit_in_place_since_the_read_is_found_after_the_swap_and_put_back() {
         let project = project(Some(b"old"));
@@ -1340,7 +1351,7 @@ mod bound_tests {
     }
 
     // On Windows the open handles refuse the renames these swaps start with, so they cannot be staged there.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_folder_swapped_for_a_link_after_it_was_opened_stops_every_step() {
         use std::os::unix::fs::symlink;

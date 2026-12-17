@@ -18,7 +18,7 @@ pub(super) struct Identity {
 pub(super) struct Project {
     pub(super) identity: Identity,
     pub(super) root: PathBuf,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) common_dir: Option<PathBuf>,
     owned: Vec<PathBuf>,
 }
@@ -45,7 +45,7 @@ impl Project {
         Some(Self {
             identity,
             root,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             common_dir: git.map(|(common, _)| common),
             owned,
         })

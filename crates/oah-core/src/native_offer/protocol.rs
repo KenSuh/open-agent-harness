@@ -11,7 +11,7 @@ use crate::init::INTENT_FOOTER;
 use crate::review::json::{canonical, sha256_hex};
 use crate::skills::selection::Selection;
 
-const VERIFY_FOOTER: &str = include_str!("../../../../src/oah/templates/engines/verify_footer.md");
+const VERIFY_FOOTER: &str = include_str!("../../templates/engines/verify_footer.md");
 const RERANK: &str = "unused(disabled-by-brief)";
 
 pub(super) fn platform() -> Option<(&'static str, &'static str)> {

@@ -179,9 +179,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>();
     let Some(args) = args else {
-        return crate::source_compat::handoff().unwrap_or_else(|| {
-            diagnostic(&usage_error("arguments must be valid UTF-8"), super::USAGE)
-        });
+        return diagnostic(&usage_error("arguments must be valid UTF-8"), super::USAGE);
     };
     let options = match parse(&args) {
         Ok(Some(options)) => options,
@@ -195,24 +193,12 @@ pub fn run(args: &[OsString]) -> ExitCode {
         Ok(env) => env,
         Err(error) => return diagnostic(&error.to_string(), super::ENVIRONMENT),
     };
-    let mut read_stdin = None;
     let result = match run_finish(&env, options, || {
         let mut bytes = Vec::new();
         io::stdin().lock().read_to_end(&mut bytes)?;
-        if env.var("OPEN_AGENT_HARNESS_PYTHON").is_some() {
-            read_stdin = Some(bytes.clone());
-        }
         Ok(bytes)
     }) {
         Ok(result) => result,
-        Err(error @ FinishCommandError::Compatibility(_)) => {
-            return crate::source_compat::handoff()
-                .unwrap_or_else(|| diagnostic(&error.to_string(), super::ENVIRONMENT));
-        }
-        Err(error @ FinishCommandError::LegacyGates(_)) => {
-            return crate::source_compat::handoff_with_input(read_stdin.as_deref())
-                .unwrap_or_else(|| diagnostic(&error.to_string(), super::REFUSED));
-        }
         Err(error) => return diagnostic(&error.to_string(), exit_code(&error)),
     };
     let lease = result.lease;

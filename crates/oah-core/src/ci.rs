@@ -19,8 +19,8 @@ use std::{
 };
 
 pub const WORKFLOW_PATH: &str = ".github/workflows/oah-ci.yml";
-const TEMPLATE: &str = include_str!("../../../src/oah/templates/ci/oah-ci.yml");
-const PLACEHOLDER: &str = include_str!("../../../src/oah/templates/ci/placeholder.yml");
+const TEMPLATE: &str = include_str!("../templates/ci/oah-ci.yml");
+const PLACEHOLDER: &str = include_str!("../templates/ci/placeholder.yml");
 
 #[derive(Debug)]
 pub struct Error {

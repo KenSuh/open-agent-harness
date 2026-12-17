@@ -524,10 +524,10 @@ fn aside_rules(target: String, before: Option<Vec<u8>>, lang: rules::Lang) -> Fi
         }
         let block = match lang {
             rules::Lang::En => {
-                include_str!("../../../../src/oah/templates/companions/rules-aside.en.md")
+                include_str!("../../templates/companions/rules-aside.en.md")
             }
             rules::Lang::Ko => {
-                include_str!("../../../../src/oah/templates/companions/rules-aside.ko.md")
+                include_str!("../../templates/companions/rules-aside.ko.md")
             }
         };
         let block = block.replace("\r\n", "\n");

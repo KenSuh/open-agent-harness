@@ -102,10 +102,10 @@ fn native_status_bypasses_source_compatibility() {
             .as_bytes()
         );
     }
-    let refused = oah(&["--version"], true);
-    assert_eq!(refused.status.code(), Some(69));
-    assert!(refused.stdout.is_empty());
-    assert!(refused.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    let version = oah(&["--version"], true);
+    assert_eq!(version.status.code(), Some(0));
+    assert!(version.stderr.is_empty());
+    assert!(version.stdout.starts_with(b"oah "));
     assert!(!state.exists());
 
     fs::create_dir(&state).unwrap();

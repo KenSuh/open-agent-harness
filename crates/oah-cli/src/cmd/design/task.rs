@@ -10,7 +10,7 @@ use oah_core::{
 
 mod arguments;
 
-pub(super) use arguments::{Route, parse};
+use arguments::{Route, parse};
 
 const USAGE: &str = "usage: oah design task [-h] [--json] [--check] [--run RUN]
                        [--evidence-plan EVIDENCE_PLAN] [--blob BLOB]
@@ -107,7 +107,11 @@ pub(super) fn dispatch(args: &[OsString], direct_help: bool) -> Option<ExitCode>
                 });
             match result {
                 Ok(Some(text)) => emit_result(Ok((0, text))),
-                Ok(None) => return crate::source_compat::handoff(),
+                Ok(None) => emit_result(Err((
+                    1,
+                    "OAH_DESIGN_REFERENCE_UNAVAILABLE: the native design data root is unavailable"
+                        .to_string(),
+                ))),
                 Err(error) => emit_result(Err(error)),
             }
         }

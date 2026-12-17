@@ -295,15 +295,6 @@ fn design_args(args: &[OsString]) -> Option<(&[OsString], bool)> {
     }
 }
 
-pub fn handles(args: &[OsString]) -> bool {
-    design_args(args).is_some_and(|(tail, direct_help)| match tail {
-        [action, options @ ..] if action == "task" => {
-            !matches!(task::parse(options, direct_help), task::Route::Legacy)
-        }
-        _ => true,
-    })
-}
-
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     let (tail, direct_help) = design_args(args)?;
     if let [action, options @ ..] = tail

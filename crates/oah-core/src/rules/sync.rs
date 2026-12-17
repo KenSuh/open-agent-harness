@@ -288,8 +288,8 @@ fn refuse_local_rules_link(entry: &'static str) -> RulesError {
     RulesError::new(Kind::Link, message)
 }
 
-pub(super) const SOURCE_EN: &str = include_str!("../../../../src/oah/templates/rules/block.en.md");
-pub(super) const SOURCE_KO: &str = include_str!("../../../../src/oah/templates/rules/block.ko.md");
+pub(super) const SOURCE_EN: &str = include_str!("../../templates/rules/block.en.md");
+pub(super) const SOURCE_KO: &str = include_str!("../../templates/rules/block.ko.md");
 
 fn uses_source_rules(files: &RulesFiles) -> bool {
     let Some(text) = files

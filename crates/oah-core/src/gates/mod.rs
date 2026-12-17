@@ -19,7 +19,7 @@ pub fn default_ledger(root: &Path, task: &str) -> PathBuf {
 }
 
 pub fn template_text(task: &str) -> String {
-    include_str!("../../../../src/oah/templates/gates/GATES.md")
+    include_str!("../../templates/gates/GATES.md")
         .replace("\r\n", "\n")
         .replace("{task}", task)
 }

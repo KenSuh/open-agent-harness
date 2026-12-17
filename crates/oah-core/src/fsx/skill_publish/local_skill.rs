@@ -1,20 +1,20 @@
 use super::PublishError;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::{Fingerprint, ObjectId, SkillLeaf, native};
 
 pub struct LocalSkill {
     path: PathBuf,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     parent: native::Dir,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     leaf: SkillLeaf,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) identity: ObjectId,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl LocalSkill {
     pub fn open(path: &Path) -> Result<Self, PublishError> {
         let name = path
@@ -78,7 +78,7 @@ impl LocalSkill {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl LocalSkill {
     pub fn open(_: &Path) -> Result<Self, PublishError> {
         Err(PublishError::Unsupported)

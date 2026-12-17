@@ -46,7 +46,7 @@ in v0.3.0 it can also judge difficulty. See
 
 ## Find direct TypeScript calls
 
-From a Git worktree, give the Python source CLI the file that defines the function and its name.
+From a Git worktree, give the native `oah` CLI the file that defines the function and its name.
 The input path is relative to your current directory. The definition can be a function declaration or a
 `const` bound to a function or arrow expression.
 

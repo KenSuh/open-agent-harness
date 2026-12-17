@@ -24,10 +24,10 @@ const RUNTIME_HINT: &str = concat!(
 const ANALYZER: &str = concat!(
     "const host = { exports: {} };\n",
     "((require, module) => {\n",
-    include_str!("../../../../src/oah/impact/ts_project_host.cjs"),
+    include_str!("ts_project_host.cjs"),
     "\n})(require, host);\n",
     "((require) => {\n",
-    include_str!("../../../../src/oah/impact/ts_call_sites.cjs"),
+    include_str!("ts_call_sites.cjs"),
     "\n})(name => name === './ts_project_host.cjs' ? host.exports : require(name));\n",
 );
 

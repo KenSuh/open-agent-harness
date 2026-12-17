@@ -79,7 +79,9 @@ pub fn finish_lease<E: From<LeaseWriteError>>(
     ) -> Result<Option<FinishDesignReport>, E>,
 ) -> Result<FinishedLease, E> {
     let project = mutation::locate_writer_project(env)?;
-    finish_in_project(env, &project, request, recheck_design)
+    finish_in_project(env, &project, request, |document, live| {
+        Ok((recheck_design(document, live)?, None))
+    })
 }
 
 fn finish_in_project<E: From<LeaseWriteError>>(
@@ -89,7 +91,13 @@ fn finish_in_project<E: From<LeaseWriteError>>(
     recheck_design: impl FnOnce(
         &LeaseDocumentV1<'_>,
         &LeaseStatusEntry<'_, '_>,
-    ) -> Result<Option<FinishDesignReport>, E>,
+    ) -> Result<
+        (
+            Option<FinishDesignReport>,
+            Option<command::FinishTransportReport>,
+        ),
+        E,
+    >,
 ) -> Result<FinishedLease, E> {
     let inspected = request.checked.lease;
     let task = std::str::from_utf8(&inspected.record.task).map_err(|_| unsupported())?;
@@ -133,7 +141,13 @@ fn prepare<E: From<LeaseWriteError>>(
     recheck_design: impl FnOnce(
         &LeaseDocumentV1<'_>,
         &LeaseStatusEntry<'_, '_>,
-    ) -> Result<Option<FinishDesignReport>, E>,
+    ) -> Result<
+        (
+            Option<FinishDesignReport>,
+            Option<command::FinishTransportReport>,
+        ),
+        E,
+    >,
 ) -> Result<(transaction::Publication<Event>, FinishedLease), TransactionError<E>> {
     let checked = request.checked.lease;
     let (index, live) = checked_record(document, task, checked)?;
@@ -145,7 +159,7 @@ fn prepare<E: From<LeaseWriteError>>(
         return Err(LeaseWriteError::new("OAH_LEASE_NOT_YOURS", lease.describe()?).into());
     }
     check_intent(&live, request.checked.intent_report())?;
-    let design = recheck_design(document, &live).map_err(TransactionError)?;
+    let (design, transport_report) = recheck_design(document, &live).map_err(TransactionError)?;
     match (&live.record.design, &design) {
         (DesignField::Absent, None) => {}
         (DesignField::Valid { .. }, Some(report)) if report.version == 1 && report.state == "current" => {}
@@ -184,7 +198,7 @@ fn prepare<E: From<LeaseWriteError>>(
         lease_id: String::from_utf8(lease.text("id").into_owned()).map_err(|_| unsupported())?,
         out_of_scope: beyond.into_iter().map(str::to_owned).collect(),
     };
-    let event = finished_event(&lease, request, &finished, design)?;
+    let event = finished_event(&lease, request, &finished, design, transport_report)?;
     Ok((transaction::Publication { state, event }, finished))
 }
 
@@ -262,6 +276,7 @@ fn finished_event(
     request: LeaseFinish<'_, '_>,
     finished: &FinishedLease,
     design: Option<FinishDesignReport>,
+    transport: Option<command::FinishTransportReport>,
 ) -> Result<Event, LeaseWriteError> {
     let mut event = Event::from([
         ("ts", raw_value(&mutation::timestamp(SystemTime::now())?)),
@@ -313,6 +328,9 @@ fn finished_event(
             );
         }
         event.insert("design_report", raw_value(&report));
+        if let Some(transport) = transport {
+            event.insert("transport_report", raw_value(&transport));
+        }
     }
     Ok(event)
 }

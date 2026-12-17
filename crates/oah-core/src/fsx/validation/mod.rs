@@ -61,7 +61,7 @@ pub(super) use unix::check_scratch as check_unix_scratch;
 pub(crate) use unix::open_state_directory;
 #[cfg(unix)]
 pub(super) use unix::prepare_scratch as prepare_unix_scratch;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use unix::verify_user_skill_directory;
 #[cfg(windows)]
 use windows as platform;

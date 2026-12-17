@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod refresh;
 pub(super) use refresh::files::{Lock, ensure_child, ensure_state, map_revision};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(super) use refresh::refresh_worktree;
 pub use refresh::{Prior, RefreshAction, RefreshError, RefreshResult, refresh, refresh_map};
 

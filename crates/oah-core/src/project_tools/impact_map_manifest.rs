@@ -148,7 +148,7 @@ pub struct Current {
     pub inputs: BTreeMap<String, String>,
     #[serde(skip)]
     admin_stamp: git::AdminStamp,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[serde(skip)]
     pub(super) graph_file: String,
 }
@@ -186,6 +186,7 @@ pub fn read_status(
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn read_init_status(
     ctx: &Ctx<'_>,
     project_id: &str,
@@ -395,7 +396,7 @@ fn sample(
             manifest,
             inputs,
             admin_stamp: observed.admin_stamp,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             graph_file: settings.graph_file.clone(),
         },
         settings,

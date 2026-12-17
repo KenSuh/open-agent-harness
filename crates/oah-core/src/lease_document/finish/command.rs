@@ -24,6 +24,9 @@ use crate::wiki::{
 };
 
 mod evidence;
+mod transport;
+
+pub(super) use transport::FinishTransportReport;
 
 pub struct FinishCommand<'a> {
     pub task: &'a str,
@@ -115,13 +118,6 @@ pub fn run_finish(
                 )
                 .into());
             }
-            // Even an unbound lease can intersect another task's retained transport data.
-            if transaction::has_finish_transport(state)? {
-                return Err(FinishCommandError::Compatibility(LeaseWriteError::new(
-                    "OAH_DESIGN_TRANSPORT_HISTORY_UNKNOWN",
-                    "the retained Design transport history requires the released Python finish guard; set OPEN_AGENT_HARNESS_PYTHON to its console interpreter",
-                )));
-            }
             if let Err(error) = mutation::check_design_preservation(&document) {
                 return Err(FinishCommandError::Compatibility(error));
             }
@@ -190,7 +186,21 @@ pub fn run_finish(
     let inputs = FinishInputs::new(env, &lease_project, &options, &lease, &stored)?;
     let mut evidence = evidence::Evidence::collect(&inputs, state, &stored);
     let design_history = FinishDesignHistory::read(state, options.task);
+    let transport_history = transport::FinishTransportHistory::read(state)?;
     let design = check_finish_design(env, common_dir, state, &document, &lease)?;
+    let transport = transport::check_finish_transport(
+        &inputs,
+        state,
+        &stored,
+        design.as_ref(),
+        &transport_history,
+    )?;
+    if !transport.watched_paths.is_empty() {
+        evidence = evidence.and_then(|mut evidence| {
+            evidence.watch_transport(&transport.watched_paths)?;
+            Ok(evidence)
+        });
+    }
     let wiki = if let Ok(observed) = &mut evidence {
         let (wiki, outputs) = observed.verify_wiki(&inputs);
         if let Err(error) = outputs {
@@ -200,13 +210,17 @@ pub fn run_finish(
     } else {
         inputs.wiki(None)?
     };
-    let changed = inputs.changes(
+    let mut changed = inputs.changes(
         &wiki,
         evidence
             .as_ref()
             .ok()
             .map(|evidence| evidence.inventory().untracked),
     )?;
+    if !transport.exempt.is_empty() {
+        let retained: BTreeSet<_> = transport.exempt.iter().map(String::as_str).collect();
+        changed.retain(|path| !retained.contains(path.as_str()));
+    }
     let outputs = if design.is_some() {
         evidence = evidence.and_then(|mut evidence| {
             evidence.watch_design_outputs(&lease_project.root, &changed)?;
@@ -261,7 +275,7 @@ pub fn run_finish(
             wiki_report: wiki_event.as_report(),
         },
         |_, live| {
-            if transaction::has_finish_transport(state)? {
+            if !transport_history.unchanged(state)? {
                 return Err(changed_during_finish(
                     options.task,
                     "Design transport history",
@@ -271,10 +285,11 @@ pub fn run_finish(
                 return Err(changed_during_finish(options.task, "Design binding"));
             }
             evidence.check(options.task)?;
+            transport.recheck_acknowledged(&lease_project.root, options.task)?;
             if let Some(design) = &design {
                 design.validate_live(live)?;
             }
-            Ok(design_report)
+            Ok((design_report, transport.report))
         },
     )?;
     Ok(FinishCommandResult {

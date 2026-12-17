@@ -116,7 +116,9 @@ fn a_missing_file_reads_as_the_defaults_and_nothing_is_created() {
     assert_eq!(effective.agent_for("review"), Some(AgentId::Codex));
     assert_eq!(effective.agent_for("fix"), Some(AgentId::Codex));
     assert_eq!(effective.agents.len(), 7);
-    assert_eq!(effective.agent(AgentId::Codex).tiers[3].effort, "highest");
+    for agent in AgentId::ALL {
+        assert_eq!(effective.agent(agent).tiers[3].effort, "high");
+    }
     assert_eq!(effective.models.profile, "balanced");
     assert!(config.notices().is_empty());
     assert!(

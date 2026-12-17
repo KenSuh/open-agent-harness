@@ -77,6 +77,22 @@ fn case(kind: &str) -> Value {
 }
 
 #[test]
+fn native_verdict_cases_decide_cleanly() {
+    assert_eq!(run(&case("cli"))["status"], verdict::CURRENT);
+    let mut changed = case("cli");
+    changed["after"] = ev("confirmed", Some("2.0"), "", false);
+    assert_eq!(run(&changed)["status"], verdict::UPDATED);
+    let mut absent_cli = case("cli");
+    absent_cli["cli"] = ev("absent", None, "CLI missing", false);
+    assert_eq!(run(&absent_cli)["status"], verdict::UNSUPPORTED);
+    let mut confirmation = case("plugin");
+    confirmation["update"] = ev("confirmed", Some("confirmation-required"), "", false);
+    assert_eq!(run(&confirmation)["status"], verdict::NEEDS_CONFIRMATION);
+    assert_eq!(verdict::UP_TO_DATE, "up-to-date");
+}
+
+#[test]
+#[ignore = "requires pinned 1.7.14 source via OAH_TOOLUPDATE_ORACLE_SOURCE"]
 fn synthetic_cases_match_pinned_v1714_python() {
     let mut cases = vec![
         case("cli"),

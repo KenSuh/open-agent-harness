@@ -30,10 +30,8 @@ struct CodexRules {
 }
 
 static FAMILIES: LazyLock<Families> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../src/oah/templates/engines/families.json"
-    ))
-    .expect("packaged release family rules")
+    serde_json::from_str(include_str!("../../templates/engines/families.json"))
+        .expect("packaged release family rules")
 });
 static CODEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&FAMILIES.engines.codex.identity).expect("packaged Codex family pattern")

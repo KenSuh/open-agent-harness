@@ -1,5 +1,5 @@
 mod git;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod impact;
 mod project;
 mod scope;
@@ -216,7 +216,7 @@ pub fn run_checks(
     settings: &Settings,
 ) -> Result<Report, Problem> {
     let prepared = scope::prepare_scope(root, state, task, touch)?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let (impact, touch_scope) = {
         let requested = touch
             .iter()
@@ -236,9 +236,9 @@ pub fn run_checks(
     ];
     not_proven.extend(base.evidence.not_proven);
     not_proven.extend(scope.not_proven);
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let (impact, impact_state) = impact.check(&touch_scope, &mut not_proven);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let (impact, impact_state) = {
         let (code, message) = crate::project_tools::NATIVE_IMPACT_UNAVAILABLE;
         not_proven.push("what else the touched paths affect (impact is unavailable)".into());

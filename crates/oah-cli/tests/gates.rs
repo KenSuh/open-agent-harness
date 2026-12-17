@@ -42,7 +42,7 @@ fn native_creation_and_structural_commands_work_without_source_or_node() {
     let template = fs::read_to_string(&path).unwrap();
     assert_eq!(
         template,
-        include_str!("../../../src/oah/templates/gates/GATES.md")
+        include_str!("../../oah-core/templates/gates/GATES.md")
             .replace("\r\n", "\n")
             .replace("{task}", "task")
     );

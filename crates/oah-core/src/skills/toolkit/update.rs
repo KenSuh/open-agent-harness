@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 const STATE: &str = "updates.json";
 const LOG: &str = "updates.jsonl";
-const CATALOG: &str = "src/oah/templates/toolkit/upstreams.json";
+const CATALOG: &str = "crates/oah-core/templates/toolkit/upstreams.json";
 const CATALOG_NAME: &str = "upstreams.json";
 
 #[derive(Debug)]
@@ -1260,8 +1260,8 @@ impl LocalCatalog {
                 format!("{}: {reason}", path.display()),
             )
         };
-        let folder =
-            BoundFolder::open(&project.join("src/oah/templates"), "toolkit").map_err(io_error)?;
+        let folder = BoundFolder::open(&project.join("crates/oah-core/templates"), "toolkit")
+            .map_err(io_error)?;
         let source = folder
             .read(CATALOG_NAME)
             .map_err(io_error)?

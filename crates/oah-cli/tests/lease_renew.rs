@@ -187,6 +187,26 @@ fn rejected_renewals_leave_the_existing_document_and_log_bytes() {
 }
 
 #[test]
+fn corrupt_event_history_takes_precedence_over_renewal_refusals() {
+    let fixture = Fixture::new();
+    let lease = record("one", "src", EXPIRY, fixture.repo.path());
+    let document = fixture.write_document(&json!({"version": 1, "leases": [lease]}));
+    let corrupt_history = [HISTORY, b"{\"event\":\n"].concat();
+    fs::write(fixture.state.join("events.jsonl"), &corrupt_history).unwrap();
+
+    for args in [["--agent", "another"], ["--task", "missing"]] {
+        assert_refused(
+            fixture.renew().args(args).output().unwrap(),
+            69,
+            "OAH_STATE_CORRUPT:",
+        );
+        assert_eq!(fixture.read("leases.json"), document);
+        assert_eq!(fixture.read("events.jsonl"), corrupt_history);
+        fixture.clean();
+    }
+}
+
+#[test]
 fn worker_refuses_pending_renewal_and_dispatcher_recovers_before_checking_owner() {
     let fixture = Fixture::new();
     let state =

@@ -20,8 +20,7 @@ use std::path::{Path, PathBuf};
 
 use super::inventory::{path_spelling, real_path, same_path};
 
-pub(super) const SHIPPED_CATALOG: &str =
-    include_str!("../../../../src/oah/templates/toolkit/upstreams.json");
+pub(super) const SHIPPED_CATALOG: &str = include_str!("../../templates/toolkit/upstreams.json");
 const UPSTREAM: &str = "UPSTREAM.json";
 const MARKER: &str = ".oah-skill.json";
 const KIT_MARK: &str = "open-agent-harness";

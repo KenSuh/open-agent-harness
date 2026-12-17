@@ -232,6 +232,7 @@ def scan_repo(repo: pathlib.Path, git: str, terms: list[Term]) -> tuple[list[Hit
 # Public historical merge commits whose GitHub-generated author metadata cannot be rewritten under main branch protection.
 HISTORICAL_MERGE_COMMIT_IDENTITIES = frozenset({
     "9863545eb89763e6fddc8df542079eababb5e18e",
+    "3e4184cf424136f9fa8ada9f0cde3f7b48487e88",
 })
 
 

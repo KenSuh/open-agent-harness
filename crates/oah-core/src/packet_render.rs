@@ -9,7 +9,7 @@ use crate::{
 mod stages;
 pub use stages::{PacketStagePlans, PlannedStage, StagePlanOptions, stage_plans};
 
-const TEMPLATE: &str = include_str!("../../../src/oah/templates/packet/PACKET.md");
+const TEMPLATE: &str = include_str!("../templates/packet/PACKET.md");
 const TASK: &str = "{{TASK}}";
 const PLAN: &str = "{{PLAN}}";
 const SCOPE: &str = "{{SCOPE}}";

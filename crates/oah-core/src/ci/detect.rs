@@ -35,9 +35,9 @@ pub struct Detection {
 impl Detection {
     pub(super) fn setup(&self) -> Option<&'static str> {
         Some(match self.ecosystem {
-            Ecosystem::Python => include_str!("../../../../src/oah/templates/ci/setup-python.yml"),
-            Ecosystem::Node => include_str!("../../../../src/oah/templates/ci/setup-node.yml"),
-            Ecosystem::Go => include_str!("../../../../src/oah/templates/ci/setup-go.yml"),
+            Ecosystem::Python => include_str!("../../templates/ci/setup-python.yml"),
+            Ecosystem::Node => include_str!("../../templates/ci/setup-node.yml"),
+            Ecosystem::Go => include_str!("../../templates/ci/setup-go.yml"),
             Ecosystem::Rust => return None,
         })
     }

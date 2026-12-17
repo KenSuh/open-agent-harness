@@ -4,6 +4,7 @@ pub mod call;
 pub mod capabilities;
 pub mod check;
 pub mod ci;
+pub mod context_mode;
 pub mod design;
 pub mod doctor;
 pub mod eval;

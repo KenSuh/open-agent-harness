@@ -356,7 +356,7 @@ quality_order = ["opus", "sonnet", "haiku"]  # strongest first; CLI aliases, edi
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "max",    timeout_min = 90 }
+max    = { model = "", effort = "high",   timeout_min = 90 }  # automatic effort cap: high (never auto xhigh/max/ultra)
 
 [engines.codex]
 command = ["codex"]
@@ -365,7 +365,7 @@ quality_order = []  # default: effective configured model; user may name an orde
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest effort the model supports
+max    = { model = "", effort = "high",   timeout_min = 90 }  # automatic effort cap: high (never auto xhigh/max/ultra)
 ```
 
 - **Difficulty to tier.** `oah recommend --kind <k> --intensity <i> --reasoning <r> --risk <r>`, or `--tier`
@@ -398,7 +398,7 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
 - **Command lines.** These are adapters, checked against the official CLI references on 2026-10-23.
   - Codex: `codex exec -C <dir> -s read-only|workspace-write [-m M] [-c model_reasoning_effort="E"] [--output-schema F] -o <out> [--ephemeral] -`, with the prompt on stdin.
   - Claude: `claude -p --output-format json [--model M] [--effort E] --permission-mode <mode> [--tools …]`, with the prompt on stdin. `--tools` restricts which tools exist; `--allowedTools` only pre-approves.
-- **Effort comes from what the model supports, with no fixed cap.**
+- **Automatic effort is capped at `high` across all engines.**
   - A non-empty tier model is an explicit pin and always wins. Otherwise use A14's automatic
     catalog mapping, then the engine's effective configuration for the launch directory, including
     the selected profile. For Codex, the adapter
@@ -408,10 +408,11 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
   - `oah` reads that model's `supported_reasoning_levels` from `$CODEX_HOME/models_cache.json`.
   - With usable metadata, a literal tier effort must be on that list, otherwise
     `OAH_EFFORT_UNSUPPORTED`.
-  - `highest` resolves to the highest listed reasoning effort. It skips modes that change behaviour,
-    such as `ultra`, which adds task delegation. For `gpt-6.1-sol` on 2026-10-23 that is `max`.
-  - The source's old "max → xhigh" cap was measured stale: the Codex CLI (and Orca 1.4.237) accept
-    `max` for `gpt-6.1-sol`.
+  - `highest` resolves to the highest ordinary listed reasoning effort at or below `high`. It skips
+    levels above `high` (`xhigh`, `max`) and modes that change behaviour, such as `ultra`, which
+    adds task delegation. Models with no supported ordinary effort at or below `high` fail closed.
+  - Historical receipts, approval records, and model catalog metadata retain `xhigh`/`max` labels
+    for backward compatibility while runtime automatic selection never exceeds `high`.
   - If the cache is missing or has no usable entry for that model, a literal effort is passed
     unchanged to the checks below. `highest` refuses before launch with `OAH_EFFORT_METADATA_MISSING`
     when no ordinary reasoning levels can be read; the message tells the user to refresh Codex's
@@ -1381,7 +1382,7 @@ whose checklists carry it.
 
 | # | Rule | Sections | Phases |
 |---|---|---|---|
-| A1 | Effort comes from what the model supports, with no fixed cap. `highest` means the top supported reasoning effort, which is `max` for `gpt-6.1-sol`. The model must resolve before launch; `highest` requires usable model metadata. The header verifies launch configuration; versioned normalization separately records expected inference effort. Lower effort fails the run, and unverified effort is labelled honestly. Effort is never downgraded silently. | 5.5, 11 | P2 review, P3, P6, this repo's runners |
+| A1 | **Amended: automatic reasoning effort is now capped at `high` across all engines (see 5.5).** Originally: effort comes from what the model supports, with no fixed cap; `highest` means the top supported reasoning effort. Now `highest` resolves to the top supported ordinary level at or below `high`, and models with no ordinary level at or below `high` fail closed. The model must resolve before launch; `highest` requires usable model metadata. The header verifies launch configuration; versioned normalization separately records expected inference effort. Lower effort fails the run, and unverified effort is labelled honestly. Effort is never downgraded silently. | 5.5, 11 | P2 review, P3, P6, this repo's runners |
 | A2 | "No network" does not turn off `oah impact` or a consent-enabled re-ranker. A provider requires explicit enablement and a key (A9); the brief can disable it. Every result reports `used` or `unused(reason)`, including `unused(not-enabled)` or `unused(no key)`. | 4 (row 17), 5.6, 5.10 | P4, P7 |
 | A3 | A task or review that touches DB tables, routines or GRANTs queries the DB backend plugin, and returns the query plus the graph identity (commit SHA, digest). Without the plugin it says so. | 5.6, 5.10 | P4, P6, P7 |
 | A4 | An empty `## Scope` warns loudly (`OAH_SCOPE_EMPTY`). A selection that depends on Scope's file kinds never silently selects nothing. | 5.6 | P4, P7 |
@@ -1393,7 +1394,7 @@ whose checklists carry it.
 ### Phase checklists
 
 **P2**
-- [ ] Review at the highest supported effort (`max`). The runner's header configuration check and inference normalization are verified (5.5). (A1)
+- [ ] Review at the highest permitted automatic effort (`high` under the automatic `high` cap; originally `max`). The runner's header configuration check and inference normalization are verified (5.5). (A1)
 
 **P3**
 P3b owns the call adapter and brief construction. P4b owns all intent wiring into `start`, `status`,
@@ -1457,7 +1458,7 @@ phase is planned, and is dropped only with a recorded reason.
 | C2 | Briefs have one fixed layout: worker line, preamble, the intent section verbatim, round instructions, the verify footer (the verify-what-changed rule, 5.11), then the intent footer. A test that compares a brief with an older baseline strips exactly one intent footer at that position, and fails when the footer is missing or duplicated. | P3, P6 |
 | C3 | A dispatch that reuses a stored brief or spec constructs a delivered brief containing the canonical intent footer. If it cannot deliver that brief, it refuses dispatch with `OAH_FOOTER_NOT_APPENDED`. | P3 |
 | C4 | A footer counts as present only when its opening marker is a whole line at line start. A brief that merely mentions the marker still gets the footer. Tier sync uses the same rule for its managed block. | P3, P7 |
-| C5 | No current document claims a fixed effort cap, such as "max is rejected". Docs written in P9, and later edits, follow the supported-effort rule (A1). | P9 |
+| C5 | **Superseded by the automatic `high` effort cap (see 5.5).** Current documents state that automatic reasoning effort is capped at `high` across all engines (`xhigh`, `max`, and `ultra` are never selected automatically) while preserving historical receipts and catalog metadata. *Originally:* no current document claims a fixed effort cap, such as "max is rejected". | P9 |
 | C6 | Any future skill-selection text describes the actual selection (by kind, stage, risk and availability) and never promises zero optional skills. | later |
 
 **Candidate checklist lines** (copy into each phase's checklist when that phase is planned):

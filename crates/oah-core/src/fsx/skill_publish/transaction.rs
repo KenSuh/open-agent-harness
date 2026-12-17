@@ -1082,6 +1082,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     fn rolled_back_update() -> (Fixture, Acquisition) {
         let f = Fixture::new();
         f.apply(1, None).unwrap();
@@ -1130,6 +1131,7 @@ mod tests {
         (f, old)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_native_publication_failure_restores_the_old_tree_to_a_vacant_destination() {
         let (f, old) = rolled_back_update();
@@ -1139,6 +1141,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_different_confirmed_update_can_follow_a_verified_rollback() {
         let (f, old) = rolled_back_update();
@@ -1183,6 +1186,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_new_install_can_follow_removal_after_a_verified_rollback() {
         let (f, old) = rolled_back_update();

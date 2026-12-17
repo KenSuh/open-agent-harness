@@ -2,7 +2,7 @@
 
 **데스크톱 앱부터 설치하려면** [README 데스크톱 설치 안내](../../README.ko.md#데스크톱-앱)에서 Windows 11 x64 NSIS 설치 파일과 `SHA256SUMS`를 받아 `Get-FileHash -Algorithm SHA256`으로 검증하고 Git 2.31 이상(`git --version`)을 확인한 뒤 실행하세요(미서명 파일이므로 SmartScreen 경고가 표시될 수 있습니다). 이어서 [처음 실행하기](../../README.ko.md#데스크톱-앱-경로-팀-구성하기)를 따라 프로젝트를 열고 에이전트에게 요청하면 됩니다.
 
-아래 안내는 **Python 소스 CLI**를 함께 설치할 때 사용합니다. Windows 11과 PowerShell만 있으면 된다. Windows 10 22H2에서도 대체로 돌아가지만 보장하지는 않는다. WSL은 필요 없다. 명령 하나가 나머지를 진행하고 무엇이든 설치하기 전에 먼저 묻는다.
+아래 안내는 Windows 11(Windows 10 22H2는 되는 데까지만 지원, WSL 불필요)에서 **네이티브 Rust `oah` CLI**를 설치하거나 소스에서 빌드할 때 사용한다. v1.8.0부터 OAH는 100% Pure Rust이며 **Python 런타임이 필요 없다**. 가장 빠른 방법은 위 OAH 데스크톱을 설치한 뒤 **설정 → 일반 → 터미널 명령 → 'oah' CLI를 PATH에 설치**를 고르는 것이며, 소스에서 직접 빌드(`cargo build --release -p oah-cli`)할 수도 있다.
 
 ## 1. 설치 방법 고르기
 
@@ -53,11 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\install\install.ps1
 
 설치는 다섯 단계로 진행된다.
 
-1. **Python 3.11 이상을 찾는다.** `py -3`, `python`, `python3` 순서로 찾는다. 없으면 **uv**를 권한다.
-   uv는 Python을 대신 내려받아 준다. 설치 프로그램은 공식 명령(`irm https://astral.sh/uv/install.ps1 | iex`)을
-   보여 주고 실행하기 전에 묻는다. 하위 프로세스에 `UV_NO_MODIFY_PATH=1`을 주므로 uv는 프로필이나
-   영구 PATH 설정을 고치지 않는다. uv 폴더는 현재 프로세스의 PATH에만 더해 바로 쓸 수 있게 한다.
-   저장된 PATH를 바꾸려면 4단계의 별도 질문에 동의한다.
+1. **Rust 툴체인 확인(소스 빌드 시에만).** OAH 데스크톱은 Python 런타임 없이 바로 동작하는 네이티브 `oah.exe` 바이너리를 함께 싣고 있다. 소스에서 직접 빌드하려면 [rustup](https://rustup.rs)으로 Rust를 설치한 뒤 `cargo build --release -p oah-cli`를 실행한다.
 2. **`oah`가 쓰는 도구를 확인한다.** 찾은 도구와 없는 도구를 표로 보여 주고 설치 계획을 이어서 보여 준다.
    빠진 도구마다 **공식 설치 명령을 그대로** 보여 준다. 짧은 안내와 공식 페이지도 함께 보여 주고
    `Install now? [y/N]`라고 묻는다. `y`를 입력해야만 설치하고 다른 답은 건너뛴다. 도구를 하나 설치할
@@ -102,7 +98,7 @@ Claude Code를 쓰려면 Pro, Max, Team, Enterprise 또는 Console 계정이 있
 | 도구 | 필요 여부 | Windows 공식 명령 |
 |---|---|---|
 | Git | 필수 | `winget install --id Git.Git -e --source winget` |
-| Python 3.11+ | 필수 | `uv python install 3.13` 또는 `winget install Python.Python.3.13` |
+| Rust (`cargo`) | 소스 빌드 전용(데스크톱 사용 시 불필요) | `winget install --id Rustlang.Rustup -e` |
 | Claude Code | 필수 | `irm https://claude.ai/install.ps1 \| iex` 또는 `winget install Anthropic.ClaudeCode` |
 | Codex CLI | 필수 | `irm https://chatgpt.com/codex/install.ps1 \| iex` |
 | uv | 권장 | `irm https://astral.sh/uv/install.ps1 \| iex` |

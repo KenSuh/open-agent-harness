@@ -12,6 +12,7 @@ const ORCA_CLI: &str = "https://www.onorca.dev/docs/cli/overview";
 const ORCA_PROJECT: &str = "orca project setup-existing-folder --help";
 const ASIDE_DEV: &str = "https://docs.aside.com/help/developers";
 pub(super) const ASIDE_INSTALL: &str = "curl -fsSL https://releases.aside.com/install.sh | bash";
+const CONTEXT_MODE_UPSTREAM: &str = crate::context_mode::UPSTREAM_URL;
 
 impl CompanionFact {
     fn manual(app: &str, title: &str, instruction: impl Into<String>, source: &str) -> Self {
@@ -43,6 +44,7 @@ pub(super) fn plan(env: &Env, root: &Path, apps: &[String]) -> Vec<CompanionFact
         match app.as_str() {
             "orca" => steps.extend(orca(env, root)),
             "aside" => steps.extend(aside()),
+            "context-mode" => steps.extend(context_mode_steps()),
             _ => unreachable!("known companion question"),
         }
     }
@@ -135,7 +137,7 @@ fn aside() -> Vec<CompanionFact> {
         )];
     }
     let installer = if cfg!(windows) {
-        include_str!("../../../../../src/oah/templates/companions/aside-cli-install.ps1")
+        include_str!("../../../templates/companions/aside-cli-install.ps1")
             .trim()
             .replace("\r\n", "\n")
     } else {
@@ -160,6 +162,35 @@ fn aside() -> Vec<CompanionFact> {
             "Let Codex use Aside (MCP server)",
             "codex mcp add aside -- aside mcp",
             ASIDE_DEV,
+        ),
+    ]
+}
+
+pub fn context_mode_steps() -> Vec<CompanionFact> {
+    vec![
+        CompanionFact::command(
+            "context-mode",
+            "Install the context-mode CLI (npm package, Elastic-2.0)",
+            crate::context_mode::INSTALL_COMMAND,
+            CONTEXT_MODE_UPSTREAM,
+        ),
+        CompanionFact::command(
+            "context-mode",
+            "Preview Option A stdio MCP registration for Claude Code, Codex, and Antigravity",
+            "oah context-mode on --dry-run",
+            CONTEXT_MODE_UPSTREAM,
+        ),
+        CompanionFact::command(
+            "context-mode",
+            "Register Option A stdio MCP after review (PreToolUse hooks stay OFF)",
+            "oah context-mode on --yes",
+            CONTEXT_MODE_UPSTREAM,
+        ),
+        CompanionFact::manual(
+            "context-mode",
+            "Keep Option A boundaries active",
+            "Never run `context-mode setup` (it installs PreToolUse hooks). Use `ctx_batch`/`ctx_search` for large logs or exploratory output only; keep URL fetch unused (web lookup stays with Aside/browser) and run gate, test, and CLI evidence commands directly for raw output.",
+            CONTEXT_MODE_UPSTREAM,
         ),
     ]
 }

@@ -19,16 +19,16 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project and follow the first setup. See what the project is ready for, who is working on each change and which checks have evidence.
 
-**Download OAH Desktop v1.7.15**
+**Download OAH Desktop v1.8.0**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/OAH_1.7.15_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/OAH_1.7.15_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
 <a name="skills-plugins-and-github-trending-in-v171"></a>
 
-[Install Desktop](#desktop-app) · [Set up & ask your agent](#desktop-app-path-set-up-your-team) · [What's new in v1.7.15](#whats-new-in-v1715) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.15) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) · [Source CLI](#source-cli)
+[Install Desktop](#desktop-app) · [Set up & ask your agent](#desktop-app-path-set-up-your-team) · [What's new in v1.8.0](#whats-new-in-v180) · [Layered search vs. grep](#layered-search-vs-plain-grep) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS) · [Native CLI](#source-cli)
 
 ## Install
 
@@ -36,14 +36,14 @@
 
 Have [Git 2.31 or later](https://git-scm.com/downloads) on your `PATH` (`git --version`) and a local checkout of a Git repository.
 
-1. **Download and verify.** Get the installer and [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/SHA256SUMS) from the [v1.7.15 downloads](#open-agent-harness-oah). Verify the file before opening it:
-   - **macOS (Apple silicon, macOS 13+):** run `shasum -a 256 OAH_1.7.15_aarch64.dmg` and confirm it matches `SHA256SUMS`.
-   - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.7.15_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
+1. **Download and verify.** Get the installer and [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS) from the [v1.8.0 downloads](#open-agent-harness-oah). Verify the file before opening it:
+   - **macOS (Apple silicon, macOS 13+):** run `shasum -a 256 OAH_1.8.0_aarch64.dmg` and confirm it matches `SHA256SUMS`.
+   - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.8.0_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
 2. **Install and open for the first time.**
    - **macOS.** Open the verified DMG, drag OAH into **Applications**, and launch it. Because the app is ad hoc signed (not Apple-notarized), macOS may block the first launch — open **System Settings → Privacy & Security → Open Anyway** and confirm. macOS remembers this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
-   - **Windows.** Run the verified NSIS installer (`OAH_1.7.15_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
+   - **Windows.** Run the verified NSIS installer (`OAH_1.8.0_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
 
-Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Need the Python source CLI instead? See [Source CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md)).
+Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Want to use the CLI directly in a terminal? See [Native CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md)).
 
 ## First run
 
@@ -126,10 +126,15 @@ Use **Wiki** or **Impact Map** beside the project name to open that view directl
   original documents intact.
 
   [![Wiki import result in OAH Desktop with one saved note, one reused note and the documents left out of the selection.](docs/assets/desktop-v1.7.11/wiki-import-en.jpg)](docs/assets/desktop-v1.7.11/wiki-import-en.jpg)
-- **Impact Map.** Preparation builds or refreshes it once the worktree has its first commit. A plain folder has no
-  Impact Map. When the checkout changes, use **Refresh Impact Map**. If you have an existing Graphify file, the optional **Check Graphify** action checks
-  whether it matches this checkout. Use `oah impact` in the Python source CLI to query affected files and checks.
+- **Wiki graph.** Open **Wiki Graph** from the project header to explore how your project notes link to each other, search across notes, and inspect the evidence behind each connection.
+
+  [![Wiki Graph in OAH Desktop showing linked project notes and relationship evidence.](docs/assets/desktop-v1.7.16/wiki-graph-en.jpg)](docs/assets/desktop-v1.7.16/wiki-graph-en.jpg)
+- **Impact Map & Database map.** Preparation builds or refreshes the Impact Map once the worktree has its first commit. A plain folder has no
+  Impact Map. When the checkout changes, use **Refresh Impact Map**. Open **Database Map** from the project header to inspect SQL tables, routines, grants, and triggers visually. If you have an existing Graphify file, the optional **Check Graphify** action checks
+  whether it matches this checkout. Run native `oah impact` on macOS, Linux, or Windows to query affected files, DB objects, and checks.
   To find who calls a TypeScript function at a specific Git revision, use the [direct call query](docs/commands.md#find-direct-typescript-calls).
+
+  [![Database Map in OAH Desktop showing SQL tables, routines, relationships and connection evidence.](docs/assets/desktop-v1.7.16/db-map-en.jpg)](docs/assets/desktop-v1.7.16/db-map-en.jpg)
 - **Jev.** Use **Settings → Jev** to save your API key, check the connection and configure automatic use on this
   device. Use **Project Settings → Jev** to edit the project's configuration and review its approved features.
   [Key and approval settings](docs/keys.md#a-key-alone-never-turns-the-re-ranker-on)
@@ -145,7 +150,7 @@ the first- and second-order impact. Open **Session details** or **Evidence for t
 
 In **Verification**, switch between **By gate**, **By session** and **Failures**. Open **Evidence** to see
 the recorded result and its ledger. A gate counts as passed when it has recorded passing evidence.
-Automatic lease and gate tracking requires the Python source CLI and approved gate tooling.
+Automatic lease and gate tracking works natively with the bundled `oah` CLI and approved gate tooling.
 
 [![Verification in OAH Desktop with a progress bar, gate groups by ledger, session badges and links to recorded evidence.](docs/assets/desktop-v1.7.11/verification-en.jpg)](docs/assets/desktop-v1.7.11/verification-en.jpg)
 
@@ -180,18 +185,48 @@ Automatic lease and gate tracking requires the Python source CLI and approved ga
    to review a GitHub folder or `SKILL.md` link. A Claude Code or Codex project copy that matches the reviewed files
    can use **Check for update**. Use **Remove…** to check the folder and its agents before moving it to a recovery location.
 
-In **Skill Management**, **Manage skills with the source CLI** lists the matching Python source CLI commands.
+In **Skill Management**, **Manage skills with the CLI** lists the matching native `oah` CLI commands.
 The bundled native CLI lists local skill folders with `oah skills list`. Use `--json` to include
 `compatible_agents` when other agents use a location. See [Installed skill management](docs/skills-and-capabilities.md#manage-a-skill-already-installed-on-your-computer).
 
-For search by technology and toolkit management, use the [Python source CLI](#inspect-and-choose-skills-in-the-cli).
+For search by technology and toolkit management, use the [native `oah` CLI](#inspect-and-choose-skills-in-the-cli).
 
-## What's new in v1.7.15
+## What's new in v1.8.0
 
-- The bundled Rust CLI handles more of project initialization, design tasks, leases and finish, and skill and source management.
-- On macOS and Windows, OAH Desktop handles Wiki indexing, Impact Map, and device-level Jev settings in native code.
-- `oah land` and managed `oah skills read --run` use the Python compatibility path. Install the matching OAH Python package in a Python 3.11 or newer environment and set `OPEN_AGENT_HARNESS_PYTHON` to that environment's Python executable path.
-- Install the bundled `oah` command to `PATH` from **Settings → General**, manage project-specific tools in **Project Settings**, and check for Desktop updates from **Settings → General** (with Windows checks for a running `oah.exe`).
+> [!TIP]
+> **v1.8.0 is 100% Pure Rust — zero Python runtime required.** Install OAH Desktop or build `oah-cli` once and run every native workflow command across macOS, Linux, and Windows.
+
+| Area | What changed in v1.8.0 |
+|---|---|
+| **Pure Rust CLI & Desktop** | Completed the full transition across `oah-core`, `oah-cli`, and `oah-desktop`. Removed `src/oah/`, `pyproject.toml`, and `source_compat`; embedded templates now live in `crates/oah-core/templates/`. |
+| **All-platform native `oah impact`** | Impact Map builds, incremental refreshes, and affected-file / DB / call-site queries run natively in Rust on macOS, Linux, and Windows. |
+| **Auto effort cap at `high`** | Automatic difficulty-based reasoning effort is capped at `high` for predictable latency and cost while preserving explicit user overrides. |
+| **`context-mode` Option A stdio MCP** | Native `oah context-mode` setup registers the stdio MCP server so large logs and test runs stay indexed outside the agent context window. |
+| **Wiki Graph & Database Map** | Inspect linked notes in **Wiki Graph** and SQL tables, routines, grants, and triggers in **Database Map** directly from the Desktop header. |
+
+## Layered search vs. plain grep
+
+Plain `grep` and full-repository reads burn context tokens on false positives while missing semantic decisions, cross-file call chains, and downstream SQL dependencies. OAH combines two three-layer lookup pipelines so agents read only the exact notes, callers, and checks that matter.
+
+### 1. Wiki layered search (`gbrain` → `Graphify` → curated wiki rollover)
+
+[![Three-layer wiki search depth graph: gbrain semantic vector grids at the bottom, Graphify knowledge graph links in the middle, and curated wiki notes highlighted at the top.](docs/assets/desktop-v1.8.0/wiki-search-depth-graph.jpg)](docs/assets/desktop-v1.8.0/wiki-search-depth-graph.jpg)
+
+| Layer | Role | Advantage over plain grep / full-repo read |
+|---|---|---|
+| **1. `gbrain` semantic recall** | Local embedding search (`bge-m3:latest`) over committed notes | Finds prior decisions by meaning even when wording or file names changed. |
+| **2. `Graphify` knowledge graph** | Traverses explicit note links, communities, and shortest paths | Surfaces connected constraints and multi-hop architecture rationale without opening unrelated docs. |
+| **3. Curated wiki rollover** | Reads only the cited primary Markdown notes (`index.md`, `log.md`, decisions) | Keeps ground truth compact across sessions so agents never re-read stale chat logs. |
+
+### 2. Code & DB Impact Map search (affected files → TS call sites → DB impact map)
+
+[![Three-layer code and database impact depth graph: a changed source module at the top, TypeScript direct call sites in the middle, and downstream SQL tables, routines, and triggers at the bottom.](docs/assets/desktop-v1.8.0/code-impact-depth-graph.jpg)](docs/assets/desktop-v1.8.0/code-impact-depth-graph.jpg)
+
+| Layer | Role | Advantage over plain grep / full-repo read |
+|---|---|---|
+| **1. Affected files & gates (`oah impact`)** | Maps changed paths to `pin`, `exec`, `link`, and `mention` dependents | Tells you the exact tests, workflows, and gate checks to re-run instead of running everything blindly. |
+| **2. TypeScript direct call sites (`--call-sites`)** | Compiler-backed call-site lookup at an exact Git revision | Separates real calls to a symbol from comments, strings, and same-named methods. |
+| **3. DB impact map (`db_table:` / `db_routine:`)** | Traces SQL tables, routines, grants, and triggers across migrations and code | Catches downstream schema, RLS, and stored-procedure callers that text search misses. |
 
 <a name="release-history"></a>
 <a name="desktop-workflow-in-v1711"></a>
@@ -207,25 +242,20 @@ See the [v0.4.0 release history](docs/release-history.md#new-in-v040) for the or
 
 </details>
 
-## Work with the source CLI
+## Work with the CLI
 
 ### Source CLI
 
-Use the source CLI for project setup, skills and the full task loop. It needs Git and Python 3.11 or later.
-The installers check prerequisites and ask before installing missing tools.
+Install the bundled native Rust `oah` CLI directly from OAH Desktop (**Settings → General → Terminal command → Install 'oah' CLI to PATH**), or build from source with Rust (`cargo build --release -p oah-cli`). Only Git 2.31 or later is required at runtime — no Python runtime is needed.
 
-- **macOS.** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/install.sh), verify it against `SHA256SUMS`, then run `bash ./install.sh` from its folder. [macOS CLI guide](docs/install-macos.md)
-- **Windows.** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/install.ps1), verify it against `SHA256SUMS`, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` from its folder. [Windows CLI guide](docs/install-windows.md)
-
-You can also verify and unpack the [macOS source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/open-agent-harness-v1.7.15.tar.gz)
-or [Windows source archive](https://github.com/KenSuh/open-agent-harness/releases/download/v1.7.15/open-agent-harness-v1.7.15.zip),
-then run the corresponding installer under `install/`. Add `--dry-run` (`-DryRun` on Windows) to preview the steps.
+- **macOS:** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.sh) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [macOS CLI guide](docs/install-macos.md)
+- **Windows:** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.ps1) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [Windows CLI guide](docs/install-windows.md)
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.7.15
+oah 1.8.0
 ```
 
 ### Alternative: initialize a separate project with the source CLI
@@ -244,8 +274,7 @@ in that project and ask in plain words.
 
 ### Inspect and choose skills in the CLI
 
-Use the full [Python source CLI](#source-cli) for these commands. Desktop ships its own helper. Run the commands
-from a Git project folder. Start with a built-in catalog search by technology, which needs no design.
+Run these commands with the native [`oah` CLI](#source-cli) from a Git project folder. Start with a built-in catalog search by technology, which needs no design.
 
 ```sh
 oah skills find --tech database=postgresql --provider seed
@@ -296,11 +325,11 @@ tool to work through the stage you assigned.
 The desktop app offers **Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode and Antigravity** as workflow
 choices. **Agents** also lists Cursor for skills and rules. Choose from the tools available on your machine.
 
-The bundled native CLI handles `init`, `doctor`, `sections`, `rules`, design tasks, leases and finish, and skill and source management, while `oah land` and managed `oah skills read --run` use the Python compatibility path. The Python source CLI reads the build, review and fix assignments. Its `oah call` command directly launches Claude Code and Codex CLI. Use other assigned agents in their own tools. The source CLI's `oah review` uses Codex, and automatic `oah fix` requires Codex as the fix agent.
+The native Rust CLI handles `init`, `doctor`, `sections`, `rules`, `impact`, `wiki`, `context-mode`, `bridge`, design tasks, leases and finish, gates, packets, and skill and source management directly with no Python runtime. Use other assigned agents in their own tools.
 
 ## What oah does for you
 
-The project tools and the full Python source CLI help you trace which files, checks and decisions a change affects.
+The Desktop project tools and the native Rust `oah` CLI help you trace which files, checks and decisions a change affects.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/features-dark.svg">
@@ -338,7 +367,7 @@ your answer when a problem repeats or a design decision is needed. A round limit
 Ask “Is the review done?” or “Did all the gates pass?” Inspect the result and confirm before it lands in your
 project's main branch. The [CLI walkthrough](docs/how-it-works.md) shows the underlying commands.
 Start or resume a [guided design conversation](docs/skills-and-capabilities.md#guided-design) in your chosen agent
-with the Python source CLI.
+with the native `oah` CLI.
 
 ## Roadmap
 
@@ -352,11 +381,9 @@ Plans can change as the tools change. See the [project plan](docs/PLAN.md) and [
 
 <a name="planned-work"></a>
 
-#### Gradual Rust migration
+#### Pure Rust architecture (completed in v1.8.0)
 
-The existing Cargo workspace includes the shared Rust library `oah-core` and the native `oah-cli`. As of v1.7.15, Desktop handles Wiki indexing, Impact Map, and device-level Jev settings in native code, and the bundled Rust CLI covers much of project initialization, `doctor`, `sections`, `rules`, design tasks, leases and finish, and skill and source management. Commands not yet cut over (such as `oah land` and managed `oah skills read --run`) use the Python compatibility path (`OPEN_AGENT_HARNESS_PYTHON`).
-
-We plan to move commands to Rust in small groups while preserving their behavior. Commands still in Python will have a fallback during the transition.
+As of v1.8.0, OAH CLI (`oah-cli`), core library (`oah-core`), and OAH Desktop (`oah-desktop`) are 100% Pure Rust. The legacy `src/oah/` Python package, `pyproject.toml`, and `source_compat` Python relay have been removed, and templates live directly under `crates/oah-core/templates/`.
 
 <details>
 <summary>Migration steps and open decisions</summary>

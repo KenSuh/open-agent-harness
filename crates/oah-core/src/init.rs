@@ -35,12 +35,11 @@ use std::fmt;
 use std::str::Utf8Error;
 use std::sync::LazyLock;
 
-const CONFIG: &str = include_str!("../../../src/oah/templates/init/config.toml");
-const RERANK_ON: &str = include_str!("../../../src/oah/templates/init/rerank-on.toml");
-const RERANK_OFF: &str = include_str!("../../../src/oah/templates/init/rerank-off.toml");
-const GITIGNORE: &str = include_str!("../../../src/oah/templates/init/gitignore.txt");
-const OBSIDIAN_IGNORE: &str =
-    include_str!("../../../src/oah/templates/obsidian/gitignore-snippet.txt");
+const CONFIG: &str = include_str!("../templates/init/config.toml");
+const RERANK_ON: &str = include_str!("../templates/init/rerank-on.toml");
+const RERANK_OFF: &str = include_str!("../templates/init/rerank-off.toml");
+const GITIGNORE: &str = include_str!("../templates/init/gitignore.txt");
+const OBSIDIAN_IGNORE: &str = include_str!("../templates/obsidian/gitignore-snippet.txt");
 const UNLAZY_IGNORE: &str = "# The project copy of unlazy that oah init installed; it is a git checkout of its own.\n.agents/skills/unlazy/\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -550,8 +549,8 @@ pub fn default_branch(mut git: impl FnMut(&[&str]) -> Option<String>) -> (String
 /// Plans the localized managed rules from already captured, separate files.
 pub fn plan_rules(files: &RulesFiles, lang: Option<&str>) -> Result<RulesPlan, RulesError> {
     let bodies = BlockBodies {
-        en: include_str!("../../../src/oah/templates/rules/block.en.md").replace("\r\n", "\n"),
-        ko: include_str!("../../../src/oah/templates/rules/block.ko.md").replace("\r\n", "\n"),
+        en: include_str!("../templates/rules/block.en.md").replace("\r\n", "\n"),
+        ko: include_str!("../templates/rules/block.ko.md").replace("\r\n", "\n"),
     };
     rules::plan(&RulesInput {
         files,
