@@ -631,13 +631,26 @@ class NativeInitApply(InitFixture):
         if sys.stdin is None or not sys.stdin.isatty():
             self.skipTest("requires Windows console stdin")
 
+        system = Path(os.environ["SystemRoot"]) / "System32"
+        account = subprocess.check_output([system / "whoami.exe", "/user", "/fo", "csv", "/nh"], timeout=10)
+        sid = account.strip().rsplit(b",", 1)[-1].strip(b'"').decode("ascii")
+        self.assertRegex(sid, r"^S-1-(?:[0-9]+-)+[0-9]+$")
+        icacls = system / "icacls.exe"
+        system_and_administrators = ("*S-1-5-18", "*S-1-5-32-544")
         original = b"# Existing ignore rules\r\n"
         for scratch_in_state in (False, True):
             with self.subTest(scratch="state" if scratch_in_state else "project"):
                 area, root, env = self.fixture(files={".gitignore": original}, tools=LOCAL_TOOLS,
                                                signed_in=True, commit=True)
-                state = area / "configured state"
-                state.mkdir()
+                state = area / "state fixture" / "configured state"
+                for directory in (state.parent, state):
+                    directory.mkdir(mode=0o700)
+                    subprocess.run([icacls, directory, "/grant:r", f"*{sid}:(OI)(CI)F", "/inheritance:r"],
+                                   check=True, capture_output=True, timeout=10)
+                    subprocess.run([icacls, directory, "/remove", *system_and_administrators],
+                                   check=True, capture_output=True, timeout=10)
+                    subprocess.run([icacls, directory, "/setowner", f"*{sid}"],
+                                   check=True, capture_output=True, timeout=10)
                 scratch = (state if scratch_in_state else root) / "fixture temp"
                 scratch.mkdir()
                 env.update(OAH_STATE_DIR=str(state), TEMP=str(scratch), TMP=str(scratch))
@@ -659,6 +672,11 @@ class NativeInitApply(InitFixture):
                     updated = (root / ".gitignore").read_bytes()
                     self.assertTrue(updated.startswith(original), updated)
                     self.assertGreater(len(updated), len(original))
+                    changed = self.inventory(area)
+                    allowed = tuple(f"{path.relative_to(area).as_posix()}/" for path in (root, state))
+                    for name in before.keys() | changed.keys():
+                        if not name.startswith(allowed):
+                            self.assertEqual(changed.get(name), before.get(name), name)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
     def test_windows_protected_replacement_preflight(self):
