@@ -249,11 +249,11 @@ def replay(folder, native):
     probe.chmod(0o700)
     probe_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(probe))
 
-    def handed_off(args):
-        before = snapshot(state)
-        code, out, err = capture([native, *args], work, probe_env)
+    def handed_off(args, cwd=work):
+        before = snapshot(cwd), snapshot(state)
+        code, out, err = capture([native, *args], cwd, probe_env)
         assert (code, out, err) == (27, b"\0".join(os.fsencode(value) for value in ["1.7.14", *args]) + b"\0", b""), (args, code, out, err)
-        assert snapshot(state) == before
+        assert (snapshot(cwd), snapshot(state)) == before
 
     handed_off(["call", "codex", "--stage=review", "--launcher", "process", "--tier", "medium", "--message", "x  café\ny"])
     print("PASS unmatched process route hands off the original argv byte for byte")
@@ -293,6 +293,11 @@ def replay(folder, native):
     for key in ("budget_profile", "prep_id", "pack_id"):
         update_offer(**{key: "sha256:" + "f" * 64})
         refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
+    for changed_task in (dict(plain_offer["task"], task="foreign-task"),
+                         dict(plain_offer["task"], lease=dict(plain_offer["task"]["lease"], generation=0)),
+                         dict(plain_offer["task"], lease=dict(plain_offer["task"]["lease"], generation=99))):
+        update_offer(task=changed_task)
+        refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
     offer_file.write_bytes(offer_bytes)
     for changes in ({"status": "finished"}, {"launcher": {"name": "process"}}):
         result_file.write_text(json.dumps(dict(json.loads(result_bytes), **changes)), encoding="utf-8")
@@ -300,6 +305,8 @@ def replay(folder, native):
     result_file.write_bytes(result_bytes)
 
     lease_path = state / "leases.json"
+    lease_path.unlink()
+    refuse(plain_args, b"OAH_NATIVE_OFFER_STALE")
     for fields in ({"generation": 0}, {"id": "replacement-lease"}, {"expires_at": iso(old)},
                    {"task": "foreign-task"}, {"worktree": str(folder / "other-worktree")}):
         changed = json.loads(prior_lease)
@@ -485,6 +492,74 @@ def replay(folder, native):
     code, _, err = capture([*reference, *base], work, source_env)
     assert code == 1 and b"OAH_INTENT_NOT_CURRENT" in err, (code, err)
     print("PASS expired lease and stale packet leave state unchanged during native qualification and the release refuses both")
+    packet.write_bytes(packet_before)
+
+    venv = folder / "release-venv"
+    fixture_output([sys.executable, "-B", "-m", "venv", "--without-pip", venv], work, env)
+    python = venv / "bin/python3"
+    packages = Path(fixture_output([python, "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                   work, env).decode().strip())
+    assert packages.is_relative_to(venv)
+    (packages / "oah-fixture.pth").write_text(f"{source}\n", encoding="utf-8")
+    compatibility_env = dict(env, OPEN_AGENT_HARNESS_PYTHON=str(python))
+
+    def handoff_before_lock(args, cwd):
+        lock = state / ".lock"
+        lock_backup = folder / "lock-backup"
+        lock.rename(lock_backup)
+        lock.mkdir()
+        try:
+            handed_off(args, cwd)
+        finally:
+            lock.rmdir()
+            lock_backup.rename(lock)
+
+    def released_profile(label, cwd=work):
+        handed_off(base, cwd)
+        offered = json.loads(checked([native, *base], cwd, compatibility_env))
+        args = settle_args(offered, child="Hôte café 42")
+        handoff_before_lock(args, cwd)
+        before = snapshot(state)
+        first = json.loads(checked([native, *args], cwd, compatibility_env))
+        assert first["existing"] is False and first["offer"]["state"] == "settled-succeeded"
+        assert json.loads(checked([*reference, *args], cwd, source_env)) == dict(first, existing=True)
+        after = snapshot(state)
+        changed = {path for path, entry in after.items() if path not in before or before[path][2] != entry[2]}
+        assert changed == {Path("runs/fixture") / offered["run"] / name for name in
+                           ("native-offer.json", "native-settlement.json", "skills-receiving.json")}
+        assert before.keys() <= after.keys()
+        print(f"PASS offer and settle delegate {label} before the native lock and v1.7.14 reads the first receipt")
+
+    second_worktree = folder / "second worktree"
+    git_run("worktree", "add", "-q", "--detach", second_worktree)
+    released_profile("a second worktree", second_worktree)
+
+    config_target = folder / "config.toml"
+    config.rename(config_target)
+    config.symlink_to(config_target)
+    released_profile("a linked local config file")
+    config.unlink()
+    config_target.rename(config)
+
+    config_dir = folder / "config-dir"
+    config.parent.rename(config_dir)
+    config.parent.symlink_to(config_dir, target_is_directory=True)
+    released_profile("a linked local config directory")
+    config.parent.unlink()
+    config_dir.rename(config.parent)
+
+    config.write_bytes(before_config + b"#" + b"c" * 1_048_576 + b"\n")
+    released_profile("a config beyond the native read limit")
+    config.write_bytes(before_config)
+
+    packet.write_bytes(packet_before.replace(b"\n", b"\r\n"))
+    released_profile("a CRLF packet")
+    packet.write_bytes(packet_before + b"\n" + b"p" * 65_536 + b"\n")
+    released_profile("a packet beyond the native brief limit")
+
+    packet.write_bytes(packet_before.replace(b"Revision: 1", b"Revision: 18446744073709551616"))
+    checked([*reference, "start", "--task", "fixture", "--agent", "claude", "--packet", "PACKET.md"], work, source_env)
+    released_profile("a packet revision beyond native identity capacity")
 
 
 if __name__ == "__main__":

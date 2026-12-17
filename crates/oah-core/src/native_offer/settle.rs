@@ -7,6 +7,7 @@ use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 
+use super::admission::QualificationFailure;
 use super::{Request, admission, local_project, protocol};
 use crate::Coded;
 use crate::config::SourceValue;
@@ -62,12 +63,16 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
         message: "",
         packet: None,
     };
-    let check_authority =
-        |now| admission::check_authority(env, &project, state, &basis, platform, now);
-    let Some((before_lock, _)) = check_authority(Utc::now()) else {
-        return Some(Err(stale(
-            "the task no longer has a current local lease and packet",
-        )));
+    let qualify_authority =
+        |now| admission::qualify_authority(env, &project, state, &basis, platform, now);
+    let before_lock = match qualify_authority(Utc::now()) {
+        Ok((authority, _)) => authority,
+        Err(QualificationFailure::Unsupported) => return None,
+        Err(QualificationFailure::InvalidAuthority) => {
+            return Some(Err(stale(
+                "the task no longer has a current local lease and packet",
+            )));
+        }
     };
     let operation = || -> Result<Option<Settlement>, String> {
         let lock_name = OsStr::new(".lock");
@@ -98,7 +103,8 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
         let (result, prompt, skills) = (result?, prompt?, skills?);
         let now = Utc::now();
         let expires = check_offer(&offer, &basis, request.run, &result, &prompt, now)?;
-        let (checked, config) = check_authority(now)
+        let (checked, config) = qualify_authority(now)
+            .ok()
             .filter(|(current, _)| *current == before_lock)
             .ok_or_else(|| stale("the current lease or packet changed while acquiring the lock"))?;
         let digest = offer["message"]["sha256"]
@@ -155,7 +161,7 @@ pub fn settle(env: &Env, request: &SettlementRequest<'_>) -> Option<Result<Settl
             let now = Utc::now();
             require_same(
                 now < expires
-                    && check_authority(now).is_some_and(|(live, _)| live == checked)
+                    && qualify_authority(now).is_ok_and(|(live, _)| live == checked)
                     && ordinary(),
             )?;
             require_same(!has_managed_files(run.path())?)?;
