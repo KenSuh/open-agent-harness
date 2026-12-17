@@ -71,6 +71,11 @@ fn desktop_probe_matches_the_public_runner() {
 }
 
 fn exercise_probe(oracle: Option<&Path>) {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
+
     let temp = if cfg!(windows) {
         PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
     } else {

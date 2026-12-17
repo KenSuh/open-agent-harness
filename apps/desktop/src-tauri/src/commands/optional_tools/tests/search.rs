@@ -82,6 +82,11 @@ fn desktop_search_matches_the_public_1_7_14_runner() {
 }
 
 fn exercise(oracle: Option<&Path>) {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
+
     if std::env::var_os("OAH_WIKI_SEARCH_FORBID_RUNNER").is_some() {
         assert_project_tools_sidecar_absent();
     }
@@ -207,6 +212,11 @@ fn assert_tags(provider: OllamaFixture, count: usize) {
 
 #[test]
 fn desktop_search_cancels_a_running_query_and_rechecks_the_selection() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
+
     let provider = OllamaFixture::start(Serve::Ready, MODEL, MODEL);
     let fixture = Fixture::new("interrupted", provider.port);
     let ipc = Ipc::open(&fixture);

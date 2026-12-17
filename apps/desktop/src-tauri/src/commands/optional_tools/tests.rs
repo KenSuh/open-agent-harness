@@ -17,6 +17,9 @@ use tauri::{WebviewWindow, WebviewWindowBuilder};
 
 mod activity_ipc;
 mod build;
+#[cfg(windows)]
+#[path = "../../../../../../crates/oah-core/src/project_tools/windows_fixture_owner.rs"]
+mod fixture_owner;
 mod probe;
 mod search;
 mod search_fixture;

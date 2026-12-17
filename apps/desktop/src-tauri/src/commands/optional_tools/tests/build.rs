@@ -140,6 +140,11 @@ mod published {
 
     #[test]
     fn desktop_build_publishes_reuses_and_guards_the_current_index() {
+        #[cfg(windows)]
+        if fixture_owner::ran_in_user_owned_child() {
+            return;
+        }
+
         let server = OllamaFixture::start(Serve::Build, MODEL, MODEL);
         let fixture = example("build-guard", server.port);
         let gate = fixture.area.0.join("version-gate");
