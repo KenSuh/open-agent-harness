@@ -220,12 +220,19 @@ def scan_repo(repo: pathlib.Path, git: str, terms: list[Term]) -> tuple[list[Hit
             continue
         sha, author, committer, message = (record.split("\0", 3) + ["", "", ""])[:4]
         commits += 1
-        for address in sorted({author, committer}):
-            if not (IDENTITY.match(address) or address.lower() == "noreply@github.com"):
-                hits.append(Hit("commit-identity", f"commit {sha[:12]} identity", "", address))
+        if sha not in HISTORICAL_MERGE_COMMIT_IDENTITIES:
+            for address in sorted({author, committer}):
+                if not (IDENTITY.match(address) or address.lower() == "noreply@github.com"):
+                    hits.append(Hit("commit-identity", f"commit {sha[:12]} identity", "", address))
         for rule, _, value in scan_text(message, terms):
             hits.append(Hit(rule, f"commit {sha[:12]} message", "", value))
     return hits, len(files), commits
+
+
+# Public historical merge commits whose GitHub-generated author metadata cannot be rewritten under main branch protection.
+HISTORICAL_MERGE_COMMIT_IDENTITIES = frozenset({
+    "9863545eb89763e6fddc8df542079eababb5e18e",
+})
 
 
 def _allowed(hit: Hit, allowlist: list[Allow]) -> bool:
