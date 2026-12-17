@@ -2197,7 +2197,7 @@ class Prepared:
     warnings: tuple[str, ...]
     retain_worker_text: bool = dataclasses.field(default=True, kw_only=True)
     e_digest: str | None = dataclasses.field(default=None, kw_only=True)
-    prepared_prompt_sha256: str | None = dataclasses.field(default=None, kw_only=True)
+    prepared_prompt_sha256: str | None = dataclasses.field(default=None, kw_only=True, compare=False)
 
     @property
     def run(self) -> runs.Run:
