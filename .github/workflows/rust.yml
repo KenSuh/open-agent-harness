@@ -485,7 +485,7 @@ jobs:
           chmod +x "$ai_dir/OAH.AppImage"
           (cd "$ai_dir" && ./OAH.AppImage --appimage-extract >/dev/null)
           node apps/desktop/scripts/native-package.mjs "$ai_dir/squashfs-root/usr/bin/oah-desktop"
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node apps/desktop/scripts/smoke-start.mjs --native-release --app "$ai_dir/squashfs-root/usr/bin/oah-desktop"
+          (cd "$ai_dir/squashfs-root/usr" && APPDIR="$ai_dir/squashfs-root" WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node "$GITHUB_WORKSPACE/apps/desktop/scripts/smoke-start.mjs" --native-release --app "$ai_dir/squashfs-root/usr/bin/oah-desktop")
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: oah-installer-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_attempt }}

@@ -211,8 +211,20 @@ export function releaseEnvironment(root, platform = process.platform) {
   return { cwd, env };
 }
 
+export function appLaunchOptions(app, isolation, platform = process.platform) {
+  if (platform === "linux") {
+    const binDir = dirname(resolve(app));
+    const usrDir = dirname(binDir);
+    const appDir = dirname(usrDir);
+    if (basename(binDir) === "bin" && basename(usrDir) === "usr" && existsSync(join(appDir, "AppRun"))) {
+      return { ...isolation, cwd: usrDir, env: { ...isolation.env, APPDIR: appDir } };
+    }
+  }
+  return isolation;
+}
+
 async function withReleaseApp(app, isolation, label, check) {
-  const running = startApp(app, isolation.env.OAH_HOME, { ...isolation, stdio: ["ignore", 2, 2] });
+  const running = startApp(app, isolation.env.OAH_HOME, { ...appLaunchOptions(app, isolation), stdio: ["ignore", 2, 2] });
   try {
     await check(running);
     if (running.state.exited) throw new Error(`${label} Desktop exited prematurely (code ${running.state.code})`);

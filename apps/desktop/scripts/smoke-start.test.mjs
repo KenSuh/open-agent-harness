@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
+import { appLaunchOptions, nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
 import { workspaceVersion } from "./stage-cli.mjs";
 
 const smokeCommand = fileURLToPath(new URL("./smoke-start.mjs", import.meta.url));
@@ -230,6 +230,31 @@ test("the Linux release environment forwards display settings while isolating XD
   assert.equal(env.OAH_STATE_DIR, join(root, "lease-state"));
   assert.equal(env.OPEN_AGENT_HARNESS_PYTHON, undefined);
   assert.equal(env.OAH_DEV_CLI, undefined);
+});
+
+test("Linux AppImage launches from squashfs-root/usr with APPDIR while deb keeps repo cwd", (t) => {
+  const root = tempDir(t);
+  const isolation = releaseEnvironment(root, "linux");
+
+  const debBin = join(root, "extracted-deb", "usr", "bin");
+  mkdirSync(debBin, { recursive: true });
+  const debApp = join(debBin, "oah-desktop");
+  writeFileSync(debApp, "");
+  const debLaunch = appLaunchOptions(debApp, isolation, "linux");
+  assert.equal(debLaunch.cwd, isolation.cwd);
+  assert.equal(debLaunch.env.APPDIR, undefined);
+
+  const appDir = join(root, "squashfs-root");
+  const appBin = join(appDir, "usr", "bin");
+  mkdirSync(appBin, { recursive: true });
+  writeFileSync(join(appDir, "AppRun"), "#!/bin/sh\n");
+  const appImageApp = join(appBin, "oah-desktop");
+  writeFileSync(appImageApp, "");
+  const appImageLaunch = appLaunchOptions(appImageApp, isolation, "linux");
+  assert.equal(appImageLaunch.cwd, join(appDir, "usr"));
+  assert.equal(appImageLaunch.env.APPDIR, appDir);
+  assert.equal(appImageLaunch.env.OAH_HOME, isolation.env.OAH_HOME);
+  assert.equal(appImageLaunch.env.OAH_STATE_DIR, isolation.env.OAH_STATE_DIR);
 });
 
 test("native mode validates the canonical Windows, macOS and Linux executable layouts", (t) => {
