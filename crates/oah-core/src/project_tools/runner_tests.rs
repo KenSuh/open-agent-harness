@@ -10,46 +10,25 @@ fn bundled_windows_tools_use_and_clean_the_explicit_root_and_refuse_a_shared_anc
     use std::process::Command;
 
     let system = std::env::var_os("SystemRoot").unwrap();
-    let powershell = Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let system32 = Path::new(&system).join("System32");
+    let powershell = system32.join("WindowsPowerShell/v1.0/powershell.exe");
     let git = crate::paths::find_git(&Env::from_process().unwrap()).unwrap();
     let fixture = tempfile::tempdir_in(std::env::var_os("USERPROFILE").unwrap()).unwrap();
-    let clean = fixture.path().join("Owned Scratch");
-    let shared = fixture.path().join("Shared");
+    let base = crate::paths::canonical_folder(fixture.path()).unwrap();
+    let clean = base.join("Owned Scratch");
+    let shared = base.join("Shared");
     let refused = shared.join("Owned Scratch");
-    fs::create_dir(&clean).unwrap();
-    fs::create_dir_all(&refused).unwrap();
-
-    let setup = Command::new(&powershell)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            r#"
-                $ErrorActionPreference = 'Stop'
-                $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-                foreach ($folder in @($env:OWNED, $env:SHARED, $env:REFUSED)) {
-                    $acl = New-Object Security.AccessControl.DirectorySecurity
-                    $acl.SetOwner($user)
-                    $acl.SetAccessRuleProtection($true, $false)
-                    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-                        $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-                    if ($folder -eq $env:SHARED) {
-                        $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
-                        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-                            $everyone, 'Modify', 'None', 'None', 'Allow'))
-                    }
-                    Set-Acl -LiteralPath $folder -AclObject $acl
-                }
-            "#,
-        ])
-        .env("OWNED", &clean)
-        .env("SHARED", &shared)
-        .env("REFUSED", &refused)
+    for folder in [&clean, &shared, &refused] {
+        crate::fsx::create_test_private_directory(folder).unwrap();
+    }
+    let setup = Command::new(system32.join("icacls.exe"))
+        .arg(&shared)
+        .args(["/grant", "*S-1-1-0:(M)"])
         .output()
         .unwrap();
     assert!(setup.status.success(), "{setup:?}");
 
-    let marker = fixture.path().join("started");
+    let marker = base.join("started");
     let child = r#"
         $ErrorActionPreference = 'Stop'
         function Invoke-Git($arguments) {
@@ -75,22 +54,22 @@ fn bundled_windows_tools_use_and_clean_the_explicit_root_and_refuse_a_shared_anc
     "#;
     let args = ["-NoProfile", "-NonInteractive", "-Command", child].map(OsStr::new);
     let start = |selected: &Path| {
-        let env = Env::new(fixture.path())
+        let env = Env::new(&base)
             .unwrap()
             .with("SystemRoot", &system)
             .with("GIT_CONFIG_NOSYSTEM", "1")
-            .with("GIT_CONFIG_GLOBAL", fixture.path().join("empty-gitconfig"))
-            .with("TEMP", fixture.path())
-            .with("TMP", fixture.path())
+            .with("GIT_CONFIG_GLOBAL", base.join("empty-gitconfig"))
+            .with("TEMP", &base)
+            .with("TMP", &base)
             .with(OVERRIDE, selected);
-        let mut vars = tool_env(&env, fixture.path(), false);
+        let mut vars = tool_env(&env, &base, false);
         vars.push(("OAH_TEST_GIT".into(), git.as_os_str().to_owned()));
         run_bundled(
             &TreeRun {
                 program: &powershell,
                 args: &args,
                 env: &vars,
-                cwd: fixture.path(),
+                cwd: &base,
                 deadline: Duration::from_secs(15),
                 stdout_limit: 4096,
                 stderr_limit: STDERR_LIMIT,

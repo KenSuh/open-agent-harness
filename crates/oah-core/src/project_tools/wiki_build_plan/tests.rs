@@ -11,6 +11,10 @@ use crate::project_tools::{
 };
 use crate::tasks::{CancelToken, NoProgress};
 
+#[cfg(windows)]
+#[path = "../windows_fixture_owner.rs"]
+pub(super) mod fixture_owner;
+
 const WIKI: &str = "docs/wiki";
 const ESCAPES: &str = "위키/🦀\x7f\x1f\n\r\t\x08\x0c\"\\/ , : \u{2028}";
 
@@ -49,6 +53,19 @@ fn private_dir(path: &Path) {
     }
     #[cfg(windows)]
     crate::fsx::create_test_private_directory(path).unwrap();
+}
+
+pub(super) fn write_private_fixture(path: &Path, bytes: &[u8]) {
+    #[cfg(windows)]
+    match crate::fsx::create_test_private_file(path) {
+        Ok(mut file) => {
+            file.write_all(bytes).unwrap();
+            return;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => panic!("cannot create private fixture {path:?}: {err}"),
+    }
+    fs::write(path, bytes).unwrap();
 }
 
 pub(super) struct Fixture {
@@ -187,7 +204,7 @@ impl Fixture {
     }
 
     fn write(&self, name: &str, value: &Value) {
-        fs::write(self.index.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+        write_private_fixture(&self.index.join(name), &serde_json::to_vec(value).unwrap());
     }
 
     pub(super) fn make_current(&self, guard: &Guard<'_>, source: &Snapshot) -> Value {
@@ -339,6 +356,10 @@ print(json.dumps(digests))
 
 #[test]
 fn reserve_once_then_hand_the_same_private_directory_to_the_mirror() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     use crate::project_tools::wiki_active_generation::valid_generation_name;
     let f = Fixture::new();
     let snapshot = f.snapshot(&[]);
@@ -378,6 +399,10 @@ fn reserve_once_then_hand_the_same_private_directory_to_the_mirror() {
 
 #[test]
 fn reuse_precedes_resume_but_rebuild_resumes_a_verified_earlier_commit() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -441,6 +466,10 @@ fn reuse_precedes_resume_but_rebuild_resumes_a_verified_earlier_commit() {
 
 #[test]
 fn changed_selection_replaces_pending_only_by_intent_and_preserves_both_generations() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -480,6 +509,10 @@ fn changed_selection_replaces_pending_only_by_intent_and_preserves_both_generati
 
 #[test]
 fn missing_pending_directory_starts_fresh_but_an_early_stop_can_resume() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -507,7 +540,7 @@ fn missing_pending_directory_starts_fresh_but_an_early_stop_can_resume() {
         prepare(&lock, &f.root, &source, &model(), false),
         Err(Error::State(StateError::Missing))
     ));
-    fs::write(early.join("manifest.json"), b"{}").unwrap();
+    write_private_fixture(&early.join("manifest.json"), b"{}");
     assert!(prepare(&lock, &f.root, &source, &model(), false).is_err());
     assert!(matches!(
         prepare(&lock, &f.root, &source, &model(), true),
@@ -521,6 +554,10 @@ fn missing_pending_directory_starts_fresh_but_an_early_stop_can_resume() {
 
 #[test]
 fn explicit_rebuild_recovers_a_current_with_missing_generation_inputs() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     for missing in ["generations", "generation", "manifest"] {
         let f = Fixture::new();
         let source = f.snapshot(&[]);
@@ -570,6 +607,10 @@ fn explicit_rebuild_recovers_a_current_with_missing_generation_inputs() {
 
 #[test]
 fn explicit_rebuild_reserves_a_sibling_of_a_pending_build_missing_its_manifest() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -611,6 +652,10 @@ fn explicit_rebuild_reserves_a_sibling_of_a_pending_build_missing_its_manifest()
 
 #[test]
 fn explicit_rebuild_refuses_pending_that_names_the_incomplete_current() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -634,6 +679,10 @@ fn explicit_rebuild_refuses_pending_that_names_the_incomplete_current() {
 
 #[test]
 fn current_never_becomes_a_resume_or_discard_target() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -671,6 +720,10 @@ fn current_never_becomes_a_resume_or_discard_target() {
 
 #[test]
 fn matching_fingerprint_cannot_override_conflicting_model_or_manifest_evidence() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let source = f.snapshot(&[]);
     let lock = f.lock();
@@ -713,7 +766,7 @@ fn handoff_detects_a_new_pointer_where_the_pinned_read_observed_absence() {
     let records = lock.checked_index().unwrap().records().unwrap();
     assert!(records.pending().is_none());
     assert!(records.current(false).unwrap().is_none());
-    fs::write(f.index.join("pending.json"), b"{}").unwrap();
+    write_private_fixture(&f.index.join("pending.json"), b"{}");
     assert!(matches!(records.check(), Err(StateError::Changed)));
 }
 
@@ -725,18 +778,18 @@ fn malformed_or_unsafe_records_are_never_absence() {
     for name in ["current.json", "pending.json"] {
         let pointer = f.index.join(name);
         for bytes in [b"{".as_slice(), b"\xff", b"null", b"{}", br#"{"schema":1,"generation":"g-../outside","model":{},"manifest_digest":"m","fingerprint":"f"}"#] {
-            fs::write(&pointer, bytes).unwrap();
+            write_private_fixture(&pointer, bytes);
             assert!(prepare(&lock, &f.root, &source, &model(), false).is_err());
             assert_eq!(fs::read(&pointer).unwrap(), bytes);
         }
-        fs::write(&pointer, vec![b' '; RECORD_LIMIT + 1]).unwrap();
+        write_private_fixture(&pointer, &vec![b' '; RECORD_LIMIT + 1]);
         assert!(matches!(
             prepare(&lock, &f.root, &source, &model(), false),
             Err(Error::State(StateError::TooLarge))
         ));
         fs::remove_file(&pointer).unwrap();
         let other = f.index.join(format!("copy-{name}"));
-        fs::write(&other, b"keep").unwrap();
+        write_private_fixture(&other, b"keep");
         fs::hard_link(&other, &pointer).unwrap();
         assert!(matches!(
             prepare(&lock, &f.root, &source, &model(), false),
@@ -773,6 +826,10 @@ fn another_state_or_snapshot_cannot_borrow_the_lock() {
 
 #[test]
 fn exclusive_reservation_skips_an_existing_directory_and_a_missing_referenced_name() {
+    #[cfg(windows)]
+    if fixture_owner::ran_in_user_owned_child() {
+        return;
+    }
     let f = Fixture::new();
     let lock = f.lock();
     let path = f.index.join("generations");
