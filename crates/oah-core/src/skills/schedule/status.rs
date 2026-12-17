@@ -197,10 +197,12 @@ fn query(env: &Env, tool: &str, args: &[&str], name: &str) -> Query {
 
 fn decode(bytes: &[u8]) -> String {
     if let Some(data) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let (words, _) = data.as_chunks::<2>();
         return String::from_utf16_lossy(
-            &data
-                .chunks_exact(2)
-                .map(|word| u16::from_le_bytes([word[0], word[1]]))
+            &words
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .collect::<Vec<_>>(),
         );
     }
