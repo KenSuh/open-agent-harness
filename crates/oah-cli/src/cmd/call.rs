@@ -6,6 +6,73 @@ use oah_core::native_offer::{Offer, Request, Settlement, SettlementRequest, prep
 use oah_core::paths::Env;
 use oah_core::worker_tier::Tier;
 
+pub const NATIVE_HELP_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
+const OFFER_HELP: &str =
+    "usage: oah call codex --stage review --launcher native --tier {low,medium,high,max}
+                [--task TASK] [--message MESSAGE] [--packet PACKET] [--no-rerank] [--json]
+
+Prepare a native Codex review offer for the host to deliver. The native path
+requires an eligible local Git worktree with a current task lease and bound packet.
+
+options:
+  -h, --help            show this help and exit
+  --task TASK           the task this offer belongs to (default adhoc)
+  --message MESSAGE     review instructions for the subagent
+  --packet PACKET       path to the bound task packet (defaults to the binding)
+  --no-rerank           keep rule order for skill selection (always used natively)
+  --json                print the offer as JSON
+
+After the host returns, see oah call settle --help to record the result.
+Other engines, launch profiles and options such as --prompt-file fall back to
+Python compatibility when configured, as do offers outside the native path.
+For the full option list, set OPEN_AGENT_HARNESS_PYTHON to an absolute path to
+Python with the matching oah version and run oah call --help again.
+";
+
+const SETTLE_HELP: &str = "usage: oah call settle --run RUN --offer-digest HASH --host-child-id ID
+                       --outcome succeeded|failed --result-file FILE [--canary CANARY] [--json]
+
+The lead records the result of a native offer after the host returns.
+
+options:
+  -h, --help            show this help and exit
+  --run RUN             the run ID printed by the offer
+  --offer-digest HASH   the offered message's SHA-256, as printed
+  --host-child-id ID    the ID the host assigned to the subagent
+  --outcome OUTCOME     succeeded or failed
+  --result-file FILE    the subagent's reply as UTF-8 text, up to 65536 bytes
+  --canary CANARY       the echoed oah-canary value (unverified without it)
+  --json                print the settlement as JSON
+
+Saved offers outside the native settlement path require Python compatibility
+via OPEN_AGENT_HARNESS_PYTHON.
+";
+
+pub fn group() -> clap::Command {
+    clap::Command::new("call").about("Prepare a native Codex review offer or settle its result")
+}
+
+pub fn help(args: &[OsString]) -> Option<ExitCode> {
+    if !NATIVE_HELP_SUPPORTED {
+        return None;
+    }
+    let is_help = |arg: &OsString| arg == "--help" || arg == "-h";
+    let text = match args {
+        [call, flag] if call == "call" && is_help(flag) => OFFER_HELP,
+        [help, call] if help == "help" && call == "call" => OFFER_HELP,
+        [call, settle, flag] if call == "call" && settle == "settle" && is_help(flag) => {
+            SETTLE_HELP
+        }
+        [help, call, settle] if help == "help" && call == "call" && settle == "settle" => {
+            SETTLE_HELP
+        }
+        _ => return None,
+    };
+    print!("{text}");
+    Some(ExitCode::SUCCESS)
+}
+
 pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
     if let [call, action, rest @ ..] = args
         && call == "call"

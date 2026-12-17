@@ -11,7 +11,7 @@ use std::process::ExitCode;
 /// `oah rules check|sync [--json]`, `oah project-tools status [--json]`,
 /// `oah skills review --github OWNER/REPO --path FOLDER [--json]`, `oah status [--json]` and the hidden legacy `oah hook`.
 fn cli(root_help: bool) -> Command {
-    let command = Command::new("oah")
+    let mut command = Command::new("oah")
         .about("Open Agent Harness")
         .disable_version_flag(true)
         .arg(
@@ -52,13 +52,15 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::hooks::command())
         .subcommand(cmd::hook::command());
     if root_help {
-        command
+        command = command
             .subcommand(cmd::capabilities::command())
             .subcommand(cmd::review_summary::group())
-            .subcommand(cmd::fix::group())
-    } else {
-        command
+            .subcommand(cmd::fix::group());
+        if cmd::call::NATIVE_HELP_SUPPORTED {
+            command = command.subcommand(cmd::call::group());
+        }
     }
+    command
 }
 
 fn main() -> ExitCode {
@@ -138,6 +140,9 @@ fn main() -> ExitCode {
         return status;
     }
     if let Some(status) = source_compat::dispatch(&args[1..]) {
+        return status;
+    }
+    if let Some(status) = cmd::call::help(&args[1..]) {
         return status;
     }
     if args.get(1).is_some_and(|arg| arg == "worker-run") {

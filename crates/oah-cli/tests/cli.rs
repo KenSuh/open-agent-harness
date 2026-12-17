@@ -51,6 +51,70 @@ fn help_prints_the_commands_and_exits_0() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn native_call_help_is_discoverable_without_python_or_state() {
+    let fixture = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oah"));
+        command
+            .env_clear()
+            .env("PATH", fixture.path())
+            .env("HOME", fixture.path().join("home"))
+            .env("OAH_STATE_DIR", fixture.path().join("state"))
+            .current_dir(fixture.path());
+        command
+    };
+    let offer = [
+        "usage: oah call codex --stage review --launcher native --tier",
+        "--task",
+        "--message",
+        "--packet",
+        "--no-rerank",
+        "--json",
+        "oah call settle --help",
+        "OPEN_AGENT_HARNESS_PYTHON",
+    ];
+    let settle = [
+        "usage: oah call settle --run",
+        "--offer-digest",
+        "--host-child-id",
+        "--outcome",
+        "succeeded|failed",
+        "--result-file",
+        "--canary",
+        "--json",
+        "OPEN_AGENT_HARNESS_PYTHON",
+    ];
+    for (args, terms) in [
+        (&["call", "--help"][..], &offer[..]),
+        (&["help", "call"], &offer),
+        (&["call", "settle", "--help"], &settle),
+        (&["help", "call", "settle"], &settle),
+        (&["--help"], &["call ", "native Codex review offer"]),
+    ] {
+        let out = command().args(args).output().expect("run oah help");
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {out:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        for term in terms {
+            assert!(help.contains(term), "{args:?}: missing {term:?}\n{help}");
+        }
+    }
+    let args = ["call", "--help", "--unknown"];
+    let out = command().args(args).output().expect("run oah call");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let out = command()
+        .env("OPEN_AGENT_HARNESS_PYTHON", fixture.path().join("python3"))
+        .args(["call", "--help"])
+        .output()
+        .expect("run oah compatibility help");
+    assert_eq!(out.status.code(), Some(69), "{out:?}");
+    assert!(out.stderr.starts_with(b"OAH_SOURCE_PYTHON_INVALID:"));
+    assert_eq!(fixture.path().read_dir().unwrap().count(), 0);
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn non_unicode_argument_prints_usage_and_exits_2() {
