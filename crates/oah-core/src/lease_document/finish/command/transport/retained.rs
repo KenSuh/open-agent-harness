@@ -28,6 +28,7 @@ use crate::lease_document::validation;
 #[cfg(unix)]
 const BUNDLE_LIMIT: u64 = 4 * 1024 * 1024;
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) enum AcknowledgedCheck {
     Clean,
     Problem(&'static str),
