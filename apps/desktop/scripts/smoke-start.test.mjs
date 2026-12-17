@@ -1,14 +1,14 @@
 // Run with node --test apps/desktop/scripts/smoke-start.test.mjs. The app fixtures need no Desktop build.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { nativeAppLayout, nativeReleaseSmoke } from "./smoke-start.mjs";
+import { nativeAppLayout, nativeReleaseSmoke, releaseEnvironment } from "./smoke-start.mjs";
 import { workspaceVersion } from "./stage-cli.mjs";
 
 const smokeCommand = fileURLToPath(new URL("./smoke-start.mjs", import.meta.url));
@@ -188,6 +188,18 @@ test("native smoke refuses Python in the candidate resources before launching De
   assert.match(summary.error, /package contains bundled Python/);
   assert.equal(summary.cli_path, undefined);
   assert.equal(existsSync(candidate.launches), false);
+});
+
+test("the Windows release environment creates AppData directories inside the disposable profile", (t) => {
+  const root = tempDir(t);
+  const { env } = releaseEnvironment(root, "win32");
+  assert.equal(env.USERPROFILE, join(root, "user"));
+  assert.equal(env.OAH_HOME, join(root, "oah"));
+  assert.equal(env.WEBVIEW2_USER_DATA_FOLDER, join(env.USERPROFILE, "WebView2"));
+  assert.equal(env.LOCALAPPDATA, join(env.USERPROFILE, "AppData", "Local"));
+  assert.equal(env.APPDATA, join(env.USERPROFILE, "AppData", "Roaming"));
+  assert.ok(statSync(env.LOCALAPPDATA, { throwIfNoEntry: false })?.isDirectory(), "Local AppData must exist");
+  assert.ok(statSync(env.APPDATA, { throwIfNoEntry: false })?.isDirectory(), "Roaming AppData must exist");
 });
 
 test("native mode validates the canonical Windows and macOS executable layouts", (t) => {

@@ -179,7 +179,7 @@ function assertDesktopIdle() {
   if (running) throw new Error("OAH Desktop is already running. Use an idle test machine for native release smoke.");
 }
 
-function releaseEnvironment(root) {
+export function releaseEnvironment(root, platform = process.platform) {
   const home = join(root, "user");
   const temp = join(root, "tmp");
   const cwd = join(root, "repo");
@@ -197,6 +197,11 @@ function releaseEnvironment(root) {
     TMPDIR: temp, TMP: temp, TEMP: temp, GIT_CONFIG_NOSYSTEM: "1",
     OAH_HOME: oahHome, OAH_STATE_DIR: state,
   };
+  if (platform === "win32") {
+    // Windows known-folder lookup requires these directories to exist in the synthetic profile.
+    mkdirSync(env.LOCALAPPDATA, { recursive: true });
+    mkdirSync(env.APPDATA, { recursive: true });
+  }
   return { cwd, env };
 }
 
