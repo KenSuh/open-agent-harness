@@ -421,18 +421,24 @@ METADATA_OPERATIONS = frozenset(('stat', 'lstat', 'exists', 'is_file', 'fstat'))
 BYTE_OPERATIONS = frozenset(('read', 'os.read'))
 
 
-def containment_link_site():
+def containment_site(receiver, method):
     source, start = inspect.getsourcelines(runs._contained_path)
     (line,) = (
         node.lineno for node in ast.walk(ast.parse(''.join(source)))
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == 'lstat' and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == 'current'
+        and node.func.attr == method and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == receiver
     )
     return f'runs.py:_contained_path:{start + line - 1}'
 
 
-CONTAINMENT_LINK_SITE = containment_link_site()
+CONTAINMENT_LINK_SITE = containment_site('current', 'lstat')
+CONTAINMENT_RESOLVE_SITE = containment_site('path', 'resolve')
+
+
+def containment_link_access(access):
+    # Path.lstat() uses os.stat on Python 3.11 and os.lstat on Python 3.14.
+    return access.site == CONTAINMENT_LINK_SITE and access.operation in ('stat', 'lstat')
 
 
 def content_read_ordinal(accesses, ordinal):
@@ -566,13 +572,14 @@ def label(access, state):
 
 
 def post_runner_output_accesses(accesses, *, platform=os.name):
-    operations = ('stat',) if platform == 'nt' else ('stat', 'lstat')
-    return tuple(next(row for row in reversed(accesses)
-        if recorded_path(row.path).name == 'result.json' and row.operation == operation
+    writes = [row for row in reversed(accesses) if recorded_path(row.path).name == 'result.json'
         and row.phase == 'after-runner' and 'runs.py:_write_result' in row.chain
-        and 'runs.py:_contained_path' in row.chain
-        and (operation != 'stat' or row.site == CONTAINMENT_LINK_SITE))
-        for operation in operations)
+        and 'runs.py:_contained_path' in row.chain]
+    link = next(row for row in writes if containment_link_access(row))
+    if platform == 'nt':
+        return (link,)
+    return (link, next(row for row in writes
+                       if row.site == CONTAINMENT_RESOLVE_SITE and row.operation == 'lstat'))
 
 
 def exhaustive_record_guard():
@@ -639,8 +646,8 @@ class ObservedAccessTest(unittest.TestCase):
         accesses = case.observe(lambda observer: self.check_success(case, observer))
         owners = [excluded_access(case.name, row, case.storage) for row in accesses]
         ordinal = next(index for index, row in enumerate(accesses)
-            if recorded_path(row.path).name == 'result.json' and row.operation == 'stat'
-            and row.site == CONTAINMENT_LINK_SITE and row.phase == 'after-runner'
+            if recorded_path(row.path).name == 'result.json' and containment_link_access(row)
+            and row.phase == 'after-runner'
             and 'runs.py:_write_result' in row.chain and 'call.py:_launch_main' in row.chain)
         access, rule = accesses[ordinal], FileRule('runs/*/{new-run}/result.json')
         owner = excluded_access(case.name, access, case.storage)
@@ -839,9 +846,9 @@ class ObservedAccessTest(unittest.TestCase):
             owner = excluded_access(case.name, access, case.storage)
             self.assertEqual(owner, ('B run publication/output validation',
                                     'write-only path check, not a read of recorded bytes'))
-            expected_row = 'address-only' if operation == 'stat' else 'ignored-address'
+            expected_row = 'address-only' if access.site == CONTAINMENT_LINK_SITE else 'ignored-address'
             for index, fault in enumerate(('missing', 'denied', 'eio')):
-                with self.subTest(operation=operation, fault=fault):
+                with self.subTest(site=access.site, operation=operation, fault=fault):
                     case.restore()
                     observer = ObservedFiles(case.storage, extra=case.extra, target=access, fault=fault)
                     with mock.patch('oah.runs.RETRY_SECONDS', 0.01), \
@@ -858,7 +865,7 @@ class ObservedAccessTest(unittest.TestCase):
                         self.check_run_state(case, observer, 'at-access-kept')
                     else:
                         self.check_success(case, observer, owner)
-                    print('OS_OUTPUT_ADDRESS', json.dumps(dict(operation=operation, fault=fault,
+                    print('OS_OUTPUT_ADDRESS', json.dumps(dict(site=access.site, operation=operation, fault=fault,
                         code=expected[0], exit=result[0], chain=access.chain)), flush=True)
                     self.assertEqual(output_row(access, owner[0]),
                                      expected_row, 'a final output write keeps the owner address row')

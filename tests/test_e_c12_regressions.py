@@ -33,10 +33,15 @@ def cli_result(*args, **options):
         raise AssertionError(f'the CLI must return its typed refusal instead of raising {type(exc).__name__}: {exc}') from exc
 
 
+def record_reader_metadata(access):
+    return (access.operation in ('stat', 'lstat') and bool(access.reader_scope)
+            and access.chain[-1:] == ('atomic.py:_retry_permission',))
+
+
 def capture_selection_access(accesses):
     return next(row for row in accesses if recorded_path(row.path).parts[-3:] == (
         'skills', 'task-selections', 'index.json')
-        and row.operation == 'stat' and 'call.py:capture' in row.chain
+        and record_reader_metadata(row) and 'call.py:capture' in row.chain
         and 'original.py:selections' in row.chain and 'skillpack.py:checked' not in row.chain)
 
 
@@ -1099,7 +1104,7 @@ class RecordRegression(DeliveryTask, unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.scenario('background')
         target = next(access for access in case.observe() if recorded_path(access.path).name == 'launch.json' and
-            access.operation == 'stat' and 'call.py:_launch_main' in access.chain)
+            record_reader_metadata(access) and 'call.py:_launch_main' in access.chain)
         for fault in ('denied', 'eio'):
             with self.subTest(fault=fault):
                 case.restore()

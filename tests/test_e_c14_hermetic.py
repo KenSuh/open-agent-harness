@@ -73,18 +73,20 @@ class HermeticScenariosTest(unittest.TestCase):
                             targets = checks.post_runner_output_accesses(accesses)
                             self.assertEqual(checks.post_runner_output_accesses(windows), tuple(
                                 dataclasses.replace(row, path=row.path.replace('/', '\\')) for row in targets))
-                            windows_trace = [row for row in windows if row.operation != 'lstat']
+                            windows_trace = [row for row in windows if row.operation != 'lstat'
+                                             or row.site == checks.CONTAINMENT_LINK_SITE]
                             self.assertEqual(checks.post_runner_output_accesses(windows_trace, platform='nt'),
                                              (dataclasses.replace(targets[0], path=targets[0].path.replace('/', '\\')),))
-                            stat = targets[0]
-                            self.assertEqual((stat.operation, stat.site, stat.phase),
-                                             ('stat', checks.CONTAINMENT_LINK_SITE, 'after-runner'))
-                            for wrong in (dataclasses.replace(stat, operation='read'),
-                                          dataclasses.replace(stat, phase='before'),
-                                          dataclasses.replace(stat, site='runs.py:_contained_path:1'),
-                                          dataclasses.replace(stat, chain=tuple(part for part in stat.chain
+                            link = targets[0]
+                            self.assertIn(link.operation, ('stat', 'lstat'))
+                            self.assertEqual((link.site, link.phase),
+                                             (checks.CONTAINMENT_LINK_SITE, 'after-runner'))
+                            for wrong in (dataclasses.replace(link, operation='read'),
+                                          dataclasses.replace(link, phase='before'),
+                                          dataclasses.replace(link, site='runs.py:_contained_path:1'),
+                                          dataclasses.replace(link, chain=tuple(part for part in link.chain
                                               if part != 'runs.py:_write_result')),
-                                          dataclasses.replace(stat, chain=tuple(part for part in stat.chain
+                                          dataclasses.replace(link, chain=tuple(part for part in link.chain
                                               if part != 'runs.py:_contained_path'))):
                                 self.assertEqual(checks.post_runner_output_accesses([*accesses, wrong]), targets)
                     finally:
