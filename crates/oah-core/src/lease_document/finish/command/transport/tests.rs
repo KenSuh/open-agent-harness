@@ -37,15 +37,21 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap().join("repo");
-        fs::create_dir_all(&root).unwrap();
-        let state = temp.path().canonicalize().unwrap().join("state");
+        let base = if cfg!(windows) {
+            temp.path().to_path_buf()
+        } else {
+            temp.path().canonicalize().unwrap()
+        };
+        let raw_root = base.join("repo");
+        fs::create_dir_all(&raw_root).unwrap();
+        let state = base.join("state");
         fs::create_dir_all(&state).unwrap();
+        let absent_git_config = state.join("absent-git-config");
 
         let git = |args: &[&str]| {
             let out = Command::new("git")
-                .current_dir(&root)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&raw_root)
+                .env("GIT_CONFIG_GLOBAL", &absent_git_config)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_AUTHOR_NAME", "Fixture")
                 .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
@@ -59,6 +65,11 @@ impl Fixture {
         };
 
         git(&["init", "-q", "-b", "main"]);
+        let root = if cfg!(windows) {
+            PathBuf::from(git(&["rev-parse", "--show-toplevel"]))
+        } else {
+            raw_root.clone()
+        };
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/main.txt"), "before\n").unwrap();
         fs::create_dir_all(root.join(".oah")).unwrap();
@@ -81,7 +92,7 @@ impl Fixture {
             .unwrap()
             .with("PATH", std::env::var("PATH").unwrap_or_default())
             .with("OAH_STATE_DIR", state.to_str().unwrap())
-            .with("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with("GIT_CONFIG_GLOBAL", absent_git_config.to_str().unwrap())
             .with("GIT_CONFIG_NOSYSTEM", "1");
 
         let lease_doc = json!({
