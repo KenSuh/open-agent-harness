@@ -10,3 +10,36 @@ private-term install/install.ps1 ^KenSuh$ # the owner approved the repository's 
 private-term install/install.sh ^KenSuh$ # the owner approved the repository's own URL in the install commands (2026-10-23)
 private-term apps/desktop/src-tauri/tauri.conf.json ^KenSuh$ # the public repository's app update endpoint
 private-term apps/desktop/scripts/prepare-updates.mjs ^KenSuh$ # the public repository's update asset URLs
+
+# Special characters in fixture patterns use hex escapes where the scanner would match the pattern text.
+email apps/desktop/src-tauri/src/install_links.rs \Auser\x40console\.typesafe\.ai\Z # rejected URL userinfo in the desktop key page navigation test
+home-path apps/desktop/ui/tests/app.test.tsx \A\x2fUsers/a\Z # mock Windows CLI path displayed in the desktop state test
+home-path crates/oah-cli/tests/capabilities_relay_oracle.py \A\x2fhome/synthetic-fixture\Z # synthetic home path in the relay privacy rejection vector
+key crates/oah-cli/tests/capabilities_relay_oracle.py \A\x2d----BEGIN\x20PRIVATE\x20KEY-----\Z # standalone PEM header in the relay privacy rejection vector
+env-secret crates/oah-cli/tests/capabilities_relay_oracle.py \AFAKE_TOKEN\x3dsynthetic-value"\),\Z # synthetic assignment in the relay privacy rejection vector
+keychain crates/oah-cli/tests/capabilities_relay_oracle.py \Asecurity\x20find-generic-password\Z # command text in the relay privacy rejection vector
+env-secret crates/oah-cli/tests/capabilities_show_oracle.py \ASECRET\x20\x3d\x20"fixture-secret-never-emit"\Z # made-up value used to assert diagnostic redaction
+env-secret crates/oah-cli/tests/capabilities_show_oracle.py \AFIXTURE_SECRET\x3dUNICODE_SECRET\)\Z # argument referencing the synthetic Unicode redaction vector
+env-secret crates/oah-cli/tests/eval_run_oracle.py \AOAH_FIXTURE_SECRET\x3d"fixture-secret-do-not-pass"\Z # dummy environment setting in the offline eval oracle
+env-secret crates/oah-cli/tests/impact_query_oracle.py \ATYPESAFE_API_KEY\x3d"fixture-environment-key"\Z # dummy environment value for the mocked reranker request
+env-secret crates/oah-cli/tests/lease_start_readout.py \APASSWORD\x20\x3d\x20example-fixture-value\\n"\)\)\)\Z # dummy assignment in the decoded privacy refusal vector
+env-secret crates/oah-cli/tests/sources_schedule_oracle.py \AFIXTURE_TOKEN\x3d"fixture-secret"\Z # dummy value in the schedule denial redaction test
+env-secret crates/oah-cli/tests/update_pass_oracle.py \ATRACE_TOKEN\x3d"secretfixture"\Z # dummy trace value in the deferred update fixture
+email crates/oah-core/src/design_sources/metadata/tests.rs \Auser\x40api\.github\.com\Z # rejected URL userinfo in the release selector test
+email crates/oah-core/src/design_sources/observer/git/tests.rs \Atoken\x40github\.com\Z # rejected URL userinfo in the Git locator test
+env-secret crates/oah-core/src/init/render/preview.rs \ATOKEN\x3a\x20LazyLock<Regex>\Z # type annotation for the preview token regex static
+env-secret crates/oah-core/src/models_records/record.rs \ASOURCE_TOKEN\x3a\x20LazyLock<Regex>\Z # type annotation for the model source token regex static
+env-secret crates/oah-core/src/project_tools/impact_map_manifest/build_data/scan.rs \ATOKEN\x3a\x20LazyLock<Regex>\Z # type annotation for the manifest lexer token regex static
+env-secret crates/oah-core/src/project_tools/impact_map_manifest/desktop/query/gates.rs \ATOKEN\x3a\x20LazyLock<Regex>\Z # type annotation for the gate lookup token regex static
+env-secret crates/oah-core/src/skills/toolkit/frontmatter.rs \AKEY\x3a\x20LazyLock<Regex>\Z # type annotation for the frontmatter field regex static
+env-secret crates/oah-core/src/skills/toolkit/update/checks.rs \ASECRET\x3a\x20LazyLock<Regex>\Z # type annotation for the toolkit update privacy regex static
+env-secret crates/oah-core/src/wiki/notes.rs \AKEY\x3a\x20LazyLock<Regex>\Z # type annotation for the wiki note field regex static
+email crates/oah-core/tests/init_hook_plan/mod.rs \Afixture\x40private\.corp\Z # fabricated Git hooks location used to assert preview redaction
+home-path crates/oah-core/tests/init_render_cases.json \A\x2fhome/fixture\Z # synthetic root in the init preview vector
+email crates/oah-core/tests/init_render_cases.json \Ano-reply\x40fixture\.invalid\.com\Z # fabricated address in the init preview redaction vector
+env-secret crates/oah-core/tests/packet_stages_oracle.py \AKEY\x20\x3d\x20"synthetic-transport-sentinel"\Z # dummy value asserted by the mocked packet ranking request
+email tests/test_init_native.py \Afixture-token\x40github\.com\Z # dummy URL userinfo in the local init companion plan test
+email tests/test_init_native.py \A\+\x40AGENTS\.md\Z # unified diff addition marker before a shared rules reference
+env-secret tools/conformance/jev_probe_oracle.py \AENV_KEY\x20\x3d\x20"fixture-environment-key"\Z # dummy environment value in the offline probe oracle
+env-secret tools/conformance/jev_probe_oracle.py \ADEVICE_KEY\x20\x3d\x20"fixture-device-key"\Z # dummy device value supplied by the probe oracle fake store
+home-path crates/oah-cli/tests/doctor_scratch.rs \AC\x3a\\\\Users\\\\fixture\Z # historical Windows doctor test supplies a fake profile to its child
