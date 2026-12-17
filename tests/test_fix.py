@@ -343,7 +343,12 @@ class CallSeamTest(unittest.TestCase):
                 prepared = self.prepare(FixProject(self), retain_worker_text=retain)
                 saved = prepared.to_json()
                 self.assertEqual("retain_worker_text" in saved, not retain)
-                self.assertEqual(call.Prepared.from_json(saved), prepared)
+                self.assertNotIn("prepared_prompt_sha256", saved)
+                self.assertEqual(prepared.prepared_prompt_sha256,
+                                 hashlib.sha256(prepared.run.prompt_path.read_bytes()).hexdigest())
+                restored = call.Prepared.from_json(saved)
+                self.assertIsNone(restored.prepared_prompt_sha256)
+                self.assertEqual(restored, prepared)
 
     @unittest.skipIf(os.name == "nt", "POSIX calls retain their landed descendant behavior")
     def test_plain_call_retains_its_descendant_behavior(self):
