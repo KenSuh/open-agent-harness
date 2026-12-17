@@ -1,0 +1,2 @@
+# Deterministic SHA-256 of the registration event in the design journal test.
+ebe1feb114c07d9df2d7859a300b469e112967b2:crates/oah-core/tests/design_journal.rs:generic-api-key:69
