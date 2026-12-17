@@ -9,7 +9,7 @@ use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::impact;
 use super::impact::emit;
 
@@ -89,7 +89,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
                 extras.join(" ")
             ),
         ),
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Some(name @ ("post-commit" | "post-merge")) => {
             return Some(run_impact(name));
         }
@@ -103,7 +103,7 @@ pub fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             return Some(run_pre_push(remote.as_deref().unwrap_or("origin")));
         }
         Some("stop") => return Some(stop::run()),
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         Some("post-commit" | "post-merge") => return None,
         Some(name) => emit(
             io::stderr(),
@@ -229,7 +229,7 @@ fn cwd_path(cwd: &[u16]) -> Result<PathBuf, ()> {
     String::from_utf16(cwd).map(PathBuf::from).map_err(|_| ())
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_impact(name: &str) -> ExitCode {
     let outcome = impact::ensure_fresh().and_then(|result| {
         let map = impact::refresh_info(&result)?;

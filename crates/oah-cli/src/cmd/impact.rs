@@ -9,9 +9,9 @@ use oah_core::impact_calls::{self, Request};
 use oah_core::intent::python_repr;
 use oah_core::paths::Env;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod native;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(super) use native::{ensure_fresh, refresh_info, show_warnings};
 
 const ROOT_USAGE: &str = "usage: oah [-h] [--version] <command> ...";
@@ -247,7 +247,7 @@ pub fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
         );
         return Some(ExitCode::from(super::REFUSED));
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
         if let [action] = targets.as_slice()
             && let Some(action @ ("status" | "build" | "refresh")) = action.to_str()
@@ -267,7 +267,7 @@ pub fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
             json,
         }))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         if argv.len() == 1 {
             return None;

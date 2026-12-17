@@ -188,7 +188,7 @@ fn changed_bytes_extra_entries_and_identical_foreign_copies_never_grant_authorit
 }
 
 fn directory_link(to: &Path, at: &Path) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     std::os::unix::fs::symlink(to, at).unwrap();
     #[cfg(windows)]
     junction::create(to, at).unwrap();
@@ -319,6 +319,17 @@ fn user_added_attached_data_survives_a_refused_update() {
         fsetxattr(
             fs::File::open(&skill).unwrap(),
             "com.fixture.note",
+            b"local",
+            XattrFlags::CREATE,
+        )
+        .unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{XattrFlags, fsetxattr};
+        fsetxattr(
+            fs::File::open(&skill).unwrap(),
+            "user.fixture.note",
             b"local",
             XattrFlags::CREATE,
         )

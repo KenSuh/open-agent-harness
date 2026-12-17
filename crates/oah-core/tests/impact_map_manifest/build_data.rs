@@ -37,7 +37,7 @@ fn fixture() -> Repo {
     put(&repo.root, "data.bin", b"alpha accounts\0\n");
     put(&repo.root, "utf8.txt", b"\xff accounts \xff alpha \xff\r\n");
     put(&repo.root, "work.txt", b"accounts\n");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     std::os::unix::fs::symlink("src/alpha.py", repo.root.join("excluded-link")).unwrap();
     repo
 }
@@ -116,7 +116,7 @@ fn uses_checked_worktree_inputs_and_deterministic_rows() {
             .unwrap()
             .contains(&json!(["data.bin", 1]))
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert_eq!(data["excluded_paths"], json!(["excluded-link"]));
     update(&repo);
     let full = snapshot(&repo, None);
@@ -216,7 +216,7 @@ fn uses_configured_globs_and_history_without_materializing_state() {
     assert!(!repo.root.join(".git/oah").exists());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn refuses_path_movement_between_capture_and_build() {
     use std::os::unix::fs::symlink;

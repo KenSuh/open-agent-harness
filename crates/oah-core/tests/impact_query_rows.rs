@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "macos", windows))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 use std::io::Write;
 use std::process::{Command, Stdio};

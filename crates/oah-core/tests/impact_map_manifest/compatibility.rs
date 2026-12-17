@@ -91,7 +91,7 @@ fn stock_line_endings_match_the_release_through_the_status_profile() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn clean_status_is_empty_and_objects_are_checked() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -259,7 +259,7 @@ fn refuses_unsupported_caller_settings_and_bad_config_parent() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 #[ignore = "requires the pinned 1.7.14 writer"]
 fn local_git_names_and_relative_worktrees() {
@@ -329,7 +329,7 @@ fn literal_ledger_components() {
     assert_eq!(file["manifest"]["ledgers"], json!({}));
     fs::remove_file(&tasks).unwrap();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::symlink;
 
@@ -352,7 +352,7 @@ fn literal_ledger_components() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 #[ignore = "requires the pinned 1.7.14 writer"]
 fn wildcard_unused_links() {
@@ -397,14 +397,14 @@ fn refreshed_index_blobs_and_unmerged_entries() {
         fresh(&repo, &repo.root, "local autocrlf with CRLF index blob");
         repo.git(["config", "core.autocrlf", "false"]);
         put(&repo.root, ".gitattributes", b"*.txt text=auto\n");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         std::os::unix::fs::symlink("tracked.txt", repo.root.join("clean-link")).unwrap();
         repo.git(["add", ".gitattributes"]);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         repo.git(["add", "clean-link"]);
         repo.git(["commit", "-qm", "text and link"]);
         put(&repo.root, "crlf.txt", b"crlf\r\n");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             fs::remove_file(repo.root.join("clean-link")).unwrap();
             std::os::unix::fs::symlink("tracked.txt", repo.root.join("clean-link")).unwrap();
@@ -420,7 +420,7 @@ fn refreshed_index_blobs_and_unmerged_entries() {
         );
         let clean = fresh(&repo, &repo.root, "refreshed clean link and text=auto");
         assert_eq!(clean["manifest"]["dirty"], json!({}));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         assert_eq!(clean["manifest"]["excluded_paths"], json!(["clean-link"]));
         let oid =
             String::from_utf8(success(repo.run_git(["rev-parse", "HEAD:tracked.txt"]))).unwrap();
@@ -541,7 +541,7 @@ fn windows_stock_system_layers_match_the_pinned_release() {
     eprintln!("stock system config matched in the Desktop environment: core.autocrlf {setting}");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn user_files_are_bounded_and_never_followed() {
     use std::os::unix::fs::symlink;

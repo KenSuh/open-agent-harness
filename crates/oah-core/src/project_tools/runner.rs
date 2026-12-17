@@ -30,7 +30,10 @@
 
 mod extensions;
 
-#[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    all(test, unix)
+))]
 use super::graph::{EDGE_LIMIT, GraphData, GraphState as WindowGraphState, NODE_LIMIT};
 use crate::app::Ctx;
 use crate::error::Coded;
@@ -289,7 +292,7 @@ pub struct SidecarRefusal {
 }
 
 impl SidecarRefusal {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(crate) fn native_impact(code: &'static str) -> Self {
         let message = match code {
             "OAH_CONFIG_INVALID" => "Check the project's Impact Map settings.",
@@ -586,7 +589,10 @@ impl ProjectTools {
         Ok(ImpactQueryReply { reply, query })
     }
 
-    #[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "linux", windows)),
+        all(test, unix)
+    ))]
     pub(crate) fn database_graph(
         &self,
         ctx: &Ctx<'_>,

@@ -60,14 +60,15 @@ impl User {
                 etc.push(root.join("etc"));
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             etc.push(PathBuf::from("/etc"));
-            if let Some(cellar) = program.ancestors().find(|dir| dir.ends_with("Cellar"))
-                && let Some(prefix) = cellar.parent()
-            {
-                etc.push(prefix.join("etc"));
-            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(cellar) = program.ancestors().find(|dir| dir.ends_with("Cellar"))
+            && let Some(prefix) = cellar.parent()
+        {
+            etc.push(prefix.join("etc"));
         }
         let mut config_enabled = match env.var("GIT_CONFIG_NOSYSTEM") {
             None => true,

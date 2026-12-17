@@ -329,7 +329,7 @@ impl Drop for Private {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn verify_user_skill_directory(
     file: &File,
     path: &Path,

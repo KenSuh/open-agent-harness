@@ -36,7 +36,7 @@ pub struct RefreshResult {
     pub changed: usize,
     pub reason: String,
     pub stored: Value,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(in crate::project_tools) graph_file: String,
 }
 
@@ -233,7 +233,7 @@ pub(in crate::project_tools) fn refresh_worktree<E>(
                         changed: 0,
                         reason,
                         stored: judgment.stored.expect("validated map"),
-                        #[cfg(any(target_os = "macos", windows))]
+                        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                         graph_file: current.graph_file,
                     });
                 }
@@ -327,7 +327,7 @@ pub(in crate::project_tools) fn refresh_worktree<E>(
             changed,
             reason,
             stored,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             graph_file: current.graph_file,
         });
     }

@@ -7,20 +7,20 @@
 
 use super::{ProjectRoot, PublishError};
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::FileRevision;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::native::{self, FileAccess, Kind};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::review::identity::portable_paths;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod working_tree;
 
 type Result<T> = std::result::Result<T, PublishError>;
 
 /// [`Folder::lookup`] reads at most this many names of one folder.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const LOOKUP_ENTRIES_MAX: usize = 200_000;
 
 /// What the listing says a name is.
@@ -32,7 +32,7 @@ pub enum EntryKind {
     Other,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryType {
     Folder,
@@ -125,12 +125,12 @@ pub enum Content {
 
 #[derive(Debug, Clone)]
 pub struct Folder {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     dir: native::Dir,
 }
 
 /// One portable path component: no separator, no device or reserved name, no trailing dot or space.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn leaf(name: &str) -> Result<()> {
     if name.contains('/') || portable_paths(std::slice::from_ref(&name.to_owned())).is_err() {
         return Err(PublishError::UnsafePath);
@@ -138,7 +138,7 @@ fn leaf(name: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ProjectRoot {
     /// The project folder, after checking again that it is the folder that was selected.
     pub fn folder(&self) -> Result<Folder> {
@@ -146,7 +146,7 @@ impl ProjectRoot {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl Folder {
     #[cfg(target_os = "macos")]
     pub(crate) fn probe_local_apfs(path: &std::path::Path) -> Result<Option<std::fs::File>> {
@@ -154,6 +154,7 @@ impl Folder {
         Ok(super::os::local_apfs(&held)?.then_some(held))
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn open_bound(path: &std::path::Path, held: std::fs::File) -> Result<Self> {
         let (_, dir) = native::Selection::open(path)?;
         Ok(Self {
@@ -201,7 +202,7 @@ impl Folder {
         {
             self.entry_type(name)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             working_tree::component(name)?;
             self.inspect_entry(name)
@@ -209,7 +210,7 @@ impl Folder {
     }
 
     fn inspect_entry(&self, name: &str) -> Result<Option<EntryType>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use rustix::fs::{AtFlags, FileType, statat};
             use rustix::io::Errno;
@@ -253,7 +254,7 @@ impl Folder {
 
     pub(crate) fn git_worktree_admin(&self, name: &str) -> Result<Self> {
         let worktrees = self.folder("worktrees")?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
                 return Err(PublishError::UnsafePath);
@@ -325,6 +326,7 @@ impl Folder {
         })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn folder_for_security_check(&self, name: &str) -> Result<Self> {
         let folder = self.folder(name)?;
         #[cfg(windows)]
@@ -344,6 +346,7 @@ impl Folder {
         })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn create_init_state_folder(&self, name: &str) -> Result<Self> {
         leaf(name)?;
         #[cfg(target_os = "macos")]
@@ -358,6 +361,7 @@ impl Folder {
         Ok(Self { dir })
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn verify_init_state_folder(&self, path: &std::path::Path) -> Result<()> {
         self.dir.check()?;
         #[cfg(target_os = "macos")]
@@ -383,11 +387,13 @@ impl Folder {
         Ok(())
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn publish_init_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
         leaf(name)?;
         native::write_init_file(&self.dir, name, None, bytes)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn replace_init_file(&self, name: &str, before: &[u8], bytes: &[u8]) -> Result<()> {
         leaf(name)?;
         native::write_init_file(&self.dir, name, Some(before), bytes)
@@ -493,6 +499,7 @@ impl Folder {
         native::write_observed(&self.dir, name, expected, bytes, check)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn remove_observed<E: From<PublishError>>(
         &self,
         name: &str,
@@ -504,14 +511,14 @@ impl Folder {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl ProjectRoot {
     pub fn folder(&self) -> Result<Folder> {
         Err(PublishError::Unsupported)
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl Folder {
     pub fn stamp(&self) -> Result<String> {
         Err(PublishError::Unsupported)

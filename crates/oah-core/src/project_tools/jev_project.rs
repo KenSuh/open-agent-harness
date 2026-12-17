@@ -1,6 +1,6 @@
 mod destination;
 mod identity;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) mod impact;
 mod policy;
 mod record;

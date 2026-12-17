@@ -1,5 +1,5 @@
 use super::Shell;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use crate::bundled;
 use oah_core::ErrorDto;
 use oah_core::app;
@@ -36,7 +36,7 @@ pub fn start_impact_map(
                     app::run_impact_map(
                         ctx,
                         req,
-                        #[cfg(not(any(target_os = "macos", windows)))]
+                        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                         bundled::project_tools_source,
                     )
                 });
@@ -61,7 +61,7 @@ pub async fn project_impact_query(
             app::project_impact_query(
                 ctx,
                 req,
-                #[cfg(not(any(target_os = "macos", windows)))]
+                #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 bundled::project_tools_source,
             )
         })

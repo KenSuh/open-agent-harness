@@ -280,7 +280,7 @@ fn refuses_path_links_and_preserves_the_target_of_the_link() {
         let outside = f.home.with_file_name("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep"), b"outside").unwrap();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         std::os::unix::fs::symlink(&outside, f.home.join(part)).unwrap();
         #[cfg(windows)]
         junction::create(&outside, f.home.join(part)).unwrap();
@@ -294,7 +294,7 @@ fn refuses_path_links_and_preserves_the_target_of_the_link() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn ancestor_permissions_are_checked_above_home_and_again_at_apply() {
     use std::os::unix::fs::PermissionsExt;
