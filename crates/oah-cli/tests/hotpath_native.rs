@@ -1,9 +1,27 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use serde_json::{Value, json};
+
+fn private_tempdir() -> tempfile::TempDir {
+    if cfg!(windows) {
+        let base =
+            PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE is set on Windows"));
+        tempfile::tempdir_in(base).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
+}
+
+fn fixture_root(dir: &tempfile::TempDir) -> PathBuf {
+    if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        dir.path().canonicalize().unwrap()
+    }
+}
 
 fn command(program: &str, home: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(program);
@@ -14,6 +32,8 @@ fn command(program: &str, home: &Path, cwd: &Path) -> Command {
         }
     }
     cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("OAH_HOME", home.join(".oah"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", home.join("absent-git-config"));
     cmd
@@ -157,11 +177,11 @@ fn finish_hotpath_runs_natively_and_bypasses_source_compat() {
     );
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn impact_hotpath_runs_natively_and_bypasses_source_compat() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path().canonicalize().unwrap();
+    let fixture = private_tempdir();
+    let root = fixture_root(&fixture);
     let home = root.join("home");
     let repo = root.join("work");
     init_repo(&home, &repo);
