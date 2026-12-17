@@ -29,6 +29,7 @@ pub mod bridge;
 pub mod capabilities;
 pub mod ci;
 pub mod config;
+pub mod context_mode;
 pub mod design_coverage;
 pub mod design_materials;
 pub mod design_records;

@@ -42,6 +42,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::rules::command())
         .subcommand(cmd::project_tools::command())
         .subcommand(cmd::bridge::command())
+        .subcommand(cmd::context_mode::command())
         .subcommand(cmd::skills::command())
         .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
@@ -201,6 +202,7 @@ fn main() -> ExitCode {
         Some(("rules", matches)) => cmd::rules::run(matches),
         Some(("project-tools", matches)) => cmd::project_tools::run(matches),
         Some(("bridge", matches)) => cmd::bridge::run(matches),
+        Some(("context-mode", matches)) => cmd::context_mode::run(matches),
         Some(("skills", matches)) => cmd::skills::run(matches),
         Some(("start", matches)) => cmd::start::run(matches),
         Some(("status", matches)) => cmd::status::run(matches),
