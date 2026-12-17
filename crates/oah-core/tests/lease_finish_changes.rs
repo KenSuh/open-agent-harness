@@ -73,7 +73,12 @@ impl Fixture {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let output = self.command("git", cwd).args(args).output().unwrap();
+        let output = self
+            .command("git", cwd)
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .args(args)
+            .output()
+            .unwrap();
         assert!(output.status.success(), "git {args:?}: {:?}", output);
         String::from_utf8(output.stdout).unwrap()
     }
