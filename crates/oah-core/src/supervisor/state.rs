@@ -469,6 +469,72 @@ impl StateStore {
         event
     }
 
+    /// Transactionally marks a worker terminal, durably flushes `state.json`, and only then
+    /// records the terminal event. On `flush()` failure, all in-memory worker and sequence
+    /// mutations are rolled back verbatim so the worker remains non-terminal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_worker_finish(
+        &mut self,
+        project_id: Option<String>,
+        worker_id: &str,
+        task: Option<String>,
+        final_state: WorkerState,
+        finished_at: String,
+        exit_code: Option<i32>,
+        severity: EventSeverity,
+        kind: EventKind,
+        code: Option<&str>,
+        summary: impl Into<String>,
+        recommended_action: Option<String>,
+        details: JsonValue,
+    ) -> Result<Option<(SupervisorEvent, WorkerSummary)>, SupervisorError> {
+        let Some(prev_worker) = self.workers.get(worker_id).cloned() else {
+            return Ok(None);
+        };
+        let prev_next_seq = self.next_seq;
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+
+        let event = SupervisorEvent {
+            seq,
+            ts: now_rfc3339(),
+            project_id,
+            worker_id: Some(worker_id.to_string()),
+            task,
+            severity,
+            kind,
+            code: code.map(ToOwned::to_owned),
+            summary: redact_secrets(&summary.into()),
+            recommended_action,
+            details,
+            acked: false,
+        };
+
+        if let Some(worker) = self.workers.get_mut(worker_id) {
+            worker.state = final_state;
+            worker.health = WorkerHealth::Finished;
+            worker.finished_at = Some(finished_at);
+            worker.exit_code = exit_code;
+            if severity >= EventSeverity::Warn {
+                worker.alerts_count = worker.alerts_count.saturating_add(1);
+            }
+        }
+
+        if let Err(err) = self.flush() {
+            self.workers.insert(worker_id.to_string(), prev_worker);
+            self.next_seq = prev_next_seq;
+            return Err(err);
+        }
+
+        let _ = self.event_log.append(&event);
+        if self.events.len() >= IN_MEMORY_EVENT_CAPACITY {
+            self.events.pop_front();
+        }
+        self.events.push_back(event.clone());
+        let worker_summary = self.workers.get(worker_id).map(|w| w.summary(0));
+        Ok(worker_summary.map(|ws| (event, ws)))
+    }
+
     pub fn insert_worker(&mut self, record: WorkerRecord) {
         self.workers.insert(record.worker_id.clone(), record);
         self.prune_finished_workers();

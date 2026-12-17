@@ -1121,6 +1121,301 @@ async fn supervisor_graceful_kill_escalates_when_leader_exits_with_live_descenda
     handle.await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn supervisor_kill_flush_failure_keeps_worker_non_terminal_and_retries_honestly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let spawned = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Spawn(SpawnParams {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo ready; sleep 30".into()],
+            cwd: dir.path().display().to_string(),
+            env_overrides: BTreeMap::new(),
+            project_id: Some("proj-flush".into()),
+            task: "T-FLUSH".into(),
+            engine: "codex".into(),
+            role: "implementation".into(),
+            effort: Some("high".into()),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec![],
+            bundle_digest: None,
+            timeout_secs: Some(60),
+            stall_warn_secs: Some(30),
+            stall_timeout_secs: Some(45),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Spawned(s) => s,
+        other => panic!("expected Spawned, got {other:?}"),
+    };
+
+    // Wait briefly for the worker to emit output so state.json exists.
+    let deadline = time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let detail = match request_once(
+            &cfg.instance_key,
+            &env,
+            RequestOp::Inspect(InspectParams {
+                worker_id: spawned.worker_id.clone(),
+                tail_lines: Some(10),
+            }),
+            IO_TIMEOUT,
+        )
+        .await
+        .unwrap()
+        {
+            ResponsePayload::Inspect(d) => d,
+            other => panic!("expected Inspect, got {other:?}"),
+        };
+        if detail.summary.tail.iter().any(|l| l.text.contains("ready")) {
+            break;
+        }
+        assert!(
+            time::Instant::now() < deadline,
+            "timed out waiting for ready"
+        );
+        time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Make `state.json` unwritable by replacing it with a directory so atomic rename fails.
+    let state_json = cfg.state_dir.join("state.json");
+    let _ = fs::remove_file(&state_json);
+    fs::create_dir(&state_json).unwrap();
+
+    // First kill MUST return an I/O error rather than falsely claiming `Killed`.
+    let first_kill = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: spawned.worker_id.clone(),
+            force: true,
+            reason: Some("flush failure test".into()),
+            project_id: Some("proj-flush".into()),
+        }),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    match first_kill {
+        ResponsePayload::Error(e) => assert_eq!(e.code, codes::SUP_IO),
+        other => panic!("expected SUP_IO error on flush failure, got {other:?}"),
+    }
+
+    // In-memory state MUST remain non-terminal while `state.json` is unwritable.
+    let inspected = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Inspect(InspectParams {
+            worker_id: spawned.worker_id.clone(),
+            tail_lines: Some(5),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Inspect(d) => d,
+        other => panic!("expected Inspect, got {other:?}"),
+    };
+    assert!(
+        !inspected.summary.state.is_terminal(),
+        "worker must remain non-terminal in memory after flush failure, got {:?}",
+        inspected.summary.state
+    );
+
+    // Retry while `state.json` is STILL unwritable MUST ALSO fail (never falsely return Killed).
+    let retry_kill = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: spawned.worker_id.clone(),
+            force: true,
+            reason: Some("retry while unwritable".into()),
+            project_id: Some("proj-flush".into()),
+        }),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    match retry_kill {
+        ResponsePayload::Error(e) => assert_eq!(e.code, codes::SUP_IO),
+        other => panic!("expected SUP_IO error on retry while unwritable, got {other:?}"),
+    }
+
+    // Restore `state.json` writability and retry: now Kill MUST succeed and durably persist Killed.
+    fs::remove_dir(&state_json).unwrap();
+    let final_kill = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: spawned.worker_id.clone(),
+            force: true,
+            reason: Some("retry after restore".into()),
+            project_id: Some("proj-flush".into()),
+        }),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Killed(s) => s,
+        other => panic!("expected Killed after restoring state.json, got {other:?}"),
+    };
+    assert_eq!(final_kill.state, WorkerState::Killed);
+
+    let persisted: oah_core::supervisor::state::PersistedState =
+        serde_json::from_slice(&fs::read(&state_json).unwrap()).unwrap();
+    let rec = persisted
+        .workers
+        .iter()
+        .find(|w| w.worker_id == spawned.worker_id)
+        .expect("killed worker must be durably persisted in state.json");
+    assert_eq!(rec.state, WorkerState::Killed);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn supervisor_external_kill_flush_failure_keeps_worker_non_terminal_and_retries_honestly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (env, _home) = test_env(dir.path());
+    let (cfg, shutdown_tx, handle, _info) =
+        start_in_process_daemon(&env, Some(Duration::ZERO)).await;
+
+    let checked_in = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Checkin(CheckinParams {
+            project_id: Some("proj-ext-flush".into()),
+            task: "T-EXT-FLUSH".into(),
+            engine: "claude".into(),
+            role: "review".into(),
+            multiplexer: "tmux".into(),
+            external_id: Some("%99".into()),
+            pid: std::process::id(),
+            pid_started_at: None,
+            cwd: dir.path().display().to_string(),
+            worktree: None,
+            lease_id: None,
+            lease_expires_at: None,
+            scope: vec![],
+            bundle_digest: None,
+            effort: Some("high".into()),
+            stall_warn_secs: Some(30),
+            stall_timeout_secs: Some(60),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::CheckedIn(s) => s,
+        other => panic!("expected CheckedIn, got {other:?}"),
+    };
+
+    // Replace `state.json` with a directory so flush fails on both Unix and Windows.
+    let state_json = cfg.state_dir.join("state.json");
+    let _ = fs::remove_file(&state_json);
+    fs::create_dir(&state_json).unwrap();
+
+    let first_kill = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: checked_in.worker_id.clone(),
+            force: true,
+            reason: Some("external flush failure".into()),
+            project_id: Some("proj-ext-flush".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    match first_kill {
+        ResponsePayload::Error(e) => assert_eq!(e.code, codes::SUP_IO),
+        other => panic!("expected SUP_IO error on external flush failure, got {other:?}"),
+    }
+
+    let inspected = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Inspect(InspectParams {
+            worker_id: checked_in.worker_id.clone(),
+            tail_lines: Some(5),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Inspect(d) => d,
+        other => panic!("expected Inspect, got {other:?}"),
+    };
+    assert!(!inspected.summary.state.is_terminal());
+
+    let retry_kill = request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: checked_in.worker_id.clone(),
+            force: true,
+            reason: Some("external retry while unwritable".into()),
+            project_id: Some("proj-ext-flush".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    match retry_kill {
+        ResponsePayload::Error(e) => assert_eq!(e.code, codes::SUP_IO),
+        other => panic!("expected SUP_IO error on external retry, got {other:?}"),
+    }
+
+    fs::remove_dir(&state_json).unwrap();
+    let final_kill = match request_once(
+        &cfg.instance_key,
+        &env,
+        RequestOp::Kill(KillParams {
+            worker_id: checked_in.worker_id.clone(),
+            force: true,
+            reason: Some("external retry after restore".into()),
+            project_id: Some("proj-ext-flush".into()),
+        }),
+        IO_TIMEOUT,
+    )
+    .await
+    .unwrap()
+    {
+        ResponsePayload::Killed(s) => s,
+        other => panic!("expected Killed after restoring state.json, got {other:?}"),
+    };
+    assert_eq!(final_kill.state, WorkerState::Killed);
+
+    let persisted: oah_core::supervisor::state::PersistedState =
+        serde_json::from_slice(&fs::read(&state_json).unwrap()).unwrap();
+    let rec = persisted
+        .workers
+        .iter()
+        .find(|w| w.worker_id == checked_in.worker_id)
+        .unwrap();
+    assert_eq!(rec.state, WorkerState::Killed);
+
+    let _ = shutdown_tx.send(true);
+    handle.await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn supervisor_windows_managed_spawn_output_capture_effort_clamp_and_job_tree_kill() {

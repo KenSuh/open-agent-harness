@@ -1658,17 +1658,26 @@ async fn handle_kill(
         };
     }
 
-    let summary = {
+    let fallback = {
         let guard = runtime.state.lock().expect("state lock");
-        guard
-            .worker(&params.worker_id)
-            .map(|w| (w.state, w.summary(0)))
-    };
-    match summary {
-        Some((state, summary)) if state.is_terminal() => {
-            IpcResponse::ok(request_id, ResponsePayload::Killed(summary))
+        match guard.worker(&params.worker_id) {
+            Some(w) if w.state.is_terminal() => match guard.flush() {
+                Ok(()) => Ok(Some(Some(w.summary(0)))),
+                Err(err) => Err(err),
+            },
+            Some(_) => Ok(Some(None)),
+            None => Ok(None),
         }
-        Some(_) => IpcResponse::err(
+    };
+    match fallback {
+        Ok(Some(Some(summary))) => IpcResponse::ok(request_id, ResponsePayload::Killed(summary)),
+        Err(err) => IpcResponse::err(
+            request_id,
+            err.code(),
+            err.message(),
+            crate::error::hint_for(err.code()).map(ToOwned::to_owned),
+        ),
+        Ok(Some(None)) => IpcResponse::err(
             request_id,
             codes::SUP_IO,
             format!(
@@ -1677,7 +1686,7 @@ async fn handle_kill(
             ),
             crate::error::hint_for(codes::SUP_IO).map(ToOwned::to_owned),
         ),
-        None => IpcResponse::err(
+        Ok(None) => IpcResponse::err(
             request_id,
             codes::SUP_WORKER_NOT_FOUND,
             format!("worker {} not found", params.worker_id),

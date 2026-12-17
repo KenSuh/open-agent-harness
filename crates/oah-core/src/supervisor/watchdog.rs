@@ -13,7 +13,6 @@ use super::state::{StateStore, now_rfc3339, redact_secrets};
 use crate::error::codes;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -156,8 +155,9 @@ impl WatchdogContext {
         event
     }
 
-    /// Atomically updates a worker's terminal state, records its terminal event, durably flushes
-    /// `state.json`, and broadcasts the event.
+    /// Transactionally updates a worker's terminal state, durably flushes `state.json`, and
+    /// broadcasts the terminal event ONLY after persistence succeeds. On flush failure, in-memory
+    /// worker state is rolled back to its prior non-terminal value.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_worker_and_emit(
         &self,
@@ -174,33 +174,29 @@ impl WatchdogContext {
         recommended_action: Option<String>,
         details: serde_json::Value,
     ) -> Result<Option<WorkerSummary>, SupervisorError> {
-        let (event, worker_summary, flush_res) = {
+        let committed = {
             let mut guard = self.state.lock().expect("state store lock");
-            if let Some(worker) = guard.worker_mut(worker_id) {
-                worker.state = final_state;
-                worker.health = WorkerHealth::Finished;
-                worker.finished_at = Some(finished_at);
-                worker.exit_code = exit_code;
-            }
-            let event = guard.record_event(
+            guard.commit_worker_finish(
                 project_id,
-                Some(worker_id.to_string()),
+                worker_id,
                 task,
+                final_state,
+                finished_at,
+                exit_code,
                 severity,
                 kind,
                 code,
                 summary,
                 recommended_action,
                 details,
-            );
-            let worker_summary = guard.worker(worker_id).map(|w| w.summary(0));
-            let flush_res = guard.flush();
-            (event, worker_summary, flush_res)
+            )?
+        };
+        let Some((event, worker_summary)) = committed else {
+            return Ok(None);
         };
         let _ = self.events_tx.send(event);
         self.activity_notify.notify_one();
-        flush_res?;
-        Ok(worker_summary)
+        Ok(Some(worker_summary))
     }
 }
 
@@ -232,16 +228,103 @@ pub async fn run_managed_worker_watchdog(
     let mut warned_lease = false;
     let mut expired_lease = false;
     let mut pipes_open = true;
-    let mut leader_exited_naturally = false;
+    let mut leader_wait_failed = false;
     let mut last_trap: Option<(EventKind, Instant)> = None;
-    let mut killed_by_supervisor: Option<(Option<String>, Option<KillReplyTx>)> = None;
-    let mut hit_hard_timeout = false;
 
-    let exit_status = loop {
+    loop {
         tokio::select! {
-            status = process.wait_leader() => {
-                leader_exited_naturally = true;
-                break status;
+            status_res = process.wait_leader(), if !process.is_reaped() && !leader_wait_failed => {
+                match status_res {
+                    Ok(status) => {
+                        if process.cleanup_after_leader_exit().await.is_err() {
+                            // Descendant cleanup could not be confirmed: keep worker non-terminal
+                            // and retain watchdog entry so a subsequent kill can retry.
+                            disarm_timers(
+                                &mut stall_warn_sleep,
+                                &mut stall_timeout_sleep,
+                                &mut hard_timeout_sleep,
+                                &mut lease_warn_sleep,
+                                &mut lease_expiry_sleep,
+                            );
+                            continue;
+                        }
+                        pipes_open = false;
+                        drain_buffered_lines(
+                            &mut line_rx,
+                            &worker_id,
+                            &project_id,
+                            &task,
+                            &engine,
+                            pid,
+                            &ctx,
+                            &mut last_trap,
+                        );
+                        let exit_code = status.code();
+                        let (final_state, severity, summary, recommended_action) =
+                            if status.success() {
+                                (
+                                    WorkerState::Succeeded,
+                                    EventSeverity::Info,
+                                    format!("Worker {worker_id} ({engine}) exited cleanly (code 0)."),
+                                    None,
+                                )
+                            } else {
+                                (
+                                    WorkerState::Failed,
+                                    EventSeverity::Error,
+                                    format!(
+                                        "Worker {worker_id} ({engine}) exited with non-zero status ({}).",
+                                        exit_code.map_or_else(
+                                            || String::from("signal"),
+                                            |c| c.to_string(),
+                                        )
+                                    ),
+                                    Some(format!(
+                                        "Inspect output via `oah supervisor inspect {worker_id}`."
+                                    )),
+                                )
+                            };
+                        if ctx
+                            .finish_worker_and_emit(
+                                project_id.clone(),
+                                &worker_id,
+                                Some(task.clone()),
+                                final_state,
+                                now_rfc3339(),
+                                exit_code,
+                                severity,
+                                EventKind::WorkerExited,
+                                None,
+                                summary,
+                                recommended_action,
+                                json!({
+                                    "pid": pid,
+                                    "origin": "managed",
+                                    "exit_code": exit_code,
+                                    "state": final_state,
+                                }),
+                            )
+                            .is_ok()
+                        {
+                            on_finish(&worker_id);
+                            return;
+                        }
+                        // Flush failed: in-memory state was rolled back to non-terminal; keep
+                        // watchdog registered so retry/kill never falsely sees terminal state.
+                        disarm_timers(
+                            &mut stall_warn_sleep,
+                            &mut stall_timeout_sleep,
+                            &mut hard_timeout_sleep,
+                            &mut lease_warn_sleep,
+                            &mut lease_expiry_sleep,
+                        );
+                    }
+                    Err(_) => {
+                        // Process wait failed: keep worker non-terminal and retain watchdog entry;
+                        // disarm wait_leader so `select!` does not busy-spin on a broken wait.
+                        leader_wait_failed = true;
+                    }
+                }
             }
             maybe_line = line_rx.recv(), if pipes_open => {
                 let Some(captured) = maybe_line else {
@@ -304,18 +387,133 @@ pub async fn run_managed_worker_watchdog(
                         let _ = reply.send(now);
                     }
                     Some(WatchdogCommand::Kill { force, reason, reply }) => {
-                        let status = if force {
+                        let term_res = if force {
                             process.terminate_force().await
                         } else {
                             process.terminate_graceful(DEFAULT_KILL_GRACE).await
                         };
-                        killed_by_supervisor = Some((reason, Some(reply)));
-                        break status;
+                        let status = match term_res {
+                            Ok(status) => status,
+                            Err(err) => {
+                                // Termination or wait failed: do NOT commit terminal state and
+                                // do NOT remove the watchdog entry so retries can recover.
+                                if process.is_reaped() {
+                                    disarm_timers(
+                                        &mut stall_warn_sleep,
+                                        &mut stall_timeout_sleep,
+                                        &mut hard_timeout_sleep,
+                                        &mut lease_warn_sleep,
+                                        &mut lease_expiry_sleep,
+                                    );
+                                }
+                                let _ = reply.send(Err(SupervisorError::io(err)));
+                                continue;
+                            }
+                        };
+                        pipes_open = false;
+                        drain_buffered_lines(
+                            &mut line_rx,
+                            &worker_id,
+                            &project_id,
+                            &task,
+                            &engine,
+                            pid,
+                            &ctx,
+                            &mut last_trap,
+                        );
+                        let reason_text =
+                            reason.unwrap_or_else(|| String::from("requested by operator"));
+                        let exit_code = status.code();
+                        let persist_result = ctx.finish_worker_and_emit(
+                            project_id.clone(),
+                            &worker_id,
+                            Some(task.clone()),
+                            WorkerState::Killed,
+                            now_rfc3339(),
+                            exit_code,
+                            EventSeverity::Warn,
+                            EventKind::WorkerKilled,
+                            None,
+                            format!("Worker {worker_id} ({engine}) was killed ({reason_text})."),
+                            None,
+                            json!({
+                                "pid": pid,
+                                "origin": "managed",
+                                "exit_code": exit_code,
+                                "state": WorkerState::Killed,
+                            }),
+                        );
+                        match persist_result {
+                            Ok(Some(summary)) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Ok(summary));
+                                return;
+                            }
+                            Ok(None) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Err(SupervisorError::new(
+                                    codes::SUP_WORKER_NOT_FOUND,
+                                    format!("worker {worker_id} missing from state store"),
+                                )));
+                                return;
+                            }
+                            Err(err) => {
+                                // Flush failed: in-memory state was rolled back to non-terminal
+                                // and the watchdog entry stays registered so a retry will not
+                                // falsely report `Killed` while `state.json` remains unwritable.
+                                disarm_timers(
+                                    &mut stall_warn_sleep,
+                                    &mut stall_timeout_sleep,
+                                    &mut hard_timeout_sleep,
+                                    &mut lease_warn_sleep,
+                                    &mut lease_expiry_sleep,
+                                );
+                                let _ = reply.send(Err(err));
+                                continue;
+                            }
+                        }
                     }
                     Some(WatchdogCommand::DetachOnShutdown) | None => {
-                        let status = process.terminate_graceful(DEFAULT_KILL_GRACE).await;
-                        killed_by_supervisor = Some((Some(String::from("daemon shutdown")), None));
-                        break status;
+                        if let Ok(status) = process.terminate_graceful(DEFAULT_KILL_GRACE).await {
+                            drain_buffered_lines(
+                                &mut line_rx,
+                                &worker_id,
+                                &project_id,
+                                &task,
+                                &engine,
+                                pid,
+                                &ctx,
+                                &mut last_trap,
+                            );
+                            let exit_code = status.code();
+                            if ctx
+                                .finish_worker_and_emit(
+                                    project_id.clone(),
+                                    &worker_id,
+                                    Some(task.clone()),
+                                    WorkerState::Killed,
+                                    now_rfc3339(),
+                                    exit_code,
+                                    EventSeverity::Warn,
+                                    EventKind::WorkerKilled,
+                                    None,
+                                    format!(
+                                        "Worker {worker_id} ({engine}) was killed (daemon shutdown)."
+                                    ),
+                                    None,
+                                    json!({
+                                        "pid": pid,
+                                        "origin": "managed",
+                                        "exit_code": exit_code,
+                                        "state": WorkerState::Killed,
+                                    }),
+                                )
+                                .is_ok()
+                            {
+                                on_finish(&worker_id);
+                            }
+                        }
+                        return;
                     }
                 }
             }
@@ -364,9 +562,66 @@ pub async fn run_managed_worker_watchdog(
                 );
             }
             _ = poll_opt_sleep(&mut hard_timeout_sleep), if hard_timeout_sleep.is_some() => {
-                hit_hard_timeout = true;
-                let status = process.terminate_graceful(DEFAULT_KILL_GRACE).await;
-                break status;
+                hard_timeout_sleep = None;
+                let Ok(status) = process.terminate_graceful(DEFAULT_KILL_GRACE).await else {
+                    if process.is_reaped() {
+                        disarm_timers(
+                            &mut stall_warn_sleep,
+                            &mut stall_timeout_sleep,
+                            &mut hard_timeout_sleep,
+                            &mut lease_warn_sleep,
+                            &mut lease_expiry_sleep,
+                        );
+                    }
+                    continue;
+                };
+                pipes_open = false;
+                drain_buffered_lines(
+                    &mut line_rx,
+                    &worker_id,
+                    &project_id,
+                    &task,
+                    &engine,
+                    pid,
+                    &ctx,
+                    &mut last_trap,
+                );
+                let exit_code = status.code();
+                let secs = timings.hard_timeout.map_or(0, |d| d.as_secs());
+                if ctx
+                    .finish_worker_and_emit(
+                        project_id.clone(),
+                        &worker_id,
+                        Some(task.clone()),
+                        WorkerState::TimedOut,
+                        now_rfc3339(),
+                        exit_code,
+                        EventSeverity::Error,
+                        EventKind::WorkerTimeout,
+                        None,
+                        format!(
+                            "Worker {worker_id} ({engine}) exceeded hard timeout ({secs}s) and was terminated."
+                        ),
+                        None,
+                        json!({
+                            "pid": pid,
+                            "origin": "managed",
+                            "exit_code": exit_code,
+                            "state": WorkerState::TimedOut,
+                        }),
+                    )
+                    .is_ok()
+                {
+                    on_finish(&worker_id);
+                    return;
+                }
+                disarm_timers(
+                    &mut stall_warn_sleep,
+                    &mut stall_timeout_sleep,
+                    &mut hard_timeout_sleep,
+                    &mut lease_warn_sleep,
+                    &mut lease_expiry_sleep,
+                );
             }
             _ = poll_opt_sleep(&mut lease_warn_sleep), if lease_warn_sleep.is_some() && !warned_lease => {
                 warned_lease = true;
@@ -403,121 +658,38 @@ pub async fn run_managed_worker_watchdog(
                 );
             }
         }
-    };
-
-    if leader_exited_naturally {
-        process.cleanup_after_leader_exit().await;
     }
+}
 
-    // Drain any buffered lines already queued before exit and run trap classification on them too.
+fn disarm_timers(
+    stall_warn: &mut OptSleep,
+    stall_timeout: &mut OptSleep,
+    hard_timeout: &mut OptSleep,
+    lease_warn: &mut OptSleep,
+    lease_expiry: &mut OptSleep,
+) {
+    *stall_warn = None;
+    *stall_timeout = None;
+    *hard_timeout = None;
+    *lease_warn = None;
+    *lease_expiry = None;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_buffered_lines(
+    line_rx: &mut mpsc::Receiver<CapturedLine>,
+    worker_id: &str,
+    project_id: &Option<String>,
+    task: &str,
+    engine: &str,
+    pid: u32,
+    ctx: &Arc<WatchdogContext>,
+    last_trap: &mut Option<(EventKind, Instant)>,
+) {
     while let Ok(captured) = line_rx.try_recv() {
         handle_captured_line(
-            captured,
-            &worker_id,
-            &project_id,
-            &task,
-            &engine,
-            pid,
-            &ctx,
-            &mut last_trap,
+            captured, worker_id, project_id, task, engine, pid, ctx, last_trap,
         );
-    }
-
-    let wait_err = exit_status
-        .as_ref()
-        .err()
-        .map(|err| io::Error::new(err.kind(), err.to_string()));
-    let exit_code = exit_status.as_ref().ok().and_then(|s| s.code());
-    let succeeded = exit_status.as_ref().is_ok_and(|s| s.success());
-    let finished_at = now_rfc3339();
-
-    let (final_state, severity, kind, summary, kill_reply) = if let Some((reason, reply)) =
-        killed_by_supervisor
-    {
-        let reason_text = reason.unwrap_or_else(|| String::from("requested by operator"));
-        (
-            WorkerState::Killed,
-            EventSeverity::Warn,
-            EventKind::WorkerKilled,
-            format!("Worker {worker_id} ({engine}) was killed ({reason_text})."),
-            reply,
-        )
-    } else if hit_hard_timeout {
-        let secs = timings.hard_timeout.map_or(0, |d| d.as_secs());
-        (
-            WorkerState::TimedOut,
-            EventSeverity::Error,
-            EventKind::WorkerTimeout,
-            format!(
-                "Worker {worker_id} ({engine}) exceeded hard timeout ({secs}s) and was terminated."
-            ),
-            None,
-        )
-    } else if succeeded {
-        (
-            WorkerState::Succeeded,
-            EventSeverity::Info,
-            EventKind::WorkerExited,
-            format!("Worker {worker_id} ({engine}) exited cleanly (code 0)."),
-            None,
-        )
-    } else {
-        (
-            WorkerState::Failed,
-            EventSeverity::Error,
-            EventKind::WorkerExited,
-            format!(
-                "Worker {worker_id} ({engine}) exited with non-zero status ({}).",
-                exit_code.map_or_else(|| String::from("signal"), |c| c.to_string())
-            ),
-            None,
-        )
-    };
-
-    let persist_result = ctx.finish_worker_and_emit(
-        project_id,
-        &worker_id,
-        Some(task),
-        final_state,
-        finished_at,
-        exit_code,
-        severity,
-        kind,
-        None,
-        summary,
-        if final_state == WorkerState::Failed {
-            Some(format!(
-                "Inspect output via `oah supervisor inspect {worker_id}`."
-            ))
-        } else {
-            None
-        },
-        json!({
-            "pid": pid,
-            "origin": "managed",
-            "exit_code": exit_code,
-            "state": final_state,
-        }),
-    );
-
-    on_finish(&worker_id);
-
-    // Acknowledge Kill ONLY after terminal state is durably recorded in `state.json` and the
-    // worker is removed from the active registry.
-    if let Some(tx) = kill_reply {
-        let reply = if let Some(err) = wait_err {
-            Err(SupervisorError::io(err))
-        } else {
-            match persist_result {
-                Ok(Some(summary)) => Ok(summary),
-                Ok(None) => Err(SupervisorError::new(
-                    codes::SUP_WORKER_NOT_FOUND,
-                    format!("worker {worker_id} missing from state store"),
-                )),
-                Err(err) => Err(err),
-            }
-        };
-        let _ = tx.send(reply);
     }
 }
 
@@ -617,7 +789,6 @@ pub async fn run_external_worker_watchdog(
     let mut timed_out_stall = false;
     let mut warned_lease = false;
     let mut expired_lease = false;
-    let mut pending_kill: Option<(Option<String>, KillReplyTx)> = None;
 
     loop {
         tokio::select! {
@@ -659,32 +830,76 @@ pub async fn run_external_worker_watchdog(
                         let _ = reply.send(now);
                     }
                     Some(WatchdogCommand::Kill { reason, reply, .. }) => {
-                        pending_kill = Some((reason, reply));
-                        break;
+                        let reason_text =
+                            reason.unwrap_or_else(|| String::from("revoked by operator"));
+                        let persist_result = ctx.finish_worker_and_emit(
+                            project_id.clone(),
+                            &worker_id,
+                            Some(task.clone()),
+                            WorkerState::Killed,
+                            now_rfc3339(),
+                            None,
+                            EventSeverity::Warn,
+                            EventKind::WorkerKilled,
+                            None,
+                            format!(
+                                "External worker {worker_id} ({engine}) marked terminated ({reason_text})."
+                            ),
+                            None,
+                            json!({ "pid": pid, "origin": "external" }),
+                        );
+                        match persist_result {
+                            Ok(Some(summary)) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Ok(summary));
+                                return;
+                            }
+                            Ok(None) => {
+                                on_finish(&worker_id);
+                                let _ = reply.send(Err(SupervisorError::new(
+                                    codes::SUP_WORKER_NOT_FOUND,
+                                    format!("worker {worker_id} missing from state store"),
+                                )));
+                                return;
+                            }
+                            Err(err) => {
+                                // Flush failed: in-memory state was rolled back to non-terminal
+                                // and the watchdog entry stays registered so retry fails honestly.
+                                let _ = reply.send(Err(err));
+                                continue;
+                            }
+                        }
                     }
                     Some(WatchdogCommand::DetachOnShutdown) | None => {
-                        break;
+                        on_finish(&worker_id);
+                        return;
                     }
                 }
             }
             _ = poll_opt_sleep(&mut stall_warn_sleep), if stall_warn_sleep.is_some() && !warned_stall => {
                 warned_stall = true;
                 if pid > 0 && !ipc::is_process_alive(pid, pid_started_at) {
-                    let _ = ctx.finish_worker_and_emit(
-                        project_id.clone(),
-                        &worker_id,
-                        Some(task.clone()),
-                        WorkerState::DetachedOnShutdown,
-                        now_rfc3339(),
-                        None,
-                        EventSeverity::Info,
-                        EventKind::WorkerDetached,
-                        None,
-                        format!("External worker {worker_id} (pid {pid}) is no longer running."),
-                        None,
-                        json!({ "pid": pid, "origin": "external" }),
-                    );
-                    break;
+                    if ctx
+                        .finish_worker_and_emit(
+                            project_id.clone(),
+                            &worker_id,
+                            Some(task.clone()),
+                            WorkerState::DetachedOnShutdown,
+                            now_rfc3339(),
+                            None,
+                            EventSeverity::Info,
+                            EventKind::WorkerDetached,
+                            None,
+                            format!("External worker {worker_id} (pid {pid}) is no longer running."),
+                            None,
+                            json!({ "pid": pid, "origin": "external" }),
+                        )
+                        .is_ok()
+                    {
+                        on_finish(&worker_id);
+                        return;
+                    }
+                    continue;
                 }
                 {
                     let mut guard = ctx.state.lock().expect("state store lock");
@@ -763,36 +978,6 @@ pub async fn run_external_worker_watchdog(
                 );
             }
         }
-    }
-
-    if let Some((reason, reply)) = pending_kill {
-        let reason_text = reason.unwrap_or_else(|| String::from("revoked by operator"));
-        let persist_result = ctx.finish_worker_and_emit(
-            project_id,
-            &worker_id,
-            Some(task),
-            WorkerState::Killed,
-            now_rfc3339(),
-            None,
-            EventSeverity::Warn,
-            EventKind::WorkerKilled,
-            None,
-            format!("External worker {worker_id} ({engine}) marked terminated ({reason_text})."),
-            None,
-            json!({ "pid": pid, "origin": "external" }),
-        );
-        on_finish(&worker_id);
-        let reply_val = match persist_result {
-            Ok(Some(summary)) => Ok(summary),
-            Ok(None) => Err(SupervisorError::new(
-                codes::SUP_WORKER_NOT_FOUND,
-                format!("worker {worker_id} missing from state store"),
-            )),
-            Err(err) => Err(err),
-        };
-        let _ = reply.send(reply_val);
-    } else {
-        on_finish(&worker_id);
     }
 }
 
@@ -873,5 +1058,65 @@ mod tests {
             EventKind::WorkerStderrTrap
         );
         assert!(classify_output_line(OutputStream::Stdout, "compiling crate oah-core").is_none());
+    }
+
+    #[test]
+    fn watchdog_tasks_are_send_for_tokio_spawn() {
+        fn assert_future_send<F: std::future::Future + Send>(_: F) {}
+
+        #[allow(clippy::too_many_arguments)]
+        fn check_managed(
+            worker_id: String,
+            project_id: Option<String>,
+            task: String,
+            engine: String,
+            process: ManagedProcess,
+            line_rx: mpsc::Receiver<CapturedLine>,
+            cmd_rx: mpsc::Receiver<WatchdogCommand>,
+            timings: WatchdogTimings,
+            ctx: Arc<WatchdogContext>,
+        ) {
+            assert_future_send(run_managed_worker_watchdog(
+                worker_id,
+                project_id,
+                task,
+                engine,
+                process,
+                line_rx,
+                cmd_rx,
+                timings,
+                ctx,
+                |_| {},
+            ));
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn check_external(
+            worker_id: String,
+            project_id: Option<String>,
+            task: String,
+            engine: String,
+            pid: u32,
+            pid_started_at: u64,
+            cmd_rx: mpsc::Receiver<WatchdogCommand>,
+            timings: WatchdogTimings,
+            ctx: Arc<WatchdogContext>,
+        ) {
+            assert_future_send(run_external_worker_watchdog(
+                worker_id,
+                project_id,
+                task,
+                engine,
+                pid,
+                pid_started_at,
+                cmd_rx,
+                timings,
+                ctx,
+                |_| {},
+            ));
+        }
+
+        let _ = check_managed as fn(_, _, _, _, _, _, _, _, _);
+        let _ = check_external as fn(_, _, _, _, _, _, _, _, _);
     }
 }

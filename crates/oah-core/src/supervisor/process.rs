@@ -198,6 +198,14 @@ impl ManagedProcess {
         self.pid
     }
 
+    pub fn is_reaped(&self) -> bool {
+        self.reaped
+    }
+
+    pub fn is_tree_terminated(&self) -> bool {
+        self.tree_terminated
+    }
+
     /// Awaits natural exit of the leader process (zero polling; cancellation-safe for `select!`).
     /// Callers using this inside `tokio::select!` must call [`Self::cleanup_after_leader_exit`]
     /// once it returns so any lingering descendants are terminated and pipes are drained.
@@ -211,49 +219,41 @@ impl ManagedProcess {
         Ok(status)
     }
 
-    /// Ensures any descendants still alive after the leader exited are terminated cleanly and
-    /// drains pipe readers.
-    pub async fn cleanup_after_leader_exit(&mut self) {
+    /// Ensures any descendants still alive after the leader exited are terminated cleanly,
+    /// confirms zero process-tree members survive, and drains pipe readers.
+    /// Leaves `tree_terminated = false` on error so `Drop` cleanup still runs as a safety net.
+    pub async fn cleanup_after_leader_exit(&mut self) -> io::Result<()> {
         if !self.tree_terminated {
             #[cfg(unix)]
             {
-                if process_group_has_members(self.pgid) {
-                    let _ = rustix::process::kill_process_group(
-                        self.pgid,
-                        rustix::process::Signal::TERM,
-                    );
-                    wait_unix_group_exit(
+                if process_group_has_members(self.pgid)? {
+                    signal_unix_group(self.pgid, rustix::process::Signal::TERM)?;
+                    if !wait_unix_group_exit(
                         self.pgid,
                         time::Instant::now() + NATURAL_EXIT_CLEANUP_GRACE,
                     )
-                    .await;
-                    if process_group_has_members(self.pgid) {
-                        let _ = rustix::process::kill_process_group(
-                            self.pgid,
-                            rustix::process::Signal::KILL,
-                        );
-                        wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                            .await;
+                    .await?
+                    {
+                        force_kill_and_confirm_unix_group(self.pgid).await?;
                     }
                 }
             }
             #[cfg(windows)]
             {
-                if self.job.has_active_processes().unwrap_or(true) {
-                    let _ = self.job.terminate();
-                    wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                        .await;
+                if self.job.has_active_processes()? {
+                    force_terminate_and_confirm_windows_job(&mut self.job, self.pid).await?;
                 }
             }
             self.tree_terminated = true;
         }
         self.drain_or_abort_readers().await;
+        Ok(())
     }
 
     /// Awaits natural exit of the leader process and cleans up any remaining process-tree members.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let status = self.wait_leader().await?;
-        self.cleanup_after_leader_exit().await;
+        self.cleanup_after_leader_exit().await?;
         Ok(status)
     }
 
@@ -262,13 +262,14 @@ impl ManagedProcess {
     ///   group members to exit, then escalates to `SIGKILL` on the full PGID if any member remains.
     /// - Windows: checks Job Object active processes, terminates the Job Object, and confirms
     ///   all members have exited.
+    ///
+    /// Returns `Err` and leaves `tree_terminated = false` if termination fails or members survive.
     pub async fn terminate_graceful(&mut self, grace: Duration) -> io::Result<ExitStatus> {
         #[cfg(unix)]
         {
             let deadline = time::Instant::now() + grace;
-            if !self.tree_terminated && (!self.reaped || process_group_has_members(self.pgid)) {
-                let _ =
-                    rustix::process::kill_process_group(self.pgid, rustix::process::Signal::TERM);
+            if !self.tree_terminated && (!self.reaped || process_group_has_members(self.pgid)?) {
+                signal_unix_group(self.pgid, rustix::process::Signal::TERM)?;
             }
             let status = if let Some(status) = self.last_status {
                 status
@@ -284,7 +285,6 @@ impl ManagedProcess {
                             self.pgid,
                             rustix::process::Signal::KILL,
                         );
-                        self.drain_or_abort_readers().await;
                         return Err(err);
                     }
                     Err(_) => return self.terminate_force().await,
@@ -292,22 +292,8 @@ impl ManagedProcess {
             };
 
             if !self.tree_terminated {
-                wait_unix_group_exit(self.pgid, deadline).await;
-                if process_group_has_members(self.pgid) {
-                    let _ = rustix::process::kill_process_group(
-                        self.pgid,
-                        rustix::process::Signal::KILL,
-                    );
-                    wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                        .await;
-                    if process_group_has_members(self.pgid) {
-                        let _ = rustix::process::kill_process_group(
-                            self.pgid,
-                            rustix::process::Signal::KILL,
-                        );
-                        wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                            .await;
-                    }
+                if !wait_unix_group_exit(self.pgid, deadline).await? {
+                    force_kill_and_confirm_unix_group(self.pgid).await?;
                 }
                 self.tree_terminated = true;
             }
@@ -319,18 +305,13 @@ impl ManagedProcess {
         {
             let deadline = time::Instant::now() + grace;
             if let Some(status) = self.last_status {
-                if !self.tree_terminated && self.job.has_active_processes().unwrap_or(true) {
-                    wait_windows_job_exit(&self.job, deadline).await;
-                    if self.job.has_active_processes().unwrap_or(true) {
-                        let _ = self.job.terminate();
-                        wait_windows_job_exit(
-                            &self.job,
-                            time::Instant::now() + FORCE_SETTLE_WINDOW,
-                        )
-                        .await;
+                if !self.tree_terminated {
+                    let has_active = self.job.has_active_processes()?;
+                    if has_active && !wait_windows_job_exit(&mut self.job, deadline).await? {
+                        force_terminate_and_confirm_windows_job(&mut self.job, self.pid).await?;
                     }
+                    self.tree_terminated = true;
                 }
-                self.tree_terminated = true;
                 self.drain_or_abort_readers().await;
                 return Ok(status);
             }
@@ -339,21 +320,19 @@ impl ManagedProcess {
         }
     }
 
-    /// Immediately force-kills the entire process tree and reaps the leader.
+    /// Immediately force-kills the entire process tree, reaps the leader, and confirms zero
+    /// process-tree members survive before marking `tree_terminated = true`.
     pub async fn terminate_force(&mut self) -> io::Result<ExitStatus> {
         if !self.tree_terminated {
             #[cfg(unix)]
             {
-                if !self.reaped || process_group_has_members(self.pgid) {
-                    let _ = rustix::process::kill_process_group(
-                        self.pgid,
-                        rustix::process::Signal::KILL,
-                    );
+                if !self.reaped || process_group_has_members(self.pgid)? {
+                    signal_unix_group(self.pgid, rustix::process::Signal::KILL)?;
                 }
             }
             #[cfg(windows)]
             {
-                let _ = self.job.terminate();
+                self.job.terminate()?;
                 if !self.reaped {
                     let _ = self.child.start_kill();
                 }
@@ -370,23 +349,18 @@ impl ManagedProcess {
         if !self.tree_terminated {
             #[cfg(unix)]
             {
-                wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW).await;
-                if process_group_has_members(self.pgid) {
-                    let _ = rustix::process::kill_process_group(
-                        self.pgid,
-                        rustix::process::Signal::KILL,
-                    );
-                    wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                        .await;
+                if !wait_unix_group_exit(self.pgid, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                    .await?
+                {
+                    force_kill_and_confirm_unix_group(self.pgid).await?;
                 }
             }
             #[cfg(windows)]
             {
-                wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW).await;
-                if self.job.has_active_processes().unwrap_or(false) {
-                    let _ = self.job.terminate();
-                    wait_windows_job_exit(&self.job, time::Instant::now() + FORCE_SETTLE_WINDOW)
-                        .await;
+                if !wait_windows_job_exit(&mut self.job, time::Instant::now() + FORCE_SETTLE_WINDOW)
+                    .await?
+                {
+                    force_terminate_and_confirm_windows_job(&mut self.job, self.pid).await?;
                 }
             }
             self.tree_terminated = true;
@@ -407,33 +381,103 @@ impl ManagedProcess {
 }
 
 #[cfg(unix)]
-fn process_group_has_members(pgid: rustix::process::Pid) -> bool {
-    matches!(
-        rustix::process::test_kill_process_group(pgid),
-        Ok(()) | Err(rustix::io::Errno::PERM)
-    )
+fn process_group_has_members(pgid: rustix::process::Pid) -> io::Result<bool> {
+    match rustix::process::test_kill_process_group(pgid) {
+        Ok(()) | Err(rustix::io::Errno::PERM) => Ok(true),
+        Err(rustix::io::Errno::SRCH) => Ok(false),
+        Err(err) => Err(io::Error::from(err)),
+    }
 }
 
 #[cfg(unix)]
-async fn wait_unix_group_exit(pgid: rustix::process::Pid, deadline: time::Instant) {
-    while process_group_has_members(pgid) {
+fn signal_unix_group(
+    pgid: rustix::process::Pid,
+    signal: rustix::process::Signal,
+) -> io::Result<()> {
+    match rustix::process::kill_process_group(pgid, signal) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(err) => Err(io::Error::from(err)),
+    }
+}
+
+#[cfg(unix)]
+async fn wait_unix_group_exit(
+    pgid: rustix::process::Pid,
+    deadline: time::Instant,
+) -> io::Result<bool> {
+    loop {
+        if !process_group_has_members(pgid)? {
+            return Ok(true);
+        }
         let remaining = deadline.saturating_duration_since(time::Instant::now());
         if remaining.is_zero() {
-            break;
+            return Ok(false);
+        }
+        time::sleep(TREE_EXIT_POLL.min(remaining)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn force_kill_and_confirm_unix_group(pgid: rustix::process::Pid) -> io::Result<()> {
+    if !process_group_has_members(pgid)? {
+        return Ok(());
+    }
+    signal_unix_group(pgid, rustix::process::Signal::KILL)?;
+    if wait_unix_group_exit(pgid, time::Instant::now() + FORCE_SETTLE_WINDOW).await? {
+        return Ok(());
+    }
+    signal_unix_group(pgid, rustix::process::Signal::KILL)?;
+    if wait_unix_group_exit(pgid, time::Instant::now() + FORCE_SETTLE_WINDOW).await? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "process group {} still has active members after SIGKILL",
+            pgid.as_raw_nonzero()
+        ),
+    ))
+}
+
+#[cfg(windows)]
+async fn wait_windows_job_exit(
+    job: &mut windows_job::JobHandle,
+    deadline: time::Instant,
+) -> io::Result<bool> {
+    loop {
+        if !job.has_active_processes()? {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
         }
         time::sleep(TREE_EXIT_POLL.min(remaining)).await;
     }
 }
 
 #[cfg(windows)]
-async fn wait_windows_job_exit(job: &windows_job::JobHandle, deadline: time::Instant) {
-    while job.has_active_processes().unwrap_or(false) {
-        let remaining = deadline.saturating_duration_since(time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        time::sleep(TREE_EXIT_POLL.min(remaining)).await;
+async fn force_terminate_and_confirm_windows_job(
+    job: &mut windows_job::JobHandle,
+    pid: u32,
+) -> io::Result<()> {
+    if !job.has_active_processes()? {
+        return Ok(());
     }
+    job.terminate()?;
+    if wait_windows_job_exit(job, time::Instant::now() + FORCE_SETTLE_WINDOW).await? {
+        return Ok(());
+    }
+    job.terminate()?;
+    if wait_windows_job_exit(job, time::Instant::now() + FORCE_SETTLE_WINDOW).await? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "Windows Job Object for worker pid {pid} still has active processes after TerminateJobObject"
+        ),
+    ))
 }
 
 impl Drop for ManagedProcess {
@@ -441,7 +485,7 @@ impl Drop for ManagedProcess {
         if !self.tree_terminated {
             #[cfg(unix)]
             {
-                if !self.reaped || process_group_has_members(self.pgid) {
+                if !self.reaped || process_group_has_members(self.pgid).unwrap_or(true) {
                     let _ = rustix::process::kill_process_group(
                         self.pgid,
                         rustix::process::Signal::KILL,
@@ -698,6 +742,56 @@ mod windows_job {
     }
 }
 
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::future::Future;
+
+    fn assert_send<T: Send>() {}
+    fn assert_future_send<F: Future + Send>(_: F) {}
+
+    #[test]
+    fn managed_process_and_async_methods_are_send() {
+        assert_send::<ManagedProcess>();
+
+        fn check_methods(proc: &mut ManagedProcess) {
+            assert_future_send(proc.wait_leader());
+            assert_future_send(proc.cleanup_after_leader_exit());
+            assert_future_send(proc.wait());
+            assert_future_send(proc.terminate_graceful(Duration::from_millis(10)));
+            assert_future_send(proc.terminate_force());
+        }
+        let _ = check_methods as fn(&mut ManagedProcess);
+    }
+
+    #[test]
+    fn non_sync_send_handle_mut_borrow_across_await_is_send() {
+        // Mirrors Windows `JobHandle(HANDLE)` which is `Send` and `!Sync`: passing `&mut`
+        // (never `&`) across `.await` preserves `Send` for `tokio::spawn`.
+        struct NonSyncHandle(*mut c_void);
+        // SAFETY: Test-only dummy handle never dereferenced.
+        unsafe impl Send for NonSyncHandle {}
+
+        impl NonSyncHandle {
+            fn probe(&self) -> bool {
+                !self.0.is_null()
+            }
+        }
+
+        async fn wait_handle(handle: &mut NonSyncHandle) -> bool {
+            let active = handle.probe();
+            time::sleep(Duration::from_millis(1)).await;
+            active
+        }
+
+        fn check(handle: &mut NonSyncHandle) {
+            assert_future_send(wait_handle(handle));
+        }
+        let _ = check as fn(&mut NonSyncHandle);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -884,6 +978,43 @@ mod tests {
             env: BTreeMap::new(),
         };
         assert!(nul.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_unix_group_exit_reports_false_while_members_survive_and_true_after_confirmed_kill()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::channel(32);
+        let spec = ProcessSpawnSpec {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "echo ready; sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        };
+        let mut proc = ManagedProcess::spawn(&spec, tx).unwrap();
+        let line = time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.text, "ready");
+        assert!(!proc.is_tree_terminated());
+
+        // While the process group is still alive, bounded wait MUST report `Ok(false)` instead of
+        // claiming exit.
+        let exited_before_kill =
+            wait_unix_group_exit(proc.pgid, time::Instant::now() + Duration::from_millis(40))
+                .await
+                .unwrap();
+        assert!(
+            !exited_before_kill,
+            "wait_unix_group_exit must return false when members still survive"
+        );
+        assert!(!proc.is_tree_terminated());
+
+        // After confirmed force termination, zero members survive and `tree_terminated` flips true.
+        let _status = proc.terminate_force().await.unwrap();
+        assert!(proc.is_tree_terminated());
+        assert!(!process_group_has_members(proc.pgid).unwrap());
     }
 }
 
