@@ -41,7 +41,7 @@ Have [Git 2.31 or later](https://git-scm.com/downloads) on your `PATH` (`git --v
    - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.7.15_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
 2. **Install and open for the first time.**
    - **macOS.** Open the verified DMG, drag OAH into **Applications**, and launch it. Because the app is ad hoc signed (not Apple-notarized), macOS may block the first launch — open **System Settings → Privacy & Security → Open Anyway** and confirm. macOS remembers this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
-   - **Windows.** Run the verified NSIS installer (`OAH_1.7.15_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn and your organization’s policy may restrict installation. If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
+   - **Windows.** Run the verified NSIS installer (`OAH_1.7.15_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
 
 Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Need the Python source CLI instead? See [Source CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md)).
 
@@ -67,8 +67,8 @@ Choose the app language and theme under **Settings → General → Preferences**
 
 3. **Apply project rules.** Choose **Next: Project Rules**. Review the files OAH would write (`AGENTS.md`, `.oah/config.toml`, and agent instruction files) and the stage assignments, then choose **Apply Rules** or **Later**. Review the worktree changes before committing them.
    If `GEMINI.md` is missing after you install Gemini CLI, rescan agents and review the rules again.
-4. **Ask your agent to set up and start working.** **Preparation result** shows the Wiki and Impact Map status — choose **See Next Step** to see what is ready. Then open the same project in the agent you use (**Claude Code**, **Codex**, **Antigravity**, etc.) and ask in plain language. OAH's applied rules guide the agent automatically:
-   - *Check or finish project setup:* “Check this project's OAH setup and tell me what's ready.”
+4. **Ask any agent to install skills, MCPs, plugins, and finish setup.** **Preparation result** shows the Wiki and Impact Map status — choose **See Next Step** to see what is ready. Then open the same project in **any agent you use** (**Claude Code**, **Codex**, **Antigravity**, etc.) and paste the setup prompt below (OAH's applied rules guide the agent automatically):
+   - *One-shot install & setup (skills · MCP · plugins · rules):* “Read this project's OAH rules and `AGENTS.md`. Check what is missing on this computer and in this project, then install and configure the OAH starter skills, recommended optional MCP servers (such as `context-mode` or Aside), required plugins, and project rules — asking for my confirmation before any global install or settings change.”
    - *Start a feature or fix:* “Build login with oah.”
    - *Check review and gates:* “Is the review done? Did all the gates pass?”
    - *Land after inspecting the result:* “Land this version.”
