@@ -154,6 +154,9 @@ class Product(unittest.TestCase):
         desktop.parent.mkdir(parents=True)
         shutil.copy2(PRODUCT, desktop)
         env = dict(self.env, PATH=str(SOURCE.parent))
+        if WINDOWS:
+            # shutil.which spells the source suffix from PATHEXT; Rust uses the on-disk name.
+            env["PATHEXT"] = ".exe"
         source = invoke(SOURCE, "doctor", "--json", cwd=repo, env=env)
         self.assertTrue(source[1].startswith(b"{"), "source doctor did not return JSON")
         source_report = json.loads(source[1])
