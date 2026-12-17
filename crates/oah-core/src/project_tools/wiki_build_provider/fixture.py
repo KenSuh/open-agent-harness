@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import pathlib
+import socketserver
 import subprocess
 import sys
 import time
@@ -16,6 +17,15 @@ def append(path, data):
 
 
 def serve(log):
+    host = "127.0.0.1"
+
+    class LoopbackHTTPServer(HTTPServer):
+        def server_bind(self):
+            # HTTPServer does a reverse lookup before listen(), even for a numeric address.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = host
+            self.server_port = self.server_address[1]
+
     class Ollama(BaseHTTPRequestHandler):
         embedding_calls = 0
 
@@ -52,7 +62,7 @@ def serve(log):
         def log_message(self, format, *args):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Ollama) as listener:
+    with LoopbackHTTPServer((host, 0), Ollama) as listener:
         print(listener.server_port, flush=True)
         listener.serve_forever()
 

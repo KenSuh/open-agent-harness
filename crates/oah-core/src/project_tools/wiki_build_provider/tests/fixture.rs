@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
+use std::num::NonZeroU16;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 
 use sha2::{Digest, Sha256};
@@ -281,11 +282,17 @@ pub(super) struct Server {
     pub(super) port: u16,
     child: Child,
     log: PathBuf,
+    stderr: PathBuf,
 }
 
 impl Server {
     pub(super) fn start(fixture: &Fixture, label: &str) -> Self {
+        const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
+
         let log = fixture.path.join(format!("{label}-ollama.jsonl"));
+        let stderr = fixture.path.join(format!("{label}-ollama.stderr"));
+        let stderr_file = fs::File::create(&stderr)
+            .unwrap_or_else(|err| panic!("create {label} Ollama fixture stderr file: {err}"));
         let child = Command::new(&fixture.python)
             .env_clear()
             .args(["-I", "-S", "-B"])
@@ -293,36 +300,89 @@ impl Server {
             .arg("serve")
             .arg(&log)
             .stdout(Stdio::piped())
+            .stderr(stderr_file)
             .spawn()
-            .unwrap();
+            .unwrap_or_else(|err| {
+                panic!(
+                    "spawn {label} Ollama fixture with {:?}: {err}",
+                    fixture.python
+                )
+            });
         let mut server = Self {
             port: 0,
             child,
             log,
+            stderr,
         };
         let stdout = server.child.stdout.take().unwrap();
         let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || send.send(BufReader::new(stdout).lines().next()).unwrap());
-        server.port = receive
-            .recv_timeout(Duration::from_secs(3))
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .parse()
-            .unwrap();
-        server
+        let reader = std::thread::spawn(move || {
+            let _ = send.send(BufReader::new(stdout).lines().next());
+        });
+        let readiness = receive.recv_timeout(STARTUP_TIMEOUT);
+        drop(receive);
+        let port = match readiness {
+            Ok(Some(Ok(line))) => line
+                .parse::<NonZeroU16>()
+                .map_err(|err| format!("invalid port line {line:?}: {err}")),
+            Ok(Some(Err(err))) => Err(format!("could not read the port: {err}")),
+            Ok(None) => Err("stdout closed before publishing a port".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("no port published within {STARTUP_TIMEOUT:?}"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("port reader disconnected".into()),
+        };
+        match port {
+            Ok(port) => {
+                reader.join().unwrap();
+                server.port = port.get();
+                server
+            }
+            Err(reason) => {
+                let pid = server.child.id();
+                let status = server.stop().map_or_else(
+                    |err| format!("could not reap child: {err}"),
+                    |status| status.to_string(),
+                );
+                let _ = reader.join();
+                let stderr = server.read_stderr();
+                panic!(
+                    "{label} Ollama fixture (pid {pid}) failed to start: {reason}\nchild status: {status}\nstderr:\n{stderr}"
+                );
+            }
+        }
     }
 
     pub(super) fn traffic(&self) -> Vec<Value> {
         lines(&self.log)
     }
+
+    fn stop(&mut self) -> io::Result<ExitStatus> {
+        if let Ok(Some(status)) = self.child.try_wait() {
+            return Ok(status);
+        }
+        let _ = self.child.kill();
+        self.child.wait()
+    }
+
+    fn read_stderr(&self) -> String {
+        match fs::read(&self.stderr) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => format!("could not read {:?}: {err}", self.stderr),
+        }
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if self.child.try_wait().unwrap().is_none() {
-            self.child.kill().unwrap();
+        if let Err(err) = self.stop() {
+            eprintln!("reap Ollama fixture {:?}: {err}", self.log);
         }
-        self.child.wait().unwrap();
+        if self.port != 0 {
+            let stderr = self.read_stderr();
+            if !stderr.is_empty() {
+                eprintln!("Ollama fixture {:?} stderr:\n{stderr}", self.log);
+            }
+        }
     }
 }
