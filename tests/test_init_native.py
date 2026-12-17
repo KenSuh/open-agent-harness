@@ -352,8 +352,11 @@ class NativeInitParity(InitFixture):
 
 @unittest.skipUnless(NATIVE and sys.platform == "darwin", "native terminal Init uses macOS APFS")
 class NativeInitConsent(InitFixture):
+    prompt = b"Apply this plan? [Y/n] "
+
     def run_terminal(self, command: Sequence[str | Path], args: tuple[str, ...], root: Path,
-                     env: dict[str, str], reply: bytes | None = None) -> tuple[int, bytes]:
+                     env: dict[str, str], reply: bytes | None = None, *,
+                     redirect: tuple[int, int] | None = None) -> tuple[int, bytes]:
         import errno
         import pty
         import select
@@ -361,7 +364,6 @@ class NativeInitConsent(InitFixture):
         import termios
         import time
 
-        prompt = b"Apply this plan? [Y/n] "
         area = root.parent
         before = self.inventory(area)
         pid, master = pty.fork()
@@ -370,6 +372,9 @@ class NativeInitConsent(InitFixture):
                 settings = termios.tcgetattr(0)
                 settings[3] &= ~termios.ECHO
                 termios.tcsetattr(0, termios.TCSANOW, settings)
+                if redirect is not None:
+                    stream, destination = redirect
+                    os.dup2(destination, stream)
                 os.chdir(root)
                 os.execve(command[0], [*command, *args], env)
             finally:
@@ -379,19 +384,25 @@ class NativeInitConsent(InitFixture):
         deadline = time.monotonic() + 30
         try:
             while True:
-                ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
-                self.assertTrue(ready, f"Terminal stalled with output {bytes(output)!r}")
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError as error:
-                    if error.errno != errno.EIO:
-                        raise
-                    break
-                if not chunk:
-                    break
-                output.extend(chunk)
-                if reply is not None and prompt in output:
-                    self.assertTrue(output.endswith(b"End of plan.\r\n" + prompt), bytes(output))
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, f"Terminal stalled with output {bytes(output)!r}")
+                ready, _, _ = select.select([master], [], [], remaining if redirect is None else min(remaining, 0.05))
+                if ready:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                if reply is None:
+                    continue
+                captured = os.pread(redirect[1], 65536, 0) if redirect is not None else b""
+                if self.prompt in output or self.prompt in captured:
+                    if redirect is None:
+                        self.assertTrue(output.endswith(b"End of plan.\r\n" + self.prompt), bytes(output))
                     self.assertEqual(self.inventory(area), before, "Init wrote before approval")
                     os.write(master, reply)
                     reply = None
@@ -456,6 +467,31 @@ class NativeInitConsent(InitFixture):
         native = self.run_terminal([self.native], APPLY, root, env, b"\x03")
         self.assertEqual(native[0], -signal.SIGINT, native[1])
         self.assertEqual(self.inventory(area), before)
+
+    def test_confirmation_stream_matches_v1_7_14(self) -> None:
+        area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
+        python_env = dict(env, PYTHONPATH=str(self.scratch / "src"), PYTHONUTF8="1")
+        before = self.inventory(area)
+        for stream, name in ((1, "stdout"), (2, "stderr")):
+            with self.subTest(redirected=name):
+                def decline(command, environ):
+                    with tempfile.TemporaryFile(dir=self.scratch) as captured:
+                        status, terminal = self.run_terminal(command, APPLY, root, environ, b"n\n",
+                                                             redirect=(stream, captured.fileno()))
+                        captured.seek(0)
+                        redirected = captured.read()
+                    self.assertEqual(self.inventory(area), before)
+                    return status, terminal, redirected
+
+                released = decline(self.oracle, python_env)
+                status, terminal, redirected = released
+                self.assertEqual(status, 1)
+                self.assertNotIn(self.prompt, terminal)
+                self.assertEqual(redirected.count(self.prompt), 1)
+                stdout, stderr = (redirected, terminal) if stream == 1 else (terminal, redirected)
+                self.assertIn(b"End of plan.\n", stdout)
+                self.assertIn(b"OAH_INIT_DECLINED:", stderr)
+                self.assertEqual(decline([self.native], env), released)
 
     def test_terminal_dry_run_and_compatibility_routes(self) -> None:
         area, root, env = self.fixture(tools=LOCAL_TOOLS, signed_in=True, commit=True)
@@ -589,6 +625,40 @@ class NativeInitApply(InitFixture):
         self.assertTrue(updated.startswith(original), updated)
         self.assertGreater(len(updated), len(original))
         self.assertEqual(effective_access(), access)
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows console on fixed NTFS")
+    def test_windows_interactive_replacement_scratch_handoff(self):
+        if sys.stdin is None or not sys.stdin.isatty():
+            self.skipTest("requires Windows console stdin")
+
+        original = b"# Existing ignore rules\r\n"
+        for scratch_in_state in (False, True):
+            with self.subTest(scratch="state" if scratch_in_state else "project"):
+                area, root, env = self.fixture(files={".gitignore": original}, tools=LOCAL_TOOLS,
+                                               signed_in=True, commit=True)
+                state = area / "configured state"
+                state.mkdir()
+                scratch = (state if scratch_in_state else root) / "fixture temp"
+                scratch.mkdir()
+                env.update(OAH_STATE_DIR=str(state), TEMP=str(scratch), TMP=str(scratch))
+                before = self.inventory(area)
+                scratch_mtime = scratch.stat().st_mtime_ns
+
+                interactive = subprocess.run([self.native, *APPLY], cwd=root, env=env,
+                                             stdin=sys.stdin, capture_output=True, timeout=45)
+                self.assertEqual((interactive.returncode, interactive.stdout), (69, b""), interactive.stderr)
+                self.assertTrue(interactive.stderr.startswith(b"OAH_SOURCE_PYTHON_INVALID:"), interactive.stderr)
+                self.assertNotIn(b"Apply this plan?", interactive.stderr)
+                self.assertEqual(self.inventory(area), before)
+                self.assertEqual(scratch.stat().st_mtime_ns, scratch_mtime)
+
+                if scratch_in_state:
+                    status, stdout, stderr = self.run_cli([self.native], APPLY, root, env)
+                    self.assertEqual((status, stderr), (0, b""), stdout)
+                    self.assertIn(b"OAH_INIT_DONE", stdout)
+                    updated = (root / ".gitignore").read_bytes()
+                    self.assertTrue(updated.startswith(original), updated)
+                    self.assertGreater(len(updated), len(original))
 
     @unittest.skipUnless(os.name == "nt", "requires Windows NTFS")
     def test_windows_protected_replacement_preflight(self):

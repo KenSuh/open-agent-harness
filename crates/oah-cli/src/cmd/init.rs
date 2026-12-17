@@ -298,12 +298,18 @@ fn apply(options: &Options<'_>) -> Option<ExitCode> {
 
 #[cfg(any(target_os = "macos", windows))]
 fn terminal_reply(prompt: &str) -> io::Result<Option<String>> {
-    use std::io::Write;
+    use std::io::IsTerminal;
 
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(prompt.as_bytes())?;
-    stdout.flush()?;
-    drop(stdout);
+    let stdout = io::stdout();
+    let write_prompt = |output: &mut dyn io::Write| {
+        output.write_all(prompt.as_bytes())?;
+        output.flush()
+    };
+    if stdout.is_terminal() {
+        write_prompt(&mut io::stderr().lock())?;
+    } else {
+        write_prompt(&mut stdout.lock())?;
+    }
     let mut reply = String::new();
     let read = io::stdin().read_line(&mut reply)?;
     Ok((read != 0).then_some(reply))
