@@ -17,6 +17,7 @@ use crate::project_tools::wiki::WikiError;
 use crate::review::StoreError;
 use crate::review::delivery::DeliveryError;
 use crate::rules::RulesError;
+use crate::supervisor::SupervisorError;
 use crate::tasks::{Cancelled, TaskError};
 use crate::workflow::WorkflowError;
 use serde::Serialize;
@@ -62,6 +63,40 @@ pub mod codes {
     /// A stored review or snapshot file OAH cannot use; it is never repaired or reset (v0.4.0 code, M1-S3).
     pub const SKILL_STATE_CORRUPT: &str = "OAH_SKILL_STATE_CORRUPT";
     pub const SKILL_APPROVAL_REQUIRED: &str = "OAH_SKILL_APPROVAL_REQUIRED";
+    /// Supervisor is disabled by `--no-supervisor`, `OAH_NO_SUPERVISOR=1`, or config.
+    pub const SUP_DISABLED: &str = "OAH_SUP_DISABLED";
+    /// Supervisor daemon could not bind lock/IPC or failed readiness handshake.
+    pub const SUP_START_FAILED: &str = "OAH_SUP_START_FAILED";
+    /// Local Supervisor IPC peer failed UID/SID/PID/socket-ownership verification.
+    pub const SUP_IPC_UNAUTHENTICATED: &str = "OAH_SUP_IPC_UNAUTHENTICATED";
+    /// Running Supervisor daemon version differs from CLI binary while workers are still active.
+    pub const SUP_VERSION_DRIFT: &str = "OAH_SUP_VERSION_DRIFT";
+    /// `oah supervisor stop` refused because managed workers are active (use `--force`).
+    pub const SUP_WORKERS_ACTIVE: &str = "OAH_SUP_WORKERS_ACTIVE";
+    /// Unknown Supervisor `worker_id`.
+    pub const SUP_WORKER_NOT_FOUND: &str = "OAH_SUP_WORKER_NOT_FOUND";
+    /// Requested engine is missing, not signed in, or has no spawn adapter.
+    pub const SUP_ENGINE_UNAVAILABLE: &str = "OAH_SUP_ENGINE_UNAVAILABLE";
+    /// Spawn or check-in requires an active lease for `task`.
+    pub const SUP_LEASE_MISSING: &str = "OAH_SUP_LEASE_MISSING";
+    /// Requested write scope overlaps another active worker's lease scope.
+    pub const SUP_SCOPE_CONFLICT: &str = "OAH_SUP_SCOPE_CONFLICT";
+    /// Worker modified or staged paths outside its bound lease scope.
+    pub const SUP_SCOPE_VIOLATION: &str = "OAH_SUP_SCOPE_VIOLATION";
+    /// Managed rules drifted under `strict_rules = true`.
+    pub const SUP_RULES_DRIFT: &str = "OAH_SUP_RULES_DRIFT";
+    /// Forbidden `context-mode` `PreToolUse` hook detected (violates Option A).
+    pub const SUP_CONTEXT_MODE_HOOK_FORBIDDEN: &str = "OAH_SUP_CONTEXT_MODE_HOOK_FORBIDDEN";
+    /// Worker exceeded stall silence threshold without output or heartbeat.
+    pub const SUP_WORKER_STALLED: &str = "OAH_SUP_WORKER_STALLED";
+    /// `oah_evidence_check` detected missing or invalid gate/raw evidence.
+    pub const SUP_EVIDENCE_INCOMPLETE: &str = "OAH_SUP_EVIDENCE_INCOMPLETE";
+    /// Supervisor IPC request was malformed or violated bounds.
+    pub const SUP_INVALID_REQUEST: &str = "OAH_SUP_INVALID_REQUEST";
+    /// Supervisor concurrency limit reached.
+    pub const SUP_LIMIT_REACHED: &str = "OAH_SUP_LIMIT_REACHED";
+    /// Supervisor I/O or IPC transport failure.
+    pub const SUP_IO: &str = "OAH_SUP_IO";
 }
 
 /// A failure with a stable code and a message for a person.
@@ -109,6 +144,8 @@ pub enum Error {
     SkillDelivery(DeliveryError),
     /// A Project Wiki action was refused or stopped; every path in it is relative to the project.
     Wiki(WikiError),
+    /// A Built-in Supervisor daemon, IPC, or worker supervision failure.
+    Supervisor(SupervisorError),
 }
 
 /// The serialized error: `code` is stable, `message` and `hint` are English text for a person.
@@ -261,6 +298,53 @@ pub fn hint_for(code: &str) -> Option<&'static str> {
         "OAH_SKILL_REVIEW_FAILED" => {
             "Check that the repository is public and the folder holds a SKILL.md, then review again."
         }
+        codes::SUP_DISABLED => {
+            "Remove --no-supervisor / OAH_NO_SUPERVISOR or enable [supervisor] in config to run the Supervisor."
+        }
+        codes::SUP_START_FAILED => {
+            "Check $OAH_HOME/supervisor/daemon.log and local socket/pipe permissions, then retry `oah supervisor start`."
+        }
+        codes::SUP_IPC_UNAUTHENTICATED => {
+            "Ensure the Supervisor socket/pipe and daemon are owned by the current user with private permissions."
+        }
+        codes::SUP_VERSION_DRIFT => {
+            "Wait for active workers to finish or run `oah supervisor stop --force` to restart the daemon on the current binary."
+        }
+        codes::SUP_WORKERS_ACTIVE => {
+            "Wait for active managed workers to finish, or pass `--force` to terminate them and stop the Supervisor."
+        }
+        codes::SUP_WORKER_NOT_FOUND => {
+            "Run `oah supervisor status` to list active and recent worker IDs."
+        }
+        codes::SUP_ENGINE_UNAVAILABLE => {
+            "Install and sign in to the requested engine, or omit --engine to select an available signed-in engine."
+        }
+        codes::SUP_LEASE_MISSING => {
+            "Start a lease for this task with `oah start` before spawning or checking in a worker."
+        }
+        codes::SUP_SCOPE_CONFLICT => {
+            "Narrow the worker's lease scope or wait for the conflicting write worker to finish."
+        }
+        codes::SUP_SCOPE_VIOLATION => {
+            "Revert or move out-of-scope edits, or renew the lease with an expanded scope."
+        }
+        codes::SUP_RULES_DRIFT => {
+            "Run `oah rules sync` to restore managed rules blocks before spawning under strict_rules."
+        }
+        codes::SUP_CONTEXT_MODE_HOOK_FORBIDDEN => {
+            "Remove the context-mode PreToolUse hook to comply with Option A before retrying."
+        }
+        codes::SUP_WORKER_STALLED => {
+            "Inspect the worker with `oah supervisor inspect <worker_id>` or stop it with `oah supervisor kill <worker_id>`."
+        }
+        codes::SUP_EVIDENCE_INCOMPLETE => {
+            "Run the required verification commands and record raw evidence before finishing."
+        }
+        codes::SUP_INVALID_REQUEST => "Check the request parameters and bounds, then try again.",
+        codes::SUP_LIMIT_REACHED => {
+            "Wait for an active worker to finish or raise [supervisor] max_concurrent_workers (up to 64)."
+        }
+        codes::SUP_IO => "Check local filesystem and Supervisor IPC access, then try again.",
         _ => return None,
     })
 }
@@ -284,6 +368,7 @@ impl Coded for Error {
             Error::ReviewStore(error) => error.code(),
             Error::SkillDelivery(error) => error.code(),
             Error::Wiki(error) => error.code(),
+            Error::Supervisor(error) => error.code(),
         }
     }
 
@@ -305,6 +390,7 @@ impl Coded for Error {
             Error::ReviewStore(error) => error.message(),
             Error::SkillDelivery(error) => error.message(),
             Error::Wiki(error) => Coded::message(error),
+            Error::Supervisor(error) => Coded::message(error),
         }
     }
 }
@@ -407,6 +493,12 @@ impl From<WikiError> for Error {
 impl From<WorkflowError> for Error {
     fn from(error: WorkflowError) -> Self {
         Error::Workflow(error)
+    }
+}
+
+impl From<SupervisorError> for Error {
+    fn from(error: SupervisorError) -> Self {
+        Error::Supervisor(error)
     }
 }
 

@@ -33,6 +33,7 @@ pub mod skills;
 pub mod sources;
 pub mod start;
 pub mod status;
+pub mod supervisor;
 pub mod update;
 pub mod wiki;
 

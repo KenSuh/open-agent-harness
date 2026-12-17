@@ -1,0 +1,1647 @@
+// Supervisor 데몬 수명 주기: daemon.lock 단일 인스턴스 보장, 동시 시작 수렴, stale 소켓/PID 복구,
+// 유휴 자동 종료 타이머, Windows 스테이징 실행 파일 관리, 로컬 IPC 서버 루프를 담당한다.
+//! Single-instance Supervisor daemon loop, concurrent-start convergence, stale recovery,
+//! Windows runtime binary staging, and idle auto-shutdown (§3, §10).
+
+use super::config::{EffectiveSupervisorConfig, HARD_MAX_CONCURRENT_WORKERS};
+use super::ipc::{
+    self, IO_TIMEOUT, IpcListener, IpcServer, MAX_IPC_CONNECTIONS, STREAM_KEEPALIVE_INTERVAL,
+    read_request, write_reply,
+};
+use super::process::{ManagedProcess, ProcessSpawnSpec, build_worker_env};
+use super::protocol::{
+    AckAlertParams, CheckinParams, DaemonInfo, DaemonMetadata, EventKind, EventSeverity,
+    EventsBatch, EventsParams, InspectParams, IpcRequest, IpcResponse, KillParams, MAX_TAIL_LINES,
+    PROTOCOL_VERSION, RequestOp, ResponsePayload, SpawnParams, StatusParams, StatusSnapshot,
+    StopParams, StopResult, StreamItem, SubscribeParams, SupervisorEvent, WorkerHealth,
+    WorkerOrigin, WorkerState,
+};
+use super::state::{
+    StatePaths, StateStore, WorkerRecord, now_rfc3339, read_daemon_metadata, redact_secrets,
+    write_daemon_metadata,
+};
+use super::watchdog::{
+    WatchdogCommand, WatchdogContext, WatchdogTimings, run_external_worker_watchdog,
+    run_managed_worker_watchdog,
+};
+use super::{ClientOptions, StartReason, SupervisorError};
+use crate::error::{Coded, codes};
+#[cfg(windows)]
+use crate::fsx;
+use crate::fsx::{FileLock, Fingerprint, LockOptions};
+use crate::paths::Env;
+use crate::worker_effort::{AUTO_EFFORT_CAP, cap_auto_label, effective_auto_cap};
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
+use tokio::time;
+
+const FAST_PING_TIMEOUT: Duration = Duration::from_millis(250);
+const START_READY_TIMEOUT: Duration = Duration::from_secs(5);
+const START_LOCK_WAIT: Duration = Duration::from_secs(8);
+const UPGRADE_DRAIN_WAIT: Duration = Duration::from_secs(3);
+const EVENT_BROADCAST_CAPACITY: usize = 1024;
+const MAX_WAIT_EVENTS_SECS: u64 = 120;
+
+/// Sanitized allowlist of environment variables inherited by the detached Supervisor daemon (§3.3, §10.3 #4).
+const DAEMON_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "SystemRoot",
+    "WINDIR",
+    "XDG_RUNTIME_DIR",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "OAH_HOME",
+    "OAH_SUPERVISOR_SCOPE",
+];
+
+/// Options controlling `serve()` execution (both production CLI and in-process tests).
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    /// Override idle shutdown duration (`Some(Duration::ZERO)` disables idle shutdown).
+    pub idle_shutdown_override: Option<Duration>,
+    /// Optional explicit binary SHA-256 (defaults to hashing `current_exe()`).
+    pub binary_sha256_override: Option<String>,
+    /// Whether this daemon runs in foreground (skips `setsid()`).
+    pub foreground: bool,
+    /// Optional external shutdown trigger (useful for tests).
+    pub shutdown_rx: Option<watch::Receiver<bool>>,
+    /// Optional readiness channel notified once lock + IPC listener are bound.
+    pub ready_tx: Option<Arc<Mutex<Option<oneshot::Sender<DaemonInfo>>>>>,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            idle_shutdown_override: None,
+            binary_sha256_override: None,
+            foreground: true,
+            shutdown_rx: None,
+            ready_tx: None,
+        }
+    }
+}
+
+/// Ensures the Supervisor daemon is running for `env`, respecting opt-out precedence and
+/// converging concurrent callers onto a single daemon PID (§3.2, §3.3).
+pub async fn ensure_started_async(
+    env: &Env,
+    reason: StartReason,
+    options: &ClientOptions,
+) -> Result<DaemonInfo, SupervisorError> {
+    let cfg = EffectiveSupervisorConfig::resolve(
+        env,
+        options.project_root.as_deref(),
+        options.no_supervisor,
+        options.isolated,
+    )?;
+    cfg.require_enabled(env, reason)?;
+
+    let daemon_bin = resolve_daemon_binary(env, options)?;
+    let expected_sha = binary_sha256(&daemon_bin).unwrap_or_default();
+
+    // 1. Fast path: try authenticated IPC connect + Ping within 250ms.
+    if let Ok(mut info) = ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
+        if daemon_matches(&info, &expected_sha) {
+            return Ok(info);
+        }
+        if info.active_managed_workers == 0 && info.active_checked_in_workers == 0 {
+            let _ = request_once(
+                &cfg.instance_key,
+                env,
+                RequestOp::Stop(StopParams {
+                    force: false,
+                    if_idle: true,
+                    reason: Some(String::from("upgrade")),
+                }),
+                IO_TIMEOUT,
+            )
+            .await;
+            wait_for_daemon_exit(&cfg.instance_key, env, UPGRADE_DRAIN_WAIT).await;
+        } else {
+            info.version_drift = true;
+            return Ok(info);
+        }
+    }
+
+    // 2. Serialize start/recovery across concurrent callers via `start.lock`.
+    let state_paths = StatePaths::new(cfg.state_dir.clone());
+    state_paths.ensure_private_dir()?;
+
+    let start_lock_target = state_paths.start_lock_target.clone();
+    let _start_lock = tokio::task::spawn_blocking(move || {
+        FileLock::acquire(
+            &start_lock_target,
+            LockOptions {
+                wait: START_LOCK_WAIT,
+                poll: Duration::from_millis(25),
+            },
+        )
+    })
+    .await
+    .map_err(|err| SupervisorError::start_failed(format!("start lock task failed: {err}")))?
+    .map_err(|err| SupervisorError::start_failed(format!("could not acquire start lock: {err}")))?;
+
+    // Double-check fast path now that we hold `start.lock` (concurrent callers converge here).
+    if let Ok(mut info) = ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
+        if !daemon_matches(&info, &expected_sha) {
+            info.version_drift = true;
+        }
+        return Ok(info);
+    }
+
+    // 3. Stale PID/socket recovery: try non-blocking `daemon.lock`. If we obtain it, no live
+    //    daemon holds it, so clean up stale metadata and stale socket before spawning.
+    let daemon_lock_target = state_paths.daemon_lock_target.clone();
+    let stale_lock = tokio::task::spawn_blocking(move || {
+        FileLock::acquire(
+            &daemon_lock_target,
+            LockOptions {
+                wait: Duration::ZERO,
+                poll: Duration::from_millis(10),
+            },
+        )
+    })
+    .await
+    .map_err(|err| SupervisorError::start_failed(format!("daemon lock probe failed: {err}")))?;
+
+    let should_spawn = match stale_lock {
+        Ok(lock) => {
+            if let Some(meta) = read_daemon_metadata(&state_paths.daemon_json) {
+                let _ = meta;
+                let _ = fs::remove_file(&state_paths.daemon_json);
+            }
+            ipc::remove_stale_endpoint_if_owned(&cfg.instance_key, env).map_err(|err| {
+                if err.kind() == io::ErrorKind::PermissionDenied {
+                    SupervisorError::ipc_unauthenticated(err.to_string())
+                } else {
+                    SupervisorError::start_failed(format!(
+                        "could not clean up stale Supervisor socket: {err}"
+                    ))
+                }
+            })?;
+            // Release lock so the spawned daemon can claim it immediately.
+            drop(lock);
+            true
+        }
+        Err(_) => {
+            // Another daemon process already holds `daemon.lock` and is binding its socket.
+            false
+        }
+    };
+
+    if should_spawn {
+        spawn_detached_daemon(env, &cfg, &state_paths, &daemon_bin, options)?;
+    }
+
+    // 4. Wait for readiness with exponential backoff (20ms -> 50ms -> 100ms -> 250ms) up to 5s.
+    let deadline = Instant::now() + START_READY_TIMEOUT;
+    let backoffs = [
+        Duration::from_millis(20),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+        Duration::from_millis(250),
+    ];
+    let mut step = 0usize;
+    let mut last_err = String::from("Supervisor daemon did not respond before deadline");
+    while Instant::now() < deadline {
+        match ping_once(&cfg.instance_key, env, FAST_PING_TIMEOUT).await {
+            Ok(info) => return Ok(info),
+            Err(err) => {
+                last_err = err.to_string();
+            }
+        }
+        let delay = backoffs[step.min(backoffs.len() - 1)];
+        step += 1;
+        time::sleep(delay).await;
+    }
+
+    Err(SupervisorError::start_failed(format!(
+        "Supervisor daemon failed readiness handshake within {}s: {last_err}",
+        START_READY_TIMEOUT.as_secs()
+    )))
+}
+
+fn daemon_matches(info: &DaemonInfo, expected_sha: &str) -> bool {
+    info.oah_version == crate::VERSION
+        && (expected_sha.is_empty() || info.binary_sha256 == expected_sha)
+}
+
+async fn wait_for_daemon_exit(key: &str, env: &Env, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if ping_once(key, env, FAST_PING_TIMEOUT).await.is_err() {
+            return;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn resolve_daemon_binary(env: &Env, options: &ClientOptions) -> Result<PathBuf, SupervisorError> {
+    if let Some(ref bin) = options.daemon_bin {
+        return bin
+            .canonicalize()
+            .map_err(|err| SupervisorError::start_failed(format!("invalid daemon binary: {err}")));
+    }
+    if let Ok(current) = std::env::current_exe()
+        && let Ok(canon) = current.canonicalize()
+    {
+        return Ok(canon);
+    }
+    let cli = crate::paths::cli_bin(env)?;
+    cli.canonicalize()
+        .map_err(|err| SupervisorError::start_failed(format!("could not locate oah binary: {err}")))
+}
+
+fn spawn_detached_daemon(
+    env: &Env,
+    cfg: &EffectiveSupervisorConfig,
+    state_paths: &StatePaths,
+    daemon_bin: &Path,
+    options: &ClientOptions,
+) -> Result<(), SupervisorError> {
+    let launch_bin = prepare_launch_binary(cfg, daemon_bin)?;
+
+    let mut cmd = crate::proc::background_command(&launch_bin);
+    cmd.args(["supervisor", "serve", "--home"])
+        .arg(&cfg.oah_home);
+
+    if let Some(idle_secs) = options.idle_timeout_secs {
+        cmd.args(["--idle-timeout", &idle_secs.to_string()]);
+    }
+    if matches!(cfg.scope, super::config::InstanceScope::Project(_)) {
+        cmd.arg("--isolated");
+        if let Some(ref project_root) = cfg.project_root {
+            cmd.arg("--project").arg(project_root);
+        }
+    }
+
+    let work_dir = crate::paths::user_home(env).unwrap_or_else(|_| cfg.oah_home.clone());
+    cmd.current_dir(work_dir).env_clear().envs(
+        DAEMON_ENV_ALLOWLIST
+            .iter()
+            .filter_map(|name| env.var(name).map(|val| (*name, val))),
+    );
+    cmd.env("OAH_HOME", &cfg.oah_home);
+
+    let (stdout_stdio, stderr_stdio) = open_daemon_log_stdio(&state_paths.daemon_log);
+    cmd.stdin(Stdio::null())
+        .stdout(stdout_stdio)
+        .stderr(stderr_stdio);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| SupervisorError::start_failed(format!("failed to spawn daemon: {err}")))?;
+    // Reap in a detached helper thread so the parent CLI does not leave zombies while still running.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn open_daemon_log_stdio(log_path: &Path) -> (Stdio, Stdio) {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    match opts.open(log_path) {
+        Ok(file) => match file.try_clone() {
+            Ok(cloned) => (Stdio::from(file), Stdio::from(cloned)),
+            Err(_) => (Stdio::null(), Stdio::from(file)),
+        },
+        Err(_) => (Stdio::null(), Stdio::null()),
+    }
+}
+
+/// On Windows, stages a versioned copy of `oah.exe` into `$OAH_HOME/supervisor-runtime/` with
+/// SHA-256 verification before launch so Desktop self-updates are never blocked (§3.3, §10.3 #6).
+fn prepare_launch_binary(
+    cfg: &EffectiveSupervisorConfig,
+    source_bin: &Path,
+) -> Result<PathBuf, SupervisorError> {
+    #[cfg(not(windows))]
+    {
+        let _ = cfg;
+        Ok(source_bin.to_path_buf())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::convert::Infallible;
+        let runtime_dir = cfg.oah_home.join("supervisor-runtime");
+        fs::create_dir_all(&runtime_dir).map_err(SupervisorError::io)?;
+        let (source_bytes, _) = fsx::read_regular_optional(source_bin)?
+            .ok_or_else(|| SupervisorError::start_failed("source oah binary is missing"))?;
+        let digest = Fingerprint::of(&source_bytes).to_hex();
+        let staged = runtime_dir.join(format!("oah-{}-{}.exe", crate::VERSION, &digest[..24]));
+        let _lock = FileLock::acquire(&staged, LockOptions::default())?;
+        let needs_publish = match fsx::read_regular_optional(&staged)? {
+            Some((existing, _)) => Fingerprint::of(&existing).to_hex() != digest,
+            None => true,
+        };
+        if needs_publish {
+            fsx::publish_executable(&staged, &source_bytes, |_| Ok::<(), Infallible>(()))?
+                .unwrap_or_else(|never| match never {});
+        }
+        // Verify SHA-256 fingerprint before executing (§10.3 #6).
+        let (verified, _) = fsx::read_regular_optional(&staged)?.ok_or_else(|| {
+            SupervisorError::start_failed("staged Windows runtime binary disappeared")
+        })?;
+        if Fingerprint::of(&verified).to_hex() != digest {
+            return Err(SupervisorError::ipc_unauthenticated(
+                "staged Windows runtime binary SHA-256 verification failed",
+            ));
+        }
+        cleanup_old_staged_binaries(&runtime_dir, &staged);
+        Ok(staged)
+    }
+}
+
+#[cfg(windows)]
+fn cleanup_old_staged_binaries(runtime_dir: &Path, active: &Path) {
+    let Ok(entries) = fs::read_dir(runtime_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == active {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("oah-") && name.ends_with(".exe") {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+pub fn binary_sha256(path: &Path) -> io::Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(Fingerprint::of(&bytes).to_hex())
+}
+
+// ---------------------------------------------------------------------------
+// Authenticated client request helpers
+// ---------------------------------------------------------------------------
+
+pub async fn ping_once(
+    key: &str,
+    env: &Env,
+    timeout: Duration,
+) -> Result<DaemonInfo, SupervisorError> {
+    match request_once(key, env, RequestOp::Ping, timeout).await? {
+        ResponsePayload::Pong(info) => Ok(info),
+        ResponsePayload::Error(err) => Err(SupervisorError::from_ipc(err)),
+        other => Err(SupervisorError::io(io::Error::other(format!(
+            "unexpected Pong response: {other:?}"
+        )))),
+    }
+}
+
+pub async fn request_once(
+    key: &str,
+    env: &Env,
+    op: RequestOp,
+    timeout: Duration,
+) -> Result<ResponsePayload, SupervisorError> {
+    let mut stream = connect_authenticated(key, env, timeout).await?;
+    let req = IpcRequest::new(1, op);
+    time::timeout(timeout, ipc::write_request(&mut stream, &req))
+        .await
+        .map_err(|_| {
+            SupervisorError::io(io::Error::new(io::ErrorKind::TimedOut, "IPC write timeout"))
+        })?
+        .map_err(SupervisorError::io)?;
+    let resp: IpcResponse = time::timeout(timeout, ipc::read_reply(&mut stream))
+        .await
+        .map_err(|_| {
+            SupervisorError::io(io::Error::new(io::ErrorKind::TimedOut, "IPC read timeout"))
+        })?
+        .map_err(SupervisorError::io)?;
+    if resp.protocol_version != PROTOCOL_VERSION {
+        return Err(SupervisorError::invalid_request(format!(
+            "unsupported Supervisor protocol version {}",
+            resp.protocol_version
+        )));
+    }
+    Ok(resp.payload)
+}
+
+pub async fn connect_authenticated(
+    key: &str,
+    env: &Env,
+    timeout: Duration,
+) -> Result<ipc::IpcClient, SupervisorError> {
+    let mut stream = time::timeout(timeout, ipc::connect(key, env))
+        .await
+        .map_err(|_| {
+            SupervisorError::io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "IPC connect timeout",
+            ))
+        })?
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                SupervisorError::ipc_unauthenticated(err.to_string())
+            } else {
+                SupervisorError::io(err)
+            }
+        })?;
+    let _server = time::timeout(timeout, ipc::authenticate_server(&mut stream))
+        .await
+        .map_err(|_| {
+            SupervisorError::io(io::Error::new(io::ErrorKind::TimedOut, "IPC auth timeout"))
+        })?
+        .map_err(|err| SupervisorError::ipc_unauthenticated(err.to_string()))?;
+    Ok(stream)
+}
+
+// ---------------------------------------------------------------------------
+// Daemon Server Loop
+// ---------------------------------------------------------------------------
+
+struct DaemonRuntime {
+    env: Env,
+    cfg: EffectiveSupervisorConfig,
+    started_at: String,
+    started_instant: Instant,
+    pid: u32,
+    pid_started_at: u64,
+    binary_sha256: String,
+    generation: u64,
+    endpoint: String,
+    idle_shutdown: Duration,
+    state: Arc<Mutex<StateStore>>,
+    events_tx: broadcast::Sender<SupervisorEvent>,
+    activity_notify: Arc<Notify>,
+    subscribers: Arc<AtomicUsize>,
+    workers: Arc<Mutex<HashMap<String, mpsc::Sender<WatchdogCommand>>>>,
+    worker_seq: AtomicU64,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl DaemonRuntime {
+    fn watchdog_ctx(&self) -> Arc<WatchdogContext> {
+        Arc::new(WatchdogContext {
+            state: Arc::clone(&self.state),
+            events_tx: self.events_tx.clone(),
+            activity_notify: Arc::clone(&self.activity_notify),
+        })
+    }
+
+    fn daemon_info(&self) -> DaemonInfo {
+        let (active_managed, active_external) = {
+            let guard = self.state.lock().expect("state lock");
+            guard.active_counts()
+        };
+        DaemonInfo {
+            pid: self.pid,
+            pid_started_at: self.pid_started_at,
+            started_at: self.started_at.clone(),
+            uptime_secs: self.started_instant.elapsed().as_secs(),
+            oah_version: crate::VERSION.to_string(),
+            binary_sha256: self.binary_sha256.clone(),
+            generation: self.generation,
+            endpoint: self.endpoint.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            scope_key: self.cfg.instance_key.clone(),
+            active_managed_workers: active_managed,
+            active_checked_in_workers: active_external,
+            active_subscribers: self.subscribers.load(Ordering::SeqCst),
+            idle_shutdown_secs: self.idle_shutdown.as_secs(),
+            version_drift: false,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        let (managed, external) = {
+            let guard = self.state.lock().expect("state lock");
+            guard.active_counts()
+        };
+        managed == 0 && external == 0 && self.subscribers.load(Ordering::SeqCst) == 0
+    }
+
+    fn next_worker_id(&self) -> String {
+        let seq = self.worker_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let ts = chrono::Utc::now().timestamp_millis();
+        format!("wrk_{ts:x}_{seq:04x}")
+    }
+}
+
+struct SubscriberGuard {
+    counter: Arc<AtomicUsize>,
+    activity: Arc<Notify>,
+}
+
+impl SubscriberGuard {
+    fn enter(counter: Arc<AtomicUsize>, activity: Arc<Notify>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        activity.notify_one();
+        Self { counter, activity }
+    }
+}
+
+impl Drop for SubscriberGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+        self.activity.notify_one();
+    }
+}
+
+/// Runs the Supervisor daemon loop until idle auto-shutdown, `Stop` IPC, or OS signal (§3.4).
+pub async fn serve(
+    env: &Env,
+    cfg: EffectiveSupervisorConfig,
+    options: ServeOptions,
+) -> Result<(), SupervisorError> {
+    #[cfg(unix)]
+    if !options.foreground && rustix::process::getpgrp() != rustix::process::getpid() {
+        let _ = rustix::process::setsid();
+    }
+
+    let state_paths = StatePaths::new(cfg.state_dir.clone());
+    state_paths.ensure_private_dir()?;
+
+    // Exclusive single-instance daemon lock (non-blocking: if another daemon holds it, exit cleanly).
+    let lock_target = state_paths.daemon_lock_target.clone();
+    let _daemon_lock = FileLock::acquire(
+        &lock_target,
+        LockOptions {
+            wait: Duration::ZERO,
+            poll: Duration::from_millis(10),
+        },
+    )
+    .map_err(|err| {
+        SupervisorError::start_failed(format!(
+            "another Supervisor daemon already holds daemon.lock: {err}"
+        ))
+    })?;
+
+    let mut listener = IpcListener::bind(&cfg.instance_key, env).map_err(|err| {
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            SupervisorError::ipc_unauthenticated(err.to_string())
+        } else {
+            SupervisorError::start_failed(format!("failed to bind Supervisor IPC: {err}"))
+        }
+    })?;
+
+    let store = StateStore::load(state_paths.clone())?;
+    let previous_gen = read_daemon_metadata(&state_paths.daemon_json).map_or(0, |m| m.generation);
+    let generation = previous_gen.saturating_add(1);
+    let self_id = ipc::current_process_identity();
+    let pid = self_id.as_ref().map_or_else(std::process::id, |id| id.pid);
+    let pid_started_at = self_id.as_ref().map_or(0, |id| id.started_at);
+    let binary_sha256 = options
+        .binary_sha256_override
+        .clone()
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| binary_sha256(&p).ok())
+        })
+        .unwrap_or_default();
+    let endpoint = ipc::endpoint_for(&cfg.instance_key, env);
+    let started_at = now_rfc3339();
+
+    let daemon_meta = DaemonMetadata {
+        pid,
+        pid_started_at,
+        started_at: started_at.clone(),
+        oah_version: crate::VERSION.to_string(),
+        binary_sha256: binary_sha256.clone(),
+        generation,
+        endpoint: endpoint.clone(),
+        protocol_version: PROTOCOL_VERSION,
+        scope_key: cfg.instance_key.clone(),
+    };
+    write_daemon_metadata(&state_paths.daemon_json, &daemon_meta)?;
+
+    let idle_shutdown = options
+        .idle_shutdown_override
+        .unwrap_or_else(|| Duration::from_secs(cfg.user.idle_shutdown_secs));
+
+    let (events_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+    let runtime = Arc::new(DaemonRuntime {
+        env: env.clone(),
+        cfg,
+        started_at,
+        started_instant: Instant::now(),
+        pid,
+        pid_started_at,
+        binary_sha256,
+        generation,
+        endpoint,
+        idle_shutdown,
+        state: Arc::new(Mutex::new(store)),
+        events_tx,
+        activity_notify: Arc::new(Notify::new()),
+        subscribers: Arc::new(AtomicUsize::new(0)),
+        workers: Arc::new(Mutex::new(HashMap::new())),
+        worker_seq: AtomicU64::new(0),
+        shutdown_tx,
+    });
+
+    runtime.watchdog_ctx().emit(
+        None,
+        None,
+        None,
+        EventSeverity::Info,
+        EventKind::DaemonStarted,
+        None,
+        format!("Supervisor daemon started (pid {pid}, generation {generation})."),
+        None,
+        json!({
+            "pid": pid,
+            "generation": generation,
+            "endpoint": runtime.endpoint,
+            "idle_shutdown_secs": runtime.idle_shutdown.as_secs(),
+        }),
+    );
+
+    if let Some(ready_slot) = options.ready_tx
+        && let Some(tx) = ready_slot.lock().expect("ready_tx lock").take()
+    {
+        let _ = tx.send(runtime.daemon_info());
+    }
+
+    let mut external_shutdown = options.shutdown_rx;
+    let conn_semaphore = Arc::new(Semaphore::new(MAX_IPC_CONNECTIONS));
+
+    // Idle auto-shutdown sleep (armed only when idle_shutdown > 0 and runtime.is_idle()).
+    let idle_enabled = !runtime.idle_shutdown.is_zero();
+    let idle_sleep = time::sleep(if idle_enabled {
+        runtime.idle_shutdown
+    } else {
+        Duration::from_secs(3600)
+    });
+    tokio::pin!(idle_sleep);
+
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let stream = match accepted {
+                    Ok(stream) => stream,
+                    Err(_) => continue,
+                };
+                if idle_enabled {
+                    idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+                }
+                if let Ok(permit) = conn_semaphore.clone().try_acquire_owned() {
+                    let rt = Arc::clone(&runtime);
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        handle_connection(stream, rt).await;
+                    });
+                }
+            }
+            _ = runtime.activity_notify.notified() => {
+                if idle_enabled {
+                    idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+                }
+            }
+            _ = &mut idle_sleep, if idle_enabled => {
+                if runtime.is_idle() {
+                    break;
+                }
+                // Still active; re-arm timer until next quiet period.
+                idle_sleep.as_mut().reset(time::Instant::now() + runtime.idle_shutdown);
+            }
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            changed = async {
+                match external_shutdown.as_mut() {
+                    Some(rx) => rx.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if changed.is_ok() && external_shutdown.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    break;
+                }
+            }
+            _ = wait_for_termination_signal() => {
+                break;
+            }
+        }
+    }
+
+    // Draining phase (§3.4)
+    runtime.watchdog_ctx().emit(
+        None,
+        None,
+        None,
+        EventSeverity::Info,
+        EventKind::DaemonDraining,
+        None,
+        format!("Supervisor daemon draining (pid {pid})."),
+        None,
+        json!({ "pid": pid }),
+    );
+
+    drain_workers_on_shutdown(&runtime).await;
+
+    {
+        let mut guard = runtime.state.lock().expect("state lock");
+        let _ = guard.detach_active_external_workers();
+        let _ = guard.flush();
+    }
+
+    let _ = fs::remove_file(&state_paths.daemon_json);
+    drop(listener);
+    Ok(())
+}
+
+async fn wait_for_termination_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigint = signal(SignalKind::interrupt()).ok();
+        tokio::select! {
+            _ = async {
+                match sigterm.as_mut() {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+            _ = async {
+                match sigint.as_mut() {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn drain_workers_on_shutdown(runtime: &Arc<DaemonRuntime>) {
+    let entries: Vec<(String, WorkerOrigin, mpsc::Sender<WatchdogCommand>)> = {
+        let state = runtime.state.lock().expect("state lock");
+        let map = runtime.workers.lock().expect("workers map lock");
+        map.iter()
+            .filter_map(|(id, tx)| {
+                let origin = state.worker(id)?.origin;
+                Some((id.clone(), origin, tx.clone()))
+            })
+            .collect()
+    };
+
+    let mut waiters = Vec::new();
+    for (_id, origin, tx) in entries {
+        match origin {
+            WorkerOrigin::Managed => {
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if tx
+                    .send(WatchdogCommand::Kill {
+                        force: false,
+                        reason: Some(String::from("daemon shutdown")),
+                        reply: reply_tx,
+                    })
+                    .await
+                    .is_ok()
+                {
+                    waiters.push(reply_rx);
+                }
+            }
+            WorkerOrigin::External => {
+                // External workers (Orca/tmux/IDE) are NEVER killed on daemon shutdown (§3.4).
+                let _ = tx.send(WatchdogCommand::DetachOnShutdown).await;
+            }
+        }
+    }
+    for rx in waiters {
+        let _ = time::timeout(Duration::from_secs(10), rx).await;
+    }
+}
+
+async fn handle_connection(mut stream: IpcServer, runtime: Arc<DaemonRuntime>) {
+    // 1. Mutual peer authentication + initial frame read + post-frame PID-reuse re-check (§10.1, §10.3 #3).
+    let auth_result = time::timeout(IO_TIMEOUT, async {
+        let (peer, proof) = ipc::authenticate_client_initial(&mut stream).await?;
+        let req: IpcRequest = read_request(&mut stream).await?;
+        ipc::reverify_client_after_frame(&stream, &peer, proof).await?;
+        Ok::<_, io::Error>((peer, req))
+    })
+    .await;
+
+    let Ok(Ok((_peer, req))) = auth_result else {
+        return;
+    };
+
+    runtime.activity_notify.notify_one();
+
+    if req.protocol_version != PROTOCOL_VERSION {
+        let resp = IpcResponse::err(
+            req.request_id,
+            codes::SUP_INVALID_REQUEST,
+            format!("unsupported protocol_version {}", req.protocol_version),
+            None,
+        );
+        let _ = time::timeout(IO_TIMEOUT, write_reply(&mut stream, &resp)).await;
+        return;
+    }
+
+    match req.op {
+        RequestOp::Subscribe(params) => {
+            handle_subscribe(&mut stream, req.request_id, params, runtime).await;
+        }
+        op => {
+            let response = dispatch_request(req.request_id, op, &runtime).await;
+            let _ = time::timeout(IO_TIMEOUT, write_reply(&mut stream, &response)).await;
+        }
+    }
+}
+
+async fn handle_subscribe(
+    stream: &mut IpcServer,
+    request_id: u64,
+    params: SubscribeParams,
+    runtime: Arc<DaemonRuntime>,
+) {
+    let _sub_guard = SubscriberGuard::enter(
+        Arc::clone(&runtime.subscribers),
+        Arc::clone(&runtime.activity_notify),
+    );
+    let mut rx = runtime.events_tx.subscribe();
+    let mut shutdown_rx = runtime.shutdown_tx.subscribe();
+
+    let mut last_seq = params.since_seq.unwrap_or(0);
+    let backlog = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.query_events(
+            last_seq,
+            512,
+            params.worker_id.as_deref(),
+            params.project_id.as_deref(),
+            params.min_severity,
+        )
+    };
+    for ev in backlog {
+        last_seq = last_seq.max(ev.seq);
+        let frame = IpcResponse::ok(
+            request_id,
+            ResponsePayload::StreamItem(StreamItem::Event(ev)),
+        );
+        if time::timeout(IO_TIMEOUT, write_reply(stream, &frame))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+
+    let mut keepalive = time::interval(STREAM_KEEPALIVE_INTERVAL);
+    keepalive.tick().await; // consume immediate first tick
+
+    loop {
+        tokio::select! {
+            received = rx.recv() => {
+                match received {
+                    Ok(ev) => {
+                        if ev.seq <= last_seq || !event_matches(&ev, params.worker_id.as_deref(), params.project_id.as_deref(), params.min_severity) {
+                            continue;
+                        }
+                        last_seq = ev.seq;
+                        let frame = IpcResponse::ok(
+                            request_id,
+                            ResponsePayload::StreamItem(StreamItem::Event(ev)),
+                        );
+                        if time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+            _ = keepalive.tick() => {
+                let frame = IpcResponse::ok(
+                    request_id,
+                    ResponsePayload::StreamItem(StreamItem::Keepalive {
+                        ts: now_rfc3339(),
+                        last_seq,
+                    }),
+                );
+                if time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await.is_err() {
+                    return;
+                }
+            }
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    let frame = IpcResponse::ok(
+                        request_id,
+                        ResponsePayload::StreamItem(StreamItem::End {
+                            reason: String::from("daemon draining"),
+                        }),
+                    );
+                    let _ = time::timeout(IO_TIMEOUT, write_reply(stream, &frame)).await;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn dispatch_request(
+    request_id: u64,
+    op: RequestOp,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    match op {
+        RequestOp::Ping => {
+            IpcResponse::ok(request_id, ResponsePayload::Pong(runtime.daemon_info()))
+        }
+        RequestOp::Status(params) => handle_status(request_id, params, runtime),
+        RequestOp::Spawn(params) => handle_spawn(request_id, params, runtime),
+        RequestOp::Checkin(params) => handle_checkin(request_id, params, runtime),
+        RequestOp::Heartbeat(params) => handle_heartbeat(request_id, params, runtime).await,
+        RequestOp::Events(params) => handle_events(request_id, params, runtime).await,
+        RequestOp::Inspect(params) => handle_inspect(request_id, params, runtime),
+        RequestOp::Kill(params) => handle_kill(request_id, params, runtime).await,
+        RequestOp::Stop(params) => handle_stop(request_id, params, runtime).await,
+        RequestOp::AckAlert(params) => handle_ack_alert(request_id, params, runtime),
+        RequestOp::Subscribe(_) => IpcResponse::err(
+            request_id,
+            codes::SUP_INVALID_REQUEST,
+            "subscribe must be handled as a stream",
+            None,
+        ),
+    }
+}
+
+fn handle_status(
+    request_id: u64,
+    params: StatusParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let tail = params.include_tail_lines.unwrap_or(0).min(MAX_TAIL_LINES);
+    let (workers, recent_alerts) = {
+        let guard = runtime.state.lock().expect("state lock");
+        (
+            guard.list_summaries(params.project_id.as_deref(), tail),
+            guard.recent_alerts(params.project_id.as_deref(), 50),
+        )
+    };
+    IpcResponse::ok(
+        request_id,
+        ResponsePayload::Status(StatusSnapshot {
+            daemon: runtime.daemon_info(),
+            workers,
+            recent_alerts,
+        }),
+    )
+}
+
+fn handle_spawn(request_id: u64, params: SpawnParams, runtime: &Arc<DaemonRuntime>) -> IpcResponse {
+    // Enforce concurrency limit (§10.2).
+    let max_workers = runtime
+        .cfg
+        .user
+        .max_concurrent_workers
+        .min(HARD_MAX_CONCURRENT_WORKERS);
+    {
+        let guard = runtime.state.lock().expect("state lock");
+        let (active_managed, _) = guard.active_counts();
+        if active_managed >= max_workers {
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_LIMIT_REACHED,
+                format!("max concurrent managed workers reached ({max_workers})"),
+                crate::error::hint_for(codes::SUP_LIMIT_REACHED).map(ToOwned::to_owned),
+            );
+        }
+    }
+
+    // Clamp automatic effort unconditionally to <= high (§7.2, §10.3 #5).
+    let requested_effort = params.effort.as_deref().unwrap_or(AUTO_EFFORT_CAP);
+    let project_cap = effective_auto_cap(Some(&runtime.cfg.project.effort_cap));
+    let capped = clamp_effort(requested_effort, project_cap);
+    let clamped_from = (capped != requested_effort).then(|| requested_effort.to_string());
+
+    let base_env = runtime
+        .env
+        .vars()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())));
+    let spec = ProcessSpawnSpec {
+        program: PathBuf::from(&params.program),
+        args: params.args.clone(),
+        cwd: PathBuf::from(&params.cwd),
+        env: build_worker_env(base_env, &params.env_overrides),
+    };
+
+    let (line_tx, line_rx) = mpsc::channel(256);
+    let process = match ManagedProcess::spawn(&spec, line_tx) {
+        Ok(proc) => proc,
+        Err(err) => {
+            return IpcResponse::err(
+                request_id,
+                err.code(),
+                err.message(),
+                crate::error::hint_for(err.code()).map(ToOwned::to_owned),
+            );
+        }
+    };
+
+    let pid = process.pid();
+    let pid_started_at = ipc::process_identity(pid).map(|id| id.started_at);
+    let worker_id = runtime.next_worker_id();
+    let now = now_rfc3339();
+
+    let record = WorkerRecord {
+        worker_id: worker_id.clone(),
+        origin: WorkerOrigin::Managed,
+        multiplexer: String::from("oah"),
+        external_id: None,
+        project_id: params.project_id.clone(),
+        task: params.task.clone(),
+        engine: params.engine.clone(),
+        role: params.role.clone(),
+        state: WorkerState::Running,
+        health: WorkerHealth::Healthy,
+        pid: Some(pid),
+        pid_started_at,
+        cwd: params.cwd.clone(),
+        worktree: params.worktree.clone(),
+        scope: params.scope.clone(),
+        lease_id: params.lease_id.clone(),
+        lease_expires_at: params.lease_expires_at.clone(),
+        bundle_digest: params.bundle_digest.clone(),
+        effort: capped.clone(),
+        effort_clamped_from: clamped_from.clone(),
+        started_at: now.clone(),
+        last_activity_at: now,
+        finished_at: None,
+        exit_code: None,
+        last_note: None,
+        alerts_count: 0,
+        tail: Default::default(),
+    };
+    let summary = record.summary(0);
+
+    {
+        let mut guard = runtime.state.lock().expect("state lock");
+        guard.insert_worker(record);
+        let _ = guard.flush();
+    }
+
+    let ctx = runtime.watchdog_ctx();
+    ctx.emit(
+        params.project_id.clone(),
+        Some(worker_id.clone()),
+        Some(params.task.clone()),
+        EventSeverity::Info,
+        EventKind::WorkerSpawned,
+        None,
+        format!(
+            "Spawned managed worker {worker_id} ({}, pid {pid}, effort {capped}).",
+            params.engine
+        ),
+        None,
+        json!({
+            "pid": pid,
+            "engine": params.engine,
+            "effort": capped,
+            "origin": "managed",
+        }),
+    );
+
+    if let Some(ref original) = clamped_from {
+        ctx.emit(
+            params.project_id.clone(),
+            Some(worker_id.clone()),
+            Some(params.task.clone()),
+            EventSeverity::Warn,
+            EventKind::EffortClamped,
+            None,
+            format!("Clamped worker {worker_id} automatic effort from '{original}' to '{capped}'."),
+            None,
+            json!({ "requested": original, "effective": capped }),
+        );
+    }
+
+    let stall_timeout_secs = params
+        .stall_timeout_secs
+        .unwrap_or(runtime.cfg.user.default_stall_timeout_secs);
+    let stall_warn_secs = params
+        .stall_warn_secs
+        .unwrap_or(runtime.cfg.user.default_stall_warn_secs)
+        .min(stall_timeout_secs);
+    let hard_timeout_secs = params
+        .timeout_secs
+        .unwrap_or(runtime.cfg.user.default_worker_timeout_secs);
+
+    let timings = WatchdogTimings {
+        stall_warn: (stall_warn_secs > 0).then(|| Duration::from_secs(stall_warn_secs)),
+        stall_timeout: (stall_timeout_secs > 0).then(|| Duration::from_secs(stall_timeout_secs)),
+        hard_timeout: (hard_timeout_secs > 0).then(|| Duration::from_secs(hard_timeout_secs)),
+        lease_expires_at: params.lease_expires_at,
+    };
+
+    let (cmd_tx, cmd_rx) = mpsc::channel(32);
+    runtime
+        .workers
+        .lock()
+        .expect("workers map lock")
+        .insert(worker_id.clone(), cmd_tx);
+
+    let workers_map = Arc::clone(&runtime.workers);
+    let activity = Arc::clone(&runtime.activity_notify);
+    tokio::spawn(run_managed_worker_watchdog(
+        worker_id,
+        params.project_id,
+        params.task,
+        params.engine,
+        process,
+        line_rx,
+        cmd_rx,
+        timings,
+        ctx,
+        move |wid| {
+            workers_map.lock().expect("workers map lock").remove(wid);
+            activity.notify_one();
+        },
+    ));
+
+    IpcResponse::ok(request_id, ResponsePayload::Spawned(summary))
+}
+
+fn handle_checkin(
+    request_id: u64,
+    params: CheckinParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let requested_effort = params.effort.as_deref().unwrap_or(AUTO_EFFORT_CAP);
+    let project_cap = effective_auto_cap(Some(&runtime.cfg.project.effort_cap));
+    let capped = clamp_effort(requested_effort, project_cap);
+    let clamped_from = (capped != requested_effort).then(|| requested_effort.to_string());
+
+    let pid_started_at = params
+        .pid_started_at
+        .or_else(|| ipc::process_identity(params.pid).map(|id| id.started_at))
+        .unwrap_or(0);
+
+    let worker_id = runtime.next_worker_id();
+    let now = now_rfc3339();
+    let record = WorkerRecord {
+        worker_id: worker_id.clone(),
+        origin: WorkerOrigin::External,
+        multiplexer: params.multiplexer.clone(),
+        external_id: params.external_id.clone(),
+        project_id: params.project_id.clone(),
+        task: params.task.clone(),
+        engine: params.engine.clone(),
+        role: params.role.clone(),
+        state: WorkerState::Running,
+        health: WorkerHealth::Healthy,
+        pid: Some(params.pid),
+        pid_started_at: Some(pid_started_at),
+        cwd: params.cwd.clone(),
+        worktree: params.worktree.clone(),
+        scope: params.scope.clone(),
+        lease_id: params.lease_id.clone(),
+        lease_expires_at: params.lease_expires_at.clone(),
+        bundle_digest: params.bundle_digest.clone(),
+        effort: capped.clone(),
+        effort_clamped_from: clamped_from,
+        started_at: now.clone(),
+        last_activity_at: now,
+        finished_at: None,
+        exit_code: None,
+        last_note: None,
+        alerts_count: 0,
+        tail: Default::default(),
+    };
+    let summary = record.summary(0);
+
+    {
+        let mut guard = runtime.state.lock().expect("state lock");
+        guard.insert_worker(record);
+        let _ = guard.flush();
+    }
+
+    let ctx = runtime.watchdog_ctx();
+    ctx.emit(
+        params.project_id.clone(),
+        Some(worker_id.clone()),
+        Some(params.task.clone()),
+        EventSeverity::Info,
+        EventKind::WorkerCheckedIn,
+        None,
+        format!(
+            "External worker {worker_id} ({}, multiplexer {}, pid {}) checked in.",
+            params.engine, params.multiplexer, params.pid
+        ),
+        None,
+        json!({
+            "pid": params.pid,
+            "multiplexer": params.multiplexer,
+            "origin": "external",
+        }),
+    );
+
+    let stall_timeout_secs = params
+        .stall_timeout_secs
+        .unwrap_or(runtime.cfg.user.default_stall_timeout_secs);
+    let stall_warn_secs = params
+        .stall_warn_secs
+        .unwrap_or(runtime.cfg.user.default_stall_warn_secs)
+        .min(stall_timeout_secs);
+
+    let timings = WatchdogTimings {
+        stall_warn: (stall_warn_secs > 0).then(|| Duration::from_secs(stall_warn_secs)),
+        stall_timeout: (stall_timeout_secs > 0).then(|| Duration::from_secs(stall_timeout_secs)),
+        hard_timeout: None,
+        lease_expires_at: params.lease_expires_at,
+    };
+
+    let (cmd_tx, cmd_rx) = mpsc::channel(32);
+    runtime
+        .workers
+        .lock()
+        .expect("workers map lock")
+        .insert(worker_id.clone(), cmd_tx);
+
+    let workers_map = Arc::clone(&runtime.workers);
+    let activity = Arc::clone(&runtime.activity_notify);
+    tokio::spawn(run_external_worker_watchdog(
+        worker_id,
+        params.project_id,
+        params.task,
+        params.engine,
+        params.pid,
+        pid_started_at,
+        cmd_rx,
+        timings,
+        ctx,
+        move |wid| {
+            workers_map.lock().expect("workers map lock").remove(wid);
+            activity.notify_one();
+        },
+    ));
+
+    IpcResponse::ok(request_id, ResponsePayload::CheckedIn(summary))
+}
+
+async fn handle_heartbeat(
+    request_id: u64,
+    params: super::protocol::HeartbeatParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let tx = {
+        runtime
+            .workers
+            .lock()
+            .expect("workers map lock")
+            .get(&params.worker_id)
+            .cloned()
+    };
+    let Some(tx) = tx else {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("no active worker with id {}", params.worker_id),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        );
+    };
+    let _ = tx
+        .send(WatchdogCommand::Heartbeat {
+            note: params.note.as_deref().map(redact_secrets),
+            lease_expires_at: params.lease_expires_at,
+        })
+        .await;
+    let now = now_rfc3339();
+    IpcResponse::ok(
+        request_id,
+        ResponsePayload::HeartbeatAck {
+            worker_id: params.worker_id,
+            last_activity_at: now,
+        },
+    )
+}
+
+async fn handle_events(
+    request_id: u64,
+    params: EventsParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let since_seq = params.since_seq.unwrap_or(0);
+    let limit = params.limit.unwrap_or(100).clamp(1, 1000);
+    let wait_secs = params.wait_secs.unwrap_or(0).min(MAX_WAIT_EVENTS_SECS);
+
+    let initial = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.query_events(
+            since_seq,
+            limit,
+            params.worker_id.as_deref(),
+            params.project_id.as_deref(),
+            params.min_severity,
+        )
+    };
+    if !initial.is_empty() || wait_secs == 0 {
+        let next_seq = initial.last().map_or(since_seq, |e| e.seq);
+        return IpcResponse::ok(
+            request_id,
+            ResponsePayload::Events(EventsBatch {
+                next_seq,
+                timed_out: false,
+                events: initial,
+            }),
+        );
+    }
+
+    // Event-driven long-poll: subscribe to broadcast channel (zero polling!).
+    let _sub_guard = SubscriberGuard::enter(
+        Arc::clone(&runtime.subscribers),
+        Arc::clone(&runtime.activity_notify),
+    );
+    let mut rx = runtime.events_tx.subscribe();
+    let mut shutdown_rx = runtime.shutdown_tx.subscribe();
+
+    // Re-check once after subscribing so no event emitted between query & subscribe is missed.
+    let recheck = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.query_events(
+            since_seq,
+            limit,
+            params.worker_id.as_deref(),
+            params.project_id.as_deref(),
+            params.min_severity,
+        )
+    };
+    if !recheck.is_empty() {
+        let next_seq = recheck.last().map_or(since_seq, |e| e.seq);
+        return IpcResponse::ok(
+            request_id,
+            ResponsePayload::Events(EventsBatch {
+                next_seq,
+                timed_out: false,
+                events: recheck,
+            }),
+        );
+    }
+
+    let sleep = time::sleep(Duration::from_secs(wait_secs));
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            received = rx.recv() => {
+                match received {
+                    Ok(ev) => {
+                        if ev.seq > since_seq
+                            && event_matches(&ev, params.worker_id.as_deref(), params.project_id.as_deref(), params.min_severity)
+                        {
+                            let next_seq = ev.seq;
+                            return IpcResponse::ok(
+                                request_id,
+                                ResponsePayload::Events(EventsBatch {
+                                    next_seq,
+                                    timed_out: false,
+                                    events: vec![ev],
+                                }),
+                            );
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return IpcResponse::ok(
+                            request_id,
+                            ResponsePayload::Events(EventsBatch {
+                                next_seq: since_seq,
+                                timed_out: true,
+                                events: Vec::new(),
+                            }),
+                        );
+                    }
+                }
+            }
+            _ = &mut sleep => {
+                return IpcResponse::ok(
+                    request_id,
+                    ResponsePayload::Events(EventsBatch {
+                        next_seq: since_seq,
+                        timed_out: true,
+                        events: Vec::new(),
+                    }),
+                );
+            }
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    return IpcResponse::ok(
+                        request_id,
+                        ResponsePayload::Events(EventsBatch {
+                            next_seq: since_seq,
+                            timed_out: true,
+                            events: Vec::new(),
+                        }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn handle_inspect(
+    request_id: u64,
+    params: InspectParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let tail = params.tail_lines.unwrap_or(50).min(MAX_TAIL_LINES);
+    let detail = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.inspect(&params.worker_id, tail)
+    };
+    match detail {
+        Some(detail) => IpcResponse::ok(request_id, ResponsePayload::Inspect(detail)),
+        None => IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("worker {} not found", params.worker_id),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        ),
+    }
+}
+
+async fn handle_kill(
+    request_id: u64,
+    params: KillParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    // Enforce project isolation boundary (§10.3 #5).
+    {
+        let guard = runtime.state.lock().expect("state lock");
+        let Some(worker) = guard.worker(&params.worker_id) else {
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_WORKER_NOT_FOUND,
+                format!("worker {} not found", params.worker_id),
+                crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+            );
+        };
+        if let Some(ref req_proj) = params.project_id
+            && worker.project_id.as_deref() != Some(req_proj.as_str())
+        {
+            return IpcResponse::err(
+                request_id,
+                codes::SUP_SCOPE_VIOLATION,
+                format!(
+                    "worker {} belongs to another project and cannot be killed from project {req_proj}",
+                    params.worker_id
+                ),
+                crate::error::hint_for(codes::SUP_SCOPE_VIOLATION).map(ToOwned::to_owned),
+            );
+        }
+    }
+
+    let tx = {
+        runtime
+            .workers
+            .lock()
+            .expect("workers map lock")
+            .get(&params.worker_id)
+            .cloned()
+    };
+    if let Some(tx) = tx {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if tx
+            .send(WatchdogCommand::Kill {
+                force: params.force,
+                reason: params.reason,
+                reply: reply_tx,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = time::timeout(Duration::from_secs(10), reply_rx).await;
+        }
+    }
+
+    let summary = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.worker(&params.worker_id).map(|w| w.summary(0))
+    };
+    match summary {
+        Some(summary) => IpcResponse::ok(request_id, ResponsePayload::Killed(summary)),
+        None => IpcResponse::err(
+            request_id,
+            codes::SUP_WORKER_NOT_FOUND,
+            format!("worker {} not found", params.worker_id),
+            crate::error::hint_for(codes::SUP_WORKER_NOT_FOUND).map(ToOwned::to_owned),
+        ),
+    }
+}
+
+async fn handle_stop(
+    request_id: u64,
+    params: StopParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let active_managed = {
+        let guard = runtime.state.lock().expect("state lock");
+        guard.active_managed_worker_ids()
+    };
+
+    if params.if_idle && !runtime.is_idle() {
+        return IpcResponse::ok(
+            request_id,
+            ResponsePayload::Stopped(StopResult {
+                draining: false,
+                active_workers: active_managed.len(),
+            }),
+        );
+    }
+
+    if !params.force && !active_managed.is_empty() {
+        return IpcResponse::err(
+            request_id,
+            codes::SUP_WORKERS_ACTIVE,
+            format!(
+                "{} managed worker(s) still active: {}",
+                active_managed.len(),
+                active_managed.join(", ")
+            ),
+            crate::error::hint_for(codes::SUP_WORKERS_ACTIVE).map(ToOwned::to_owned),
+        );
+    }
+
+    let _ = runtime.shutdown_tx.send(true);
+    IpcResponse::ok(
+        request_id,
+        ResponsePayload::Stopped(StopResult {
+            draining: true,
+            active_workers: active_managed.len(),
+        }),
+    )
+}
+
+fn handle_ack_alert(
+    request_id: u64,
+    params: AckAlertParams,
+    runtime: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    let acked = {
+        let mut guard = runtime.state.lock().expect("state lock");
+        let ok = guard.ack_alert(params.seq);
+        if ok {
+            let _ = guard.flush();
+        }
+        ok
+    };
+    IpcResponse::ok(
+        request_id,
+        ResponsePayload::Acked {
+            seq: params.seq,
+            acked,
+        },
+    )
+}
+
+fn event_matches(
+    ev: &SupervisorEvent,
+    worker_id: Option<&str>,
+    project_id: Option<&str>,
+    min_severity: Option<EventSeverity>,
+) -> bool {
+    let min_sev = min_severity.unwrap_or(EventSeverity::Info);
+    ev.severity >= min_sev
+        && worker_id.is_none_or(|w| ev.worker_id.as_deref() == Some(w))
+        && project_id.is_none_or(|p| ev.project_id.as_deref() == Some(p))
+}
+
+/// Clamps `requested` to never exceed `project_cap` or `AUTO_EFFORT_CAP` ("high").
+fn clamp_effort(requested: &str, project_cap: &str) -> String {
+    let capped_global = cap_auto_label(requested);
+    let max_cap = effective_auto_cap(Some(project_cap));
+    let req_rank = crate::worker_effort::rank(Some(capped_global));
+    let cap_rank = crate::worker_effort::rank(Some(max_cap));
+    match (req_rank, cap_rank) {
+        (Some(r), Some(c)) if r > c => max_cap.to_string(),
+        (Some(_), _) => capped_global.to_string(),
+        (None, _) => max_cap.to_string(),
+    }
+}

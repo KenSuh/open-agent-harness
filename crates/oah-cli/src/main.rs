@@ -17,9 +17,16 @@ fn cli(root_help: bool) -> Command {
             Arg::new("version")
                 .long("version")
                 .action(ArgAction::SetTrue)
+                .exclusive(true)
                 .help("Print the version"),
         )
-        .args_conflicts_with_subcommands(true)
+        .arg(
+            Arg::new("no_supervisor")
+                .long("no-supervisor")
+                .global(true)
+                .action(ArgAction::SetTrue)
+                .help("Disable automatic Supervisor daemon start for this invocation"),
+        )
         .arg_required_else_help(true)
         .subcommand(cmd::check::command())
         .subcommand(cmd::ci::command())
@@ -46,6 +53,7 @@ fn cli(root_help: bool) -> Command {
         .subcommand(cmd::sources::command())
         .subcommand(cmd::start::command())
         .subcommand(cmd::status::command())
+        .subcommand(cmd::supervisor::command())
         .subcommand(cmd::update::command())
         .subcommand(wait::command())
         .subcommand(cmd::wiki::command())
@@ -168,6 +176,15 @@ fn main() -> ExitCode {
         Ok(_) if is_status && args.last().is_some_and(|arg| arg == "--") => {
             return cmd::status::reject_separator();
         }
+        Ok(matches) if matches.get_flag("version") && matches.subcommand().is_some() => {
+            let mut cmd = cli(false);
+            let err = cmd.error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "the argument '--version' cannot be used with a subcommand",
+            );
+            let _ = err.print();
+            return ExitCode::from(cmd::USAGE);
+        }
         Ok(matches) => matches,
         Err(error) => {
             if error.use_stderr() && args.get(1).is_some_and(|arg| arg == "check") {
@@ -202,11 +219,21 @@ fn main() -> ExitCode {
         Some(("skills", matches)) => cmd::skills::run(matches),
         Some(("start", matches)) => cmd::start::run(matches),
         Some(("status", matches)) => cmd::status::run(matches),
+        Some(("supervisor", sub)) => cmd::supervisor::run(sub, matches.get_flag("no_supervisor")),
         Some(("wait", matches)) => wait::run(matches, entered),
         Some(("hook", matches)) => cmd::hook::run(matches),
-        _ => {
+        _ if matches.get_flag("version") => {
             println!("oah {}", oah_core::VERSION);
             ExitCode::SUCCESS
+        }
+        _ => {
+            let mut cmd = cli(false);
+            let err = cmd.error(
+                clap::error::ErrorKind::MissingSubcommand,
+                "a subcommand is required",
+            );
+            let _ = err.print();
+            ExitCode::from(cmd::USAGE)
         }
     }
 }
