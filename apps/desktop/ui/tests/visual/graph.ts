@@ -1,10 +1,19 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { dbGraph, largeGraph, wikiGraph } from "../support/graph-samples";
+import { bookstoreDbGraph, bookstoreWikiGraph, dbGraph, largeGraph, wikiGraph } from "../support/graph-samples";
 
 const params = new URLSearchParams(location.search);
 const kind = params.get("graph") === "database" ? "database" : "wiki";
 const locale = params.get("locale") === "ko" ? "ko" : "en";
-const graph = params.has("large") ? largeGraph(kind) : kind === "database" ? dbGraph() : wikiGraph(locale);
+const bookstore = params.get("sample") === "bookstore";
+const graph = params.has("large")
+  ? largeGraph(kind)
+  : bookstore
+    ? kind === "database"
+      ? bookstoreDbGraph(locale)
+      : bookstoreWikiGraph(locale)
+    : kind === "database"
+      ? dbGraph()
+      : wikiGraph(locale);
 if (params.has("stale")) {
   graph.state = "stale";
   graph.truncated = true;
