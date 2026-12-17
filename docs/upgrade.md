@@ -140,7 +140,14 @@ Models follow updates without edits.
 
 `oah` does not edit your config, and it keeps working:
 
-- Pins, `tier_pools`, your own `quality_order`, `allowed_models` and `effort_caps` keep their meaning.
+- Pins, `tier_pools`, your own `quality_order`, `allowed_models` and `effort_caps` keep their meaning, with automatic
+  reasoning effort capped at `high` across all engines (`xhigh`, `max`, and `ultra` are never auto-selected; models
+  with no supported ordinary effort at or below `high` fail closed). Existing receipts, approval records, and catalog
+  metadata remain compatible.
+- **Rebinding Jev policy digests after policy updates.** If you use TypeSafe Jev (`[rerank] enabled = true`) and a
+  routing or effort policy update changes an approved Jev scope policy digest (reported as `consent_stale` in
+  `oah doctor` or project tool status), re-approve the updated Jev policy scopes in project settings or rebind consent
+  so Jev difficulty and model advice resume under the new digest.
 - The old default `quality_order = ["opus", "sonnet", "haiku"]` counts as unset, so scores choose.
   `OAH_MODEL_ORDER_IGNORED` says so in `oah models`. Remove the line, or list other models to rank them yourself.
 - Codex's default flag and the model in your Codex configuration no longer choose. To keep one model, pin it with

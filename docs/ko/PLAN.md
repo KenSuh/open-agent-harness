@@ -360,7 +360,7 @@ quality_order = []  # default: effective configured model; user may name an orde
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest effort the model supports
+max    = { model = "", effort = "high",   timeout_min = 90 }  # 자동 추론 강도 상한: high (xhigh/max/ultra 자동 선택 금지)
 ```
 
 - **난이도를 tier로 바꾼다.** `oah recommend --kind <k> --intensity <i> --reasoning <r> --risk <r>`를
@@ -393,7 +393,7 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
 - **명령줄.** 어댑터이며 2026-10-23에 공식 CLI 참조 문서와 대조했다.
   - Codex: `codex exec -C <dir> -s read-only|workspace-write [-m M] [-c model_reasoning_effort="E"] [--output-schema F] -o <out> [--ephemeral] -`. 프롬프트는 stdin으로 보낸다.
   - Claude: `claude -p --output-format json [--model M] [--effort E] --permission-mode <mode> [--tools …]`. 프롬프트는 stdin으로 보낸다. `--tools`는 사용할 수 있는 도구 자체를 제한하고 `--allowedTools`는 사전 승인만 한다.
-- **추론 강도는 모델이 지원하는 값에서 정하며 고정 상한이 없다.**
+- **자동 추론 강도 상한은 전 엔진에서 `high`로 고정한다.**
   - tier의 model이 비어 있지 않으면 명시적 핀이며 항상 우선한다. 아니면 A14의 자동
     카탈로그 매핑을 쓰고, 그다음으로 선택한 프로필을 포함해 실행 디렉터리에 적용되는 엔진의
     실제 설정을 쓴다. Codex 어댑터는 구체적으로 정한 모델을 `-m`으로 전달하고 기록한다.
@@ -402,10 +402,11 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
   - `oah`는 `$CODEX_HOME/models_cache.json`에서 그 모델의 `supported_reasoning_levels`를 읽는다.
   - 쓸 수 있는 메타데이터가 있으면 tier에 직접 적은 추론 강도가 그 목록에 있어야 하며, 없으면
     `OAH_EFFORT_UNSUPPORTED`다.
-  - `highest`는 목록에서 가장 높은 추론 강도로 정한다. 작업 위임을 추가하는 `ultra`처럼
-    동작을 바꾸는 모드는 건너뛴다. 2026-10-23의 `gpt-6.1-sol`에서는 `max`다.
-  - 원본의 옛 "max → xhigh" 상한은 실측 결과 낡은 규칙이었다. Codex CLI와 Orca 1.4.237은
-    `gpt-6.1-sol`의 `max`를 받아들인다.
+  - `highest`는 목록에서 `high` 이하인 가장 높은 일반 추론 강도로 정한다. `high` 초과
+    단계(`xhigh`, `max`)와 작업 위임을 추가하는 `ultra`처럼 동작을 바꾸는 모드는 건너뛰며,
+    `high` 이하 일반 추론 강도를 지원하지 않는 모델은 fail-closed로 거절한다.
+  - 과거 영수증, 승인 이력, 모델 카탈로그 메타데이터 행의 `xhigh`/`max` 라벨은 하위 호환을
+    위해 유지하되, 런타임 자동 선택 상한은 `high`로 제한한다.
   - 캐시가 없거나 해당 모델에 쓸 수 있는 항목이 없으면 직접 적은 강도를 그대로 아래 검사에
     전달한다. 일반 추론 단계를 읽을 수 없을 때 `highest`는 실행 전에
     `OAH_EFFORT_METADATA_MISSING`으로 거절한다. 메시지는 Codex 모델 메타데이터를 갱신하거나

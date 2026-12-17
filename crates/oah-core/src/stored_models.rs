@@ -197,7 +197,11 @@ impl StoredModels {
             let model = view
                 .select(tier, Tier::Low, None)
                 .map_or_else(|_| "inherit".to_owned(), |(model, _)| model);
-            (model, config.tiers[tier as usize].effort.clone())
+            (
+                model,
+                crate::worker_effort::cap_auto_label(&config.tiers[tier as usize].effort)
+                    .to_owned(),
+            )
         });
         let scores = if view.scores.scale.is_some() && !view.data.source.is_empty() {
             format!("{} {}", view.data.source, view.data.date)

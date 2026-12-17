@@ -691,8 +691,8 @@ fn read_stages(
 pub fn agent_defaults(id: AgentId) -> Table {
     let mut tiers = Table::new();
     for tier in TIERS {
-        let effort = if id == AgentId::Codex && tier == "max" {
-            "highest"
+        let effort = if tier == "max" {
+            crate::worker_effort::AUTO_EFFORT_CAP
         } else {
             tier
         };
@@ -1025,17 +1025,22 @@ mod tests {
     }
 
     #[test]
-    fn codex_keeps_v040s_highest_effort_at_max() {
-        let defaults = agent_defaults(AgentId::Codex);
-        assert_eq!(
-            defaults.get_path(&["tiers", "max", "effort"]),
-            Some(&Value::from("highest"))
-        );
-        let defaults = agent_defaults(AgentId::Gemini);
-        assert_eq!(
-            defaults.get_path(&["tiers", "max", "effort"]),
-            Some(&Value::from("max"))
-        );
+    fn all_agents_cap_default_max_tier_effort_at_high() {
+        for agent in [
+            AgentId::Codex,
+            AgentId::Claude,
+            AgentId::Antigravity,
+            AgentId::Gemini,
+            AgentId::Copilot,
+            AgentId::Opencode,
+        ] {
+            let defaults = agent_defaults(agent);
+            assert_eq!(
+                defaults.get_path(&["tiers", "max", "effort"]),
+                Some(&Value::from("high")),
+                "default max tier effort for {agent} must be capped at high"
+            );
+        }
     }
 
     #[test]

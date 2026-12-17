@@ -365,7 +365,7 @@ quality_order = []  # default: effective configured model; user may name an orde
 low    = { model = "", effort = "low",    timeout_min = 15 }
 medium = { model = "", effort = "medium", timeout_min = 30 }
 high   = { model = "", effort = "high",   timeout_min = 60 }
-max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest effort the model supports
+max    = { model = "", effort = "high",   timeout_min = 90 }  # automatic effort cap: high (never auto xhigh/max/ultra)
 ```
 
 - **Difficulty to tier.** `oah recommend --kind <k> --intensity <i> --reasoning <r> --risk <r>`, or `--tier`
@@ -398,7 +398,7 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
 - **Command lines.** These are adapters, checked against the official CLI references on 2026-10-23.
   - Codex: `codex exec -C <dir> -s read-only|workspace-write [-m M] [-c model_reasoning_effort="E"] [--output-schema F] -o <out> [--ephemeral] -`, with the prompt on stdin.
   - Claude: `claude -p --output-format json [--model M] [--effort E] --permission-mode <mode> [--tools …]`, with the prompt on stdin. `--tools` restricts which tools exist; `--allowedTools` only pre-approves.
-- **Effort comes from what the model supports, with no fixed cap.**
+- **Automatic effort is capped at `high` across all engines.**
   - A non-empty tier model is an explicit pin and always wins. Otherwise use A14's automatic
     catalog mapping, then the engine's effective configuration for the launch directory, including
     the selected profile. For Codex, the adapter
@@ -408,10 +408,11 @@ max    = { model = "", effort = "highest", timeout_min = 90 }  # the highest eff
   - `oah` reads that model's `supported_reasoning_levels` from `$CODEX_HOME/models_cache.json`.
   - With usable metadata, a literal tier effort must be on that list, otherwise
     `OAH_EFFORT_UNSUPPORTED`.
-  - `highest` resolves to the highest listed reasoning effort. It skips modes that change behaviour,
-    such as `ultra`, which adds task delegation. For `gpt-6.1-sol` on 2026-10-23 that is `max`.
-  - The source's old "max → xhigh" cap was measured stale: the Codex CLI (and Orca 1.4.237) accept
-    `max` for `gpt-6.1-sol`.
+  - `highest` resolves to the highest ordinary listed reasoning effort at or below `high`. It skips
+    levels above `high` (`xhigh`, `max`) and modes that change behaviour, such as `ultra`, which
+    adds task delegation. Models with no supported ordinary effort at or below `high` fail closed.
+  - Historical receipts, approval records, and model catalog metadata retain `xhigh`/`max` labels
+    for backward compatibility while runtime automatic selection never exceeds `high`.
   - If the cache is missing or has no usable entry for that model, a literal effort is passed
     unchanged to the checks below. `highest` refuses before launch with `OAH_EFFORT_METADATA_MISSING`
     when no ordinary reasoning levels can be read; the message tells the user to refresh Codex's

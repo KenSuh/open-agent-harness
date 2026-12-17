@@ -450,6 +450,114 @@ fn model_previews_are_native_and_read_only() {
 }
 
 #[test]
+fn v407_high_difficulty_previews_cap_effort_at_high() {
+    let project = Project::new();
+    project.cache(&[
+        ("gpt-6-luna", true),
+        ("gpt-6.1-sol", true),
+        ("gpt-6.1-terra", true),
+        ("gpt-6-astra", true),
+    ]);
+    project.config("");
+
+    let scenarios: &[(&[&str], &[&str])] = &[
+        (
+            &[
+                "recommend",
+                "--kind",
+                "implementation",
+                "--intensity",
+                "max",
+                "--reasoning",
+                "max",
+                "--risk",
+                "critical",
+            ],
+            &["--engine", "codex", "--stage", "initial"],
+        ),
+        (
+            &[
+                "recommend",
+                "--kind",
+                "review",
+                "--intensity",
+                "max",
+                "--reasoning",
+                "max",
+                "--risk",
+                "critical",
+            ],
+            &["--engine", "codex", "--stage", "review"],
+        ),
+        (
+            &[
+                "recommend",
+                "--kind",
+                "implementation",
+                "--intensity",
+                "max",
+                "--reasoning",
+                "max",
+                "--risk",
+                "critical",
+            ],
+            &["--engine", "claude", "--stage", "initial"],
+        ),
+        (
+            &[
+                "recommend",
+                "--kind",
+                "review",
+                "--intensity",
+                "high",
+                "--reasoning",
+                "xhigh",
+                "--risk",
+                "high",
+            ],
+            &["--engine", "codex", "--stage", "review"],
+        ),
+        (
+            &[
+                "recommend",
+                "--kind",
+                "implementation",
+                "--intensity",
+                "high",
+                "--reasoning",
+                "high",
+                "--risk",
+                "high",
+            ],
+            &["--engine", "claude", "--stage", "initial"],
+        ),
+    ];
+
+    for (axes, extra) in scenarios {
+        let (json, _) = run(&project, axes, extra, None);
+        assert_eq!(
+            json.status.code(),
+            Some(0),
+            "expected success for {axes:?} {extra:?}: {}",
+            String::from_utf8_lossy(&json.stderr)
+        );
+        let payload: Value = serde_json::from_slice(&json.stdout).unwrap();
+        let effort = payload["model"]["effort"].as_str().unwrap();
+        assert_eq!(
+            effort, "high",
+            "auto effort must be capped at high for {axes:?} {extra:?}, got {effort}"
+        );
+        if extra.contains(&"review") {
+            assert_eq!(
+                payload["model"]["floor_checked"],
+                json!(true),
+                "review preview at capped high effort must remain floor_checked"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires CPython 3.14 and the released checkout via OAH_WORKER_TIER_ORACLE"]
 fn previews_match_the_released_cli() {
     let released = PathBuf::from(std::env::var_os("OAH_WORKER_TIER_ORACLE").unwrap())

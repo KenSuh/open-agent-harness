@@ -10,7 +10,9 @@ use super::{
 use crate::worker_admission::{
     AdmissionInput, ModelMetadata, ModelScore, ScoreEvidence, check_admission,
 };
-use crate::worker_effort::{Runnable, runnable};
+use crate::worker_effort::{
+    AUTO_EFFORT_CAP, Runnable, cap_auto_effort, effective_auto_cap, runnable,
+};
 use crate::worker_model::{CatalogModel, ExplicitModelInput, ModelInput, map_tier};
 use crate::worker_scoring::ScoreSet;
 use crate::{Coded, worker_admission};
@@ -143,8 +145,8 @@ impl<'a> Prepared<'a> {
             .flat_map(|item| item.efforts.iter().map(String::as_str))
             .collect();
         let requested = &self.config.tiers[tier as usize].effort;
-        let floor = &self.config.tiers[floor as usize].effort;
-        match runnable(&levels, requested, floor, self.cap(model)) {
+        let floor = cap_auto_effort(&self.config.tiers[floor as usize].effort);
+        match runnable(&levels, requested, floor, Some(self.effective_cap(model))) {
             Runnable::Launch { launch, .. } => Ok(launch.to_owned()),
             Runnable::Unsupported => Err("unsupported"),
             Runnable::CapBelowFloor => Err("cap-below-floor"),
@@ -158,6 +160,10 @@ impl<'a> Prepared<'a> {
             .find(|(name, _)| name == model)?
             .1
             .as_deref()
+    }
+
+    pub(super) fn effective_cap(&self, model: &str) -> &str {
+        effective_auto_cap(self.cap(model))
     }
 
     pub(super) fn preview(&self, tier: Tier, floor: Tier) -> TierPreview {
@@ -211,7 +217,7 @@ impl<'a> Prepared<'a> {
             stage == Some("review"),
             worker_admission::shown,
         )?;
-        let floor_effort = &self.config.tiers[floor as usize].effort;
+        let floor_effort = cap_auto_effort(&self.config.tiers[floor as usize].effort);
         let metadata = self.entry.model(&model);
         let levels: Vec<_> = metadata
             .into_iter()
@@ -246,7 +252,7 @@ impl<'a> Prepared<'a> {
             tier,
             floor_tier: floor,
             floor_effort,
-            effort_cap: self.cap(&model),
+            effort_cap: Some(self.effective_cap(&model)),
             catalog_fresh: fresh,
             model_metadata: match metadata {
                 None => ModelMetadata::Absent,
@@ -305,8 +311,8 @@ impl<'a> Prepared<'a> {
         if let Runnable::Launch { launch, .. } = runnable(
             &levels,
             &self.config.tiers[tier as usize].effort,
-            &self.config.tiers[floor as usize].effort,
-            None,
+            cap_auto_effort(&self.config.tiers[floor as usize].effort),
+            Some(AUTO_EFFORT_CAP),
         ) && launch != effort
         {
             let engine = self.engine;

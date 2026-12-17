@@ -4,7 +4,7 @@ use crate::config::{
     is_section_id,
 };
 use crate::intent::python_repr;
-use crate::worker_effort::rank;
+use crate::worker_effort::{AUTO_EFFORT_CAP, cap_auto_label, rank};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
@@ -79,7 +79,7 @@ impl SelectionSettings {
             } else {
                 &values.pin
             },
-            &values.effort,
+            cap_auto_label(&values.effort),
             warnings,
         ))
     }
@@ -411,8 +411,8 @@ static DEFAULTS: LazyLock<(SourceTable, SourceTable)> = LazyLock::new(|| {
         let mut tiers = Table::new();
         for (tier, timeout) in TIERS.into_iter().zip([15.0, 30.0, 60.0, 90.0]) {
             let mut values = Table::new();
-            let effort = match (engine, tier) {
-                (Engine::Codex, Tier::Max) => "highest",
+            let effort = match tier {
+                Tier::Max => AUTO_EFFORT_CAP,
                 _ => tier.as_str(),
             };
             values.insert("model", string_value(""));

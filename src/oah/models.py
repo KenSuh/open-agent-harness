@@ -73,7 +73,8 @@ from oah import scoring
 from oah.atomic import (RETRY_SECONDS, StateCorrupt, StorageError, _retry_permission, append_jsonl, read_json,
                         read_jsonl, write_json_atomic)
 from oah.engines import claude, claude_alias, codex
-from oah.engines.effort import BEHAVIOUR_CHANGING, EngineError, highest, rank, resolve
+from oah.engines.effort import (BEHAVIOUR_CHANGING, EngineError, cap_auto_effort,
+                                effective_auto_cap, rank, resolve)
 from oah.engines.proc import UnsupportedBatchShim, resolve_command, run_command
 from oah.lockfile import StateLock
 
@@ -129,8 +130,9 @@ def runnable(info: ModelInfo, tier_effort: str, floor_effort: str, cap: str | No
         if launch_rank is None or floor_rank is None or cap_rank is None:
             return Runnable(None, "unsupported")
         if launch_rank > cap_rank:
-            launch = highest([level for level in info.efforts or (cap,)
-                              if rank(level) is not None and rank(level) <= cap_rank])
+            candidates = [level for level in info.efforts or (cap,)
+                          if (level_rank := rank(level)) is not None and level_rank <= cap_rank]
+            launch = max(candidates, key=rank) if candidates else None
             if launch is None:
                 return Runnable(None, "cap-below-floor")
             launch_rank = rank(launch)
@@ -596,7 +598,8 @@ class CandidateSet:
                 return "outside-score-bound"
         elif model != self.deterministic.model:
             return "outside-candidates"
-        result = runnable(info, effort, self.floor_effort or self.floor_tier, dict(self.caps).get(model))
+        result = runnable(info, effort, cap_auto_effort(self.floor_effort or self.floor_tier),
+                          effective_auto_cap(dict(self.caps).get(model)))
         if result.reason == "cap-below-floor" or (result.reason is None and result.launch != effort):
             return "above-cap"
         if result.reason is not None:
@@ -642,7 +645,8 @@ def build_candidates(engine: str, *, entry: Entry | None, deterministic: Pair, t
         def usable(name: str) -> bool:
             info = entry.model(name) if entry is not None else None
             return info is not None and runnable(info, tier_effort or tier,
-                                                  floor_effort or floor_tier, effort_caps.get(name)).reason is None
+                                                  cap_auto_effort(floor_effort or floor_tier),
+                                                  effective_auto_cap(effort_caps.get(name))).reason is None
 
         qualified = scoring.band(scores, replace(scoring.choose(scores, tier, floor_tier, profile, usable=usable),
                                                  model=deterministic.model))

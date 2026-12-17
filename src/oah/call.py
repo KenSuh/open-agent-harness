@@ -86,7 +86,8 @@ from oah.atomic import StorageError
 from oah.config import Config
 from oah.discovery import boundaries, inputs as input_files, records
 from oah.engines import claude, codex
-from oah.engines.effort import (ORDINARY, EngineError, HeaderCheck, compare_labels, load_rules,
+from oah.engines.effort import (AUTO_EFFORT_CAP, ORDINARY, EngineError, HeaderCheck,
+                                cap_auto_effort, compare_labels, effective_auto_cap, load_rules,
                                 verify_inference)
 from oah.engines.proc import run_command
 
@@ -120,7 +121,8 @@ ENGINE_DEFAULTS = {
         "tier_pools": {},
         "permission_mode": claude.DEFAULT_PERMISSION_MODE,
         "tools": list(claude.DEFAULT_TOOLS),
-        "tiers": {tier: {"model": "", "effort": tier, "timeout_min": TIMEOUTS[tier]} for tier in routing.TIERS},
+        "tiers": {tier: {"model": "", "effort": AUTO_EFFORT_CAP if tier == "max" else tier,
+                         "timeout_min": TIMEOUTS[tier]} for tier in routing.TIERS},
     },
     "codex": {
         "command": ["codex"],
@@ -128,7 +130,7 @@ ENGINE_DEFAULTS = {
         "allowed_models": [],
         "effort_caps": {},
         "tier_pools": {},
-        "tiers": {tier: {"model": "", "effort": "highest" if tier == "max" else tier,
+        "tiers": {tier: {"model": "", "effort": AUTO_EFFORT_CAP if tier == "max" else tier,
                          "timeout_min": TIMEOUTS[tier]} for tier in routing.TIERS},
     },
 }
@@ -436,7 +438,8 @@ def _runnable(engine: str, tier: str, floor_tier: str, model: str, settings: Set
     section = settings.engines[engine]
     info = (entry.model(model) if entry else None) or models.ModelInfo(model, ())
     return models.runnable(info, effort if effort is not None else section["tiers"][tier]["effort"],
-                           section["tiers"][floor_tier]["effort"], section["effort_caps"].get(model))
+                           cap_auto_effort(section["tiers"][floor_tier]["effort"]),
+                           effective_auto_cap(section["effort_caps"].get(model)))
 
 
 def _passes_effort_rules(engine: str, tier: str, floor_tier: str, model: str, settings: Settings,
@@ -511,7 +514,9 @@ def resolve_engine(engine: str, tier: str, settings: Settings, *, state_dir: pat
     cap = section["effort_caps"].get(model)
     effort = _tier_effort(engine, tier, model, source, settings, entry, floor_tier=floor_tier, stage=stage)
     info = entry.model(model) or models.ModelInfo(model, ())
-    uncapped = models.runnable(info, tier_settings["effort"], section["tiers"][floor_tier]["effort"], None) if cap else effort
+    uncapped = (models.runnable(info, tier_settings["effort"],
+                                cap_auto_effort(section["tiers"][floor_tier]["effort"]),
+                                AUTO_EFFORT_CAP) if cap else effort)
     if effort.launch != uncapped.launch:
         cap_warnings.append(f"OAH_EFFORT_CAPPED: {model} effort {uncapped.launch} is capped to {effort.launch}; "
                             f"raise or remove its [engines.{engine}.effort_caps] entry in .oah/config.toml "
@@ -540,7 +545,7 @@ def _resolve_floor(resolution: Resolution, settings: Settings, *, floor_tier: st
                                pools=section["tier_pools"], allowed=section["allowed_models"])
     info = freshness.entry.model(model) or models.ModelInfo(model, ())
     requested = section["tiers"][floor_tier]["effort"]
-    effort = models.runnable(info, requested, requested, None)
+    effort = models.runnable(info, requested, cap_auto_effort(requested), AUTO_EFFORT_CAP)
     if effort.reason is not None:
         raise EngineError(scoring.UNRESOLVED, "the floor model is not runnable; change its tier effort or "
                           "effort_caps in .oah/config.toml")

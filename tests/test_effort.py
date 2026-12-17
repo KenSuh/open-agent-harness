@@ -34,16 +34,17 @@ class ResolveTest(unittest.TestCase):
             self.assertEqual((resolution.launch, resolution.metadata), ("max", "missing"))
 
     def test_highest_skips_ultra(self):
-        self.assertEqual(highest(["low", "medium", "high", "xhigh", "max", "ultra"]), "max")
+        self.assertEqual(highest(["low", "medium", "high", "xhigh", "max", "ultra"]), "high")
         self.assertEqual(highest(["ultra", "high", "low"]), "high")
+        self.assertIsNone(highest(["xhigh", "max", "ultra"]))
         resolution = resolve("highest", ["low", "medium", "high", "xhigh", "max", "ultra"])
-        self.assertEqual((resolution.requested, resolution.launch), ("highest", "max"))
+        self.assertEqual((resolution.requested, resolution.launch), ("highest", "high"))
 
     def test_highest_ignores_unknown_labels(self):
         self.assertEqual(highest(["medium", "turbo"]), "medium")
 
     def test_highest_without_metadata_refuses(self):
-        for levels in (None, [], ["ultra"], ["turbo"]):
+        for levels in (None, [], ["ultra"], ["turbo"], ["xhigh", "max"]):
             with self.subTest(levels=levels), self.assertRaises(EngineError) as ctx:
                 resolve("highest", levels, model="m1")
             self.assertEqual(ctx.exception.code, "OAH_EFFORT_METADATA_MISSING")
