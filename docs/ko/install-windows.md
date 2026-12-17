@@ -1,7 +1,8 @@
 # Windows에 설치하기
 
-Windows 11과 PowerShell만 있으면 된다. Windows 10 22H2에서도 대체로 돌아가지만 보장하지는 않는다. WSL은
-필요 없다. 명령 하나가 나머지를 진행하고 무엇이든 설치하기 전에 먼저 묻는다.
+**데스크톱 앱부터 설치하려면** [README 데스크톱 설치 안내](../../README.ko.md#데스크톱-앱)에서 Windows 11 x64 NSIS 설치 파일과 `SHA256SUMS`를 받아 `Get-FileHash -Algorithm SHA256`으로 검증하고 Git 2.31 이상(`git --version`)을 확인한 뒤 실행하세요(미서명 파일이므로 SmartScreen 경고가 표시될 수 있습니다). 이어서 [처음 실행하기](../../README.ko.md#데스크톱-앱-경로-팀-구성하기)를 따라 프로젝트를 열고 에이전트에게 요청하면 됩니다.
+
+아래 안내는 **Python 소스 CLI**를 함께 설치할 때 사용합니다. Windows 11과 PowerShell만 있으면 된다. Windows 10 22H2에서도 대체로 돌아가지만 보장하지는 않는다. WSL은 필요 없다. 명령 하나가 나머지를 진행하고 무엇이든 설치하기 전에 먼저 묻는다.
 
 ## 1. 설치 방법 고르기
 

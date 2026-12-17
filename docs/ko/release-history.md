@@ -4,6 +4,12 @@
 
 [README 및 최신 버전 다운로드](../../README.ko.md) · [GitHub Releases에서 전체 버전 보기](https://github.com/KenSuh/open-agent-harness/releases)
 
+## v1.7.14 번들 CLI 설치와 프로젝트 설정
+
+- macOS와 Windows에서 **설정 → 일반**의 CLI 설치 기능을 사용하면 앱에 포함된 `oah` 명령을 새 터미널에서 쓸 수 있습니다.
+- 프로젝트별 도구와 연결은 **프로젝트 설정**에서 관리하고, 데스크톱 업데이트는 **설정 → 일반**에서 확인할 수 있습니다.
+- Windows에서는 업데이트를 적용하기 전에 번들 CLI(`oah.exe`)가 실행 중인지 확인합니다. [v1.7.14 전체 릴리스 노트](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.7.14)
+
 ## v1.7.13 데스크톱 초기 설정과 Bridge 진단
 
 - **시작** 화면에서 Claude Code나 Codex에 기본 스킬을 설치할 수 있습니다. Orca 관련 스킬은 필요할 때 개별 설치합니다.
