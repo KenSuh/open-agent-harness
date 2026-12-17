@@ -10,6 +10,8 @@ use std::path::Path;
 use std::process::Command;
 
 const PROJECT: &str = ".oah/designs/acme/project.json";
+const REGISTRATION_LOG_DIGEST: &str =
+    "40b8cb0eb741e1901b8c93e22616e24dd8c3e193564a7778063e01166efbc64d";
 
 #[derive(Default)]
 struct Source {
@@ -66,7 +68,7 @@ fn registration() -> DesignJournal {
             after,
         },
         log: JournalLog {
-            key: "40b8cb0eb741e1901b8c93e22616e24dd8c3e193564a7778063e01166efbc64d".into(),
+            key: REGISTRATION_LOG_DIGEST.into(),
             title: "합성".into(),
             body: "예약 🚀\n".into(),
             date: "2026-01-02".into(),
