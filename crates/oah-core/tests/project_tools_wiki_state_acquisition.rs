@@ -156,7 +156,11 @@ mod tests {
     fn a_second_root_keeps_current_and_pending_separate_for_the_same_worktree() {
         let legacy = Fixture::populated();
         let before = inventory(&legacy.state);
-        let state = legacy.dir.path().join("rebuilt-state");
+        let rebuild_parent = paths::canonical_folder(legacy.dir.path())
+            .unwrap()
+            .join("rebuild");
+        private(&rebuild_parent);
+        let state = rebuild_parent.join("rebuilt-state");
         let indexes = state.join("wiki-index");
         let index = indexes.join(&legacy.index_id);
         private(&state);
