@@ -31,6 +31,7 @@ pub struct AdmittedDispatch {
     pub design: Option<Value>,
     pub items: Vec<AdmittedSkill>,
     pub skipped: Vec<SkippedSkill>,
+    pub(crate) answerable: bool,
 }
 
 pub fn admit_dispatch(request: &DispatchRequest<'_>) -> Result<AdmittedDispatch, SelectionError> {
@@ -163,6 +164,7 @@ pub(in crate::skills) fn admit_with_budget<T>(
             task: json!({"task": task, "lease": {"id": id, "generation": generation}, "intent": intent}),
             design: design.coverage.ok().flatten().map(|(reference, _)| reference),
             items: items.delivered, skipped: items.skipped,
+            answerable: needs.iter().any(task_needs::answerable),
         }, budget))
     }).map_err(SelectionError::environment)?
 }

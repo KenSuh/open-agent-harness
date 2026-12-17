@@ -1,4 +1,4 @@
-pub(super) mod context;
+pub(crate) mod context;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -303,6 +303,31 @@ fn indexed_record(
         return Ok(None);
     };
     Ok(load_record(&folder, &id)?.filter(|record| record.need_id == need_id))
+}
+
+pub(crate) fn has_indexed_selections(state: &Path) -> Result<bool, SelectionError> {
+    Ok(!index(&folder(state)?)?.is_empty())
+}
+
+pub(crate) fn has_matching_selection(
+    state: &Path,
+    packet_digest: &str,
+    intent_digest: &str,
+    policy_digest: &str,
+    lease_id: &str,
+) -> Result<bool, SelectionError> {
+    let folder = folder(state)?;
+    for id in index(&folder)?.values() {
+        if load_record(&folder, id)?.is_some_and(|record| {
+            record.packet_digest == packet_digest
+                && record.intent_digest == intent_digest
+                && record.policy_digest == policy_digest
+                && record.lease.id == lease_id
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a str {

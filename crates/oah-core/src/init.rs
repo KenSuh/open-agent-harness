@@ -9,10 +9,10 @@ mod session_start;
 pub use session_start::session_start;
 
 pub use crate::hooks::HookKind;
-pub(crate) use agent_files::agent_path;
 pub use agent_files::{
     AgentFile, Classification, TierAgents, agent_files, agent_text, classify, tier_agents,
 };
+pub(crate) use agent_files::{FOOTER as INTENT_FOOTER, agent_path};
 #[cfg(any(target_os = "macos", windows))]
 pub use apply::apply_local;
 pub use hook_plan::{HookAction, HookBackup, HookStep, plan_hooks};

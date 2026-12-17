@@ -131,6 +131,9 @@ fn main() -> ExitCode {
     if let Some(status) = cmd::fix::dispatch(&args[1..]) {
         return status;
     }
+    if let Some(status) = cmd::call::dispatch(&args[1..]) {
+        return status;
+    }
     if let Some(status) = worker_run::dispatch(&args[1..], entered) {
         return status;
     }

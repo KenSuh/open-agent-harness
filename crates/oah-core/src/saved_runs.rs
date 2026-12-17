@@ -1,7 +1,10 @@
+mod offer_publication;
 mod publication;
 mod wait_command;
 mod wait_report;
 
+pub(crate) use offer_publication::{offer_parent_safe, publish_native_offer};
+pub(crate) use publication::UNVERIFIED;
 pub use wait_command::{WAIT_LIMIT, wait};
 pub use wait_report::{TerminalStatus, WaitReport, WaitState};
 

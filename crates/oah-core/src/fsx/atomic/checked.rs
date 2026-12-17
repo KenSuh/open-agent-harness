@@ -50,6 +50,14 @@ impl<'a> CheckedStage<'a> {
         preserve: Option<&ObservedFile<'_>>,
     ) -> Result<Self, FsxError> {
         let usage = preserve.map_or(TempUse::Data, |old| TempUse::Protected(&old.access));
+        Self::with_usage(path, bytes, usage)
+    }
+
+    pub(crate) fn private(path: &Path, bytes: &'a [u8]) -> Result<Self, FsxError> {
+        Self::with_usage(path, bytes, TempUse::Private)
+    }
+
+    fn with_usage(path: &Path, bytes: &'a [u8], usage: TempUse<'_>) -> Result<Self, FsxError> {
         let (temporary, file) = create_temp_file(&parent_of(path)?, path, bytes, usage, true)?;
         Ok(Self {
             temporary,

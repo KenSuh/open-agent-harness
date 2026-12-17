@@ -9,13 +9,13 @@ use crate::lease_document::{path_to_posix, relative_path, resolve_with_missing};
 use crate::packet_design::{self, PacketDesign};
 use crate::skills::task_needs::INVALID_CODE;
 
-pub(in crate::skills) struct DispatchPacket {
-    pub(in crate::skills) packet: Packet,
+pub(crate) struct DispatchPacket {
+    pub(crate) packet: Packet,
     pub(in crate::skills) saved_source: Option<String>,
 }
 
 impl DispatchPacket {
-    pub(in crate::skills) fn load(
+    pub(crate) fn load(
         root: &Path,
         state: &Path,
         task: &str,
@@ -36,12 +36,12 @@ impl DispatchPacket {
     }
 }
 
-pub(in crate::skills) struct Packet {
-    source: String,
-    pub(in crate::skills) text: String,
-    pub(in crate::skills) intent: intent::Intent,
+pub(crate) struct Packet {
+    pub(crate) source: String,
+    pub(crate) text: String,
+    pub(crate) intent: intent::Intent,
     revision: u64,
-    pub(in crate::skills) design: Option<PacketDesign>,
+    pub(crate) design: Option<PacketDesign>,
 }
 
 impl Packet {
@@ -81,7 +81,7 @@ impl Packet {
         })
     }
 
-    pub(in crate::skills) fn intent_value(&self) -> Value {
+    pub(crate) fn intent_value(&self) -> Value {
         json!({"id": self.intent.id, "revision": self.revision, "digest": self.intent.digest})
     }
 

@@ -62,6 +62,28 @@ pub(super) struct TierSettings {
 }
 
 impl SelectionSettings {
+    pub(crate) fn native_review_profile(&self, tier: Tier) -> Option<(&str, &str, Vec<String>)> {
+        self.validate_preview().ok()?;
+        let stages = self.stages();
+        if stages.owner("review").ok()? != AgentId::Codex {
+            return None;
+        }
+        let values = &self.engines[Engine::Codex as usize].tiers[tier as usize];
+        let mut warnings = stages.warnings.clone();
+        if stages.owner("initial").ok() == Some(AgentId::Codex) {
+            warnings.push("OAH_REVIEW_NOT_INDEPENDENT: codex both writes and reviews code, so same-engine review is not independent; configure a different engine for [stages] review if you have one".into());
+        }
+        Some((
+            if values.pin.is_empty() {
+                "host-selected"
+            } else {
+                &values.pin
+            },
+            &values.effort,
+            warnings,
+        ))
+    }
+
     pub fn from_config(config: &SourceConfig) -> Result<Self, SettingsError> {
         Self::from_source(config).map_err(|error| SettingsError::Config(error.to_string()))
     }

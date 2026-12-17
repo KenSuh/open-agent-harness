@@ -9,7 +9,7 @@ mod prepared;
 mod preview;
 mod report;
 mod scores;
-mod settings;
+pub(crate) mod settings;
 mod state;
 
 use self::{
