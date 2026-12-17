@@ -39,7 +39,7 @@ fn device(fixture: &Fixture, program: &Path, entry: &Path) {
 
 #[test]
 fn desktop_build_reports_missing_local_tools_and_refuses_a_stale_project_id() {
-    let fixture = Fixture::new("build-missing", 1);
+    let fixture = Fixture::new("build-missing", 1, WikiFixturePlacement::AmbientTemp);
     let missing = fixture.area.0.join("not-installed").with_extension("exe");
     device(&fixture, &missing, Path::new(""));
     let ipc = Ipc::open(&fixture);
@@ -70,7 +70,7 @@ mod published {
         "Launch readiness requires a signed release checklist and an offline backup.";
 
     fn example(label: &str, port: u16) -> Fixture {
-        let fixture = Fixture::new(label, port);
+        let fixture = Fixture::new(label, port, WikiFixturePlacement::Private);
         fs::create_dir(fixture.root.join("build-wiki")).unwrap();
         fs::write(fixture.root.join(NOTE), format!("{TEXT}\n")).unwrap();
         fs::write(fixture.root.join("build-wiki/skip.md"), "Excluded note.\n").unwrap();

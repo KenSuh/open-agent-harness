@@ -94,6 +94,7 @@ fn exercise(oracle: Option<&Path>) {
     let mut fixture = Fixture::new(
         if oracle.is_some() { "oracle" } else { "parity" },
         provider.port,
+        WikiFixturePlacement::Private,
     );
     #[cfg(windows)]
     if oracle.is_some() {
@@ -218,7 +219,7 @@ fn desktop_search_cancels_a_running_query_and_rechecks_the_selection() {
     }
 
     let provider = OllamaFixture::start(Serve::Ready, MODEL, MODEL);
-    let fixture = Fixture::new("interrupted", provider.port);
+    let fixture = Fixture::new("interrupted", provider.port, WikiFixturePlacement::Private);
     let ipc = Ipc::open(&fixture);
     let generation = fixture.seed(&ipc.id);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

@@ -263,6 +263,157 @@ impl Drop for Temp {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WikiFixturePlacement {
+    Private,
+    AmbientTemp,
+}
+
+struct WikiFixturePaths {
+    area: Temp,
+    home: PathBuf,
+    oah: PathBuf,
+    local: PathBuf,
+    scratch: PathBuf,
+}
+
+impl WikiFixturePaths {
+    fn new(name: &str, placement: WikiFixturePlacement) -> Self {
+        let parent = match placement {
+            #[cfg(windows)]
+            WikiFixturePlacement::Private => PathBuf::from(
+                std::env::var_os("USERPROFILE").expect("Windows Wiki fixture requires USERPROFILE"),
+            ),
+            #[cfg(not(windows))]
+            WikiFixturePlacement::Private => std::env::temp_dir(),
+            WikiFixturePlacement::AmbientTemp => std::env::temp_dir(),
+        };
+        let path = canonical_folder(&parent).unwrap().join(name);
+        #[cfg(windows)]
+        let private = matches!(placement, WikiFixturePlacement::Private)
+            .then(wiki_fixture_acl::PrivateDirectory::new);
+        #[cfg(windows)]
+        if let Some(acl) = &private {
+            acl.create(&path);
+        } else {
+            fs::create_dir(&path).unwrap();
+        }
+        #[cfg(not(windows))]
+        fs::create_dir(&path).unwrap();
+
+        let area = Temp(path);
+        let home = area.0.join("home");
+        let oah = home.join(".oah");
+        let local = area.0.join("local");
+        let scratch = if cfg!(windows) {
+            local.join("oah").join("scratch")
+        } else {
+            home.join("Library/Caches/oah/scratch")
+        };
+        #[cfg(windows)]
+        if let Some(acl) = &private {
+            for dir in [&oah, &scratch] {
+                fs::create_dir_all(dir.parent().unwrap()).unwrap();
+                acl.create(dir);
+            }
+            let report =
+                oah_core::fsx::scratch::diagnose(&Env::new(&area.0).unwrap(), Some(&scratch));
+            assert!(
+                report.status == oah_core::fsx::scratch::Status::Ready,
+                "USERPROFILE Wiki fixture scratch: {:?} ({:?})",
+                report.failed_path,
+                report.reason
+            );
+            eprintln!("Verified private Wiki fixture scratch under USERPROFILE");
+        } else {
+            for dir in [&oah, &scratch] {
+                fs::create_dir_all(dir).unwrap();
+                probe::private_base(dir);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            fs::create_dir_all(&oah).unwrap();
+            fs::create_dir_all(&scratch).unwrap();
+            probe::private_base(&scratch);
+        }
+        Self {
+            area,
+            home,
+            oah,
+            local,
+            scratch,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod wiki_fixture_acl {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path, ptr};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+    pub(super) struct PrivateDirectory(ptr::NonNull<c_void>);
+
+    impl PrivateDirectory {
+        pub(super) fn new() -> Self {
+            let sid = super::probe::windows_user_sid();
+            let sddl: Vec<_> = format!("O:{sid}D:P(A;OICI;FA;;;{sid})")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut descriptor = ptr::null_mut();
+            // SAFETY: The SDDL is NUL-terminated, and Windows writes the allocated descriptor to a live output pointer.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    ptr::null_mut(),
+                )
+            };
+            assert_ne!(
+                ok,
+                0,
+                "describe private Wiki fixture: {}",
+                io::Error::last_os_error()
+            );
+            Self(ptr::NonNull::new(descriptor).expect("Windows returned a security descriptor"))
+        }
+
+        pub(super) fn create(&self, path: &Path) {
+            let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
+            assert!(!wide.contains(&0));
+            wide.push(0);
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap(),
+                lpSecurityDescriptor: self.0.as_ptr(),
+                bInheritHandle: 0,
+            };
+            // SAFETY: The path is NUL-terminated and both the attributes and their descriptor are live for the call.
+            let ok = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) };
+            assert_ne!(
+                ok,
+                0,
+                "create private Wiki fixture {path:?}: {}",
+                io::Error::last_os_error()
+            );
+        }
+    }
+
+    impl Drop for PrivateDirectory {
+        fn drop(&mut self) {
+            // SAFETY: Conversion allocated this descriptor with LocalAlloc and only this owner frees it.
+            let remaining = unsafe { LocalFree(self.0.as_ptr()) };
+            debug_assert!(remaining.is_null());
+        }
+    }
+}
+
 fn git(tree: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "maintenance.auto=false", "-c", "commit.gpgsign=false"])

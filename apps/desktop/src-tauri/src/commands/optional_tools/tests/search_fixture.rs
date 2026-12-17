@@ -1,4 +1,8 @@
-use super::{Env, Temp, canonical_folder, fs, git, json, probe::private_base};
+#[cfg(target_os = "macos")]
+use super::probe::private_base;
+#[cfg(windows)]
+use super::wiki_fixture_acl::PrivateDirectory;
+use super::{Env, Temp, WikiFixturePaths, WikiFixturePlacement, fs, git, json};
 use oah_core::fsx::Fingerprint;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -22,25 +26,19 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) fn new(label: &str, port: u16) -> Self {
-        let tmp = canonical_folder(&std::env::temp_dir()).unwrap();
-        let area = Temp(tmp.join(format!("oah-search-{}-{label}", std::process::id())));
-        fs::create_dir(&area.0).unwrap();
-        let home = area.0.join("home");
-        let oah = home.join(".oah");
+    pub(super) fn new(label: &str, port: u16, placement: WikiFixturePlacement) -> Self {
+        let WikiFixturePaths {
+            area,
+            home,
+            oah,
+            local,
+            scratch,
+        } = WikiFixturePaths::new(
+            &format!("oah-search-{}-{label}", std::process::id()),
+            placement,
+        );
         let root = area.0.join("tree");
-        let local = area.0.join("local");
-        let scratch = if cfg!(windows) {
-            local.join("oah/scratch")
-        } else {
-            home.join("Library/Caches/oah/scratch")
-        };
-        for dir in [&oah, &root, &scratch] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        private_base(&scratch);
-        #[cfg(windows)]
-        private_base(&oah);
+        fs::create_dir(&root).unwrap();
         let mut env = Env::new(&area.0).unwrap();
         for key in [
             "PATH",
@@ -139,6 +137,14 @@ impl Fixture {
         let mirror = generation.join("mirror");
         let config_dir = generation.join("home/.gbrain");
         let database = config_dir.join("brain.pglite");
+        #[cfg(windows)]
+        {
+            let acl = PrivateDirectory::new();
+            fs::create_dir_all(&index).unwrap();
+            acl.create(generation.parent().unwrap());
+            fs::create_dir(&generation).unwrap();
+            acl.create(&generation.join("tmp"));
+        }
         for dir in [
             &mirror,
             &database,
@@ -158,10 +164,6 @@ impl Fixture {
             &generation.join("work"),
             &generation.join("tmp"),
         ] {
-            private_base(dir);
-        }
-        #[cfg(windows)]
-        for dir in [generation.parent().unwrap(), &generation.join("tmp")] {
             private_base(dir);
         }
         fs::write(generation.join("gitconfig"), b"[gc]\n  auto = 0\n").unwrap();

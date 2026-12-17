@@ -76,23 +76,20 @@ fn exercise_probe(oracle: Option<&Path>) {
         return;
     }
 
-    let temp = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
-    } else {
-        std::env::temp_dir()
-    };
-    let dir = Temp(canonical_folder(&temp).unwrap().join(format!(
-        "oah-wiki-probe-{}-{}",
-        std::process::id(),
-        oracle.is_some()
-    )));
-    fs::create_dir(&dir.0).unwrap();
-    let home = dir.0.join("home");
-    let oah = home.join(".oah");
+    let WikiFixturePaths {
+        area: dir,
+        home,
+        oah,
+        local,
+        scratch,
+    } = WikiFixturePaths::new(
+        &format!("oah-wiki-probe-{}-{}", std::process::id(), oracle.is_some()),
+        WikiFixturePlacement::Private,
+    );
     let tools = dir.0.join("trusted tools");
     let main = dir.0.join("main");
     let tree = dir.0.join("linked tree");
-    for folder in [&main, &tools, &oah] {
+    for folder in [&main, &tools] {
         fs::create_dir_all(folder).unwrap();
     }
     git(&main, &["init", "-q", "--object-format=sha1"]);
@@ -105,14 +102,6 @@ fn exercise_probe(oracle: Option<&Path>) {
     let config = tree.join(".oah/config.toml");
     fs::create_dir(config.parent().unwrap()).unwrap();
 
-    let local = dir.0.join("local");
-    let scratch = if cfg!(windows) {
-        local.join("oah/scratch")
-    } else {
-        home.join("Library/Caches/oah/scratch")
-    };
-    fs::create_dir_all(&scratch).unwrap();
-    private_base(&scratch);
     let old_env = Env::from_process().unwrap();
     let path = std::env::join_paths(
         [tools.clone()]
@@ -509,14 +498,7 @@ pub(super) fn private_base(path: &Path) {
 
 #[cfg(windows)]
 pub(super) fn private_base(path: &Path) {
-    let who = Command::new("whoami.exe")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .unwrap();
-    assert!(who.status.success(), "{who:?}");
-    let who = String::from_utf8_lossy(&who.stdout);
-    let sid = who.trim().rsplit('"').nth(1).unwrap();
-    assert!(sid.starts_with("S-1-"));
+    let sid = windows_user_sid();
     let output = Command::new("icacls.exe")
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(OI)(CI)F")])
@@ -529,6 +511,19 @@ pub(super) fn private_base(path: &Path) {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+#[cfg(windows)]
+pub(super) fn windows_user_sid() -> String {
+    let who = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(who.status.success(), "{who:?}");
+    let who = String::from_utf8_lossy(&who.stdout);
+    let sid = who.trim().rsplit('"').nth(1).unwrap();
+    assert!(sid.starts_with("S-1-"));
+    sid.to_owned()
 }
 
 #[derive(Clone, Copy)]
