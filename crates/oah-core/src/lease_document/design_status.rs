@@ -47,6 +47,7 @@ pub(super) use start::{
 #[cfg(any(target_os = "macos", windows))]
 pub use task_blob::read_task_design_blob;
 pub use task_run::read_task_design_run;
+pub(crate) use task_run::{TransportView, replay_transport_lines};
 pub use task_view::read_task_design;
 
 use std::collections::BTreeSet;
@@ -517,7 +518,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", Fingerprint::of(bytes).to_hex())
 }
 
-fn repo_identity(common_dir: &Path) -> Option<String> {
+pub(crate) fn repo_identity(common_dir: &Path) -> Option<String> {
     let path = canonical_folder(common_dir).ok()?;
     let text = path.to_str()?;
     #[cfg(windows)]

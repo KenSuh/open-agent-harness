@@ -77,6 +77,10 @@ pub fn check_finish_design(
 }
 
 impl FinishDesignCheck {
+    pub(crate) fn record(&self) -> &Value {
+        &self.record
+    }
+
     pub(crate) fn prepared_report(
         &self,
         outputs: Option<DesignOutputReport>,
