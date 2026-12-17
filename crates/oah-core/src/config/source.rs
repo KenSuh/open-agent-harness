@@ -192,10 +192,7 @@ pub(super) fn invalid_toml(
             "Unescaped '\\' in a string"
         }
         Some("invalid string")
-            if rest
-                .chars()
-                .next()
-                .is_some_and(|start| !is_toml_value_start(start))
+            if rest.starts_with(|start| !is_toml_value_start(start))
                 && line.trim_end().ends_with('=') =>
         {
             "Invalid value"
