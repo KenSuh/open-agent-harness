@@ -491,9 +491,9 @@ jobs:
   # Combines the installers for one candidate into one artifact: macOS DMG, Windows NSIS setup,
   # Linux AppImage, Linux deb and standalone Linux CLI tar.gz, a SHA256SUMS that lists all five and
   # SOURCE.txt with the exact commit. Each per-platform hash is checked against the downloaded bytes first.
-  # Artifact names carry the run attempt and only this attempt's files are downloaded, so one package set always
-  # comes from one attempt: after a failure use "Re-run all jobs"; "Re-run failed jobs" leaves this job without the
-  # installers that passed earlier and it fails instead of mixing attempts.
+  # Artifact names carry the exact commit SHA and run attempt; this job matches oah-installer-*-<sha>-*
+  # and selects the single highest numeric attempt per platform so both "Re-run failed jobs" and
+  # "Re-run all jobs" resolve cleanly while staying strictly bound to github.sha.
   installer-checksums:
     name: installer checksums (manual)
     needs: [rust, ui, desktop, installer]
@@ -503,21 +503,44 @@ jobs:
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: oah-installer-*-${{ github.sha }}-${{ github.run_attempt }}
+          pattern: oah-installer-*-${{ github.sha }}-*
           path: parts
       - name: Check all installers and write SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t dmg < <(find parts -type f -name '*.dmg')
-          mapfile -t exe < <(find parts -type f -name '*.exe')
-          mapfile -t appimage < <(find parts -type f -name '*.AppImage')
-          mapfile -t deb < <(find parts -type f -name '*.deb')
-          mapfile -t cli_tar < <(find parts -type f -name 'oah-*-linux-x86_64.tar.gz')
-          mapfile -t sums < <(find parts -type f -name '*.sha256')
+          rm -rf latest
+          mkdir -p latest
+          for platform in macos-arm64 windows-x64 linux-x64; do
+            prefix="oah-installer-${platform}-${GITHUB_SHA}-"
+            best_attempt=-1
+            best_dir=""
+            for dir in "parts/${prefix}"*; do
+              [ -d "$dir" ] || continue
+              base="$(basename "$dir")"
+              attempt="${base#"$prefix"}"
+              if [[ "$attempt" =~ ^[0-9]+$ ]] && [ "$attempt" -gt "$best_attempt" ]; then
+                best_attempt="$attempt"
+                best_dir="$dir"
+              fi
+            done
+            if [ -z "$best_dir" ]; then
+              echo "::error::missing installer artifact for platform ${platform} at commit ${GITHUB_SHA}"
+              find parts -maxdepth 2 -mindepth 1 || true
+              exit 1
+            fi
+            echo "Selected ${best_dir} (attempt ${best_attempt}) for ${platform}"
+            cp -R "$best_dir" "latest/${platform}"
+          done
+          mapfile -t dmg < <(find latest -type f -name '*.dmg')
+          mapfile -t exe < <(find latest -type f -name '*.exe')
+          mapfile -t appimage < <(find latest -type f -name '*.AppImage')
+          mapfile -t deb < <(find latest -type f -name '*.deb')
+          mapfile -t cli_tar < <(find latest -type f -name 'oah-*-linux-x86_64.tar.gz')
+          mapfile -t sums < <(find latest -type f -name '*.sha256')
           if [ "${#dmg[@]}" -ne 1 ] || [ "${#exe[@]}" -ne 1 ] || [ "${#appimage[@]}" -ne 1 ] || [ "${#deb[@]}" -ne 1 ] || [ "${#cli_tar[@]}" -ne 1 ] || [ "${#sums[@]}" -ne 5 ]; then
             echo "::error::expected 1 .dmg, 1 .exe, 1 .AppImage, 1 .deb, 1 linux CLI .tar.gz and 5 .sha256 files; found ${#dmg[@]}, ${#exe[@]}, ${#appimage[@]}, ${#deb[@]}, ${#cli_tar[@]} and ${#sums[@]}"
-            find parts -type f
+            find latest -type f
             exit 1
           fi
           artifacts=("${dmg[0]}" "${exe[0]}" "${appimage[0]}" "${deb[0]}" "${cli_tar[0]}")

@@ -19,16 +19,16 @@
 
 **Set up your AI coding team in OAH Desktop.** Open a Git project and follow the first setup. See what the project is ready for, who is working on each change and which checks have evidence.
 
-**Download OAH Desktop v1.8.0**
+**Download OAH Desktop v1.8.1**
 
 <p>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
-  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/OAH_1.8.0_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/OAH_1.8.1_aarch64.dmg"><img src="docs/assets/badge-download-macos.png" width="208" alt="Download OAH for macOS 13 or later on Apple silicon"></a>
+  <a href="https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/OAH_1.8.1_x64-setup.exe"><img src="docs/assets/badge-download-windows.png" width="208" alt="Download OAH for Windows 11 x64"></a>
 </p>
 
 <a name="skills-plugins-and-github-trending-in-v171"></a>
 
-[Install Desktop](#desktop-app) · [Set up & ask your agent](#desktop-app-path-set-up-your-team) · [What's new in v1.8.0](#whats-new-in-v180) · [Layered search vs. grep](#layered-search-vs-plain-grep) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS) · [Native CLI](#source-cli)
+[Install Desktop](#desktop-app) · [Set up & ask your agent](#desktop-app-path-set-up-your-team) · [What's new in v1.8.0](#whats-new-in-v180) · [Layered search vs. grep](#layered-search-vs-plain-grep) · [Project tools](#configure-project-tools) · [Manage skills](#find-install-and-update-skills-in-desktop) · [Manage plugins](docs/release-history.md#skills-plugins-and-github-trending-in-v171) · [Release notes](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.1) · [Checksums](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/SHA256SUMS) · [Native CLI](#source-cli)
 
 ## Install
 
@@ -36,12 +36,12 @@
 
 Have [Git 2.31 or later](https://git-scm.com/downloads) on your `PATH` (`git --version`) and a local checkout of a Git repository.
 
-1. **Download and verify.** Get the installer and [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/SHA256SUMS) from the [v1.8.0 downloads](#open-agent-harness-oah). Verify the file before opening it:
-   - **macOS (Apple silicon, macOS 13+):** run `shasum -a 256 OAH_1.8.0_aarch64.dmg` and confirm it matches `SHA256SUMS`.
-   - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.8.0_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
+1. **Download and verify.** Get the installer and [`SHA256SUMS`](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/SHA256SUMS) from the [v1.8.1 downloads](#open-agent-harness-oah). Verify the file before opening it:
+   - **macOS (Apple silicon, macOS 13+):** run `shasum -a 256 OAH_1.8.1_aarch64.dmg` and confirm it matches `SHA256SUMS`.
+   - **Windows (Windows 11 x64):** run `Get-FileHash -Algorithm SHA256 .\OAH_1.8.1_x64-setup.exe` in PowerShell and confirm it matches `SHA256SUMS`.
 2. **Install and open for the first time.**
    - **macOS.** Open the verified DMG, drag OAH into **Applications**, and launch it. Because the app is ad hoc signed (not Apple-notarized), macOS may block the first launch — open **System Settings → Privacy & Security → Open Anyway** and confirm. macOS remembers this choice for OAH on this Mac. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
-   - **Windows.** Run the verified NSIS installer (`OAH_1.8.0_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
+   - **Windows.** Run the verified NSIS installer (`OAH_1.8.1_x64-setup.exe`). Because it is unsigned, Microsoft Defender SmartScreen may warn ("Windows protected your PC") — after confirming the SHA-256 hash matches `SHA256SUMS`, choose **More info → Run anyway** (organization policies may still restrict unsigned installers). If OAH detects Git older than 2.31 on launch, it shows the installed and required versions before closing — update Git for Windows and reopen OAH.
 
 Already using OAH? Open **Settings → General → Check for app updates**, then choose **Install and restart**. OAH verifies the release signature before installing. For versions before v1.2.0, use the current installer. Want to use the CLI directly in a terminal? See [Native CLI](#source-cli) ([macOS guide](docs/install-macos.md) · [Windows guide](docs/install-windows.md) · [Linux guide](docs/install-linux.md)).
 
@@ -248,15 +248,15 @@ See the [v0.4.0 release history](docs/release-history.md#new-in-v040) for the or
 
 Install the bundled native Rust `oah` CLI directly from OAH Desktop (**Settings → General → Terminal command → Install 'oah' CLI to PATH**), or build from source with Rust (`cargo build --release -p oah-cli`). Only Git 2.31 or later is required at runtime — no Python runtime is needed.
 
-- **macOS:** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.sh) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [macOS CLI guide](docs/install-macos.md)
-- **Windows:** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.0/install.ps1) or build from the [v1.8.0 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.0). [Windows CLI guide](docs/install-windows.md)
+- **macOS:** Download [install.sh](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/install.sh) or build from the [v1.8.1 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.1). [macOS CLI guide](docs/install-macos.md)
+- **Windows:** Download [install.ps1](https://github.com/KenSuh/open-agent-harness/releases/download/v1.8.1/install.ps1) or build from the [v1.8.1 release](https://github.com/KenSuh/open-agent-harness/releases/tag/v1.8.1). [Windows CLI guide](docs/install-windows.md)
 - **Linux (`x86_64`):** Download the standalone CLI `.tar.gz` or Desktop `.AppImage` / `.deb` from GitHub Releases, or build from source. [Linux install guide](docs/install-linux.md)
 
 Then open a new terminal and check the version.
 
 ```console
 $ oah --version
-oah 1.8.0
+oah 1.8.1
 ```
 
 ### Alternative: initialize a separate project with the source CLI
