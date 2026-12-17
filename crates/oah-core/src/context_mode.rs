@@ -674,7 +674,10 @@ fn inspect_engine(
             ));
         };
         let Ok(doc) = text.parse::<DocumentMut>() else {
-            return Ok((RegistrationState::InvalidConfig, Some("invalid TOML".into())));
+            return Ok((
+                RegistrationState::InvalidConfig,
+                Some("invalid TOML".into()),
+            ));
         };
         let Some(servers) = doc.get("mcp_servers").and_then(Item::as_table_like) else {
             return Ok((RegistrationState::NotConfigured, None));
@@ -715,7 +718,10 @@ fn inspect_engine(
         }
     } else {
         let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-            return Ok((RegistrationState::InvalidConfig, Some("invalid JSON".into())));
+            return Ok((
+                RegistrationState::InvalidConfig,
+                Some("invalid JSON".into()),
+            ));
         };
         let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) else {
             return Ok((RegistrationState::NotConfigured, None));
@@ -916,7 +922,12 @@ fn toml_edit(before: Option<&[u8]>, enable: bool) -> Result<Option<Vec<u8>>, &'s
                     })
         });
 
-    match (enable, servers.contains_key(SERVER_NAME), is_ours, is_compatible) {
+    match (
+        enable,
+        servers.contains_key(SERVER_NAME),
+        is_ours,
+        is_compatible,
+    ) {
         (true, false, _, _) => {
             let mut row = Table::new();
             row.insert("command", toml_edit::value(SERVER_NAME));
@@ -972,11 +983,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, ContextModeError> {
     Ok(fsx::read_regular_optional(path)?.map(|(bytes, _)| bytes))
 }
 
-fn replace(
-    path: &Path,
-    from: Option<&[u8]>,
-    to: Option<&[u8]>,
-) -> Result<(), ContextModeError> {
+fn replace(path: &Path, from: Option<&[u8]>, to: Option<&[u8]>) -> Result<(), ContextModeError> {
     let parent = path.parent().expect("config path has parent");
     if to.is_some() {
         fs::create_dir_all(parent).map_err(ContextModeError::io)?;
@@ -1083,7 +1090,10 @@ mod tests {
         let cm = codex_doc["mcp_servers"]["context-mode"]
             .as_table_like()
             .unwrap();
-        assert_eq!(cm.get("command").and_then(Item::as_str), Some("context-mode"));
+        assert_eq!(
+            cm.get("command").and_then(Item::as_str),
+            Some("context-mode")
+        );
         assert_eq!(
             cm.get("startup_timeout_sec").and_then(Item::as_integer),
             Some(30)

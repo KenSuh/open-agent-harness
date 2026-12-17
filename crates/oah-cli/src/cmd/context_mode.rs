@@ -260,7 +260,11 @@ fn run_probe(env: &Env, args: &ArgMatches, json_output: bool) -> ExitCode {
                     result.server_name,
                     result.server_version
                 );
-                println!("tools ({}): {}", result.tools.len(), result.tools.join(", "));
+                println!(
+                    "tools ({}): {}",
+                    result.tools.len(),
+                    result.tools.join(", ")
+                );
             }
             ExitCode::SUCCESS
         }
@@ -268,7 +272,12 @@ fn run_probe(env: &Env, args: &ArgMatches, json_output: bool) -> ExitCode {
     }
 }
 
-fn print_plan(plan: &context_mode::Plan, dry_run: bool, applied: bool, json_output: bool) -> ExitCode {
+fn print_plan(
+    plan: &context_mode::Plan,
+    dry_run: bool,
+    applied: bool,
+    json_output: bool,
+) -> ExitCode {
     if json_output {
         let payload = json!({
             "mode": if plan.enable { "on" } else { "off" },
