@@ -4,6 +4,7 @@ pub mod call;
 pub mod capabilities;
 pub mod check;
 pub mod ci;
+pub mod context_mode;
 pub mod design;
 pub mod doctor;
 pub mod eval;
@@ -42,7 +43,7 @@ use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
-const ROOT_COMMANDS: &str = "bridge, call, wait, worker-run, capabilities, check, ci, design, doctor, eval, fix, \
+const ROOT_COMMANDS: &str = "bridge, call, wait, worker-run, capabilities, check, ci, context-mode, design, doctor, eval, fix, \
     gates, graph, hook, hooks, impact, init, intent, land, start, renew, status, finish, release, log, models, \
     packet, preflight, recommend, review, rules, skills, sources, update, wiki";
 

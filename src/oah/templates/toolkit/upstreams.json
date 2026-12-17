@@ -507,6 +507,15 @@
       "license": "Unlicense OR MIT",
       "install_macos": "brew install ripgrep",
       "purpose": "ripgrep fast search."
+    },
+    {
+      "name": "context-mode",
+      "command": "context-mode",
+      "source": "https://github.com/mksglu/context-mode",
+      "version": "2.2.20",
+      "license": "Elastic-2.0",
+      "install_macos": "npm install -g context-mode@2.2.20",
+      "purpose": "Optional Option A stdio MCP server (ctx_batch, ctx_search) for large-output exploration; keep PreToolUse hooks OFF, URL fetch unused, and raw output for evidence commands."
     }
   ],
   "mcp": [

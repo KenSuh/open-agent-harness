@@ -143,6 +143,7 @@ context7은 코딩 에이전트가 요청할 때 최신 라이브러리·프레�
 | `context7` | <https://github.com/upstash/context7> | `@upstash/context7-mcp@4.9.7` | MIT | template | `mcp/claude/context7.json`, `mcp/codex/context7.toml` |
 | `mcp-openai` | <https://github.com/mzxrai/mcp-openai> | `@mzxrai/mcp-openai@0.1.1` | MIT | template | `mcp/claude/mcp-openai.json`, `mcp/codex/mcp-openai.toml` |
 | `aside` | <https://aside.com/> | CLI 1.26.1010.1739 | LicenseRef-Proprietary | link | <https://aside.com/download> 에서 받은 뒤 `aside mcp` 로 등록한다 |
+| `context-mode` | <https://github.com/mksglu/context-mode> | `2.2.20` (npm `context-mode@2.2.20`) | Elastic-2.0 | link | `npm install -g context-mode@2.2.20` 설치 뒤 `oah context-mode on --dry-run` / `--yes`로 선택 등록(옵션 A: `PreToolUse` 훅 OFF, `context-mode setup` 금지, URL fetch 미사용, 증거 명령 원출력 보존) |
 | `openaiDeveloperDocs` | <https://developers.openai.com/mcp> | 호스팅 서비스 | NOASSERTION | link | `codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` |
 
 ## 명령줄 도구
@@ -165,6 +166,7 @@ context7은 코딩 에이전트가 요청할 때 최신 라이브러리·프레�
 | `orca` | <https://github.com/stablyai/orca> | 1.4.237 | MIT | link | Download from https://github.com/stablyai/orca/releases (note: the Homebrew cask named 'orca' is a different project) |
 | `jq` | <https://github.com/jqlang/jq> | 1.8.1 | MIT | link | brew install jq |
 | `rg` | <https://github.com/BurntSushi/ripgrep> | 15.2.0 | Unlicense OR MIT | link | brew install ripgrep |
+| `context-mode` | <https://github.com/mksglu/context-mode> | 2.2.20 | Elastic-2.0 | link | npm install -g context-mode@2.2.20 (옵션 A stdio MCP 전용 · `context-mode setup` 실행 금지) |
 
 ## 제외 항목
 
