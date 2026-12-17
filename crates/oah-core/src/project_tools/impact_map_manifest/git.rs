@@ -55,7 +55,7 @@ pub(super) struct AdminStamp {
 
 pub(super) struct Executable {
     pub(super) program: PathBuf,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) path: OsString,
     project_dirs: [PathBuf; 2],
 }
@@ -84,7 +84,7 @@ impl Executable {
         }
         Ok(Self {
             program,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             path,
             project_dirs: [real_root, real_main],
         })

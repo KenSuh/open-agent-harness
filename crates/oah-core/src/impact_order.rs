@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use num_traits::ToPrimitive;
 use regex::Regex;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use serde::Serialize;
 
 use crate::impact_rows::Row;
@@ -125,14 +125,14 @@ pub fn candidate_labels(
         .collect()
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Serialize)]
 pub(crate) struct ScoringCandidate {
     pub(crate) name: String,
     description: String,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn scoring_candidates(
     rows: &[&Row],
     is_known_file: impl Fn(&str) -> bool,

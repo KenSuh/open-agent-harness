@@ -6,16 +6,16 @@ use crate::dto::{
     ImpactMapSummaryDto, ImpactQueryDto, ImpactQueryReq, WorkflowProjectReq,
 };
 use crate::paths::ProjectKind;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::project_tools::impact_map_manifest::{self as manifest, desktop};
 use crate::project_tools::runner::{
     GraphState, ImpactReply, MapState, Performed, QUERY_TARGET_MAX,
 };
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use crate::project_tools::runner::{ImpactAction, ImpactRequest, ProjectTools, QueryRequest};
 use crate::tasks::TaskKey;
 use crate::workflow::WorkflowError;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use std::path::PathBuf;
 
 fn map_timestamp(stamp: &str) -> bool {
@@ -48,7 +48,7 @@ pub fn impact_map_key(
 pub fn run_impact_map(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactMapRunReq>,
-    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactMapRunDto, Error> {
     ctx.cancel.check()?;
     let (_root, pin, _selection) = {
@@ -75,7 +75,7 @@ pub fn run_impact_map(
         )
     };
     pin.verify_selection()?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
         use crate::error::{Coded, codes};
         use crate::project_tools::impact_map_store::RefreshError;
@@ -138,7 +138,7 @@ pub fn run_impact_map(
         }
         Ok(result)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let action = match req.input.action {
             ImpactMapAction::Status => ImpactAction::Status,
@@ -212,7 +212,7 @@ fn query_target(target: &str) -> bool {
 pub fn project_impact_query(
     ctx: &Ctx<'_>,
     req: WorkflowProjectReq<ImpactQueryReq>,
-    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<ImpactQueryDto, Error> {
     ctx.cancel.check()?;
     let refused = |code: &str| ImpactQueryDto {
@@ -243,7 +243,7 @@ pub fn project_impact_query(
         return Ok(refused("OAH_IMPACT_TARGET_INVALID"));
     }
     pin.verify_selection()?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let answer = {
         use crate::project_tools::runner::{
             ReplyProblem, RunnerError, is_commit_id, validate_query,
@@ -277,7 +277,7 @@ pub fn project_impact_query(
         progress(2);
         answer
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let answer = ProjectTools::new(runner()).impact_query(
         ctx,
         &QueryRequest {
@@ -307,7 +307,7 @@ pub fn project_impact_query(
 pub fn project_database_graph(
     ctx: &Ctx<'_>,
     project: &GraphProject,
-    #[cfg(not(any(target_os = "macos", windows)))] runner: impl FnOnce() -> PathBuf,
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))] runner: impl FnOnce() -> PathBuf,
 ) -> Result<GraphData, Error> {
     ctx.cancel.check()?;
     let held = project.pin(ctx)?;
@@ -316,9 +316,9 @@ pub fn project_database_graph(
     }
     let root = held.pin?;
     root.verify_selection()?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let graph = desktop::database_graph(ctx, &held.project_id).map_err(read_error)?;
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let graph = ProjectTools::new(runner()).database_graph(ctx, &held.root)?;
     root.verify_selection()?;
     if !ctx
@@ -331,7 +331,7 @@ pub fn project_database_graph(
     Ok(graph)
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn read_error(error: manifest::Error) -> Error {
     use crate::error::Coded;
     use crate::project_tools::impact_map_store::Error as Selection;

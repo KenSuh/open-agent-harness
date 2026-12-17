@@ -45,6 +45,7 @@ fn windows_leaf(name: &str) -> bool {
 }
 
 impl Folder {
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn open_working_file(&self, name: &str) -> Result<std::fs::File> {
         self.check()?;
         match self.working_entry_type(name)? {
@@ -69,7 +70,7 @@ impl Folder {
         self.check()?;
         // Match glob's directory predicate only. Never open the target or
         // descend through it, even when its metadata says it is a folder.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let result = {
             use rustix::fs::{AtFlags, FileType, statat};
             use rustix::io::Errno;
@@ -95,6 +96,7 @@ impl Folder {
         Ok(result)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn working_file_size(&self, name: &str) -> Option<u64> {
         component(name).ok()?;
         #[cfg(target_os = "macos")]

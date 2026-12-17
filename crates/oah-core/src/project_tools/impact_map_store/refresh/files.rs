@@ -129,7 +129,7 @@ impl<'a> Lock<'a> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open(folder: &Folder, name: &str, create_lock: bool) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, openat};
 
@@ -142,7 +142,7 @@ fn open(folder: &Folder, name: &str, create_lock: bool) -> io::Result<File> {
     Ok(openat(folder.handle(), name, flags, Mode::RUSR | Mode::WUSR)?.into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn check_named(folder: &Folder, name: &str, file: &File) -> Result<(), PublishError> {
     use rustix::fs::{AtFlags, FileType, fstat, statat};
 
@@ -160,7 +160,7 @@ fn check_named(folder: &Folder, name: &str, file: &File) -> Result<(), PublishEr
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn try_lock(file: &File) -> io::Result<bool> {
     use rustix::fs::{FlockOperation, flock};
     use rustix::io::Errno;

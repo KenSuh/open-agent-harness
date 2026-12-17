@@ -1,5 +1,5 @@
 use super::{Request, Row, Token, jev_difficulty};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::impact_order::ScoringCandidate;
 use crate::skills::selection::SelectedSkill;
 use serde::Serialize;
@@ -46,7 +46,7 @@ enum Body {
     Difficulty(jev_difficulty::DifficultyBody),
     DesignStage(Vec<u8>),
     Skills(Vec<u8>),
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Impact(Vec<u8>),
 }
 
@@ -55,7 +55,7 @@ impl PostBody {
         match &self.0 {
             Body::Probe => PAYLOAD.as_bytes(),
             Body::Wiki(bytes) | Body::Skills(bytes) | Body::DesignStage(bytes) => bytes,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Body::Impact(bytes) => bytes,
             Body::Difficulty(body) => body.bytes(),
         }
@@ -121,7 +121,7 @@ pub(super) fn difficulty_request(
     )
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn impact_request(
     token: &Token,
     model: &str,
@@ -221,7 +221,7 @@ pub(super) fn is_jev_request(request: &Request) -> bool {
         (ROW, Some(Body::Skills(_) | Body::DesignStage(_))) => {
             !request.deadline.is_zero() && request.deadline <= DEADLINE
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         (ROW, Some(Body::Impact(_))) => !request.deadline.is_zero() && request.deadline <= DEADLINE,
         (jev_difficulty::ROW, Some(Body::Difficulty(_))) => {
             !request.deadline.is_zero() && request.deadline <= DEADLINE

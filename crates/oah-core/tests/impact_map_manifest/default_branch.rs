@@ -304,7 +304,7 @@ fn default_branch_timeout_retires_candidate_and_keeps_lock_through_read() {
     assert!(!old_mirror.exists());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn default_branch_fetch_deadline_stops_git_and_its_child_before_cleanup() {
     use std::os::unix::fs::PermissionsExt;

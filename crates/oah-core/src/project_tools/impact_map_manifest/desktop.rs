@@ -10,7 +10,7 @@ use super::super::runner::{
     Performed,
 };
 use super::{Ctx, Decision, Error, Generator, Located, compare_with, locate, store};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::{acquire, build_data, selected};
 use crate::fsx::skill_publish::{Content, Folder};
 use crate::intent::python_printable;
@@ -89,7 +89,7 @@ pub(crate) fn status(ctx: &Ctx<'_>, project_id: &str) -> Result<ImpactReply, Err
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn refresh(
     ctx: &Ctx<'_>,
     project_id: &str,

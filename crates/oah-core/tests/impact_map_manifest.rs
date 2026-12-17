@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "macos", windows))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 use std::ffi::OsStr;
 use std::fs;
@@ -204,7 +204,7 @@ fn binds_selection_refuses_incomplete_inputs_and_ignores_helper_settings() {
     assert_eq!(capture(&ctx, &id, LEGACY).unwrap_err(), Error::Cancelled);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn excludes_links_and_refuses_to_follow_ledger_parents() {
     use std::os::unix::fs::symlink;
@@ -262,7 +262,7 @@ fn excludes_links_and_refuses_to_follow_ledger_parents() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rejects_a_worktree_changed_between_observations() {
     use std::os::unix::fs::PermissionsExt;
@@ -412,7 +412,7 @@ fn matches_pinned_selected_worktree_and_validates_the_released_writer_record() {
             Some(&state),
             false,
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let alias = repo.env.cwd().join("state alias");
             std::os::unix::fs::symlink(&state, &alias).unwrap();
@@ -462,7 +462,7 @@ fn matches_pinned_selected_worktree_and_validates_the_released_writer_record() {
             Decision::OlderFormat
         );
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use std::os::unix::fs::symlink;
 

@@ -2,13 +2,13 @@
 //!
 //! The caller owns project selection, review, policy and confirmation. The writer owns the
 //! directory handles, the cooperative lock, and its acquisition receipts outside the live tree.
-//! It supports local APFS and fixed local NTFS. Updates use two non-replacing moves. Between
+//! It supports local APFS, supported local Linux filesystems, and fixed local NTFS. Updates use two non-replacing moves. Between
 //! them the old tree is in the receipt's recovery directory. On failure it returns to a vacant
 //! live name when verifiable. A verified rollback can resume or accept a different confirmed review.
 //! Each successful update retains its predecessor. A later update verifies and prunes that backup
 //! before staging the next revision. Superseded generations remain available for inspection.
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use super::Fingerprint;
 use crate::review::identity::portable_paths;
 use serde::{Deserialize, Serialize};
@@ -17,38 +17,41 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod bundled;
 mod folder;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use folder::EntryType;
 pub(crate) use folder::Lookup;
 pub use folder::{Content, Entry, EntryKind, Folder, Listing};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod inventory;
 mod local_skill;
 pub use local_skill::LocalSkill;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod native;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use native::FileRevision;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use native::{BoundFile, BoundFolder};
+#[cfg(target_os = "linux")]
+#[path = "skill_publish/linux.rs"]
+mod os;
 #[cfg(target_os = "macos")]
 #[path = "skill_publish/macos.rs"]
 mod os;
 #[cfg(windows)]
 #[path = "skill_publish/windows.rs"]
 mod os;
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 mod tests;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod toolkit;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod transaction;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use transaction::UpdatePreview;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UpdatePreview;
 
@@ -272,13 +275,13 @@ impl From<io::Error> for PublishError {
 /// Keep the selected project and session home identities across confirmation.
 #[derive(Clone, Debug)]
 pub struct ProjectRoot {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     project: native::Selection,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     home: native::Selection,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ProjectRoot {
     /// Qualifies the absolute project and session home paths without writing.
     pub fn open(path: &Path, session_home: &Path) -> Result<Self, PublishError> {
@@ -384,11 +387,11 @@ impl ProjectRoot {
 /// outside both folders, with the same transaction and checks as a project install.
 #[derive(Clone, Debug)]
 pub struct UserRoot {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     home: native::Selection,
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl UserRoot {
     /// Qualifies the absolute session home path without writing.
     pub fn open(session_home: &Path) -> Result<Self, PublishError> {
@@ -522,7 +525,7 @@ impl UserRoot {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl UserRoot {
     pub fn open(_: &Path) -> Result<Self, PublishError> {
         Err(PublishError::Unsupported)
@@ -591,7 +594,7 @@ impl UserRoot {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl ProjectRoot {
     pub fn open(_: &Path, _: &Path) -> Result<Self, PublishError> {
         Err(PublishError::Unsupported)

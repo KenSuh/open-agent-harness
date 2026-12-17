@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "macos", windows))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 #[allow(dead_code)]
 #[path = "../src/review/json.rs"]
@@ -168,7 +168,7 @@ fn put(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn macos_linked_worktrees(repo: &Repo) -> Vec<PathBuf> {
     [
         "aux",
@@ -193,7 +193,7 @@ fn macos_linked_worktrees(repo: &Repo) -> Vec<PathBuf> {
     .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn macos_linked_worktrees_read_saved_maps() {
     let repo = Repo::new();
@@ -210,7 +210,7 @@ fn macos_linked_worktrees_read_saved_maps() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn macos_linked_worktree_admin_symlinks_are_refused() {
     use std::os::unix::fs::symlink;
@@ -489,7 +489,7 @@ fn path_state_and_summary_match_the_pinned_release() {
     assert!(head.status.success());
     assert_eq!(std::str::from_utf8(&head.stdout).unwrap().trim(), PIN);
     let repo = Repo::new();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let linked = macos_linked_worktrees(&repo);
     #[cfg(windows)]
     let linked: [PathBuf; 0] = [];
